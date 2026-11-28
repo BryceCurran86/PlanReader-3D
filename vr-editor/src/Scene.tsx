@@ -1185,13 +1185,13 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         const aimed=targetWallAim();
         const wall=aimed?.target.kind==="draft"?build.current.buildState.walls.find(w=>w.proposalId===aimed.target.id):undefined;
         if(wall&&aimed){
-          const result=aimOpening(wall,aimed.point,"door",build.current.buildSizes,newPlacementId("sliding-door"));
+          const result=aimOpening(wall,aimed.point,"door",build.current.buildSizes,newPlacementId("door"));
           if(!result||result.error){reportTool(result?.error??"Aim at a clear portion of the draft wall.");return;}
           const style=item.visual.kind==="opening-style"?item.visual.style:"hinged";
-          const mechanism=style==="cavity"?"cavity":style==="barn"?"barn":style==="stacker"?"stacker":style==="wide-stacker"?"wide-stacker":style==="sliding"?"sliding":undefined;
+          const mechanism=style==="cavity"?"cavity":style==="barn"?"barn":style==="stacker"?"stacker":style==="wide-stacker"?"wide-stacker":(style==="slider"||style==="lift-slide"||style==="bypass")?"sliding":undefined;
           const opening={...result.opening,...(mechanism?{doorMechanism:mechanism as "cavity"|"barn"|"sliding"|"stacker"|"wide-stacker"}:{})};
           const next={...wall,openings:[...wall.openings,opening]};
-          if(!validEditedWall(next)){reportTool("Sliding door needs clear adjacent wall space for its travel. Choose a narrower door or another location.");return;}
+          if(!validEditedWall(next)){reportTool("Door opening does not fit this wall. Choose a narrower door or another location.");return;}
           build.current.onBuildAction({kind:"adjust",previous:wall,wall:next});
           return;
         }
