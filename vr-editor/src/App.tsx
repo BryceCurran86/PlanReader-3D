@@ -509,12 +509,27 @@ export function App() {
     } else if (mode === "place") enterMode("inspect");
   }
 
-  function placeSelectedItem(itemId: string, hit: ItemHit) {
+  function placeSelectedItem(itemId: string, hit: ItemHit, edit?: Extract<BuildAction,{kind:"adjust"}>) {
     if (mode !== "place" || activeItem?.id !== itemId) return;
     if (projection) {
       const wall = hit.anchor?.kind === "wall" ? [...buildState.walls, ...activeBatchSketches,
         ...(activeAddedWallSketch ? [activeAddedWallSketch] : [])].find(row => "draft-wall:" + row.proposalId === hit.hostId) : undefined;
       hit = originalPlacement(hit, projection, wall);
+    }
+    if(edit){
+      if(!manifest||!catalogue||projection||resizeEnabled)return;
+      const next=updateBuild(buildState,edit,scopeKey(manifest),buildLevel,buildSizes);
+      const before=catalogue.draft,id=newPlacementId("item");
+      const after=placeItem(before,scopeKey(manifest),id,itemId,hit,catalogue.turn);
+      const collect=(draft:ItemDraft,geometry:BuildState)=>currentItemPlacements(draft.items,manifest,[...activeBatchSketches,...geometry.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,geometry.ceilings);
+      const ids=new Set(collect(after,next).map(p=>p.id));
+      if(next===buildState||after===before||!ids.has(id)||collect(before,buildState).some(p=>!ids.has(p.id))){setToolMessage("Installation rejected: opening or selected assembly does not fit.");return;}
+      const journal=resizeJournal.current;
+      const forward=journal.get(buildState.walls)??new WeakMap();forward.set(next.walls,{items:before,otherItems:after});journal.set(buildState.walls,forward);
+      const reverse=journal.get(next.walls)??new WeakMap();reverse.set(buildState.walls,{items:after,otherItems:before});journal.set(next.walls,reverse);
+      setPlaced({scene:manifest,build:next});
+      changeCatalogue(current=>({...current,draft:after,itemId:null}));
+      setLastEdit("draw");setToolMessage("Opening and selected assembly installed.");return;
     }
     const id = newPlacementId("item");
     const draft = catalogue && placeItem(catalogue.draft, scopeKey(catalogue.scene), id, itemId, hit, catalogue.turn);
