@@ -1,4 +1,5 @@
 // Browser DTO mirrors pb_vr_editor_scene_manifest.py, never the geometry source of truth.
+import {importSiteBoundary} from "./siteFence.ts";
 import { validatedSourceSurfaces } from "./sourceSurfaces.ts";
 import type { SourceSurface } from "./sourceSurfaces";
 import {validOpeningReview} from "./sourceOpeningReview.ts";
@@ -52,6 +53,8 @@ export interface SceneManifest {
   readOnly: true;
   objects: EditorObject[];
   sourceSurfaces?: SourceSurface[];
+  siteBoundary?: unknown;
+  siteBoundaryStatus?: "unresolved";
   commercialQuantityPublicationAllowed: false;
 }
 
@@ -131,6 +134,7 @@ export function isSceneManifest(value: unknown): value is SceneManifest {
     && new Set(x.objects.map(o => o.objectId)).size === x.objects.length;
   if (!baseline) return false;
   try {
+    if(x.siteBoundary!==undefined)importSiteBoundary(x.siteBoundary,(s as WorkspaceScope).sourceSha256);
     validatedSourceSurfaces(x.objects as EditorObject[], s as WorkspaceScope,
       x.sourceSurfaces);
   } catch {
