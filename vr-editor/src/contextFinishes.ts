@@ -25,7 +25,7 @@ export function contextChoices(context:FinishContext,group:CatalogueGroup):Catal
 /** Enter the most likely finish immediately, while retaining Back for all groups. */
 export function initialFinishGroup(context:FinishContext):CatalogueGroup|null {
  const groups=contextGroups(context);
- if(context.hit.target==="opening"||context.hit.target==="wall")return null; // retain hardware choices
+ if(context.hit.target==="opening"||(context.hit.target==="wall"&&context.hit.hostId?.startsWith("draft-wall:")))return null; // retain hardware choices
  if(groups.length===1)return groups[0];
  const preferred=preferredFinishGroup(context.hit.target);
  return preferred&&groups.includes(preferred)?preferred:null;
