@@ -50,10 +50,10 @@ class Plan:
         self.wall("c1", (LENGTH, cross_span[0]), (LENGTH, cross_span[1]))
         self.wall("c2", (LENGTH + cross_far, cross_span[0]), (LENGTH + cross_far, cross_span[1]))
 
-    def resolve(self):
+    def resolve(self, length=LENGTH):
         # The opening's origin is its start along the unmirrored axis.
         origin = self.point(LENGTH, 0.0) if self.mirrored else self.point(0.0, 0.0)
-        opening = host._OpeningGeometry(origin, self.axis, self.normal, LENGTH, THICK)
+        opening = host._OpeningGeometry(origin, self.axis, self.normal, length, THICK)
         equivalence = resolve_physical_wall_equivalence([r.physical_identity for r in self.records])
         return host.resolve_native_corner_jamb_host_candidate(self.records, opening, equivalence)
 
@@ -203,3 +203,11 @@ def test_the_producer_records_candidates_only_with_the_option():
     source = inspect.getsource(host.OpeningHostBindingProducer.publish)
     assert "if self._native_corner_jamb_shadow and opening.structural_pattern not in RASTER_WALL_BAND_HOST_PATTERNS" in source
     assert source.count("_corner_jamb_candidates") == 1  # written beside the result, never into it
+
+
+def test_a_hairline_break_is_not_a_doorway():
+    plan = Plan()
+    plan.corner()
+    result = plan.resolve(length=0.3)
+    assert result.reason_codes == ("corner_gap_shorter_than_wall_thickness",)
+    assert plan.resolve(length=THICK - 0.1).reason_codes == ("corner_gap_shorter_than_wall_thickness",)

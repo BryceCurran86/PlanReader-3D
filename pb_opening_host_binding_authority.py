@@ -2594,7 +2594,7 @@ def resolve_native_corner_jamb_host_candidate(
     Exactly one side has host faces, and they are one face pair at the opening thickness. The other jamb is closed by
     exactly one cross wall, a near face on the jamb and a far face a wall's width beyond it, both spanning the whole
     opening band. No wall runs through the aperture, no second wall crosses it, and the faces use their own source
-    primitives. Anything else abstains."""
+    primitives. Anything else abstains. A gap shorter than the wall is thick is a drawing break, not a doorway."""
     def abstain(*reasons: str) -> NativeCornerJambCandidate:
         return NativeCornerJambCandidate(EvidenceResolutionStatus.ABSTAINED, reasons)
 
@@ -2602,6 +2602,8 @@ def resolve_native_corner_jamb_host_candidate(
     edge_tol = max(0.5, min(2.0, opening.length * 0.02))
     axis_tol = max(0.5, opening.thickness * 0.05)
     thickness_tol = max(0.75, opening.thickness * 0.15)
+    if opening.length < opening.thickness:
+        return abstain("corner_gap_shorter_than_wall_thickness")
     raw: dict[str, list[tuple[float, PhysicalWallCandidateRecord]]] = {"left": [], "right": []}
     for record in records:
         data = _candidate_axis_data(record, opening)

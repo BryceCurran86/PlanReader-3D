@@ -19,6 +19,12 @@ not from painted bodies (an earlier draft of this note said otherwise). Tests: c
 reordered), both sides occupied, one face, wrong spacing, off-centre, two face pairs, cross walls partial, beside or too
 thick, two far faces, lines on the jamb, walls through or across the aperture, shared or missing source primitives.
 
+## Originals (3Laurel and Lot16, `a3f65d3e6`, option off and on)
+Nothing changed with the option on (openings, hosts, walls, rooms, firm values identical). 87 corner searches on 3Laurel,
+no candidate. The four doors identified offline turned out to be gaps 0.3 pt long (drawing breaks, not doorways): three
+end in ambiguous face equivalence, one has no cross wall. A gap shorter than the wall is thick now abstains. Of 126
+3Laurel host searches, 37 are under 1 pt long and 12 more under 5 pt: opening existence is admitting micro-gaps.
+
 ## Boundaries
 The producer only records candidates beside its unchanged binding results (`corner_jamb_candidates()`): no host,
 frame, quantity or existing binding can change, with the option on or off. Frame and quantity modules are untouched
