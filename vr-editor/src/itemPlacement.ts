@@ -1,4 +1,4 @@
-import {roomFloorHostId,roomFloorContains} from "./roomFloorRegions.ts";
+import {roomFloorHostId,roomFloorContains,subdivideFloorRegions} from "./roomFloorRegions.ts";
 import {sameFixtureFamily} from "./contextFinishes.ts";
 import {localOutline} from "./localOutline.ts";
 import {profileDetails} from "./wallProfiles.ts";
@@ -247,8 +247,8 @@ export function currentItemPlacements(
     if(ring){const id=localFloorHostId(levelId);hosts.set(id,"floor");localFloors.set(id,ring);}
   }
   const roomFloors=new Map<string,CeilingDraft>();
-  for(const c of ceilings){const ring=localFloors.get(localFloorHostId(c.levelId));if(ring){const id=roomFloorHostId(c.proposalId);hosts.set(id,"floor");roomFloors.set(id,c);}}
-  return items.flatMap(entry => {
+  for(const c of [...ceilings,...subdivideFloorRegions(ceilings,walls)]){const ring=localFloors.get(localFloorHostId(c.levelId));if(ring){const id=roomFloorHostId(c.proposalId);hosts.set(id,"floor");roomFloors.set(id,c);}}
+  const retained=items.flatMap(entry => {
     let placement = entry;
     // Saved drafts cannot bypass surface compatibility or source-host binding.
     if (hosts.get(entry.hostId) !== entry.target) return [];
@@ -295,6 +295,15 @@ export function currentItemPlacements(
     if (makesWorktop(item)) hosts.set(worktopId(entry.id), "worktop");
     return [placement];
   });
+  // Render derived child finishes without mutating the saved catalogue. An
+  // explicit child choice overrides inherited parent material on that child.
+  const regions=subdivideFloorRegions(ceilings,walls);
+  const childIds=new Set(regions.map(c=>roomFloorHostId(c.proposalId)));
+  const inherited=retained.flatMap(entry=>{
+    if(!entry.hostId.startsWith("draft-room-floor:")||childIds.has(entry.hostId))return [entry];
+    return regions.filter(c=>roomFloorHostId(c.proposalId).startsWith(entry.hostId+"|")).filter(c=>!retained.some(p=>p.hostId===roomFloorHostId(c.proposalId))).map(c=>({...entry,hostId:roomFloorHostId(c.proposalId),point:[(c.start[0]+c.end[0])/2,.006,(c.start[1]+c.end[1])/2] as Vector}));
+  });
+  return inherited;
 }
 
 export type ItemScheduleRow = {
