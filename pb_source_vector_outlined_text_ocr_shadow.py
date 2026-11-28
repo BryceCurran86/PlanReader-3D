@@ -998,6 +998,163 @@ def associate_outlined_captions_to_segmented_viewports_shadow(
     )
 
 
+@dataclass(frozen=True)
+class AuthenticatedDrawingRegionCaptionResult:
+    """Integrated drawing-region detection + multi-DPI caption association result.
+
+    Explicitly distinguishes Tier-1 producer-owned ``SegmentedViewport`` seals
+    from Tier-2 geometry-derived vector-island fallback on unframed outlined
+    sheets, and never conflates shadow islands with producer-owned viewport seals.
+    """
+
+    page_index: int
+    source_sha256: str
+    region_authority: str  # "producer_owned_segmented_viewports" | "geometry_derived_vector_islands_shadow" | "abstained_no_regions"
+    producer_owned_viewport_seal: bool
+    outlined_text_suspected: bool
+    sheet_result: SheetPerViewportOutlinedCaptionResult
+    reason_codes: tuple[str, ...]
+    commercial_projection_allowed: bool = False
+    shadow_only: bool = True
+    schema_version: str = SHADOW_SCHEMA_VERSION
+
+
+def detect_authenticated_drawing_regions_and_captions_shadow(
+    page: Any,
+    *,
+    source_sha256: str,
+    page_index: int,
+    render_dpis: Sequence[int] = (144, 216),
+    body_right_fraction: float = 0.82,
+    body_bottom_fraction: float = 0.90,
+    ocr_callable: Callable[[bytes], Sequence[OcrRawToken]] | None = None,
+    allow_vector_island_fallback: bool = True,
+    caption_below_margin_pts: float = 12.0,
+) -> AuthenticatedDrawingRegionCaptionResult:
+    """Integrate producer-owned SegmentedViewport detection with outlined-caption association.
+
+    1. Runs ``pb_viewport_segmentation.segment_page_viewports(page, page_number=page_index + 1)``
+       and verifies every returned viewport via ``is_segment_page_viewports_product``.
+    2. If bounded producer-owned viewports exist, associates multi-DPI agreed
+       outlined captions strictly to those producer-owned viewports.
+    3. Only when ``segment_page_viewports`` returns 0 bounded viewports AND
+       ``detect_outlined_text_drawing_body`` detects an outlined-vector body
+       (and ``allow_vector_island_fallback=True``), falls back explicitly to
+       ``extract_interior_vector_drawing_islands_shadow`` with
+       ``producer_owned_viewport_seal=False``.
+    """
+    from pb_viewport_segmentation import (
+        is_segment_page_viewports_product,
+        segment_page_viewports,
+    )
+
+    clean_sha = str(source_sha256 or "").strip()
+    assess = detect_outlined_text_drawing_body(page, page_index=page_index)
+    seg_vps = segment_page_viewports(page, page_number=page_index + 1)
+    bounded_producer_vps = tuple(
+        vp
+        for vp in seg_vps
+        if is_segment_page_viewports_product(vp)
+        and int(getattr(vp, "page_number", -1)) == page_index + 1
+        and getattr(vp, "bounding_box", None) is not None
+        and len(vp.bounding_box) == 4
+        and float(vp.bounding_box[2]) > float(vp.bounding_box[0])
+        and float(vp.bounding_box[3]) > float(vp.bounding_box[1])
+    )
+
+    w = float(page.rect.width)
+    h = float(page.rect.height)
+    body_clip = (
+        0.0,
+        0.0,
+        max(1.0, w * float(body_right_fraction)),
+        max(1.0, h * float(body_bottom_fraction)),
+    )
+
+    # Tier 1: Producer-owned SegmentedViewports available
+    if bounded_producer_vps:
+        extraction = extract_vector_outlined_text_multi_dpi_shadow(
+            page=page,
+            source_sha256=clean_sha,
+            page_index=page_index,
+            region_bbox_pts=body_clip,
+            render_dpis=render_dpis,
+            ocr_callable=ocr_callable,
+        )
+        sheet_res = associate_outlined_captions_to_segmented_viewports_shadow(
+            tokens=extraction.agreed_tokens,
+            segmented_viewports=bounded_producer_vps,
+            expected_source_sha256=clean_sha,
+            page_index=page_index,
+            caption_below_margin_pts=caption_below_margin_pts,
+        )
+        return AuthenticatedDrawingRegionCaptionResult(
+            page_index=page_index,
+            source_sha256=clean_sha,
+            region_authority="producer_owned_segmented_viewports",
+            producer_owned_viewport_seal=True,
+            outlined_text_suspected=assess.outlined_text_suspected,
+            sheet_result=sheet_res,
+            reason_codes=("authenticated_producer_segmented_viewports", *sheet_res.reason_codes),
+        )
+
+    # Tier 2: Unframed outlined-vector sheet -> optional geometry-derived vector islands
+    if allow_vector_island_fallback and assess.outlined_text_suspected:
+        islands = extract_interior_vector_drawing_islands_shadow(
+            page,
+            page_index=page_index,
+            right_border_fraction=body_right_fraction,
+        )
+        if islands:
+            extraction = extract_vector_outlined_text_multi_dpi_shadow(
+                page=page,
+                source_sha256=clean_sha,
+                page_index=page_index,
+                region_bbox_pts=body_clip,
+                render_dpis=render_dpis,
+                ocr_callable=ocr_callable,
+            )
+            sheet_res = associate_outlined_captions_to_viewports_shadow(
+                tokens=extraction.agreed_tokens,
+                viewport_regions=islands,
+                expected_source_sha256=clean_sha,
+                page_index=page_index,
+                caption_below_margin_pts=caption_below_margin_pts,
+            )
+            return AuthenticatedDrawingRegionCaptionResult(
+                page_index=page_index,
+                source_sha256=clean_sha,
+                region_authority="geometry_derived_vector_islands_shadow",
+                producer_owned_viewport_seal=False,
+                outlined_text_suspected=True,
+                sheet_result=sheet_res,
+                reason_codes=(
+                    "no_producer_owned_segmented_viewports_on_page",
+                    "fallback_geometry_derived_vector_islands_shadow",
+                    *sheet_res.reason_codes,
+                ),
+            )
+
+    empty_sheet = SheetPerViewportOutlinedCaptionResult(
+        page_index=page_index,
+        source_sha256=clean_sha,
+        is_mixed_sheet=False,
+        viewports=(),
+        unassigned_caption_texts=(),
+        rejected_cross_reference_texts=(),
+        reason_codes=("no_authenticated_drawing_regions_available",),
+    )
+    return AuthenticatedDrawingRegionCaptionResult(
+        page_index=page_index,
+        source_sha256=clean_sha,
+        region_authority="abstained_no_regions",
+        producer_owned_viewport_seal=False,
+        outlined_text_suspected=assess.outlined_text_suspected,
+        sheet_result=empty_sheet,
+        reason_codes=("no_authenticated_drawing_regions_available",),
+    )
+
+
 def classify_page_in_drawing_outlined_captions_shadow(
     page: Any,
     *,

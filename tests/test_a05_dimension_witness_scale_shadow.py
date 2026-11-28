@@ -496,3 +496,58 @@ def test_a06_interior_vector_drawing_islands_excludes_sheet_border_and_separates
         assert islands[1].bbox_pdf_pts[0] > 380.0
     finally:
         doc.close()
+
+
+def test_a06_integrated_authenticated_drawing_region_detection_tier1_and_tier2() -> None:
+    import fitz
+    from pb_source_vector_outlined_text_ocr_shadow import (
+        OcrRawToken,
+        detect_authenticated_drawing_regions_and_captions_shadow,
+    )
+
+    doc = fitz.open()
+    try:
+        # Page 0: Unframed outlined-vector mixed sheet (>500 paths, 0 native words, 2 separated view clusters)
+        p0 = doc.new_page(width=1000, height=700)
+        p0.draw_rect(fitz.Rect(10, 10, 990, 690), color=(0, 0, 0), width=1.0)
+        for i in range(260):
+            y = 60.0 + (i % 40) * 5.0
+            x = 60.0 + (i // 40) * 30.0
+            p0.draw_line(fitz.Point(x, y), fitz.Point(x + 20.0, y), color=(0, 0, 0), width=0.5)
+        for i in range(260):
+            y = 380.0 + (i % 40) * 5.0
+            x = 420.0 + (i // 40) * 30.0
+            p0.draw_line(fitz.Point(x, y), fitz.Point(x + 20.0, y), color=(0, 0, 0), width=0.5)
+
+        calls = 0
+
+        def _fake_ocr(_png: bytes):
+            nonlocal calls
+            calls += 1
+            sc = 2.0 if calls == 1 else 3.0
+            return [
+                # Left/top cluster caption: NORTH ELEVATION
+                OcrRawToken("NORTH", (80 * sc, 200 * sc, 130 * sc, 215 * sc), 0.96),
+                OcrRawToken("ELEVATION", (135 * sc, 200 * sc, 210 * sc, 215 * sc), 0.96),
+                # Right/bottom cluster caption: FLOOR PLAN
+                OcrRawToken("FLOOR", (460 * sc, 500 * sc, 510 * sc, 515 * sc), 0.97),
+                OcrRawToken("PLAN", (515 * sc, 500 * sc, 560 * sc, 515 * sc), 0.97),
+            ]
+
+        res = detect_authenticated_drawing_regions_and_captions_shadow(
+            doc[0],
+            source_sha256="e" * 64,
+            page_index=0,
+            render_dpis=(144, 216),
+            ocr_callable=_fake_ocr,
+        )
+        assert res.region_authority == "geometry_derived_vector_islands_shadow"
+        assert res.producer_owned_viewport_seal is False
+        assert res.outlined_text_suspected is True
+        assert res.sheet_result.is_mixed_sheet is True
+        vts = sorted(v.view_type for v in res.sheet_result.viewports if v.status == "CORROBORATED")
+        assert vts == ["elevation", "floor_plan"]
+        assert res.shadow_only is True
+        assert res.commercial_projection_allowed is False
+    finally:
+        doc.close()
