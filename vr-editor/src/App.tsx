@@ -19,7 +19,7 @@ import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
 import {SLAB_KINDS,validSlab,slabArea,slabVolume} from "./independentSlabs";
 import type {IndependentSlab,SlabKind} from "./independentSlabs";
 const NO_SLABS:readonly IndependentSlab[]=[];
-import {DEFAULT_FENCE,FENCE_STYLES,validSiteBounds,validFence} from "./siteFence";
+import {DEFAULT_FENCE,FENCE_STYLES,validSiteBounds,validFence,importSiteBoundary,siteArea,sitePerimeter} from "./siteFence";
 import type {FenceSettings,SiteBounds,FenceStyle} from "./siteFence";
 import type {LiningBoard} from "./constructionLiningVisual";
 import type {LayerOverrides} from "./constructionLayers";
@@ -339,6 +339,7 @@ export function App() {
   const site=siteStore&&siteStore.scene===manifest?siteStore:null;
   const siteBounds=site?.bounds??null;
   const fence=site?.fence??DEFAULT_FENCE;
+  async function importBoundaryFile(file:File){const source=manifest;if(!source)return;try{if(file.size>1024*1024)throw Error("Boundary file too large");const data:unknown=JSON.parse(await file.text());if(latestManifest.current!==source)return;const bounds=importSiteBoundary(data,source.scope.sourceSha256);setSiteStore({scene:source,bounds,fence});setVrDraftStatus("Imported registered boundary for visual review only.");}catch(e){setVrDraftStatus(e instanceof Error?e.message:"Boundary import failed");}}
   function editSite(bounds:SiteBounds|null,nextFence=fence){if(manifest&&(!bounds||validSiteBounds(bounds))&&validFence(nextFence))setSiteStore({scene:manifest,bounds,fence:nextFence});}
   const scopedResize = resize?.scene === manifest ? resize : null;
   const projection = scopedResize?.projection ?? null;
@@ -837,10 +838,12 @@ export function App() {
               <button type="button" onClick={()=>setSlabStore({scene:manifest,slabs:independentSlabs.filter(v=>v.id!==s.id)})}>Remove slab</button></fieldset>;})}
           </details>
           <details className="footprint-tools"><summary>Property boundary &amp; visual fence</summary>
+            <label>Import registered site boundary JSON <input type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";if(file)void importBoundaryFile(file);}}/></label>
+            {siteBounds?.evidence&&<p>Source-matched review candidate · site page {siteBounds.evidence.pageIndex+1} · dwelling page {siteBounds.evidence.dwellingPageIndex+1}. Not a verified cadastral survey.</p>}
             <p>Manual site outline only, not a verified survey. Coordinates are model metres; the land does not resize with the dwelling.</p>
             {!siteBounds?<button type="button" disabled={!baseFootprint} onClick={()=>{if(baseFootprint)editSite({minX:baseFootprint.minX-3,maxX:baseFootprint.maxX+3,minZ:baseFootprint.minZ-3,maxZ:baseFootprint.maxZ+3});}}>Create illustrative boundary (3 m around building)</button>:<>
-              {([["minX","Left boundary X"],["maxX","Right boundary X"],["minZ","Front boundary Z"],["maxZ","Rear boundary Z"]] as const).map(([key,label])=><label key={key}>{label} (m)<input type="number" step=".1" key={siteBounds[key]} defaultValue={siteBounds[key]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;editSite({...siteBounds,[key]:n});}}/></label>)}
-              <p>Draft site: {(siteBounds.maxX-siteBounds.minX).toFixed(2)} × {(siteBounds.maxZ-siteBounds.minZ).toFixed(2)} m · {((siteBounds.maxX-siteBounds.minX)*(siteBounds.maxZ-siteBounds.minZ)).toFixed(2)} m²</p>
+              {!siteBounds.verticesXZ&&([["minX","Left boundary X"],["maxX","Right boundary X"],["minZ","Front boundary Z"],["maxZ","Rear boundary Z"]] as const).map(([key,label])=><label key={key}>{label} (m)<input type="number" step=".1" key={siteBounds[key]} defaultValue={siteBounds[key]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;editSite({...siteBounds,[key]:n});}}/></label>)}
+              <p>Draft site: {siteArea(siteBounds).toFixed(2)} m² · {sitePerimeter(siteBounds).toFixed(2)} m perimeter · {siteBounds.verticesXZ?.length??4} edges</p>
               <button type="button" onClick={()=>editSite(null)}>Hide boundary</button></>}
             <label>Fence style <select value={fence.style} onChange={e=>editSite(siteBounds,{...fence,style:e.currentTarget.value as FenceStyle})}>{FENCE_STYLES.map(style=><option key={style} value={style}>{({timber:"Timber",colorbond:"COLORBOND",block:"Exposed blockwork",rendered:"Rendered blockwork"})[style]}</option>)}</select></label>
             <label>Fence height (m)<input type="number" min=".6" max="3" step=".1" key={fence.heightM} defaultValue={fence.heightM} onBlur={e=>editSite(siteBounds,{...fence,heightM:e.currentTarget.valueAsNumber})}/></label>
