@@ -1,3 +1,4 @@
+import {editCabinet} from "./itemPlacement";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPreview } from "./CommandPreview";
 import { isSceneManifest } from "./types";
@@ -458,6 +459,13 @@ export function App() {
     if(action.kind==="remove-context-item"){
       if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect"||!catalogue.draft.items.some(p=>p.id===action.id)){setToolMessage("Selected placement is no longer editable.");return;}
       changeCatalogue(current=>({...current,draft:removeItem(current.draft,action.id)}));setLastEdit("place");setToolMessage("Placement removed. Undo restores it and attached items.");return;
+    }
+    if(action.kind==="edit-cabinet"){
+      if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect")return;
+      const walls=[...activeBatchSketches,...buildState.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])];
+      const result=editCabinet(catalogue.draft,scopeKey(manifest),action.id,action.patch,walls);
+      if(result.draft!==catalogue.draft){changeCatalogue(current=>({...current,draft:editCabinet(current.draft,scopeKey(manifest),action.id,action.patch,walls).draft}));setLastEdit("place");}
+      setToolMessage(result.reason);return;
     }
     if(action.kind==="edit-fixture"){
       if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect"){setToolMessage("Finish the active edit first.");return;}
