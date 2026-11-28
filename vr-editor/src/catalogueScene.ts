@@ -371,6 +371,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     for (const hit of selectedHit?[selectedHit]:raycaster.intersectObjects(meshes, false)) {
       const host = hosts.get(hit.object);
       if (!host || !hit.face) continue;
+      if(host.id.startsWith("draft-room-floor:")&&item.visual.kind!=="surface")continue;
       // Keep floor and interior placement available under roof finishes and behind opening targets.
       if ((host.target === "opening" || host.target === "roof" || host.target === "site" ||
           (host.target === "ceiling" && !showConstructionSurface(stageKey, "ceiling")) ||
