@@ -15,6 +15,7 @@ from __future__ import annotations
 import collections
 from dataclasses import dataclass, field, replace
 import math
+from types import MappingProxyType
 from typing import Mapping, Optional, Sequence
 
 import cv2
@@ -1067,6 +1068,37 @@ def _seeded_ink_checks(
     return tuple(sorted(stubs)), tuple(sorted(unaccounted)), tuple(sorted(continuing))
 
 
+MICRO_GAP_SHORTER_THAN_WALL = "opening_gap_shorter_than_host_wall_thickness"
+_MICRO_GAP_INK_SLACK = 0.25  # of the wall thickness, so it is the same share at any drawing scale
+
+
+def _micro_gap_without_opening_ink(
+    frame: _StructureFrame,
+    member_ids: frozenset,
+    records: Sequence[SourceObservationRecord],
+) -> tuple[float, float] | None:
+    """(gap, wall thickness) when a jamb-bounded gap is shorter than the wall it interrupts and nothing is drawn only
+    inside it (MAX 7245213898).
+
+    The thickness is measured from the wall's own face lines, never from the gap, so the test is a ratio that does not
+    depend on the drawing scale. Ink confined to the aperture (glazing, a leaf, a mullion) is opening evidence and keeps
+    it; wall ink running past the jambs is not. Nothing is removed: the caller abstains and keeps the candidate."""
+    gap = frame.gap_end - frame.gap_start
+    thickness = max(frame.face_offsets) - min(frame.face_offsets)
+    if not gap < thickness - _FRAME_TOL:
+        return None
+    _stubs, interior, _continuing = _seeded_ink_checks(frame, member_ids, frozenset(), records)
+    by_id = {str(record.observation_id): record for record in records}
+    slack = _MICRO_GAP_INK_SLACK * thickness
+    for observation_id in interior:
+        line = _line_geometry(by_id[observation_id])
+        start, end = sorted((_projection((line[0], line[1]), frame.direction),
+                             _projection((line[2], line[3]), frame.direction)))
+        if start >= frame.gap_start - slack and end <= frame.gap_end + slack:
+            return None
+    return gap, thickness
+
+
 def _aperture_corners(frame: _StructureFrame) -> list[tuple[float, float]]:
     d, n = frame.direction, frame.normal
     low, high = min(frame.face_offsets), max(frame.face_offsets)
@@ -1895,6 +1927,9 @@ class PhysicalOpeningAuthority:
             tuple[str, str, str, str, str],
             PhysicalOpeningExistenceResult,
         ] = {}
+        # Default off (MAX 7245213898): micro-gap discrimination of jamb-bounded candidates.
+        self._micro_gap_opposition_shadow = False
+        self._micro_gap_findings: dict[str, tuple[float, float]] = {}
         self._visible_disposition_cache: dict[
             tuple[str, str, str, str, str],
             PhysicalOpeningDispositionResult,
@@ -2296,6 +2331,16 @@ class PhysicalOpeningAuthority:
         resolved = (tuple(records), tuple(failures))
         self._visible_snapshot_cache[cache_key] = resolved
         return resolved
+
+    def enable_micro_gap_opposition_shadow(self) -> None:
+        """Opt in before any proof: abstain jamb-bounded gaps shorter than their wall and without opening ink."""
+        if self._visible_existence_cache:
+            raise RuntimeError("micro-gap discrimination must be enabled before any existence proof")
+        self._micro_gap_opposition_shadow = True
+
+    def micro_gap_findings(self) -> Mapping[str, tuple[float, float]]:
+        """(gap, wall thickness) in page points of each abstained candidate, by candidate id."""
+        return MappingProxyType(dict(self._micro_gap_findings))
 
     def _visible_records_by_observation_id(
         self,
@@ -5519,6 +5564,20 @@ class PhysicalOpeningAuthority:
                     reason_codes=(opposition_reason,),
                     source_observation=source_result, candidate=candidate,
                     opposing_evidence_atoms=opposing))
+        if self._micro_gap_opposition_shadow and candidate.structural_pattern == JAMB_BOUNDED_TWO_FACE_INTERRUPTION:
+            page_records = [record for record in records if record.page_id == observation.page_id]
+            frame = _structure_frame(candidate.source_observation_ids,
+                                     {str(record.observation_id): record for record in page_records})
+            finding = None if frame is None else _micro_gap_without_opening_ink(
+                frame, frozenset(candidate.source_observation_ids), page_records)
+            if finding is not None:
+                self._micro_gap_findings[candidate.candidate_id] = finding
+                # The hypothesis is retained as a candidate; nothing is deleted and no closure is invented.
+                return cache_visible(PhysicalOpeningExistenceResult(
+                    status=EvidenceResolutionStatus.ABSTAINED, proposition=None,
+                    physical_opening_existence=PHYSICAL_OPENING_EXISTENCE_UNRESOLVED,
+                    reason_codes=(MICRO_GAP_SHORTER_THAN_WALL,),
+                    source_observation=source_result, candidate=candidate))
         physical_geometry = _physical_opening_geometry_identity(
             candidate,
             records,

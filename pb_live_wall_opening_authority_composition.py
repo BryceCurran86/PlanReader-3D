@@ -166,6 +166,7 @@ def compose_live_wall_opening_authority(
     bounded_wall_equivalence_shadow: bool = False,
     flank_snap_end_tolerance_shadow: bool = False,
     flank_source_straight_shadow: bool = False,
+    micro_gap_opening_opposition_shadow: bool = False,
 ) -> LiveWallOpeningAuthorityComposition:
     """Compose exact source-owned wall/opening host authority for source pages.
 
@@ -195,6 +196,8 @@ def compose_live_wall_opening_authority(
         raise TypeError("flank snap end tolerance shadow must be an explicit boolean")
     if type(flank_source_straight_shadow) is not bool:
         raise TypeError("flank source straight shadow must be an explicit boolean")
+    if type(micro_gap_opening_opposition_shadow) is not bool:
+        raise TypeError("micro gap opposition shadow must be an explicit boolean")
     if bounded_wall_equivalence_shadow and (
             source_revision_scope_shadow or typed_negative_ink_promotion_guard is not None):
         raise ValueError("bounded wall equivalence is not combined with another wall scope option")
@@ -344,6 +347,8 @@ def compose_live_wall_opening_authority(
     physical_opening_authority = (
         source_visibility_producer.physical_opening_authority()
     )
+    if micro_gap_opening_opposition_shadow:
+        physical_opening_authority.enable_micro_gap_opposition_shadow()
     semantic_producer = (
         SemanticOpeningEnumerationProducer.from_source_visibility_producer(
             source_visibility_producer
