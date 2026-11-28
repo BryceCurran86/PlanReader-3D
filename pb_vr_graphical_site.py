@@ -124,3 +124,23 @@ def extract_graphical_site_pdf(pdf_bytes:bytes,*,expected_sha256:str,dwelling_ou
                             if len(found)>1:raise ValueError("site_graphical_registration_ambiguous")
     if len(found)!=1:raise ValueError("site_graphical_no_unique_candidate")
     return found[0]
+
+
+def dwelling_outline_from_review_scene(manifest:dict)->list:
+    """Recover a single closed footprint from existing metric wall faces.
+    No convex hull or buffered envelope: incomplete or multilevel models abstain.
+    """
+    from shapely.geometry import LineString
+    from shapely.ops import polygonize, unary_union
+    walls=[o for o in manifest["objects"] if o["objectType"]=="wall" and o["geometry"]]
+    if not 3<=len(walls)<=2000 or len({o["levelId"] for o in walls})!=1:
+        raise ValueError("site_dwelling_level_or_wall_scope_unresolved")
+    lines=[LineString((o["geometry"]["start"],o["geometry"]["end"])) for o in walls]
+    faces=list(polygonize(unary_union(lines)))
+    if not faces:raise ValueError("site_dwelling_outline_open")
+    footprint=unary_union(faces)
+    if footprint.geom_type!="Polygon" or footprint.interiors or not footprint.is_valid:
+        raise ValueError("site_dwelling_outline_ambiguous")
+    p=list(footprint.simplify(0.001,preserve_topology=True).exterior.coords)[:-1]
+    if not 3<=len(p)<=40:raise ValueError("site_dwelling_outline_complex")
+    return p
