@@ -547,7 +547,14 @@ export function App() {
       const ids=new Set(collect(next).map(p=>p.id));if(collect(buildState).some(p=>!ids.has(p.id))){setToolMessage("Edit would invalidate a hosted fitting. Move it first or use footprint resizing.");return;}
       setPlaced({scene:manifest,build:next});if(activeItem)enterMode("inspect");setLastEdit("draw");setToolMessage("Building and plan updated.");return;
     }
-    if(action.kind==="edit-local-outline" && (catalogue?.draft.items.length || catalogue?.draft.history.length || catalogue?.draft.future?.length)) return;
+    if(action.kind==="edit-local-outline"){
+      const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
+      if(next===buildState){setToolMessage("Outline edit rejected: check connected walls and openings.");return;}
+      const collect=(geometry:BuildState)=>currentItemPlacements(catalogue?.draft.items??[],manifest,[...activeBatchSketches,...geometry.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,geometry.ceilings);
+      const ids=new Set(collect(next).map(p=>p.id));
+      if(collect(buildState).some(p=>!ids.has(p.id))){setToolMessage("Outline edit would invalidate a hosted fitting. Move that fitting first.");return;}
+      setPlaced({scene:manifest,build:next});setLastEdit("draw");setToolMessage("Outline and 3D model updated.");return;
+    }
     if(action.kind==="rotate-local-wall"){
       const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
       if(next===buildState){setToolMessage("Wall rotation rejected or unchanged. Check junctions, angle and opening clearance.");return;}
@@ -813,7 +820,7 @@ export function App() {
               {cameraOptions.map(([orientation, label]) => <button key={orientation} type="button"
                 aria-pressed={cameraRequest.mode === orientation && cameraRequest.focus === "scene"}
                 onClick={() => {setPlanPreview(false);requestCamera(orientation);}}>{label}</button>)}
-              <button type="button" aria-pressed={planPreview} onClick={()=>setPlanPreview(p=>!p)}>{planPreview?"Return to 3D":"Architectural plan (2D)"}</button>
+              <button type="button" aria-pressed={planPreview} onClick={()=>{enterMode("inspect");setPlanPreview(p=>!p);}}>{planPreview?"Return to 3D":"Architectural plan (2D)"}</button>
               <button type="button" disabled={!selected} onClick={() => requestCamera(cameraRequest.mode, "selected")}>
                 Focus selection
               </button>
@@ -854,7 +861,7 @@ export function App() {
           </details>
           {buildLevel && <LocalOutlinePanel key={scopeKey(manifest)+":"+buildLevel}
             walls={buildState.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest))}
-            blocked={!!(projection||resizeEnabled||catalogue?.draft.items.length||catalogue?.draft.history.length||catalogue?.draft.future?.length)}
+            blocked={!!(projection||resizeEnabled)}
             onEdit={(expected,edit)=>{enterMode("inspect");onBuildAction({kind:"edit-local-outline",expected,edit});}} />}
           {buildLevel&&<details className="footprint-tools"><summary>Connected draft building shell</summary>
             <p>Preview only. Uses one closed, equal-height local wall ring. Flat and two-plane pitched roofs follow valid irregular rings. Set a fixed ridge angle to keep its direction while editing. Concrete slab can be enabled independently of roof generation. Does not replace source surfaces or save shell settings in draft exports.</p>
