@@ -1662,6 +1662,9 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
             reportTool("Fitting grabbed · move controller, then release trigger.");return;
           }
         }
+        // Explicitly selected components take precedence over magnetic wall grabs.
+        const pickedContext=interaction.current.mode==="inspect"&&!multiSelect&&!teleportSettings.current.teleportMode?itemView.contextAt(raycaster,topEditing()?60:4):null;
+        if(pickedContext?.component){finishContext=pickedContext;finishGroup=null;finishPage=0;reportTool("Selected "+pickedContext.component.label+" · right grip to edit.");return;}
         const gesture = draftGesture();
         if (gesture && "previous" in gesture) {
           if(gesture.direct){updateDraftSelection(gesture.previous.proposalId);select(null);}
@@ -1729,6 +1732,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           const hit=raycaster.intersectObjects(pickables.filter(o=>o.visible&&o instanceof THREE.Mesh&&sourceVisible(o)&&displaySurface(construction.current.stage,o.userData.surfaceKind)),false)[0];
           if(!hit||hit.distance>=switchDistance-.02){visualSettings.current.onPreviewLights(!visualSettings.current.previewLights);reportTool("Local preview lights toggled (not electrical circuit wiring).");return;}
         }
+        syncItems();const component=itemView.contextAt(raycaster,topEditing()?60:4);if(component?.component){finishContext=component;finishGroup=null;finishPage=0;reportTool("Selected "+component.component.label+" · right grip to edit.");return;}
         if(!toggleAimedDoor()&&!inspectAimedSourceOpening())selectAtRay(press?.wallKey);return;
       }
       if(!renderer.xr.isPresenting){
