@@ -1,10 +1,34 @@
 import * as THREE from "three";
 export type FenceStyle="timber"|"colorbond"|"block"|"rendered";
 export type FenceSettings={style:FenceStyle;heightM:number;color:string};
-export type SiteBounds={minX:number;maxX:number;minZ:number;maxZ:number};
+export type SitePoint=[number,number];
+export type SiteEvidence={sourceSha256:string;pageIndex:number;dwellingPageIndex?:number;registration:"matched_named_metric_controls_review"|"matched_dwelling_outline_review";status:"review_only"};
+export type SiteBounds={minX:number;maxX:number;minZ:number;maxZ:number;verticesXZ?:SitePoint[];evidence?:SiteEvidence};
+export function siteCorners(b:SiteBounds):SitePoint[]{return b.verticesXZ??[[b.minX,b.minZ],[b.maxX,b.minZ],[b.maxX,b.maxZ],[b.minX,b.maxZ]];}
+export function siteArea(b:SiteBounds){const p=siteCorners(b);return Math.abs(p.reduce((sum,a,i)=>{const q=p[(i+1)%p.length];return sum+a[0]*q[1]-q[0]*a[1];},0))/2;}
+export function sitePerimeter(b:SiteBounds){const p=siteCorners(b);return p.reduce((sum,a,i)=>{const q=p[(i+1)%p.length];return sum+Math.hypot(q[0]-a[0],q[1]-a[1]);},0);}
+const cross=(a:SitePoint,b:SitePoint,c:SitePoint)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+const on=(a:SitePoint,b:SitePoint,p:SitePoint)=>Math.abs(cross(a,b,p))<1e-8&&p[0]>=Math.min(a[0],b[0])-1e-8&&p[0]<=Math.max(a[0],b[0])+1e-8&&p[1]>=Math.min(a[1],b[1])-1e-8&&p[1]<=Math.max(a[1],b[1])+1e-8;
+function intersects(a:SitePoint,b:SitePoint,c:SitePoint,d:SitePoint){return cross(a,b,c)*cross(a,b,d)<0&&cross(c,d,a)*cross(c,d,b)<0||on(a,b,c)||on(a,b,d)||on(c,d,a)||on(c,d,b);}
+export function validSiteEvidence(e:unknown):e is SiteEvidence{if(!e||typeof e!=="object")return false;const x=e as SiteEvidence;return typeof x.sourceSha256==="string"&&/^[a-f0-9]{64}$/i.test(x.sourceSha256)&&Number.isInteger(x.pageIndex)&&x.pageIndex>=0&&(x.registration==="matched_dwelling_outline_review"&&x.dwellingPageIndex===undefined||x.registration==="matched_named_metric_controls_review"&&typeof x.dwellingPageIndex==="number"&&Number.isInteger(x.dwellingPageIndex)&&x.dwellingPageIndex>=0&&x.pageIndex!==x.dwellingPageIndex)&&x.status==="review_only";}
+export function importSiteBoundary(raw:unknown,expectedSha:string):SiteBounds{
+ if(!raw||typeof raw!=="object")throw Error("Invalid site boundary record");const r=raw as SiteEvidence&{verticesXZ:SitePoint[]};
+ if(!validSiteEvidence(r)||r.sourceSha256.toLowerCase()!==expectedSha.toLowerCase()||!Array.isArray(r.verticesXZ)||r.verticesXZ.length<3||r.verticesXZ.length>100||!r.verticesXZ.every(p=>Array.isArray(p)&&p.length===2&&p.every(n=>typeof n==="number"&&Number.isFinite(n))))throw Error("Boundary source or registration does not match this drawing");
+ const p=r.verticesXZ.map(v=>[...v] as SitePoint),b:SiteBounds={minX:Math.min(...p.map(v=>v[0])),maxX:Math.max(...p.map(v=>v[0])),minZ:Math.min(...p.map(v=>v[1])),maxZ:Math.max(...p.map(v=>v[1])),verticesXZ:p,evidence:{sourceSha256:r.sourceSha256,pageIndex:r.pageIndex,dwellingPageIndex:r.dwellingPageIndex,registration:r.registration,status:r.status}};
+ if(!validSiteBounds(b))throw Error("Invalid or intersecting property polygon");return b;
+}
+
 export const FENCE_STYLES:readonly FenceStyle[]=["timber","colorbond","block","rendered"];
 export const DEFAULT_FENCE:FenceSettings={style:"colorbond",heightM:1.8,color:"#626c68"};
-export function validSiteBounds(b:SiteBounds){return [b.minX,b.maxX,b.minZ,b.maxZ].every(n=>Number.isFinite(n)&&Math.abs(n)<=10000)&&b.maxX-b.minX>=.5&&b.maxZ-b.minZ>=.5&&b.maxX-b.minX<=200&&b.maxZ-b.minZ<=200;}
+export function validSiteBounds(b:SiteBounds){
+ if(!b||![b.minX,b.maxX,b.minZ,b.maxZ].every(n=>Number.isFinite(n)&&Math.abs(n)<=10000)||b.maxX-b.minX<.5||b.maxZ-b.minZ<.5||b.maxX-b.minX>1000||b.maxZ-b.minZ>1000)return false;
+ if(b.evidence!==undefined&&(!b.verticesXZ||!validSiteEvidence(b.evidence)))return false;
+ if(b.verticesXZ===undefined)return true;
+ const p=b.verticesXZ;if(!Array.isArray(p)||p.length<3||p.length>100||!p.every(v=>Array.isArray(v)&&v.length===2&&v.every(n=>Number.isFinite(n)&&Math.abs(n)<=10000)))return false;
+ if(Math.abs(Math.min(...p.map(v=>v[0]))-b.minX)>1e-6||Math.abs(Math.max(...p.map(v=>v[0]))-b.maxX)>1e-6||Math.abs(Math.min(...p.map(v=>v[1]))-b.minZ)>1e-6||Math.abs(Math.max(...p.map(v=>v[1]))-b.maxZ)>1e-6)return false;
+ for(let i=0;i<p.length;i++){for(let j=i+1;j<p.length;j++){if(Math.hypot(p[i][0]-p[j][0],p[i][1]-p[j][1])<.1)return false;if(j===i+1||(i===0&&j===p.length-1))continue;if(intersects(p[i],p[(i+1)%p.length],p[j],p[(j+1)%p.length]))return false;}}
+ return siteArea(b)>=1;
+}
 export function validFence(s:FenceSettings){return FENCE_STYLES.includes(s.style)&&Number.isFinite(s.heightM)&&s.heightM>=.6&&s.heightM<=3&&/^#[0-9a-f]{6}$/i.test(s.color);}
 export function fenceTexture(style:FenceStyle){
  const size=64,data=new Uint8Array(size*size*4);
@@ -17,7 +41,7 @@ export function fenceTexture(style:FenceStyle){
  }
  const t=new THREE.DataTexture(data,size,size);t.colorSpace=THREE.SRGBColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.magFilter=THREE.LinearFilter;t.minFilter=THREE.LinearMipmapLinearFilter;t.generateMipmaps=true;t.needsUpdate=true;return t;
 }
-/** Presentation only, four surfaces, no collision or construction quantities. */
+/** Presentation only, one surface per boundary edge, no collision or construction quantities. */
 export function createSiteFence(scene:THREE.Scene){
  const group=new THREE.Group();group.name="Visual property fence";scene.add(group);let key="";
  const material=new THREE.MeshStandardMaterial({roughness:.92,side:THREE.DoubleSide});let texture:THREE.DataTexture|null=null;
@@ -25,9 +49,8 @@ export function createSiteFence(scene:THREE.Scene){
  function update(bounds:SiteBounds|null,settings:FenceSettings,visible:boolean){
   group.visible=!!bounds&&visible&&validSiteBounds(bounds)&&validFence(settings);if(!group.visible||!bounds)return;
   const next=JSON.stringify([bounds,settings]);if(next===key)return;key=next;clear();texture?.dispose();texture=fenceTexture(settings.style);material.map=texture;material.color.set(settings.color);material.needsUpdate=true;
-  const {minX,maxX,minZ,maxZ}=bounds,h=settings.heightM;
-  const corners=[[minX,minZ],[maxX,minZ],[maxX,maxZ],[minX,maxZ]];
-  for(let i=0;i<4;i++){const a=corners[i],b=corners[(i+1)%4],length=Math.hypot(b[0]-a[0],b[1]-a[1]);
+  const h=settings.heightM,corners=siteCorners(bounds);
+  for(let i=0;i<corners.length;i++){const a=corners[i],b=corners[(i+1)%corners.length],length=Math.hypot(b[0]-a[0],b[1]-a[1]);
    const g=new THREE.PlaneGeometry(length,h);const uv=g.getAttribute("uv");for(let j=0;j<uv.count;j++)uv.setXY(j,uv.getX(j)*length,uv.getY(j)*h);uv.needsUpdate=true;
    const m=new THREE.Mesh(g,material);m.position.set((a[0]+b[0])/2,h/2,(a[1]+b[1])/2);m.rotation.y=-Math.atan2(b[1]-a[1],b[0]-a[0]);group.add(m);
   }
