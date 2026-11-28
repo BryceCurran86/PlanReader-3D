@@ -201,6 +201,7 @@ export function App() {
       return;
     }
     setManifest(result);
+    setSiteStore(result.siteBoundary!==undefined?{scene:result,bounds:importSiteBoundary(result.siteBoundary,result.scope.sourceSha256),fence:DEFAULT_FENCE}:null);
     setAuthenticatedSource(origin === "workspace");
     setDemoScene(origin === "demo" ? result : null);
     setStarterScene(origin==="starter"?result:null);
@@ -839,7 +840,7 @@ export function App() {
           </details>
           <details className="footprint-tools"><summary>Property boundary &amp; visual fence</summary>
             <label>Import registered site boundary JSON <input type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";if(file)void importBoundaryFile(file);}}/></label>
-            {siteBounds?.evidence&&<p>Source-matched review candidate · site page {siteBounds.evidence.pageIndex+1} · dwelling page {siteBounds.evidence.dwellingPageIndex+1}. Not a verified cadastral survey.</p>}
+            {siteBounds?.evidence&&<p>Source-matched review candidate · site page {siteBounds.evidence.pageIndex+1}{siteBounds.evidence.dwellingPageIndex!==undefined?` · dwelling page ${siteBounds.evidence.dwellingPageIndex+1}`:" · graphical dwelling match"}. Not a verified cadastral survey.</p>}
             <p>Manual site outline only, not a verified survey. Coordinates are model metres; the land does not resize with the dwelling.</p>
             {!siteBounds?<button type="button" disabled={!baseFootprint} onClick={()=>{if(baseFootprint)editSite({minX:baseFootprint.minX-3,maxX:baseFootprint.maxX+3,minZ:baseFootprint.minZ-3,maxZ:baseFootprint.maxZ+3});}}>Create illustrative boundary (3 m around building)</button>:<>
               {!siteBounds.verticesXZ&&([["minX","Left boundary X"],["maxX","Right boundary X"],["minZ","Front boundary Z"],["maxZ","Rear boundary Z"]] as const).map(([key,label])=><label key={key}>{label} (m)<input type="number" step=".1" key={siteBounds[key]} defaultValue={siteBounds[key]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;editSite({...siteBounds,[key]:n});}}/></label>)}

@@ -2,7 +2,7 @@ import * as THREE from "three";
 export type FenceStyle="timber"|"colorbond"|"block"|"rendered";
 export type FenceSettings={style:FenceStyle;heightM:number;color:string};
 export type SitePoint=[number,number];
-export type SiteEvidence={sourceSha256:string;pageIndex:number;dwellingPageIndex:number;registration:"matched_named_metric_controls_review";status:"review_only"};
+export type SiteEvidence={sourceSha256:string;pageIndex:number;dwellingPageIndex?:number;registration:"matched_named_metric_controls_review"|"matched_dwelling_outline_review";status:"review_only"};
 export type SiteBounds={minX:number;maxX:number;minZ:number;maxZ:number;verticesXZ?:SitePoint[];evidence?:SiteEvidence};
 export function siteCorners(b:SiteBounds):SitePoint[]{return b.verticesXZ??[[b.minX,b.minZ],[b.maxX,b.minZ],[b.maxX,b.maxZ],[b.minX,b.maxZ]];}
 export function siteArea(b:SiteBounds){const p=siteCorners(b);return Math.abs(p.reduce((sum,a,i)=>{const q=p[(i+1)%p.length];return sum+a[0]*q[1]-q[0]*a[1];},0))/2;}
@@ -10,7 +10,7 @@ export function sitePerimeter(b:SiteBounds){const p=siteCorners(b);return p.redu
 const cross=(a:SitePoint,b:SitePoint,c:SitePoint)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
 const on=(a:SitePoint,b:SitePoint,p:SitePoint)=>Math.abs(cross(a,b,p))<1e-8&&p[0]>=Math.min(a[0],b[0])-1e-8&&p[0]<=Math.max(a[0],b[0])+1e-8&&p[1]>=Math.min(a[1],b[1])-1e-8&&p[1]<=Math.max(a[1],b[1])+1e-8;
 function intersects(a:SitePoint,b:SitePoint,c:SitePoint,d:SitePoint){return cross(a,b,c)*cross(a,b,d)<0&&cross(c,d,a)*cross(c,d,b)<0||on(a,b,c)||on(a,b,d)||on(c,d,a)||on(c,d,b);}
-export function validSiteEvidence(e:unknown):e is SiteEvidence{if(!e||typeof e!=="object")return false;const x=e as SiteEvidence;return typeof x.sourceSha256==="string"&&/^[a-f0-9]{64}$/i.test(x.sourceSha256)&&Number.isInteger(x.pageIndex)&&x.pageIndex>=0&&Number.isInteger(x.dwellingPageIndex)&&x.dwellingPageIndex>=0&&x.pageIndex!==x.dwellingPageIndex&&x.registration==="matched_named_metric_controls_review"&&x.status==="review_only";}
+export function validSiteEvidence(e:unknown):e is SiteEvidence{if(!e||typeof e!=="object")return false;const x=e as SiteEvidence;return typeof x.sourceSha256==="string"&&/^[a-f0-9]{64}$/i.test(x.sourceSha256)&&Number.isInteger(x.pageIndex)&&x.pageIndex>=0&&(x.registration==="matched_dwelling_outline_review"&&x.dwellingPageIndex===undefined||x.registration==="matched_named_metric_controls_review"&&typeof x.dwellingPageIndex==="number"&&Number.isInteger(x.dwellingPageIndex)&&x.dwellingPageIndex>=0&&x.pageIndex!==x.dwellingPageIndex)&&x.status==="review_only";}
 export function importSiteBoundary(raw:unknown,expectedSha:string):SiteBounds{
  if(!raw||typeof raw!=="object")throw Error("Invalid site boundary record");const r=raw as SiteEvidence&{verticesXZ:SitePoint[]};
  if(!validSiteEvidence(r)||r.sourceSha256.toLowerCase()!==expectedSha.toLowerCase()||!Array.isArray(r.verticesXZ)||r.verticesXZ.length<3||r.verticesXZ.length>100||!r.verticesXZ.every(p=>Array.isArray(p)&&p.length===2&&p.every(n=>typeof n==="number"&&Number.isFinite(n))))throw Error("Boundary source or registration does not match this drawing");
