@@ -47,6 +47,7 @@ import {starterManifest,starterBuild,starterBounds,STARTER_SHELL} from "./starte
 import {starterFurnishings} from "./starterFurnishings";
 import type {DraftPickKind} from "./buildScene";
 import type {ShellSettings} from "./connectedDraftShell";
+import {DEFAULT_ROOF_OPTIONS,validRoofOptions} from "./roofPresentation";
 import { PcVr2SetupPanel } from "./PcVr2SetupPanel";
 import type { PcVrSessionReport } from "./PcVr2SetupPanel";
 import { freshReviewNotes } from "./reviewNotes";
@@ -884,6 +885,7 @@ export function App() {
             <label>Roof pitch (degrees) <input type="number" min="5" max="60" step=".5" value={shellSettings.pitchDeg} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=5&&n<=60)setShellStore({scene:manifest,settings:{...shellSettings,pitchDeg:n}});}}/></label>
             {shellSettings.roof==="gable"&&<><label>Fixed ridge direction<input type="checkbox" checked={shellSettings.ridgeDeg!==undefined} onChange={e=>setShellStore({scene:manifest,settings:{...shellSettings,ridgeDeg:e.currentTarget.checked?0:undefined}})}/></label>
             {shellSettings.ridgeDeg!==undefined&&<label>Ridge angle (degrees, +X toward +Z)<input type="number" min="0" max="360" step="1" value={shellSettings.ridgeDeg} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=0&&n<=360)setShellStore({scene:manifest,settings:{...shellSettings,ridgeDeg:n}});}}/></label>}</>}
+            {(["overhangM","fasciaM","gutterWidthM","gutterDepthM"] as const).map((field,i)=><label key={field}>{["Roof overhang","Fascia height","Gutter width","Gutter depth"][i]} (mm)<input type="number" min={i===0?50:i===3?50:75} max={[1200,350,300,250][i]} step="10" value={Math.round((shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS)[field]*1000)} onChange={e=>{const options={...(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS),[field]:e.currentTarget.valueAsNumber/1000};if(validRoofOptions(options))setShellStore({scene:manifest,settings:{...shellSettings,roofOptions:options}});}}/></label>)}
             <label>Concrete slab <input type="checkbox" checked={shellSettings.slabEnabled??shellSettings.roof!=="off"} onChange={e=>changeSlab(e.currentTarget.checked?shellSettings.slabMm:0)}/></label>
             <label>Slab thickness (mm) <input type="number" min="50" max="600" step="10" value={shellSettings.slabMm} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=50&&n<=600)changeSlab(n);}}/></label>
             {shell?<p>{shell.floorM2.toFixed(2)} m² slab/ceiling · {shell.roofM2.toFixed(2)} m² roof · {shell.slabM3.toFixed(2)} m³ nominal slab. Excludes structural design and overhangs.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: resolve the exterior outline and wall heights.</p>:null}
@@ -915,7 +917,7 @@ export function App() {
                 mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory} onDone={cancelTool}
                 moveMode={canMoveSource ? moveMode : "inspect"} wallMoveState={activeWallMoves} onMoveDelta={handleMoveDelta}
                 addedWallSketch={activeAddedWallSketch} addedWallSketches={activeBatchSketches}
-                buildState={buildState} buildLevel={buildLevel} buildSizes={buildSizes} stage={stage} onStage={onStage} liningBoard={liningBoard} onLiningBoard={setLiningBoard} layers={layers} onLayers={setLayers} allDimensions={allDimensions} onAllDimensions={setAllDimensions} shell={shell} slabMm={(shellSettings.slabEnabled??shellSettings.roof!=="off")?shellSettings.slabMm:0} onSlab={changeSlab}
+                buildState={buildState} buildLevel={buildLevel} buildSizes={buildSizes} stage={stage} onStage={onStage} liningBoard={liningBoard} onLiningBoard={setLiningBoard} layers={layers} onLayers={setLayers} allDimensions={allDimensions} onAllDimensions={setAllDimensions} shell={shell} shellSettings={shellSettings} onShellSettings={next=>{if(next.roofOptions&&!validRoofOptions(next.roofOptions))return;if(manifest)setShellStore({scene:manifest,settings:next});}} slabMm={(shellSettings.slabEnabled??shellSettings.roof!=="off")?shellSettings.slabMm:0} onSlab={changeSlab}
                 footprint={{ box: activeFootprint, projection, enabled: resizeEnabled, hint: scopedResize?.hint ?? "",
                   onToggle: toggleFootprint, onResize: resizeFootprint, onReset: resetFootprint }}
                 onBuildAction={onBuildAction} onBuildHint={setBuildHint} onBuildSizes={setBuildSizes} toolFeedback={toolMessage} onToolMessage={setToolMessage}
