@@ -8,6 +8,7 @@ quantities.
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import hashlib
 import json
@@ -799,6 +800,107 @@ def associate_outlined_captions_to_viewports_shadow(
         unassigned_caption_texts=tuple(unassigned),
         rejected_cross_reference_texts=tuple(all_xrefs),
         reason_codes=sheet_reasons,
+    )
+
+
+def extract_interior_vector_drawing_islands_shadow(
+    page: Any,
+    *,
+    page_index: int,
+    cell_size_pts: float = 10.0,
+    border_margin_pts: float = 28.0,
+    right_border_fraction: float = 0.82,
+    min_island_width_pts: float = 100.0,
+    min_island_height_pts: float = 80.0,
+    min_island_area_fraction: float = 0.03,
+    max_island_area_fraction: float = 0.85,
+) -> tuple[OutlinedViewportRegionSpec, ...]:
+    """Propose geometry-derived interior drawing islands on unframed vector sheets.
+
+    Strictly shadow-only diagnostic/proposer (never a producer-owned
+    ``SegmentedViewport`` seal). Uses true ``page.get_drawings()`` ink clusters
+    separated by whitespace gutters rather than artificial fixed page grids,
+    excluding outer sheet borders and sheet-wide frames.
+    """
+    w = float(page.rect.width)
+    h = float(page.rect.height)
+    mx0 = max(0.0, float(border_margin_pts))
+    my0 = max(0.0, float(border_margin_pts))
+    mx1 = min(w, w * float(right_border_fraction))
+    my1 = max(my0, h - float(border_margin_pts))
+    bw = mx1 - mx0
+    bh = my1 - my0
+    if bw <= 1.0 or bh <= 1.0 or cell_size_pts <= 0.0:
+        return ()
+
+    nx = int(bw / cell_size_pts) + 1
+    ny = int(bh / cell_size_pts) + 1
+    occ: set[tuple[int, int]] = set()
+    for d in (page.get_drawings() or ()):
+        r = d.get("rect")
+        if r is None:
+            continue
+        x0, y0, x1, y1 = float(r.x0), float(r.y0), float(r.x1), float(r.y1)
+        if x1 <= mx0 or y1 <= my0 or x0 >= mx1 or y0 >= my1:
+            continue
+        if (x1 - x0) > bw * 0.75 or (y1 - y0) > bh * 0.75:
+            continue
+        gx0 = max(0, int((max(mx0, x0) - mx0) / cell_size_pts))
+        gx1 = min(nx - 1, int((min(mx1, x1) - mx0) / cell_size_pts))
+        gy0 = max(0, int((max(my0, y0) - my0) / cell_size_pts))
+        gy1 = min(ny - 1, int((min(my1, y1) - my0) / cell_size_pts))
+        for gx in range(gx0, gx1 + 1):
+            for gy in range(gy0, gy1 + 1):
+                occ.add((gx, gy))
+
+    visited: set[tuple[int, int]] = set()
+    body_area = bw * bh
+    raw_boxes: list[tuple[float, float, float, float]] = []
+    for pt in sorted(occ):
+        if pt in visited:
+            continue
+        q: deque[tuple[int, int]] = deque([pt])
+        visited.add(pt)
+        minx = maxx = pt[0]
+        miny = maxy = pt[1]
+        while q:
+            cx, cy = q.popleft()
+            if cx < minx:
+                minx = cx
+            if cx > maxx:
+                maxx = cx
+            if cy < miny:
+                miny = cy
+            if cy > maxy:
+                maxy = cy
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    nb = (cx + dx, cy + dy)
+                    if nb in occ and nb not in visited:
+                        visited.add(nb)
+                        q.append(nb)
+        rx0 = mx0 + minx * cell_size_pts
+        ry0 = my0 + miny * cell_size_pts
+        rx1 = min(mx1, mx0 + (maxx + 1) * cell_size_pts)
+        ry1 = min(my1, my0 + (maxy + 1) * cell_size_pts)
+        rw = rx1 - rx0
+        rh = ry1 - ry0
+        area_frac = (rw * rh) / body_area
+        if (
+            rw >= min_island_width_pts
+            and rh >= min_island_height_pts
+            and min_island_area_fraction <= area_frac <= max_island_area_fraction
+        ):
+            raw_boxes.append((round(rx0, 2), round(ry0, 2), round(rx1, 2), round(ry1, 2)))
+
+    raw_boxes.sort(key=lambda b: (b[1], b[0]))
+    return tuple(
+        OutlinedViewportRegionSpec(
+            viewport_id=f"vector_island_p{page_index + 1}_{idx + 1}",
+            page_index=page_index,
+            bbox_pdf_pts=box,
+        )
+        for idx, box in enumerate(raw_boxes)
     )
 
 

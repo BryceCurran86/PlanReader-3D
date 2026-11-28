@@ -469,3 +469,30 @@ def test_a06_segmented_viewport_bridge_rejects_unsealed_and_accepts_producer_own
             assert ok.commercial_projection_allowed is False
     finally:
         doc.close()
+
+
+def test_a06_interior_vector_drawing_islands_excludes_sheet_border_and_separates_views() -> None:
+    import fitz
+    from pb_source_vector_outlined_text_ocr_shadow import (
+        extract_interior_vector_drawing_islands_shadow,
+    )
+
+    doc = fitz.open()
+    try:
+        p = doc.new_page(width=1000, height=700)
+        # Sheet-wide outer border (must be excluded)
+        p.draw_rect(fitz.Rect(10, 10, 990, 690), color=(0, 0, 0), width=1.0)
+        # Left interior view cluster (200x180)
+        p.draw_rect(fitz.Rect(60, 80, 260, 260), color=(0, 0, 0), width=1.0)
+        # Right interior view cluster (220x200), separated by wide whitespace gutter
+        p.draw_rect(fitz.Rect(420, 320, 640, 520), color=(0, 0, 0), width=1.0)
+
+        islands = extract_interior_vector_drawing_islands_shadow(doc[0], page_index=0)
+        assert len(islands) == 2
+        assert islands[0].viewport_id == "vector_island_p1_1"
+        assert islands[1].viewport_id == "vector_island_p1_2"
+        # First island covers left cluster, second covers right cluster
+        assert islands[0].bbox_pdf_pts[2] < 320.0
+        assert islands[1].bbox_pdf_pts[0] > 380.0
+    finally:
+        doc.close()
