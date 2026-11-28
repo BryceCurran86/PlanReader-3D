@@ -3235,11 +3235,14 @@ def _bounded_wall_equivalence(equivalence, identities, records, source_bytes, pa
     """Default off (MAX 7240613240): release ambiguity-only abstentions owned by one painted wall body."""
     from pb_bounded_wall_equivalence_shadow import release_bounded_equivalence, source_wall_bodies
     from pb_floor_grid_linework_shadow import floor_grid_lattices, grid_only_wall_ids
+    from pb_stacked_band_wall_body_shadow import combine_wall_bodies, stacked_band_wall_bodies
 
     with fitz.open(stream=source_bytes, filetype="pdf") as document:
         drawings = document[int(page_id) - 1].get_drawings()
+    # Paired-stroke and filled bodies, with lined or insulated walls drawn as stacked bands (MAX 7241647457).
+    bodies = combine_wall_bodies(source_wall_bodies(drawings), stacked_band_wall_bodies(drawings))
     released, _counts, _ids = release_bounded_equivalence(
-        identities, equivalence, source_wall_bodies(drawings),
+        identities, equivalence, bodies,
         typed_non_wall_ids=grid_only_wall_ids(records, floor_grid_lattices(drawings)))
     return released
 
