@@ -43,3 +43,13 @@ Test sweep (28 Nov, `b3a65ed10`): the 75 test files behind R09–R25 (footprint,
 doors, window and opening census, jamb caps, holes, finished faces, hardening, closures): 2,659 passed, 38 skipped, 5
 failures that are this Windows machine's environment, in code unchanged on this branch (2 want an original at its
 repository path, 3 need symlink rights or Linux file behaviour).
+
+## 29 Nov (MAX 7241230504, 7241647457): added slices, all default off
+| slice | commit | state | evidence | remaining delta |
+| --- | --- | --- | --- | --- |
+| Bounded wall equivalence + component-conflict release | `b093608a0`, `20001340a` | validation | Published page walls Maryborough 489 → 583, 3Laurel 203 → 210, Lot16 60 → 89; hosts, rooms, firm quantities identical | Office/Cold Room/Freezer edges: direct unowned competitors |
+| Floor-grid cell veto | `823a4ef90`, `0dd593c6d` | validation | Withholds 241 Maryborough and 81 3Laurel tile-cell rooms, 0 Lot16; firm values unchanged; SALES, BATH and WC labels lose their tile cell; BATH/WC have real rings in the ring builder, SALES is open floor | promotion is MAX's |
+| #4821 doorway jambs | `3f47400c4` | release | two blobs identical to the donor; MAX closed #4821 | none |
+| Flank snap end tolerance (raster mixed-scope host) | `10ed90e5f` | validation | Lot16 recovery composition 18 → 20 bound, no host lost; firm 9 identical; 3Laurel identical | a six-edge flank chain with a short jog; a 5.8 pt stubby flank the detector misses |
+| Lined/insulated walls as stacked bands | `2f1bbdec7` | validation | 35 tests, 20 mutants; originals: hosts, rooms, firm identical, published page walls Maryborough 579, 3Laurel 212, Lot16 93; ring-edge candidates without a body 40 → 13 (offline) | no ring edge published: direct unowned competitor lines (fill edges, grey/green ink) |
+| 3Laurel one-sided host searches (57) | measurement only | validation (negative) | 19 walls end within 2.5 pt, 27 have none beyond the jamb; native end tolerance gives no new host, 48 searches become equivalence conflicts | corner openings and equivalence, not end tolerance |

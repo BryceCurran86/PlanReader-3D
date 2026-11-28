@@ -30,6 +30,11 @@ filled-shape outlines, door leaf, combining rules and order independence, no mut
 pooled bodies.
 20 single-line mutants caught.
 
+## Originals (head `2f1bbdec7`, option on vs off)
+Openings, hosted openings, host walls, rooms and firm quantities identical on all three plan sheets; no published wall
+removed. Published page walls (earlier bounded rule → with stacked bodies): Maryborough 583 → 579, 3Laurel 210 → 212,
+Lot16 89 → 93. No Office, Cold Room or Freezer edge is published yet.
+
 ## Limits
 - A long white box meeting the wall network (a counter or bench drawn like a panel) is indistinguishable from a wall.
 - Walls drawn with grey face lines, or white walls on a tinted background without strokes, are not recognised.
