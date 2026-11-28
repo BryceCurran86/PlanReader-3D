@@ -11,11 +11,13 @@ These are doors at the end of a wall against a cross wall: the missing side is n
 the cross wall.
 
 ## Built (approved by MAX 7244721804 and the owner; `native_corner_jamb_shadow=True`, default off)
-A native corner host: two faces of one wall on one side (the existing role rule), plus exactly one painted or checked
-cross-wall body spanning the full opening band at the other jamb; the host is the present wall, the cross body recorded
-as the closing jamb. Any second cross body, a partial span, an unpainted line, or a raster leg keeps the opening
-unhosted. Tests: corner positives, cross walls that stop short, two cross walls, a window against a pilaster, rotations,
-order, no change with the option off.
+A native corner candidate: exactly one side has host faces (the existing role rule and equivalence), and they are one
+face pair at the opening thickness; the other jamb has exactly one near face on the jamb and one far face 1.2 to 14 pt
+beyond it, both crossing the whole opening band (within the snap tolerance); nothing runs through the aperture, no
+second wall crosses it, and all four faces use their own source primitives. It works from source-owned wall candidates,
+not from painted bodies (an earlier draft of this note said otherwise). Tests: corner positives (rotated, mirrored,
+reordered), both sides occupied, one face, wrong spacing, off-centre, two face pairs, cross walls partial, beside or too
+thick, two far faces, lines on the jamb, walls through or across the aperture, shared or missing source primitives.
 
 ## Boundaries
 The producer only records candidates beside its unchanged binding results (`corner_jamb_candidates()`): no host,
