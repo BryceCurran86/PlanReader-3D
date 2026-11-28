@@ -27,7 +27,27 @@ export type ItemHit = {
   roofEdgeKey?: string;
   anchor?: { kind: "wall"; offsetM: number } | { kind: "ceiling"; xFraction: number; zFraction: number };
 };
-export type PlacedItem = ItemHit & { id: string; itemId: string; turn: number };
+export type CabinetOptions={widthM:number;heightM:number;depthM:number;front:"flat"|"shaker"|"fluted";handle:"bar"|"knob"|"none";frontColor:number;handleColor:number;topColor:number};
+export type PlacedItem = ItemHit & { id: string; itemId: string; turn: number;cabinet?:CabinetOptions };
+export function cabinetOptions(entry:PlacedItem):CabinetOptions|null{
+ const v=getCatalogueItem(entry.itemId)?.visual;if(v?.kind!=="fixture"||!["cabinet","vanity","bench"].includes(v.shape))return null;
+ return entry.cabinet??{widthM:v.widthM,heightM:v.heightM,depthM:v.depthM,front:"flat",handle:"bar",frontColor:v.color,handleColor:0x2d3337,topColor:0xf0ece2};
+}
+export function validCabinetOptions(o:CabinetOptions){return !!o&&[o.widthM,o.heightM,o.depthM].every(Number.isFinite)&&o.widthM>=.25&&o.widthM<=3&&o.heightM>=.35&&o.heightM<=2.5&&o.depthM>=.25&&o.depthM<=1.2&&["flat","shaker","fluted"].includes(o.front)&&["bar","knob","none"].includes(o.handle)&&[o.frontColor,o.handleColor,o.topColor].every(c=>Number.isInteger(c)&&c>=0&&c<=0xffffff);}
+export function editCabinet(draft:ItemDraft,sourceKey:string,id:string,patch:Partial<CabinetOptions>,walls:readonly WallVisual[]):{draft:ItemDraft;reason:string}{
+ const reject=(reason:string)=>({draft,reason});const old=draft.items.find(p=>p.id===id);if(!old||draft.sourceKey!==sourceKey||!canEditFloorFixture(old))return reject("Select a local cabinet.");
+ const prior=cabinetOptions(old);if(!prior)return reject("Select a cabinet, vanity or island.");
+ const options={...prior,...patch};if(!validCabinetOptions(options))return reject("Cabinet dimensions or finishes outside design limits.");
+ if(JSON.stringify(prior)===JSON.stringify(options))return reject("Cabinet unchanged.");
+ if(draft.items.some(p=>p.hostId===worktopId(id))&&(options.widthM!==prior.widthM||options.heightM!==prior.heightM||options.depthM!==prior.depthM))return reject("Remove attached worktop fittings before resizing this cabinet.");
+ const peers=walls.filter(w=>w.levelId===old.hostId.slice("draft-floor:".length)&&w.scopeKey===sourceKey);
+ const exterior=peers.filter(w=>profileDetails(w.assembly).role==="external");const ring=localOutline((exterior.length?exterior:peers) as import("./buildPlacement.ts").PlacedWall[]);
+ if(!ring)return reject("Close the local floor outline first.");
+ const next={...old,cabinet:options},r=fixtureRect(next)!;
+ for(const x of [r.left,r.right])for(const z of [r.front,r.back])if(!pointInsideLocalFloor([x,next.point[1],z],ring.points))return reject("Cabinet would extend beyond the floor.");
+ if((options.widthM!==prior.widthM||options.depthM!==prior.depthM)&&(peers.some(w=>crossesRect(w,r))||draft.items.some(p=>{if(p.id===id||p.hostId!==old.hostId)return false;const q=fixtureRect(p);return !!q&&r.left<q.right-.001&&r.right>q.left+.001&&r.front<q.back-.001&&r.back>q.front+.001;})))return reject("Cabinet would cross a wall or fitting.");
+ return {draft:checkpoint(draft,draft.items.map(p=>p===old?next:p)),reason:"Cabinet updated."};
+}
 export type ItemDraft = { sourceKey: string; items: PlacedItem[]; history: PlacedItem[][]; future?: PlacedItem[][] };
 export const emptyItemDraft = (sourceKey: string): ItemDraft => ({ sourceKey, items: [], history: [] });
 
@@ -338,7 +358,8 @@ export function canEditFloorFixture(entry:PlacedItem){
 type FixtureRect={left:number;right:number;front:number;back:number};
 function fixtureRect(entry:PlacedItem):FixtureRect|null{
  const v=getCatalogueItem(entry.itemId)?.visual;if(v?.kind!=="fixture")return null;
- const w=(entry.turn%2?v.depthM:v.widthM)/2,d=(entry.turn%2?v.widthM:v.depthM)/2;
+ const size=entry.cabinet??v;
+ const w=(entry.turn%2?size.depthM:size.widthM)/2,d=(entry.turn%2?size.widthM:size.depthM)/2;
  return {left:entry.point[0]-w,right:entry.point[0]+w,front:entry.point[2]-d,back:entry.point[2]+d};
 }
 function crossesRect(wall:WallVisual,r:FixtureRect){
