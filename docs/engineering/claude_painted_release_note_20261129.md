@@ -26,6 +26,12 @@ Two-line walls that are free-standing, open-ended or one of three evenly spaced 
 authenticates them. The thickness floor (1.6 pt) follows from the cluster distance, not from a drawing's values; it was
 added after seeing that hairline pairs 1.2 to 1.3 pt apart passed the clear-space test.
 
+## Originals (head `9714c1136`, option on vs off)
+Openings, hosted openings, host walls, rooms and firm quantities identical on all three plan sheets; no release doubles
+a wall body; the default path is unchanged. Published page walls (off → on; previous rule): Maryborough 489 → 497 (584),
+3Laurel 203 → 205 (212), Lot16 60 → 64 (93). Lot16: only the 4 freed walls change ID form. Maryborough room sides:
+Cold Room 1 of 4, Freezer 2 of 4, Office none.
+
 ## Authority boundaries
 Publication gate, default off; originals retention waits for the shared host after MAX's replay.
 
