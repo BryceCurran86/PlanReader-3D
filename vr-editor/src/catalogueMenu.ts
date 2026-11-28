@@ -32,6 +32,7 @@ export type ItemAction =
 type BrowseAction = { kind: "toggle" } | { kind: "groups" } | { kind: "category" | "page" | "group-page"; step: number }
   | { kind: "choose-group"; index: number };
 export type MenuAction =
+  | {area:"opening-component";frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted";hardware?:DoorHardwareFinish}
   | {area:"roof-edit";roof?:ShellSettings["roof"];pitch?:number;field?:"overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM";delta?:number;material?:RoofMaterial;color?:number}
   | {area:"context-edit";action:"wall"|"opening"|"move"|"stretch"|"slab"|"remove"|"install-door"|"install-window"}
   | {area:"finish";action:"group"|"page"|"apply"|"back"|"close"|"hardware";group?:CatalogueGroup;step?:number;itemId?:string;hardware?:DoorHardwareFinish}
@@ -128,6 +129,14 @@ export function buildMenuLayout(
     ({ area: "quest", action });
   if(quest?.finishContext){
     const c=quest.finishContext,group=quest.finishGroup;
+    if(c.component?.id.startsWith("opening-component:")){
+      const label=c.component.label;
+      if(label.includes("frame"))([["White",0xeeeae0],["Charcoal",0x363a3d],["Silver",0xaeb5bb],["Black",0x202224],["Timber tone",0xa67d52]] as const).forEach(([name,color],i)=>add(name,24+(i%2)*460,88+Math.floor(i/2)*74,440,64,{area:"opening-component",frameColor:color},{swatch:color}));
+      else if(label==="Window glass")(["clear","tinted","frosted"] as const).forEach((glassFinish,i)=>add(glassFinish,24+(i%2)*460,88+Math.floor(i/2)*74,440,64,{area:"opening-component",glassFinish}));
+      else if(label==="Door hardware")(["chrome","matte-black","brushed-brass","brushed-nickel"] as const).forEach((hardware,i)=>add(hardware,24+(i%2)*460,88+Math.floor(i/2)*74,440,64,{area:"opening-component",hardware}));
+      add("Close",24,330,900,64,{area:"finish",action:"close"});
+      return {buttons,title:label,width:936,height:430,note:"Edit this opening component independently."};
+    }
     const part=c.component&&roofPartOptions(c.component.id),settings=quest.shellSettings;
     if(part&&settings){
       const options=settings.roofOptions??DEFAULT_ROOF_OPTIONS;
