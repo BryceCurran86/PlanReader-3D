@@ -9,7 +9,7 @@ import type {FinishContext} from "./contextFinishes.ts";
 import {DEFAULT_ROOF_OPTIONS,roofPartOptions} from "./roofPresentation.ts";
 import type {RoofMaterial} from "./roofPresentation.ts";
 import type {ShellSettings} from "./connectedDraftShell.ts";
-import {canEditFloorFixture} from "./itemPlacement.ts";
+import {canEditFloorFixture,cabinetOptions} from "./itemPlacement.ts";
 import type {ItemHit,FixtureEdit,Vector} from "./itemPlacement.ts";
 import type {DoorHardwareFinish} from "./wallAdditionProtocol.ts";
 import { CONSTRUCTION_STAGES, stageDetails } from "./constructionStages.ts";
@@ -24,6 +24,7 @@ import type {ConstructionLayer,LayerOverrides} from "./constructionLayers.ts";
 import type {LiningBoard} from "./constructionLiningVisual.ts";
 
 export type ItemAction =
+  | {kind:"edit-cabinet";id:string;patch:Partial<import("./itemPlacement.ts").CabinetOptions>}
   | { kind: "choose"; itemId: string }
   | { kind:"apply-finish";itemId:string;hit:ItemHit;replaceId?:string }
   | {kind:"edit-fixture";id:string;edit:FixtureEdit;move?:{from:Vector;to:[number,number]}}
@@ -157,6 +158,20 @@ export function buildMenuLayout(
       if(part==="gutter"){dimension("Gutter width","gutterWidthM",.075,.30);dimension("Gutter depth","gutterDepthM",.05,.25);}
       add("Close",24,y,900,64,{area:"finish",action:"close"});
       return {buttons,title:contextTitle(c),width:936,height:y+100,sections:[{label:"MATERIAL / FINISH",y:74},{label:"GEOMETRY",y:260}],note:"Changes rebuild local design geometry. Dimensions are nominal, not structural certification."};
+    }
+    const cabinet=c.entry&&cabinetOptions(c.entry);
+    if(cabinet&&c.entry){
+      const id=c.entry.id;let y=88;
+      const edit=(label:string,patch:Partial<import("./itemPlacement.ts").CabinetOptions>,x:number,row:number)=>add(label,x,row,440,64,items({kind:"edit-cabinet",id,patch}));
+      for(const field of ["widthM","heightM","depthM"] as const){edit(field.slice(0,-1)+" −50 mm ("+Math.round(cabinet[field]*1000)+")",{[field]:cabinet[field]-.05},24,y);edit(field.slice(0,-1)+" +50 mm",{[field]:cabinet[field]+.05},484,y);y+=74;}
+      edit("Flat front",{front:"flat"},24,y);edit("Shaker front",{front:"shaker"},484,y);y+=74;
+      edit("Fluted front",{front:"fluted"},24,y);edit("Handleless",{handle:"none"},484,y);y+=74;
+      edit("Bar handle",{handle:"bar"},24,y);edit("Knob",{handle:"knob"},484,y);y+=74;
+      edit("White front",{frontColor:0xeeeae0},24,y);edit("Oak tone front",{frontColor:0xad8965},484,y);y+=74;
+      edit("Black hardware",{handleColor:0x252525},24,y);edit("Brass hardware",{handleColor:0xb99b63},484,y);y+=74;
+      edit("White benchtop",{topColor:0xf0ece2},24,y);edit("Dark benchtop",{topColor:0x424447},484,y);y+=74;
+      add("Close",24,y,900,64,{area:"finish",action:"close"});
+      return {buttons,title:contextTitle(c),width:936,height:y+100,note:"Edit this cabinet independently. Resize is checked against walls and fittings."};
     }
     const groups=contextGroups(c);
     const page=Math.max(0,quest.finishPage??0);
