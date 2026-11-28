@@ -34,7 +34,7 @@ import { roofEdges } from "./roofComponents";
 import { CATALOGUE_DRAG_TYPE, OPENING_DRAG_TYPE, CONSTRUCTION_STAGES, isLiningStage } from "./constructionStages";
 import {setLiningAppearance,LINING_BOARDS,makeShellCeilingLining} from "./constructionLiningVisual";
 import {nominalShellFraming} from "./constructionFrameVisual";
-import {roofPresentationParts,roofSkinAndGables} from "./roofPresentation";
+import {roofPresentationParts,roofSkinAndGables,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions} from "./roofPresentation";
 import {junctionBackingMesh} from "./constructionJunctionVisual";
 import {wallCornerJoins} from "./wallCornerJoin";
 import {corniceContactRuns,corniceMesh} from "./fineConstructionTrim";
@@ -86,7 +86,7 @@ import { drawReviewStamp, reviewStamp, safeCaptureSize } from "./reviewCapture";
 import type { CameraView, FocusTarget, InspectionSettings } from "./reviewInspection";
 import { sourceWallDimensions } from "./sourceDimensions";
 import {reviewDimensions} from "./vrDesignReview";
-import type {DraftShell} from "./connectedDraftShell";
+import type {DraftShell,ShellSettings} from "./connectedDraftShell";
 import {reviewOpeningCorners} from "./sourceOpeningReview";
 
 type Props = {
@@ -137,6 +137,8 @@ type Props = {
   onLayers:(layers:LayerOverrides)=>void;
   allDimensions:boolean;
   shell:DraftShell|null;
+  shellSettings:ShellSettings;
+  onShellSettings:(settings:ShellSettings)=>void;
   slabMm:number;
   onSlab:(mm:number)=>void;
   onAllDimensions:(value:boolean)=>void;
@@ -280,7 +282,7 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
@@ -307,8 +309,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
   addedWallsRef.current = addedWallSketches;
   const build = useRef({ buildState, buildLevel, buildSizes, onBuildAction, onBuildHint, onBuildSizes });
   build.current = { buildState, buildLevel, buildSizes, onBuildAction, onBuildHint, onBuildSizes };
-  const construction = useRef({ stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,slabMm,onSlab });
-  construction.current = { stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,slabMm,onSlab };
+  const construction = useRef({ stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab });
+  construction.current = { stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab };
   const resize = useRef(footprint);
   resize.current = footprint;
   const itemControls = useRef(catalogue);
@@ -535,7 +537,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         construction.current.stage, stageMenuOpen, {
           available: !!resize.current.box, enabled: resize.current.enabled, changed: !!resize.current.projection,
         }, interaction.current, {
-          simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,finishGroup,finishPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
+          simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,finishGroup,finishPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
            selectedWall: selectedDraftWall(), rotationPivot, connectedRotation, angleTools, feedback:interaction.current.toolFeedback, gridM: snapGrid, axis: snapAxis,
           nudgeM: nudgeStep, pinned: panelPinned, help: helpOpen, deleteArmed,
           compact: compactMenu, openingTools, openingIndex, numeric: numberPad,
@@ -552,6 +554,14 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     }
     function menuAction(choice: MenuAction) {
       reportTool("");
+      if(choice.area==="roof-edit"){
+        const current=construction.current.shellSettings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS;
+        const part=finishContext?.component&&roofPartOptions(finishContext.component.id);if(!part)return;
+        if(choice.roof){construction.current.onShellSettings({...current,roof:choice.roof});closeTools();return;}
+        if(choice.pitch!==undefined){construction.current.onShellSettings({...current,pitchDeg:Math.max(5,Math.min(60,current.pitchDeg+choice.pitch))});return;}
+        const next=choice.field&&choice.delta!==undefined?{...options,[choice.field]:Math.round((options[choice.field]+choice.delta)*1000)/1000}:choice.material&&choice.color!==undefined?{...options,materials:{...options.materials,[part]:{material:choice.material,color:choice.color}}}:options;
+        if(validRoofOptions(next))construction.current.onShellSettings({...current,roofOptions:next});return;
+      }
       if(choice.area==="context-edit"){
         if(!finishContext)return;
         const context=refreshFinishContext(finishContext,itemControls.current.items);
@@ -951,7 +961,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function refreshShell(){
       const next=construction.current.shell;
       const regions=subdivideFloorRegions(build.current.buildState.ceilings,build.current.buildState.walls);
-      const key=JSON.stringify([next,regions.map(c=>[c.proposalId,c.levelId,c.start,c.end])]);
+      const roofOptions=construction.current.shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;
+      const key=JSON.stringify([next,roofOptions,regions.map(c=>[c.proposalId,c.levelId,c.start,c.end])]);
       if(key!==shellGeometryKey){
         shellGeometryKey=key;currentShell=next;
         itemView.clear();shellFloorHosts=[];gardenBounds=null;
@@ -960,11 +971,11 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         for(const surface of next?.surfaces??[]){
           const split=surface.kind==="roof"?roofSkinAndGables(surface.vertices):null;
           const geometry=new THREE.BufferGeometry();geometry.setAttribute("position",new THREE.Float32BufferAttribute((split?.skin??surface.vertices).flat(),3));geometry.computeVertexNormals();
-          if(split?.gables.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(split.gables.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);registerShellComponent(m,next!.levelId+":gable","Gable ends");}
-          const material=new THREE.MeshStandardMaterial({color:surface.kind==="floor"?0xb4b1a8:surface.kind==="roof"?0x687783:0xf4f0e6,roughness:.85,side:THREE.DoubleSide});
+          if(split?.gables.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(split.gables.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofOptions.materials.gable?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);registerShellComponent(m,next!.levelId+":gable","Gable ends");}
+          const material=new THREE.MeshStandardMaterial({color:surface.kind==="floor"?0xb4b1a8:surface.kind==="roof"?(roofOptions.materials.roof?.color??0x687783):0xf4f0e6,roughness:.85,side:THREE.DoubleSide});
           physicalUV(geometry,surface.kind==="roof"?.3:.5,surface.kind==="roof"?1.4:.5);
           if(surface.kind==="floor"){const maps=details.get("concrete");material.color.setHex(0xc8c5bc);material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.0015;material.roughness=.87;}
-          if(surface.kind==="roof"){const maps=details.get("roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.003;material.roughness=.68;}
+          if(surface.kind==="roof"){const maps=details.get("roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.003;material.roughness=roofOptions.materials.roof?.material==="tile"?.9:.48;material.metalness=roofOptions.materials.roof?.material==="tile"?0:.25;}
           const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind=surface.kind;mesh.receiveShadow=true;mesh.castShadow=surface.kind!=="floor";shellGroup.add(mesh);
           if(next&&surface.kind==="roof")registerShellComponent(mesh,next.levelId+":roof","Roof surface");
           if(next&&surface.kind==="ceiling")registerShellComponent(mesh,next.levelId+":ceiling","Ceiling","ceiling");
@@ -973,9 +984,10 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         }
         if(next){
           for(const accessory of nominalShellFraming(next).children.slice())shellGroup.add(accessory);
-          for(const part of roofPresentationParts(next)){
+          for(const part of roofPresentationParts(next,roofOptions)){
             const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(part.vertices.flat(),3));g.computeVertexNormals();
-            physicalUV(g,.3,1.4);const material=new THREE.MeshStandardMaterial({color:part.kind==="skin"?0x687783:part.kind==="soffit"?0xe5e1d7:0x4c575c,roughness:part.kind==="soffit"?.88:.62,metalness:part.kind==="gutter"?.35:.05,side:THREE.DoubleSide});
+            physicalUV(g,.3,1.4);const material=new THREE.MeshStandardMaterial({color:roofOptions.materials[part.kind]?.color??(part.kind==="skin"?0x687783:part.kind==="soffit"?0xe5e1d7:0x4c575c),roughness:part.kind==="soffit"?.88:.62,metalness:part.kind==="gutter"?.35:.05,side:THREE.DoubleSide});
+            const choice=roofOptions.materials[part.kind];if(choice){material.roughness=choice.material==="timber"||choice.material==="tile"?.88:.45;material.metalness=choice.material==="steel"||choice.material==="aluminium"?.45:0;}
             if(part.kind==="skin"){const maps=details.get("roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.003;}
             const mesh=new THREE.Mesh(g,material);mesh.name="Architectural roof "+part.kind;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);registerShellComponent(mesh,next.levelId+":"+part.kind,part.kind==="skin"?"Roof overhang":part.kind==="soffit"?"Soffit":part.kind==="fascia"?"Fascia":"Gutters");
           }
