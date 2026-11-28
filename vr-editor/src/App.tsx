@@ -564,6 +564,13 @@ export function App() {
         setPlaced({scene:manifest,build:next});changeCatalogue(current=>({...current,draft:record.otherItems}));return;
       }
     }
+    if(action.kind==="split-local-wall"){
+      const hosted=catalogue?.draft.items.some(p=>p.hostId==="draft-wall:"+action.proposalId||p.hostId.startsWith("opening:")&&(()=>{try{return JSON.parse(p.hostId.slice(8))[0]===action.proposalId;}catch{return false;}})());
+      if(hosted){setToolMessage("Remove or relocate hosted finishes and fixtures before splitting this wall.");return;}
+      const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
+      if(next===buildState){setToolMessage("Cannot split here: keep clear of openings and wall endpoints.");return;}
+      setPlaced({scene:manifest,build:next});setLastEdit("draw");setDraftSelection(action.newId);setToolMessage("Wall split into independently editable sections.");return;
+    }
     if(action.kind==="adjust"||action.kind==="adjust-ceiling"){
       const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
       if(next===buildState){setToolMessage("Edit rejected: check wall connections, opening sizes or ceiling dimensions.");return;}
