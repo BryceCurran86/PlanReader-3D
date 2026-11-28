@@ -137,3 +137,16 @@ def test_enabling_again_is_harmless_once_the_policy_is_in_force():
     authority.enable_micro_gap_opposition_shadow()
     assert authority.micro_gap_findings()
     assert not any(r.status is Status.CORROBORATED for r in results)
+
+
+@pytest.mark.parametrize("gap,held", [(5.0, True), (40.0, False)], ids=["micro", "doorway"])
+def test_the_live_composition_accepts_the_option_twice_on_one_producer(gap, held):
+    source = SourceVisibilityProducer(producer_method="micro-compose", producer_version="1")
+    published = source.ingest_native_pdf_bytes(document_id="micro", source_bytes=_pdf(gap),
+                                               source_locator="memory://micro.pdf", page_ids=("1",))
+    for _round in range(2):  # the live claim composes one producer twice
+        composed = composition.compose_live_wall_opening_authority(
+            source_visibility_producer=source, revision_id=published.revision.revision_id, page_ids=("1",),
+            micro_gap_opening_opposition_shadow=True)
+    assert bool(composed.physical_opening_authority.micro_gap_findings()) is held
+    assert bool(composed.opening_bindings) is not held

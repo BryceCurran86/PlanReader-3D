@@ -217,6 +217,9 @@ def compose_live_wall_opening_authority(
     if published is None:
         raise ValueError(LIVE_WALL_OPENING_COMPOSITION_UNAVAILABLE)
 
+    if micro_gap_opening_opposition_shadow:
+        # Before the augmentation below, which already proves openings.
+        source_visibility_producer.physical_opening_authority().enable_micro_gap_opposition_shadow()
     published = source_visibility_producer.augment_with_raster_opening_primitives(
         revision_id,
         page_ids=selected_pages,
@@ -347,8 +350,6 @@ def compose_live_wall_opening_authority(
     physical_opening_authority = (
         source_visibility_producer.physical_opening_authority()
     )
-    if micro_gap_opening_opposition_shadow:
-        physical_opening_authority.enable_micro_gap_opposition_shadow()
     semantic_producer = (
         SemanticOpeningEnumerationProducer.from_source_visibility_producer(
             source_visibility_producer
