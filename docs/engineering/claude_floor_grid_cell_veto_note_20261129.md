@@ -20,9 +20,11 @@ or nothing to withhold returns the same composition; all withheld abstains; the 
 ## Original before/after (28–29 Nov, `823a4ef90`, three plan sheets)
 Withheld: Maryborough 241 of 683, 3Laurel 81 of 292, Lot16 0. Kept rooms, walls and openings identical; firm
 values unchanged. Labels withheld with their only tile cell: "SALES" (first plan), "BATH" and "WC" (second; an
-earlier report said WC only). Review (29 Nov, ring builder on the originals): the BATH and WC labels each have genuine
-wall-bounded candidate rings (tile share 0), so their rooms can be bound from the ring builder instead of a tile cell;
-"SALES" is open floor with only an abstained ring, so abstaining is correct.
+earlier report said WC only). Review (29 Nov, ring builder and report-only label-to-ring ownership on the originals): the floor-plan labels on tiled
+floors (one WC, two BATH) each have one candidate ring holding only that label (tile share 0), but the finish-face
+wall-support check finds 16%, 26% and 83% of their edges without wall evidence. So none is an authenticated room face
+yet; they stay candidates, correcting an earlier report that called them genuine wall-bounded rooms. "SALES" is open
+floor with only an abstained ring, so abstaining is correct.
 Gap found and fixed afterwards: the area bridge built entries for every face of a scope, so a withheld cell could
 still carry one; withheld faces now go to the bridge's `withheld_room_refs` (synthetic test; the originals were run
 before this fix, their firm values did not depend on any withheld face).

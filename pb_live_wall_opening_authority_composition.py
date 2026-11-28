@@ -165,6 +165,7 @@ def compose_live_wall_opening_authority(
     typed_negative_ink_promotion_guard: Optional[str] = None,
     bounded_wall_equivalence_shadow: bool = False,
     flank_snap_end_tolerance_shadow: bool = False,
+    flank_source_straight_shadow: bool = False,
 ) -> LiveWallOpeningAuthorityComposition:
     """Compose exact source-owned wall/opening host authority for source pages.
 
@@ -192,6 +193,8 @@ def compose_live_wall_opening_authority(
         raise TypeError("bounded wall equivalence shadow must be an explicit boolean")
     if type(flank_snap_end_tolerance_shadow) is not bool:
         raise TypeError("flank snap end tolerance shadow must be an explicit boolean")
+    if type(flank_source_straight_shadow) is not bool:
+        raise TypeError("flank source straight shadow must be an explicit boolean")
     if bounded_wall_equivalence_shadow and (
             source_revision_scope_shadow or typed_negative_ink_promotion_guard is not None):
         raise ValueError("bounded wall equivalence is not combined with another wall scope option")
@@ -417,6 +420,7 @@ def compose_live_wall_opening_authority(
         supplemental_wall_candidate_authority=supplemental_wall_authority,
         **({"source_fragment_roles_shadow": True} if source_fragment_roles_shadow else {}),
         **({"flank_snap_end_tolerance_shadow": True} if flank_snap_end_tolerance_shadow else {}),
+        **({"flank_source_straight_shadow": True} if flank_source_straight_shadow else {}),
         **({"reconcile_all_source_scopes_shadow": True}
            if source_visibility_producer._exact_g17_nomination_shadow else {}),
     )

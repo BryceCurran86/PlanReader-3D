@@ -146,3 +146,86 @@ def test_inputs_are_not_mutated(monkeypatch):
     before = ordinary[0].wall_candidate.centerline_pts
     _mixed(monkeypatch, ordinary, (_wall("r", LENGTH, LENGTH + 4.8),), **ON)
     assert ordinary[0].wall_candidate.centerline_pts == before
+
+
+JOG = {"flank_source_straight_shadow": True}
+
+
+def _jogged(name="jog", points=((0.1, -0.38), (6.4, -0.08), (21.6, -0.38), (60.1, -0.38), (62.6, -0.08), (78.6, -0.38)),
+            prims=("p1",), reasons=()):
+    """A right flank whose chain jogs 0.3 pt where endpoints snapped, like a raster wall line crossing junctions."""
+    pts = tuple((LENGTH + a, c) for a, c in points)
+    return SimpleNamespace(wall_candidate_id=name,
+                           wall_candidate=SimpleNamespace(centerline_pts=pts, is_curved=False, reason_codes=reasons),
+                           physical_identity=SimpleNamespace(candidate_identity_id="id_" + name,
+                                                             source_primitive_ids=prims))
+
+
+SOURCE = {"p1": (LENGTH + 0.1, -0.38, LENGTH + 78.6, -0.38)}
+
+
+def _straight_data(record, lines=SOURCE):
+    return host._source_straight_axis_data(record, _opening(), lines)
+
+
+def test_a_snap_jogged_chain_takes_its_straight_source_lines_offset():
+    assert host._candidate_axis_data(_jogged(), _opening()) is None  # today: one short jog leans too far
+    data = _straight_data(_jogged())
+    assert data == pytest.approx((LENGTH + 0.1, LENGTH + 78.6, -0.38))
+    assert host._host_roles_from_axis_data(data, _opening()) == ("right",)
+
+
+@pytest.mark.parametrize("record,lines", [
+    (_jogged(prims=("p1", "p2")), {**SOURCE, "p2": SOURCE["p1"]}),  # two source lines
+    (_jogged(), {}),  # no authenticated line
+    (_jogged(), {"p1": (LENGTH + 0.1, -0.38, LENGTH + 40.0, -0.38)}),  # the line does not cover the wall
+    (_jogged(), {"p1": (LENGTH + 30.0, -0.38, LENGTH + 78.6, -0.38)}),
+    (_jogged(), {"p1": (LENGTH + 0.1, -0.38, LENGTH + 78.6, 12.0)}),  # a leaning source line
+    (_jogged(points=((0.1, -0.38), (30.0, 2.4), (78.6, -0.38))), SOURCE),  # strays beyond snap distance
+    (_jogged(points=((0.1, -0.38), (40.0, -0.38), (20.0, -0.08), (78.6, -0.38))), SOURCE),  # folds back
+    (_jogged(reasons=("non_simple_chain_topology_fallback_ordering",)), SOURCE),
+], ids=["two_lines", "no_line", "short_end", "short_start", "leaning", "stray", "folds", "non_simple"])
+def test_look_alikes_get_no_source_straight_axis(record, lines):
+    assert _straight_data(record, lines) is None
+
+
+def test_the_combining_step_uses_the_source_line_only_with_the_option(monkeypatch):
+    left = _wall("left", -31.0, 0.0)
+    left.physical_identity.source_primitive_ids = ("pl",)
+    monkeypatch.setattr(host, "_authenticated_raster_source_lines", lambda *_: SOURCE)
+    record = SimpleNamespace(source_observation_ids=())
+    off, records_off = _mixed_with(monkeypatch, record, (_jogged(),), (left,))
+    assert records_off == ("left",) and not off.bands
+    on, records_on = _mixed_with(monkeypatch, record, (_jogged(),), (left,), **JOG)
+    assert records_on == ("jog", "left") and on.bands
+
+
+def _mixed_with(monkeypatch, record, ordinary, supplemental, **options):
+    seen = {}
+
+    def band(authority, opening_record, records, opening, equivalence, source_ids):
+        seen["records"] = tuple(r.wall_candidate_id for r in records)
+        if len(records) < 2:
+            return host._HostBandResolution(Status.CORROBORATED, (), ("raster_source_band_right_source_primitive_unmapped",))
+        return host._HostBandResolution(
+            Status.CORROBORATED, (SimpleNamespace(member_ids=tuple(r.wall_candidate_id for r in records)),))
+
+    monkeypatch.setattr(host, "resolve_physical_wall_equivalence", lambda identities: "equivalence")
+    monkeypatch.setattr(host, "_resolve_raster_source_band_host", band)
+    resolution = host._resolve_opening_local_mixed_scope_source_band(
+        None, record, _opening(), ordinary, supplemental, ("o",), ("s",), **options)
+    return resolution, seen.get("records")
+
+
+def test_source_straight_is_default_off_and_boolean_only():
+    for function in (host._resolve_opening_local_mixed_scope_source_band, host.OpeningHostBindingProducer.__init__,
+                     host.OpeningHostBindingProducer.from_authorities,
+                     composition.compose_live_wall_opening_authority):
+        assert inspect.signature(function).parameters["flank_source_straight_shadow"].default is False
+    with pytest.raises(TypeError, match="flank source straight"):
+        host._resolve_opening_local_mixed_scope_source_band(
+            None, None, _opening(), (), (), (), (), flank_source_straight_shadow=1)
+    with pytest.raises(TypeError, match="flank source straight"):
+        composition.compose_live_wall_opening_authority(
+            source_visibility_producer=object.__new__(composition.SourceVisibilityProducer),
+            revision_id="r", page_ids=("1",), flank_source_straight_shadow="yes")

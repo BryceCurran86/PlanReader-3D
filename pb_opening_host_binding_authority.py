@@ -22,6 +22,7 @@ geometry.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import pairwise
 import math
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence
@@ -520,6 +521,7 @@ class OpeningHostBindingProducer:
         source_fragment_roles_shadow: bool = False,
         reconcile_all_source_scopes_shadow: bool = False,
         flank_snap_end_tolerance_shadow: bool = False,
+        flank_source_straight_shadow: bool = False,
         _seal: object = None,
     ) -> None:
         if _seal is not _BINDING_PRODUCER_SEAL:
@@ -551,6 +553,9 @@ class OpeningHostBindingProducer:
         if type(flank_snap_end_tolerance_shadow) is not bool:
             raise TypeError("flank snap end tolerance shadow must be an explicit boolean")
         self._flank_snap_end_tolerance_shadow = flank_snap_end_tolerance_shadow
+        if type(flank_source_straight_shadow) is not bool:
+            raise TypeError("flank source straight shadow must be an explicit boolean")
+        self._flank_source_straight_shadow = flank_source_straight_shadow
         self._universe = host_wall_universe_authority
         self._supplemental_wall_authority = supplemental_wall_candidate_authority
         self._results: dict[_BindingKey, OpeningHostBindingResult] = {}
@@ -574,6 +579,7 @@ class OpeningHostBindingProducer:
         source_fragment_roles_shadow: bool = False,
         reconcile_all_source_scopes_shadow: bool = False,
         flank_snap_end_tolerance_shadow: bool = False,
+        flank_source_straight_shadow: bool = False,
     ) -> "OpeningHostBindingProducer":
         return cls(
             physical_opening_authority,
@@ -584,6 +590,7 @@ class OpeningHostBindingProducer:
             source_fragment_roles_shadow=source_fragment_roles_shadow,
             reconcile_all_source_scopes_shadow=reconcile_all_source_scopes_shadow,
             flank_snap_end_tolerance_shadow=flank_snap_end_tolerance_shadow,
+            flank_source_straight_shadow=flank_source_straight_shadow,
             _seal=_BINDING_PRODUCER_SEAL,
         )
 
@@ -887,6 +894,8 @@ class OpeningHostBindingProducer:
                                                    if self._source_fragment_roles_shadow else {}),
                                                 **({"flank_snap_end_tolerance_shadow": True}
                                                    if self._flank_snap_end_tolerance_shadow else {}),
+                                                **({"flank_source_straight_shadow": True}
+                                                   if self._flank_source_straight_shadow else {}),
                                             )
                                         )
                                     if (
@@ -2492,6 +2501,35 @@ def _host_roles_from_axis_data(
     return tuple(roles)
 
 
+def _source_straight_axis_data(
+    record: PhysicalWallCandidateRecord,
+    opening: _OpeningGeometry,
+    source_lines: Mapping[str, Sequence[float]],
+) -> tuple[float, float, float] | None:
+    """Axis data for a wall that leans only by snap jogs around ONE authenticated straight source line.
+
+    The wall must come from that single source line, run one way along it within its length, and keep every point
+    within the endpoint snap tolerance of it. The offset is the source line's, the extent the wall's."""
+    wall = record.wall_candidate
+    primitive_ids = tuple(record.physical_identity.source_primitive_ids)
+    if (wall.is_curved or len(primitive_ids) != 1 or len(wall.centerline_pts) < 2
+            or "non_simple_chain_topology_fallback_ordering" in wall.reason_codes):
+        return None
+    line = source_lines.get(str(primitive_ids[0]))
+    data = None if line is None else _source_line_axis_data(line, opening)
+    if data is None:
+        return None
+    lo, hi, offset = data
+    along = [_project(point, opening.origin, opening.axis) for point in wall.centerline_pts]
+    cross = [_project(point, opening.origin, opening.normal) for point in wall.centerline_pts]
+    snap = DEFAULT_GAP_SNAP_TOLERANCE_PT + _COORD_TOL
+    steps = [b - a for a, b in pairwise(along)]
+    if (min(steps) < -_COORD_TOL and max(steps) > _COORD_TOL
+            or any(abs(c - offset) > snap for c in cross) or lo > min(along) + snap or hi < max(along) - snap):
+        return None
+    return (min(along), max(along), offset)
+
+
 def _candidate_host_roles(
     record: PhysicalWallCandidateRecord,
     opening: _OpeningGeometry,
@@ -3922,6 +3960,7 @@ def _resolve_opening_local_mixed_scope_source_band(
     supplemental_source_observation_ids: Sequence[str],
     *, source_fragment_roles_shadow: bool = False,
     flank_snap_end_tolerance_shadow: bool = False,
+    flank_source_straight_shadow: bool = False,
 ) -> _HostBandResolution:
     """Recover opposite G17 flanks across two source-authenticated W4 scopes.
 
@@ -3941,12 +3980,27 @@ def _resolve_opening_local_mixed_scope_source_band(
     # option the whole-wall role pre-filter and re-check accept the same end distance.
     role_options = ({"end_tolerance": DEFAULT_GAP_SNAP_TOLERANCE_PT + _COORD_TOL}
                     if flank_snap_end_tolerance_shadow else {})
+    if type(flank_source_straight_shadow) is not bool:
+        raise TypeError("flank source straight shadow must be an explicit boolean")
+    # Default off. A chain jogged by endpoint snapping keeps its roles when its one authenticated source line is straight.
+    source_lines = (_authenticated_raster_source_lines(
+        authority, opening_record, tuple(sorted(set(ordinary_source_observation_ids)
+                                                | set(supplemental_source_observation_ids))))
+        if flank_source_straight_shadow else {})
+
+    def whole_roles(record: PhysicalWallCandidateRecord) -> tuple[str, ...]:
+        found = _candidate_host_roles(record, opening, **role_options)
+        if found or not flank_source_straight_shadow:
+            return found
+        return _host_roles_from_axis_data(
+            _source_straight_axis_data(record, opening, source_lines), opening, **role_options)
+
     selected: dict[str, PhysicalWallCandidateRecord] = {}
     supplemental_ids: set[str] = set()
     candidate_owner: dict[str, str] = {}
     for supplement, records in ((False, ordinary_records), (True, supplemental_records)):
         for record in records:
-            roles = _candidate_host_roles(record, opening, **role_options)
+            roles = whole_roles(record)
             if not roles and source_fragment_roles_shadow:
                 # Nominate local chain fragments without flattening the whole
                 # candidate. The unchanged resolver below still requires exact
@@ -4008,7 +4062,7 @@ def _resolve_opening_local_mixed_scope_source_band(
         by_id = {str(record.wall_candidate_id): record for record in local}
         for member_id in member_ids:
             record = by_id.get(str(member_id))
-            if record is None or not _candidate_host_roles(record, opening, **role_options):
+            if record is None or not whole_roles(record):
                 return _HostBandResolution(
                     EvidenceResolutionStatus.CORROBORATED, (),
                     (OPENING_LOCAL_SUPPLEMENTAL_WHOLE_CANDIDATE_ROLE_UNMAPPED,),

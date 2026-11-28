@@ -31,3 +31,12 @@ quantity, wall-candidate or benchmark file changes.
 ## Must not influence implementation
 Which Lot16 openings or areas are wanted, expected quantities or counts. The tolerance is the repository's existing
 snap tolerance, not a value fitted to the four openings.
+
+## Second slice: source-straight flanks, `flank_source_straight_shadow` (MAX 7242315489, default off)
+The six-edge flank chain is one authenticated raster source line (78.5 pt, perfectly straight); the chain leans only
+where endpoints snapped onto junctions (0.3 pt jogs; one 2.5 pt piece at 6.8 degrees). In the combining step only, a
+wall with no role takes axis data from its single authenticated source line when every chain point is within the snap
+tolerance of that line, the chain runs one way and the line covers it. Several source lines, leaning or short lines,
+strays, folds and non-simple chains get nothing. 11 further tests, 10 single-line mutants caught; originals retention
+waits for the shared host. The stubby 5.8 pt flank is not built: no line source exists for it (aspect rule of the
+raster line detector), so nothing independent proves it as a wall line.
