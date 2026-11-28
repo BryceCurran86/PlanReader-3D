@@ -382,3 +382,90 @@ def test_a06_per_viewport_outlined_caption_association_mixed_sheet_and_xref_reje
     )
     assert res_conf.viewports[0].status == "CONFLICT"
     assert res_conf.viewports[0].view_type == "unproven"
+
+
+def test_a06_segmented_viewport_bridge_rejects_unsealed_and_accepts_producer_owned() -> None:
+    import fitz
+    from pb_source_vector_outlined_text_ocr_shadow import (
+        AgreedOutlinedTextToken,
+        associate_outlined_captions_to_segmented_viewports_shadow,
+    )
+    from pb_viewport_segmentation import SegmentedViewport, segment_page_viewports
+
+    sha = "d" * 64
+    fake_vp = SegmentedViewport(
+        view_id="vp_fake_2x2",
+        page_number=1,
+        view_type="unknown",
+        label="",
+        title_bbox=(0.0, 0.0, 10.0, 10.0),
+        bounding_box=(0.0, 0.0, 400.0, 300.0),
+        status="resolved",
+        boundary_source="synthetic_grid",
+        confidence=1.0,
+    )
+    tok = AgreedOutlinedTextToken(
+        normalized_text="FLOOR PLAN",
+        raw_texts=("FLOOR PLAN", "FLOOR PLAN"),
+        source_sha256=sha,
+        page_index=0,
+        bbox_pdf_pts=(100.0, 200.0, 220.0, 215.0),
+        agreement_dpis=(144, 216),
+        agreement_ratio=1.0,
+        mean_confidence=0.95,
+    )
+    # 1. Unsealed / fabricated viewport is strictly rejected
+    rej = associate_outlined_captions_to_segmented_viewports_shadow(
+        tokens=(tok,),
+        segmented_viewports=(fake_vp,),
+        expected_source_sha256=sha,
+        page_index=0,
+    )
+    assert rej.viewports == ()
+    assert "unverified_non_producer_segmented_viewport_rejected" in rej.reason_codes
+
+    # 2. Empty producer-owned viewports (as on outlined-vector sheets today) abstains honestly
+    empty = associate_outlined_captions_to_segmented_viewports_shadow(
+        tokens=(tok,),
+        segmented_viewports=(),
+        expected_source_sha256=sha,
+        page_index=0,
+    )
+    assert empty.viewports == ()
+    assert "no_producer_owned_segmented_viewports_on_page" in empty.reason_codes
+
+    # 3. Genuine producer-owned SegmentedViewport from segment_page_viewports binds cleanly
+    doc = fitz.open()
+    try:
+        p = doc.new_page(width=842, height=595)
+        p.draw_rect(fitz.Rect(40, 40, 620, 480), color=(0, 0, 0), width=1.0)
+        p.insert_text(fitz.Point(100, 460), "GROUND FLOOR PLAN", fontsize=14)
+        real_vps = segment_page_viewports(doc[0], page_number=1)
+        bounded_real = [v for v in real_vps if v.bounding_box is not None]
+        if bounded_real:
+            vb = bounded_real[0].bounding_box
+            cx = 0.5 * (vb[0] + vb[2])
+            cy = 0.5 * (vb[1] + vb[3])
+            in_tok = AgreedOutlinedTextToken(
+                normalized_text="GROUND FLOOR PLAN",
+                raw_texts=("GROUND FLOOR PLAN", "GROUND FLOOR PLAN"),
+                source_sha256=sha,
+                page_index=0,
+                bbox_pdf_pts=(cx - 40.0, cy - 6.0, cx + 40.0, cy + 6.0),
+                agreement_dpis=(144, 216),
+                agreement_ratio=1.0,
+                mean_confidence=0.96,
+            )
+            ok = associate_outlined_captions_to_segmented_viewports_shadow(
+                tokens=(in_tok,),
+                segmented_viewports=bounded_real,
+                expected_source_sha256=sha,
+                page_index=0,
+            )
+            assert len(ok.viewports) == len(bounded_real)
+            assert ok.viewports[0].status == "CORROBORATED"
+            assert ok.viewports[0].view_type == "floor_plan"
+            assert ok.shadow_only is True
+            assert ok.commercial_projection_allowed is False
+    finally:
+        doc.close()

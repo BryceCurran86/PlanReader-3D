@@ -802,6 +802,100 @@ def associate_outlined_captions_to_viewports_shadow(
     )
 
 
+def associate_outlined_captions_to_segmented_viewports_shadow(
+    *,
+    tokens: Sequence[AgreedOutlinedTextToken],
+    segmented_viewports: Sequence[Any],
+    expected_source_sha256: str,
+    page_index: int,
+    caption_below_margin_pts: float = 12.0,
+) -> SheetPerViewportOutlinedCaptionResult:
+    """Connect multi-DPI outlined captions strictly to producer-owned SegmentedViewports (MAX #7241647457).
+
+    - Verifies ``is_segment_page_viewports_product(vp)`` on every viewport,
+      rejecting caller-fabricated / synthetic grid regions.
+    - Enforces exact ``vp.page_number == page_index + 1`` and valid finite ``bounding_box``.
+    - Never promotes a whole-page role on mixed sheets; rejects cross-references.
+    - Strictly ``shadow_only=True``, ``commercial_projection_allowed=False``.
+    """
+    from pb_viewport_segmentation import is_segment_page_viewports_product
+
+    clean_sha = str(expected_source_sha256 or "").strip()
+    expected_page_number = page_index + 1
+    verified_specs: list[OutlinedViewportRegionSpec] = []
+    rejected_non_producer = 0
+    rejected_unbounded = 0
+
+    for vp in segmented_viewports:
+        if not is_segment_page_viewports_product(vp):
+            rejected_non_producer += 1
+            continue
+        if int(getattr(vp, "page_number", -1)) != expected_page_number:
+            continue
+        bbox = getattr(vp, "bounding_box", None)
+        if (
+            bbox is None
+            or len(bbox) != 4
+            or not all(math.isfinite(float(c)) for c in bbox)
+            or float(bbox[2]) <= float(bbox[0])
+            or float(bbox[3]) <= float(bbox[1])
+        ):
+            rejected_unbounded += 1
+            continue
+        verified_specs.append(
+            OutlinedViewportRegionSpec(
+                viewport_id=str(vp.view_id),
+                page_index=page_index,
+                bbox_pdf_pts=(
+                    float(bbox[0]),
+                    float(bbox[1]),
+                    float(bbox[2]),
+                    float(bbox[3]),
+                ),
+            )
+        )
+
+    if not verified_specs:
+        reasons: list[str] = []
+        if rejected_non_producer:
+            reasons.append("unverified_non_producer_segmented_viewport_rejected")
+        if rejected_unbounded:
+            reasons.append("segmented_viewport_bounding_box_unavailable")
+        if not reasons:
+            reasons.append("no_producer_owned_segmented_viewports_on_page")
+        return SheetPerViewportOutlinedCaptionResult(
+            page_index=page_index,
+            source_sha256=clean_sha,
+            is_mixed_sheet=False,
+            viewports=(),
+            unassigned_caption_texts=(),
+            rejected_cross_reference_texts=(),
+            reason_codes=tuple(reasons),
+        )
+
+    res = associate_outlined_captions_to_viewports_shadow(
+        tokens=tokens,
+        viewport_regions=verified_specs,
+        expected_source_sha256=clean_sha,
+        page_index=page_index,
+        caption_below_margin_pts=caption_below_margin_pts,
+    )
+    extra_reasons = list(res.reason_codes)
+    if rejected_non_producer:
+        extra_reasons.append("unverified_non_producer_segmented_viewport_rejected")
+    if rejected_unbounded:
+        extra_reasons.append("segmented_viewport_bounding_box_unavailable")
+    return SheetPerViewportOutlinedCaptionResult(
+        page_index=res.page_index,
+        source_sha256=res.source_sha256,
+        is_mixed_sheet=res.is_mixed_sheet,
+        viewports=res.viewports,
+        unassigned_caption_texts=res.unassigned_caption_texts,
+        rejected_cross_reference_texts=res.rejected_cross_reference_texts,
+        reason_codes=tuple(extra_reasons),
+    )
+
+
 def classify_page_in_drawing_outlined_captions_shadow(
     page: Any,
     *,
