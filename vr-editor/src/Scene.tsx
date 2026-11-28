@@ -590,6 +590,12 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           build.current.onBuildAction({kind:"tool",tool:choice.action==="install-door"?"door":"window"});
           closeTools();reportTool("Aim at the wall and trigger to install an opening.");return;
         }
+        if(choice.action==="split-wall"&&target?.kind==="wall"&&wall){
+          const dx=wall.end[0]-wall.start[0],dz=wall.end[1]-wall.start[1],length=Math.hypot(dx,dz);
+          if(!length)return;
+          const p=context.hit.point,offsetM=Math.round(((p[0]-wall.start[0])*dx+(p[2]-wall.start[1])*dz)/length*1000)/1000;
+          build.current.onBuildAction({kind:"split-local-wall",proposalId:wall.proposalId,newId:newPlacementId("wall"),offsetM});closeTools();return;
+        }
         if(choice.action==="wall"&&target?.kind==="wall"&&wall){updateDraftSelection(wall.proposalId);finishContext=null;automaticContext=false;simpleHome=false;return;}
         if(choice.action==="opening"&&target?.kind==="opening"&&wall){const i=wall.openings.findIndex(o=>o.openingId===target.openingId);if(i<0)return;updateDraftSelection(wall.proposalId);finishContext=null;automaticContext=false;simpleHome=false;openingTools=true;openingIndex=i;return;}
         if((choice.action==="move"||choice.action==="stretch")&&target?.kind==="ceiling"&&ceiling){contextDragTarget={kind:"ceiling",id:ceiling.proposalId};updateDraftSelection(ceiling.proposalId);build.current.onBuildAction({kind:"tool",tool:choice.action});closeTools();reportTool("Aim at selected ceiling, hold trigger and drag.");return;}
