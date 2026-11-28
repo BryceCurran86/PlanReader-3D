@@ -1,3 +1,4 @@
+import {roomFloorHostId,roomFloorContains} from "./roomFloorRegions.ts";
 import {sameFixtureFamily} from "./contextFinishes.ts";
 import {localOutline} from "./localOutline.ts";
 import {profileDetails} from "./wallProfiles.ts";
@@ -245,6 +246,8 @@ export function currentItemPlacements(
     const ring=localOutline(external.length?external:peers);
     if(ring){const id=localFloorHostId(levelId);hosts.set(id,"floor");localFloors.set(id,ring);}
   }
+  const roomFloors=new Map<string,CeilingDraft>();
+  for(const c of ceilings){const ring=localFloors.get(localFloorHostId(c.levelId));if(ring){const id=roomFloorHostId(c.proposalId);hosts.set(id,"floor");roomFloors.set(id,c);}}
   return items.flatMap(entry => {
     let placement = entry;
     // Saved drafts cannot bypass surface compatibility or source-host binding.
@@ -252,6 +255,8 @@ export function currentItemPlacements(
     const localFloor=localFloors.get(entry.hostId);
     if(localFloor&&!pointInsideLocalFloor(entry.point,localFloor.points))return [];
     const item = getCatalogueItem(entry.itemId);
+    const room=roomFloors.get(entry.hostId);
+    if(room&&(!item||item.visual.kind!=="surface"||!roomFloorContains(room,entry.point[0],entry.point[2])||!pointInsideLocalFloor([entry.point[0],.002,entry.point[2]],localFloors.get(localFloorHostId(room.levelId))!.points)))return [];
     if (!item || !item.targets.includes(entry.target) ||
         (entry.target === "opening" && openingFitMessage(item, openingSizes.get(entry.hostId)))) return [];
     if (entry.target === "roof" && (!Array.isArray(entry.normal) || entry.normal.length !== 3 ||
