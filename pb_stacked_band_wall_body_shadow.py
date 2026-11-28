@@ -336,7 +336,7 @@ def stacked_band_wall_bodies(drawings: Sequence[Any]) -> tuple[SourceWallBody, .
         for face in run.across:
             aliases |= _stroke_pieces(invisible, run.horizontal, face, *run.along, _STROKE_PAIR_CLUSTER_PT)[1]
         paths = run.fills | low_paths | high_paths | inner | aliases
-        bodies.append(SourceWallBody(run.horizontal, run.along, run.across, frozenset(paths)))
+        bodies.append(SourceWallBody(run.horizontal, run.along, run.across, frozenset(paths), painted=True))
     return tuple(sorted(bodies, key=lambda b: (b.horizontal, b.across, b.along, sorted(b.path_indices))))
 
 
@@ -359,5 +359,6 @@ def combine_wall_bodies(base: Sequence[SourceWallBody], stacked: Sequence[Source
             kept.append(body)
     composites = [SourceWallBody(
         host.horizontal, (min([host.along[0], *(b.along[0] for b in group)]), max([host.along[1], *(b.along[1] for b in group)])),
-        host.across, host.path_indices.union(*(b.path_indices for b in group))) for host, group in zip(stacked, members, strict=True)]
+        host.across, host.path_indices.union(*(b.path_indices for b in group)), host.painted)
+        for host, group in zip(stacked, members, strict=True)]
     return tuple(sorted(kept + composites, key=lambda b: (b.horizontal, b.across, b.along, sorted(b.path_indices))))

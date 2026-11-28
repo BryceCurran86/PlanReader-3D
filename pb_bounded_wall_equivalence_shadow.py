@@ -15,12 +15,14 @@ docs/engineering/claude_bounded_wall_equivalence_note_20261129.md.
 from __future__ import annotations
 
 import math
-from collections.abc import Collection, Sequence
+import re
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import Any
 
 from pb_layered_wall_doorway_room_ring_shadow import (
+    _STROKE_PAIR_CLUSTER_PT,
     _collect_dark_painted_source_wall_strips,
     _collect_merged_collinear_dark_face_strips,
     _collect_strips,
@@ -51,6 +53,9 @@ KEPT_CONFLICT = "direct_same_distinct_conflict"
 COVERED_FACE = "covered_by_released_representative"
 _TOL = _EQUIVALENCE_LATERAL_TOL_PT
 _COVER = 0.9
+_LINE_ID = re.compile(r"^d(\d+)i(\d+)(?:e([0-3]))?$")
+_TOUCH = 0.5  # a shorter shared stretch of one source line is only contact
+_FLAT = 0.3  # a source line leaning more than this is not axis-aligned
 
 
 @dataclass(frozen=True)
@@ -59,6 +64,7 @@ class SourceWallBody:
     along: tuple[float, float]
     across: tuple[float, float]
     path_indices: frozenset[int]
+    painted: bool = False  # paint between its faces, not only two lines
 
     @property
     def thickness(self) -> float:
@@ -67,27 +73,28 @@ class SourceWallBody:
 
 def source_wall_bodies(drawings: Sequence[Any]) -> tuple[SourceWallBody, ...]:
     """Distinct paired or filled wall bodies painted by the page (the layered builder's own collectors)."""
-    strips = (list(_collect_strips(drawings)[0]) + _collect_dark_painted_source_wall_strips(drawings)
-              + _collect_stroke_pair_strips(drawings) + _collect_merged_collinear_dark_face_strips(drawings))
+    filled = list(_collect_strips(drawings)[0]) + _collect_dark_painted_source_wall_strips(drawings)
+    lined = _collect_stroke_pair_strips(drawings) + _collect_merged_collinear_dark_face_strips(drawings)
     grouped: dict[tuple, list] = {}
-    for strip in strips:
+    for strip, painted in [(s, True) for s in filled] + [(s, False) for s in lined]:
         horizontal = bool(strip.horizontal)
         along = (strip.x0, strip.x1) if horizontal else (strip.y0, strip.y1)
         across = (strip.y0, strip.y1) if horizontal else (strip.x0, strip.x1)
         key = (horizontal, round(across[0], 1), round(across[1], 1))
-        grouped.setdefault(key, []).append((along, across, frozenset(strip.native_path_indices())))
+        grouped.setdefault(key, []).append((along, across, frozenset(strip.native_path_indices()), painted))
     bodies = []
     for (horizontal, _c0, _c1), members in sorted(grouped.items()):
         members.sort(key=lambda m: (m[0], sorted(m[2])))
         merged: list[list] = []
-        for along, across, paths in members:
+        for along, across, paths, painted in members:
             if merged and along[0] <= merged[-1][0][1] + _TOL:
                 last = merged[-1]
                 last[0] = (last[0][0], max(last[0][1], along[1]))
                 last[2] = last[2] | paths
+                last[3] = last[3] and painted  # painted only if every joined stretch is
             else:
-                merged.append([along, across, paths])
-        bodies += [SourceWallBody(horizontal, along, across, paths) for along, across, paths in merged]
+                merged.append([along, across, paths, painted])
+        bodies += [SourceWallBody(horizontal, along, across, paths, painted) for along, across, paths, painted in merged]
     return tuple(bodies)
 
 
@@ -128,16 +135,110 @@ def _gap(low: float, high: float, other_low: float, other_high: float) -> float:
     return max(0.0, max(low, other_low) - min(high, other_high))
 
 
+def source_primitive_lines(drawings: Sequence[Any], primitive_ids: Collection[str]
+                           ) -> dict[str, tuple[int, float, float, float, float]]:
+    """(path index, x1, y1, x2, y2) of the native line or rectangle edge behind each id; others are left out."""
+    lines = {}
+    for primitive in primitive_ids:
+        match = _LINE_ID.match(str(primitive))
+        if not match or int(match[1]) >= len(drawings):
+            continue
+        items = drawings[int(match[1])]["items"]
+        if int(match[2]) >= len(items):
+            continue
+        item = items[int(match[2])]
+        if item[0] == "l" and match[3] is None:
+            start, end = (item[1].x, item[1].y), (item[2].x, item[2].y)
+        elif item[0] == "re" and match[3] is not None:
+            r = item[1]
+            corners = ((r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1))
+            start, end = corners[int(match[3])], corners[(int(match[3]) + 1) % 4]
+        else:
+            continue
+        lines[str(primitive)] = (int(match[1]), float(start[0]), float(start[1]), float(end[0]), float(end[1]))
+    return lines
+
+
+def _alongside(horizontal: bool, start: float, end: float, low: float, high: float,
+               x1: float, y1: float, x2: float, y2: float):
+    """(from, to, position) where a line runs beside [start, end] within [low, high]; False if it does not; None if
+    it leans there, so nothing can be said about it."""
+    along = sorted((x1, x2) if horizontal else (y1, y2))
+    across = sorted((y1, y2) if horizontal else (x1, x2))
+    if min(end, along[1]) - max(start, along[0]) <= _TOUCH or across[0] > high or across[1] < low:
+        return False
+    if across[1] - across[0] > _FLAT:
+        return None
+    return max(start, along[0]), min(end, along[1]), (across[0] + across[1]) / 2.0
+
+
+def _covered(spans: Sequence[tuple[float, float]], start: float, end: float) -> float:
+    total, reach = 0.0, start
+    for lo, hi in sorted(spans):
+        if min(hi, end) > max(lo, reach):
+            total += min(hi, end) - max(lo, reach)
+            reach = min(hi, end)
+    return total
+
+
+def _is_local_rival(other: PhysicalWallIdentity, body: SourceWallBody, horizontal: bool, start: float, end: float,
+                    lines: Mapping[str, tuple[int, float, float, float, float]], published: Collection[str]) -> bool:
+    """Whether a competitor really claims this wall's stretch with ink that is not the body's own.
+
+    Judged where it matters: only the parts of the competitor (its chain and its source lines) running beside the
+    stretch within reach count. None there means no claim. Parts there made of the body's own source paths inside its
+    thickness are the same wall's ink, unless the competitor is already published. Anything unknown or leaning is a
+    rival."""
+    reach = 2.0 * body.thickness + _TOL
+    low, high = body.across[0] - reach, body.across[1] + reach
+    claims: list[tuple[float, float]] = []
+    points = [(float(x), float(y)) for x, y in other.path_fingerprint or ()]
+    for a, b in pairwise(points):
+        found = _alongside(horizontal, start, end, low, high, *a, *b)
+        if found is None:
+            return True
+        if found and found[1] - found[0] > _TOL:
+            claims.append(found[:2])
+    own: list[tuple[float, float]] = []
+    foreign = False
+    for primitive in other.source_primitive_ids:
+        entry = lines.get(str(primitive))
+        if entry is None:
+            return True
+        path, x1, y1, x2, y2 = entry
+        found = _alongside(horizontal, start, end, low, high, x1, y1, x2, y2)
+        if found is None:
+            return True
+        if not found:
+            continue
+        lo, hi, position = found
+        if hi - lo > _TOL:
+            claims.append((lo, hi))
+        if path in body.path_indices and (body.across[0] - _STROKE_PAIR_CLUSTER_PT <= position
+                                          <= body.across[1] + _STROKE_PAIR_CLUSTER_PT):
+            own.append((lo, hi))
+        else:
+            foreign = True
+    if not claims:
+        return False
+    if foreign or other.wall_candidate_id in published:
+        return True
+    return any(_covered(own, lo, hi) < _COVER * (hi - lo) for lo, hi in claims)
+
+
 def _direct(wall: PhysicalWallIdentity, body: SourceWallBody, other: PhysicalWallIdentity,
-            other_body: SourceWallBody | None) -> bool:
+            other_body: SourceWallBody | None, local: tuple | None = None) -> bool:
     if set(wall.source_primitive_ids) & set(other.source_primitive_ids):
         return True
     if wall.viewport_id != other.viewport_id or (wall.level_id or "") != (other.level_id or ""):
         return True
     line, other_line = _straight(wall.path_fingerprint), _straight(other.path_fingerprint)
-    if line is None or other_line is None:
+    if line is None:
         return True
     horizontal, _position, start, end = line
+    judge_locally = local is not None and other_body is None and body.painted
+    if other_line is None:
+        return _is_local_rival(other, body, horizontal, start, end, *local) if judge_locally else True
     other_horizontal, other_position, other_start, other_end = other_line
     if other_horizontal != horizontal or min(end, other_end) - max(start, other_start) <= _TOL:
         return False  # no stretch of this wall is claimed twice
@@ -145,7 +246,9 @@ def _direct(wall: PhysicalWallIdentity, body: SourceWallBody, other: PhysicalWal
         reach, gap = 2.0 * body.thickness, _gap(*body.across, other_position, other_position)
     else:
         reach, gap = body.thickness + other_body.thickness, _gap(*body.across, *other_body.across)
-    return gap <= reach + _TOL
+    if gap > reach + _TOL:
+        return False
+    return _is_local_rival(other, body, horizontal, start, end, *local) if judge_locally else True
 
 
 def _stretch(identity: PhysicalWallIdentity) -> tuple[float, float]:
@@ -203,11 +306,14 @@ def release_bounded_equivalence(
     bodies: Sequence[SourceWallBody],
     *,
     typed_non_wall_ids: Collection[str] = (),
+    primitive_lines: Mapping[str, tuple[int, float, float, float, float]] | None = None,
 ) -> tuple[PhysicalWallEquivalenceResolution, dict[str, int], tuple[str, ...]]:
     """(resolution with one representative per free body stretch added, counts by outcome, released ids).
 
     Walls owned by one body that claim the same stretch are its faces (or copies): at most one of them is released,
     chosen by the existing deterministic representative rule, and the others are recorded as represented by it.
+    With ``primitive_lines`` an unowned competitor of a wall with a painted body is judged where it runs beside it
+    (see _is_local_rival); two lines alone are not paint evidence and keep the earlier rule.
     """
     by_id = {i.wall_candidate_id: i for i in identities if i is not None}
     non_wall = set(typed_non_wall_ids)
@@ -226,6 +332,7 @@ def release_bounded_equivalence(
     abstained = set(equivalence.abstained_wall_ids)
     published = set(equivalence.representative_wall_ids)
     contradicted = _contradicted_same_groups(same, distinct)
+    local = None if primitive_lines is None else (primitive_lines, published)
 
     def component_blocked(wall_id: str) -> bool:
         blockers = set(equivalence.blockers_for(wall_id))
@@ -270,7 +377,7 @@ def release_bounded_equivalence(
                     other not in non_wall and (
                         other not in by_id or not by_id[other].usable
                         or _direct(by_id[w], body, by_id[other],
-                                   owners[other][0] if len(owners.get(other, ())) == 1 else None))
+                                   owners[other][0] if len(owners.get(other, ())) == 1 else None, local))
                     for w in cluster for other in partners.get(w, set()) - inside):
                 outcome = KEPT_DIRECT
             else:
