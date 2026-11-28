@@ -6,6 +6,9 @@ import { CATALOGUE_GROUPS, ITEM_CATALOGUE, itemCanRotate } from "./itemCatalogue
 import type { CatalogueItem,CatalogueGroup } from "./itemCatalogue.ts";
 import {contextGroups,contextChoices,contextTitle,finishGroupLabel,localContextTarget} from "./contextFinishes.ts";
 import type {FinishContext} from "./contextFinishes.ts";
+import {DEFAULT_ROOF_OPTIONS,roofPartOptions} from "./roofPresentation.ts";
+import type {RoofMaterial} from "./roofPresentation.ts";
+import type {ShellSettings} from "./connectedDraftShell.ts";
 import {canEditFloorFixture} from "./itemPlacement.ts";
 import type {ItemHit,FixtureEdit,Vector} from "./itemPlacement.ts";
 import type {DoorHardwareFinish} from "./wallAdditionProtocol.ts";
@@ -29,6 +32,7 @@ export type ItemAction =
 type BrowseAction = { kind: "toggle" } | { kind: "groups" } | { kind: "category" | "page" | "group-page"; step: number }
   | { kind: "choose-group"; index: number };
 export type MenuAction =
+  | {area:"roof-edit";roof?:ShellSettings["roof"];pitch?:number;field?:"overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM";delta?:number;material?:RoofMaterial;color?:number}
   | {area:"context-edit";action:"wall"|"opening"|"move"|"stretch"|"slab"|"remove"|"install-door"|"install-window"}
   | {area:"finish";action:"group"|"page"|"apply"|"back"|"close"|"hardware";group?:CatalogueGroup;step?:number;itemId?:string;hardware?:DoorHardwareFinish}
   | { area: "build"; action: BuildAction }
@@ -66,6 +70,7 @@ export type MenuLayout = { title: string; width: number; height: number;
 export type NumericDraftField = "angle" | "length" | "height" | "x" | "z" |
   "opening-offset" | "opening-width" | "opening-height" | "opening-sill";
 export type QuestMenuState = {
+  shellSettings?:ShellSettings;
   fenceTools?:boolean;fence?:FenceSettings;hasSite?:boolean;
   simpleHome?:boolean;outdoor?:boolean;quality?:"performance"|"balanced"|"high";finishContext?:FinishContext|null;finishGroup?:CatalogueGroup|null;finishPage?:number;activeFinishId?:string;hoverContext?:boolean;slabMm?:number;slabTools?:boolean;
   rotationPivot?:WallRotationPivot; connectedRotation?:boolean; angleTools?:boolean; feedback?:string;
@@ -123,6 +128,27 @@ export function buildMenuLayout(
     ({ area: "quest", action });
   if(quest?.finishContext){
     const c=quest.finishContext,group=quest.finishGroup;
+    const part=c.component&&roofPartOptions(c.component.id),settings=quest.shellSettings;
+    if(part&&settings){
+      const options=settings.roofOptions??DEFAULT_ROOF_OPTIONS;
+      const materials: [string,RoofMaterial,number][]=part==="roof"||part==="skin"?[["Charcoal steel","steel",0x31363a],["Surfmist steel","steel",0xd9d9cc],["Terracotta tile","tile",0xa34d36],["Slate tile","tile",0x62666a]]:part==="gable"||part==="soffit"?[["White paint","painted",0xf2efe6],["Grey paint","painted",0x90989a],["Natural timber","timber",0x9e724a],["Charcoal","painted",0x383e42]]:[["Charcoal steel","steel",0x31363a],["White aluminium","aluminium",0xe9e7dd],["Grey aluminium","aluminium",0x878f96],["Black steel","steel",0x222527]];
+      materials.forEach(([label,material,color],i)=>add(label,24+(i%2)*460,92+Math.floor(i/2)*74,440,64,{area:"roof-edit",material,color},{swatch:color,active:options.materials[part]?.color===color&&options.materials[part]?.material===material}));
+      let y=278;
+      const dimension=(label:string,field:"overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM",min:number,max:number)=>{
+        add(label+" −25 mm ("+Math.round(options[field]*1000)+")",24,y,440,64,{area:"roof-edit",field,delta:-.025},{disabled:options[field]-.025<min-1e-6});
+        add(label+" +25 mm",484,y,440,64,{area:"roof-edit",field,delta:.025},{disabled:options[field]+.025>max+1e-6});y+=74;
+      };
+      if(part==="roof"||part==="gable"||part==="skin"){
+        add("Pitch −2.5° ("+settings.pitchDeg+"°)",24,y,440,64,{area:"roof-edit",pitch:-2.5},{disabled:settings.roof!=="gable"||settings.pitchDeg<=5});
+        add("Pitch +2.5°",484,y,440,64,{area:"roof-edit",pitch:2.5},{disabled:settings.roof!=="gable"||settings.pitchDeg>=60});y+=74;
+        add("Flat roof",24,y,440,64,{area:"roof-edit",roof:"flat"},{active:settings.roof==="flat"});add("Pitched gable",484,y,440,64,{area:"roof-edit",roof:"gable"},{active:settings.roof==="gable"});y+=74;
+      }
+      if(part==="roof"||part==="skin"||part==="soffit")dimension("Overhang","overhangM",.05,1.2);
+      if(part==="fascia")dimension("Fascia height","fasciaM",.075,.35);
+      if(part==="gutter"){dimension("Gutter width","gutterWidthM",.075,.30);dimension("Gutter depth","gutterDepthM",.05,.25);}
+      add("Close",24,y,900,64,{area:"finish",action:"close"});
+      return {buttons,title:contextTitle(c),width:936,height:y+100,sections:[{label:"MATERIAL / FINISH",y:74},{label:"GEOMETRY",y:260}],note:"Changes rebuild local design geometry. Dimensions are nominal, not structural certification."};
+    }
     const groups=contextGroups(c);
     const page=Math.max(0,quest.finishPage??0);
     const target=localContextTarget(c),localWall=target&&build.walls.find(w=>w.proposalId===target.id&&w.levelId===levelId),localCeiling=target&&build.ceilings.find(w=>w.proposalId===target.id&&w.levelId===levelId);
