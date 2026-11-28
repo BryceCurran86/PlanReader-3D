@@ -934,6 +934,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     const junctionLayer=new THREE.Group();junctionLayer.name="NominalDraftJunctionBacking";scene.add(junctionLayer);
     const shellGroup=new THREE.Group();shellGroup.name="LocalDraftConnectedShell";scene.add(shellGroup);
     let currentShell:DraftShell|null=null;
+    let shellGeometryKey="";
     let gardenBounds:{minX:number;maxX:number;minZ:number;maxZ:number}|null=null;
     let shellFloorHosts:CatalogueHost[]=[];
     let lastShellHosts:CatalogueHost[]|null=null;
@@ -941,8 +942,9 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     let lastCombinedWallHosts:CatalogueHost[]|null=null;
     function refreshShell(){
       const next=construction.current.shell;
-      if(next!==currentShell){
-        currentShell=next;
+      const key=JSON.stringify([next,build.current.buildState.ceilings.map(c=>[c.proposalId,c.levelId,c.start,c.end])]);
+      if(key!==shellGeometryKey){
+        shellGeometryKey=key;currentShell=next;
         itemView.clear();shellFloorHosts=[];gardenBounds=null;
         if(manifest.scope.workspaceId==="starter-house-local"&&next){const vertices=next.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices);if(vertices.length)gardenBounds={minX:Math.min(...vertices.map(v=>v[0])),maxX:Math.max(...vertices.map(v=>v[0])),minZ:Math.min(...vertices.map(v=>v[2])),maxZ:Math.max(...vertices.map(v=>v[2]))};}
         for(const child of [...shellGroup.children]){shellGroup.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
