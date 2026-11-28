@@ -340,6 +340,67 @@ def stacked_band_wall_bodies(drawings: Sequence[Any]) -> tuple[SourceWallBody, .
     return tuple(sorted(bodies, key=lambda b: (b.horizontal, b.across, b.along, sorted(b.path_indices))))
 
 
+def authenticated_two_line_bodies(drawings: Sequence[Any], bodies: Sequence[SourceWallBody]
+                                  ) -> tuple[SourceWallBody, ...]:
+    """Unpainted (two-line) bodies with their own wall evidence (MAX 7243667456), without paint:
+
+    - two faces that cannot be one line drawn twice: each face may itself be several lines within the stroke-cluster
+      distance, so the faces must be more than twice that apart, with clear space beyond it between the strokes;
+    - faces from at least two source paths;
+    - both ends capped, junctioned or continued, joining the wall network (as for stacked bodies);
+    - not one of three or more equally spaced parallel bodies (fixtures, stairs, shelving, grids);
+    - not a door leaf of a detected swing arc.
+    """
+    candidates = []
+    for body in bodies:
+        if body.painted or len(body.path_indices) < 2:
+            continue
+        widths = [float(drawings[i].get("width") or 0.0) for i in body.path_indices if i < len(drawings)]
+        if (body.thickness > 2.0 * _STROKE_PAIR_CLUSTER_PT
+                and body.thickness - max(widths, default=0.0) > _STROKE_PAIR_CLUSTER_PT):
+            candidates.append(body)
+    strokes = _black_strokes(drawings)
+    runs = [_Run(b.horizontal, b.along, b.across, frozenset()) for b in candidates]
+    painted = [_Run(b.horizontal, b.along, b.across, frozenset()) for b in bodies if b.painted]
+    network, paint = _Grid(runs + painted), _Grid(painted)
+    leaves = {arc["leaf"] for arc in _swing_arcs(drawings, unlabelled_source_ink=True)[0]}
+    accepted = []
+    for body, run in zip(candidates, runs, strict=True):
+        if leaves & body.path_indices or _repeats_evenly(run, runs):
+            continue
+        ends = [_end_evidence(run, end, strokes, network, paint) for end in run.along]
+        if None in ends:
+            continue
+        if not {"junction", "continuation"} & set(ends) and not any(
+                _abuts_side(run, other) for other in network.near(*_box(run, run.along, (run.across[0] - 1, run.across[1] + 1)))):
+            continue
+        accepted.append(body)
+    return tuple(accepted)
+
+
+def _repeats_evenly(run: _Run, runs: Sequence[_Run]) -> bool:
+    """Whether the body is one of three or more like bodies at an even pitch (side by side over a shared stretch)."""
+    thickness = run.across[1] - run.across[0]
+    centre = (run.across[0] + run.across[1]) / 2.0
+    offsets = []
+    for other in runs:
+        if other is run or other.horizontal != run.horizontal:
+            continue
+        if abs((other.across[1] - other.across[0]) - thickness) > _STROKE_PAIR_CLUSTER_PT:
+            continue
+        shared = min(run.along[1], other.along[1]) - max(run.along[0], other.along[0])
+        if shared < 0.5 * min(run.along[1] - run.along[0], other.along[1] - other.along[0]):
+            continue
+        offset = (other.across[0] + other.across[1]) / 2.0 - centre
+        if abs(offset) > thickness:
+            offsets.append(offset)
+    for offset in offsets:
+        for other in offsets:
+            if abs(other - 2.0 * offset) <= _STROKE_PAIR_CLUSTER_PT or abs(other + offset) <= _STROKE_PAIR_CLUSTER_PT:
+                return True
+    return False
+
+
 def combine_wall_bodies(base: Sequence[SourceWallBody], stacked: Sequence[SourceWallBody]) -> tuple[SourceWallBody, ...]:
     """One body per wall: a base (paired-stroke or filled) body lying inside a stacked body's thickness over a shared
     stretch is part of that composite wall, so it is merged into it instead of competing as a second owner. Face lines

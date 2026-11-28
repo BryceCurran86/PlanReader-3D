@@ -50,6 +50,7 @@ KEPT_NON_WALL = "typed_non_wall"
 KEPT_PARTIAL_FACES = "body_faces_cover_different_stretches"
 KEPT_PUBLISHED_FACE = "body_stretch_already_published"
 KEPT_CONFLICT = "direct_same_distinct_conflict"
+KEPT_UNAUTHENTICATED = "body_not_authenticated"
 COVERED_FACE = "covered_by_released_representative"
 _TOL = _EQUIVALENCE_LATERAL_TOL_PT
 _COVER = 0.9
@@ -307,6 +308,7 @@ def release_bounded_equivalence(
     *,
     typed_non_wall_ids: Collection[str] = (),
     primitive_lines: Mapping[str, tuple[int, float, float, float, float]] | None = None,
+    releasable_bodies: Collection[SourceWallBody] | None = None,
 ) -> tuple[PhysicalWallEquivalenceResolution, dict[str, int], tuple[str, ...]]:
     """(resolution with one representative per free body stretch added, counts by outcome, released ids).
 
@@ -314,6 +316,7 @@ def release_bounded_equivalence(
     chosen by the existing deterministic representative rule, and the others are recorded as represented by it.
     With ``primitive_lines`` an unowned competitor of a wall with a painted body is judged where it runs beside it
     (see _is_local_rival); two lines alone are not paint evidence and keep the earlier rule.
+    With ``releasable_bodies`` only walls of those bodies can be released; every body still counts for competition.
     """
     by_id = {i.wall_candidate_id: i for i in identities if i is not None}
     non_wall = set(typed_non_wall_ids)
@@ -363,7 +366,9 @@ def release_bounded_equivalence(
             if not waiting:
                 continue
             inside = set(cluster)
-            if inside & published:
+            if releasable_bodies is not None and body not in releasable_bodies:
+                outcome = KEPT_UNAUTHENTICATED
+            elif inside & published:
                 outcome = KEPT_PUBLISHED_FACE
             elif not all(component_blocked(w) for w in cluster):
                 outcome = KEPT_OTHER

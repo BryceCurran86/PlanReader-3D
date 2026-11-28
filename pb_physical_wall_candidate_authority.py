@@ -3239,7 +3239,11 @@ def _bounded_wall_equivalence(equivalence, identities, records, source_bytes, pa
         source_wall_bodies,
     )
     from pb_floor_grid_linework_shadow import floor_grid_lattices, grid_only_wall_ids
-    from pb_stacked_band_wall_body_shadow import combine_wall_bodies, stacked_band_wall_bodies
+    from pb_stacked_band_wall_body_shadow import (
+        authenticated_two_line_bodies,
+        combine_wall_bodies,
+        stacked_band_wall_bodies,
+    )
 
     with fitz.open(stream=source_bytes, filetype="pdf") as document:
         drawings = document[int(page_id) - 1].get_drawings()
@@ -3250,7 +3254,9 @@ def _bounded_wall_equivalence(equivalence, identities, records, source_bytes, pa
         identities, equivalence, bodies,
         typed_non_wall_ids=grid_only_wall_ids(records, floor_grid_lattices(drawings)),
         primitive_lines=source_primitive_lines(
-            drawings, {p for i in identities if i is not None for p in i.source_primitive_ids}))
+            drawings, {p for i in identities if i is not None for p in i.source_primitive_ids}),
+        # Only painted bodies, and two-line bodies with their own wall evidence, release walls (MAX 7243667456).
+        releasable_bodies={b for b in bodies if b.painted} | set(authenticated_two_line_bodies(drawings, bodies)))
     return released
 
 

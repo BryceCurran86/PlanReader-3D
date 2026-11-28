@@ -237,11 +237,15 @@ def test_faces_the_source_calls_distinct_stay_blocked():
     assert released == () and counts[KEPT_CONFLICT] == 2
 
 
-def _pdf():
+def _pdf(joined=True):
     document = fitz.open()
     page = document.new_page(width=700, height=700)
-    for a, b in (((50, 100), (400, 100)), ((50, 104), (400, 104)), ((50, 112), (400, 112)),  # a wall with a stray line
-                 ((50, 500), (400, 500)), ((50, 504), (400, 504))):  # a wall on its own
+    lines = [((50, 100), (400, 100)), ((50, 104), (400, 104)), ((50, 112), (400, 112)),  # a wall with a stray line
+             ((50, 500), (400, 500)), ((50, 504), (400, 504))]  # a wall on its own
+    if joined:  # its end caps and a wall meeting its side
+        lines += [((50, 500), (50, 504)), ((400, 500), (400, 504)), ((200, 504), (200, 600)), ((204, 504), (204, 600)),
+                  ((200, 600), (204, 600))]
+    for a, b in lines:
         page.draw_line(a, b, color=(0, 0, 0), width=0.5)
     data = document.tobytes()
     document.close()
@@ -249,8 +253,10 @@ def _pdf():
 
 
 def _published_y(scope):
+    """Heights of the published horizontal walls."""
     records = {r.wall_candidate_id: r for r in scope.records}
-    return sorted(round(records[w].wall_candidate.centerline_pts[0][1]) for w in scope.equivalence.representative_wall_ids)
+    walls = [records[w].wall_candidate.centerline_pts for w in scope.equivalence.representative_wall_ids]
+    return sorted(round(points[0][1]) for points in walls if abs(points[0][1] - points[-1][1]) < 1)
 
 
 def test_the_producer_option_publishes_one_face_of_the_free_wall_and_defaults_off():
@@ -264,14 +270,14 @@ def test_the_producer_option_publishes_one_face_of_the_free_wall_and_defaults_of
     bounded = PhysicalWallCandidateProducer.from_source_visibility_bounded_equivalence_shadow(
         source, page_ids=("1",)).authority()
     off, on = plain.resolve_scope(selector), bounded.resolve_scope(selector)
-    assert _published_y(off) == [] and len(_published_y(on)) == 1 and _published_y(on)[0] in (500, 504)
+    assert _published_y(off) == [] and len(set(_published_y(on))) == 1 and _published_y(on)[0] in (500, 504)
     assert [r.wall_candidate_id for r in off.records] == [r.wall_candidate_id for r in on.records]
     composed = compose_live_wall_opening_authority(source_visibility_producer=source,
                                                    revision_id=published.revision.revision_id, page_ids=("1",),
                                                    bounded_wall_equivalence_shadow=True)
     snapshot = source.published_snapshot_for_revision(published.revision.revision_id).snapshot.snapshot_id
     forwarded = composed.physical_wall_candidate_authority.resolve_scope(replace(selector, snapshot_id=snapshot))
-    assert len(forwarded.equivalence.representative_wall_ids) == 1
+    assert forwarded.equivalence.representative_wall_ids == on.equivalence.representative_wall_ids
     with pytest.raises(TypeError):
         compose_live_wall_opening_authority(source_visibility_producer=source, revision_id=published.revision.revision_id,
                                             page_ids=("1",), bounded_wall_equivalence_shadow=1)
@@ -279,3 +285,15 @@ def test_the_producer_option_publishes_one_face_of_the_free_wall_and_defaults_of
         compose_live_wall_opening_authority(source_visibility_producer=source, revision_id=published.revision.revision_id,
                                             page_ids=("1",), bounded_wall_equivalence_shadow=True,
                                             typed_negative_ink_promotion_guard="owner_green_ink")
+
+
+def test_a_bare_line_pair_without_ends_or_junctions_releases_nothing_in_the_producer_option():
+    source = SourceVisibilityProducer(producer_method="bounded-test", producer_version="1")
+    published = source.ingest_native_pdf_bytes(document_id="bare", source_bytes=_pdf(joined=False),
+                                               source_locator="memory://bare.pdf", page_ids=("1",))
+    selector = PhysicalWallCandidateSelector(
+        document_id="bare", revision_id=published.revision.revision_id, source_sha256=published.revision.source_sha256,
+        snapshot_id=published.snapshot.snapshot_id, page_id="1", decision_scope_id=_decision_scope_id("1"))
+    on = PhysicalWallCandidateProducer.from_source_visibility_bounded_equivalence_shadow(
+        source, page_ids=("1",)).authority().resolve_scope(selector)
+    assert on.equivalence.representative_wall_ids == ()
