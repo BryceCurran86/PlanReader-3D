@@ -1181,14 +1181,15 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       if (target) {itemControls.current.onPlace(item.id, target);return;}
       // Sliding-door catalogue selection can create a real local opening,
       // rather than requiring the user to cut a separate aperture first.
-      if(item.group==="sliding-doors"&&item.visual.kind==="opening-style"&&item.visual.type==="door"&&!resize.current.projection&&!resize.current.enabled){
+      if((item.visual.kind==="entry"||item.visual.kind==="opening-style"&&item.visual.type==="door"||item.group==="doors")&&!resize.current.projection&&!resize.current.enabled){
         const aimed=targetWallAim();
         const wall=aimed?.target.kind==="draft"?build.current.buildState.walls.find(w=>w.proposalId===aimed.target.id):undefined;
         if(wall&&aimed){
           const result=aimOpening(wall,aimed.point,"door",build.current.buildSizes,newPlacementId("sliding-door"));
           if(!result||result.error){reportTool(result?.error??"Aim at a clear portion of the draft wall.");return;}
-          const mechanism=item.visual.style==="cavity"?"cavity":item.visual.style==="barn"?"barn":item.visual.style==="stacker"?"stacker":item.visual.style==="wide-stacker"?"wide-stacker":"sliding";
-          const opening={...result.opening,doorMechanism:mechanism as "cavity"|"barn"|"sliding"|"stacker"|"wide-stacker"};
+          const style=item.visual.kind==="opening-style"?item.visual.style:"hinged";
+          const mechanism=style==="cavity"?"cavity":style==="barn"?"barn":style==="stacker"?"stacker":style==="wide-stacker"?"wide-stacker":style==="sliding"?"sliding":undefined;
+          const opening={...result.opening,...(mechanism?{doorMechanism:mechanism as "cavity"|"barn"|"sliding"|"stacker"|"wide-stacker"}:{})};
           const next={...wall,openings:[...wall.openings,opening]};
           if(!validEditedWall(next)){reportTool("Sliding door needs clear adjacent wall space for its travel. Choose a narrower door or another location.");return;}
           build.current.onBuildAction({kind:"adjust",previous:wall,wall:next});
