@@ -430,7 +430,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     if(picked&&picked.distance<=(hostHits[0]?.distance??Infinity)+.10){
       for(let p:THREE.Object3D|null=picked.object;p;p=p.parent){
         const entry=mountedEntries.get(p);
-        if(entry)return {hit:entry,entry,worldPoint:picked.point.toArray() as Vector};
+        if(entry){const firstHost=hostHits[0]&&hosts.get(hostHits[0].object);if(entry.target==="floor"&&entry.hostId.startsWith("draft-floor:")&&firstHost?.id.startsWith("draft-room-floor:")&&getCatalogueItem(entry.itemId)?.visual.kind==="surface")break;return {hit:entry,entry,worldPoint:picked.point.toArray() as Vector};}
       }
     }
     const first=hostHits[0];
