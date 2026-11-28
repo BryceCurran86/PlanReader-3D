@@ -59,6 +59,7 @@ export type BuildAction =
   | { kind: "delete-local-wall"; proposalId: string }
   | { kind: "duplicate-local-wall"; proposalId: string; id: string }
   | { kind: "exact-local-wall"; proposalId: string; field: ExactWallField; valueMm: number }
+  | {kind:"set-opening-finish";proposalId:string;openingId:string;frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted"}
   | {kind:"set-door-hardware";proposalId:string;openingId:string;finish:DoorHardwareFinish}
   | { kind: "set-door-mechanism"; proposalId:string; openingId:string; mechanism:DoorMechanism }
   | { kind: "exact-local-opening"; proposalId: string; openingId: string;
@@ -421,6 +422,17 @@ export function updateBuild(
         !validCeiling(ceiling.start, ceiling.end) || !validHeight(ceiling.heightM)) return state;
     return checkpoint(state, { walls: state.walls,
       ceilings: state.ceilings.map(item => item === previous ? ceiling : item) });
+  }
+  if(action.kind==="set-opening-finish"){
+    const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
+    const opening=wall?.openings.find(o=>o.openingId===action.openingId);
+    if(!wall||!opening||opening.openingKind==="passage")return state;
+    const {frameColor,glassFinish}=action;
+    if(frameColor!==undefined&&(!Number.isInteger(frameColor)||frameColor<0||frameColor>0xffffff))return state;
+    if(glassFinish!==undefined&&(opening.openingKind!=="window"||!["clear","tinted","frosted"].includes(glassFinish)))return state;
+    if((frameColor===undefined||frameColor===opening.frameColor)&&(glassFinish===undefined||glassFinish===opening.glassFinish))return state;
+    const next={...wall,openings:wall.openings.map(o=>o===opening?{...o,...(frameColor!==undefined?{frameColor}:{}),...(glassFinish!==undefined?{glassFinish}:{})}:o)};
+    return checkpoint(state,{walls:state.walls.map(w=>w===wall?next:w),ceilings:state.ceilings});
   }
   if(action.kind==="set-door-hardware"){
     const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
