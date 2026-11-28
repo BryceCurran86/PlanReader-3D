@@ -82,7 +82,10 @@ export function draftCatalogueHosts(wall: WallVisual, group: THREE.Group,cornerJ
     geometry.computeVertexNormals();
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, visible: false }));
     group.add(mesh);
-    hosts.push({ id: openingHostId(wall.proposalId, opening.openingId), target: "opening", mesh, opening: outline });
+    const openingId=openingHostId(wall.proposalId, opening.openingId);
+    hosts.push({ id: openingId, target: "opening", mesh, opening: outline });
+    let componentIndex=0;
+    group.traverse(part=>{const tag=part.userData.openingComponent;if(!(part instanceof THREE.Mesh)||tag?.openingId!==opening.openingId)return;const id="opening-component:"+JSON.stringify([wall.proposalId,opening.openingId,tag.part,componentIndex++]);hosts.push({id,target:"opening",mesh:part,opening:outline,component:{id,label:tag.part==="frame"?(outline.size.door?"Door frame":"Window frame"):tag.part==="glass"?"Window glass":"Door hardware",selectionOnly:true}});});
   }
   if (face instanceof THREE.Mesh) {
     const left=group.children.find(c=>c.userData.draftFinishFace==="left"),right=group.children.find(c=>c.userData.draftFinishFace==="right");
@@ -437,7 +440,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     const first=hostHits[0];
     if(!first||first.distance>maxDistance)return null;
     const host=hosts.get(first.object)!;
-    if(host.component?.selectionOnly&&first.face){const point=host.mesh.worldToLocal(first.point.clone()).toArray() as Vector;const normal=first.face.normal.clone().normalize().toArray() as Vector;return {hit:{hostId:host.id,target:host.target,point,normal,side:1},component:host.component,worldPoint:first.point.toArray() as Vector};}
+    if(host.component?.selectionOnly&&first.face){const point=host.mesh.worldToLocal(first.point.clone()).toArray() as Vector;const normal=first.face.normal.clone().normalize().toArray() as Vector;return {hit:{hostId:host.id,target:host.target,point,normal,side:1,opening:host.opening?.size},component:host.component,worldPoint:first.point.toArray() as Vector};}
     const probe=ITEM_CATALOGUE.find(i=>i.targets.includes(host.target)&&
       (host.target==="opening"?i.group===(host.opening?.size.door?"doors":"windows"):
         host.target==="wall"||host.target==="ceiling"?i.group==="paint":
