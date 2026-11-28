@@ -2334,6 +2334,8 @@ class PhysicalOpeningAuthority:
 
     def enable_micro_gap_opposition_shadow(self) -> None:
         """Opt in before any proof: abstain jamb-bounded gaps shorter than their wall and without opening ink."""
+        if self._micro_gap_opposition_shadow:
+            return  # a producer is composed more than once; the policy is already in force
         if self._visible_existence_cache:
             raise RuntimeError("micro-gap discrimination must be enabled before any existence proof")
         self._micro_gap_opposition_shadow = True

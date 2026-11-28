@@ -130,3 +130,10 @@ def test_enabling_after_a_proof_is_refused_and_the_option_is_default_off():
         composition.compose_live_wall_opening_authority(
             source_visibility_producer=object.__new__(composition.SourceVisibilityProducer),
             revision_id="r", page_ids=("1",), micro_gap_opening_opposition_shadow=1)
+
+
+def test_enabling_again_is_harmless_once_the_policy_is_in_force():
+    authority, results = _prove(5.0, enabled=True)
+    authority.enable_micro_gap_opposition_shadow()
+    assert authority.micro_gap_findings()
+    assert not any(r.status is Status.CORROBORATED for r in results)
