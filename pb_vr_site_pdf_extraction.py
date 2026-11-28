@@ -66,3 +66,48 @@ def extract_site_boundary_pdf(pdf_bytes: bytes, *, expected_sha256: str,
     if len(candidates)!=1:
         raise ValueError("site_boundary_missing_or_ambiguous_candidate")
     return candidates[0]
+
+
+# Explicit, named metric coordinates are the only automatic control matcher
+# admitted here. Ordinary architectural labels and setbacks are not guessed.
+_CONTROL = re.compile(r"^\s*CONTROL\s+([A-Za-z0-9_-]{1,40})\s+(?:X\s*=\s*)?(-?\d+(?:\.\d+)?)\s+(?:Z\s*=\s*)?(-?\d+(?:\.\d+)?)\s*m\s*$", re.I)
+
+def _named_controls(text: str) -> dict:
+    result = {}
+    for line in text.splitlines():
+        m = _CONTROL.fullmatch(line)
+        if not m:
+            continue
+        key,x,z=m.groups()
+        key=key.upper()
+        if key in result:
+            raise ValueError("duplicate_site_registration_control")
+        result[key]=(float(x),float(z))
+    return result
+
+def extract_registered_site_boundary_pdf(pdf_bytes: bytes, *, expected_sha256: str,
+                                         site_page: int, dwelling_page: int) -> dict:
+    """Read matching explicitly named metric controls on two identified sheets.
+    Site controls must use the traverse start as origin and north as -Z;
+    dwelling controls must already be in the editor's metric frame.
+    Both conventions must be explicitly declared on the source sheets.
+    """
+    import fitz
+    from pb_vr_site_registration import SiteControl, register_dwelling
+    if hashlib.sha256(pdf_bytes).hexdigest()!=expected_sha256.lower():
+        raise ValueError("site_boundary_source_sha_mismatch")
+    with fitz.open(stream=pdf_bytes,filetype="pdf") as doc:
+        if site_page==dwelling_page or not all(0<=i<len(doc) for i in (site_page,dwelling_page)):
+            raise ValueError("site_registration_page_invalid")
+        site=doc[site_page].get_text("text",sort=True)
+        dwelling=doc[dwelling_page].get_text("text",sort=True)
+    if ("TRAVERSE ORIGIN 0 0; NORTH -Z" not in site.upper()
+            or "DWELLING MODEL XZ METRES" not in dwelling.upper()):
+        raise ValueError("site_registration_frame_not_documented")
+    a,b=_named_controls(site),_named_controls(dwelling)
+    ids=sorted(a.keys()&b.keys())
+    fit=register_dwelling(tuple(SiteControl(k,a[k],b[k]) for k in ids))
+    result=extract_site_boundary_pdf(pdf_bytes,expected_sha256=expected_sha256,
+        origin_xz=fit["origin_xz"],north_rotation_deg=fit["north_rotation_deg"],page_index=site_page)
+    return {**result,"registration":"matched_named_metric_controls_review",
+            "dwellingPageIndex":dwelling_page,"registrationEvidence":fit}
