@@ -33,7 +33,7 @@ a wall body; the default path is unchanged. Published page walls (off → on; pr
 Cold Room 1 of 4, Freezer 2 of 4, Office none.
 
 ## Authority boundaries
-Publication gate, default off; originals retention waits for the shared host after MAX's replay.
+Publication gate, default off until MAX accepts it.
 
 ## Must not influence implementation
 Which walls or room sides are wanted published, counts, areas or benchmark values.
