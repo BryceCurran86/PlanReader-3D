@@ -33,6 +33,7 @@ export type CatalogueHost = {
   id: string;
   target: ItemTarget;
   mesh: THREE.Mesh;
+  component?:{id:string;label:string;selectionOnly:boolean};
   run?: WallRun;
   opening?: Opening;
   roofEdges?: RoofEdge[];
@@ -370,7 +371,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
   function candidate(raycaster: THREE.Raycaster, item: CatalogueItem, turn = 0, selectedHit?:THREE.Intersection): { hit: ItemHit | null; reason?: string } {
     for (const hit of selectedHit?[selectedHit]:raycaster.intersectObjects(meshes, false)) {
       const host = hosts.get(hit.object);
-      if (!host || !hit.face) continue;
+      if (!host || !hit.face || host.component?.selectionOnly) continue;
       if(host.id.startsWith("draft-room-floor:")&&item.visual.kind!=="surface")continue;
       // Keep floor and interior placement available under roof finishes and behind opening targets.
       if ((host.target === "opening" || host.target === "roof" || host.target === "site" ||
@@ -436,6 +437,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     const first=hostHits[0];
     if(!first||first.distance>maxDistance)return null;
     const host=hosts.get(first.object)!;
+    if(host.component?.selectionOnly&&first.face){const point=host.mesh.worldToLocal(first.point.clone()).toArray() as Vector;const normal=first.face.normal.clone().normalize().toArray() as Vector;return {hit:{hostId:host.id,target:host.target,point,normal,side:1},component:host.component,worldPoint:first.point.toArray() as Vector};}
     const probe=ITEM_CATALOGUE.find(i=>i.targets.includes(host.target)&&
       (host.target==="opening"?i.group===(host.opening?.size.door?"doors":"windows"):
         host.target==="wall"||host.target==="ceiling"?i.group==="paint":
@@ -447,11 +449,14 @@ export function createCatalogueScene(scene: THREE.Scene) {
     return result.hit&&result.hit.hostId===host.id?{hit:result.hit,worldPoint:first.point.toArray() as Vector}:null;
   }
 
+  const componentOutline=new THREE.BoxHelper(new THREE.Mesh(),0x16ad83);componentOutline.visible=false;scene.add(componentOutline);
   function aim(hit: ItemHit | null) {
+    componentOutline.visible=false;
     marker.visible = false;
     if (!hit) return;
     const host = [...hosts.values()].find(entry => entry.id === hit.hostId);
     if (!host) return;
+    if(host.component){componentOutline.setFromObject(host.mesh);componentOutline.visible=true;}
     const normal = new THREE.Vector3(...hit.normal).applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(host.mesh.matrixWorld));
     marker.position.copy(host.mesh.localToWorld(new THREE.Vector3(...hit.point))).addScaledVector(normal, 0.015+(host.halfThickness??0));
     marker.quaternion.setFromUnitVectors(front, normal);
