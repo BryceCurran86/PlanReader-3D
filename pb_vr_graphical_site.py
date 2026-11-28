@@ -30,6 +30,11 @@ def _rings(page):
                 r=item[1]
                 pts=[(r.x0,r.y0),(r.x1,r.y0),(r.x1,r.y1),(r.x0,r.y1)]
                 break
+            # A closed four-corner outline can arrive as one quad item.
+            if item[0]=="qu" and len(path["items"])==1:
+                q=item[1]
+                pts=[_point(q.ul),_point(q.ur),_point(q.lr),_point(q.ll)]
+                break
             if item[0]!="l":
                 pts=[];break
             a,b=map(_point,item[1:3])
@@ -37,7 +42,7 @@ def _rings(page):
             elif math.dist(pts[-1],a)<.2:pts.append(b)
             else:pts=[];break
         if len(pts)>2 and math.dist(pts[0],pts[-1])<.2:pts.pop()
-        elif not path.get("closePath") and not (len(path["items"])==1 and path["items"][0][0]=="re"):continue
+        elif not path.get("closePath") and not (len(path["items"])==1 and path["items"][0][0] in ("re","qu")):continue
         if not 3<=len(pts)<=40 or min(math.dist(a,b) for a,b in zip(pts,pts[1:]+pts[:1]))<2:continue
         if abs(_area(pts))<100:continue
         if not any(len(old)==len(pts) and all(any(math.dist(a,b)<.2 for b in old) for a in pts) for old in out):out.append(pts)
