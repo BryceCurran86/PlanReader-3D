@@ -16,14 +16,14 @@ export function openingFrameVisual(wall:WallVisual,o:WallAdditionOpening):THREE.
  const boxes=[[t/2,h/2,t,h],[w-t/2,h/2,t,h],[w/2,h-t/2,w-2*t,t]];
  if(o.openingKind==="window")boxes.push([w/2,t/2,w-2*t,t]);
  const dx=(wall.end[0]-wall.start[0])/l,dz=(wall.end[1]-wall.start[1])/l;
- const frame=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:o.openingKind==="window"?0x4b5558:0xe8e6df,roughness:.65}),boxes.length);
+ const frame=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:o.frameColor??(o.openingKind==="window"?0x4b5558:0xe8e6df),roughness:.65}),boxes.length);
  const obj=new THREE.Object3D();obj.rotation.y=-Math.atan2(dz,dx);
  for(const [i,[x,y,sx,sy]] of boxes.entries()){
   obj.position.set(wall.start[0]+dx*(o.offsetM+x),o.sillHeightM+y,wall.start[1]+dz*(o.offsetM+x));
   obj.scale.set(sx,sy,depth);obj.updateMatrix();frame.setMatrixAt(i,obj.matrix);
  }
  frame.instanceMatrix.needsUpdate=true;frame.computeBoundingBox();frame.computeBoundingSphere();
- frame.userData.nominalOpeningFrame=true;return frame;
+ frame.userData.openingComponent={openingId:o.openingId,part:"frame"};frame.userData.nominalOpeningFrame=true;return frame;
 }
 export function nominalDoorSlab(wall:WallVisual,o:WallAdditionOpening):THREE.Mesh|null{
  if(o.openingKind!=="door"||!openingFits(wall,o)||o.widthM<.25||o.heightM<.25)return null;
@@ -59,7 +59,7 @@ export function windowDetailVisual(wall:WallVisual,o:WallAdditionOpening):THREE.
  function batch(rows:Strip[],color:number,metalness:number,roughness:number,name:string){
   const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color,metalness,roughness}),rows.length);
   rows.forEach(([x,y,sx,sy,sz,offset],i)=>{obj.position.set(wall.start[0]+dx*(o.offsetM+x)-dz*offset,o.sillHeightM+y,wall.start[1]+dz*(o.offsetM+x)+dx*offset);obj.scale.set(sx,sy,sz);obj.updateMatrix();mesh.setMatrixAt(i,obj.matrix);});
-  mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingBox();mesh.computeBoundingSphere();mesh.name=name;mesh.userData.nominalOpeningFrame=true;mesh.receiveShadow=true;return mesh;
+  mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingBox();mesh.computeBoundingSphere();mesh.name=name;mesh.userData.openingComponent={openingId:o.openingId,part:"frame"};mesh.userData.nominalOpeningFrame=true;mesh.receiveShadow=true;return mesh;
  }
- return [batch(seals,0x252a2b,0,.93,"Window glazing seals"),batch(aluminium,0x4a5357,.52,.38,"Window sash and sill")];
+ return [batch(seals,0x252a2b,0,.93,"Window glazing seals"),batch(aluminium,o.frameColor??0x4a5357,.52,.38,"Window sash and sill")];
 }
