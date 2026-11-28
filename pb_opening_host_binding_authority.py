@@ -217,6 +217,22 @@ class OpeningHostBindingResult:
         return self.record.host_wall_id if self.record is not None else None
 
 
+NATIVE_CORNER_JAMB_HOST_CANDIDATE = "native_corner_jamb_host_candidate"
+_CORNER_CROSS_MIN_PT = 1.2  # the repository's stroke-pair minimum wall thickness
+_CORNER_CROSS_MAX_PT = 14.0  # the repository's painted wall bound
+
+
+@dataclass(frozen=True)
+class NativeCornerJambCandidate:
+    """Report only: a door at the end of a wall against one cross wall. Never a host, frame or quantity."""
+
+    status: EvidenceResolutionStatus
+    reason_codes: tuple[str, ...]
+    present_side: str | None = None
+    face_wall_ids: tuple[str, ...] = ()
+    cross_wall_ids: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True)
 class _OpeningGeometry:
     origin: Point
@@ -522,6 +538,7 @@ class OpeningHostBindingProducer:
         reconcile_all_source_scopes_shadow: bool = False,
         flank_snap_end_tolerance_shadow: bool = False,
         flank_source_straight_shadow: bool = False,
+        native_corner_jamb_shadow: bool = False,
         _seal: object = None,
     ) -> None:
         if _seal is not _BINDING_PRODUCER_SEAL:
@@ -556,6 +573,11 @@ class OpeningHostBindingProducer:
         if type(flank_source_straight_shadow) is not bool:
             raise TypeError("flank source straight shadow must be an explicit boolean")
         self._flank_source_straight_shadow = flank_source_straight_shadow
+        if type(native_corner_jamb_shadow) is not bool:
+            raise TypeError("native corner jamb shadow must be an explicit boolean")
+        # Report only: corner candidates are recorded beside the unchanged binding results.
+        self._native_corner_jamb_shadow = native_corner_jamb_shadow
+        self._corner_jamb_candidates: dict[str, NativeCornerJambCandidate] = {}
         self._universe = host_wall_universe_authority
         self._supplemental_wall_authority = supplemental_wall_candidate_authority
         self._results: dict[_BindingKey, OpeningHostBindingResult] = {}
@@ -580,6 +602,7 @@ class OpeningHostBindingProducer:
         reconcile_all_source_scopes_shadow: bool = False,
         flank_snap_end_tolerance_shadow: bool = False,
         flank_source_straight_shadow: bool = False,
+        native_corner_jamb_shadow: bool = False,
     ) -> "OpeningHostBindingProducer":
         return cls(
             physical_opening_authority,
@@ -591,6 +614,7 @@ class OpeningHostBindingProducer:
             reconcile_all_source_scopes_shadow=reconcile_all_source_scopes_shadow,
             flank_snap_end_tolerance_shadow=flank_snap_end_tolerance_shadow,
             flank_source_straight_shadow=flank_source_straight_shadow,
+            native_corner_jamb_shadow=native_corner_jamb_shadow,
             _seal=_BINDING_PRODUCER_SEAL,
         )
 
@@ -947,6 +971,11 @@ class OpeningHostBindingProducer:
             )
         bands = band_resolution.bands
         if not bands:
+            if self._native_corner_jamb_shadow and opening.structural_pattern not in RASTER_WALL_BAND_HOST_PATTERNS:
+                corner_geometry = geometry if geometry is not None else _opening_geometry(self._opening, opening)
+                if corner_geometry is not None:
+                    self._corner_jamb_candidates[str(opening.record_id)] = resolve_native_corner_jamb_host_candidate(
+                        host_records, corner_geometry, host_equivalence)
             return _blocked_original_host_reproof("no_authenticated_host_wall_band", *band_resolution.reason_codes)
         if len(bands) != 1:
             return _blocked_original_host_reproof(
@@ -1022,6 +1051,10 @@ class OpeningHostBindingProducer:
         self._results[key] = result
         self._opening_selectors[key] = opening_left_selector
         return result
+
+    def corner_jamb_candidates(self) -> Mapping[str, NativeCornerJambCandidate]:
+        """Report-only corner candidates by opening id (empty unless native_corner_jamb_shadow)."""
+        return MappingProxyType(dict(self._corner_jamb_candidates))
 
     def _shared_piers_source_partitioned(self, record, results) -> bool:
         """Reprove every shared-member peer through the physical source owner.
@@ -2528,6 +2561,111 @@ def _source_straight_axis_data(
             or any(abs(c - offset) > snap for c in cross) or lo > min(along) + snap or hi < max(along) - snap):
         return None
     return (min(along), max(along), offset)
+
+
+def _cross_axis_data(
+    record: PhysicalWallCandidateRecord,
+    opening: _OpeningGeometry,
+) -> tuple[float, float, float] | None:
+    """(position along the opening axis, from, to across it) of a straight wall crossing the axis."""
+    wall = record.wall_candidate
+    if (wall.is_curved or len(wall.centerline_pts) < 2
+            or "non_simple_chain_topology_fallback_ordering" in wall.reason_codes):
+        return None
+    points = tuple((float(x), float(y)) for x, y in wall.centerline_pts)
+    along = [_project(point, opening.origin, opening.axis) for point in points]
+    across = [_project(point, opening.origin, opening.normal) for point in points]
+    if max(along) - min(along) > DEFAULT_GAP_SNAP_TOLERANCE_PT:
+        return None
+    for start, end in pairwise(points):
+        unit = _canonical_unit((*start, *end))
+        if unit is None or abs(_cross(unit, opening.normal)) > _PARALLEL_TOL:
+            return None
+    return sum(along) / len(along), min(across), max(across)
+
+
+def resolve_native_corner_jamb_host_candidate(
+    records: Sequence[PhysicalWallCandidateRecord],
+    opening: _OpeningGeometry,
+    equivalence: PhysicalWallEquivalenceResolution,
+) -> NativeCornerJambCandidate:
+    """A door at a corner (MAX 7244721804), from source-owned wall candidates only, report only.
+
+    Exactly one side has host faces, and they are one face pair at the opening thickness. The other jamb is closed by
+    exactly one cross wall, a near face on the jamb and a far face a wall's width beyond it, both spanning the whole
+    opening band. No wall runs through the aperture, no second wall crosses it, and the faces use their own source
+    primitives. Anything else abstains."""
+    def abstain(*reasons: str) -> NativeCornerJambCandidate:
+        return NativeCornerJambCandidate(EvidenceResolutionStatus.ABSTAINED, reasons)
+
+    snap = DEFAULT_GAP_SNAP_TOLERANCE_PT + _COORD_TOL
+    edge_tol = max(0.5, min(2.0, opening.length * 0.02))
+    axis_tol = max(0.5, opening.thickness * 0.05)
+    thickness_tol = max(0.75, opening.thickness * 0.15)
+    raw: dict[str, list[tuple[float, PhysicalWallCandidateRecord]]] = {"left": [], "right": []}
+    for record in records:
+        data = _candidate_axis_data(record, opening)
+        for role in _host_roles_from_axis_data(data, opening):
+            raw[role].append((data[2], record))
+    if bool(raw["left"]) == bool(raw["right"]):
+        return abstain("corner_needs_wall_faces_on_exactly_one_side")
+    side = "left" if raw["left"] else "right"
+    status, faces, reasons = _normalize_role_candidates(raw[side], equivalence, axis_tol)
+    if status is not EvidenceResolutionStatus.CORROBORATED:
+        return abstain(*reasons)
+    pairs = [(a, b) for index, a in enumerate(faces) for b in faces[index + 1:]
+             if abs(abs(b.offset - a.offset) - opening.thickness) <= thickness_tol
+             and abs((a.offset + b.offset) / 2.0) <= max(snap, thickness_tol)]
+    if len(pairs) != 1:
+        return abstain("corner_face_pair_not_unique")
+    pair = pairs[0]
+    low, high = sorted(face.offset for face in pair)
+    edge, outward = (opening.length, 1.0) if side == "left" else (0.0, -1.0)
+    near: list[tuple[float, PhysicalWallCandidateRecord]] = []
+    far: list[tuple[float, PhysicalWallCandidateRecord]] = []
+    for record in records:
+        data = _candidate_axis_data(record, opening)
+        if data is not None:
+            along_min, along_max, offset = data
+            if along_max > snap and along_min < opening.length - snap and low - snap <= offset <= high + snap:
+                return abstain("corner_aperture_crossed_by_wall")
+            continue
+        cross = _cross_axis_data(record, opening)
+        if cross is None:
+            continue
+        position, across_min, across_max = cross
+        spans = across_min <= low + snap and across_max >= high - snap
+        beyond = (position - edge) * outward
+        if -(opening.length - snap) < beyond < -snap and across_min < high - snap and across_max > low + snap:
+            return abstain("corner_second_wall_crosses_aperture")
+        if not spans:
+            continue
+        if abs(beyond) <= edge_tol:
+            near.append((beyond, record))
+        elif max(edge_tol, _CORNER_CROSS_MIN_PT) <= beyond <= _CORNER_CROSS_MAX_PT:
+            far.append((beyond, record))
+    cross_faces = []
+    for group in (near, far):
+        status, normalized, reasons = _normalize_role_candidates(group, equivalence, axis_tol)
+        if status is not EvidenceResolutionStatus.CORROBORATED:
+            return abstain(*reasons)
+        if len(normalized) != 1:
+            return abstain("corner_cross_wall_not_unique")
+        cross_faces.append(normalized[0])
+    members = [face.record for face in pair] + [face.record for face in cross_faces]
+    if len({record.wall_candidate_id for record in members}) != 4:
+        return abstain("corner_faces_not_distinct")
+    primitives = [set(record.physical_identity.source_primitive_ids) for record in members]
+    if any(not ids for ids in primitives) or any(
+            primitives[i] & primitives[j] for i in range(4) for j in range(i + 1, 4)):
+        return abstain("corner_faces_share_or_lack_source_primitives")
+    return NativeCornerJambCandidate(
+        EvidenceResolutionStatus.CANDIDATE,
+        (NATIVE_CORNER_JAMB_HOST_CANDIDATE,),
+        present_side=side,
+        face_wall_ids=tuple(sorted(record.wall_candidate_id for record in members[:2])),
+        cross_wall_ids=tuple(sorted(record.wall_candidate_id for record in members[2:])),
+    )
 
 
 def _candidate_host_roles(
@@ -4388,6 +4526,7 @@ def _host_bands(
 
 __all__ = [
     "OPENING_HOST_BINDING_SCHEMA_VERSION",
+    "NativeCornerJambCandidate",
     "OpeningHostBindingAuthority",
     "OpeningHostBindingProducer",
     "OpeningHostBindingRecord",
@@ -4397,4 +4536,5 @@ __all__ = [
     "OpeningHostWallUniverseProducer",
     "OpeningHostWallUniverseResult",
     "OpeningHostWallUniverseSelector",
+    "resolve_native_corner_jamb_host_candidate",
 ]
