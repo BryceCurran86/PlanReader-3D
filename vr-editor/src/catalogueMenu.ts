@@ -1,3 +1,4 @@
+import type {FenceSettings,FenceStyle} from "./siteFence.ts";
 import { activeStart, BUILD_TOOLS } from "./buildPlacement.ts";
 import {wallAngleDegrees} from "./buildPlacement.ts";
 import type { BuildAction, BuildState, PlacedWall, WallAxis, WallRotationPivot } from "./buildPlacement.ts";
@@ -37,11 +38,12 @@ export type MenuAction =
   | { area: "footprint"; reset?: boolean }
   | {area:"footprint-size";axis:"x"|"z";delta:number}
   | {area:"slab";mm?:number}
+  | {area:"fence";style?:FenceStyle;heightM?:number;color?:string;close?:boolean}
   | { area: "history"; action: HistoryAction }
   | { area: "level"; id: string }
   | { area: "done" }
   | { area: "quest"; action: "grid" | "axis" | "nudge-size" | "pin" | "recenter" | "help" | "back" |
-      "compact" | "next-stage" | "next-floor" | "openings" | "next-opening" |
+      "drag-gain" | "compact" | "next-stage" | "next-floor" | "openings" | "next-opening" |
       "teleport" | "save" | "review" | "overview" | "elevated-view" | "walk-speed" | "multi-select" | "magnetic" | "clear-group" | "budget" | "budget-baseline" | "budget-clear" | "budget-page" | "wall-profiles" | "dimensions" | "layers" | "reset-layers" | "more-tools" | "hide-tools" | "ghost" | "lighting-night" | "lighting-on" | "all-dimensions" | "environment" | "home" | "quality" }
   | {area:"layer";layer:ConstructionLayer}
   | {area:"lining";action:"board"|"inspect"}
@@ -64,6 +66,7 @@ export type MenuLayout = { title: string; width: number; height: number;
 export type NumericDraftField = "angle" | "length" | "height" | "x" | "z" |
   "opening-offset" | "opening-width" | "opening-height" | "opening-sill";
 export type QuestMenuState = {
+  fenceTools?:boolean;fence?:FenceSettings;hasSite?:boolean;
   simpleHome?:boolean;outdoor?:boolean;quality?:"performance"|"balanced"|"high";finishContext?:FinishContext|null;finishGroup?:CatalogueGroup|null;finishPage?:number;activeFinishId?:string;hoverContext?:boolean;slabMm?:number;slabTools?:boolean;
   rotationPivot?:WallRotationPivot; connectedRotation?:boolean; angleTools?:boolean; feedback?:string;
   selectedWall: PlacedWall | null; gridM: 0.05 | 0.1 | 0.25;
@@ -71,7 +74,7 @@ export type QuestMenuState = {
   pinned: boolean; help: boolean; deleteArmed: boolean;
   compact?: boolean; openingTools?: boolean; openingIndex?: number;
   canTeleport?:boolean; teleport?:boolean; overview?:boolean;
-  elevatedView?:boolean; walkSpeed?:number; ghost?:boolean; night?:boolean; previewLights?:boolean;
+  elevatedView?:boolean; walkSpeed?:number; dragGain?:number; ghost?:boolean; night?:boolean; previewLights?:boolean;
   multiSelect?:boolean; selectedCount?:number; magnetic?:boolean;
   wallProfilesOpen?:boolean; nextWallAssembly?:WallAssembly; dimensions?:boolean; allDimensions?:boolean;
   layers?:LayerOverrides; layersOpen?:boolean; radial?:boolean;
@@ -155,6 +158,17 @@ export function buildMenuLayout(
     const extra=contextRows(484);
     return {buttons,title:contextTitle(c),width:936,height:512+extra,note:quest.hoverContext?"Aim at this toolbox to choose; point back at the object to grab it.":"Choose a category. Existing fixtures retain their position."};
   }
+  if(quest?.fenceTools&&quest.fence){
+    const f=quest.fence;
+    const styles=[["Timber","timber"],["COLORBOND","colorbond"],["Exposed blockwork","block"],["Rendered blockwork","rendered"]] as const;
+    styles.forEach(([label,style],i)=>add(label,24+(i%2)*460,88+Math.floor(i/2)*78,440,68,{area:"fence",style},{active:f.style===style,disabled:!quest.hasSite}));
+    add("Height −100 mm",24,250,440,68,{area:"fence",heightM:Math.max(.6,Math.round((f.heightM-.1)*10)/10)},{disabled:!quest.hasSite||f.heightM<=.6});
+    add("Height +100 mm",484,250,440,68,{area:"fence",heightM:Math.min(3,Math.round((f.heightM+.1)*10)/10)},{disabled:!quest.hasSite||f.heightM>=3});
+    const colours=[["Charcoal","#42484a"],["Natural timber","#a47b54"],["Grey","#969894"],["Cream","#e7ddc7"]] as const;
+    colours.forEach(([label,color],i)=>add(label,24+(i%2)*460,328+Math.floor(i/2)*78,440,68,{area:"fence",color},{active:f.color===color,swatch:parseInt(color.slice(1),16),disabled:!quest.hasSite}));
+    add("Back",24,490,900,68,{area:"fence",close:true});
+    return {buttons,title:"PROPERTY FENCE · "+Math.round(f.heightM*1000)+" mm",width:936,height:620,note:quest.hasSite?"Visual boundary only · choose material, height and colour.":"Create a manual site boundary in desktop property settings first."};
+  }
   if(quest?.slabTools){
     const mm=quest.slabMm??0;
     add(mm?"Concrete slab · "+mm+" mm":"Add 100 mm concrete slab",24,88,900,74,{area:"slab",mm:mm||100},{active:!!mm});
@@ -177,6 +191,7 @@ export function buildMenuLayout(
       {label:"Doors / windows",action:questAction("openings"),disabled:!quest.selectedWall?.openings.length},
       {label:"Angle",action:{area:"wall-angle",action:"panel"}},
       {label:"More tools",action:questAction("more-tools")},
+      {label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")},
     ]:[
       {label:"Build / edit",action:questAction("more-tools")},
       {label:"Materials & fixtures",action:browse({kind:"groups"})},
@@ -185,15 +200,15 @@ export function buildMenuLayout(
       {label:"Construction stages",action:{area:"view"}},
       {label:"Budget",action:questAction("budget")},
       {label:"Resize footprint",action:{area:"footprint"},disabled:!footprint.available},
-      {label:quest.slabMm?"Slab · "+quest.slabMm+" mm":"Add concrete slab",action:{area:"slab"}},
+      {label:quest.slabMm?"Concrete slab · "+quest.slabMm+" mm":"Concrete slabs",action:{area:"slab"}},
     ];
     entries.forEach((e,i)=>add(e.label,24+(i%2)*460,88+Math.floor(i/2)*86,440,76,e.action,{disabled:e.disabled}));
-    const footer=selected?358:446;
+    const footer=98+Math.ceil(entries.length/2)*86;
     add("Undo",24,footer,210,70,{area:"history",action:"undo"},{disabled:!interaction?.canUndo});
     add("Redo",250,footer,210,70,{area:"history",action:"redo"},{disabled:!interaction?.canRedo});
     add(selected?"Home":quest.quality==="performance"?"Performance":quest.quality==="high"?"Ultra":"Realistic",476,footer,210,70,questAction(selected?"home":"quality"));
     add("Close",702,footer,210,70,questAction("hide-tools"));
-    return {buttons,title:selected?"WALL WORKBENCH":"PLANREADER · TOOL TRAY",width:936,height:selected?480:568,note:"Left grip: tools · Right grip on an object: finishes · Trigger: choose"};
+    return {buttons,title:selected?"WALL WORKBENCH":"PLANREADER · TOOL TRAY",width:936,height:footer+122,note:"Left grip: tools · Right grip on an object: finishes · Trigger: choose"};
   }
   if(quest?.layersOpen){
     CONSTRUCTION_LAYERS.forEach(([id,label],i)=>add(label+" · "+(quest.layers?.[id]??"auto").toUpperCase(),20+(i%2)*475,85+Math.floor(i/2)*67,455,58,{area:"layer",layer:id},{active:quest.layers?.[id]==="show"}));
@@ -476,6 +491,10 @@ export function buildMenuLayout(
   if (quest?.compact) {
     const compact: {label:string;action:MenuAction;disabled?:boolean}[]=[
       {label:"Build tools",action:questAction("compact")},
+      {label:"Property fence",action:{area:"fence"}},
+      {label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")},
+      {label:"Home",action:questAction("home")},
+      {label:"Recenter",action:questAction("recenter")},
       {label:"Wall construction",action:questAction("wall-profiles")},
       {label:quest.dimensions===false?"Show dimensions":"Hide dimensions",action:questAction("dimensions")},
       ...(quest.budget?[{label:"Live budget",action:questAction("budget")}]:[]),
@@ -508,6 +527,9 @@ export function buildMenuLayout(
   if (quest) {
     actions.push(
       {label:"Compact",target:questAction("compact")},
+      {label:"Property fence",target:{area:"fence"}},
+      {label:"Drag speed: "+(quest.dragGain??1)+"×",target:questAction("drag-gain")},
+      {label:"Home",target:questAction("home")},
       {label:"Wall construction",target:questAction("wall-profiles")},
       {label:"Layers",target:questAction("layers")},
       {label:quest.dimensions===false?"Show dimensions":"Hide dimensions",target:questAction("dimensions")},

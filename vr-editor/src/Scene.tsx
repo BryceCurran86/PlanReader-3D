@@ -9,7 +9,8 @@ import { safeDrafts } from "./reviewDraft";
 import type { DraftHistory, WallDraft } from "./reviewDraft";
 import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,adaptiveRenderQuality,architecturalShadowExtent } from "./visualRealism";
 import {createMaterialDetailLibrary,physicalUV} from "./materialDetail";
-import {createPresentationGarden} from "./presentationGarden";
+import {createSiteFence} from "./siteFence";
+import type {FenceSettings,SiteBounds} from "./siteFence";
 import {neutralStudioTexture} from "./neutralStudioTexture";
 import {RGBELoader} from "three/addons/loaders/RGBELoader.js";
 import {architecturalAssetUrl} from "./architecturalAssets";
@@ -18,7 +19,7 @@ import { createPresentationRoughnessTile, sourceWallUV } from "./surfaceDetail";
 import type { SurfaceDetail } from "./surfaceDetail";
 import type { SourceSurface } from "./sourceSurfaces";
 import { activeStart, buildGuide, newPlacementId, rotatedDraftWall,
-  translatedDraftWall, validWallLength, viewRelativeNudge } from "./buildPlacement";
+  translatedDraftWall, validWallLength, viewRelativeNudge, aimOpening, validEditedWall } from "./buildPlacement";
 import type { WallAxis, WallRotationPivot } from "./buildPlacement";
 import type { BuildAction, BuildHit, BuildSizes, BuildState, WallVisual } from "./buildPlacement";
 import { aimBuild, beginDraftGesture, createBuildOverlay, displayCeilingDraft,
@@ -107,6 +108,9 @@ type Props = {
   draftState: DraftHistory | null;
   onCycleStudy: (objectId: string) => void;
   outdoor:boolean;
+  siteBounds:SiteBounds|null;
+  fence:FenceSettings;
+  onFence:(fence:FenceSettings)=>void;
   onOutdoor:(enabled:boolean)=>void;
   mood: LightingMood;
   onMood:(mood:LightingMood)=>void;
@@ -272,7 +276,7 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
@@ -309,8 +313,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
   moveSettings.current = { moveMode, wallMoveState, onMoveDelta };
   const sessionReportCallback = useRef(onPcVrSessionReport);
   sessionReportCallback.current = onPcVrSessionReport;
-  const visualSettings = useRef({ outdoor,onOutdoor,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture });
-  visualSettings.current = { outdoor,onOutdoor,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture };
+  const visualSettings = useRef({ outdoor,onOutdoor,siteBounds,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture });
+  visualSettings.current = { outdoor,onOutdoor,siteBounds,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture };
   const picked = useRef(selectedId);
   picked.current = selectedId;
   const mappedDrafts=useMemo(()=>new Map<string,WallDraft>((draftState?safeDrafts(draftState,manifest):[])
@@ -328,7 +332,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     const initialPreset = VISUAL_PRESETS[visualSettings.current.mood];
     scene.background = new THREE.Color(initialPreset.background);
     const environment=createOutdoorEnvironment(scene);
-    const garden=createPresentationGarden(scene);
+    const siteFence=createSiteFence(scene);
     const ambient = new THREE.HemisphereLight(
       initialPreset.ambientSky, initialPreset.ambientGround, initialPreset.ambientIntensity,
     );
@@ -428,6 +432,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function groupIds(){return build.current.buildState.walls.filter(w=>w.levelId===build.current.buildLevel&&selectedGroup.has(w.proposalId)).map(w=>w.proposalId);}
     let deleteArmed = false;
     let snapGrid: 0.05 | 0.1 | 0.25 = 0.05;
+    let dragGain=1;
     let snapAxis: WallAxis = "auto";
     let nudgeStep: 0.05 | 0.1 | 0.25 = 0.05;
     let panelPinned = true;
@@ -439,7 +444,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     // Only a layout actually displayed can authorize a menu action.
     let displayedMenuLayout: ReturnType<typeof menuLayout> | null = null;
     let stickNeedsNeutral=false,menuFocus=-1,menuStickArmed=true,menuStickFocus=false;
-    const closeTools=()=>{if(automaticContext)hoverDwell.dismiss(contextTargetKey(finishContext));automaticContext=false;toolsOpen=false;displayedMenuLayout=null;menuPose=null;stickNeedsNeutral=true;menuFocus=-1;menuStickArmed=false;menuStickFocus=false;radial=false;simpleHome=true;finishContext=null;finishGroup=null;finishPage=0;layersOpen=false;wallProfilesOpen=false;helpOpen=false;budgetOpen=false;slabTools=false;stageMenuOpen=false;angleTools=false;openingTools=false;numberPad=null;deleteArmed=false;itemBrowser=EMPTY_ITEM_BROWSER;buildOverlay.hideMenu();};
+    const closeTools=()=>{if(automaticContext)hoverDwell.dismiss(contextTargetKey(finishContext));automaticContext=false;toolsOpen=false;displayedMenuLayout=null;menuPose=null;stickNeedsNeutral=true;menuFocus=-1;menuStickArmed=false;menuStickFocus=false;radial=false;simpleHome=true;finishContext=null;finishGroup=null;finishPage=0;layersOpen=false;wallProfilesOpen=false;helpOpen=false;budgetOpen=false;slabTools=false;fenceTools=false;stageMenuOpen=false;angleTools=false;openingTools=false;numberPad=null;deleteArmed=false;itemBrowser=EMPTY_ITEM_BROWSER;buildOverlay.hideMenu();};
     function toggleTools(contextual=false){
       if(!renderer.xr.isPresenting)return;
       toolsOpen=!toolsOpen;
@@ -456,7 +461,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       }
       else closeTools();
     }
-    let budgetOpen=false,budgetPage=0,slabTools=false;
+    let budgetOpen=false,budgetPage=0,slabTools=false,fenceTools=false;
     let compactMenu = true;
     let overviewOpen=false;
     let elevatedReturn: NavOffset|null=null;
@@ -525,13 +530,13 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         construction.current.stage, stageMenuOpen, {
           available: !!resize.current.box, enabled: resize.current.enabled, changed: !!resize.current.projection,
         }, interaction.current, {
-          simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,finishGroup,finishPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,
+          simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,finishGroup,finishPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
            selectedWall: selectedDraftWall(), rotationPivot, connectedRotation, angleTools, feedback:interaction.current.toolFeedback, gridM: snapGrid, axis: snapAxis,
           nudgeM: nudgeStep, pinned: panelPinned, help: helpOpen, deleteArmed,
           compact: compactMenu, openingTools, openingIndex, numeric: numberPad,
           canTeleport:teleportSettings.current.teleportAvailable,
           teleport:teleportSettings.current.teleportMode,overview:overviewOpen,
-          elevatedView:!!elevatedReturn,walkSpeed,ghost:ghostMode,night:visualSettings.current.mood==="night",previewLights:visualSettings.current.previewLights,magnetic,multiSelect,selectedCount:groupIds().length,
+          elevatedView:!!elevatedReturn,walkSpeed,dragGain,ghost:ghostMode,night:visualSettings.current.mood==="night",previewLights:visualSettings.current.previewLights,magnetic,multiSelect,selectedCount:groupIds().length,
           budget:liveBudget.current.summary,budgetOpen,budgetPage,
           wallProfilesOpen,nextWallAssembly:build.current.buildSizes.wallAssembly,dimensions,allDimensions:construction.current.allDimensions,
           radial,layersOpen,layers:construction.current.layers,liningBoard:construction.current.liningBoard,liningHidden:!!selectedDraftId&&inspectedWall===selectedDraftId,
@@ -559,6 +564,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         if((choice.action==="move"||choice.action==="stretch")&&target?.kind==="ceiling"&&ceiling){contextDragTarget={kind:"ceiling",id:ceiling.proposalId};updateDraftSelection(ceiling.proposalId);build.current.onBuildAction({kind:"tool",tool:choice.action});closeTools();reportTool("Aim at selected ceiling, hold trigger and drag.");return;}
         reportTool("This object is not editable in the current design.");return;
       }
+      if(choice.area==="fence"){if(choice.close){fenceTools=false;return;}if(!choice.style&&choice.heightM===undefined&&!choice.color){fenceTools=true;return;}if(!visualSettings.current.siteBounds)return;const current=visualSettings.current.fence;visualSettings.current.onFence({...current,...(choice.style?{style:choice.style}:{}),...(choice.heightM!==undefined?{heightM:choice.heightM}:{}),...(choice.color?{color:choice.color}:{})});return;}
       if(choice.area==="slab"){if(choice.mm===undefined){slabTools=!slabTools;return;}construction.current.onSlab(choice.mm);return;}
       if(choice.area==="footprint-size"){const b=resize.current.box;if(!b||!resize.current.enabled)return;resize.current.onResize(resizeFromDimensions(b,footprintWidth(b)+(choice.axis==="x"?choice.delta:0),footprintDepth(b)+(choice.axis==="z"?choice.delta:0),"centre"));return;}
       if(choice.area==="items"&&choice.action.kind==="edit-fixture"){
@@ -710,6 +716,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         }
         if(choice.action==="clear-group"){selectedGroup.clear();deleteArmed=false;return;}
         if (choice.action === "grid") snapGrid = nextStep(snapGrid);
+        if(choice.action==="drag-gain"){dragGain=dragGain===.25?1:dragGain===1?3:dragGain===3?5:.25;reportTool("Drag sensitivity · "+dragGain+"×");return;}
         if (choice.action === "nudge-size") nudgeStep = nextStep(nudgeStep);
         if (choice.action === "axis") {
           const axes: WallAxis[] = ["auto","free","horizontal","vertical"];
@@ -1164,8 +1171,24 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function placeSelectedItem(item: CatalogueItem) {
       syncItems();
       const { hit: target, reason } = itemView.candidate(raycaster, item, itemControls.current.turn);
-      if (target) itemControls.current.onPlace(item.id, target);
-      else reportTool(reason ?? itemGuide(item));
+      if (target) {itemControls.current.onPlace(item.id, target);return;}
+      // Sliding-door catalogue selection can create a real local opening,
+      // rather than requiring the user to cut a separate aperture first.
+      if(item.group==="sliding-doors"&&item.visual.kind==="opening-style"&&item.visual.type==="door"&&!resize.current.projection&&!resize.current.enabled){
+        const aimed=targetWallAim();
+        const wall=aimed?.target.kind==="draft"?build.current.buildState.walls.find(w=>w.proposalId===aimed.target.id):undefined;
+        if(wall&&aimed){
+          const result=aimOpening(wall,aimed.point,"door",build.current.buildSizes,newPlacementId("sliding-door"));
+          if(!result||result.error){reportTool(result?.error??"Aim at a clear portion of the draft wall.");return;}
+          const mechanism=item.visual.style==="cavity"?"cavity":item.visual.style==="barn"?"barn":"sliding";
+          const opening={...result.opening,doorMechanism:mechanism as "cavity"|"barn"|"sliding"};
+          const next={...wall,openings:[...wall.openings,opening]};
+          if(!validEditedWall(next)){reportTool("Sliding door needs clear adjacent wall space for its travel. Choose a narrower door or another location.");return;}
+          build.current.onBuildAction({kind:"adjust",previous:wall,wall:next});
+          return;
+        }
+      }
+      reportTool(reason ?? itemGuide(item));
     }
     const select = (id: string | null) => {if(id)updateDraftSelection(null);callback.current(id);};
     let targetKey:readonly unknown[]=[];let targets:WallTarget[]=[];
@@ -1379,7 +1402,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       const hand = controllerIndex === undefined || topEditing() ? undefined :
         controllers[controllerIndex].getWorldPosition(new THREE.Vector3());
       return draftGesturePreview(gesture, buildSizes, raycaster.ray, buildState,
-        hand ? [hand.x, hand.z] : undefined,snapOptions(),connectedRotation);
+        hand ? [hand.x, hand.z] : undefined,snapOptions(),connectedRotation,dragGain);
     }
     function completeDrag(gesture: DraftGesture, controllerIndex?: number) {
       const preview = previewDrag(gesture, controllerIndex);
@@ -1527,8 +1550,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function fixtureDestination(grab:FixtureGrab,index:number):[number,number]{
       const hand=controllers[index].getWorldPosition(new THREE.Vector3());
       const at=topEditing()&&grab.planePoint?raycaster.ray.intersectPlane(fixturePlane,new THREE.Vector3()):null;
-      const dx=at&&grab.planePoint?at.x-grab.planePoint.x:hand.x-grab.hand.x;
-      const dz=at&&grab.planePoint?at.z-grab.planePoint.z:hand.z-grab.hand.z;
+      const dx=at&&grab.planePoint?at.x-grab.planePoint.x:(hand.x-grab.hand.x)*dragGain;
+      const dz=at&&grab.planePoint?at.z-grab.planePoint.z:(hand.z-grab.hand.z)*dragGain;
       return [Math.round((grab.entry.point[0]+dx)*20)/20,Math.round((grab.entry.point[2]+dz)*20)/20];
     }
     const xrGestures: (DraftGesture | null)[] = [null, null];
@@ -1572,7 +1595,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function beginXrGesture(index: number) {
       menuConsumed[index]=false;
       aimController(controllers[index]);
-      if(toolsOpen&&automaticContext&&displayedMenuLayout&&!buildOverlay.menuHit(raycaster,displayedMenuLayout)&&!menuStickFocus)closeTools();
+      if(toolsOpen&&automaticContext&&displayedMenuLayout&&!buildOverlay.menuHit(raycaster,displayedMenuLayout)&&!menuStickFocus){closeTools();menuConsumed[index]=true;return;}
       if(toolsOpen){
         const layout = menuLayout("");
         menuConsumed[index]=true;
@@ -2146,7 +2169,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         // Probe at 10 Hz only, while inspecting, never during an active edit.
         const rightPointer=inputSources.findIndex(s=>s?.handedness==="right"&&s.targetRayMode==="tracked-pointer");
         const hoverAllowed=rightPointer>=0&&interaction.current.mode==="inspect"&&!buildState.tool&&!item&&!resize.current.enabled&&!resize.current.projection&&!multiSelect&&!teleportSettings.current.teleportMode&&!xrPress.some(Boolean)&&!activeGrip;
-        if(hoverAllowed&&(!toolsOpen||automaticContext)&&now-lastContextProbe>=100){
+        if(hoverAllowed&&!toolsOpen&&now-lastContextProbe>=100){
           lastContextProbe=now;aimController(controllers[rightPointer]);
           const overPanel=automaticContext&&displayedMenuLayout&&buildOverlay.menuHit(raycaster,displayedMenuLayout);
           if(!overPanel&&!menuStickFocus){
@@ -2314,10 +2337,11 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         }
       }
       const outdoor=visualSettings.current.outdoor&&!topEditing();
-      const photographicSky=outdoor&&activeMood==="daylight"&&outdoorHdr!==null&&activeQuality!=="performance";
+      // Keep the presentation horizon neutral; HDR is lighting only, never neighbouring scenery.
+      const photographicSky=false;
       environment.update(outdoor,activeMood==="night",lightEye.x,lightEye.z,photographicSky);
       const budget=realismBudget(activeQuality,renderer.xr.isPresenting);
-      garden.update(gardenBounds,outdoor&&budget.landscape);
+      siteFence.update(visualSettings.current.siteBounds,visualSettings.current.fence,outdoor);
       if(gardenBounds&&shadowHouseBounds!==gardenBounds){shadowHouseBounds=gardenBounds;lightCenter.set((gardenBounds.minX+gardenBounds.maxX)/2,1.2,(gardenBounds.minZ+gardenBounds.maxZ)/2);const extent=architecturalShadowExtent(gardenBounds.maxX-gardenBounds.minX,gardenBounds.maxZ-gardenBounds.minZ);const sc=sunlight.shadow.camera;sc.left=sc.bottom=-extent;sc.right=sc.top=extent;sc.near=.5;sc.far=80;sc.updateProjectionMatrix();sunlight.target.position.copy(lightCenter);scene.add(sunlight.target);sunlight.position.set(...VISUAL_PRESETS[activeMood].sunPosition).add(lightCenter);shadowKey=[];}
       const nextMaterialKey=[activeQuality,lastAddedWall,currentShell,itemControls.current.items,currentStage,construction.current.layers,renderer.xr.isPresenting];
       if(!nextMaterialKey.every((v,i)=>v===materialBudgetKey[i])){
@@ -2605,7 +2629,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         }
       });
       disposedScene=true;outdoorHdr?.dispose();
-      roughTile.dispose();wallTextures.dispose();details.dispose();environment.dispose();garden.dispose();environmentMap.dispose();
+      roughTile.dispose();wallTextures.dispose();details.dispose();environment.dispose();siteFence.dispose();environmentMap.dispose();
       buildOverlay.dispose();
       planOverview.dispose();
       presentationFloor.geometry.dispose();
