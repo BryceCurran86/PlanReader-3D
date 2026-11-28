@@ -1062,7 +1062,7 @@ def _render_vr_review_scene_export(
 
     workspace_id = int(workspace["id"])
     docs = lquery(
-        "SELECT id, workspace_id, file_name, mime_type, sha256 FROM documents "
+        "SELECT id, workspace_id, file_name, mime_type, sha256, path FROM documents "
         "WHERE workspace_id=? ORDER BY id",
         (workspace_id,),
     )
@@ -1097,7 +1097,19 @@ def _render_vr_review_scene_export(
             st.warning("Some workspace objects disappeared during hydration; export blocked.")
             return
         try:
+            original_pdf_bytes = None
+            try:
+                from pathlib import Path
+                source_path = Path(indexed[chosen_id]["path"])
+                if source_path.is_file() and source_path.stat().st_size <= 100 * 1024 * 1024:
+                    with source_path.open("rb") as source_file:
+                        original_pdf_bytes = source_file.read(100 * 1024 * 1024 + 1)
+                    if len(original_pdf_bytes) > 100 * 1024 * 1024:
+                        original_pdf_bytes = None
+            except (OSError, KeyError, TypeError, ValueError):
+                pass
             manifest = export_workspace_review_scene(
+                original_pdf_bytes=original_pdf_bytes,
                 workspace=workspace,
                 document=indexed[chosen_id],
                 objects=objects,

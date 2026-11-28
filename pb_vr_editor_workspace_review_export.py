@@ -28,6 +28,7 @@ def export_workspace_review_scene(
     document: Mapping[str, Any],
     objects: Sequence[EditableGeometryObject],
     correction_count: int,
+    original_pdf_bytes: bytes | None = None,
 ) -> dict[str, Any]:
     """Make a deterministic *untrusted* browser-review scene for one PDF.
 
@@ -97,4 +98,14 @@ def export_workspace_review_scene(
             or any(row["renderState"] != "review" or row["canEdit"]
                    for row in manifest["objects"])):
         raise ValueError("review_scene_commercial_authority_leak")
+    if original_pdf_bytes is not None:
+        try:
+            from pb_vr_graphical_site import extract_graphical_site_pdf, dwelling_outline_from_review_scene
+            outline = dwelling_outline_from_review_scene(manifest)
+            manifest["siteBoundary"] = extract_graphical_site_pdf(
+                original_pdf_bytes, expected_sha256=sha, dwelling_outline_xz=outline)
+        except (ValueError, RuntimeError, ImportError):
+            # Unsupported or ambiguous geometry cannot prevent the ordinary
+            # review export and must not generate an illustrative lot.
+            manifest["siteBoundaryStatus"] = "unresolved"
     return manifest
