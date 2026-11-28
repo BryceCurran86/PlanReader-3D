@@ -26,7 +26,8 @@ Default-off / shadow-only contract (``shadow_only=True``,
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from collections import Counter
 import math
 from typing import Any
 
@@ -167,14 +168,23 @@ def _ring_is_producer_owned(ring: Any) -> bool:
     return False
 
 
+def _valid_evidence_ids(ids: object) -> bool:
+    return (
+        isinstance(ids, (tuple, list))
+        and bool(ids)
+        and all(type(i) is str and i and i == i.strip() for i in ids)
+        and len(set(ids)) == len(ids)
+    )
+
+
 def _has_independent_explicit_area(cand: RoomProvenanceBindingCandidate) -> bool:
     """Verify explicit area is backed by independent source evidence, never polygon area."""
     return (
-        cand.explicit_area_m2 is not None
+        type(cand.explicit_area_m2) in (int, float)
         and math.isfinite(float(cand.explicit_area_m2))
         and float(cand.explicit_area_m2) > 0.0
-        and bool(str(cand.explicit_area_authority or "").strip())
-        and bool(cand.explicit_area_evidence_ids)
+        and cand.explicit_area_authority in ("documented_dimension", "figured_dimension")
+        and _valid_evidence_ids(cand.explicit_area_evidence_ids)
     )
 
 
@@ -198,14 +208,12 @@ def _closures_for_ring(ring: Any, all_closures: Sequence[Any]) -> tuple[Any, ...
     if not ring_cids:
         return ()
     matched: list[Any] = []
-    any_has_id = False
     for cl in all_closures:
         cid = _ring_attr(cl, "closure_id", None) or _ring_attr(cl, "record_id", None)
         if cid is not None:
-            any_has_id = True
             if str(cid) in ring_cids:
                 matched.append(cl)
-    return tuple(matched) if any_has_id else tuple(all_closures)
+    return tuple(matched)
 
 
 def bind_room_provenance_to_physical_rings_shadow(
@@ -448,7 +456,10 @@ def bind_room_provenance_to_physical_rings_shadow(
                 and fz_witness.source_sha256 == expected_source_sha256
                 and fz_witness.invented_wall_count == 0
                 and bool(fz_witness.finish_code.strip())
-                and bool(fz_witness.evidence_ids)
+                and _valid_evidence_ids(fz_witness.evidence_ids)
+                and fz_witness.shadow_only is True
+                and fz_witness.commercial_authority_granted is False
+                and bool(fz_witness.witness_id.strip())
             )
             if fz_valid and fz_witness is not None:
                 extra_reasons.append(OPEN_PLAN_FINISH_ZONE_WITNESS_ONLY_NO_PHYSICAL_RING)
@@ -540,7 +551,36 @@ def bind_room_provenance_to_physical_rings_shadow(
             )
         )
 
-    return tuple(results)
+    # Inverse ownership: no two candidate quantities may acquire the same
+    # physical ring or reuse the same finish witness under different surfaces.
+    owners = Counter(b.bound_surface_entity_id for b in results
+                     if not b.withheld and b.bound_surface_entity_id)
+    out = []
+    for b in results:
+        if not b.withheld and owners[b.bound_surface_entity_id] > 1:
+            b = replace(b, status=EvidenceResolutionStatus.CONFLICT, withheld=True,
+                        bound_surface_entity_id=None, bound_ring_record_id=None,
+                        bound_ring_area_pt2=None, bound_ring_closure_ids=(),
+                        wall_support_fraction=0.0, ring_ownership_verified=False,
+                        explicit_area_m2=None, explicit_area_authority=None,
+                        explicit_area_evidence_ids=(), explicit_area_preserved_independently=False,
+                        floor_finish_code=None, floor_finish_evidence_ids=(),
+                        rcp_ceiling_material=None, rcp_ceiling_height_mm=None,
+                        rcp_ceiling_evidence_ids=(),
+                        reason_codes=("duplicate_physical_surface_ownership",))
+        # Finish evidence can include a shared schedule definition. Only
+        # reject malformed evidence here; unique occurrence ownership belongs
+        # to the material producer, not a count of shared schedule IDs.
+        if b.floor_finish_code is not None and (
+            type(b.floor_finish_code) is not str
+            or not b.floor_finish_code.strip()
+            or not _valid_evidence_ids(b.floor_finish_evidence_ids)
+        ):
+            b = replace(b, floor_finish_code=None, floor_finish_evidence_ids=(),
+                        bound_finish_zone_witness_id=None,
+                        reason_codes=(*b.reason_codes, "invalid_floor_finish_source_evidence"))
+        out.append(b)
+    return tuple(out)
 
 
 __all__ = [

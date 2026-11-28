@@ -495,3 +495,48 @@ def test_require_producer_owned_ring_rejects_unsealed_rings_and_never_grants_fir
     assert shadow[0].ring_ownership_verified is False
     assert shadow[0].firm_authority_granted is False
     assert shadow[0].explicit_area_preserved_independently is True
+
+
+def test_duplicate_surface_claims_cannot_share_physical_ownership():
+    c1 = RoomProvenanceBindingCandidate(
+        surface=_surf("same-surface", "q-a", PARTIAL_ROOM),
+        page_index=6, room_label_anchor_pdf_pt=(550., 50.),
+        floor_finish_code="FT1", floor_finish_evidence_ids=("mark-a",),
+    )
+    c2 = RoomProvenanceBindingCandidate(
+        surface=_surf("same-surface", "q-b", PARTIAL_ROOM),
+        page_index=6, room_label_anchor_pdf_pt=(560., 60.),
+        floor_finish_code="FT2", floor_finish_evidence_ids=("mark-b",),
+    )
+    out = bind_room_provenance_to_physical_rings_shadow(
+        candidates=(c1, c2), physical_rings=(), drawings=(),
+        wall_support_predicate=_wall_predicate, expected_document_id="doc1",
+        expected_revision_id="rev1", expected_source_sha256=SHA,
+    )
+    assert all(b.withheld and b.status is EvidenceResolutionStatus.CONFLICT for b in out)
+    assert all(b.bound_surface_entity_id is None and b.floor_finish_code is None for b in out)
+
+
+def test_unidentified_closures_cannot_support_an_unrelated_ring():
+    from pb_source_physical_room_ring_provenance_binder import _closures_for_ring
+    ring = SimpleNamespace(bounding_closure_ids=("owned",))
+    assert _closures_for_ring(ring, (SimpleNamespace(),)) == ()
+
+
+def test_malformed_finish_evidence_does_not_remove_independent_area():
+    c = RoomProvenanceBindingCandidate(
+        surface=_surf("surface", "quantity", PARTIAL_ROOM),
+        page_index=6, room_label_anchor_pdf_pt=(550., 50.),
+        explicit_area_m2=12.5, explicit_area_authority="documented_dimension",
+        explicit_area_evidence_ids=("x", "y"),
+        floor_finish_code="FT1", floor_finish_evidence_ids=("same", "same"),
+    )
+    b, = bind_room_provenance_to_physical_rings_shadow(
+        candidates=(c,), physical_rings=(), drawings=(),
+        wall_support_predicate=_wall_predicate, expected_document_id="doc1",
+        expected_revision_id="rev1", expected_source_sha256=SHA,
+    )
+    assert b.explicit_area_preserved_independently
+    assert b.explicit_area_m2 == 12.5
+    assert b.floor_finish_code is None
+    assert not b.commercial_authority_granted
