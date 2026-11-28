@@ -96,7 +96,15 @@ def test_independently_sealed_finish_issuers_need_distinct_floor_owners(tile_own
             family="floor_finish_area",
             semantic_key=f"floor_finish_area:{owner}:{finish}:{finish}",
             status="firm",
-            metadata={**floor.metadata, "commercial_projection_allowed": True},
+            metadata={
+                **floor.metadata,
+                "commercial_projection_allowed": True,
+                "canonical_floor_id": owner,
+                "finish_code": finish,
+                "semantic_finish": finish,
+                "finish_system": finish,
+                "element": f"Floor finish area ({finish})",
+            },
         ))
     quantities = tuple(quantities)
     traces = {floor.quantity_id: trace(floor) for floor in quantities}
@@ -111,6 +119,9 @@ def test_independently_sealed_finish_issuers_need_distinct_floor_owners(tile_own
     rows = quantities_to_takeoff_output_rows(
         quantities, traces_by_quantity_id=traces, authorities_by_quantity_id=authorities,
     )
+    from pb_customer_output_verification import verify_sealed_customer_output
+
+    assert verify_sealed_customer_output(sealed, rows).customer_row_count == 2
     issued = SimpleNamespace(
         status="FIRM_SOURCE_CUSTOMER_TO_REVIEW", sealed_run=sealed,
         quantities=quantities, customer_rows=rows,
