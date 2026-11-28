@@ -73,7 +73,7 @@ import {layerVisible,editableSurfaceVisible,draftWallLayerVisible,cycleLayer,ite
 import type {LayerOverrides} from "./constructionLayers";
 import type { ImmersiveBudget } from "./vrAssemblyStudy";
 import type { CatalogueItem } from "./itemCatalogue";
-import { localFloorHostId, ceilingDraftHostId, itemGuide, makeItemHostId,canEditFloorFixture } from "./itemPlacement";
+import { localFloorHostId, ceilingDraftHostId, itemGuide, makeItemHostId,canEditFloorFixture,openingHostId } from "./itemPlacement";
 import type { ItemHit, PlacedItem } from "./itemPlacement";
 import { evaluateSourceFloorTeleport,describeTeleportReason } from "./verifiedTeleport";
 import { scopeKey } from "./reviewDraft";
@@ -159,7 +159,7 @@ type Props = {
     canUndo: boolean;
     turn: number;
     onAction: (action: ItemAction) => void;
-    onPlace: (itemId: string, hit: ItemHit) => void;
+    onPlace: (itemId: string, hit: ItemHit, edit?: Extract<BuildAction,{kind:"adjust"}>) => void;
   };
   teleportMode: boolean;
   teleportAvailable:boolean;
@@ -1181,18 +1181,21 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       if (target) {itemControls.current.onPlace(item.id, target);return;}
       // Sliding-door catalogue selection can create a real local opening,
       // rather than requiring the user to cut a separate aperture first.
-      if((item.visual.kind==="entry"||item.visual.kind==="opening-style"&&item.visual.type==="door"||item.group==="doors")&&!resize.current.projection&&!resize.current.enabled){
+      if((item.visual.kind==="entry"||item.visual.kind==="opening-style"&&item.visual.type!=="covering"||item.group==="doors")&&!resize.current.projection&&!resize.current.enabled){
         const aimed=targetWallAim();
         const wall=aimed?.target.kind==="draft"?build.current.buildState.walls.find(w=>w.proposalId===aimed.target.id):undefined;
         if(wall&&aimed){
-          const result=aimOpening(wall,aimed.point,"door",build.current.buildSizes,newPlacementId("door"));
+          const kind=item.visual.kind==="opening-style"&&item.visual.type==="window"?"window":"door";
+          const sizes=item.visual.kind==="entry"?{...build.current.buildSizes,widthM:Math.max(build.current.buildSizes.widthM,item.visual.minWidthM),heightM:Math.max(build.current.buildSizes.heightM,item.visual.minHeightM)}:build.current.buildSizes;
+          const result=aimOpening(wall,aimed.point,kind,sizes,newPlacementId(kind));
           if(!result||result.error){reportTool(result?.error??"Aim at a clear portion of the draft wall.");return;}
           const style=item.visual.kind==="opening-style"?item.visual.style:"hinged";
           const mechanism=style==="cavity"?"cavity":style==="barn"?"barn":style==="stacker"?"stacker":style==="wide-stacker"?"wide-stacker":(style==="slider"||style==="lift-slide"||style==="bypass")?"sliding":undefined;
-          const opening={...result.opening,...(mechanism?{doorMechanism:mechanism as "cavity"|"barn"|"sliding"|"stacker"|"wide-stacker"}:{})};
+          const opening={...result.opening,...(kind==="door"&&mechanism?{doorMechanism:mechanism as "cavity"|"barn"|"sliding"|"stacker"|"wide-stacker"}:{})};
           const next={...wall,openings:[...wall.openings,opening]};
           if(!validEditedWall(next)){reportTool("Door opening does not fit this wall. Choose a narrower door or another location.");return;}
-          build.current.onBuildAction({kind:"adjust",previous:wall,wall:next});
+          const length=Math.hypot(wall.end[0]-wall.start[0],wall.end[1]-wall.start[1]),dx=(wall.end[0]-wall.start[0])/length,dz=(wall.end[1]-wall.start[1])/length,offset=opening.offsetM+opening.widthM/2;
+          itemControls.current.onPlace(item.id,{hostId:openingHostId(wall.proposalId,opening.openingId),target:"opening",point:[wall.start[0]+dx*offset,opening.sillHeightM+opening.heightM/2,wall.start[1]+dz*offset],normal:[dz,0,-dx],side:1,opening:{widthM:opening.widthM,heightM:opening.heightM,door:kind==="door",window:kind==="window"}},{kind:"adjust",previous:wall,wall:next});
           return;
         }
       }
