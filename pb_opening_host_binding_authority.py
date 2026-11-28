@@ -519,6 +519,7 @@ class OpeningHostBindingProducer:
         ] = None,
         source_fragment_roles_shadow: bool = False,
         reconcile_all_source_scopes_shadow: bool = False,
+        flank_snap_end_tolerance_shadow: bool = False,
         _seal: object = None,
     ) -> None:
         if _seal is not _BINDING_PRODUCER_SEAL:
@@ -547,6 +548,9 @@ class OpeningHostBindingProducer:
             raise TypeError("source scope reconciliation shadow must be an explicit boolean")
         self._reconcile_all_source_scopes_shadow = (
             reconcile_all_source_scopes_shadow or source_fragment_roles_shadow)
+        if type(flank_snap_end_tolerance_shadow) is not bool:
+            raise TypeError("flank snap end tolerance shadow must be an explicit boolean")
+        self._flank_snap_end_tolerance_shadow = flank_snap_end_tolerance_shadow
         self._universe = host_wall_universe_authority
         self._supplemental_wall_authority = supplemental_wall_candidate_authority
         self._results: dict[_BindingKey, OpeningHostBindingResult] = {}
@@ -569,6 +573,7 @@ class OpeningHostBindingProducer:
         ] = None,
         source_fragment_roles_shadow: bool = False,
         reconcile_all_source_scopes_shadow: bool = False,
+        flank_snap_end_tolerance_shadow: bool = False,
     ) -> "OpeningHostBindingProducer":
         return cls(
             physical_opening_authority,
@@ -578,6 +583,7 @@ class OpeningHostBindingProducer:
             ),
             source_fragment_roles_shadow=source_fragment_roles_shadow,
             reconcile_all_source_scopes_shadow=reconcile_all_source_scopes_shadow,
+            flank_snap_end_tolerance_shadow=flank_snap_end_tolerance_shadow,
             _seal=_BINDING_PRODUCER_SEAL,
         )
 
@@ -879,6 +885,8 @@ class OpeningHostBindingProducer:
                                                 tuple(supplemental.source_observation_ids),
                                                 **({"source_fragment_roles_shadow": True}
                                                    if self._source_fragment_roles_shadow else {}),
+                                                **({"flank_snap_end_tolerance_shadow": True}
+                                                   if self._flank_snap_end_tolerance_shadow else {}),
                                             )
                                         )
                                     if (
@@ -2461,6 +2469,8 @@ def _candidate_axis_data(
 def _host_roles_from_axis_data(
     data: Optional[tuple[float, float, float]],
     opening: _OpeningGeometry,
+    *,
+    end_tolerance: float | None = None,
 ) -> tuple[str, ...]:
     if data is None:
         return ()
@@ -2469,12 +2479,14 @@ def _host_roles_from_axis_data(
     if abs(offset) > proximity_limit:
         return ()
     edge_tol = max(0.5, min(2.0, opening.length * 0.02))
+    # A caller may allow the wall END more slack; the extension beyond the opening keeps the edge tolerance.
+    end_tol = edge_tol if end_tolerance is None else max(edge_tol, end_tolerance)
     roles: list[str] = []
-    if along_min < -edge_tol and abs(along_max) <= edge_tol:
+    if along_min < -edge_tol and abs(along_max) <= end_tol:
         roles.append("left")
     if (
         along_max > opening.length + edge_tol
-        and abs(along_min - opening.length) <= edge_tol
+        and abs(along_min - opening.length) <= end_tol
     ):
         roles.append("right")
     return tuple(roles)
@@ -2483,10 +2495,13 @@ def _host_roles_from_axis_data(
 def _candidate_host_roles(
     record: PhysicalWallCandidateRecord,
     opening: _OpeningGeometry,
+    *,
+    end_tolerance: float | None = None,
 ) -> tuple[str, ...]:
     return _host_roles_from_axis_data(
         _candidate_axis_data(record, opening),
         opening,
+        end_tolerance=end_tolerance,
     )
 
 
@@ -3906,6 +3921,7 @@ def _resolve_opening_local_mixed_scope_source_band(
     ordinary_source_observation_ids: Sequence[str],
     supplemental_source_observation_ids: Sequence[str],
     *, source_fragment_roles_shadow: bool = False,
+    flank_snap_end_tolerance_shadow: bool = False,
 ) -> _HostBandResolution:
     """Recover opposite G17 flanks across two source-authenticated W4 scopes.
 
@@ -3919,12 +3935,18 @@ def _resolve_opening_local_mixed_scope_source_band(
     """
     if type(source_fragment_roles_shadow) is not bool:
         raise TypeError("source fragment roles shadow must be an explicit boolean")
+    if type(flank_snap_end_tolerance_shadow) is not bool:
+        raise TypeError("flank snap end tolerance shadow must be an explicit boolean")
+    # Default off. The raster flank resolver below accepts a flank end within the endpoint snap tolerance; with this
+    # option the whole-wall role pre-filter and re-check accept the same end distance.
+    role_options = ({"end_tolerance": DEFAULT_GAP_SNAP_TOLERANCE_PT + _COORD_TOL}
+                    if flank_snap_end_tolerance_shadow else {})
     selected: dict[str, PhysicalWallCandidateRecord] = {}
     supplemental_ids: set[str] = set()
     candidate_owner: dict[str, str] = {}
     for supplement, records in ((False, ordinary_records), (True, supplemental_records)):
         for record in records:
-            roles = _candidate_host_roles(record, opening)
+            roles = _candidate_host_roles(record, opening, **role_options)
             if not roles and source_fragment_roles_shadow:
                 # Nominate local chain fragments without flattening the whole
                 # candidate. The unchanged resolver below still requires exact
@@ -3932,7 +3954,7 @@ def _resolve_opening_local_mixed_scope_source_band(
                 points = record.wall_candidate.centerline_pts
                 roles = tuple(role for start, end in zip(points, points[1:])
                     for role in _host_roles_from_axis_data(
-                        _source_line_axis_data((*start, *end), opening), opening))
+                        _source_line_axis_data((*start, *end), opening), opening, **role_options))
             if not roles:
                 continue
             wall_id = str(record.wall_candidate_id)
@@ -3986,7 +4008,7 @@ def _resolve_opening_local_mixed_scope_source_band(
         by_id = {str(record.wall_candidate_id): record for record in local}
         for member_id in member_ids:
             record = by_id.get(str(member_id))
-            if record is None or not _candidate_host_roles(record, opening):
+            if record is None or not _candidate_host_roles(record, opening, **role_options):
                 return _HostBandResolution(
                     EvidenceResolutionStatus.CORROBORATED, (),
                     (OPENING_LOCAL_SUPPLEMENTAL_WHOLE_CANDIDATE_ROLE_UNMAPPED,),
