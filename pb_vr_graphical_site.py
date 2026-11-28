@@ -16,9 +16,14 @@ def _point(p):
 
 def _rings(page):
     out=[]
+    segments=[]
     for path in page.get_drawings():
         if path.get("type") not in ("s","fs") or path.get("color") is None:
             continue
+        for item in path["items"]:
+            if item[0]=="l":
+                a,b=map(_point,item[1:3])
+                if math.dist(a,b)>=2:segments.append((a,b))
         pts=[]
         for item in path["items"]:
             if item[0]=="re" and len(path["items"])==1:
@@ -37,6 +42,32 @@ def _rings(page):
         if abs(_area(pts))<100:continue
         if not any(len(old)==len(pts) and all(any(math.dist(a,b)<.2 for b in old) for a in pts) for old in out):out.append(pts)
         if len(out)>200:raise ValueError("site_graphical_candidate_cap")
+    # Recover independently drawn edge segments only when they form closed
+    # degree-two components. Branches and open gaps are not invented.
+    if len(segments)<=6000:
+        graph={}
+        for a,b in segments:
+            u,v=(tuple(round(x,1) for x in p) for p in (a,b))
+            if u==v:continue
+            graph.setdefault(u,set()).add(v);graph.setdefault(v,set()).add(u)
+        visited=set()
+        for root in graph:
+            if root in visited:continue
+            component=set();todo=[root]
+            while todo:
+                p=todo.pop()
+                if p in component:continue
+                component.add(p);todo.extend(graph[p]-component)
+            visited.update(component)
+            if not 3<=len(component)<=40 or any(len(graph[p])!=2 for p in component):continue
+            ring=[root];last=None;cur=root
+            while True:
+                nxt=min(graph[cur]-({last} if last is not None else set()))
+                if nxt==root:break
+                ring.append(nxt);last,cur=cur,nxt
+            if len(ring)!=len(component) or abs(_area(ring))<100:continue
+            if not any(len(old)==len(ring) and all(any(math.dist(a,b)<.2 for b in old) for a in ring) for old in out):out.append(ring)
+            if len(out)>200:raise ValueError("site_graphical_candidate_cap")
     return out
 
 def _area(p):
