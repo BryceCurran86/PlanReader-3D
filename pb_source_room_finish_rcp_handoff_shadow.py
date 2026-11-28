@@ -15,7 +15,8 @@ Default-off shadow handoff only (`commercial_authority_granted=False`,
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from typing import Any, Sequence
@@ -200,6 +201,9 @@ def assemble_room_finish_rcp_handoff_shadow(
         if norm:
             zones_by_norm_label.setdefault(norm, []).append(zid)
 
+    room_counts = Counter((_clean(r.document_id), _clean(r.revision_id),
+                           _clean(r.source_sha256).lower(), _clean(r.physical_room_id)) for r in rooms)
+    zone_counts = Counter(z.zone_id for z in rcp_zones)
     out_records: list[TypedCrossViewRoomFinishRcpRecord] = []
     green_count = 0
     rcp_ready_count = 0
@@ -250,8 +254,14 @@ def assemble_room_finish_rcp_handoff_shadow(
         rcp_raked: tuple[int, int] | None = None
         rcp_ready = False
 
-        if paired_zone_id is None:
+        if leg_name and exp_name and _norm_label(leg_name) != _norm_label(exp_name):
+            reasons.append("conflicting_room_identity_blocks_rcp_pairing")
+        elif paired_zone_id is None:
             reasons.append("no_cross_view_rcp_zone_paired")
+        elif room_counts[(*r_rev, rid)] != 1:
+            reasons.append("duplicate_physical_room_source_identity")
+        elif zone_counts[paired_zone_id] != 1:
+            reasons.append("ambiguous_or_missing_rcp_zone_identity")
         elif paired_zone_id not in rcp_by_zone:
             reasons.append("paired_rcp_zone_missing_from_rcp_report")
         elif rcp_zone_lineage.get(paired_zone_id) != r_rev:
@@ -310,6 +320,24 @@ def assemble_room_finish_rcp_handoff_shadow(
                 shadow_only=True,
             )
         )
+
+    # A ceiling zone cannot belong to several physical rooms merely because
+    # their labels or caller-supplied zone IDs coincide. Quarantine the
+    # disputed handoffs; preserve independent observed height inventory.
+    claimed_zones = Counter(r.rcp_zone_id for r in out_records if r.cross_view_ceiling_ready)
+    resolved = []
+    for r in out_records:
+        if r.cross_view_ceiling_ready and claimed_zones[r.rcp_zone_id] > 1:
+            r = replace(r, cross_view_ceiling_ready=False,
+                        rcp_material_code=None, rcp_ceiling_height_mm=None,
+                        rcp_raked_height_range_mm=None,
+                        blocking_reasons=(*r.blocking_reasons, "multiple_rooms_claim_same_rcp_zone"))
+            payload = r.to_dict()
+            payload.pop("record_id")
+            r = replace(r, record_id=f"room_finish_rcp_{_canonical_sha(payload)[:16]}")
+        resolved.append(r)
+    out_records = resolved
+    rcp_ready_count = sum(r.cross_view_ceiling_ready for r in out_records)
 
     pkt_payload = {
         "records": [r.to_dict() for r in out_records],

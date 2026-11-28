@@ -193,3 +193,28 @@ def test_cross_revision_rcp_pairing_rejected() -> None:
 def test_handoff_shared_source_audit_is_clean() -> None:
     p = Path(__file__).resolve().parent.parent / "pb_source_room_finish_rcp_handoff_shadow.py"
     assert audit_shared_source(p.read_text(encoding="utf-8"), filename=p.name) == ()
+
+
+def test_two_distinct_rooms_cannot_claim_one_ceiling_zone():
+    lin = RcpLineageRef("doc", "rev", _SHA, "rcp-page", "rcp-view")
+    zone = RcpCeilingZonePolygon("zone", lin, ((0., 0.), (50., 0.), (50., 50.), (0., 50.)))
+    bubble = RcpMaterialHeightBubble("bubble", lin, (25., 25.), ("GRID", "2700"))
+    rooms = tuple(
+        CrossViewRoomCeilingLinkInput(rid, "doc", "rev", _SHA, "plan", "view", rcp_zone_id="zone")
+        for rid in ("room-a", "room-b")
+    )
+    pkt = assemble_room_finish_rcp_handoff_shadow(rooms=rooms, rcp_zones=(zone,), rcp_bubbles=(bubble,))
+    assert pkt.cross_view_ceiling_ready_count == 0
+    assert pkt.distinct_ceiling_heights_preserved_mm == (2700,)
+    assert all("multiple_rooms_claim_same_rcp_zone" in r.blocking_reasons for r in pkt.records)
+    assert all(r.rcp_material_code is None and not r.commercial_authority_granted for r in pkt.records)
+
+
+def test_duplicate_room_identity_cannot_publish_rcp_handoff():
+    lin = RcpLineageRef("doc", "rev", _SHA, "rcp-page", "rcp-view")
+    zone = RcpCeilingZonePolygon("zone", lin, ((0., 0.), (50., 0.), (50., 50.), (0., 50.)))
+    bubble = RcpMaterialHeightBubble("bubble", lin, (25., 25.), ("GRID", "2700"))
+    room = CrossViewRoomCeilingLinkInput("room", "doc", "rev", _SHA, "plan", "view", rcp_zone_id="zone")
+    pkt = assemble_room_finish_rcp_handoff_shadow(rooms=(room, room), rcp_zones=(zone,), rcp_bubbles=(bubble,))
+    assert pkt.cross_view_ceiling_ready_count == 0
+    assert all("duplicate_physical_room_source_identity" in r.blocking_reasons for r in pkt.records)
