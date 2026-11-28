@@ -348,7 +348,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
           node.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(up, placement.turn * Math.PI / 2));
         }
       } else {
-        const { group, worktop } = createCatalogueFixture(visual, host.target);
+        const { group, worktop } = createCatalogueFixture(visual, host.target,placement.cabinet);
         group.position.set(...placement.point).addScaledVector(normal, 0.001);
         const useUp = host.target === "floor" || host.target === "worktop";
         group.quaternion.setFromUnitVectors(useUp ? up : front, normal);
