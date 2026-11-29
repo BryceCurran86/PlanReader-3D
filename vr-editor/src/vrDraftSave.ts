@@ -1,7 +1,7 @@
 import type {ShellSettings} from "./connectedDraftShell.ts";
 import {validRoofOptions} from "./roofPresentation.ts";
-import {validCabinetOptions,cabinetOptions} from "./itemPlacement.ts";
-import type {CabinetOptions} from "./itemPlacement.ts";
+import {validCabinetOptions,cabinetOptions,validFixtureSize,canEditFloorFixture} from "./itemPlacement.ts";
+import type {CabinetOptions,FixtureSize} from "./itemPlacement.ts";
 /**
  * Explicit, opt-in, local browser export/reopen of VR review drafts.
  * This file does not contain original source documents or commercial prices.
@@ -103,13 +103,15 @@ function readItems(value:unknown,key:string):PlacedItem[] {
       throw Error("Invalid saved opening witness");
     if(x.roofEdgeKey!==undefined&&!string(x.roofEdgeKey))
       throw Error("Invalid saved roof edge");
+    if(x.fixtureSize!==undefined&&(!record(x.fixtureSize)||!validFixtureSize(x.fixtureSize as unknown as FixtureSize)||!canEditFloorFixture(x as unknown as PlacedItem)||!!cabinetOptions(x as unknown as PlacedItem)))throw Error("Invalid fixture dimensions");
+    if(x.rotationDeg!==undefined&&(typeof x.rotationDeg!=="number"||!Number.isFinite(x.rotationDeg)||x.rotationDeg<0||x.rotationDeg>=360||!canEditFloorFixture(x as unknown as PlacedItem)))throw Error("Invalid fixture angle");
     if(x.cabinet!==undefined&&(!record(x.cabinet)||!validCabinetOptions(x.cabinet as unknown as CabinetOptions)||!cabinetOptions(x as unknown as PlacedItem)))throw Error("Invalid cabinet options");
     ids.add(x.id as string);
     return {id:x.id,itemId:x.itemId,hostId:x.hostId,target:x.target,
       point:[...(x.point as number[])],normal:[...(x.normal as number[])],side:x.side,
       turn:x.turn, ...(anchor?{anchor:{...anchor}}:{}),
       ...(opening?{opening:{...opening}}:{}),
-      ...(x.roofEdgeKey?{roofEdgeKey:x.roofEdgeKey}:{}),...(x.cabinet?{cabinet:{...(x.cabinet as CabinetOptions)}}:{})} as PlacedItem;
+      ...(x.roofEdgeKey?{roofEdgeKey:x.roofEdgeKey}:{}),...(x.cabinet?{cabinet:{...(x.cabinet as CabinetOptions)}}:{}),...(x.fixtureSize?{fixtureSize:{...(x.fixtureSize as FixtureSize)}}:{}),...(x.rotationDeg!==undefined?{rotationDeg:x.rotationDeg}:{})} as PlacedItem;
   });
 }
 export type SavedSite={bounds:SiteBounds|null;fence:FenceSettings};
