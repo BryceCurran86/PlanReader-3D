@@ -37,6 +37,16 @@ export function pickDraftEditHandle(shape:HandleShape,ray:THREE.Ray,advanced=fal
  const shared={mode:h.mode,from,anchor:h.anchor,levelId:shape.object.levelId,direct:true as const,stretchStart:h.stretchStart,...(advanced?{handleY:h.position[1],handleAxis:h.axis,handleOriginY:verticalHandleY(ray,h.anchor)??h.position[1]}:{})};
  return shape.kind==="wall"?{...shared,kind:"wall",previous:shape.object}:{...shared,kind:"ceiling",previous:shape.object};
 }
+/** Reusable, camera-facing tags. Canvas textures allocated once per label, not per frame. */
+export function createEditTag(label:string,color:number){
+ const canvas=document.createElement("canvas");canvas.width=512;canvas.height=160;
+ const ctx=canvas.getContext("2d");
+ if(ctx){ctx.fillStyle="#16232f";ctx.fillRect(0,0,512,160);ctx.strokeStyle="#"+color.toString(16).padStart(6,"0");ctx.lineWidth=12;ctx.strokeRect(6,6,500,148);ctx.fillStyle="#fff";ctx.font="bold 72px sans-serif";ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText(label,256,80,480);}
+ const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;
+ const material=new THREE.SpriteMaterial({map,depthTest:false,depthWrite:false});
+ const sprite=new THREE.Sprite(material);sprite.scale.set(.64,.2,1);sprite.renderOrder=22;
+ return {sprite,dispose(){map.dispose();material.dispose();}};
+}
 export function createDraftEditHandles(advanced=false){
  const group=new THREE.Group();group.name="DraftEditHandles";group.visible=false;
  const geometry=new THREE.SphereGeometry(RADIUS,12,8);
@@ -45,13 +55,17 @@ export function createDraftEditHandles(advanced=false){
   const mesh=new THREE.Mesh(geometry,materials[i===0?0:1]);
   mesh.renderOrder=20;mesh.visible=false;group.add(mesh);return mesh;
  });
+ const tags=advanced&&typeof document!=="undefined"?["MOVE","STRETCH","HEIGHT","ROTATE","WIDTH","DEPTH"].map((label,i)=>createEditTag(label,[0xe58b29,0x3b82f6,0x16ad83,0x9363c5,0x3b82f6,0x3b82f6][i])):[];
+ const labels=advanced?Array.from({length:8},()=>{const sprite=new THREE.Sprite();sprite.visible=false;sprite.renderOrder=22;group.add(sprite);return sprite;}):[];
+ labels.forEach(l=>l.material.dispose());
  let previous:HandleShape|null=null;
- return {group,dispose(){group.clear();geometry.dispose();materials.forEach(m=>m.dispose());},update(shape:HandleShape|null){
+ return {group,dispose(){group.clear();geometry.dispose();materials.forEach(m=>m.dispose());tags.forEach(t=>t.dispose());},update(shape:HandleShape|null){
   group.visible=shape!==null;
   if(!shape){previous=null;return;}
   if(previous?.object===shape.object&&previous.kind===shape.kind)return;
   previous=shape;
   const points=draftHandlePoints(shape,advanced);
   meshes.forEach((m,i)=>{m.visible=!!points[i];if(points[i]){const h=points[i];m.position.set(...h.position);m.material=materials[h.axis==="height"?2:h.axis==="rotate"?3:h.mode==="move"?0:1];}});
+  labels.forEach((l,i)=>{const h=points[i];l.visible=!!h&&tags.length>0;if(h&&tags.length){const j=h.axis==="height"?2:h.axis==="rotate"?3:h.axis==="width"?4:h.axis==="depth"?5:h.mode==="move"?0:1;l.material=tags[j].sprite.material;l.position.set(h.position[0],h.position[1]+.22,h.position[2]);l.scale.set(.64,.2,1);}});
  }};
 }
