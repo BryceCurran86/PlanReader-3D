@@ -1338,6 +1338,7 @@ def _generate_project_handoff_locked(
                 "affected_quantity_ids": affected_ids,
                 "room_entity_id": exc.room_entity_id,
                 "missing_bounding_wall_ids": list(exc.missing_bounding_wall_ids),
+                "unresolved_finished_face_wall_ids": list(exc.unresolved_finished_face_wall_ids),
                 "canonical_wall_status": (
                     getattr(wall_status_obj, "value", str(wall_status_obj))
                     if wall_status_obj is not None

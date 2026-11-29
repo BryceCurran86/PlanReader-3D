@@ -32,7 +32,7 @@ FLOOR_FINISH_BOUNDING_WALL_AUTHORITY_INCOMPLETE = (
 class FloorFinishBoundingWallAuthorityIncompleteError(
     SourceClosedRunConflictError
 ):
-    """Typed conflict raised ONLY when a floor-finish room's bounding walls are absent from claim.canonical_walls."""
+    """Missing or unresolved source-owned bounding faces; never a positive seal."""
 
     def __init__(
         self,
@@ -41,11 +41,13 @@ class FloorFinishBoundingWallAuthorityIncompleteError(
         quantity_id: str,
         room_entity_id: Optional[str] = None,
         missing_bounding_wall_ids: Sequence[str] = (),
+        unresolved_finished_face_wall_ids: Sequence[str] = (),
     ) -> None:
         super().__init__(message)
         self.quantity_id = str(quantity_id)
         self.room_entity_id = str(room_entity_id) if room_entity_id is not None else None
         self.missing_bounding_wall_ids = tuple(str(v) for v in missing_bounding_wall_ids)
+        self.unresolved_finished_face_wall_ids = tuple(str(v) for v in unresolved_finished_face_wall_ids)
         self.reason_code = FLOOR_FINISH_BOUNDING_WALL_AUTHORITY_INCOMPLETE
 
 
@@ -697,16 +699,18 @@ def build_live_floor_finish_area_source_traces(
                                 room_entity_id=floor.room_entity_id,
                                 missing_bounding_wall_ids=missing_wids,
                             )
-                        for wid in b_ids:
-                            w_obj = wall_by_id[wid]
-                            if getattr(w_obj, "role", None) != "internal_finished_wall_face":
-                                raise SourceClosedRunConflictError(
-                                    f"floor-finish bounding wall is not an internal finished face: {wid}"
-                                )
-                            if getattr(w_obj, "physical_identity_resolved", None) is not True:
-                                raise SourceClosedRunConflictError(
-                                    f"floor-finish bounding wall physical identity is not resolved: {wid}"
-                                )
+                        unresolved_faces = tuple(
+                            wid for wid in b_ids
+                            if getattr(wall_by_id[wid], "role", None) != "internal_finished_wall_face"
+                            or getattr(wall_by_id[wid], "physical_identity_resolved", None) is not True
+                        )
+                        if unresolved_faces:
+                            raise FloorFinishBoundingWallAuthorityIncompleteError(
+                                f"floor-finish bounding wall is not an internal finished face or physical identity is not resolved: {unresolved_faces}",
+                                quantity_id=quantity.quantity_id,
+                                room_entity_id=floor.room_entity_id,
+                                unresolved_finished_face_wall_ids=unresolved_faces,
+                            )
             owners = tuple(
                 room for room in claim.canonical_rooms
                 if getattr(room, "canonical_room_id", None) == floor.room_entity_id
