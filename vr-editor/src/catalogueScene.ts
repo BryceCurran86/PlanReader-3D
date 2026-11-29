@@ -21,7 +21,7 @@ import {architraveMitres} from "./architraveMitres.ts";
 import {skirtingEndCuts,applySkirtingCuts} from "./skirtingMitres.ts";
 import type {WallCornerJoins} from "./wallCornerJoin.ts";
 import { createEntryAssembly, createTimberSection } from "./exteriorGeometry.ts";
-import { createDesignAssembly, createOpeningStyle } from "./extensionGeometry.ts";
+import { createDesignAssembly, createOpeningStyle,toggleOpeningPanel } from "./extensionGeometry.ts";
 import { SITE_HOST_ID } from "./itemPlacement.ts";
 import {wallAssembly} from "./wallProfiles.ts";
 
@@ -471,7 +471,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     if(!hit)return false;
     const barrier=ray.intersectObjects(meshes,false).find(h=>visibleInScene(h.object)&&hosts.get(h.object)?.target==="wall");
     if(barrier&&barrier.distance<hit.distance-.025)return false;
-    return toggleCabinetFront(hit.object);
+    return toggleCabinetFront(hit.object)||toggleOpeningPanel(hit.object);
   }
   function setDetailEnabled(enabled:boolean){for(const root of mounts)applyMaterialDetailBudget(root,enabled);}
   return { sync, clear, candidate, aim, contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled };
