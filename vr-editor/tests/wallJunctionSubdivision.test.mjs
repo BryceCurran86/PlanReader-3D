@@ -36,3 +36,37 @@ test("both original face finishes survive subdivision and one face can change in
  assert.equal(updated.items.find(p=>p.hostId==="draft-wall:section-1"&&p.side===-1).itemId,paints[1].id);
  assert.equal(updated.items.find(p=>p.hostId==="draft-wall:main"&&p.side===1).itemId,paints[0].id);
 });
+
+test("starter subdivision preserves original geometry, opening positions, assemblies and hosted furnishings",async()=>{
+ const {starterManifest,starterBuild,starterBounds}=await import("../src/starterHouse.ts");
+ const {starterFurnishings}=await import("../src/starterFurnishings.ts");
+ const {scopeKey}=await import("../src/reviewDraft.ts");
+ const {currentItemPlacements}=await import("../src/itemPlacement.ts");
+ const scene=starterManifest(),initial=starterBuild(scene),items=starterFurnishings(scene);
+ let i=0;const result=subdivideLocalJunctions(initial,items,scopeKey(scene),"ground",STARTING_SIZES,()=> "starter-section-"+ ++i);
+ assert.ok(result.count>0);
+ assert.equal(result.build.walls.length,initial.walls.length+result.count);
+ assert.deepEqual(result.build.ceilings,initial.ceilings);
+ assert.deepEqual(starterBounds(result.build.walls),starterBounds(initial.walls));
+ const round=n=>Math.round(n*1e6)/1e6;
+ const length=walls=>round(walls.reduce((n,w)=>n+planLength(w.start,w.end),0));
+ assert.equal(length(result.build.walls),length(initial.walls));
+ const openings=walls=>walls.flatMap(w=>w.openings.map(o=>{
+  const l=planLength(w.start,w.end);
+  return {...o,offsetM:undefined,position:w.start.map((v,k)=>round(v+(w.end[k]-v)*o.offsetM/l))};
+ })).sort((a,b)=>a.openingId.localeCompare(b.openingId));
+ assert.deepEqual(openings(result.build.walls),openings(initial.walls));
+ for(const w of result.build.walls){
+  const original=initial.walls.find(o=>[w.start,w.end].every(p=>{
+   const dx=o.end[0]-o.start[0],dz=o.end[1]-o.start[1];
+   const x=p[0]-o.start[0],z=p[1]-o.start[1],dot=x*dx+z*dz;
+   return Math.abs(x*dz-z*dx)<1e-6&&dot>=-1e-6&&dot<=dx*dx+dz*dz+1e-6;
+  }));
+  assert.ok(original,"Every new section lies on original wall geometry");
+  assert.deepEqual(w.assembly,original.assembly);
+  assert.equal(w.heightM,original.heightM);
+ }
+ const retained=currentItemPlacements(result.items.items,scene,result.build.walls,false,result.build.ceilings);
+ for(const item of items.items)assert.ok(retained.some(p=>p.id===item.id&&p.itemId===item.itemId),"Retain "+item.id);
+ assert.equal(subdivideLocalJunctions(result.build,result.items,scopeKey(scene),"ground",STARTING_SIZES,()=> "unexpected-"+ ++i).count,0);
+});
