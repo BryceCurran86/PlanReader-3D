@@ -24,7 +24,7 @@ export function createOutdoorEnvironment(scene:THREE.Scene){
   fragmentShader:"varying vec3 vDirection; uniform float night; void main(){float y=normalize(vDirection).y;float t=smoothstep(-0.06,0.75,y);vec3 day=mix(vec3(.84,.90,.94),vec3(.30,.59,.86),t);vec3 dark=mix(vec3(.12,.18,.24),vec3(.015,.035,.09),t);vec3 d=normalize(vDirection);float haze=smoothstep(.08,.45,y)*(1.0-smoothstep(.52,.9,y));float cloud=smoothstep(.48,.75,sin(d.x*19.0+d.z*8.0)*.30+sin(d.z*23.0-d.x*7.0)*.22+.45)*haze;day=mix(day,vec3(.94,.95,.96),cloud*.55);gl_FragColor=vec4(mix(day,dark,night),1.0);}"
  }));
  sky.name="PresentationSky";sky.renderOrder=-10;sky.frustumCulled=false;scene.add(sky);
- const garden=new THREE.Group();garden.name="Illustrative landscaping";scene.add(garden);
+ const garden=new THREE.Group();garden.name="Illustrative landscaping";
  type Bounds={minX:number;maxX:number;minZ:number;maxZ:number};
  let lastBounds:Bounds|null=null;
  const trunkGeometry=new THREE.CylinderGeometry(.075,.13,2.4,8);
@@ -36,7 +36,7 @@ export function createOutdoorEnvironment(scene:THREE.Scene){
  const bedGeometry=new THREE.BoxGeometry(1,.045,1);
  const pathGeometry=new THREE.BoxGeometry(1,.045,1);
  function populate(b:Bounds|null){
-  garden.clear();lastBounds=b;if(!b)return;
+  garden.clear();lastBounds=b;if(!b){scene.remove(garden);return;}scene.add(garden);
   const width=b.maxX-b.minX,depth=b.maxZ-b.minZ;if(width<2||depth<2||width>100||depth>100)return;
   const put=(g:THREE.BufferGeometry,m:THREE.Material,x:number,y:number,z:number,sx:number,sy:number,sz:number)=>{
    const mesh=new THREE.Mesh(g,m);mesh.position.set(x,y,z);mesh.scale.set(sx,sy,sz);mesh.receiveShadow=true;garden.add(mesh);return mesh;
