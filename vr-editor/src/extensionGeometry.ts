@@ -8,7 +8,7 @@ export function markOpeningPanel(group:THREE.Group,start:number,pivot:THREE.Vect
  const parts=group.children.slice(start);group.add(moving);group.updateMatrixWorld(true);for(const part of parts)moving.attach(part);return moving;
 }
 export function toggleOpeningPanel(object:THREE.Object3D){
- for(let p:THREE.Object3D|null=object;p;p=p.parent){const m=p.userData.openingMotion as OpeningMotion|undefined;if(!m)continue;m.open=!m.open;p.position.fromArray(m.closed);p.rotation.set(0,0,0);const v=m.open?m.travel:0;if(m.kind==="slide-x")p.position.x+=v;else if(m.kind==="slide-y")p.position.y+=v;else if(m.kind==="hinge-x")p.rotation.x=v;else p.rotation.y=v;p.updateMatrixWorld(true);return true;}return false;
+ for(let p:THREE.Object3D|null=object;p;p=p.parent){const m=p.userData.openingMotion as OpeningMotion|undefined;if(!m)continue;const open=!m.open;const linked=(p.userData.linkedOpeningPanels as THREE.Group[]|undefined)??[p];for(const node of linked){const motion=node.userData.openingMotion as OpeningMotion;motion.open=open;node.position.fromArray(motion.closed);node.rotation.set(0,0,0);const v=open?motion.travel:0;if(motion.kind==="slide-x")node.position.x+=v;else if(motion.kind==="slide-y")node.position.y+=v;else if(motion.kind==="hinge-x")node.rotation.x=v;else node.rotation.y=v;node.updateMatrixWorld(true);}return true;}return false;
 }
 export function createOpeningStyle(spec: OpeningStyle, width: number, height: number, finishColor?: number) {
   const group = new THREE.Group();
@@ -31,29 +31,42 @@ export function createOpeningStyle(spec: OpeningStyle, width: number, height: nu
   box(width, bar, 0.062, 0, height - bar / 2, 0);
   box(bar, height, 0.062, -(width - bar) / 2, height / 2, 0);
   box(bar, height, 0.062, (width - bar) / 2, height / 2, 0);
+  const inner = width - bar * 2, clearHeight=height-bar*2;
+  if(spec.style==="louvre"){
+    const count=Math.max(3,Math.min(24,Math.ceil(clearHeight/.15))),pitch=clearHeight/count;
+    const slats:THREE.Group[]=[];
+    for(let i=0;i<count;i++){const y=bar+(i+.5)*pitch,first=group.children.length;box(inner,pitch*.97,.012,0,y,0,glass);slats.push(markOpeningPanel(group,first,new THREE.Vector3(0,y,0),"hinge-x",Math.PI/3));}
+    for(const slat of slats)slat.userData.linkedOpeningPanels=slats;
+    return group;
+  }
+  if(spec.style==="double-hung"){
+    const h=clearHeight/2;
+    for(let i=0;i<2;i++){const y=bar+(i+.5)*h,z=i*.025,first=group.children.length;box(inner,h-.004,.012,0,y,z,glass);box(inner,bar,.036,0,y+(i===0?h/2-bar/2:-h/2+bar/2),z);markOpeningPanel(group,first,new THREE.Vector3(0,y,z),"slide-y",(i===0?1:-1)*(h-bar));}
+    return group;
+  }
   const panels = spec.style === "wide-stacker" || spec.style === "bifold" ? 4 :
     spec.style === "stacker" ? 3 :
     ["slider", "lift-slide", "casement", "bypass"].includes(spec.style) ? 2 : 1;
-  const inner = width - bar * 2;
-  const panelWidth = inner / panels;
-  const opaque = ["cavity", "barn", "bypass"].includes(spec.style);
-  if (opaque) glass.dispose();
-  for (let index = 0; index < panels; index++) {
-    const firstPart=group.children.length;
-    const x = -inner / 2 + (index + 0.5) * panelWidth;
-    const track = spec.type === "door" && index % 2 ? 0.023 : 0;
-    box(panelWidth, height - bar * 2, opaque ? 0.044 : 0.012, x, height / 2, track, opaque ? material : glass);
-    if (index) box(bar, height - bar * 2, 0.046, x - panelWidth / 2, height / 2, track);
-    if (spec.type === "door") box(bar * 0.38, height * 0.11, 0.046, x + panelWidth * 0.35, height * 0.45, track + 0.03);
-    if(["slider","lift-slide","stacker","wide-stacker","bypass","barn","cavity"].includes(spec.style)&&(index<panels-1||panels===1))markOpeningPanel(group,firstPart,new THREE.Vector3(x,0,track),"slide-x",panelWidth*.9);
-    else if(spec.style==="casement"||spec.style==="bifold")markOpeningPanel(group,firstPart,new THREE.Vector3(x-panelWidth/2,0,track),"hinge-y",-Math.PI*.45);
-    else if(spec.style==="awning")markOpeningPanel(group,firstPart,new THREE.Vector3(x,height-bar,track),"hinge-x",Math.PI/5);
-    else if(spec.style==="double-hung")markOpeningPanel(group,firstPart,new THREE.Vector3(x,0,track),"slide-y",height*.35);
+  const panelWidth=inner/panels,opaque=["cavity","barn","bypass"].includes(spec.style);
+  if(opaque)glass.dispose();
+  const movers:THREE.Group[]=[];
+  for(let index=0;index<panels;index++){
+    const first=group.children.length,x=-inner/2+(index+.5)*panelWidth;
+    const sliding=["slider","lift-slide","stacker","wide-stacker","bypass"].includes(spec.style);
+    const track=sliding?index*.028:0;
+    box(panelWidth-.003,clearHeight,opaque?.044:.012,x,height/2,track,opaque?material:glass);
+    if(index)box(bar,clearHeight,.046,x-panelWidth/2,height/2,track);
+    if(spec.type==="door")box(bar*.38,height*.11,.046,x+panelWidth*.35,height*.45,track+.03);
+    if(sliding&&index<panels-1)movers.push(markOpeningPanel(group,first,new THREE.Vector3(x,0,track),"slide-x",(panels-1-index)*panelWidth));
+    else if(spec.style==="barn"||spec.style==="cavity")markOpeningPanel(group,first,new THREE.Vector3(x,0,track),"slide-x",panelWidth+.01);
+    else if(spec.style==="casement")markOpeningPanel(group,first,new THREE.Vector3(x+(index===0?-1:1)*panelWidth/2,0,track),"hinge-y",(index===0?-1:1)*Math.PI*.48);
+    else if(spec.style==="bifold")movers.push(markOpeningPanel(group,first,new THREE.Vector3(x-panelWidth/2,0,track),"hinge-y",(index%2===0?-1:1)*Math.PI*.48));
+    else if(spec.style==="awning")markOpeningPanel(group,first,new THREE.Vector3(x,height-bar,track),"hinge-x",Math.PI/5);
   }
-  if (spec.style === "double-hung" || spec.style === "awning")
-    box(inner, bar, 0.052, 0, height * (spec.style === "awning" ? 0.66 : 0.50), 0.015);
-  if (spec.style === "louvre") for (let i = 1; i < 8; i++)
-    box(inner, bar / 4, 0.075, 0, height * i / 8, 0.02).rotation.x = -0.24;
+  if(spec.style==="stacker"||spec.style==="wide-stacker")for(const mover of movers)mover.userData.linkedOpeningPanels=movers;
+  if(spec.style==="bifold"&&movers.length===4){
+    for(let i=0;i<4;i+=2){const a=movers[i],b=movers[i+1];a.updateMatrixWorld(true);a.attach(b);b.userData.openingMotion.closed=b.position.toArray();b.userData.openingMotion.travel=Math.PI*.96;a.userData.linkedOpeningPanels=[a,b];b.userData.linkedOpeningPanels=[a,b];}
+  }
   if (spec.style === "barn") box(width, bar / 2, 0.06, 0, height + 0.05, 0.045);
   return group;
 }
