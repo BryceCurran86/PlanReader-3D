@@ -14,7 +14,7 @@ import type {FinishContext} from "./contextFinishes.ts";
 import type { CatalogueItem, ItemTarget, ItemVisual } from "./itemCatalogue.ts";
 import { makeItemHostId, openingFitMessage, openingHostId, timberFitsWall, worktopId } from "./itemPlacement.ts";
 import type { ItemHit, OpeningSize, PlacedItem, Vector, WallSection } from "./itemPlacement.ts";
-import { createCatalogueFixture } from "./catalogueFixtures.ts";
+import { createCatalogueFixture,toggleCabinetFront } from "./catalogueFixtures.ts";
 import {applyMaterialDetailBudget,ownedDetailTextures} from "./materialQuality.ts";
 import { finishMesh, trimRun } from "./catalogueGeometry.ts";
 import {architraveMitres} from "./architraveMitres.ts";
@@ -466,6 +466,13 @@ export function createCatalogueScene(scene: THREE.Scene) {
     marker.visible = true;
   }
 
+  function operateCabinet(ray:THREE.Raycaster,maxDistance=4){
+    const hit=ray.intersectObjects(mounts.filter(visibleInScene),true).find(h=>visibleInScene(h.object)&&h.distance<=maxDistance);
+    if(!hit)return false;
+    const barrier=ray.intersectObjects(meshes,false).find(h=>visibleInScene(h.object)&&hosts.get(h.object)?.target==="wall");
+    if(barrier&&barrier.distance<hit.distance-.025)return false;
+    return toggleCabinetFront(hit.object);
+  }
   function setDetailEnabled(enabled:boolean){for(const root of mounts)applyMaterialDetailBudget(root,enabled);}
-  return { sync, clear, candidate, aim, contextAt, updatePreviewLights, previewSwitchDistance, setDetailEnabled };
+  return { sync, clear, candidate, aim, contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled };
 }
