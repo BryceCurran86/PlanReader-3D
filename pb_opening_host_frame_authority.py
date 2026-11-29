@@ -73,10 +73,9 @@ _COORD_TOL = 1e-6
 
 
 def _require_nonempty(value: object, field_name: str) -> str:
-    clean = str(value or "").strip()
-    if not clean:
-        raise ValueError(f"{field_name} must be a non-empty string")
-    return clean
+    if type(value) is not str or not value or value != value.strip():
+        raise ValueError(f"{field_name} must be a non-empty canonical string")
+    return value
 
 
 def _dot(point: _Point, axis: _Point) -> float:
