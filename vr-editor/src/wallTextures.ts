@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import {photoTexture} from "./architecturalAssets.ts";
 import type {WallProfileId} from "./wallProfiles.ts";
 type Pattern="brick"|"block"|"cladding"|"concrete";
 export function exteriorPattern(profile:WallProfileId):Pattern|null{
@@ -36,13 +37,13 @@ export function patternPixels(pattern:Pattern,size=128){
  return pixels;
 }
 export function createWallTextureLibrary(){
- const cache=new Map<Pattern,THREE.DataTexture>();
+ const cache=new Map<Pattern,THREE.Texture>();
  return {
   get(profile:WallProfileId){
    const pattern=exteriorPattern(profile);if(!pattern)return null;
    let texture=cache.get(pattern);
    if(!texture){
-    texture=new THREE.DataTexture(patternPixels(pattern,256),256,256,THREE.RGBAFormat);
+    texture=(pattern==="brick"?photoTexture("brick-colour.jpg"):null)??new THREE.DataTexture(patternPixels(pattern,256),256,256,THREE.RGBAFormat);
     texture.colorSpace=THREE.SRGBColorSpace;
     texture.wrapS=texture.wrapT=THREE.RepeatWrapping;
     texture.magFilter=THREE.LinearFilter;

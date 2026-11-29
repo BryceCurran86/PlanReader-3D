@@ -60,7 +60,10 @@ export function materialDetailMaps(pattern:DetailPattern){const p=detailPixels(p
 export function createMaterialDetailLibrary(){
  const cache=new Map<DetailPattern,ReturnType<typeof materialDetailMaps>&{normalMap?:THREE.Texture;roughnessMap?:THREE.Texture}>();
  function get(pattern:DetailPattern){
-  let pair=cache.get(pattern);if(!pair){pair=materialDetailMaps(pattern);if(pattern==="plaster"){pair.normalMap=photoTexture("plaster-normal.jpg")??undefined;pair.roughnessMap=photoTexture("plaster-rough.jpg")??undefined;}cache.set(pattern,pair);}return pair;
+  let pair=cache.get(pattern);if(!pair){pair=materialDetailMaps(pattern);const photoName=pattern==="tile"?"tile-colour.jpg":pattern==="woven"?"fabric-colour.jpg":pattern==="concrete"?"concrete-colour.jpg":null;
+  if(photoName){const photo=photoTexture(photoName);if(photo){pair.map.dispose();pair.map=photo as typeof pair.map;}}
+  if(pattern==="tile"||pattern==="woven")pair.normalMap=photoTexture(pattern==="tile"?"tile-normal.jpg":"fabric-normal.jpg")??undefined;
+  if(pattern==="plaster"){pair.normalMap=photoTexture("plaster-normal.jpg")??undefined;pair.roughnessMap=photoTexture("plaster-rough.jpg")??undefined;}cache.set(pattern,pair);}return pair;
  }
  return {get,dispose(){for(const t of cache.values()){t.map.dispose();t.bumpMap.dispose();t.normalMap?.dispose();t.roughnessMap?.dispose();}cache.clear();}};
 }
