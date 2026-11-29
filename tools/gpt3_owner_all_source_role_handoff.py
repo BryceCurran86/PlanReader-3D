@@ -331,11 +331,16 @@ def produce_all_source_roles(
     source_native_finish_text_shadow: bool = False,
     source_glyph_ledger_text_trust: bool = False,
     source_role_abstention_receipts: bool = False,
+    viewport_wall_identity_links: bool = False,
 ) -> dict[str, Any]:
     requested_controls = {
         "source_native_finish_text_shadow": source_native_finish_text_shadow,
         "source_glyph_ledger_text_trust": source_glyph_ledger_text_trust,
     }
+    if type(viewport_wall_identity_links) is not bool:
+        raise ValueError("viewport_wall_identity_links must be an explicit boolean")
+    if viewport_wall_identity_links:
+        requested_controls["viewport_wall_identity_links"] = True
     if any(type(value) is not bool for value in requested_controls.values()):
         raise ValueError("source text controls must be explicit booleans")
     if type(record_native_source_input_coverage) is not bool:
@@ -654,6 +659,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Forward existing glyph-ledger trust to generic roles; source-owned issuers retain their own proof",
     )
     p.add_argument(
+        "--viewport-wall-identity-links", action="store_true",
+        help="Forward source-authenticated viewport wall identity recovery to generic roles; does not grant finished-face authority",
+    )
+    p.add_argument(
         "--source-role-abstention-receipts", action="store_true",
         help=("Close a fully decoded generic role that sealed nothing with a value-free ABSTAIN "
               "receipt; requires native coverage and a genuinely sealed sibling role"),
@@ -670,6 +679,8 @@ def main(argv: list[str] | None = None) -> int:
            if args.source_native_finish_text_shadow else {}),
         **({"source_glyph_ledger_text_trust": True}
            if args.source_glyph_ledger_text_trust else {}),
+        **({"viewport_wall_identity_links": True}
+           if args.viewport_wall_identity_links else {}),
         **({"source_role_abstention_receipts": True}
            if args.source_role_abstention_receipts else {}),
     )

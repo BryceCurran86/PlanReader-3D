@@ -943,3 +943,31 @@ def test_cli_forwards_only_explicit_abstention_receipts(tmp_path, monkeypatch, c
     else:
         assert "source_role_abstention_receipts" not in called[0]
         assert "source_role_abstentions" not in console
+
+
+def test_viewport_identity_links_forwarded_to_original_generic_roles(tmp_path, monkeypatch):
+    project, root, _docs = _fake_sources(tmp_path, monkeypatch)
+    calls = []
+    def fake_runner(command, *args, **kwargs):
+        calls.append(command)
+        return 1, "failed", {}
+    monkeypatch.setattr(module, "run_logged", fake_runner)
+    result = module.produce_all_source_roles(
+        project_id=project, source_dir=root, output_dir=tmp_path / "replay",
+        viewport_wall_identity_links=True,
+    )
+    assert len(calls) == 2
+    assert all("--viewport-wall-identity-links" in command for command in calls)
+    assert result["requested_source_controls"]["viewport_wall_identity_links"] is True
+    assert all(row["source_controls"]["forwarded"]["viewport_wall_identity_links"] is True
+               for row in result["roles"])
+    assert result["status"] == "SOURCE_ROLES_INCOMPLETE"
+
+
+def test_viewport_identity_links_requires_explicit_boolean(tmp_path):
+    with pytest.raises(ValueError, match="viewport_wall_identity_links"):
+        module.produce_all_source_roles(
+            project_id=module.PROJECTS[0], source_dir=tmp_path,
+            output_dir=tmp_path / "not-created", viewport_wall_identity_links=1,
+        )
+    assert not (tmp_path / "not-created").exists()
