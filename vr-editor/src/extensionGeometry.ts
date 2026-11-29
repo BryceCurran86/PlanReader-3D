@@ -12,13 +12,14 @@ export function toggleOpeningPanel(object:THREE.Object3D){
 }
 export function createOpeningStyle(spec: OpeningStyle, width: number, height: number, finishColor?: number) {
   const group = new THREE.Group();
-  const material = new THREE.MeshStandardMaterial({ color: finishColor ?? spec.color, roughness: 0.62 });
-  const glass = new THREE.MeshStandardMaterial({ color: 0xaecddc, metalness: 0.14, roughness: 0.24,
-    transparent: true, opacity: 0.34, depthWrite: false, side: THREE.DoubleSide });
+  const material = new THREE.MeshStandardMaterial({ color: finishColor ?? spec.color, roughness: 0.38, metalness: .32 });
+  const glass = new THREE.MeshStandardMaterial({ color: 0xe2f0ed, metalness: 0.08, roughness: 0.065,
+    envMapIntensity: 1.3, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide });
   const bar = Math.min(0.044, width * 0.075, height * 0.075);
   function box(w: number, h: number, d: number, x: number, y: number, z: number, surface = material) {
     const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), surface);
     part.position.set(x, y, z);
+    part.receiveShadow=true;part.castShadow=!surface.transparent;
     group.add(part);
     return part;
   }
@@ -32,6 +33,10 @@ export function createOpeningStyle(spec: OpeningStyle, width: number, height: nu
   box(bar, height, 0.062, -(width - bar) / 2, height / 2, 0);
   box(bar, height, 0.062, (width - bar) / 2, height / 2, 0);
   const inner = width - bar * 2, clearHeight=height-bar*2;
+  const gasket=new THREE.MeshStandardMaterial({color:0x343837,roughness:.84});
+  const seal=Math.min(.006,bar*.2);
+  for(const x of [-inner/2,inner/2])box(seal,clearHeight,.019,x,height/2,.032,gasket).name="Glazing seal";
+  for(const y of [bar,height-bar])box(inner,seal,.019,0,y,.032,gasket).name="Glazing seal";
   if(spec.style==="louvre"){
     const count=Math.max(3,Math.min(24,Math.ceil(clearHeight/.15))),pitch=clearHeight/count;
     const slats:THREE.Group[]=[];
@@ -55,7 +60,8 @@ export function createOpeningStyle(spec: OpeningStyle, width: number, height: nu
     const sliding=["slider","lift-slide","stacker","wide-stacker","bypass"].includes(spec.style);
     const track=sliding?index*.028:0;
     box(panelWidth-.003,clearHeight,opaque?.044:.012,x,height/2,track,opaque?material:glass);
-    if(index)box(bar,clearHeight,.046,x-panelWidth/2,height/2,track);
+    if(!opaque){const rail=Math.min(bar*.65,panelWidth*.12);for(const sign of [-1,1]){box(rail,clearHeight,.028,x+sign*(panelWidth-rail)/2,height/2,track).name="Sash stile";box(panelWidth-2*rail,rail,.028,x,height/2+sign*(clearHeight-rail)/2,track).name="Sash rail";}}
+    else if(index)box(bar,clearHeight,.046,x-panelWidth/2,height/2,track);
     if(spec.type==="door")box(bar*.38,height*.11,.046,x+panelWidth*.35,height*.45,track+.03);
     if(sliding&&index<panels-1)movers.push(markOpeningPanel(group,first,new THREE.Vector3(x,0,track),"slide-x",(panels-1-index)*panelWidth));
     else if(spec.style==="barn"||spec.style==="cavity")markOpeningPanel(group,first,new THREE.Vector3(x,0,track),"slide-x",panelWidth+.01);

@@ -11,10 +11,11 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
   const { widthM: w, heightM: h, depthM: d } = cabinet??spec;
   const {count,shape}=spec;
   const body = new THREE.MeshStandardMaterial({
-    color: spec.color, roughness: spec.metalness > 0.4 ? 0.31 : 0.54, metalness: spec.metalness,
+    color: spec.color, roughness: spec.metalness > 0.4 ? 0.22 : 0.48, metalness: spec.metalness,
+    envMapIntensity: spec.metalness > .4 ? 1.25 : .8,
   });
   const detail = new THREE.MeshStandardMaterial({ color: 0x2d3337, roughness: 0.67 });
-  const white = new THREE.MeshStandardMaterial({ color: 0xf0ece2, roughness: 0.34 });
+  const white = new THREE.MeshStandardMaterial({ color: 0xf4f1eb, roughness: 0.24 });
   const lens = new THREE.MeshStandardMaterial({ color: 0xfff3db, emissive: 0xffedc9, emissiveIntensity: 0.18 });
   let worktop: THREE.Mesh | undefined;
 
@@ -146,7 +147,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
     case "switch":
     case "port":
     case "isolator":
-      box(w, h, d, 0, 0, d / 2);
+      softBox(w, h, d, 0, 0, d / 2);
       for (let index = 0; index < count; index++) {
         const horizontal = shape !== "switch" || w > h;
         const position = (index + 0.5) / count - 0.5;
@@ -155,8 +156,8 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         const componentWidth = w * (horizontal ? 0.72 / count : 0.6);
         const componentHeight = h * (horizontal ? 0.52 : 0.76 / count);
         if (shape === "socket") {
-          box(componentWidth * 0.12, componentHeight * 0.34, 0.003, x - componentWidth * 0.22, y + h * 0.07, d, detail);
-          box(componentWidth * 0.12, componentHeight * 0.34, 0.003, x + componentWidth * 0.22, y + h * 0.07, d, detail);
+          box(componentWidth * 0.12, componentHeight * 0.34, 0.003, x - componentWidth * 0.22, y + h * 0.07, d, detail).rotation.z=-Math.PI/6;
+          box(componentWidth * 0.12, componentHeight * 0.34, 0.003, x + componentWidth * 0.22, y + h * 0.07, d, detail).rotation.z=Math.PI/6;
           box(componentWidth * 0.11, componentHeight * 0.21, 0.003, x, y - h * 0.14, d, detail);
         } else if (shape === "isolator") {
           disk(Math.min(componentWidth, componentHeight) * 0.4, 0.009, x, y, d, detail);
@@ -233,9 +234,9 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       for(const sign of [-1,1]){softBox(w*.105,h*.43,d*.91,sign*w*.447,h*.48,0);for(const z of [-1,1])box(.045,.11,.045,sign*w*.43,.055,z*d*.39,detail);}
       break;
     case "bed":
-      box(w,h*.26,d,0,h*.19,0,detail);
+      softBox(w,h*.26,d,0,h*.19,0,detail);
       softBox(w*.98,h*.27,d*.98,0,h*.45,0,white);
-      softBox(w*.98,h*.075,d*.71,0,h*.62,d*.14);
+      softBox(w*.98,h*.075,d*.71,0,h*.62,d*.14);softBox(w*.96,h*.045,d*.22,0,h*.665,d*.34).name="Folded bed throw";
       softBox(w,h*.8,.07,0,h*.60,-d*.48);
       for(const sign of [-1,1])oval(w*.41,.12,d*.22,sign*w*.25,h*.65,-d*.30,white);
       break;
@@ -247,7 +248,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
     case "cabinet":
     case "bench":
       const plinth=box(w*.91,h*.085,d*.80,0,h*.0425,-d*.06,detail);plinth.name="Recessed cabinet plinth";
-      const carcass=box(w,h*.87,d*.91,0,h*.52,-d*.035);carcass.name="Cabinet carcass";
+      const carcass=softBox(w,h*.87,d*.91,0,h*.52,-d*.035);carcass.name="Cabinet carcass";
       const topMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.topColor,roughness:.48}):h<1.3?white:body;
       const frontMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.frontColor,roughness:.55}):body;
       const hardware=cabinet?new THREE.MeshStandardMaterial({color:cabinet.handleColor,roughness:.34,metalness:.65}):detail;
@@ -280,7 +281,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       break;
   }
   if(shape==="sofa"||shape==="bed")applyFixtureFabric(group,shape==="bed"?[body,white]:[body]);
-  const used = new Set(group.children.flatMap(part => part instanceof THREE.Mesh ? [part.material] : []));
+  const used = new Set<THREE.Material>();group.traverse(part=>{if(part instanceof THREE.Mesh)for(const material of Array.isArray(part.material)?part.material:[part.material])used.add(material);});
   for (const material of [body, detail, white, lens]) if (!used.has(material)) material.dispose();
   return { group, worktop };
 }

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import {photoTexture} from "./architecturalAssets.ts";
-export type DetailPattern="plaster"|"plank"|"grain"|"tile"|"woven"|"fleck"|"stone"|"roof"|"concrete";
+export type DetailPattern="plaster"|"plank"|"grain"|"tile"|"woven"|"fleck"|"stone"|"roof"|"roof-tile"|"concrete";
 const SIZE=256;
 const noise=(x:number,y:number)=>((Math.imul(x+197,374761393)^Math.imul(y+123,668265263))>>>0)%1021/1020;
 const clamp=(v:number)=>Math.max(0,Math.min(255,Math.round(v)));
@@ -12,7 +12,10 @@ export function detailPixels(pattern:DetailPattern,size=SIZE){
  for(let y=0;y<size;y++)for(let x=0;x<size;x++){
   const u=x/size,v=y/size,n=noise(x,y),fine=noise(x*3,y*7);
   let shade=245+n*5,height=126+fine*12;
-  if(pattern==="plank"||pattern==="grain"){
+  if(pattern==="plaster"){
+   const cloud=Math.sin(u*Math.PI*8+Math.cos(v*Math.PI*6))*Math.cos(v*Math.PI*8);
+   shade=246+cloud*1.8+n*3;height=128+cloud*2+fine*18;
+  }else if(pattern==="plank"||pattern==="grain"){
    const warp=.012*Math.sin(v*2*Math.PI)+.005*Math.sin(v*6*Math.PI);
    const ring=Math.sin((u+warp)*Math.PI*2*13+Math.sin(v*2*Math.PI)*.7);
    const grain=Math.sin((u+warp*.6)*Math.PI*2*49+Math.sin(v*4*Math.PI));
@@ -21,9 +24,12 @@ export function detailPixels(pattern:DetailPattern,size=SIZE){
    shade=226+broad*9+ring*7+grain*3-pore*13+n*5;height=143+ring*9+grain*4-pore*10;
    if(pattern==="plank"&&(u<.008||v<.004)){shade=142;height=91;}
   }else if(pattern==="tile"){
-   const grout=u<.008||v<.008;shade=grout?152:238+n*10;height=grout?65:200;
+   const edge=Math.min(u,v,1-u,1-v),grout=edge<.004;
+   const cloud=Math.cos(u*Math.PI*4+Math.sin(v*Math.PI*2))*Math.cos(v*Math.PI*6);
+   shade=grout?185+n*6:239+cloud*5+n*4;height=grout?92:190+Math.min(1,edge/.012)*16;
   }else if(pattern==="woven"){
-   shade=217+((x+y)%2)*15+n*12;height=105+(x%2)*42+(y%2)*29;
+   const thread=(Math.sin(u*Math.PI*64)*Math.sin(v*Math.PI*64)+1)*.5;
+   shade=224+thread*12+n*8;height=116+thread*42+fine*8;
   }else if(pattern==="fleck"||pattern==="stone"){
    const vein=Math.sin(u*17+Math.sin(v*13)*2.7+v*11);
    shade=pattern==="stone"?234-Math.max(0,vein-.87)*150+n*9:221+n*28;
@@ -32,8 +38,12 @@ export function detailPixels(pattern:DetailPattern,size=SIZE){
    // Subtle trowelled mottling and fine aggregate; tileable at the edges.
    const tau=Math.PI*2,cloud=Math.sin(tau*u*3+Math.sin(tau*v*2))*Math.cos(tau*v*3)+.4*Math.cos(tau*(u*5+v*4));
    const pore=fine>.985?18:0;shade=224+cloud*7+n*8-pore;height=136+cloud*4+fine*18-pore;
+  }else if(pattern==="roof-tile"){
+   const edge=Math.min(u,1-u),lap=Math.min(v,1-v),profile=Math.pow(Math.max(0,Math.sin(Math.PI*u)),2);
+   shade=219+profile*14+n*8-(lap<.025?32:0)-(edge<.016?20:0);height=115+profile*76+(v<.04?35:0);
   }else if(pattern==="roof"){
-   const groove=u<.018||u>.98;shade=groove?120:220+25*Math.sin(u*Math.PI);height=groove?60:155+35*Math.sin(u*Math.PI);
+   const rib=Math.pow(Math.max(0,Math.cos(u*Math.PI*2)),12);
+   shade=235-8*rib+n*3;height=132+rib*105;
   }
   const i=(y*size+x)*4;
   albedo[i]=albedo[i+1]=albedo[i+2]=clamp(shade);albedo[i+3]=255;
