@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import {createEditTag} from "./draftEditHandles.ts";
 import { FOOTPRINT_CORNERS, FOOTPRINT_EDGES, footprintHandlePoint, footprintDepth, footprintWidth, projectVertex, sameFootprint } from "./footprintResize.ts";
 import type { FootprintBounds, FootprintHandle, FootprintProjection } from "./footprintResize.ts";
 import type { CatalogueHost } from "./catalogueScene.ts";
@@ -65,7 +66,9 @@ export function createFootprintGizmo(scene: THREE.Scene) {
       new THREE.MeshBasicMaterial({ color: edge?0xffbd63:0x77efca, depthTest: false }));
     mesh.renderOrder = 17;
     root.add(mesh);
-    return { corner, mesh };
+    const tag=typeof document!=="undefined"?createEditTag(edge?(corner==="left"||corner==="right"?"WIDTH":"DEPTH"):"CORNER",edge?0xffbd63:0x77efca):null;
+    if(tag){root.add(tag.sprite);tag.sprite.scale.set(.88,.275,1);}
+    return { corner, mesh, tag };
   });
   let last: FootprintBounds | null = null;
   function show(bounds: FootprintBounds | null) {
@@ -77,6 +80,7 @@ export function createFootprintGizmo(scene: THREE.Scene) {
       const [x, z] = footprintHandlePoint(bounds, row.corner);
       row.mesh.position.set(x, 0.06, z);
       row.mesh.scale.setScalar(size);
+      row.tag?.sprite.position.set(x,.06+size+.18,z);
     }
     for (const [index, handle] of [0, 1, 3, 2, 0].entries()) {
       const { x, y, z } = handles[handle].mesh.position;
@@ -88,7 +92,9 @@ export function createFootprintGizmo(scene: THREE.Scene) {
   function pick(ray: THREE.Raycaster): FootprintHandle | null {
     if (!root.visible) return null;
     const hit = ray.intersectObjects(handles.map(row => row.mesh), false)[0];
-    return handles.find(row => row.mesh === hit?.object)?.corner ?? null;
+    if(hit)return handles.find(row=>row.mesh===hit.object)?.corner??null;
+    const near=handles.map(row=>({row,d:ray.ray.distanceSqToPoint(row.mesh.position),t:row.mesh.position.clone().sub(ray.ray.origin).dot(ray.ray.direction)})).filter(h=>h.t>=0&&h.d<=Math.pow(h.row.mesh.scale.x*1.8,2)).sort((a,b)=>a.d-b.d||a.t-b.t);
+    return near[0]?.row.corner??null;
   }
-  return { show, pick };
+  return { show, pick, dispose(){scene.remove(root);geometry.dispose();outline.material.dispose();for(const h of handles){h.mesh.geometry.dispose();h.mesh.material.dispose();h.tag?.dispose();}} };
 }
