@@ -402,7 +402,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     }).catch(error=>{if(!disposedScene)renderer.domElement.dataset.architecturalEnvironment="failed";console.error("Local architectural HDR unavailable",error);});
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType("local-floor");
-    renderer.xr.setFramebufferScaleFactor(0.8);
+    renderer.xr.setFramebufferScaleFactor(visualSettings.current.quality==="high"?1:visualSettings.current.quality==="balanced"?.9:.8);
     parent.append(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -976,6 +976,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     const objectGrabs:(ObjectDrag|null)[]=[null,null];
     function currentObject():ObjectTarget|null{
       const o=objectSelection;if(!o)return null;
+      if(o.kind==="roof"){const shell=construction.current.shell;return shell&&construction.current.shellSettings.roof!=="off"?{kind:"roof",shell,settings:construction.current.shellSettings}:null;}
       if(o.kind==="item"){const entry=itemControls.current.items.find(e=>e.id===o.entry.id);return entry?{kind:"item",entry}:null;}
       if(o.kind==="slab"){const slab=visualSettings.current.independentSlabs.find(s=>s.id===o.slab.id);return slab?{kind:"slab",slab}:null;}
       const wall=build.current.buildState.walls.find(w=>w.proposalId===o.wall.proposalId);return wall?.openings.some(a=>a.openingId===o.id)?{kind:"opening",wall,id:o.id}:null;
@@ -983,6 +984,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function pickObject():ObjectTarget|null{
       if(interaction.current.mode!=="inspect"||multiSelect||resize.current.enabled||resize.current.projection||itemControls.current.active||teleportSettings.current.teleportMode)return null;
       syncItems();const ctx=itemView.contextAt(raycaster,60);
+      if(ctx?.hit.target==="roof"&&construction.current.shell&&construction.current.shellSettings.roof!=="off")return {kind:"roof",shell:construction.current.shell,settings:construction.current.shellSettings};
       if(ctx?.entry&&canEditFloorFixture(ctx.entry))return {kind:"item",entry:ctx.entry};
       if(ctx?.hit.target==="opening"){for(const wall of build.current.buildState.walls)for(const o of wall.openings)if(openingHostId(wall.proposalId,o.openingId)===ctx.hit.hostId)return {kind:"opening",wall,id:o.openingId};}
       const hit=slabsView.pick(raycaster);const slab=visualSettings.current.independentSlabs.find(s=>s.id===hit?.id);
@@ -994,12 +996,14 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function finishObject(d:ObjectDrag,index?:number){
       const delta=objectDelta(d,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3()));if(!delta||delta.length()<.015)return;
       const axis=d.tag.axis,amount=delta.dot(d.tag.direction),o=d.target;
+      if(o.kind==="roof"){const current=construction.current.shellSettings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS;if(axis==="PITCH"){if(current.roof==="gable")construction.current.onShellSettings({...current,pitchDeg:Math.max(5,Math.min(60,current.pitchDeg+amount*20))});return;}const key=axis==="OVERHANG"?"overhangM":axis==="FASCIA"?"fasciaM":axis==="GUTTER WIDTH"?"gutterWidthM":"gutterDepthM";const next={...options,[key]:Math.round((options[key]+amount*(axis==="FASCIA"||axis==="GUTTER DEPTH"?-1:1))*1000)/1000};if(validRoofOptions(next))construction.current.onShellSettings({...current,roofOptions:next});else reportTool("Roof dimensions outside valid limits.");return;}
       if(o.kind==="opening"){const next=openingHandleEdit(d,delta);if(next)build.current.onBuildAction({kind:"adjust",previous:o.wall,wall:next});else reportTool("Opening edit rejected: check host wall clearance.");return;}
       if(o.kind==="slab"){const s=o.slab,round=(v:number)=>Math.round(v*1000)/1000;const next=axis==="MOVE"?{...s,x:round(s.x+delta.x),z:round(s.z+delta.z)}:axis==="WIDTH"?{...s,widthM:round(s.widthM+amount)}:axis==="DEPTH"?{...s,depthM:round(s.depthM+amount)}:{...s,thicknessMm:Math.round(s.thicknessMm+amount*1000)};if(validSlab(next))visualSettings.current.onIndependentSlabEdit(next);else reportTool("Slab dimensions outside valid limits.");return;}
       const e=o.entry,c=cabinetOptions(e);
       if(axis==="MOVE")itemControls.current.onAction({kind:"edit-fixture",id:e.id,edit:"move-to",move:{from:e.point,to:[e.point[0]+delta.x,e.point[2]+delta.z]}});
-      else if(axis==="ROTATE")itemControls.current.onAction({kind:"edit-fixture",id:e.id,edit:"rotate"});
+      else if(axis==="ROTATE"){const x=d.tag.point.x-e.point[0],z=d.tag.point.z-e.point[2];const angle=Math.atan2(z+delta.z,x+delta.x)-Math.atan2(z,x);itemControls.current.onAction({kind:"edit-fixture",id:e.id,edit:"transform",transform:{rotationDeg:(e.rotationDeg??e.turn*90)-angle*180/Math.PI}});}
       else if(c){const key=axis==="WIDTH"?"widthM":axis==="DEPTH"?"depthM":"heightM";itemControls.current.onAction({kind:"edit-cabinet",id:e.id,patch:{[key]:Math.round((c[key]+amount)*1000)/1000}});}
+      else{const v=getCatalogueItem(e.itemId)?.visual;if(v?.kind!=="fixture")return;const size=e.fixtureSize??{widthM:v.widthM,heightM:v.heightM,depthM:v.depthM};const key=axis==="WIDTH"?"widthM":axis==="DEPTH"?"depthM":"heightM";itemControls.current.onAction({kind:"edit-fixture",id:e.id,edit:"transform",transform:{size:{...size,[key]:Math.round((size[key]+amount)*1000)/1000}}});}
     }
     const junctionLayer=new THREE.Group();junctionLayer.name="NominalDraftJunctionBacking";scene.add(junctionLayer);
     const shellGroup=new THREE.Group();shellGroup.name="LocalDraftConnectedShell";scene.add(shellGroup);
@@ -2805,7 +2809,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       if(draftDimension){scene.remove(draftDimension);draftDimension.material.map?.dispose();draftDimension.material.dispose();}
       clearDimensions();scene.remove(dimensionGroup);
       itemView.clear();
-      editHandles.dispose();scene.remove(editHandles.group);objectHandles.dispose();
+      editHandles.dispose();scene.remove(editHandles.group);objectHandles.dispose();gizmo.dispose();
       scene.traverse((o) => {
         if (o instanceof THREE.Mesh || o instanceof THREE.Line) {
           o.geometry.dispose();
