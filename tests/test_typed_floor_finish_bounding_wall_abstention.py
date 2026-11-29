@@ -607,3 +607,47 @@ def test_duplicate_referenced_wall_identity_is_hard_conflict(reverse):
     with pytest.raises(SourceClosedRunConflictError, match="duplicate floor-finish bounding wall identity") as exc:
         build_live_floor_finish_area_source_traces(claim, workspace_id=1, project_id="proj_synth")
     assert type(exc.value) is SourceClosedRunConflictError
+
+
+@pytest.mark.parametrize("points", [
+    ((0, 0), (1, 0), (float("nan"), 1)),
+    ((0, 0), (1, 0), (1, 1, 2)),
+    ((0, 0), (1, 0), ("1", 1)),
+])
+def test_followup_invalid_native_floor_vertices_abstain(points):
+    from pb_cross_view_floor_finish_authority import _same_sheet_floor_polygon
+    floor = SimpleNamespace(
+        geometry_complete=True, physical_floor_surface_identity_resolved=True,
+        coordinate_space="source_page_points", viewport_id="vp",
+        polygon_pdf_pts=points,
+    )
+    assert _same_sheet_floor_polygon(floor) is None
+
+
+@pytest.mark.parametrize("value", [123, True, " ", " padded "])
+def test_followup_noncanonical_host_identifiers_rejected(value):
+    from pb_opening_host_frame_authority import _require_nonempty
+    with pytest.raises(ValueError):
+        _require_nonempty(value, "opening_identity_id")
+
+
+@pytest.mark.parametrize("scale", [0, -1, float("inf"), float("nan"), True])
+def test_followup_invalid_floor_scale_abstains(scale):
+    from pb_gptmax_q5446_original_tiled_floor_customer import _corroborate_same_page_room_figure_scale
+    face = SimpleNamespace(source_bbox_pts=(0, 0, 10, 10),
+                           finished_width_pts=10, finished_depth_pts=10)
+    assert _corroborate_same_page_room_figure_scale([], face, scale, 1.0) is None
+
+
+@pytest.mark.parametrize("evidence_id", ["", " padded "])
+def test_followup_noncanonical_documented_area_evidence_is_not_attached(evidence_id):
+    from pb_source_cross_view_floor_correspondence_shadow import enrich_cross_sheet_floor_with_documented_area
+    claim = _make_claim(sha="a" * 64, walls=(), room_bounding_ids=())
+    floor = replace(claim.canonical_floors[0], metric_area_m2=None, metric_area_quantity_id=None)
+    evidence = SimpleNamespace(evidence_id=evidence_id)
+    record = SimpleNamespace(source_room_face_record_id=floor.source_room_face_record_id, area_evidence=evidence)
+    floors = SimpleNamespace(floors=(floor,), status=EvidenceResolutionStatus.CORROBORATED,
+                             reason_codes=(), source_pages=(1,))
+    areas = SimpleNamespace(records=(record,), status=EvidenceResolutionStatus.CORROBORATED)
+    result = enrich_cross_sheet_floor_with_documented_area(floors=floors, room_areas=areas)
+    assert result.floors[0] is floor
