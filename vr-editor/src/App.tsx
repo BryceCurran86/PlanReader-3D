@@ -304,7 +304,7 @@ export function App() {
       }catch{setVrDraftStatus("Automatic local recovery could not save; export a draft manually.");}
     },750);
     return ()=>window.clearTimeout(timer);
-  },[manifest,recoveryScene,recoveryKey,buildState,recoveryDraft,savedSite,independentSlabs]);
+  },[manifest,recoveryScene,recoveryKey,buildState,recoveryDraft,savedSite,independentSlabs,shellStore]);
   function restoreRecovery(){
     if(!manifest||!recoveryKey)return;
     try{
