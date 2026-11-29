@@ -447,7 +447,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     let helpOpen = false;
     let toolsOpen=false,wallProfilesOpen=false,dimensions=true,radial=false,layersOpen=false;
     let cabinetPage:import("./catalogueMenu").CabinetPage="home";
-    let simpleHome=true,finishContext:FinishContext|null=null,finishGroup:CatalogueGroup|null=null,finishPage=0;cabinetPage="home";
+    let simpleHome=true,finishContext:FinishContext|null=null,finishGroup:CatalogueGroup|null=null,finishPage=0;
     const hoverDwell=new HoverToolDwell();let automaticContext=false,lastContextProbe=-Infinity,contextDragTarget:{kind:"wall"|"ceiling";id:string}|null=null;
     let lastMenuSignature="",lastMenuDraw=0,menuPose:"radial"|"panel"|null=null,lastMenuHover=-2;
     // Only a layout actually displayed can authorize a menu action.
@@ -2259,8 +2259,9 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         // Cache the menu model and avoid large canvas uploads on every XR frame.
         if(toolsOpen&&finishContext&&finishContext.entry&&!refreshFinishContext(finishContext,itemControls.current.items)){closeTools();reportTool("Selected fitting is no longer available. Aim at a current object.");}
         if(toolsOpen){
-          const inputs=[buildState,itemControls.current.items,construction.current.shellSettings,currentStage,construction.current.layers,interaction.current.toolFeedback,prompt];
-          if(!cachedMenu||inputs.some((v,i)=>v!==menuModelInputs[i])){cachedMenu=menuLayout(prompt);menuModelInputs=inputs;lastMenuLayoutTime=now;}
+          const inputs=[buildState,buildLevel,itemControls.current.items,itemControls.current.active,itemControls.current.canUndo,itemControls.current.turn,construction.current.shellSettings,currentStage,construction.current.layers,interaction.current.toolFeedback,prompt,finishContext,finishGroup,finishPage,cabinetPage,itemBrowser,selectedDraftId,stageMenuOpen,numberPad,budgetOpen,budgetPage,liveBudget.current.summary,visualSettings.current.quality,visualSettings.current.outdoor,visualSettings.current.fence,visualSettings.current.mood,visualSettings.current.previewLights,teleportSettings.current.teleportMode,resize.current.enabled,resize.current.projection];
+          // Immediate refresh for known changes; bounded fallback covers other live controls.
+          if(!cachedMenu||inputs.some((v,i)=>v!==menuModelInputs[i])||now-lastMenuLayoutTime>=100){cachedMenu=menuLayout(prompt);menuModelInputs=inputs;lastMenuLayoutTime=now;}
         }
         const layout=toolsOpen?cachedMenu:null;
         if(layout){
