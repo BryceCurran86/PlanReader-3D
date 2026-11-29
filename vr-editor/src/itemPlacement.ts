@@ -186,6 +186,33 @@ export function replaceItemFinish(draft:ItemDraft,sourceKey:string,id:string,ite
  if(!sameFixtureFamily(old,next))return draft;
  return checkpoint(draft,draft.items.map(i=>i===entry?{...i,itemId}:i));
 }
+/** Rehost a split wall's finishes and attachments without changing opening IDs.
+ * A continuous surface/trim is copied to both sections; point fixtures travel
+ * to the section containing their original anchor. */
+export function rehostSplitWallItems(draft:ItemDraft,wallId:string,newWallId:string,offsetM:number):ItemDraft|null{
+ const left=makeItemHostId("draft-wall",wallId),right=makeItemHostId("draft-wall",newWallId);
+ if(!Number.isFinite(offsetM)||offsetM<=0||!newWallId||newWallId===wallId)return null;
+ const items:PlacedItem[]=[];
+ for(const p of draft.items){
+  if(p.hostId!==left){items.push(p);continue;}
+  const item=getCatalogueItem(p.itemId);
+  if(!item)return null;
+  if(item.visual.kind==="surface"||item.visual.kind==="trim"){
+   const anchor=p.anchor?.kind==="wall"?p.anchor:undefined;
+   items.push({...p,...(anchor?{anchor:{kind:"wall",offsetM:Math.min(anchor.offsetM,offsetM/2)}}:{})});
+   items.push({...p,id:p.id+"-split-"+newWallId,hostId:right,...(anchor?{anchor:{kind:"wall",offsetM:0}}:{})});continue;
+  }
+  if(p.anchor?.kind!=="wall")return null;
+  if(p.anchor.offsetM>=offsetM)items.push({...p,hostId:right,anchor:{kind:"wall",offsetM:p.anchor.offsetM-offsetM}});
+  else items.push(p);
+ }
+ if(items.length>250||new Set(items.map(p=>p.id)).size!==items.length)return null;
+ return {...draft,items};
+}
+export function rehostSplitOpeningItems(draft:ItemDraft,wallId:string,newWallId:string,moved:readonly string[]):ItemDraft{
+ const ids=new Map(moved.map(id=>[openingHostId(wallId,id),openingHostId(newWallId,id)]));
+ return {...draft,items:draft.items.map(p=>ids.has(p.hostId)?{...p,hostId:ids.get(p.hostId)!}:p)};
+}
 export const localFloorHostId=(levelId:string)=>makeItemHostId("draft-floor",levelId);
 function pointInsideLocalFloor(p:Vector,points:readonly [number,number][]){
  let inside=false;
