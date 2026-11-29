@@ -194,6 +194,9 @@ export function createCatalogueScene(scene: THREE.Scene) {
   }
   const coveredLeaves = new Map<THREE.Mesh, boolean>();
   const hosts = new Map<THREE.Object3D, CatalogueHost>();
+  const hostById=new Map<string,CatalogueHost>();
+  let lastAimHost:CatalogueHost|null=null;
+  let lastAimKey="";
   let meshes: THREE.Object3D[] = [];
   let sourceKey: readonly CatalogueHost[] | null = null;
   let draftKey: readonly CatalogueHost[] | null = null;
@@ -215,7 +218,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     for (const root of mounts) dispose(root);
     mounts.length = 0;mountedEntries.clear();previewFixtures.length=0;previewSwitches.length=0;
     for(const light of previewPool)light.intensity=0;
-    hosts.clear();
+    hosts.clear();hostById.clear();lastAimHost=null;lastAimKey="";
     meshes = [];
     sourceKey = draftKey = itemKey = null;
   }
@@ -268,7 +271,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     });
     const byId = new Map<string, CatalogueHost>();
     function addHost(host: CatalogueHost) {
-      hosts.set(host.mesh, host);
+      hosts.set(host.mesh, host);hostById.set(host.id,host);
       byId.set(host.id, host);
     }
     for (const host of [...source, ...drafts]) addHost(host);
@@ -423,7 +426,9 @@ export function createCatalogueScene(scene: THREE.Scene) {
 
   function contextAt(ray:THREE.Raycaster,maxDistance=4):FinishContext|null{
     // One explicit controller action, never per-frame catalogue traversal.
-    const hostHits=ray.intersectObjects(meshes,false).filter(h=>{
+    const previousFar=ray.far;ray.far=Math.min(previousFar,maxDistance+.10);
+    try{
+    const hostHits=ray.intersectObjects(meshes.filter(mesh=>visibleInScene(mesh)),false).filter(h=>{
       const host=hosts.get(h.object);
       if(!host||!visibleInScene(h.object))return false;
       if(host.target==="ceiling"||host.target==="roof")return !cutawayKey&&showConstructionSurface(stageKey,host.target);
@@ -450,16 +455,21 @@ export function createCatalogueScene(scene: THREE.Scene) {
     // raycast can hit a hidden roof or an unrelated host before this surface.
     const result=candidate(ray,probe,0,first);
     return result.hit&&result.hit.hostId===host.id?{hit:result.hit,worldPoint:first.point.toArray() as Vector}:null;
+    }finally{ray.far=previousFar;}
   }
 
   const componentOutline=new THREE.BoxHelper(new THREE.Mesh(),0x16ad83);componentOutline.visible=false;scene.add(componentOutline);
   function aim(hit: ItemHit | null) {
     componentOutline.visible=false;
     marker.visible = false;
-    if (!hit) return;
-    const host = [...hosts.values()].find(entry => entry.id === hit.hostId);
+    if (!hit) {lastAimHost=null;lastAimKey="";return;}
+    const host = hostById.get(hit.hostId);
     if (!host) return;
-    if(host.component){componentOutline.setFromObject(host.mesh);componentOutline.visible=true;}
+    if(host.component){if(lastAimHost!==host)componentOutline.setFromObject(host.mesh);componentOutline.visible=true;}
+    lastAimHost=host;
+    const key=hit.point.join(",")+"|"+hit.normal.join(",");
+    if(lastAimKey===key&&marker.userData.host===host){marker.visible=true;return;}
+    lastAimKey=key;marker.userData.host=host;
     const normal = new THREE.Vector3(...hit.normal).applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(host.mesh.matrixWorld));
     marker.position.copy(host.mesh.localToWorld(new THREE.Vector3(...hit.point))).addScaledVector(normal, 0.015+(host.halfThickness??0));
     marker.quaternion.setFromUnitVectors(front, normal);
