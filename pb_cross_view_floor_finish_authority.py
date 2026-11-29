@@ -152,7 +152,16 @@ def _same_sheet_floor_polygon(floor: LiveCanonicalFloorSurfaceObject) -> Polygon
     ):
         return None
     try:
-        outline = Polygon(floor.polygon_pdf_pts)
+        points = tuple(floor.polygon_pdf_pts)
+        if len(points) < 3 or any(
+            len(point) != 2 or any(
+                type(value) not in (int, float) or not math.isfinite(value)
+                for value in point
+            )
+            for point in points
+        ):
+            return None
+        outline = Polygon(points)
     except (GEOSException, TypeError, ValueError, OverflowError):
         return None
     if outline.is_empty or not outline.is_valid or not math.isfinite(outline.area):
