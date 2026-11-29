@@ -1524,7 +1524,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         else reportTool(target.hint);
         return;
       }
-      if (!resize.current.enabled){syncItems();const context=itemView.contextAt(raycaster,60);finishContext=context;finishGroup=context?initialFinishGroup(context):null;finishPage=0;updateDraftSelection(null);selectAtRay();if(context?.component)reportTool("Selected "+context.component.label); }
+      if (!resize.current.enabled){syncItems();if(interaction.current.mode==="inspect"&&itemView.operateCabinet(raycaster,60)){reportTool("Cabinet front operated.");return;}const context=itemView.contextAt(raycaster,60);finishContext=context;finishGroup=context?initialFinishGroup(context):null;finishPage=0;updateDraftSelection(null);selectAtRay();if(context?.component)reportTool("Selected "+context.component.label); }
     }
     function dragOver(event: DragEvent) {
       if (event.dataTransfer?.types.some(type => type === CATALOGUE_DRAG_TYPE || type === OPENING_DRAG_TYPE) &&
@@ -1603,8 +1603,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function fixtureDestination(grab:FixtureGrab,index:number):[number,number]{
       const hand=controllers[index].getWorldPosition(new THREE.Vector3());
       const at=topEditing()&&grab.planePoint?raycaster.ray.intersectPlane(fixturePlane,new THREE.Vector3()):null;
-      const dx=at&&grab.planePoint?(at.x-grab.planePoint.x)*dragGain:(hand.x-grab.hand.x)*dragGain;
-      const dz=at&&grab.planePoint?(at.z-grab.planePoint.z)*dragGain:(hand.z-grab.hand.z)*dragGain;
+      const dx=at&&grab.planePoint?at.x-grab.planePoint.x:(hand.x-grab.hand.x)*dragGain;
+      const dz=at&&grab.planePoint?at.z-grab.planePoint.z:(hand.z-grab.hand.z)*dragGain;
       return [Math.round((grab.entry.point[0]+dx)*20)/20,Math.round((grab.entry.point[2]+dz)*20)/20];
     }
     const xrGestures: (DraftGesture | null)[] = [null, null];
@@ -1646,7 +1646,9 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       return hit ? JSON.stringify(hit.action) : null;
     }
     function beginXrGesture(index: number) {
-      menuConsumed[index]=false;
+      selectEnd(index);menuConsumed[index]=false;
+      // Only one controller may own a model-edit grab at a time.
+      if(xrPress[1-index]){menuConsumed[index]=true;return;}
       aimController(controllers[index]);
       if(toolsOpen&&automaticContext&&displayedMenuLayout&&!buildOverlay.menuHit(raycaster,displayedMenuLayout)&&!menuStickFocus){closeTools();}
       if(toolsOpen){
@@ -1686,11 +1688,13 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     };
     // Some XR runtimes deliver selectend before select. Commit a held edit once,
     // then consume a possible trailing select rather than losing the drag.
-    const finishNativeSelect=(index:number)=>{if(xrPress[index]&&(xrResize[index]||xrGestures[index]||fixtureGrabs[index])){trigger(index);menuConsumed[index]=true;}selectEnd(index);};
+    const finishNativeSelect=(index:number)=>{if(xrPress[index]&&!menuConsumed[index]){trigger(index);menuConsumed[index]=true;}selectEnd(index);};
     const selectEnd0 = () => finishNativeSelect(0), selectEnd1 = () => finishNativeSelect(1);
     const trigger=(index:number)=>{
       if (!renderer.xr.isPresenting) return;
-      if(menuConsumed[index]){menuConsumed[index]=false;return;}
+      if(menuConsumed[index])return;
+      // Mark native presses consumed before any model edit or selection callback.
+      if(xrPress[index])menuConsumed[index]=true;
       lastController = index;
       aimController(controllers[index]);
       const layout = toolsOpen?menuLayout(""):null;
@@ -1711,6 +1715,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       if(fixture){
         const to=fixtureDestination(fixture,index);
         if(Math.hypot(to[0]-fixture.entry.point[0],to[1]-fixture.entry.point[2])>=.025)itemControls.current.onAction({kind:"edit-fixture",id:fixture.entry.id,edit:"move-to",move:{from:fixture.entry.point,to}});
+        else if(itemView.operateCabinet(raycaster,topEditing()?60:4))reportTool("Cabinet front operated.");
         else reportTool("Fitting selected · hold trigger and move it, or right grip for finishes.");
         return;
       }
@@ -1739,7 +1744,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           if(!hit||hit.distance>=switchDistance-.02){visualSettings.current.onPreviewLights(!visualSettings.current.previewLights);reportTool("Local preview lights toggled (not electrical circuit wiring).");return;}
         }
         syncItems();const component=itemView.contextAt(raycaster,topEditing()?60:4);if(component?.component){finishContext=component;finishGroup=null;finishPage=0;reportTool("Selected "+component.component.label+" · right grip to edit.");return;}
-        if(!toggleAimedDoor()&&!inspectAimedSourceOpening())selectAtRay(press?.wallKey);return;
+        if(!itemView.operateCabinet(raycaster,topEditing()?60:4)&&!toggleAimedDoor()&&!inspectAimedSourceOpening())selectAtRay(press?.wallKey);return;
       }
       if(!renderer.xr.isPresenting){
         teleportSettings.current.onTeleportMessage("Start a VR session before teleporting.");

@@ -1,3 +1,5 @@
+import type {ShellSettings} from "./connectedDraftShell.ts";
+import {validRoofOptions} from "./roofPresentation.ts";
 import {validCabinetOptions,cabinetOptions} from "./itemPlacement.ts";
 import type {CabinetOptions} from "./itemPlacement.ts";
 /**
@@ -111,20 +113,28 @@ function readItems(value:unknown,key:string):PlacedItem[] {
   });
 }
 export type SavedSite={bounds:SiteBounds|null;fence:FenceSettings};
-export type RestoredVrDraft = {build:BuildState;itemDraft:ItemDraft;site?:SavedSite;slabs:IndependentSlab[]};
+export type RestoredVrDraft = {build:BuildState;itemDraft:ItemDraft;site?:SavedSite;slabs:IndependentSlab[];shell?:ShellSettings};
 function readSite(raw:unknown,expectedSha:string):SavedSite|undefined{
  if(raw===undefined)return undefined;
  if(!record(raw)||!(raw.bounds===null||record(raw.bounds)&&validSiteBounds(raw.bounds as SiteBounds))||!record(raw.fence)||!validFence(raw.fence as FenceSettings))throw Error("Invalid local property settings");
  const b=raw.bounds as SiteBounds|null,f=raw.fence as FenceSettings;
  return {bounds:b?(b.evidence?importSiteBoundary({...b.evidence,verticesXZ:b.verticesXZ},expectedSha):{minX:b.minX,maxX:b.maxX,minZ:b.minZ,maxZ:b.maxZ,...(b.verticesXZ?{verticesXZ:b.verticesXZ.map(v=>[v[0],v[1]] as [number,number])}:{})}):null,fence:{style:f.style,heightM:f.heightM,color:f.color}};
 }
-export function saveVrReview(scene:SceneManifest,build:BuildState,items:ItemDraft|null,site?:SavedSite,slabs:readonly IndependentSlab[]=[]):string {
+function readShell(raw:unknown):ShellSettings|undefined{
+ if(raw===undefined)return undefined;
+ if(!record(raw)||!["off","flat","gable"].includes(String(raw.roof))||!finite(raw.pitchDeg)||raw.pitchDeg<5||raw.pitchDeg>60||!finite(raw.slabMm)||raw.slabMm<50||raw.slabMm>600||raw.ridgeDeg!==undefined&&(!finite(raw.ridgeDeg)||raw.ridgeDeg<0||raw.ridgeDeg>360)||raw.slabEnabled!==undefined&&typeof raw.slabEnabled!=="boolean")throw Error("Invalid shell settings");
+ const o=raw.roofOptions;
+ if(o!==undefined&&(!record(o)||!record(o.materials)||!validRoofOptions(o as unknown as NonNullable<ShellSettings["roofOptions"]>)))throw Error("Invalid roof options");
+ const settings=raw as ShellSettings;
+ return {roof:settings.roof,pitchDeg:settings.pitchDeg,slabMm:settings.slabMm,...(settings.ridgeDeg!==undefined?{ridgeDeg:settings.ridgeDeg}:{}),...(settings.slabEnabled!==undefined?{slabEnabled:settings.slabEnabled}:{}),...(settings.roofOptions?{roofOptions:JSON.parse(JSON.stringify(settings.roofOptions))}: {})};
+}
+export function saveVrReview(scene:SceneManifest,build:BuildState,items:ItemDraft|null,site?:SavedSite,slabs:readonly IndependentSlab[]=[],shell?:ShellSettings):string {
   const key=scopeKey(scene);
   return JSON.stringify({format:"planreader-local-vr-review",schema:1,
     previewOnly:true,commercialPublicationAllowed:false,source:identity(scene),
     sourceKey:key,exportedAt:new Date().toISOString(),
     geometry:{walls:build.walls,ceilings:build.ceilings},
-    ...(site?{site:readSite(site,scene.scope.sourceSha256)}:{}),slabs:readSlabs(slabs),
+    ...(site?{site:readSite(site,scene.scope.sourceSha256)}:{}),slabs:readSlabs(slabs),...(shell?{shell:readShell(shell)}:{}),
     history:build.history.slice(-50),future:(build.future??[]).slice(-50),
     catalogue:items?.sourceKey===key ? {
       items:items.items,history:items.history.slice(-50),future:(items.future??[]).slice(-50)
@@ -152,6 +162,6 @@ export function restoreVrReview(scene:SceneManifest,data:unknown):RestoredVrDraf
   const items=readItems(catalogue.items,scopeKey(scene));
   const itemHistory=catalogue.history.map(x=>readItems(x,scopeKey(scene)));
   const itemFuture=catalogue.future.map(x=>readItems(x,scopeKey(scene)));
-  return {slabs:readSlabs(data.slabs,levels),...(data.site!==undefined?{site:readSite(data.site,scene.scope.sourceSha256)}:{}),build:{...EMPTY_BUILD,...geometry,history:past,future:ahead,tool:null,start:null},
+  return {slabs:readSlabs(data.slabs,levels),...(data.shell!==undefined?{shell:readShell(data.shell)}:{}),...(data.site!==undefined?{site:readSite(data.site,scene.scope.sourceSha256)}:{}),build:{...EMPTY_BUILD,...geometry,history:past,future:ahead,tool:null,start:null},
     itemDraft:{...emptyItemDraft(scopeKey(scene)),items,history:itemHistory,future:itemFuture}};
 }

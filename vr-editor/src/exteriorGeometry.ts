@@ -1,3 +1,4 @@
+import {markOpeningPanel} from "./extensionGeometry.ts";
 import * as THREE from "three";
 import { makePattern } from "./catalogueGeometry.ts";
 import type { EntryVisual, ItemVisual, TimberProfile, TimberVisual } from "./itemCatalogue.ts";
@@ -93,6 +94,7 @@ export function createEntryAssembly(
 
   const bottom = 0.015, leafHeight = height - edge - gap - bottom;
   function leaf(left: number, span: number, style: EntryVisual["style"], pulls: "left" | "right" | "none") {
+    const firstPart=group.children.length;
     const outer = rectangle(left, bottom, span, leafHeight);
     const pane = (x: number, y: number, w: number, h: number, arched = false): Pane => ({
       x: left + x * span, y: bottom + y * leafHeight, width: w * span, height: h * leafHeight, arched,
@@ -157,6 +159,7 @@ export function createEntryAssembly(
       box(0.048, Math.max(0.074, pullHeight * 0.85), 0.022, x, y, sign * (face + 0.01), hardware);
       box(pullWidth, pullHeight, 0.032, x, y, sign * (face + 0.03), hardware);
     }
+    markOpeningPanel(group,firstPart,new THREE.Vector3(style==="pivot"?left+span*.25:pulls==="right"?left:left+span,0,0),"hinge-y",pulls==="right"?-Math.PI*.5:Math.PI*.5);
   }
 
   const inside = width - 2 * edge - 2 * gap;
@@ -174,6 +177,6 @@ export function createEntryAssembly(
   } else {
     leaf(left, inside, spec.style, "right");
   }
-  if (!group.children.some(child => child instanceof THREE.Mesh && child.material === glass)) glass.dispose();
+  let glassUsed=false;group.traverse(child=>{if(child instanceof THREE.Mesh&&child.material===glass)glassUsed=true;});if(!glassUsed)glass.dispose();
   return group;
 }

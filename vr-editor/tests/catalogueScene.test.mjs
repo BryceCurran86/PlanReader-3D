@@ -85,7 +85,9 @@ test("an entry assembly fits its opening and hides only its own simple leaf unti
   const wide = targets.find(target => target.opening?.size.widthM === 1.5);
   const single = targets.find(target => target.opening?.size.widthM === 0.9);
   const assembly = wide.mesh.children[0];
-  assert.equal(assembly.children.filter(child => child.name === "Entry door leaf").length, 2);
+  const leaves=[];assembly.traverse(child=>{if(child.name==="Entry door leaf")leaves.push(child);});
+  assert.equal(leaves.length,2);
+  assert.ok(leaves.every(leaf=>leaf.parent.userData.openingMotion?.kind==="hinge-y"));
   const extents = new Box3().setFromObject(assembly);
   assert.ok(Math.abs(extents.min.x - 1) < 1e-6 && Math.abs(extents.max.x - 2.5) < 1e-6);
   assert.ok(Math.abs(extents.max.y - 2.1) < 1e-6);
@@ -138,8 +140,8 @@ test("a glazed entry leaves the glass visible while the selected face finish col
   const decorated = assign(first, "entry-finish", finish, catalogue.candidate(click, finish).hit);
   catalogue.sync([], targets, decorated.items);
   const [assembly] = targets.find(target => target.target === "opening").mesh.children;
-  const glass = assembly.children.find(child => child.name === "Door glazing");
-  const slab = assembly.children.find(child => child.name === "Entry door leaf");
+  const glass = assembly.getObjectByName("Door glazing");
+  const slab = assembly.getObjectByName("Entry door leaf");
   assert.ok(glass.material.transparent && glass.material.opacity < 1);
   assert.equal(slab.material[1].color.getHex(), finish.visual.color);
 });

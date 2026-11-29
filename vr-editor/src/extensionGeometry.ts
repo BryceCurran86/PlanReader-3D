@@ -2,6 +2,14 @@ import * as THREE from "three";
 import {createWindowTreatment} from "./windowTreatmentGeometry.ts";
 import type { DesignAssembly, OpeningStyle } from "./itemCatalogue.ts";
 
+export type OpeningMotion={kind:"slide-x"|"slide-y"|"hinge-y"|"hinge-x";travel:number;closed:number[];open:boolean};
+export function markOpeningPanel(group:THREE.Group,start:number,pivot:THREE.Vector3,kind:OpeningMotion["kind"],travel:number){
+ const moving=new THREE.Group();moving.position.copy(pivot);moving.userData.openingMotion={kind,travel,closed:pivot.toArray(),open:false} satisfies OpeningMotion;
+ const parts=group.children.slice(start);group.add(moving);group.updateMatrixWorld(true);for(const part of parts)moving.attach(part);return moving;
+}
+export function toggleOpeningPanel(object:THREE.Object3D){
+ for(let p:THREE.Object3D|null=object;p;p=p.parent){const m=p.userData.openingMotion as OpeningMotion|undefined;if(!m)continue;m.open=!m.open;p.position.fromArray(m.closed);p.rotation.set(0,0,0);const v=m.open?m.travel:0;if(m.kind==="slide-x")p.position.x+=v;else if(m.kind==="slide-y")p.position.y+=v;else if(m.kind==="hinge-x")p.rotation.x=v;else p.rotation.y=v;p.updateMatrixWorld(true);return true;}return false;
+}
 export function createOpeningStyle(spec: OpeningStyle, width: number, height: number, finishColor?: number) {
   const group = new THREE.Group();
   const material = new THREE.MeshStandardMaterial({ color: finishColor ?? spec.color, roughness: 0.62 });
@@ -31,11 +39,16 @@ export function createOpeningStyle(spec: OpeningStyle, width: number, height: nu
   const opaque = ["cavity", "barn", "bypass"].includes(spec.style);
   if (opaque) glass.dispose();
   for (let index = 0; index < panels; index++) {
+    const firstPart=group.children.length;
     const x = -inner / 2 + (index + 0.5) * panelWidth;
     const track = spec.type === "door" && index % 2 ? 0.023 : 0;
     box(panelWidth, height - bar * 2, opaque ? 0.044 : 0.012, x, height / 2, track, opaque ? material : glass);
     if (index) box(bar, height - bar * 2, 0.046, x - panelWidth / 2, height / 2, track);
     if (spec.type === "door") box(bar * 0.38, height * 0.11, 0.046, x + panelWidth * 0.35, height * 0.45, track + 0.03);
+    if(["slider","lift-slide","stacker","wide-stacker","bypass","barn","cavity"].includes(spec.style)&&(index<panels-1||panels===1))markOpeningPanel(group,firstPart,new THREE.Vector3(x,0,track),"slide-x",panelWidth*.9);
+    else if(spec.style==="casement"||spec.style==="bifold")markOpeningPanel(group,firstPart,new THREE.Vector3(x-panelWidth/2,0,track),"hinge-y",-Math.PI*.45);
+    else if(spec.style==="awning")markOpeningPanel(group,firstPart,new THREE.Vector3(x,height-bar,track),"hinge-x",Math.PI/5);
+    else if(spec.style==="double-hung")markOpeningPanel(group,firstPart,new THREE.Vector3(x,0,track),"slide-y",height*.35);
   }
   if (spec.style === "double-hung" || spec.style === "awning")
     box(inner, bar, 0.052, 0, height * (spec.style === "awning" ? 0.66 : 0.50), 0.015);
