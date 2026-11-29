@@ -3832,6 +3832,7 @@ def enrich_cross_sheet_floor_with_documented_area(
     *,
     floors: Any,
     room_areas: Any,
+    correspondence_records: Optional[Sequence[SourceCrossViewFloorCorrespondenceRecord]] = None,
 ) -> Any:
     """Attach only unique and exact-source documented areas to canonical floors.
 
@@ -3870,10 +3871,30 @@ def enrich_cross_sheet_floor_with_documented_area(
             and evidence_counts[rec.area_evidence.evidence_id] == 1)
     }
 
+    # Live cross-sheet callers provide the accepted per-room receipts.
+    # An accepted correspondence for one floor cannot authorize another.
+    accepted_keys = None
+    if correspondence_records is not None:
+        receipt_keys = [
+            (r.canonical_floor_id, r.source_room_face_record_id, r.physical_room_id)
+            for r in correspondence_records
+            if type(r) is SourceCrossViewFloorCorrespondenceRecord
+            and r.status is EvidenceResolutionStatus.CORROBORATED
+            and r.commercial_projection_allowed is True
+            and r.takeoff_eligible is True
+            and not r.authority_blockers
+            and get_authenticated_floor_correspondence(r.snapshot_id, r.record_id) is r
+        ]
+        accepted_keys = {key for key, count in Counter(receipt_keys).items() if count == 1}
+
     enriched = []
     for floor in floors.floors:
         area_rec = unique_areas.get(floor.source_room_face_record_id)
         if (area_rec is None
+            or (accepted_keys is not None and (
+                floor.canonical_floor_id, floor.source_room_face_record_id,
+                getattr(area_rec, "physical_room_id", None)
+            ) not in accepted_keys)
             or floor_face_counts[floor.source_room_face_record_id] != 1
             or floor_id_counts[floor.canonical_floor_id] != 1
             or floor.metric_area_m2 is not None
