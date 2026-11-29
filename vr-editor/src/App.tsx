@@ -1,4 +1,4 @@
-import {editCabinet} from "./itemPlacement";
+import {editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPreview } from "./CommandPreview";
 import { isSceneManifest } from "./types";
@@ -565,11 +565,20 @@ export function App() {
       }
     }
     if(action.kind==="split-local-wall"){
-      const hosted=catalogue?.draft.items.some(p=>p.hostId==="draft-wall:"+action.proposalId||p.hostId.startsWith("opening:")&&(()=>{try{return JSON.parse(p.hostId.slice(8))[0]===action.proposalId;}catch{return false;}})());
-      if(hosted){setToolMessage("Remove or relocate hosted finishes and fixtures before splitting this wall.");return;}
       const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
-      if(next===buildState){setToolMessage("Cannot split here: keep clear of openings and wall endpoints.");return;}
-      setPlaced({scene:manifest,build:next});setLastEdit("draw");setDraftSelection(action.newId);setToolMessage("Wall split into independently editable sections.");return;
+      const left=next.walls.find(w=>w.proposalId===action.proposalId),right=next.walls.find(w=>w.proposalId===action.newId),old=buildState.walls.find(w=>w.proposalId===action.proposalId);
+      if(next===buildState||!left||!right||!old){setToolMessage("Cannot split here: keep clear of openings and wall endpoints.");return;}
+      const before=catalogue?.draft??emptyItemDraft(scopeKey(manifest));
+      const offset=Math.hypot(left.end[0]-left.start[0],left.end[1]-left.start[1]);
+      const split=rehostSplitWallItems(before,old.proposalId,right.proposalId,offset);
+      if(!split){setToolMessage("Cannot safely rehost all wall fittings.");return;}
+      const after=rehostSplitOpeningItems(split,old.proposalId,right.proposalId,right.openings.map(o=>o.openingId));
+      const collect=(items:ItemDraft,geometry:BuildState)=>currentItemPlacements(items.items,manifest,[...activeBatchSketches,...geometry.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,geometry.ceilings);
+      const retained=new Set(collect(after,next).map(p=>p.id));
+      if(collect(before,buildState).some(p=>!retained.has(p.id))||after.items.some(p=>!before.items.some(q=>q.id===p.id)&&!retained.has(p.id))){setToolMessage("Split would invalidate a hosted finish or fitting.");return;}
+      const beforeMap=resizeJournal.current.get(buildState.walls)??new WeakMap();beforeMap.set(next.walls,{items:before,otherItems:after});resizeJournal.current.set(buildState.walls,beforeMap);
+      const afterMap=resizeJournal.current.get(next.walls)??new WeakMap();afterMap.set(buildState.walls,{items:after,otherItems:before});resizeJournal.current.set(next.walls,afterMap);
+      setPlaced({scene:manifest,build:next});changeCatalogue(current=>({...current,draft:after}));setLastEdit("draw");setDraftSelection(action.newId);setToolMessage("Wall sections split; compatible finishes and fittings retained.");return;
     }
     if(action.kind==="adjust"||action.kind==="adjust-ceiling"){
       const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
