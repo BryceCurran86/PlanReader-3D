@@ -975,13 +975,21 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function registerShellComponent(mesh:THREE.Mesh,id:string,label:string,target:"roof"|"ceiling"="roof"){
       shellFloorHosts.push({id:"draft-component:"+id,target,mesh,component:{id:"draft-component:"+id,label,selectionOnly:true}});
     }
+    let shellInputs:readonly unknown[]=[];
+    let shellVisibilityInputs:readonly unknown[]=[];
+    let regions:ReturnType<typeof subdivideFloorRegions>=[];
+    let regionWalls:typeof build.current.buildState.walls|null=null,regionCeilings:typeof build.current.buildState.ceilings|null=null;
     function refreshShell(){
       const next=construction.current.shell;
-      const regions=subdivideFloorRegions(build.current.buildState.ceilings,build.current.buildState.walls);
+      const {walls,ceilings}=build.current.buildState;
+      if(regionWalls!==walls||regionCeilings!==ceilings){regions=subdivideFloorRegions(ceilings,walls);regionWalls=walls;regionCeilings=ceilings;}
       const roofOptions=construction.current.shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;
-      const key=JSON.stringify([next,roofOptions,regions.map(c=>[c.proposalId,c.levelId,c.start,c.end])]);
+      const inputs=[next,roofOptions,regions];
+      const changed=inputs.some((v,i)=>v!==shellInputs[i]);
+      if(changed)shellInputs=inputs;
+      const key=changed?JSON.stringify([next,roofOptions,regions.map(c=>[c.proposalId,c.levelId,c.start,c.end,c.polygon])]):shellGeometryKey;
       if(key!==shellGeometryKey){
-        shellGeometryKey=key;currentShell=next;
+        shellGeometryKey=key;currentShell=next;shellVisibilityInputs=[];
         itemView.clear();shellFloorHosts=[];gardenBounds=null;
         if(manifest.scope.workspaceId==="starter-house-local"&&next){const vertices=next.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices);if(vertices.length)gardenBounds={minX:Math.min(...vertices.map(v=>v[0])),maxX:Math.max(...vertices.map(v=>v[0])),minZ:Math.min(...vertices.map(v=>v[2])),maxZ:Math.max(...vertices.map(v=>v[2]))};}
         for(const child of [...shellGroup.children]){shellGroup.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
@@ -1010,6 +1018,9 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           }
         }
       }
+      const visibilityInputs=[construction.current.stage,construction.current.layers,construction.current.liningBoard,!!elevatedReturn];
+      if(visibilityInputs.every((v,i)=>v===shellVisibilityInputs[i]))return;
+      shellVisibilityInputs=visibilityInputs;
       for(const mesh of shellGroup.children){
         const accessory=mesh.userData.constructionAccessory;
         if(mesh instanceof THREE.Mesh&&mesh.userData.illustrativeLining){
