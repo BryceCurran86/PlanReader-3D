@@ -28,11 +28,16 @@ export function createOutdoorEnvironment(scene:THREE.Scene){
  type Bounds={minX:number;maxX:number;minZ:number;maxZ:number};
  let lastBounds:Bounds|null=null;
  const trunkGeometry=new THREE.CylinderGeometry(.075,.13,2.4,8);
- const leafGeometry=new THREE.IcosahedronGeometry(1,1);
+ const leafGeometry=new THREE.IcosahedronGeometry(1,2);
+ const leafPositions=leafGeometry.getAttribute("position");
+ const leafColors=new Float32Array(leafPositions.count*3);
+ for(let i=0;i<leafPositions.count;i++){const x=leafPositions.getX(i),y=leafPositions.getY(i),z=leafPositions.getZ(i);const ripple=1+.12*Math.sin(x*19+z*11)*Math.cos(y*17);leafPositions.setXYZ(i,x*ripple,y*ripple,z*ripple);const shade=.68+.32*(.5+.5*Math.sin(x*21+y*13+z*17));leafColors.set([shade*.88,shade,shade*.74],i*3);}
+ leafGeometry.setAttribute("color",new THREE.BufferAttribute(leafColors,3));leafGeometry.computeVertexNormals();
  const trunkMaterial=new THREE.MeshStandardMaterial({color:0x786550,roughness:.95});
- const leafMaterial=new THREE.MeshStandardMaterial({color:0x567443,roughness:.92});
+ const leafMaterial=new THREE.MeshStandardMaterial({color:0x728858,roughness:.96,vertexColors:true});
  const mulchMaterial=new THREE.MeshStandardMaterial({color:0x65513e,roughness:1});
- const pavingMaterial=new THREE.MeshStandardMaterial({color:0xb0aaa0,roughness:.91});
+ const pavingPhoto=photoTexture("concrete-colour.jpg");
+ const pavingMaterial=new THREE.MeshStandardMaterial({color:0xb0aaa0,map:pavingPhoto??null,roughness:.91});
  const bedGeometry=new THREE.BoxGeometry(1,.045,1);
  const pathGeometry=new THREE.BoxGeometry(1,.045,1);
  function populate(b:Bounds|null){
@@ -65,5 +70,5 @@ export function createOutdoorEnvironment(scene:THREE.Scene){
   sky.position.set(x,0,z);
   const key=String(night);
   if(previous!==key){sky.material.uniforms.night.value=night?1:0;grass.material.color.setHex(night?0x64727c:0xffffff);previous=key;}
- },dispose(){scene.remove(grass,sky,garden);for(const g of [trunkGeometry,leafGeometry,bedGeometry,pathGeometry])g.dispose();for(const m of [trunkMaterial,leafMaterial,mulchMaterial,pavingMaterial])m.dispose();grass.geometry.dispose();grass.material.dispose();sky.geometry.dispose();sky.material.dispose();texture.dispose();photo?.dispose();}};
+ },dispose(){scene.remove(grass,sky,garden);for(const g of [trunkGeometry,leafGeometry,bedGeometry,pathGeometry])g.dispose();for(const m of [trunkMaterial,leafMaterial,mulchMaterial,pavingMaterial])m.dispose();grass.geometry.dispose();grass.material.dispose();sky.geometry.dispose();sky.material.dispose();texture.dispose();photo?.dispose();pavingPhoto?.dispose();}};
 }

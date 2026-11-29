@@ -62,7 +62,7 @@ export function ArchitecturalPlan({scene,build,level,visible,projection,moves,ex
   const scoped=(o:PlacedWall|CeilingDraft)=>(level==="all"||o.levelId===level);
   if(kind==="opening"){
    const hits=build.walls.filter(scoped).flatMap(w=>{const dx=w.end[0]-w.start[0],dz=w.end[1]-w.start[1],len=Math.hypot(dx,dz);if(!len)return [];const at=(m:number):PlanPoint=>[w.start[0]+dx*m/len,w.start[1]+dz*m/len];return w.openings.map(o=>({wall:w,opening:o,d:distance(p,at(o.offsetM),at(o.offsetM+o.widthM))}));}).filter(h=>h.d<=tol).sort((a,b)=>a.d-b.d);
-   const hit=hits[0];setOpeningSelection(hit?{wallId:hit.wall.proposalId,openingId:hit.opening.openingId}:null);onSelect?.(hit?.wall.proposalId??null);
+   const hit=hits[0];setOpeningSelection(hit?{wallId:hit.wall.proposalId,openingId:hit.opening.openingId}:null);if(!hit)onSelect?.(null);
    if(hit){openingDrag.current={id:e.pointerId,wall:hit.wall,openingId:hit.opening.openingId,start:p,t};e.currentTarget.setPointerCapture(e.pointerId);setHint("Drag the selected opening along its wall.");}return;
   }
   let target:Target|undefined;
@@ -74,7 +74,7 @@ export function ArchitecturalPlan({scene,build,level,visible,projection,moves,ex
    if(hit)target={kind:"ceiling",object:hit};
   }
   setSelected(target?.object.proposalId??null);setSplitOffset(null);
-  if(!target){onSelect?.(null);return;}
+  if(!target){onSelect?.(null);setHint("No editable draft here. Grey source walls are read-only; select a dark draft wall or use Top 3D to create one.");return;}
   if(edit==="split"&&target.kind==="wall"){const w=target.object,dx=w.end[0]-w.start[0],dz=w.end[1]-w.start[1],len=Math.hypot(dx,dz);const offset=Math.round(((p[0]-w.start[0])*dx+(p[1]-w.start[1])*dz)/len*1000)/1000;setSplitOffset(offset);setHint("Confirm split at "+Math.round(offset*1000)+" mm from the wall start.");return;}
   const o=target.object,first=Math.hypot(p[0]-o.start[0],p[1]-o.start[1])<Math.hypot(p[0]-o.end[0],p[1]-o.end[1]);
   drag.current={id:e.pointerId,target,start:p,t,first};e.currentTarget.setPointerCapture(e.pointerId);setHint("Drag to move or stretch; release to apply.");
@@ -99,13 +99,14 @@ export function ArchitecturalPlan({scene,build,level,visible,projection,moves,ex
  }
  function slabCandidate(e:PointerEvent<HTMLCanvasElement>){const d=slabDrag.current;if(!d||d.id!==e.pointerId)return null;const p=modelPoint(e,d.t),dx=Math.round((p[0]-d.start[0])*1000)/1000,dz=Math.round((p[1]-d.start[1])*1000)/1000,s=d.slab;const next=edit==="move"?{...s,x:s.x+dx,z:s.z+dz}:{...s,x:s.x+(d.left?dx:0),z:s.z+(d.front?dz:0),widthM:s.widthM+(d.left?-dx:dx),depthM:s.depthM+(d.front?-dz:dz)};return validSlab(next)?next:null;}
  function up(e:PointerEvent<HTMLCanvasElement>){
-  if(openingDrag.current?.id===e.pointerId){const d=openingDrag.current,next=openingCandidate(e);openingDrag.current=null;setPreview(null);if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);if(enabled&&next){onEdit?.({kind:"adjust",previous:d.wall,wall:next});setHint("Opening edit submitted to shared model.");}return;}
+  if(openingDrag.current?.id===e.pointerId){const d=openingDrag.current,next=openingCandidate(e);openingDrag.current=null;setPreview(null);if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);if(enabled)onSelect?.(d.wall.proposalId);if(enabled&&next){onEdit?.({kind:"adjust",previous:d.wall,wall:next});setHint("Opening edit submitted to shared model.");}return;}
   if(slabDrag.current?.id===e.pointerId){const next=slabCandidate(e);slabDrag.current=null;setSlabPreview(null);if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);if(enabled&&next)onSlabEdit?.(next);return;}
   const d=drag.current;if(!d||d.id!==e.pointerId)return;
   const next=candidate(e);drag.current=null;setPreview(null);
   if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);
+  if(!enabled)return;
   onSelect?.(d.target.object.proposalId);
-  if(!enabled||!next)return;
+  if(!next){setHint("Selected. Drag farther to move, or disable connected junctions for an independent wall.");return;}
   if(next.kind==="wall"&&d.target.kind==="wall")onEdit?.({kind:"adjust",previous:d.target.object,wall:next.object,...(connected?{connected:true,allowTJunctions:true}:{})});
   if(next.kind==="ceiling"&&d.target.kind==="ceiling")onEdit?.({kind:"adjust-ceiling",previous:d.target.object,ceiling:next.object});
   setHint("Edit submitted to shared building model. Check the geometry and feedback.");
