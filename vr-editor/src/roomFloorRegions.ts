@@ -1,52 +1,42 @@
-import type {CeilingDraft,WallVisual} from "./buildPlacement.ts";
+import type {CeilingDraft,WallVisual,PlanPoint} from "./buildPlacement.ts";
 type Vertex=[number,number,number];
+export type FloorRegion=CeilingDraft&{polygon?:PlanPoint[]};
 export const roomFloorHostId=(id:string)=>"draft-room-floor:"+id;
-export function roomFloorContains(c:CeilingDraft,x:number,z:number){
- return x>=Math.min(c.start[0],c.end[0])&&x<=Math.max(c.start[0],c.end[0])&&z>=Math.min(c.start[1],c.end[1])&&z<=Math.max(c.start[1],c.end[1]);
+const EPS=1e-7;
+function polygon(c:FloorRegion):PlanPoint[]{const x0=Math.min(c.start[0],c.end[0]),x1=Math.max(c.start[0],c.end[0]),z0=Math.min(c.start[1],c.end[1]),z1=Math.max(c.start[1],c.end[1]);return c.polygon??[[x0,z0],[x1,z0],[x1,z1],[x0,z1]];}
+const cross=(a:PlanPoint,b:PlanPoint,p:PlanPoint)=>(b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0]);
+function signedArea(p:readonly PlanPoint[]){return p.reduce((sum,a,i)=>{const b=p[(i+1)%p.length];return sum+a[0]*b[1]-a[1]*b[0];},0)/2;}
+function clip(p:readonly PlanPoint[],a:PlanPoint,b:PlanPoint,side:number):PlanPoint[]{
+ const out:PlanPoint[]=[];for(let i=0;i<p.length;i++){const x=p[i],y=p[(i+1)%p.length],u=cross(a,b,x)*side,v=cross(a,b,y)*side,ix=u>=-EPS,iy=v>=-EPS;if(ix)out.push(x);if(ix!==iy){const t=u/(u-v);out.push([x[0]+(y[0]-x[0])*t,x[1]+(y[1]-x[1])*t]);}}
+ return out.filter((x,i)=>Math.hypot(x[0]-out[(i+out.length-1)%out.length][0],x[1]-out[(i+out.length-1)%out.length][1])>EPS);
 }
-/** Explicit local room/ceiling regions, clipped to actual slab triangles.
- * This is design geometry, not inferred source room or measurement authority. */
-export function roomFloorVertices(top:readonly Vertex[],c:CeilingDraft):Vertex[]{
- const out:Vertex[]=[];
- const limits:[0|2,number,boolean][]=[[0,Math.min(c.start[0],c.end[0]),true],[0,Math.max(c.start[0],c.end[0]),false],[2,Math.min(c.start[1],c.end[1]),true],[2,Math.max(c.start[1],c.end[1]),false]];
- for(let i=0;i+2<top.length;i+=3){
-  let poly=top.slice(i,i+3).map(v=>[v[0],.006,v[2]] as Vertex);
-  for(const [axis,bound,lower] of limits){
-   const next:Vertex[]=[];
-   const inside=(p:Vertex)=>lower?p[axis]>=bound:p[axis]<=bound;
-   for(let j=0;j<poly.length;j++){
-    const a=poly[j],b=poly[(j+1)%poly.length],ia=inside(a),ib=inside(b);
-    if(ia)next.push(a);
-    if(ia!==ib){const t=(bound-a[axis])/(b[axis]-a[axis]);next.push([a[0]+t*(b[0]-a[0]),.006,a[2]+t*(b[2]-a[2])]);}
-   }
-   poly=next;
-  }
-  for(let j=1;j+1<poly.length;j++){
-   const [a,b,d]=[poly[0],poly[j],poly[j+1]];
-   if(Math.abs((b[0]-a[0])*(d[2]-a[2])-(b[2]-a[2])*(d[0]-a[0]))>1e-9)out.push(a,b,d);
-  }
- }
+export function roomFloorContains(c:FloorRegion,x:number,z:number){const p=polygon(c),side=Math.sign(signedArea(p));return p.every((a,i)=>cross(a,p[(i+1)%p.length],[x,z])*side>=-EPS);}
+export function roomFloorCentre(c:FloorRegion):PlanPoint{const p=polygon(c);return [p.reduce((s,v)=>s+v[0],0)/p.length,p.reduce((s,v)=>s+v[1],0)/p.length];}
+/** Convex design polygons clipped against actual slab triangles. */
+export function roomFloorVertices(top:readonly Vertex[],c:FloorRegion):Vertex[]{
+ const out:Vertex[]=[],boundary=polygon(c),side=Math.sign(signedArea(boundary));
+ for(let i=0;i+2<top.length;i+=3){let p=top.slice(i,i+3).map(v=>[v[0],v[2]] as PlanPoint);for(let j=0;j<boundary.length&&p.length;j++)p=clip(p,boundary[j],boundary[(j+1)%boundary.length],side);
+ for(let j=1;j+1<p.length;j++)if(Math.abs(cross(p[0],p[j],p[j+1]))>EPS)out.push(...[p[0],p[j],p[j+1]].map(v=>[v[0],.006,v[1]] as Vertex));}
  return out;
 }
-
-/** Split explicit rectangular design regions only where a continuous wall
- * spans the entire region. Partial walls never invent a closed room.
- * Stable wall IDs and side suffixes survive partition movement. */
-export function subdivideFloorRegions(ceilings:readonly CeilingDraft[],walls:readonly WallVisual[]):CeilingDraft[]{
- let regions=[...ceilings];
- const ordered=[...walls].sort((a,b)=>a.proposalId.localeCompare(b.proposalId));
- for(const wall of ordered){
-  const [a,b]=[wall.start,wall.end],eps=.001;
-  const vertical=Math.abs(a[0]-b[0])<eps,horizontal=Math.abs(a[1]-b[1])<eps;
-  if(!vertical&&!horizontal)continue;
+/** Split only when a real finite partition spans a complete convex region.
+ * Supports diagonal walls; dangling partial partitions do not close rooms. */
+export function subdivideFloorRegions(ceilings:readonly CeilingDraft[],walls:readonly WallVisual[]):FloorRegion[]{
+ let regions:FloorRegion[]=[...ceilings];
+ for(const wall of [...walls].sort((a,b)=>a.proposalId.localeCompare(b.proposalId))){
+  let a=wall.start,b=wall.end;if(a[0]>b[0]+EPS||Math.abs(a[0]-b[0])<=EPS&&a[1]>b[1])[a,b]=[b,a];
+  const dx=b[0]-a[0],dz=b[1]-a[1],len=Math.hypot(dx,dz);if(len<.05)continue;
   regions=regions.flatMap(c=>{
-   if(c.levelId!==wall.levelId||c.scopeKey!==wall.scopeKey)return [c];
-   const x0=Math.min(c.start[0],c.end[0]),x1=Math.max(c.start[0],c.end[0]),z0=Math.min(c.start[1],c.end[1]),z1=Math.max(c.start[1],c.end[1]);
-   const x=(a[0]+b[0])/2,z=(a[1]+b[1])/2;
-   const split=vertical&&x>x0+.05&&x<x1-.05&&Math.min(a[1],b[1])<=z0+eps&&Math.max(a[1],b[1])>=z1-eps?"x":horizontal&&z>z0+.05&&z<z1-.05&&Math.min(a[0],b[0])<=x0+eps&&Math.max(a[0],b[0])>=x1-eps?"z":null;
-   if(!split)return [c];
-   const id=c.proposalId+"|"+wall.proposalId;
-   return [{...c,proposalId:id+"|0",start:[x0,z0],end:split==="x"?[x,z1]:[x1,z]},{...c,proposalId:id+"|1",start:split==="x"?[x,z0]:[x0,z],end:[x1,z1]}] as CeilingDraft[];
+   if(c.scopeKey!==wall.scopeKey||c.levelId!==wall.levelId)return [c];
+   const p=polygon(c),lo=clip(p,a,b,-1),hi=clip(p,a,b,1);
+   if(Math.abs(signedArea(lo))<.0025||Math.abs(signedArea(hi))<.0025)return [c];
+   const cut=[...lo,...hi].filter(v=>Math.abs(cross(a,b,v))/len<.0001);
+   if(cut.length<2||cut.some(v=>{const t=((v[0]-a[0])*dx+(v[1]-a[1])*dz)/len;return t<-.001||t>len+.001;}))return [c];
+   // Preserve the existing low-x / low-z suffix convention for axis-aligned walls.
+   const pair=Math.abs(dx)<.001?[hi,lo]:[lo,hi];
+   if(Math.abs(dz)<.001)pair.reverse();
+   const ordered=pair.sort((u,v)=>{const axis=Math.abs(dx)<Math.abs(dz)?0:1;return u.reduce((s,p)=>s+p[axis],0)/u.length-v.reduce((s,p)=>s+p[axis],0)/v.length;});
+   return ordered.map((q,i)=>({...c,proposalId:c.proposalId+"|"+wall.proposalId+"|"+i,start:[Math.min(...q.map(v=>v[0])),Math.min(...q.map(v=>v[1]))] as PlanPoint,end:[Math.max(...q.map(v=>v[0])),Math.max(...q.map(v=>v[1]))] as PlanPoint,polygon:q}));
   });
   if(regions.length>256)return [...ceilings];
  }
