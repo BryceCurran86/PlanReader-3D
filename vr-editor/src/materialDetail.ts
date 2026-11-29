@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import {photoTexture} from "./architecturalAssets.ts";
-export type DetailPattern="plaster"|"plank"|"grain"|"tile"|"woven"|"fleck"|"stone"|"roof"|"concrete";
+export type DetailPattern="plaster"|"plank"|"grain"|"tile"|"woven"|"fleck"|"stone"|"roof"|"roof-tile"|"concrete";
 const SIZE=256;
 const noise=(x:number,y:number)=>((Math.imul(x+197,374761393)^Math.imul(y+123,668265263))>>>0)%1021/1020;
 const clamp=(v:number)=>Math.max(0,Math.min(255,Math.round(v)));
@@ -38,6 +38,9 @@ export function detailPixels(pattern:DetailPattern,size=SIZE){
    // Subtle trowelled mottling and fine aggregate; tileable at the edges.
    const tau=Math.PI*2,cloud=Math.sin(tau*u*3+Math.sin(tau*v*2))*Math.cos(tau*v*3)+.4*Math.cos(tau*(u*5+v*4));
    const pore=fine>.985?18:0;shade=224+cloud*7+n*8-pore;height=136+cloud*4+fine*18-pore;
+  }else if(pattern==="roof-tile"){
+   const edge=Math.min(u,1-u),lap=Math.min(v,1-v),profile=Math.pow(Math.max(0,Math.sin(Math.PI*u)),2);
+   shade=219+profile*14+n*8-(lap<.025?32:0)-(edge<.016?20:0);height=115+profile*76+(v<.04?35:0);
   }else if(pattern==="roof"){
    const rib=Math.pow(Math.max(0,Math.cos(u*Math.PI*2)),12);
    shade=235-8*rib+n*3;height=132+rib*105;
