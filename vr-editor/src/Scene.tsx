@@ -429,6 +429,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     let selectedDraftId: string | null = directSelection.current.id;
     let lastExternalDraft=directSelection.current.id;
     let cachedMenu:ReturnType<typeof menuLayout>|null=null;
+    let menuModelInputs:readonly unknown[]=[];
     let lastMenuLayoutTime=-Infinity;
     const updateDraftSelection=(id:string|null)=>{selectedDraftId=id;lastExternalDraft=id;directSelection.current.onSelect(id);};
     let inspectedWall:string|null=null;
@@ -460,7 +461,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         activeGrip=null;automaticContext=false;radial=false;simpleHome=true;finishContext=null;finishGroup=null;finishPage=0;
         const right=inputSources.findIndex(source=>source?.handedness==="right"&&source.targetRayMode==="tracked-pointer");
         if(contextual&&right>=0&&interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled){
-          syncItems();aimController(controllers[right]);finishContext=itemView.contextAt(raycaster);
+          syncItems();aimController(controllers[right]);finishContext=itemView.contextAt(raycaster,topEditing()?60:4);
           if(finishContext)finishGroup=initialFinishGroup(finishContext);
           else{closeTools();reportTool("Aim at a wall, floor, door or fitting, then squeeze right grip.");return;}
         }
@@ -2254,8 +2255,11 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           }
         }else if(!hoverAllowed&&!toolsOpen)hoverDwell.reset();
         // Cache the menu model and avoid large canvas uploads on every XR frame.
-        if(toolsOpen&&finishContext&&!refreshFinishContext(finishContext,itemControls.current.items)){closeTools();reportTool("Selected fitting is no longer available. Aim at a current object.");}
-        if(toolsOpen&&(!cachedMenu||now-lastMenuLayoutTime>=100)){cachedMenu=menuLayout(prompt);lastMenuLayoutTime=now;}
+        if(toolsOpen&&finishContext&&finishContext.entry&&!refreshFinishContext(finishContext,itemControls.current.items)){closeTools();reportTool("Selected fitting is no longer available. Aim at a current object.");}
+        if(toolsOpen){
+          const inputs=[buildState,itemControls.current.items,construction.current.shellSettings,currentStage,construction.current.layers,interaction.current.toolFeedback,prompt];
+          if(!cachedMenu||inputs.some((v,i)=>v!==menuModelInputs[i])){cachedMenu=menuLayout(prompt);menuModelInputs=inputs;lastMenuLayoutTime=now;}
+        }
         const layout=toolsOpen?cachedMenu:null;
         if(layout){
           const hitLayout=displayedMenuLayout??layout;
