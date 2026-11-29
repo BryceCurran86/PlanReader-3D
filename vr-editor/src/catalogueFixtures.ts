@@ -259,6 +259,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       for(let i=0;i<count;i++){
         const panelWidth=drawers?w-.012:w/count-.009,panelHeight=drawers?span/count-.006:span-.008;
         const x=drawers?0:((i+.5)/count-.5)*w,y=drawers?lo+(i+.5)*span/count:(lo+hi)/2;
+        const panelStart=group.children.length;
         const front=softBox(panelWidth,panelHeight,.018,x,y,d*.5,frontMaterial);front.name=drawers?"Radiused drawer front":"Radiused cabinet front";
         if(cabinet?.front==="shaker"){const rail=Math.min(.06,panelWidth/5,panelHeight/5);for(const sign of [-1,1]){box(rail,panelHeight,.012,x+sign*(panelWidth-rail)/2,y,d*.5+.012,frontMaterial);box(panelWidth-2*rail,rail,.012,x,y+sign*(panelHeight-rail)/2,d*.5+.012,frontMaterial);}}
         if(cabinet?.front==="fluted"){const n=Math.min(32,Math.max(3,Math.floor(panelWidth/.025)));for(let j=0;j<n;j++)softBox(panelWidth/n*.55,panelHeight,.012,x+((j+.5)/n-.5)*panelWidth,y,d*.5+.012,frontMaterial);}
@@ -268,6 +269,10 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         const handle=softBox(pull,.012,.016,x,handleY,d*.5+.029,hardware);handle.name="Cabinet pull";
         for(const sign of [-1,1])box(.012,.012,.025,x+sign*pull*.36,handleY,d*.5+.015,hardware).name="Pull mounting post";
         }
+        const moving=new THREE.Group();moving.name=drawers?"Operable drawer":"Operable cabinet door";
+        moving.position.set(drawers?x:x-panelWidth/2,y,d*.5);moving.userData.cabinetMotion={kind:drawers?"drawer":"door",closed:moving.position.toArray(),travel:Math.min(d*.7,.55),open:false};
+        group.add(moving);group.updateMatrixWorld(true);for(const piece of group.children.slice(panelStart).filter(piece=>piece!==moving))moving.attach(piece);
+        if(drawers){const tray=new THREE.Mesh(new THREE.BoxGeometry(panelWidth*.92,.025,d*.65),body);tray.position.set(0,-panelHeight*.4,-d*.33);moving.add(tray);}
         // A recessed shadow-line behind the face, not a painted fake drawer.
         box(panelWidth*.88,.004,.003,x,drawers?y-panelHeight/2-.003:hi-.002,d*.485,detail).name="Joinery reveal";
       }
@@ -290,4 +295,9 @@ export function ceramicBowlGeometry(w:number,h:number,d:number){
  const bottom=positions.length/3;positions.push(0,0,0);const inner=positions.length/3;positions.push(0,h*.19,0);
  for(let i=0;i<segments;i++){const n=(i+1)%segments;indices.push(bottom,i,n,inner,(rings.length-1)*segments+n,(rings.length-1)*segments+i);}
  const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(positions,3));g.setIndex(indices);g.computeVertexNormals();return g;
+}
+
+/** Toggle a selected front without moving the carcass or benchtop. */
+export function toggleCabinetFront(object:THREE.Object3D):boolean{
+ for(let node:THREE.Object3D|null=object;node;node=node.parent){const m=node.userData.cabinetMotion;if(!m)continue;m.open=!m.open;node.position.fromArray(m.closed);if(m.kind==="drawer")node.position.z+=m.open?m.travel:0;else node.rotation.y=m.open?-Math.PI*.55:0;node.updateMatrixWorld(true);return true;}return false;
 }
