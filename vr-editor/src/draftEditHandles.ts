@@ -26,7 +26,9 @@ export function draftHandlePoints(shape:HandleShape,advanced=false):DraftHandle[
 }
 export function pickDraftEditHandle(shape:HandleShape,ray:THREE.Ray,advanced=false):DraftGesture|null{
  const points=draftHandlePoints(shape,advanced);
- const hits=points.map(h=>({h,p:new THREE.Vector3(...h.position)}))
+ // A vertical/near-vertical ray cannot reliably control height; do not let
+ // the height grip occlude the coincident move grip in plan view.
+ const hits=points.filter(h=>h.axis!=="height"||Math.hypot(ray.direction.x,ray.direction.z)>.12).map(h=>({h,p:new THREE.Vector3(...h.position)}))
   .filter(({p})=>p.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(p)<=RADIUS*RADIUS)
   .sort((a,b)=>{const entry=(p:THREE.Vector3)=>p.clone().sub(ray.origin).dot(ray.direction)-Math.sqrt(Math.max(0,RADIUS*RADIUS-ray.distanceSqToPoint(p)));return entry(a.p)-entry(b.p);});
  if(!hits.length)return null;

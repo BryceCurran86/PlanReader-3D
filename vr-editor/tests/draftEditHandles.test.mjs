@@ -30,3 +30,12 @@ test("handles do not select behind the controller or overlap on very short walls
  assert.equal(pickDraftEditHandle(shape,new THREE.Ray(new THREE.Vector3(0,8,0),new THREE.Vector3(0,1,0))),null);
  assert.equal(draftHandlePoints({kind:"wall",object:{...w,end:[.2,0]}}).length,1);
 });
+
+test("advanced top-down grips select translation rather than the overlapping height grip",()=>{
+ for(const shape of [{kind:"wall",object:w},{kind:"ceiling",object:c}]){
+  const [x,z]=shape.kind==="wall"?[2,0]:[2,1.5];
+  const gesture=pickDraftEditHandle(shape,ray(x,z),true);
+  assert.ok(gesture);assert.equal(gesture.mode,"move");assert.equal(gesture.handleAxis,undefined);
+  assert.equal(gesture.handleY,shape.object.heightM+.16);
+ }
+});
