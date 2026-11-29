@@ -54,7 +54,7 @@ export function detailPixels(pattern:DetailPattern,size=SIZE){
 function texture(bytes:Uint8Array,colorSpace:THREE.ColorSpace){
  const t=new THREE.DataTexture(bytes,SIZE,SIZE);t.colorSpace=colorSpace;
  t.wrapS=t.wrapT=THREE.RepeatWrapping;t.magFilter=THREE.LinearFilter;
- t.minFilter=THREE.LinearMipmapLinearFilter;t.generateMipmaps=true;t.anisotropy=2;t.needsUpdate=true;return t;
+ t.minFilter=THREE.LinearMipmapLinearFilter;t.generateMipmaps=true;t.anisotropy=8;t.needsUpdate=true;return t;
 }
 export function materialDetailMaps(pattern:DetailPattern){const p=detailPixels(pattern);return {map:texture(p.albedo,THREE.SRGBColorSpace),bumpMap:texture(p.relief,THREE.NoColorSpace)};}
 export function createMaterialDetailLibrary(){
