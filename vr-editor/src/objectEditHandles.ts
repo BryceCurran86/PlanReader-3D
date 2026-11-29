@@ -33,7 +33,7 @@ export function objectTags(target:ObjectTarget):Tag[]{
  }
  const e=target.entry,v=getCatalogueItem(e.itemId)?.visual;if(v?.kind!=="fixture")return [];
  const options=cabinetOptions(e),s=options??e.fixtureSize??v;
- const x=X.clone().applyAxisAngle(Y,(e.rotationDeg??e.turn*90)*Math.PI/180),z=Z.clone().applyAxisAngle(Y,e.turn*Math.PI/2);
+ const x=X.clone().applyAxisAngle(Y,(e.rotationDeg??e.turn*90)*Math.PI/180),z=Z.clone().applyAxisAngle(Y,(e.rotationDeg??e.turn*90)*Math.PI/180);
  const c=new THREE.Vector3(...e.point);c.y+=s.heightM+.2;
  return [tag("MOVE",c,X),tag("ROTATE",c.clone().addScaledVector(x,-s.widthM/2-.35),x),...([tag("WIDTH",c.clone().addScaledVector(x,s.widthM/2+.2),x),tag("DEPTH",c.clone().addScaledVector(z,s.depthM/2+.2),z),tag("HEIGHT",c.clone().addScaledVector(Y,.45),Y)])];
 }
