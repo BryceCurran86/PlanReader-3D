@@ -60,3 +60,15 @@ test("trigger drag moves the selected fitting to a snapped destination, rejects 
  assert.equal(editLocalFloorFixture(d,key,"cab","move-to",build.walls,undefined,{from:entry.point,to:[-1,2]}).draft,d);
  assert.equal(editLocalFloorFixture(d,key,"cab","move-to",build.walls,undefined,{from:entry.point,to:[NaN,2]}).draft,d);
 });
+
+// Integration wiring guard: explicit actions and external changes must both refresh the XR menu.
+test("XR toolbox retains action invalidation and bounded external refresh",async()=>{
+ const {readFile}=await import("node:fs/promises");
+ const source=await readFile(new URL("../src/Scene.tsx",import.meta.url),"utf8");
+ const activate=source.slice(source.indexOf("function activateMenu("),source.indexOf("function activateDisplayedMenu("));
+ assert.match(activate,/displayedMenuLayout=null;cachedMenu=null/);
+ const refresh=source.slice(source.indexOf("// Cache the menu model"),source.indexOf("const layout=toolsOpen?cachedMenu:null"));
+ for(const key of ["finishContext","finishGroup","finishPage","cabinetPage","selectedDraftId","itemBrowser"])assert.ok(refresh.includes(key),key);
+ assert.match(refresh,/now-lastMenuLayoutTime>=100/);
+ assert.match(refresh,/cachedMenu=menuLayout\(prompt\)/);
+});
