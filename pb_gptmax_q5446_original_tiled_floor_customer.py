@@ -101,6 +101,13 @@ def _corroborate_same_page_room_figure_scale(
     mm_per_pt_y: float,
 ) -> tuple[int, ...] | None:
     x0, y0, x1, y1 = face.source_bbox_pts
+    values = (x0, y0, x1, y1, face.finished_width_pts, face.finished_depth_pts,
+              mm_per_pt_x, mm_per_pt_y)
+    if (any(type(value) not in (int, float) or not math.isfinite(value)
+            for value in values)
+        or x1 <= x0 or y1 <= y0
+        or any(value <= 0 for value in values[4:])):
+        return None
     cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
     h_groups: dict[float, list[tuple[float, int, str, float, float]]] = {}
     v_groups: dict[float, list[tuple[float, int, str, float, float]]] = {}
