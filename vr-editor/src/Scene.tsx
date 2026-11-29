@@ -1416,17 +1416,20 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       if(candidates.length>1) reportTool("Overlapping source objects: trigger again to cycle.");
     }
     const resizePlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.06);
-    type ResizeDrag = { box: FootprintBounds; corner: FootprintHandle; at: THREE.Vector3; token: symbol; last?: string };
-    function startResize() {
+    type ResizeDrag = { box: FootprintBounds; corner: FootprintHandle; at: THREE.Vector3; hand?:THREE.Vector3; token: symbol; last?: string };
+    function startResize(index?:number) {
       if (!resize.current.enabled || !resize.current.box) return null;
       gizmo.show(resize.current.box);
       const corner = gizmo.pick(raycaster);
       const at = raycaster.ray.intersectPlane(resizePlane, new THREE.Vector3());
-      return corner && at ? { box: resize.current.box, corner, at, token: Symbol() } : null;
+      if(!corner)return null;
+      const hand=index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3());
+      const point=footprintHandlePoint(resize.current.box,corner);
+      return at||hand?{box:resize.current.box,corner,at:at??new THREE.Vector3(point[0],.06,point[1]),hand,token:Symbol()}:null;
     }
-    function resizeDrag(drag: ResizeDrag) {
+    function resizeDrag(drag: ResizeDrag,index?:number) {
       if (!resize.current.enabled) return;
-      const at = raycaster.ray.intersectPlane(resizePlane, new THREE.Vector3());
+      const at=index!==undefined&&drag.hand?controllers[index].getWorldPosition(new THREE.Vector3()).sub(drag.hand).multiplyScalar(dragGain).add(drag.at):raycaster.ray.intersectPlane(resizePlane,new THREE.Vector3());
       if (!at) return;
       const [x, z] = footprintHandlePoint(drag.box, drag.corner);
       const next = resizeFromHandle(drag.box, drag.corner, [x + at.x - drag.at.x, z + at.z - drag.at.z]);
@@ -1688,7 +1691,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       const menu = null;
       xrPress[index] = { context: pointerContext(), menu,wallKey:!menu&&magnetic&&!build.current.buildState.tool&&!itemControls.current.active&&!resize.current.enabled&&!teleportSettings.current.teleportMode?targetWallAim()?.target.key??null:undefined };
       if (toolsOpen && (itemBrowser.open || stageMenuOpen || budgetOpen || layersOpen || wallProfilesOpen || helpOpen || menu !== null)) return;
-      xrResize[index] = startResize();
+      xrResize[index] = startResize(index);
       if (!xrResize[index]) {
         if(interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled&&!multiSelect&&!itemControls.current.active&&!teleportSettings.current.teleportMode){
           syncItems();const context=itemView.contextAt(raycaster,topEditing()?60:4),entry=context?.entry;
@@ -1736,7 +1739,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       const resizing = xrResize[index];
       if (resizing) {
         xrResize[index] = null;
-        resizeDrag(resizing);
+        resizeDrag(resizing,index);
         return;
       }
       const fixture=fixtureGrabs[index];fixtureGrabs[index]=null;
@@ -2351,7 +2354,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         const heldResize = xrResize.findIndex(drag => drag !== null);
         if (heldResize >= 0 && xrPress[heldResize] && samePointerContext(xrPress[heldResize]!.context)) {
           aimController(controllers[heldResize]);
-          resizeDrag(xrResize[heldResize]!);
+          resizeDrag(xrResize[heldResize]!,heldResize);
         }
         const held = xrGestures.findIndex(gesture => gesture !== null);
         if (held >= 0) aimController(controllers[held]);
