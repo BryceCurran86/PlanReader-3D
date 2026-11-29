@@ -3862,8 +3862,11 @@ def enrich_cross_sheet_floor_with_documented_area(
         for rec in source_records
         if (type(getattr(rec, "source_room_face_record_id", None)) is str
             and bool(rec.source_room_face_record_id.strip())
+            and rec.source_room_face_record_id == rec.source_room_face_record_id.strip()
             and face_counts[rec.source_room_face_record_id] == 1
             and type(getattr(getattr(rec, "area_evidence", None), "evidence_id", None)) is str
+            and bool(rec.area_evidence.evidence_id)
+            and rec.area_evidence.evidence_id == rec.area_evidence.evidence_id.strip()
             and evidence_counts[rec.area_evidence.evidence_id] == 1)
     }
 
