@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {roomFloorHostId,roomFloorVertices} from "../src/roomFloorRegions.ts";
+import {roomFloorHostId,roomFloorVertices,roomFloorContains,roomFloorCentre,subdivideFloorRegions} from "../src/roomFloorRegions.ts";
 import {starterManifest,starterBuild} from "../src/starterHouse.ts";
 import {scopeKey} from "../src/reviewDraft.ts";
 import {ITEM_CATALOGUE} from "../src/itemCatalogue.ts";
@@ -22,4 +22,16 @@ test("room regions clip to slab and preserve independent finish slots",()=>{
  assert.deepEqual(d.items.map(i=>i.id),["b","c"]);
  const extra={...build.walls[4],proposalId:"extra-partition",start:[1,1],end:[2,1],openings:[]};
  assert.equal(currentItemPlacements(d.items,scene,[...build.walls,extra],false,build.ceilings).length,2);
+});
+
+test("diagonal partition creates two polygon floors with conserved slab area; dangling partition does not",()=>{
+ const scene=starterManifest(),build=starterBuild(scene),c=build.ceilings[0];
+ const [x0,z0]=c.start,[x1,z1]=c.end;
+ const wall={...build.walls[0],proposalId:"diagonal",start:[x0,z0],end:[x1,z1],openings:[]};
+ const top=[[x0,.002,z0],[x1,.002,z0],[x1,.002,z1],[x0,.002,z0],[x1,.002,z1],[x0,.002,z1]];
+ const area=v=>{let sum=0;for(let i=0;i<v.length;i+=3){const [p,q,r]=v.slice(i,i+3);sum+=Math.abs((q[0]-p[0])*(r[2]-p[2])-(q[2]-p[2])*(r[0]-p[0]))/2;}return sum;};
+ const regions=subdivideFloorRegions([c],[wall]);assert.equal(regions.length,2);
+ assert.ok(regions.every(r=>r.polygon.length===3&&roomFloorContains(r,...roomFloorCentre(r))));
+ assert.ok(Math.abs(regions.reduce((n,r)=>n+area(roomFloorVertices(top,r)),0)-Math.abs((x1-x0)*(z1-z0)))<1e-6);
+ assert.deepEqual(subdivideFloorRegions([c],[{...wall,end:[(x0+x1)/2,(z0+z1)/2]}]),[c]);
 });
