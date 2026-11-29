@@ -41,8 +41,8 @@ export function createOutdoorEnvironment(scene:THREE.Scene){
  const bedGeometry=new THREE.BoxGeometry(1,.045,1);
  const pathGeometry=new THREE.BoxGeometry(1,.045,1);
  function populate(b:Bounds|null){
-  garden.clear();lastBounds=b;if(!b){scene.remove(garden);return;}scene.add(garden);
-  const width=b.maxX-b.minX,depth=b.maxZ-b.minZ;if(width<2||depth<2||width>100||depth>100)return;
+  garden.clear();lastBounds=b?{...b}:null;if(!b){scene.remove(garden);return;}scene.add(garden);
+  const width=b.maxX-b.minX,depth=b.maxZ-b.minZ;if(![b.minX,b.maxX,b.minZ,b.maxZ].every(Number.isFinite)||width<2||depth<2||width>100||depth>100)return;
   const put=(g:THREE.BufferGeometry,m:THREE.Material,x:number,y:number,z:number,sx:number,sy:number,sz:number)=>{
    const mesh=new THREE.Mesh(g,m);mesh.position.set(x,y,z);mesh.scale.set(sx,sy,sz);mesh.receiveShadow=true;garden.add(mesh);return mesh;
   };
@@ -62,7 +62,7 @@ export function createOutdoorEnvironment(scene:THREE.Scene){
  }
  let previous:string|null=null;
  return {update(enabled:boolean,night:boolean,x:number,z:number,photographicSky=false,bounds:Bounds|null=null,detail=true){
-  if(bounds!==lastBounds)populate(bounds);
+  if(bounds===null?lastBounds!==null:!lastBounds||bounds.minX!==lastBounds.minX||bounds.maxX!==lastBounds.maxX||bounds.minZ!==lastBounds.minZ||bounds.maxZ!==lastBounds.maxZ)populate(bounds);
   garden.visible=enabled&&detail&&!!bounds;
   grass.visible=enabled;sky.visible=enabled&&!photographicSky;
   if(!enabled)return;
