@@ -1,4 +1,4 @@
-import {roomFloorHostId,roomFloorContains,subdivideFloorRegions} from "./roomFloorRegions.ts";
+import {roomFloorHostId,roomFloorContains,roomFloorCentre,subdivideFloorRegions} from "./roomFloorRegions.ts";
 import {sameFixtureFamily} from "./contextFinishes.ts";
 import {localOutline} from "./localOutline.ts";
 import {profileDetails} from "./wallProfiles.ts";
@@ -348,7 +348,7 @@ export function currentItemPlacements(
   const childIds=new Set(regions.map(c=>roomFloorHostId(c.proposalId)));
   const inherited=retained.flatMap(entry=>{
     if(!entry.hostId.startsWith("draft-room-floor:")||childIds.has(entry.hostId))return [entry];
-    return regions.filter(c=>roomFloorHostId(c.proposalId).startsWith(entry.hostId+"|")).filter(c=>!retained.some(p=>p.hostId===roomFloorHostId(c.proposalId))).map(c=>({...entry,hostId:roomFloorHostId(c.proposalId),point:[(c.start[0]+c.end[0])/2,.006,(c.start[1]+c.end[1])/2] as Vector}));
+    return regions.filter(c=>roomFloorHostId(c.proposalId).startsWith(entry.hostId+"|")).filter(c=>!retained.some(p=>p.hostId===roomFloorHostId(c.proposalId))).map(c=>({...entry,hostId:roomFloorHostId(c.proposalId),point:[roomFloorCentre(c)[0],.006,roomFloorCentre(c)[1]] as Vector}));
   });
   return inherited;
 }
