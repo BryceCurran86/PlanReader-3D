@@ -356,7 +356,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       shadowMapSize(visualSettings.current.quality));
     sunlight.shadow.bias = -0.0001;
     sunlight.shadow.normalBias = 0.012;
-    sunlight.shadow.radius = 2;
+    sunlight.shadow.radius = 2.5;
     scene.add(sunlight);
     const grid = new THREE.GridHelper(50, 50, 0x72919f, 0x91a9b0);
     grid.position.y = 0.005;
@@ -1043,8 +1043,9 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           const material=new THREE.MeshStandardMaterial({color:surface.kind==="floor"?0xb4b1a8:surface.kind==="roof"?(roofOptions.materials.roof?.color??0x687783):0xf4f0e6,roughness:.85,side:THREE.DoubleSide});
           const tiledRoof=surface.kind==="roof"&&roofOptions.materials.roof?.material==="tile";
           physicalUV(geometry,surface.kind==="roof"?(tiledRoof?.30:.076):.5,surface.kind==="roof"?(tiledRoof?.33:1.4):.5);
-          if(surface.kind==="floor"){const maps=details.get("concrete");material.color.setHex(0xc8c5bc);material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.0015;material.roughness=.87;}
+          if(surface.kind==="floor"){const maps=details.get("concrete");material.color.setHex(0xc8c5bc);material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.0015;material.roughness=.87;material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;}
           if(surface.kind==="roof"){const maps=details.get(tiledRoof?"roof-tile":"roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=tiledRoof?.008:profiled?.0005:.004;material.roughness=tiledRoof?.9:.48;material.metalness=roofOptions.materials.roof?.material==="tile"?0:.25;}
+          if(surface.kind==="ceiling"){const maps=details.get("plaster");material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;material.normalScale.set(.15,.15);material.roughness=.86;}
           const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind=surface.kind;mesh.receiveShadow=true;mesh.castShadow=surface.kind!=="floor";shellGroup.add(mesh);
           if(next&&surface.kind==="roof")registerShellComponent(mesh,next.levelId+":roof","Roof surface");
           if(next&&surface.kind==="ceiling")registerShellComponent(mesh,next.levelId+":ceiling","Ceiling","ceiling");
@@ -1060,6 +1061,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
             physicalUV(g,.3,1.4);const material=new THREE.MeshStandardMaterial({color:roofOptions.materials[part.kind]?.color??(part.kind==="skin"?0x687783:part.kind==="soffit"?0xe5e1d7:0x4c575c),roughness:part.kind==="soffit"?.88:.62,metalness:part.kind==="gutter"?.35:.05,side:THREE.DoubleSide});
             const choice=roofOptions.materials[part.kind];if(choice){material.roughness=choice.material==="timber"||choice.material==="tile"?.88:.45;material.metalness=choice.material==="steel"||choice.material==="aluminium"?.45:0;}
             if(part.kind==="skin"){const tiled=(choice??roofOptions.materials.roof)?.material==="tile";physicalUV(g,tiled?.30:.076,tiled?.33:1.4);const maps=details.get(tiled?"roof-tile":"roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=tiled?.008:profiled?.0005:.004;}
+            if(part.kind==="soffit"){const maps=details.get("plaster");material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;material.normalScale.set(.12,.12);}
             const mesh=new THREE.Mesh(g,material);mesh.name="Architectural roof "+part.kind;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);registerShellComponent(mesh,next.levelId+":"+part.kind,part.kind==="skin"?"Roof overhang":part.kind==="soffit"?"Soffit":part.kind==="fascia"?"Fascia":"Gutters");
           }
         }
