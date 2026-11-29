@@ -298,7 +298,7 @@ export function App() {
     if(!manifest||recoveryScene!==manifest||!recoveryKey)return;
     const timer=window.setTimeout(()=>{
       try{
-        const saved=saveVrReview(manifest,buildState,recoveryDraft,savedSite,independentSlabs);
+        const saved=saveVrReview(manifest,buildState,recoveryDraft,savedSite,independentSlabs,shellStore?.scene===manifest?shellStore.settings:DEFAULT_SHELL);
         if(new Blob([saved]).size>3*1024*1024)throw Error("Recovery limit exceeded");
         localStorage.setItem(recoveryKey,saved);
       }catch{setVrDraftStatus("Automatic local recovery could not save; export a draft manually.");}
@@ -315,6 +315,7 @@ export function App() {
       setPlaced({scene:manifest,build:restored.build});
       setSiteStore(restored.site?{scene:manifest,...restored.site}:null);
       setSlabStore({scene:manifest,slabs:restored.slabs});
+      if(restored.shell)setShellStore({scene:manifest,settings:restored.shell});
       setCatalogueSession({scene:manifest,itemId:null,turn:0,draft:restored.itemDraft});
       setLastEdit("draw");setRecoveryScene(manifest);
       setVrDraftStatus("Recovered local draft. Automatic local recovery enabled.");
@@ -390,7 +391,7 @@ export function App() {
   function exportLocalVrDraft() {
     if(!manifest)return;
     try {
-      const text=saveVrReview(manifest,buildState,catalogue?.draft??null,savedSite,independentSlabs);
+      const text=saveVrReview(manifest,buildState,catalogue?.draft??null,savedSite,independentSlabs,shellSettings);
       const blob=new Blob([text],{type:"application/json"});
       const url=URL.createObjectURL(blob);
       const anchor=document.createElement("a");
@@ -417,6 +418,7 @@ export function App() {
       setPlaced({scene:source,build:restored.build});
       setSiteStore(restored.site?{scene:source,...restored.site}:null);
       setSlabStore({scene:source,slabs:restored.slabs});
+      if(restored.shell)setShellStore({scene:source,settings:restored.shell});
       setCatalogueSession({scene:source,itemId:null,turn:0,draft:restored.itemDraft});
       setLastEdit("draw");
       setVrDraftStatus("Review-only draft reopened for the exact original source snapshot. No customer records changed.");
