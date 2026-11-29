@@ -10,7 +10,7 @@ import type { DraftHistory, WallDraft } from "./reviewDraft";
 import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,adaptiveRenderQuality,architecturalShadowExtent } from "./visualRealism";
 import {createMaterialDetailLibrary,physicalUV} from "./materialDetail";
 import {createIndependentSlabs,validSlab} from "./independentSlabs";
-import {createObjectEditHandles,beginObjectDrag,objectDelta,openingHandleEdit} from "./objectEditHandles";
+import {createObjectEditHandles,beginObjectDrag,objectDelta,objectPreview,createObjectDragPreview} from "./objectEditHandles";
 import type {ObjectTarget,ObjectDrag} from "./objectEditHandles";
 import type {IndependentSlab} from "./independentSlabs";
 import {createSiteFence} from "./siteFence";
@@ -29,7 +29,7 @@ import type { BuildAction, BuildHit, BuildSizes, BuildState, WallVisual } from "
 import { aimBuild, beginDraftGesture, createBuildOverlay, displayCeilingDraft,
   displayWallDraft, draftGesturePreview, magneticDraftWalls, directDraftGesture } from "./buildScene";
 import type { DraftGesture, DraftPickKind } from "./buildScene";
-import {createDraftEditHandles,pickDraftEditHandle} from "./draftEditHandles";
+import {createDraftEditHandles,pickDraftEditHandle,createEditTag} from "./draftEditHandles";
 import type {HandleShape} from "./draftEditHandles";
 import { roofEdges } from "./roofComponents";
 import { CATALOGUE_DRAG_TYPE, OPENING_DRAG_TYPE, CONSTRUCTION_STAGES, isLiningStage } from "./constructionStages";
@@ -972,6 +972,10 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     scene.add(wallAdditionLayer);
     const editHandles=createDraftEditHandles(true);scene.add(editHandles.group);
     const objectHandles=createObjectEditHandles(scene);
+    const objectOutline=createObjectDragPreview(scene);
+    let objectDimension:ReturnType<typeof createEditTag>|null=null,objectDimensionText="";
+    function clearObjectDimension(){if(objectDimension){scene.remove(objectDimension.sprite);objectDimension.dispose();objectDimension=null;}objectDimensionText="";}
+    function showObjectDimension(label:string,point:THREE.Vector3,valid:boolean){const key=label+valid;if(key!==objectDimensionText){clearObjectDimension();objectDimension=createEditTag(label,valid?0x35e5d2:0xff6559);scene.add(objectDimension.sprite);objectDimension.sprite.scale.set(1.25,.26,1);objectDimensionText=key;}objectDimension?.sprite.position.copy(point).add(new THREE.Vector3(0,.38,0));}
     let objectSelection:ObjectTarget|null=null;
     const objectGrabs:(ObjectDrag|null)[]=[null,null];
     function currentObject():ObjectTarget|null{
@@ -993,17 +997,22 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     }
     function chooseObject(o:ObjectTarget){objectSelection=o;updateDraftSelection(null);select(null);closeTools();reportTool("Object selected · drag its labelled handles.");}
     function startObject(index?:number){const o=currentObject();return o&&interaction.current.mode==="inspect"&&!resize.current.enabled&&!resize.current.projection?beginObjectDrag(o,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3())):null;}
+    function objectMovement(d:ObjectDrag,index?:number){
+      return objectDelta(d,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3()));
+    }
     function finishObject(d:ObjectDrag,index?:number){
-      const delta=objectDelta(d,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3()));if(!delta||delta.length()<.015)return;
-      const axis=d.tag.axis,amount=delta.dot(d.tag.direction),o=d.target;
-      if(o.kind==="roof"){const current=construction.current.shellSettings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS;if(axis==="PITCH"){if(current.roof==="gable")construction.current.onShellSettings({...current,pitchDeg:Math.max(5,Math.min(60,current.pitchDeg+amount*20))});return;}const key=axis==="OVERHANG"?"overhangM":axis==="FASCIA"?"fasciaM":axis==="GUTTER WIDTH"?"gutterWidthM":"gutterDepthM";const next={...options,[key]:Math.round((options[key]+amount*(axis==="FASCIA"||axis==="GUTTER DEPTH"?-1:1))*1000)/1000};if(validRoofOptions(next))construction.current.onShellSettings({...current,roofOptions:next});else reportTool("Roof dimensions outside valid limits.");return;}
-      if(o.kind==="opening"){const next=openingHandleEdit(d,delta);if(next)build.current.onBuildAction({kind:"adjust",previous:o.wall,wall:next});else reportTool("Opening edit rejected: check host wall clearance.");return;}
-      if(o.kind==="slab"){const s=o.slab,round=(v:number)=>Math.round(v*1000)/1000;const next=axis==="MOVE"?{...s,x:round(s.x+delta.x),z:round(s.z+delta.z)}:axis==="WIDTH"?{...s,widthM:round(s.widthM+amount)}:axis==="DEPTH"?{...s,depthM:round(s.depthM+amount)}:{...s,thicknessMm:Math.round(s.thicknessMm+amount*1000)};if(validSlab(next))visualSettings.current.onIndependentSlabEdit(next);else reportTool("Slab dimensions outside valid limits.");return;}
-      const e=o.entry,c=cabinetOptions(e);
-      if(axis==="MOVE")itemControls.current.onAction({kind:"edit-fixture",id:e.id,edit:"move-to",move:{from:e.point,to:[e.point[0]+delta.x,e.point[2]+delta.z]}});
-      else if(axis==="ROTATE"){const x=d.tag.point.x-e.point[0],z=d.tag.point.z-e.point[2];const angle=Math.atan2(z+delta.z,x+delta.x)-Math.atan2(z,x);itemControls.current.onAction({kind:"edit-fixture",id:e.id,edit:"transform",transform:{rotationDeg:(e.rotationDeg??e.turn*90)-angle*180/Math.PI}});}
-      else if(c){const key=axis==="WIDTH"?"widthM":axis==="DEPTH"?"depthM":"heightM";itemControls.current.onAction({kind:"edit-cabinet",id:e.id,patch:{[key]:Math.round((c[key]+amount)*1000)/1000}});}
-      else{const v=getCatalogueItem(e.itemId)?.visual;if(v?.kind!=="fixture")return;const size=e.fixtureSize??{widthM:v.widthM,heightM:v.heightM,depthM:v.depthM};const key=axis==="WIDTH"?"widthM":axis==="DEPTH"?"depthM":"heightM";itemControls.current.onAction({kind:"edit-fixture",id:e.id,edit:"transform",transform:{size:{...size,[key]:Math.round((size[key]+amount)*1000)/1000}}});}
+      clearObjectDimension();const delta=objectMovement(d,index);if(!delta||delta.length()<.015)return;
+      const preview=objectPreview(d,delta);if(!preview.valid){reportTool(preview.label+" · edit rejected.");return;}
+      const o=d.target,n=preview.target;
+      if(o.kind==="roof"&&n.kind==="roof"){construction.current.onShellSettings(n.settings);return;}
+      if(o.kind==="opening"&&n.kind==="opening"){build.current.onBuildAction({kind:"adjust",previous:o.wall,wall:n.wall});return;}
+      if(o.kind==="slab"&&n.kind==="slab"){visualSettings.current.onIndependentSlabEdit(n.slab);return;}
+      if(o.kind!=="item"||n.kind!=="item")return;
+      const e=o.entry,next=n.entry,axis=d.tag.axis;
+      if(axis==="MOVE")itemControls.current.onAction({kind:"edit-fixture",id:e.id,edit:"move-to",move:{from:e.point,to:[next.point[0],next.point[2]]}});
+      else if(axis==="ROTATE")itemControls.current.onAction({kind:"edit-fixture",id:e.id,edit:"transform",transform:{rotationDeg:next.rotationDeg}});
+      else if(next.cabinet)itemControls.current.onAction({kind:"edit-cabinet",id:e.id,patch:next.cabinet});
+      else if(next.fixtureSize)itemControls.current.onAction({kind:"edit-fixture",id:e.id,edit:"transform",transform:{size:next.fixtureSize}});
     }
     const junctionLayer=new THREE.Group();junctionLayer.name="NominalDraftJunctionBacking";scene.add(junctionLayer);
     const shellGroup=new THREE.Group();shellGroup.name="LocalDraftConnectedShell";scene.add(shellGroup);
@@ -1559,12 +1568,12 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function deselectScene(){
       cancelPointer();for(let i=0;i<xrPress.length;i++){menuConsumed[i]=true;selectEnd(i);}
       selectedGroup.clear();multiSelect=false;wallLock=null;hoveredDraftId=null;hoveredSourceId=null;activeGrip=null;
-      objectSelection=null;objectHandles.update(null);updateDraftSelection(null);select(null);closeTools();editHandles.update(null);
+      objectSelection=null;objectHandles.update(null);objectOutline.update(null);clearObjectDimension();updateDraftSelection(null);select(null);closeTools();editHandles.update(null);
     }
     function cancelPointer() {
       if (startPointer?.gesture || startPointer?.resize || startPointer?.object || startPointer?.target) controls.enabled = true;
       startPointer = null;
-      leaveCanvas();
+      clearObjectDimension();leaveCanvas();
     }
     function pointerUp(e: PointerEvent) {
       const start = startPointer;
@@ -2479,7 +2488,18 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           } else material.color.setHex(selected ? 0x40eed8 : hovered ? 0xf2dc80 : base);
         }
       }
-      objectHandles.update(interaction.current.mode==="inspect"&&!toolsOpen&&!resize.current.enabled&&!resize.current.projection?currentObject():null);
+      const objectVisible=interaction.current.mode==="inspect"&&!toolsOpen&&!resize.current.enabled&&!resize.current.projection;
+      const heldObject=objectGrabs.findIndex(g=>g!==null);
+      const activeObjectDrag=objectVisible?(renderer.xr.isPresenting?(heldObject>=0&&xrPress[heldObject]&&samePointerContext(xrPress[heldObject]!.context)?objectGrabs[heldObject]:null):startPointer?.object??null):null;
+      let previewObject=objectVisible?currentObject():null,previewValid=true;
+      if(activeObjectDrag){
+        if(renderer.xr.isPresenting)aimController(controllers[heldObject]);else{camera.updateMatrixWorld(true);raycaster.setFromCamera(mouse,camera);}
+        const delta=objectMovement(activeObjectDrag,renderer.xr.isPresenting?heldObject:undefined);
+        if(delta){const candidate=objectPreview(activeObjectDrag,delta);previewObject=candidate.target;previewValid=candidate.valid;showObjectDimension(candidate.label,activeObjectDrag.tag.point.clone().add(delta),candidate.valid);}
+        else clearObjectDimension();
+      }else clearObjectDimension();
+      objectOutline.update(previewObject,previewValid);
+      objectHandles.update(previewObject);
       editHandles.update(objectSelection?null:selectedHandleShape());
       // One reusable on-model dimension sprite; no per-frame texture allocation.
       let target:THREE.Object3D|undefined;
@@ -2811,7 +2831,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       if(draftDimension){scene.remove(draftDimension);draftDimension.material.map?.dispose();draftDimension.material.dispose();}
       clearDimensions();scene.remove(dimensionGroup);
       itemView.clear();
-      editHandles.dispose();scene.remove(editHandles.group);objectHandles.dispose();gizmo.dispose();
+      editHandles.dispose();scene.remove(editHandles.group);objectHandles.dispose();objectOutline.dispose();clearObjectDimension();gizmo.dispose();
       scene.traverse((o) => {
         if (o instanceof THREE.Mesh || o instanceof THREE.Line) {
           o.geometry.dispose();
