@@ -106,6 +106,7 @@ type Props = {
   selectedId: string | null;
   draftPickKind:DraftPickKind;
   draftSelection:string|null;
+  deselectSerial?:number;
   onDraftSelection:(id:string|null)=>void;
   onSelect: (id: string | null) => void;
   draftState: DraftHistory | null;
@@ -282,14 +283,14 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
   const interaction = useRef({ visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback });
   interaction.current = { visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback };
   const [renderError, setRenderError] = useState<string | null>(null);
-  const directSelection=useRef({kind:draftPickKind,id:draftSelection,onSelect:onDraftSelection});
+  const directSelection=useRef({kind:draftPickKind,id:draftSelection,reset:deselectSerial,onSelect:onDraftSelection});
   directSelection.current={kind:draftPickKind,id:draftSelection,onSelect:onDraftSelection};
   const callback = useRef(onSelect);
   callback.current = onSelect;
@@ -428,6 +429,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     // The authenticated original scene and signed quantities never change.
     let selectedDraftId: string | null = directSelection.current.id;
     let lastExternalDraft=directSelection.current.id;
+    let lastDeselect=directSelection.current.reset;
     let cachedMenu:ReturnType<typeof menuLayout>|null=null;
     let menuModelInputs:readonly unknown[]=[];
     let lastMenuLayoutTime=-Infinity;
@@ -754,7 +756,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           if(multiSelect){build.current.onBuildAction({kind:"done"});select(null);}
           return;
         }
-        if(choice.action==="clear-group"){selectedGroup.clear();deleteArmed=false;return;}
+        if(choice.action==="clear-group"){deselectScene();interaction.current.onDone();return;}
         if (choice.action === "grid") snapGrid = nextStep(snapGrid);
         if(choice.action==="drag-gain"){dragGain=dragGain===.25?1:dragGain===1?3:dragGain===3?5:.25;reportTool("Drag sensitivity · "+dragGain+"×");return;}
         if (choice.action === "nudge-size") nudgeStep = nextStep(nudgeStep);
@@ -965,7 +967,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     const wallAdditionLayer = new THREE.Group();
     wallAdditionLayer.name = "UnapprovedNewWallStudy";
     scene.add(wallAdditionLayer);
-    const editHandles=createDraftEditHandles();scene.add(editHandles.group);
+    const editHandles=createDraftEditHandles(true);scene.add(editHandles.group);
     const junctionLayer=new THREE.Group();junctionLayer.name="NominalDraftJunctionBacking";scene.add(junctionLayer);
     const shellGroup=new THREE.Group();shellGroup.name="LocalDraftConnectedShell";scene.add(shellGroup);
     let currentShell:DraftShell|null=null;
@@ -1436,7 +1438,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     let startPointer: { id: number; x: number; y: number;
       gesture: DraftGesture | null; resize: ResizeDrag | null; context: PointerContext } | null = null;
     function selectedHandleShape():HandleShape|null{
-      if(!topEditing()||interaction.current.mode!=="inspect"||!selectedDraftId||toolsOpen||multiSelect||
+      if(interaction.current.mode!=="inspect"||!selectedDraftId||toolsOpen||multiSelect||
         resize.current.enabled||resize.current.projection||itemControls.current.active||teleportSettings.current.teleportMode)return null;
       const {buildState,buildLevel}=build.current;
       const kind=directSelection.current.kind,stage=construction.current.stage,layers=construction.current.layers;
@@ -1450,7 +1452,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       if (resize.current.projection||resize.current.enabled||itemControls.current.active) return null;
       if(interaction.current.mode==="inspect"&&!multiSelect&&!teleportSettings.current.teleportMode){
         const shape=selectedHandleShape();
-        const handle=shape&&editHandles.group.visible?pickDraftEditHandle(shape,raycaster.ray):null;
+        const handle=shape&&editHandles.group.visible?pickDraftEditHandle(shape,raycaster.ray,true):null;
         if(handle)return handle;
         const kind=directSelection.current.kind;
         const stage=construction.current.stage;
@@ -1470,10 +1472,10 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function previewDrag(gesture: DraftGesture, controllerIndex?: number) {
       const { buildState, buildLevel, buildSizes } = build.current;
       if ((!gesture.direct&&buildState.tool !== gesture.mode)||(gesture.direct&&interaction.current.mode!=="inspect")||buildLevel !== gesture.levelId) return null;
-      const hand = controllerIndex === undefined || topEditing() ? undefined :
+      const hand = controllerIndex === undefined || (topEditing()&&gesture.handleY===undefined) ? undefined :
         controllers[controllerIndex].getWorldPosition(new THREE.Vector3());
       return draftGesturePreview(gesture, buildSizes, raycaster.ray, buildState,
-        hand ? [hand.x, hand.z] : undefined,snapOptions(),connectedRotation,dragGain);
+        hand ? [hand.x, hand.z] : undefined,snapOptions(),connectedRotation,dragGain,hand?.y);
     }
     function completeDrag(gesture: DraftGesture, controllerIndex?: number) {
       const preview = previewDrag(gesture, controllerIndex);
@@ -1510,6 +1512,11 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       return hoveringCanvas;
     }
     function leaveCanvas() { hoveringCanvas = false; }
+    function deselectScene(){
+      cancelPointer();for(let i=0;i<xrPress.length;i++){menuConsumed[i]=true;selectEnd(i);}
+      selectedGroup.clear();multiSelect=false;wallLock=null;hoveredDraftId=null;hoveredSourceId=null;activeGrip=null;
+      updateDraftSelection(null);select(null);closeTools();editHandles.update(null);
+    }
     function cancelPointer() {
       if (startPointer?.gesture || startPointer?.resize) controls.enabled = true;
       startPointer = null;
@@ -1692,12 +1699,13 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         }
         // Explicitly selected components take precedence over magnetic wall grabs.
         const pickedContext=interaction.current.mode==="inspect"&&!multiSelect&&!teleportSettings.current.teleportMode?itemView.contextAt(raycaster,topEditing()?60:4):null;
-        if(pickedContext?.component){finishContext=pickedContext;finishGroup=null;finishPage=0;cabinetPage="home";reportTool("Selected "+pickedContext.component.label+" · right grip to edit.");return;}
+        if(pickedContext?.component&&!selectedHandleShape()){finishContext=pickedContext;finishGroup=null;finishPage=0;cabinetPage="home";reportTool("Selected "+pickedContext.component.label+" · right grip to edit.");return;}
         const gesture = draftGesture();
         if (gesture && "previous" in gesture) {
           if(gesture.direct){updateDraftSelection(gesture.previous.proposalId);select(null);}
           const hand = controllers[index].getWorldPosition(new THREE.Vector3());
           gesture.fromController = [hand.x, hand.z];
+          gesture.handleControllerY=hand.y;
         }
         xrGestures[index] = gesture;
       }
@@ -2201,6 +2209,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         resizeDrag(startPointer.resize);
       }
       const currentStage = construction.current.stage;
+      if(lastDeselect!==directSelection.current.reset){lastDeselect=directSelection.current.reset;deselectScene();}
       if(lastExternalDraft!==directSelection.current.id){lastExternalDraft=directSelection.current.id;selectedDraftId=lastExternalDraft;}
       refreshDimensions();refreshShell();
       if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);lastPreviewLighting=now;}
