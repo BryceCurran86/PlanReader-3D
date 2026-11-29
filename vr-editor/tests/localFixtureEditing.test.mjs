@@ -38,6 +38,10 @@ test("immersive fitting palette exposes direct edits without replacing finish co
  const edits=layout.buttons.filter(b=>b.action.area==="items"&&b.action.action.kind==="edit-fixture");
  assert.equal(edits.length,6);assert.ok(edits.every(b=>b.action.action.id==="cab"&&b.y+b.h<=layout.height));
  assert.ok(layout.buttons.some(b=>b.action.area==="finish"&&b.action.action==="apply"));
+ const cabinetLayout=buildMenuLayout(build,"ground",EMPTY_ITEM_BROWSER,undefined,false,0,"","finished",false,undefined,undefined,{finishContext:{entry,hit:entry},finishGroup:null});
+ assert.equal(cabinetLayout.buttons.filter(b=>b.action.area==="items"&&b.action.action.kind==="edit-fixture").length,6);
+ assert.ok(cabinetLayout.buttons.some(b=>b.action.area==="items"&&b.action.action.kind==="edit-cabinet"));
+ assert.ok(cabinetLayout.buttons.some(b=>b.action.area==="finish"&&b.action.action==="group"));
 });
 
 test("trigger drag moves the selected fitting to a snapped destination, rejects stale grabs",()=>{

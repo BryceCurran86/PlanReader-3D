@@ -1,3 +1,5 @@
+import {validCabinetOptions,cabinetOptions} from "./itemPlacement.ts";
+import type {CabinetOptions} from "./itemPlacement.ts";
 /**
  * Explicit, opt-in, local browser export/reopen of VR review drafts.
  * This file does not contain original source documents or commercial prices.
@@ -38,6 +40,8 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
     if(!record(opening)||!string(opening.openingId)||ids.has(opening.openingId)||
       !["door","window","passage"].includes(String(opening.openingKind))||
       !openingFits(wall,opening)||(opening.doorHardware!==undefined&&(opening.openingKind!=="door"||!["chrome","matte-black","brushed-brass","brushed-nickel"].includes(opening.doorHardware))))throw Error("Invalid draft opening");
+    if(opening.frameColor!==undefined&&(!Number.isInteger(opening.frameColor)||opening.frameColor<0||opening.frameColor>0xffffff||opening.openingKind==="passage"))throw Error("Invalid frame colour");
+    if(opening.glassFinish!==undefined&&(opening.openingKind!=="window"||!["clear","tinted","frosted"].includes(opening.glassFinish)))throw Error("Invalid glazing finish");
     ids.add(opening.openingId);
   }
   for(let i=0;i<wall.openings.length;i++)for(let j=i+1;j<wall.openings.length;j++){
@@ -50,7 +54,7 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
     ...(wall.assembly?{assembly:{...wall.assembly}}:{}),
     openings:wall.openings.map(x=>({openingId:x.openingId,openingKind:x.openingKind,
       offsetM:x.offsetM,widthM:x.widthM,heightM:x.heightM,sillHeightM:x.sillHeightM,
-      ...(x.doorMechanism!==undefined?{doorMechanism:x.doorMechanism}:{}),...(x.doorHardware!==undefined?{doorHardware:x.doorHardware}:{})}))};
+      ...(x.doorMechanism!==undefined?{doorMechanism:x.doorMechanism}:{}),...(x.doorHardware!==undefined?{doorHardware:x.doorHardware}:{}),...(x.frameColor!==undefined?{frameColor:x.frameColor}:{}),...(x.glassFinish!==undefined?{glassFinish:x.glassFinish}:{})}))};
 }
 function readCeiling(value:unknown,key:string,levels:ReadonlySet<string>):CeilingDraft {
   if(!record(value)||value.scopeKey!==key||!string(value.proposalId)||
@@ -97,12 +101,13 @@ function readItems(value:unknown,key:string):PlacedItem[] {
       throw Error("Invalid saved opening witness");
     if(x.roofEdgeKey!==undefined&&!string(x.roofEdgeKey))
       throw Error("Invalid saved roof edge");
+    if(x.cabinet!==undefined&&(!record(x.cabinet)||!validCabinetOptions(x.cabinet as unknown as CabinetOptions)||!cabinetOptions(x as unknown as PlacedItem)))throw Error("Invalid cabinet options");
     ids.add(x.id as string);
     return {id:x.id,itemId:x.itemId,hostId:x.hostId,target:x.target,
       point:[...(x.point as number[])],normal:[...(x.normal as number[])],side:x.side,
       turn:x.turn, ...(anchor?{anchor:{...anchor}}:{}),
       ...(opening?{opening:{...opening}}:{}),
-      ...(x.roofEdgeKey?{roofEdgeKey:x.roofEdgeKey}:{})} as PlacedItem;
+      ...(x.roofEdgeKey?{roofEdgeKey:x.roofEdgeKey}:{}),...(x.cabinet?{cabinet:{...(x.cabinet as CabinetOptions)}}:{})} as PlacedItem;
   });
 }
 export type SavedSite={bounds:SiteBounds|null;fence:FenceSettings};

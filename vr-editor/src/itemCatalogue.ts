@@ -1,3 +1,4 @@
+import {AU_METAL_COLOURS} from "./auCatalogueRegistry.ts";
 import { EXTERIOR_CATALOGUE } from "./exteriorCatalogue.ts";
 import { EXTENSION_CATALOGUE } from "./extensionCatalogue.ts";
 import { ROOF_COMPONENTS } from "./roofComponents.ts";
@@ -62,6 +63,7 @@ export type CatalogueItem = {
   targets: readonly ItemTarget[];
   keywords: string;
   visual: ItemVisual;
+  reference?: {sourceId:string; accuracy:"illustrative"; range:string};
 };
 
 const colours = [
@@ -271,6 +273,7 @@ export const ITEM_CATALOGUE: readonly CatalogueItem[] = [
   ...doorFinishes.map(([label, color, pattern]) => surface("doors", label, ["opening"], color,
     pattern, 0.55, [0.22, 1.3], "finish", "door leaf opening door finish")),
   ...EXTERIOR_CATALOGUE, ...ROOF_COMPONENTS, ...ROUGH_IN_CATALOGUE, ...EXTENSION_CATALOGUE,
+  ...AU_METAL_COLOURS.map(c=>({...surface("roofing","COLORBOND reference · "+c.name+" · "+c.range,["roof"],c.rgb,"corrugation",c.range==="matt"?.82:.48,[.076,.8],"finish","steel metal roofing australian colourbond bluescope approximate"),id:"au-metal-"+c.id,reference:{sourceId:c.sourceId,accuracy:c.accuracy,range:c.range}})),
 ];
 
 export const itemCanRotate = (item: CatalogueItem) =>
@@ -282,11 +285,8 @@ export const getCatalogueItem = (id: string | null) => id === null ? undefined :
 export const catalogueGroupLabel = (group: CatalogueGroup) =>
   CATALOGUE_GROUPS.find(([id]) => id === group)?.[1] ?? group;
 
-export function searchCatalogue(query: string, group?: CatalogueGroup): CatalogueItem[] {
+const searchIndex=ITEM_CATALOGUE.map(item=>({item,haystack:(item.label+" "+item.keywords+" "+catalogueGroupLabel(item.group)+" "+(item.reference?.sourceId??"")).toLowerCase()}));
+export function searchCatalogue(query: string, group?: CatalogueGroup, sourceId?:string): CatalogueItem[] {
   const terms = query.toLowerCase().split(/[\s.,×-]+/).filter(Boolean);
-  return ITEM_CATALOGUE.filter(item => {
-    if (group && item.group !== group) return false;
-    const haystack = (item.label + " " + item.keywords + " " + catalogueGroupLabel(item.group)).toLowerCase();
-    return terms.every(term => haystack.includes(term));
-  });
+  return searchIndex.filter(({item,haystack})=>(!group||item.group===group)&&(!sourceId||item.reference?.sourceId===sourceId)&&terms.every(term=>haystack.includes(term))).map(({item})=>item);
 }

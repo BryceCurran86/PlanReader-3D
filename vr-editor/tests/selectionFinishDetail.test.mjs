@@ -17,6 +17,7 @@ test("collinear visible handles choose the frontmost intersection",()=>{
 });
 test("context enters paint and floor choices directly but preserves opening hardware menu",()=>{
  assert.equal(initialFinishGroup({hit:{target:"wall"}}),"paint");
+ assert.equal(initialFinishGroup({hit:{target:"wall",hostId:"draft-wall:wall-1"}}),null);
  assert.equal(initialFinishGroup({hit:{target:"floor"}}),"floors");
  assert.equal(initialFinishGroup({hit:{target:"opening",opening:{door:true}}}),null);
 });

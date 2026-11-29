@@ -3,11 +3,13 @@ import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js"
 import {applyFixtureFabric} from "./fixtureFabric.ts";
 import type { ItemTarget, ItemVisual } from "./itemCatalogue";
 
+import type {CabinetOptions} from "./itemPlacement.ts";
 type FixtureSpec = Extract<ItemVisual, { kind: "fixture" }>;
 
-export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget) {
+export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, cabinet?:CabinetOptions) {
   const group = new THREE.Group();
-  const { widthM: w, heightM: h, depthM: d, count, shape } = spec;
+  const { widthM: w, heightM: h, depthM: d } = cabinet??spec;
+  const {count,shape}=spec;
   const body = new THREE.MeshStandardMaterial({
     color: spec.color, roughness: spec.metalness > 0.4 ? 0.31 : 0.54, metalness: spec.metalness,
   });
@@ -246,7 +248,9 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget) {
     case "bench":
       const plinth=box(w*.91,h*.085,d*.80,0,h*.0425,-d*.06,detail);plinth.name="Recessed cabinet plinth";
       const carcass=box(w,h*.87,d*.91,0,h*.52,-d*.035);carcass.name="Cabinet carcass";
-      const topMaterial=h<1.3?white:body;
+      const topMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.topColor,roughness:.48}):h<1.3?white:body;
+      const frontMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.frontColor,roughness:.55}):body;
+      const hardware=cabinet?new THREE.MeshStandardMaterial({color:cabinet.handleColor,roughness:.34,metalness:.65}):detail;
       worktop=softBox(w*1.018,h*.047,d*1.02,0,h*.9765,0,topMaterial);worktop.name="Bevelled benchtop";
       // Three-count cabinet is the catalogue drawer unit (not three skinny
       // doors); islands remain vertical panels. Reveals are actual gaps.
@@ -255,10 +259,15 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget) {
       for(let i=0;i<count;i++){
         const panelWidth=drawers?w-.012:w/count-.009,panelHeight=drawers?span/count-.006:span-.008;
         const x=drawers?0:((i+.5)/count-.5)*w,y=drawers?lo+(i+.5)*span/count:(lo+hi)/2;
-        const front=softBox(panelWidth,panelHeight,.018,x,y,d*.5);front.name=drawers?"Radiused drawer front":"Radiused cabinet front";
+        const front=softBox(panelWidth,panelHeight,.018,x,y,d*.5,frontMaterial);front.name=drawers?"Radiused drawer front":"Radiused cabinet front";
+        if(cabinet?.front==="shaker"){const rail=Math.min(.06,panelWidth/5,panelHeight/5);for(const sign of [-1,1]){box(rail,panelHeight,.012,x+sign*(panelWidth-rail)/2,y,d*.5+.012,frontMaterial);box(panelWidth-2*rail,rail,.012,x,y+sign*(panelHeight-rail)/2,d*.5+.012,frontMaterial);}}
+        if(cabinet?.front==="fluted"){const n=Math.min(32,Math.max(3,Math.floor(panelWidth/.025)));for(let j=0;j<n;j++)softBox(panelWidth/n*.55,panelHeight,.012,x+((j+.5)/n-.5)*panelWidth,y,d*.5+.012,frontMaterial);}
         const pull=Math.min(.16,panelWidth*.48),handleY=drawers?y+panelHeight*.25:hi-.10;
-        const handle=softBox(pull,.012,.016,x,handleY,d*.5+.029,detail);handle.name="Cabinet pull";
-        for(const sign of [-1,1])box(.012,.012,.025,x+sign*pull*.36,handleY,d*.5+.015,detail).name="Pull mounting post";
+        if(cabinet?.handle==="knob"){oval(.032,.032,.036,x,handleY,d*.5+.03,hardware);}
+        else if(cabinet?.handle!=="none"){
+        const handle=softBox(pull,.012,.016,x,handleY,d*.5+.029,hardware);handle.name="Cabinet pull";
+        for(const sign of [-1,1])box(.012,.012,.025,x+sign*pull*.36,handleY,d*.5+.015,hardware).name="Pull mounting post";
+        }
         // A recessed shadow-line behind the face, not a painted fake drawer.
         box(panelWidth*.88,.004,.003,x,drawers?y-panelHeight/2-.003:hi-.002,d*.485,detail).name="Joinery reveal";
       }

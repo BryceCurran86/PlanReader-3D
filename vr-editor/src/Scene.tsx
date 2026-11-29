@@ -1,3 +1,4 @@
+import {roomFloorHostId,roomFloorVertices,subdivideFloorRegions} from "./roomFloorRegions";
 import {DesktopRenderGovernor,DesktopFrameDemand} from "./visualRealism";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
@@ -33,7 +34,7 @@ import { roofEdges } from "./roofComponents";
 import { CATALOGUE_DRAG_TYPE, OPENING_DRAG_TYPE, CONSTRUCTION_STAGES, isLiningStage } from "./constructionStages";
 import {setLiningAppearance,LINING_BOARDS,makeShellCeilingLining} from "./constructionLiningVisual";
 import {nominalShellFraming} from "./constructionFrameVisual";
-import {roofPresentationParts,roofSkinAndGables} from "./roofPresentation";
+import {roofPresentationParts,roofSkinAndGables,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions} from "./roofPresentation";
 import {junctionBackingMesh} from "./constructionJunctionVisual";
 import {wallCornerJoins} from "./wallCornerJoin";
 import {corniceContactRuns,corniceMesh} from "./fineConstructionTrim";
@@ -72,7 +73,7 @@ import {layerVisible,editableSurfaceVisible,draftWallLayerVisible,cycleLayer,ite
 import type {LayerOverrides} from "./constructionLayers";
 import type { ImmersiveBudget } from "./vrAssemblyStudy";
 import type { CatalogueItem } from "./itemCatalogue";
-import { localFloorHostId, ceilingDraftHostId, itemGuide, makeItemHostId,canEditFloorFixture } from "./itemPlacement";
+import { localFloorHostId, ceilingDraftHostId, itemGuide, makeItemHostId,canEditFloorFixture,openingHostId } from "./itemPlacement";
 import type { ItemHit, PlacedItem } from "./itemPlacement";
 import { evaluateSourceFloorTeleport,describeTeleportReason } from "./verifiedTeleport";
 import { scopeKey } from "./reviewDraft";
@@ -85,7 +86,7 @@ import { drawReviewStamp, reviewStamp, safeCaptureSize } from "./reviewCapture";
 import type { CameraView, FocusTarget, InspectionSettings } from "./reviewInspection";
 import { sourceWallDimensions } from "./sourceDimensions";
 import {reviewDimensions} from "./vrDesignReview";
-import type {DraftShell} from "./connectedDraftShell";
+import type {DraftShell,ShellSettings} from "./connectedDraftShell";
 import {reviewOpeningCorners} from "./sourceOpeningReview";
 
 type Props = {
@@ -136,6 +137,8 @@ type Props = {
   onLayers:(layers:LayerOverrides)=>void;
   allDimensions:boolean;
   shell:DraftShell|null;
+  shellSettings:ShellSettings;
+  onShellSettings:(settings:ShellSettings)=>void;
   slabMm:number;
   onSlab:(mm:number)=>void;
   onAllDimensions:(value:boolean)=>void;
@@ -158,7 +161,7 @@ type Props = {
     canUndo: boolean;
     turn: number;
     onAction: (action: ItemAction) => void;
-    onPlace: (itemId: string, hit: ItemHit) => void;
+    onPlace: (itemId: string, hit: ItemHit, edit?: Extract<BuildAction,{kind:"adjust"}>) => void;
   };
   teleportMode: boolean;
   teleportAvailable:boolean;
@@ -279,7 +282,7 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
@@ -306,8 +309,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
   addedWallsRef.current = addedWallSketches;
   const build = useRef({ buildState, buildLevel, buildSizes, onBuildAction, onBuildHint, onBuildSizes });
   build.current = { buildState, buildLevel, buildSizes, onBuildAction, onBuildHint, onBuildSizes };
-  const construction = useRef({ stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,slabMm,onSlab });
-  construction.current = { stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,slabMm,onSlab };
+  const construction = useRef({ stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab });
+  construction.current = { stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab };
   const resize = useRef(footprint);
   resize.current = footprint;
   const itemControls = useRef(catalogue);
@@ -436,7 +439,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function groupIds(){return build.current.buildState.walls.filter(w=>w.levelId===build.current.buildLevel&&selectedGroup.has(w.proposalId)).map(w=>w.proposalId);}
     let deleteArmed = false;
     let snapGrid: 0.05 | 0.1 | 0.25 = 0.05;
-    let dragGain=1;
+    let dragGain=3;
     let snapAxis: WallAxis = "auto";
     let nudgeStep: 0.05 | 0.1 | 0.25 = 0.05;
     let panelPinned = true;
@@ -534,7 +537,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         construction.current.stage, stageMenuOpen, {
           available: !!resize.current.box, enabled: resize.current.enabled, changed: !!resize.current.projection,
         }, interaction.current, {
-          simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,finishGroup,finishPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
+          simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,finishGroup,finishPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
            selectedWall: selectedDraftWall(), rotationPivot, connectedRotation, angleTools, feedback:interaction.current.toolFeedback, gridM: snapGrid, axis: snapAxis,
           nudgeM: nudgeStep, pinned: panelPinned, help: helpOpen, deleteArmed,
           compact: compactMenu, openingTools, openingIndex, numeric: numberPad,
@@ -551,6 +554,25 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     }
     function menuAction(choice: MenuAction) {
       reportTool("");
+      if(choice.area==="opening-component"){
+        const id=finishContext?.component?.id;if(!id?.startsWith("opening-component:"))return;
+        try{
+          const [proposalId,openingId,part]=JSON.parse(id.slice("opening-component:".length));
+          if(typeof proposalId!=="string"||typeof openingId!=="string")return;
+          if(part==="hardware"&&choice.hardware)build.current.onBuildAction({kind:"set-door-hardware",proposalId,openingId,finish:choice.hardware});
+          else if(part==="frame"&&choice.frameColor!==undefined)build.current.onBuildAction({kind:"set-opening-finish",proposalId,openingId,frameColor:choice.frameColor});
+          else if(part==="glass"&&choice.glassFinish)build.current.onBuildAction({kind:"set-opening-finish",proposalId,openingId,glassFinish:choice.glassFinish});
+        }catch{/* ignore invalid component identity */}
+        return;
+      }
+      if(choice.area==="roof-edit"){
+        const current=construction.current.shellSettings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS;
+        const part=finishContext?.component&&roofPartOptions(finishContext.component.id);if(!part)return;
+        if(choice.roof){construction.current.onShellSettings({...current,roof:choice.roof});closeTools();return;}
+        if(choice.pitch!==undefined){construction.current.onShellSettings({...current,pitchDeg:Math.max(5,Math.min(60,current.pitchDeg+choice.pitch))});return;}
+        const next=choice.field&&choice.delta!==undefined?{...options,[choice.field]:Math.round((options[choice.field]+choice.delta)*1000)/1000}:choice.material&&choice.color!==undefined?{...options,materials:{...options.materials,[part]:{material:choice.material,color:choice.color}}}:options;
+        if(validRoofOptions(next))construction.current.onShellSettings({...current,roofOptions:next});return;
+      }
       if(choice.area==="context-edit"){
         if(!finishContext)return;
         const context=refreshFinishContext(finishContext,itemControls.current.items);
@@ -563,6 +585,17 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           itemControls.current.onAction({kind:"remove-context-item",id:context.entry.id});closeTools();return;
         }
         if(choice.action==="slab"&&context.hit.hostId.startsWith("draft-floor:")){finishContext=null;automaticContext=false;slabTools=true;return;}
+        if((choice.action==="install-door"||choice.action==="install-window")&&target?.kind==="wall"&&wall){
+          updateDraftSelection(wall.proposalId);
+          build.current.onBuildAction({kind:"tool",tool:choice.action==="install-door"?"door":"window"});
+          closeTools();reportTool("Aim at the wall and trigger to install an opening.");return;
+        }
+        if(choice.action==="split-wall"&&target?.kind==="wall"&&wall){
+          const dx=wall.end[0]-wall.start[0],dz=wall.end[1]-wall.start[1],length=Math.hypot(dx,dz);
+          if(!length)return;
+          const p=context.hit.point,offsetM=Math.round(((p[0]-wall.start[0])*dx+(p[2]-wall.start[1])*dz)/length*1000)/1000;
+          build.current.onBuildAction({kind:"split-local-wall",proposalId:wall.proposalId,newId:newPlacementId("wall"),offsetM});closeTools();return;
+        }
         if(choice.action==="wall"&&target?.kind==="wall"&&wall){updateDraftSelection(wall.proposalId);finishContext=null;automaticContext=false;simpleHome=false;return;}
         if(choice.action==="opening"&&target?.kind==="opening"&&wall){const i=wall.openings.findIndex(o=>o.openingId===target.openingId);if(i<0)return;updateDraftSelection(wall.proposalId);finishContext=null;automaticContext=false;simpleHome=false;openingTools=true;openingIndex=i;return;}
         if((choice.action==="move"||choice.action==="stretch")&&target?.kind==="ceiling"&&ceiling){contextDragTarget={kind:"ceiling",id:ceiling.proposalId};updateDraftSelection(ceiling.proposalId);build.current.onBuildAction({kind:"tool",tool:choice.action});closeTools();reportTool("Aim at selected ceiling, hold trigger and drag.");return;}
@@ -933,37 +966,47 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     const junctionLayer=new THREE.Group();junctionLayer.name="NominalDraftJunctionBacking";scene.add(junctionLayer);
     const shellGroup=new THREE.Group();shellGroup.name="LocalDraftConnectedShell";scene.add(shellGroup);
     let currentShell:DraftShell|null=null;
+    let shellGeometryKey="";
     let gardenBounds:{minX:number;maxX:number;minZ:number;maxZ:number}|null=null;
     let shellFloorHosts:CatalogueHost[]=[];
     let lastShellHosts:CatalogueHost[]|null=null;
     let combinedDraftHosts:CatalogueHost[]=[];
     let lastCombinedWallHosts:CatalogueHost[]|null=null;
+    function registerShellComponent(mesh:THREE.Mesh,id:string,label:string,target:"roof"|"ceiling"="roof"){
+      shellFloorHosts.push({id:"draft-component:"+id,target,mesh,component:{id:"draft-component:"+id,label,selectionOnly:true}});
+    }
     function refreshShell(){
       const next=construction.current.shell;
-      if(next!==currentShell){
-        currentShell=next;
+      const regions=subdivideFloorRegions(build.current.buildState.ceilings,build.current.buildState.walls);
+      const roofOptions=construction.current.shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;
+      const key=JSON.stringify([next,roofOptions,regions.map(c=>[c.proposalId,c.levelId,c.start,c.end])]);
+      if(key!==shellGeometryKey){
+        shellGeometryKey=key;currentShell=next;
         itemView.clear();shellFloorHosts=[];gardenBounds=null;
         if(manifest.scope.workspaceId==="starter-house-local"&&next){const vertices=next.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices);if(vertices.length)gardenBounds={minX:Math.min(...vertices.map(v=>v[0])),maxX:Math.max(...vertices.map(v=>v[0])),minZ:Math.min(...vertices.map(v=>v[2])),maxZ:Math.max(...vertices.map(v=>v[2]))};}
         for(const child of [...shellGroup.children]){shellGroup.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
         for(const surface of next?.surfaces??[]){
           const split=surface.kind==="roof"?roofSkinAndGables(surface.vertices):null;
           const geometry=new THREE.BufferGeometry();geometry.setAttribute("position",new THREE.Float32BufferAttribute((split?.skin??surface.vertices).flat(),3));geometry.computeVertexNormals();
-          if(split?.gables.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(split.gables.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);}
-          const material=new THREE.MeshStandardMaterial({color:surface.kind==="floor"?0xb4b1a8:surface.kind==="roof"?0x687783:0xf4f0e6,roughness:.85,side:THREE.DoubleSide});
+          if(split?.gables.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(split.gables.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofOptions.materials.gable?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);registerShellComponent(m,next!.levelId+":gable","Gable ends");}
+          const material=new THREE.MeshStandardMaterial({color:surface.kind==="floor"?0xb4b1a8:surface.kind==="roof"?(roofOptions.materials.roof?.color??0x687783):0xf4f0e6,roughness:.85,side:THREE.DoubleSide});
           physicalUV(geometry,surface.kind==="roof"?.3:.5,surface.kind==="roof"?1.4:.5);
           if(surface.kind==="floor"){const maps=details.get("concrete");material.color.setHex(0xc8c5bc);material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.0015;material.roughness=.87;}
-          if(surface.kind==="roof"){const maps=details.get("roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.003;material.roughness=.68;}
+          if(surface.kind==="roof"){const maps=details.get("roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.003;material.roughness=roofOptions.materials.roof?.material==="tile"?.9:.48;material.metalness=roofOptions.materials.roof?.material==="tile"?0:.25;}
           const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind=surface.kind;mesh.receiveShadow=true;mesh.castShadow=surface.kind!=="floor";shellGroup.add(mesh);
-          if(surface.kind==="floor"&&next){const vertices=surface.vertices.flatMap((_,i)=>i%3===0&&surface.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?surface.vertices.slice(i,i+3):[]);if(vertices.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();const host=new THREE.Mesh(g,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));host.userData.surfaceKind="floor";shellGroup.add(host);shellFloorHosts=[{id:localFloorHostId(next.levelId),target:"floor",mesh:host}];}}
+          if(next&&surface.kind==="roof")registerShellComponent(mesh,next.levelId+":roof","Roof surface");
+          if(next&&surface.kind==="ceiling")registerShellComponent(mesh,next.levelId+":ceiling","Ceiling","ceiling");
+          if(surface.kind==="floor"&&next){const vertices=surface.vertices.flatMap((_,i)=>i%3===0&&surface.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?surface.vertices.slice(i,i+3):[]);if(vertices.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();const host=new THREE.Mesh(g,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));host.userData.surfaceKind="floor";shellGroup.add(host);shellFloorHosts.push({id:localFloorHostId(next.levelId),target:"floor",mesh:host});for(const c of regions.filter(c=>c.levelId===next.levelId)){const room=roomFloorVertices(vertices,c);if(!room.length)continue;const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(room.flat(),3));geometry.computeVertexNormals();const region=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));region.userData.surfaceKind="floor";shellGroup.add(region);shellFloorHosts.push({id:roomFloorHostId(c.proposalId),target:"floor",mesh:region});}}}
           if(surface.kind==="ceiling"){const lining=makeShellCeilingLining(surface.vertices);if(lining)shellGroup.add(lining); }
         }
         if(next){
           for(const accessory of nominalShellFraming(next).children.slice())shellGroup.add(accessory);
-          for(const part of roofPresentationParts(next)){
+          for(const part of roofPresentationParts(next,roofOptions)){
             const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(part.vertices.flat(),3));g.computeVertexNormals();
-            physicalUV(g,.3,1.4);const material=new THREE.MeshStandardMaterial({color:part.kind==="skin"?0x687783:part.kind==="soffit"?0xe5e1d7:0x4c575c,roughness:part.kind==="soffit"?.88:.62,metalness:part.kind==="gutter"?.35:.05,side:THREE.DoubleSide});
+            physicalUV(g,.3,1.4);const material=new THREE.MeshStandardMaterial({color:roofOptions.materials[part.kind]?.color??(part.kind==="skin"?0x687783:part.kind==="soffit"?0xe5e1d7:0x4c575c),roughness:part.kind==="soffit"?.88:.62,metalness:part.kind==="gutter"?.35:.05,side:THREE.DoubleSide});
+            const choice=roofOptions.materials[part.kind];if(choice){material.roughness=choice.material==="timber"||choice.material==="tile"?.88:.45;material.metalness=choice.material==="steel"||choice.material==="aluminium"?.45:0;}
             if(part.kind==="skin"){const maps=details.get("roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.003;}
-            const mesh=new THREE.Mesh(g,material);mesh.name="Architectural roof "+part.kind;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);
+            const mesh=new THREE.Mesh(g,material);mesh.name="Architectural roof "+part.kind;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);registerShellComponent(mesh,next.levelId+":"+part.kind,part.kind==="skin"?"Roof overhang":part.kind==="soffit"?"Soffit":part.kind==="fascia"?"Fascia":"Gutters");
           }
         }
       }
@@ -1178,17 +1221,21 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       if (target) {itemControls.current.onPlace(item.id, target);return;}
       // Sliding-door catalogue selection can create a real local opening,
       // rather than requiring the user to cut a separate aperture first.
-      if(item.group==="sliding-doors"&&item.visual.kind==="opening-style"&&item.visual.type==="door"&&!resize.current.projection&&!resize.current.enabled){
+      if((item.visual.kind==="entry"||item.visual.kind==="opening-style"&&item.visual.type!=="covering"||item.group==="doors")&&!resize.current.projection&&!resize.current.enabled){
         const aimed=targetWallAim();
         const wall=aimed?.target.kind==="draft"?build.current.buildState.walls.find(w=>w.proposalId===aimed.target.id):undefined;
         if(wall&&aimed){
-          const result=aimOpening(wall,aimed.point,"door",build.current.buildSizes,newPlacementId("sliding-door"));
+          const kind=item.visual.kind==="opening-style"&&item.visual.type==="window"?"window":"door";
+          const sizes=item.visual.kind==="entry"?{...build.current.buildSizes,widthM:Math.max(build.current.buildSizes.widthM,item.visual.minWidthM),heightM:Math.max(build.current.buildSizes.heightM,item.visual.minHeightM)}:build.current.buildSizes;
+          const result=aimOpening(wall,aimed.point,kind,sizes,newPlacementId(kind));
           if(!result||result.error){reportTool(result?.error??"Aim at a clear portion of the draft wall.");return;}
-          const mechanism=item.visual.style==="cavity"?"cavity":item.visual.style==="barn"?"barn":item.visual.style==="stacker"?"stacker":item.visual.style==="wide-stacker"?"wide-stacker":"sliding";
-          const opening={...result.opening,doorMechanism:mechanism as "cavity"|"barn"|"sliding"|"stacker"|"wide-stacker"};
+          const style=item.visual.kind==="opening-style"?item.visual.style:"hinged";
+          const mechanism=style==="cavity"?"cavity":style==="barn"?"barn":style==="stacker"?"stacker":style==="wide-stacker"?"wide-stacker":(style==="slider"||style==="lift-slide"||style==="bypass")?"sliding":undefined;
+          const opening={...result.opening,...(kind==="door"&&mechanism?{doorMechanism:mechanism as "cavity"|"barn"|"sliding"|"stacker"|"wide-stacker"}:{})};
           const next={...wall,openings:[...wall.openings,opening]};
-          if(!validEditedWall(next)){reportTool("Sliding door needs clear adjacent wall space for its travel. Choose a narrower door or another location.");return;}
-          build.current.onBuildAction({kind:"adjust",previous:wall,wall:next});
+          if(!validEditedWall(next)){reportTool("Door opening does not fit this wall. Choose a narrower door or another location.");return;}
+          const length=Math.hypot(wall.end[0]-wall.start[0],wall.end[1]-wall.start[1]),dx=(wall.end[0]-wall.start[0])/length,dz=(wall.end[1]-wall.start[1])/length,offset=opening.offsetM+opening.widthM/2;
+          itemControls.current.onPlace(item.id,{hostId:openingHostId(wall.proposalId,opening.openingId),target:"opening",point:[wall.start[0]+dx*offset,opening.sillHeightM+opening.heightM/2,wall.start[1]+dz*offset],normal:[dz,0,-dx],side:1,opening:{widthM:opening.widthM,heightM:opening.heightM,door:kind==="door",window:kind==="window"}},{kind:"adjust",previous:wall,wall:next});
           return;
         }
       }
@@ -1477,7 +1524,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         else reportTool(target.hint);
         return;
       }
-      if (!resize.current.enabled){updateDraftSelection(null);selectAtRay();}
+      if (!resize.current.enabled){syncItems();const context=itemView.contextAt(raycaster,60);finishContext=context;finishGroup=context?initialFinishGroup(context):null;finishPage=0;updateDraftSelection(null);selectAtRay();if(context?.component)reportTool("Selected "+context.component.label); }
     }
     function dragOver(event: DragEvent) {
       if (event.dataTransfer?.types.some(type => type === CATALOGUE_DRAG_TYPE || type === OPENING_DRAG_TYPE) &&
@@ -1556,8 +1603,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function fixtureDestination(grab:FixtureGrab,index:number):[number,number]{
       const hand=controllers[index].getWorldPosition(new THREE.Vector3());
       const at=topEditing()&&grab.planePoint?raycaster.ray.intersectPlane(fixturePlane,new THREE.Vector3()):null;
-      const dx=at&&grab.planePoint?at.x-grab.planePoint.x:(hand.x-grab.hand.x)*dragGain;
-      const dz=at&&grab.planePoint?at.z-grab.planePoint.z:(hand.z-grab.hand.z)*dragGain;
+      const dx=at&&grab.planePoint?(at.x-grab.planePoint.x)*dragGain:(hand.x-grab.hand.x)*dragGain;
+      const dz=at&&grab.planePoint?(at.z-grab.planePoint.z)*dragGain:(hand.z-grab.hand.z)*dragGain;
       return [Math.round((grab.entry.point[0]+dx)*20)/20,Math.round((grab.entry.point[2]+dz)*20)/20];
     }
     const xrGestures: (DraftGesture | null)[] = [null, null];
@@ -1601,7 +1648,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function beginXrGesture(index: number) {
       menuConsumed[index]=false;
       aimController(controllers[index]);
-      if(toolsOpen&&automaticContext&&displayedMenuLayout&&!buildOverlay.menuHit(raycaster,displayedMenuLayout)&&!menuStickFocus){closeTools();menuConsumed[index]=true;return;}
+      if(toolsOpen&&automaticContext&&displayedMenuLayout&&!buildOverlay.menuHit(raycaster,displayedMenuLayout)&&!menuStickFocus){closeTools();}
       if(toolsOpen){
         const layout = menuLayout("");
         menuConsumed[index]=true;
@@ -1621,6 +1668,9 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
             reportTool("Fitting grabbed · move controller, then release trigger.");return;
           }
         }
+        // Explicitly selected components take precedence over magnetic wall grabs.
+        const pickedContext=interaction.current.mode==="inspect"&&!multiSelect&&!teleportSettings.current.teleportMode?itemView.contextAt(raycaster,topEditing()?60:4):null;
+        if(pickedContext?.component){finishContext=pickedContext;finishGroup=null;finishPage=0;reportTool("Selected "+pickedContext.component.label+" · right grip to edit.");return;}
         const gesture = draftGesture();
         if (gesture && "previous" in gesture) {
           if(gesture.direct){updateDraftSelection(gesture.previous.proposalId);select(null);}
@@ -1688,6 +1738,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           const hit=raycaster.intersectObjects(pickables.filter(o=>o.visible&&o instanceof THREE.Mesh&&sourceVisible(o)&&displaySurface(construction.current.stage,o.userData.surfaceKind)),false)[0];
           if(!hit||hit.distance>=switchDistance-.02){visualSettings.current.onPreviewLights(!visualSettings.current.previewLights);reportTool("Local preview lights toggled (not electrical circuit wiring).");return;}
         }
+        syncItems();const component=itemView.contextAt(raycaster,topEditing()?60:4);if(component?.component){finishContext=component;finishGroup=null;finishPage=0;reportTool("Selected "+component.component.label+" · right grip to edit.");return;}
         if(!toggleAimedDoor()&&!inspectAimedSourceOpening())selectAtRay(press?.wallKey);return;
       }
       if(!renderer.xr.isPresenting){

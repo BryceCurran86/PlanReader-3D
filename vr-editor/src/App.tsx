@@ -1,3 +1,4 @@
+import {editCabinet} from "./itemPlacement";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPreview } from "./CommandPreview";
 import { isSceneManifest } from "./types";
@@ -47,6 +48,7 @@ import {starterManifest,starterBuild,starterBounds,STARTER_SHELL} from "./starte
 import {starterFurnishings} from "./starterFurnishings";
 import type {DraftPickKind} from "./buildScene";
 import type {ShellSettings} from "./connectedDraftShell";
+import {DEFAULT_ROOF_OPTIONS,validRoofOptions} from "./roofPresentation";
 import { PcVr2SetupPanel } from "./PcVr2SetupPanel";
 import type { PcVrSessionReport } from "./PcVr2SetupPanel";
 import { freshReviewNotes } from "./reviewNotes";
@@ -458,6 +460,13 @@ export function App() {
       if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect"||!catalogue.draft.items.some(p=>p.id===action.id)){setToolMessage("Selected placement is no longer editable.");return;}
       changeCatalogue(current=>({...current,draft:removeItem(current.draft,action.id)}));setLastEdit("place");setToolMessage("Placement removed. Undo restores it and attached items.");return;
     }
+    if(action.kind==="edit-cabinet"){
+      if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect")return;
+      const walls=[...activeBatchSketches,...buildState.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])];
+      const result=editCabinet(catalogue.draft,scopeKey(manifest),action.id,action.patch,walls);
+      if(result.draft!==catalogue.draft){changeCatalogue(current=>({...current,draft:editCabinet(current.draft,scopeKey(manifest),action.id,action.patch,walls).draft}));setLastEdit("place");}
+      setToolMessage(result.reason);return;
+    }
     if(action.kind==="edit-fixture"){
       if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect"){setToolMessage("Finish the active edit first.");return;}
       const key=scopeKey(manifest),walls=[...activeBatchSketches,...buildState.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])];
@@ -509,12 +518,27 @@ export function App() {
     } else if (mode === "place") enterMode("inspect");
   }
 
-  function placeSelectedItem(itemId: string, hit: ItemHit) {
+  function placeSelectedItem(itemId: string, hit: ItemHit, edit?: Extract<BuildAction,{kind:"adjust"}>) {
     if (mode !== "place" || activeItem?.id !== itemId) return;
     if (projection) {
       const wall = hit.anchor?.kind === "wall" ? [...buildState.walls, ...activeBatchSketches,
         ...(activeAddedWallSketch ? [activeAddedWallSketch] : [])].find(row => "draft-wall:" + row.proposalId === hit.hostId) : undefined;
       hit = originalPlacement(hit, projection, wall);
+    }
+    if(edit){
+      if(!manifest||!catalogue||projection||resizeEnabled)return;
+      const next=updateBuild(buildState,edit,scopeKey(manifest),buildLevel,buildSizes);
+      const before=catalogue.draft,id=newPlacementId("item");
+      const after=placeItem(before,scopeKey(manifest),id,itemId,hit,catalogue.turn);
+      const collect=(draft:ItemDraft,geometry:BuildState)=>currentItemPlacements(draft.items,manifest,[...activeBatchSketches,...geometry.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,geometry.ceilings);
+      const ids=new Set(collect(after,next).map(p=>p.id));
+      if(next===buildState||after===before||!ids.has(id)||collect(before,buildState).some(p=>!ids.has(p.id))){setToolMessage("Installation rejected: opening or selected assembly does not fit.");return;}
+      const journal=resizeJournal.current;
+      const forward=journal.get(buildState.walls)??new WeakMap();forward.set(next.walls,{items:before,otherItems:after});journal.set(buildState.walls,forward);
+      const reverse=journal.get(next.walls)??new WeakMap();reverse.set(buildState.walls,{items:after,otherItems:before});journal.set(next.walls,reverse);
+      setPlaced({scene:manifest,build:next});
+      changeCatalogue(current=>({...current,draft:after,itemId:null}));
+      setLastEdit("draw");setToolMessage("Opening and selected assembly installed.");return;
     }
     const id = newPlacementId("item");
     const draft = catalogue && placeItem(catalogue.draft, scopeKey(catalogue.scene), id, itemId, hit, catalogue.turn);
@@ -526,6 +550,7 @@ export function App() {
     setLastEdit("place");
     changeCatalogue(current => current.itemId === itemId ? { ...current,
       draft: placeItem(current.draft, scopeKey(current.scene), id, itemId, hit, current.turn),
+      itemId: null,
     } : current);
   }
 
@@ -539,14 +564,28 @@ export function App() {
         setPlaced({scene:manifest,build:next});changeCatalogue(current=>({...current,draft:record.otherItems}));return;
       }
     }
+    if(action.kind==="split-local-wall"){
+      const hosted=catalogue?.draft.items.some(p=>p.hostId==="draft-wall:"+action.proposalId||p.hostId.startsWith("opening:")&&(()=>{try{return JSON.parse(p.hostId.slice(8))[0]===action.proposalId;}catch{return false;}})());
+      if(hosted){setToolMessage("Remove or relocate hosted finishes and fixtures before splitting this wall.");return;}
+      const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
+      if(next===buildState){setToolMessage("Cannot split here: keep clear of openings and wall endpoints.");return;}
+      setPlaced({scene:manifest,build:next});setLastEdit("draw");setDraftSelection(action.newId);setToolMessage("Wall split into independently editable sections.");return;
+    }
     if(action.kind==="adjust"||action.kind==="adjust-ceiling"){
       const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
       if(next===buildState){setToolMessage("Edit rejected: check wall connections, opening sizes or ceiling dimensions.");return;}
       const collect=(geometry:BuildState)=>currentItemPlacements(catalogue?.draft.items??[],manifest,[...activeBatchSketches,...geometry.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,geometry.ceilings);
       const ids=new Set(collect(next).map(p=>p.id));if(collect(buildState).some(p=>!ids.has(p.id))){setToolMessage("Edit would invalidate a hosted fitting. Move it first or use footprint resizing.");return;}
-      setPlaced({scene:manifest,build:next});setLastEdit("draw");setToolMessage("Building and plan updated.");return;
+      setPlaced({scene:manifest,build:next});if(activeItem)enterMode("inspect");setLastEdit("draw");setToolMessage("Building and plan updated.");return;
     }
-    if(action.kind==="edit-local-outline" && (catalogue?.draft.items.length || catalogue?.draft.history.length || catalogue?.draft.future?.length)) return;
+    if(action.kind==="edit-local-outline"){
+      const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
+      if(next===buildState){setToolMessage("Outline edit rejected: check connected walls and openings.");return;}
+      const collect=(geometry:BuildState)=>currentItemPlacements(catalogue?.draft.items??[],manifest,[...activeBatchSketches,...geometry.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,geometry.ceilings);
+      const ids=new Set(collect(next).map(p=>p.id));
+      if(collect(buildState).some(p=>!ids.has(p.id))){setToolMessage("Outline edit would invalidate a hosted fitting. Move that fitting first.");return;}
+      setPlaced({scene:manifest,build:next});setLastEdit("draw");setToolMessage("Outline and 3D model updated.");return;
+    }
     if(action.kind==="rotate-local-wall"){
       const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
       if(next===buildState){setToolMessage("Wall rotation rejected or unchanged. Check junctions, angle and opening clearance.");return;}
@@ -812,7 +851,7 @@ export function App() {
               {cameraOptions.map(([orientation, label]) => <button key={orientation} type="button"
                 aria-pressed={cameraRequest.mode === orientation && cameraRequest.focus === "scene"}
                 onClick={() => {setPlanPreview(false);requestCamera(orientation);}}>{label}</button>)}
-              <button type="button" aria-pressed={planPreview} onClick={()=>setPlanPreview(p=>!p)}>{planPreview?"Return to 3D":"Architectural plan (2D)"}</button>
+              <button type="button" aria-pressed={planPreview} onClick={()=>{enterMode("inspect");setPlanPreview(p=>!p);}}>{planPreview?"Return to 3D":"Architectural plan (2D)"}</button>
               <button type="button" disabled={!selected} onClick={() => requestCamera(cameraRequest.mode, "selected")}>
                 Focus selection
               </button>
@@ -853,7 +892,7 @@ export function App() {
           </details>
           {buildLevel && <LocalOutlinePanel key={scopeKey(manifest)+":"+buildLevel}
             walls={buildState.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest))}
-            blocked={!!(projection||resizeEnabled||catalogue?.draft.items.length||catalogue?.draft.history.length||catalogue?.draft.future?.length)}
+            blocked={!!(projection||resizeEnabled)}
             onEdit={(expected,edit)=>{enterMode("inspect");onBuildAction({kind:"edit-local-outline",expected,edit});}} />}
           {buildLevel&&<details className="footprint-tools"><summary>Connected draft building shell</summary>
             <p>Preview only. Uses one closed, equal-height local wall ring. Flat and two-plane pitched roofs follow valid irregular rings. Set a fixed ridge angle to keep its direction while editing. Concrete slab can be enabled independently of roof generation. Does not replace source surfaces or save shell settings in draft exports.</p>
@@ -861,6 +900,7 @@ export function App() {
             <label>Roof pitch (degrees) <input type="number" min="5" max="60" step=".5" value={shellSettings.pitchDeg} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=5&&n<=60)setShellStore({scene:manifest,settings:{...shellSettings,pitchDeg:n}});}}/></label>
             {shellSettings.roof==="gable"&&<><label>Fixed ridge direction<input type="checkbox" checked={shellSettings.ridgeDeg!==undefined} onChange={e=>setShellStore({scene:manifest,settings:{...shellSettings,ridgeDeg:e.currentTarget.checked?0:undefined}})}/></label>
             {shellSettings.ridgeDeg!==undefined&&<label>Ridge angle (degrees, +X toward +Z)<input type="number" min="0" max="360" step="1" value={shellSettings.ridgeDeg} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=0&&n<=360)setShellStore({scene:manifest,settings:{...shellSettings,ridgeDeg:n}});}}/></label>}</>}
+            {(["overhangM","fasciaM","gutterWidthM","gutterDepthM"] as const).map((field,i)=><label key={field}>{["Roof overhang","Fascia height","Gutter width","Gutter depth"][i]} (mm)<input type="number" min={i===0?50:i===3?50:75} max={[1200,350,300,250][i]} step="10" value={Math.round((shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS)[field]*1000)} onChange={e=>{const options={...(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS),[field]:e.currentTarget.valueAsNumber/1000};if(validRoofOptions(options))setShellStore({scene:manifest,settings:{...shellSettings,roofOptions:options}});}}/></label>)}
             <label>Concrete slab <input type="checkbox" checked={shellSettings.slabEnabled??shellSettings.roof!=="off"} onChange={e=>changeSlab(e.currentTarget.checked?shellSettings.slabMm:0)}/></label>
             <label>Slab thickness (mm) <input type="number" min="50" max="600" step="10" value={shellSettings.slabMm} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=50&&n<=600)changeSlab(n);}}/></label>
             {shell?<p>{shell.floorM2.toFixed(2)} m² slab/ceiling · {shell.roofM2.toFixed(2)} m² roof · {shell.slabM3.toFixed(2)} m³ nominal slab. Excludes structural design and overhangs.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: resolve the exterior outline and wall heights.</p>:null}
@@ -883,7 +923,7 @@ export function App() {
           {toolMessage && <span className="sr-only" role="status">{toolMessage}</span>}
 
           <div className="viewport">
-            {planPreview?<ArchitecturalPlan scene={manifest} build={buildState} level={level} visible={visibleIds} projection={projection} moves={activeWallMoves?safeWallMoves(activeWallMoves,manifest):[]} extra={[...activeBatchSketches,...(activeAddedWallSketch?[activeAddedWallSketch]:[])]} shell={shell} slabs={independentSlabs} onSlabEdit={next=>{if(validSlab(next))setSlabStore({scene:manifest,slabs:independentSlabs.map(v=>v.id===next.id?next:v)});}} onEdit={onBuildAction} onSelect={setDraftSelection} blocked={mode!=="inspect"||resizeEnabled||!buildLevel}/>:<Suspense fallback={<div className="scene-loading" role="status">Loading 3D viewer…</div>}>
+            {planPreview?<ArchitecturalPlan scene={manifest} build={buildState} level={level} visible={visibleIds} projection={projection} moves={activeWallMoves?safeWallMoves(activeWallMoves,manifest):[]} extra={[...activeBatchSketches,...(activeAddedWallSketch?[activeAddedWallSketch]:[])]} shell={shell} slabs={independentSlabs} onSlabEdit={next=>{if(validSlab(next))setSlabStore({scene:manifest,slabs:independentSlabs.map(v=>v.id===next.id?next:v)});}} onEdit={onBuildAction} onSelect={id=>{enterMode("inspect");setDraftSelection(id);}} blocked={mode!=="inspect"||resizeEnabled||!buildLevel}/>:<Suspense fallback={<div className="scene-loading" role="status">Loading 3D viewer…</div>}>
               <SceneView manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
@@ -892,7 +932,7 @@ export function App() {
                 mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory} onDone={cancelTool}
                 moveMode={canMoveSource ? moveMode : "inspect"} wallMoveState={activeWallMoves} onMoveDelta={handleMoveDelta}
                 addedWallSketch={activeAddedWallSketch} addedWallSketches={activeBatchSketches}
-                buildState={buildState} buildLevel={buildLevel} buildSizes={buildSizes} stage={stage} onStage={onStage} liningBoard={liningBoard} onLiningBoard={setLiningBoard} layers={layers} onLayers={setLayers} allDimensions={allDimensions} onAllDimensions={setAllDimensions} shell={shell} slabMm={(shellSettings.slabEnabled??shellSettings.roof!=="off")?shellSettings.slabMm:0} onSlab={changeSlab}
+                buildState={buildState} buildLevel={buildLevel} buildSizes={buildSizes} stage={stage} onStage={onStage} liningBoard={liningBoard} onLiningBoard={setLiningBoard} layers={layers} onLayers={setLayers} allDimensions={allDimensions} onAllDimensions={setAllDimensions} shell={shell} shellSettings={shellSettings} onShellSettings={next=>{if(next.roofOptions&&!validRoofOptions(next.roofOptions))return;if(manifest)setShellStore({scene:manifest,settings:next});}} slabMm={(shellSettings.slabEnabled??shellSettings.roof!=="off")?shellSettings.slabMm:0} onSlab={changeSlab}
                 footprint={{ box: activeFootprint, projection, enabled: resizeEnabled, hint: scopedResize?.hint ?? "",
                   onToggle: toggleFootprint, onResize: resizeFootprint, onReset: resetFootprint }}
                 onBuildAction={onBuildAction} onBuildHint={setBuildHint} onBuildSizes={setBuildSizes} toolFeedback={toolMessage} onToolMessage={setToolMessage}

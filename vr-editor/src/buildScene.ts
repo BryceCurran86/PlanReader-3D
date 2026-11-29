@@ -157,8 +157,8 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
       const a=opening.offsetM+t,b=opening.offsetM+opening.widthM-t,lo=opening.sillHeightM+t,hi=opening.sillHeightM+opening.heightM-t;
       const glazing=[atOffset(wall,a,lo),atOffset(wall,a,hi),atOffset(wall,b,hi),atOffset(wall,b,lo)];
       const glass:number[]=[];panel(glazing,glass);addMesh(glass,0xb5d0d9,.42);
-      const pane=group.children[group.children.length-1];pane.userData.catalogueWindow=true;
-      if(pane instanceof THREE.Mesh&&pane.material instanceof THREE.MeshStandardMaterial){pane.material.color.setHex(0xdbe5e7);pane.material.opacity=.18;pane.material.roughness=.065;pane.material.metalness=.12;pane.material.envMapIntensity=1.5;pane.material.depthWrite=false;pane.castShadow=false;}
+      const pane=group.children[group.children.length-1];pane.userData.catalogueWindow=true;pane.userData.openingComponent={openingId:opening.openingId,part:"glass"};
+      if(pane instanceof THREE.Mesh&&pane.material instanceof THREE.MeshStandardMaterial){pane.material.color.setHex(opening.glassFinish==="tinted"?0x526e78:0xdbe5e7);pane.material.opacity=opening.glassFinish==="frosted"?.82:opening.glassFinish==="tinted"?.48:.18;pane.material.roughness=opening.glassFinish==="frosted"?.85:.065;pane.material.metalness=.12;pane.material.envMapIntensity=1.5;pane.material.depthWrite=false;pane.castShadow=false;}
       for(const detail of windowDetailVisual(wall,opening))group.add(detail);
     }
     if (opening.openingKind === "door") {
@@ -183,9 +183,9 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
         const angle=-Math.atan2(wall.end[1]-wall.start[1],wall.end[0]-wall.start[0]);
         for(const side of [-1,1]){
           const position=atOffset(wall,opening.offsetM+opening.widthM-.10,opening.sillHeightM+Math.min(1.02,opening.heightM*.6)).addScaledVector(normal,side*.04);
-          const plate=new THREE.Mesh(new RoundedBoxGeometry(.045,.095,.018,2,.005),material);plate.name="Door hardware backplate";
+          const plate=new THREE.Mesh(new RoundedBoxGeometry(.045,.095,.018,2,.005),material);plate.name="Door hardware backplate";plate.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
           plate.position.copy(position);plate.rotation.y=angle;door.add(plate);
-          const lever=new THREE.Mesh(new RoundedBoxGeometry(.105,.024,.035,2,.008),material);lever.name="Radiused door lever";
+          const lever=new THREE.Mesh(new RoundedBoxGeometry(.105,.024,.035,2,.008),material);lever.name="Radiused door lever";lever.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
           lever.position.copy(position).addScaledVector(normal,side*.025);lever.rotation.y=angle;door.add(lever);
         }
       }

@@ -1,6 +1,13 @@
 import type {DraftShell} from "./connectedDraftShell.ts";
 type V=[number,number,number];
 type Kind="skin"|"soffit"|"fascia"|"gutter";
+export type RoofPart="roof"|"gable"|"skin"|"soffit"|"fascia"|"gutter";
+export type RoofMaterial="steel"|"tile"|"painted"|"timber"|"aluminium";
+export type RoofOptions={overhangM:number;fasciaM:number;gutterWidthM:number;gutterDepthM:number;materials:Partial<Record<RoofPart,{color:number;material:RoofMaterial}>>};
+export const DEFAULT_ROOF_OPTIONS:RoofOptions={overhangM:.30,fasciaM:.17,gutterWidthM:.13,gutterDepthM:.14,materials:{}};
+export function validRoofOptions(o:RoofOptions){return Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material));}
+export function roofPartOptions(id:string):RoofPart|null{const part=id.split(":").pop();return ["roof","gable","skin","soffit","fascia","gutter"].includes(part??"")?part as RoofPart:null;}
+
 type Part={kind:Kind;vertices:V[]};
 const EPS=1e-6;
 /** The canonical roof includes vertical gable closure triangles. Treat these
@@ -17,7 +24,8 @@ export function roofSkinAndGables(vertices:readonly V[]){
 /** Presentation-only eaves, continuous mitred corners and gutters for an
  * unambiguous rectangular, axis-aligned flat/gable roof. Never extrapolate
  * over concave plans or invent hips/valleys. Does not change shell quantities. */
-export function roofPresentationParts(shell:DraftShell):Part[]{
+export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAULT_ROOF_OPTIONS):Part[]{
+ if(!validRoofOptions(options))return [];
  const roof=shell.surfaces.find(s=>s.kind==="roof");if(!roof)return [];
  const {skin}=roofSkinAndGables(roof.vertices);if(skin.length<6)return [];
  const minX=Math.min(...skin.map(p=>p[0])),maxX=Math.max(...skin.map(p=>p[0])),minZ=Math.min(...skin.map(p=>p[2])),maxZ=Math.max(...skin.map(p=>p[2]));
@@ -39,7 +47,7 @@ export function roofPresentationParts(shell:DraftShell):Part[]{
  const eaveZ=boundary.filter(({a,b})=>near(a[2],b[2])&&near(a[1],low)&&near(b[1],low)).length;
  if(!flat&&((eaveX>0)===(eaveZ>0)))return [];
  const slope=flat?0:rise/((eaveX?w:d)/2);
- const overhang=.30;
+ const overhang=options.overhangM;
  const outer=(p:V):V=>{
   const dx=near(p[0],minX)?-overhang:near(p[0],maxX)?overhang:0,dz=near(p[2],minZ)?-overhang:near(p[2],maxZ)?overhang:0;
   return [p[0]+dx,p[1]-slope*(eaveX?Math.abs(dx):Math.abs(dz)),p[2]+dz];
@@ -51,16 +59,17 @@ export function roofPresentationParts(shell:DraftShell):Part[]{
   const A=outer(a),B=outer(b);
   quad("skin",a,b,B,A);
   quad("soffit",down(a,.08),down(A,.14),down(B,.14),down(b,.08));
-  quad("fascia",A,B,down(B,.17),down(A,.17));
+  quad("fascia",A,B,down(B,options.fasciaM),down(A,options.fasciaM));
   if(!flat&&(!near(a[1],low)||!near(b[1],low)))continue;
   const nx=near(a[0],b[0])?(near(a[0],minX)?-1:1):0,nz=near(a[2],b[2])?(near(a[2],minZ)?-1:1):0;
   const offset=(p:V,t:number,y:number):V=>[p[0]+nx*t,p[1]-y,p[2]+nz*t];
   // Recessed open gutter trough with a folded outer lip, not a solid box.
-  const i=offset(A,.015,.14),j=offset(B,.015,.14),k=offset(B,.13,.14),l=offset(A,.13,.14);
+  const width=options.gutterWidthM,depth=options.gutterDepthM,lip=.025,top=depth*.30;
+  const i=offset(A,.015,depth),j=offset(B,.015,depth),k=offset(B,width,depth),l=offset(A,width,depth);
   quad("gutter",i,j,k,l);
-  quad("gutter",l,k,offset(B,.13,.055),offset(A,.13,.055));
-  quad("gutter",offset(A,.13,.055),offset(B,.13,.055),offset(B,.115,.055),offset(A,.115,.055));
-  quad("gutter",offset(A,.015,.045),offset(B,.015,.045),j,i);
+  quad("gutter",l,k,offset(B,width,top),offset(A,width,top));
+  quad("gutter",offset(A,width,top),offset(B,width,top),offset(B,width-lip,top),offset(A,width-lip,top));
+  quad("gutter",offset(A,.015,top),offset(B,.015,top),j,i);
  }
  return (Object.keys(result) as Kind[]).filter(kind=>result[kind].length).map(kind=>({kind,vertices:result[kind]}));
 }

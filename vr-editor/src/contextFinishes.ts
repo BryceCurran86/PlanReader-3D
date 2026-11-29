@@ -1,7 +1,7 @@
 import {ITEM_CATALOGUE,getCatalogueItem,catalogueGroupLabel,CATALOGUE_GROUPS} from "./itemCatalogue.ts";
 import type {CatalogueGroup,CatalogueItem,ItemTarget} from "./itemCatalogue.ts";
 import type {ItemHit,PlacedItem,Vector} from "./itemPlacement.ts";
-export type FinishContext={hit:ItemHit;entry?:PlacedItem;worldPoint?:Vector};
+export type FinishContext={hit:ItemHit;entry?:PlacedItem;worldPoint?:Vector;component?:{id:string;label:string;selectionOnly:boolean}};
 const priority:CatalogueGroup[]=["paint","substrates","facades","doors","entry","sliding-doors","windows","tapware","cabinets","lights","electrical","floors","walls","bathroom","skirting","architraves","boards","roofing","window-coverings"];
 export function sameFixtureFamily(a:CatalogueItem,b:CatalogueItem){
  const x=a.visual,y=b.visual;
@@ -9,6 +9,7 @@ export function sameFixtureFamily(a:CatalogueItem,b:CatalogueItem){
 }
 const finishCandidates=ITEM_CATALOGUE.filter(i=>i.visual.kind!=="fixture"&&i.visual.kind!=="design-assembly");
 export function contextGroups(context:FinishContext):CatalogueGroup[]{
+ if(context.component?.selectionOnly)return [];
  const old=context.entry&&getCatalogueItem(context.entry.itemId);
  if(old?.visual.kind==="fixture")return [old.group];
  const t=context.hit.target;
@@ -24,12 +25,13 @@ export function contextChoices(context:FinishContext,group:CatalogueGroup):Catal
 /** Enter the most likely finish immediately, while retaining Back for all groups. */
 export function initialFinishGroup(context:FinishContext):CatalogueGroup|null {
  const groups=contextGroups(context);
- if(context.hit.target==="opening")return null; // retain hardware choices
+ if(context.hit.target==="opening"||(context.hit.target==="wall"&&context.hit.hostId?.startsWith("draft-wall:")))return null; // retain hardware choices
  if(groups.length===1)return groups[0];
  const preferred=preferredFinishGroup(context.hit.target);
  return preferred&&groups.includes(preferred)?preferred:null;
 }
 export function contextTitle(c:FinishContext){
+ if(c.component)return c.component.label;
  const entry=c.entry&&getCatalogueItem(c.entry.itemId);
  return entry?.label??(c.hit.target==="opening"?(c.hit.opening?.door?"Door":"Window"):c.hit.target==="wall"?"Wall finish":c.hit.target==="floor"?"Floor finishes":c.hit.target==="ceiling"?"Ceiling finishes":"Selected "+c.hit.target);
 }
@@ -69,6 +71,7 @@ export function activeContextFinish(context:FinishContext,group:CatalogueGroup|n
 export function contextTargetKey(context:FinishContext|null):string|null{
  if(!context)return null;
  const {hit,entry}=context;
+ if(context.component)return JSON.stringify(["component",context.component.id]);
  return entry?JSON.stringify(["item",entry.id]):JSON.stringify(["host",hit.hostId,hit.target,hit.target==="wall"||hit.target==="opening"?hit.side:1]);
 }
 export type LocalContextTarget={kind:"wall"|"ceiling"|"opening";id:string;openingId?:string};
