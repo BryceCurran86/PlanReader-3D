@@ -506,7 +506,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     };
     function pointerContext() {
       return [interaction.current.mode, build.current.buildState.tool, build.current.buildLevel,
-        itemControls.current.active?.id, construction.current.stage, interaction.current.visibleIds,construction.current.layers,build.current.buildState.walls,build.current.buildState.ceilings,directSelection.current.kind,topEditing(),resize.current.enabled?null:resize.current.projection,connectedRotation] as const;
+        itemControls.current.active?.id, construction.current.stage, [...interaction.current.visibleIds].sort().join("\u0000"),JSON.stringify(construction.current.layers),build.current.buildState.walls,build.current.buildState.ceilings,directSelection.current.kind,topEditing(),resize.current.enabled?null:resize.current.projection,connectedRotation] as const;
     }
     type PointerContext = ReturnType<typeof pointerContext>;
     const samePointerContext = (expected: PointerContext) =>
@@ -1490,6 +1490,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       if (renderer.xr.isPresenting || e.button !== 0 || !e.isPrimary ||
           e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !trackPointer(e)) return;
       reportTool("");
+      camera.updateMatrixWorld(true);
       raycaster.setFromCamera(mouse, camera);
       const resizing = startResize();
       const gesture = resizing ? null : draftGesture();
@@ -1521,6 +1522,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       startPointer = null;
       if (start.gesture || start.resize) controls.enabled = true;
       if (renderer.xr.isPresenting || !samePointerContext(start.context) || !trackPointer(e)) return;
+      camera.updateMatrixWorld(true);
       raycaster.setFromCamera(mouse, camera);
       if (start.resize) {
         resizeDrag(start.resize);
