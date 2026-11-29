@@ -43,9 +43,10 @@ try {
     for(const [name,info] of files){if(name.endsWith(".jpg")){const image=new Image();image.src="/architectural-assets/"+name;await image.decode();decoded.push({name,width:image.naturalWidth,height:image.naturalHeight});}}
     return {count:files.length,decoded};
   });
-  assert.equal(photoFiles.count,7);assert.equal(photoFiles.decoded.length,6);
+  assert.equal(photoFiles.count,13);assert.equal(photoFiles.decoded.length,12);
+  assert.deepEqual(photoFiles.decoded.map(f=>f.name).sort(),["wood-colour.jpg","wood-normal.jpg","wood-rough.jpg","plaster-normal.jpg","plaster-rough.jpg","grass-colour.jpg","tile-colour.jpg","tile-normal.jpg","fabric-colour.jpg","fabric-normal.jpg","concrete-colour.jpg","brick-colour.jpg"].sort(),"Every packaged photographic map must be present and decodable");
   // Verify the real renderer's material loader consumed the photos, not merely that URLs decode.
-  await page.waitForFunction(()=>["wood-colour","wood-normal","wood-rough","plaster-normal","plaster-rough","grass-colour"].every(name=>document.documentElement.getAttribute("data-photo-"+name)==="loaded"),undefined,{timeout:30000});
+  await page.waitForFunction(()=>["wood-colour","wood-normal","wood-rough","plaster-normal","plaster-rough","grass-colour","concrete-colour"].every(name=>document.documentElement.getAttribute("data-photo-"+name)==="loaded"),undefined,{timeout:30000});
   assert.ok(photoFiles.decoded.every(f=>f.width>=512&&f.height>=512),"Photographic maps must decode at useful resolution");
   await page.locator(".build-tools").getByText("Draft walls (7)",{exact:true}).waitFor();
   const selection=page.locator("#selected-draft-object");
