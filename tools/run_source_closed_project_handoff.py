@@ -1370,6 +1370,16 @@ def _generate_project_handoff_locked(
     summary["family_counts"]["opening_area"] = len(
         opening_area_quantities
     )
+    # The original collector may append independently re-proved opening areas
+    # from a second snapshot. Only its typed, re-verifiable proof may select
+    # the existing strict append-only sealing and customer projection path.
+    opening_replay_options = {}
+    if opening_area_quantities and getattr(claim, "opening_area_replay_source_proof", None) is not None:
+        from pb_live_append_only_opening_area_composition import (
+            _verify_original_opening_area_replay_proof,
+        )
+        if _verify_original_opening_area_replay_proof(claim):
+            opening_replay_options = {"source_reproved_append_only": True}
     if opening_area_quantities:
         family_runs.append(
             (
@@ -1378,6 +1388,7 @@ def _generate_project_handoff_locked(
                     claim,
                     workspace_id=int(workspace_id),
                     project_id=project_id,
+                    **opening_replay_options,
                 ),
             )
         )
@@ -1726,6 +1737,7 @@ def _generate_project_handoff_locked(
                 )
             rows = projection(
                 projection_claim, workspace_id=workspace_id, project_id=project_id,
+                **(opening_replay_options if clean_family_group == "core" else {}),
             )
             verified = verify_sealed_customer_output(combined, rows)
             quantity_ids = {quantity.quantity_id for quantity in combined.quantities}
@@ -1939,6 +1951,7 @@ def _generate_project_handoff_locked(
                 summary["full_project_customer_first_gate"] = "OPENING_CUSTOMER_PROJECTION"
                 project_rows.extend(project_live_opening_customer_rows(
                     claim, workspace_id=workspace_id, project_id=project_id,
+                    **opening_replay_options,
                 ))
             if floor_finish_quantities:
                 summary["full_project_customer_first_gate"] = "FLOOR_FINISH_CUSTOMER_UNVERIFIED"
