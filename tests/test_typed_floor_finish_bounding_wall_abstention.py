@@ -651,3 +651,52 @@ def test_followup_noncanonical_documented_area_evidence_is_not_attached(evidence
     areas = SimpleNamespace(records=(record,), status=EvidenceResolutionStatus.CORROBORATED)
     result = enrich_cross_sheet_floor_with_documented_area(floors=floors, room_areas=areas)
     assert result.floors[0] is floor
+
+
+def test_live_cross_sheet_enrichment_requires_per_floor_receipt(monkeypatch):
+    import pb_source_cross_view_floor_correspondence_shadow as correspondence
+    claim = _make_claim(sha="a" * 64, walls=(), room_bounding_ids=())
+    first = replace(claim.canonical_floors[0], metric_area_m2=None, metric_area_quantity_id=None)
+    second = replace(first, canonical_floor_id="floor-2", physical_floor_surface_id="floor-2",
+                     source_room_face_record_id="face-2", room_entity_id="room-2")
+    def area(floor, physical_room_id, evidence_id):
+        ev = SimpleNamespace(
+            evidence_id=evidence_id, status=EvidenceResolutionStatus.CORROBORATED,
+            kind="explicit_room_area", unit="m2", normalized_value=8.64,
+            document_id=floor.document_id, metadata={
+                "room_revision_id": floor.revision_id, "room_snapshot_id": floor.snapshot_id,
+                "source_sha256": floor.source_sha256,
+                "source_room_face_record_id": floor.source_room_face_record_id,
+                "physical_room_id": physical_room_id, "source_dimension_page_id": "2",
+            },
+        )
+        return SimpleNamespace(source_room_face_record_id=floor.source_room_face_record_id,
+                               physical_room_id=physical_room_id, source_dimension_page_id="2",
+                               area_evidence=ev)
+    areas = SimpleNamespace(status=EvidenceResolutionStatus.CORROBORATED,
+                            records=(area(first, "physical-1", "ev-1"), area(second, "physical-2", "ev-2")))
+    floors = SimpleNamespace(floors=(first, second), status=EvidenceResolutionStatus.CORROBORATED,
+                             reason_codes=(), source_pages=(1,))
+    rec = correspondence.SourceCrossViewFloorCorrespondenceRecord(
+        record_id="rec-1", canonical_floor_id=first.canonical_floor_id,
+        physical_room_id="physical-1", source_room_face_record_id=first.source_room_face_record_id,
+        support_page_id="2", target_page_id="1",
+        support_dimension_box_pdf_pts=(0, 0, 10, 10), target_box_pdf_pts=(0, 0, 10, 10),
+        registration_orientation="identity", registration_scale=1.0,
+        registration_translation_pdf_pts=(0, 0), registration_support_pt=100,
+        registration_runner_up_support_pt=0, registration_null_support_pt=0,
+        wall_bounded_on_both_sheets=True, wall_evidence_identical_on_both_sheets=True,
+        side_kinds={}, finish_codes_in_box={}, material_code="FT1",
+        status=EvidenceResolutionStatus.CORROBORATED, reason_codes=(), authority_blockers=(),
+        commercial_projection_allowed=True, takeoff_eligible=True, snapshot_id=first.snapshot_id,
+    )
+    monkeypatch.setattr(correspondence, "get_authenticated_floor_correspondence",
+                        lambda snapshot, record_id: rec if record_id == rec.record_id else None)
+    result = correspondence.enrich_cross_sheet_floor_with_documented_area(
+        floors=floors, room_areas=areas, correspondence_records=(rec,))
+    assert result.floors[0].metric_area_m2 == 8.64
+    assert result.floors[1] is second
+    for receipts in ((), (rec, rec), (replace(rec),)):
+        rejected = correspondence.enrich_cross_sheet_floor_with_documented_area(
+            floors=floors, room_areas=areas, correspondence_records=receipts)
+        assert rejected.floors == (first, second)
