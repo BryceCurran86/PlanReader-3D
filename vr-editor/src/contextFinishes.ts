@@ -1,5 +1,6 @@
 import {ITEM_CATALOGUE,getCatalogueItem,catalogueGroupLabel,CATALOGUE_GROUPS} from "./itemCatalogue.ts";
 import type {CatalogueGroup,CatalogueItem,ItemTarget} from "./itemCatalogue.ts";
+import {cabinetOptions} from "./itemPlacement.ts";
 import type {ItemHit,PlacedItem,Vector} from "./itemPlacement.ts";
 export type FinishContext={hit:ItemHit;entry?:PlacedItem;worldPoint?:Vector;component?:{id:string;label:string;selectionOnly:boolean}};
 const priority:CatalogueGroup[]=["paint","substrates","facades","doors","entry","sliding-doors","windows","tapware","cabinets","lights","electrical","floors","walls","bathroom","skirting","architraves","boards","roofing","window-coverings"];
@@ -25,6 +26,7 @@ export function contextChoices(context:FinishContext,group:CatalogueGroup):Catal
 /** Enter the most likely finish immediately, while retaining Back for all groups. */
 export function initialFinishGroup(context:FinishContext):CatalogueGroup|null {
  const groups=contextGroups(context);
+ if(context.entry&&cabinetOptions(context.entry))return null;
  if(context.hit.target==="opening"||(context.hit.target==="wall"&&context.hit.hostId?.startsWith("draft-wall:")))return null; // retain hardware choices
  if(groups.length===1)return groups[0];
  const preferred=preferredFinishGroup(context.hit.target);
