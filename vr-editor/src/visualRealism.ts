@@ -51,10 +51,10 @@ export function isRenderQuality(v: unknown): v is RenderQuality {
 }
 export function maxRenderPixelRatio(quality: RenderQuality, isXR: boolean): number {
   // Headset compositor controls its own size; don't add an expensive desktop multiplier.
-  return isXR ? 1 : quality === "high" ? 2 : quality==="performance"?1:1.5;
+  return isXR ? 1 : quality === "high" ? 2.5 : quality==="performance"?1:1.75;
 }
 export function shadowMapSize(quality: RenderQuality): number {
-  return quality === "high" ? 2048 : quality==="performance"?512:1024;
+  return quality === "high" ? 4096 : quality==="performance"?512:1024;
 }
 /** Only authentic existing wall faces with stated heights may be lit as surfaces. */
 export function mayRenderWallFace(
