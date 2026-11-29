@@ -141,6 +141,25 @@ export function createObjectDragPreview(scene:THREE.Scene){
     model.traverse(n=>{if(n instanceof THREE.Mesh){for(const m of Array.isArray(n.material)?n.material:[n.material]){m.transparent=true;m.opacity=.65;m.depthWrite=false;}}});
    }
    if(model){model.position.set(x,y-h/2,z);model.rotation.y=rotation;model.scale.set(w/baseSize[0],h/baseSize[1],d/baseSize[2]);models.visible=true;}
+  }else if(o.kind==="opening"){
+   const a=o.wall.openings.find(v=>v.openingId===o.id);if(!a)return;
+   const key="opening|"+o.id+"|"+a.openingKind+"|"+String(a.frameColor);
+   if(key!==modelKey){
+    clearModel();model=new THREE.Group();modelKey=key;models.add(model);
+    const frame=new THREE.MeshStandardMaterial({color:a.frameColor??0xe4e2dc,roughness:.48,transparent:true,opacity:.8,depthWrite:false});
+    const glass=new THREE.MeshStandardMaterial({color:0x9cc5d5,roughness:.12,metalness:.08,transparent:true,opacity:.35,depthWrite:false});
+    const leaf=new THREE.MeshStandardMaterial({color:0xe6e0d5,roughness:.6,transparent:true,opacity:.75,depthWrite:false});
+    const hardware=new THREE.MeshStandardMaterial({color:0x6c747a,metalness:.75,roughness:.25});
+    const unit=new THREE.BoxGeometry(1,1,1);
+    const box=(sx:number,sy:number,sz:number,px:number,py:number,pz:number,m:THREE.Material)=>{const part=new THREE.Mesh(unit,m);part.scale.set(sx,sy,sz);part.position.set(px,py,pz);model!.add(part);};
+    // Unit-size frame/leaf; scaling follows the proposed opening dimensions.
+    const t=.045;
+    for(const side of [-1,1])box(t,1,.95,side*(.5-t/2),0,0,frame);
+    box(1-2*t,t,.95,0,.5-t/2,0,frame);
+    if(a.openingKind==="window"){box(1-2*t,t,.95,0,-.5+t/2,0,frame);box(1-2*t,1-2*t,.12,0,0,0,glass);box(t,1-2*t,.65,0,0,0,frame);box(.12,.025,.85,.06,-.2,0,hardware);}
+    else if(a.openingKind==="door"){box(1-2*t,1-t,.48,0,-t/2,0,leaf);for(const side of [-1,1])box(.11,.018,.35,.34,-.015,side*.38,hardware);}
+   }
+   if(model){model.position.set(x,y,z);model.rotation.y=rotation;model.scale.set(w,h,d);models.visible=true;}
   }else if(o.kind==="roof"){
    const vs=[...(o.shell.surfaces.find(s=>s.kind==="roof")?.vertices??[]),...roofPresentationParts(o.shell,o.settings.roofOptions??DEFAULT_ROOF_OPTIONS).flatMap(p=>p.vertices)];
    const key=JSON.stringify(vs);if(key!==roofKey){roofKey=key;roofGeometry.setAttribute("position",new THREE.Float32BufferAttribute(vs.flat(),3));roofGeometry.computeVertexNormals();roofGeometry.computeBoundingSphere();}
