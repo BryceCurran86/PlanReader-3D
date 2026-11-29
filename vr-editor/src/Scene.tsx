@@ -3,7 +3,6 @@ import {DesktopRenderGovernor,DesktopFrameDemand} from "./visualRealism";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { VRButton } from "three/addons/webxr/VRButton.js";
 import type { EditorObject, SceneManifest } from "./types";
 import { studyColor } from "./finishStudy";
 import { safeDrafts } from "./reviewDraft";
@@ -2021,10 +2020,48 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
 
     // Keep local-floor / bounded-floor optional for the SteamVR OpenXR runtime.
     // The browser remains responsible for opening the immersive session.
-    const vrButton = VRButton.createButton(renderer, {
-      optionalFeatures: ["local-floor", "bounded-floor"],
-    });
+    const vrButton = document.createElement("button");
+    vrButton.id = "VRButton";
+    vrButton.type = "button";
+    Object.assign(vrButton.style, {position:"absolute",bottom:"20px",left:"50%",transform:"translateX(-50%)",padding:"12px 20px",zIndex:"999",background:"#18232c",color:"#fff",border:"1px solid #fff",borderRadius:"6px",cursor:"pointer"});
     vrButton.setAttribute("aria-label", "Enter or exit VR");
+    let vrPending = false, vrSupported = false, vrClosed = false;
+    let requestedSession: XRSession | null = null;
+    const refreshVrButton = () => {
+      if(vrClosed)return;
+      const active = renderer.xr.isPresenting && !!renderer.xr.getSession();
+      vrButton.textContent = vrPending ? "Connecting VR…" : active ? "Exit VR" : vrSupported ? "Enter VR" : "VR unavailable";
+      vrButton.disabled = vrPending || (!active && !vrSupported);
+    };
+    const onVrEnded = () => {requestedSession=null;vrPending=false;refreshVrButton();};
+    renderer.xr.addEventListener("sessionstart", refreshVrButton);
+    renderer.xr.addEventListener("sessionend", onVrEnded);
+    refreshVrButton();
+    const xr = navigator.xr;
+    if(xr)void xr.isSessionSupported("immersive-vr").then(supported=>{vrSupported=supported;refreshVrButton();}).catch(()=>{reportTool("Unable to check headset VR support. Open the secure headset browser URL.");});
+    else vrButton.title="Open this app using HTTPS in a WebXR-compatible headset browser.";
+    vrButton.onclick = async () => {
+      if(vrPending||vrClosed||!xr)return;
+      vrPending=true;refreshVrButton();
+      let session: XRSession | null = null;
+      try {
+        const existing=renderer.xr.getSession();
+        if(existing){await existing.end();return;}
+        session=await xr.requestSession("immersive-vr",{optionalFeatures:["local-floor","bounded-floor"]});
+        if(vrClosed){await session.end();return;}
+        requestedSession=session;
+        session.addEventListener("end",onVrEnded,{once:true});
+        // Local reference space is guaranteed by immersive VR; floor tracking is optional.
+        renderer.xr.setReferenceSpaceType(session.enabledFeatures?.includes("local-floor")?"local-floor":"local");
+        await renderer.xr.setSession(session);
+        if(vrClosed)await session.end().catch(()=>{});
+        else if(!renderer.xr.isPresenting)throw new Error("Headset compositor did not start");
+      } catch(error) {
+        if(session)await session.end().catch(()=>{});
+        requestedSession=null;
+        if(!vrClosed)reportTool("VR connection failed: "+(error instanceof Error?error.message:String(error))+". Tap Enter VR to retry.");
+      } finally {vrPending=false;refreshVrButton();}
+    };
     parent.append(vrButton);
 
     function onResize() {
@@ -2668,6 +2705,11 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
 
     return () => {
       disposed = true;
+      vrClosed=true;vrButton.onclick=null;
+      renderer.xr.removeEventListener("sessionstart",refreshVrButton);
+      renderer.xr.removeEventListener("sessionend",onVrEnded);
+      const closingSession=requestedSession??renderer.xr.getSession();
+      if(closingSession)void closingSession.end().catch(()=>{});
       renderer.setAnimationLoop(null);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener("dragover", dragOver);
