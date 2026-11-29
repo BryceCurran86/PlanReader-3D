@@ -689,7 +689,8 @@ def build_live_floor_finish_area_source_traces(
                 )
                 if len(owners_for_walls) == 1:
                     r_walls = owners_for_walls[0]
-                    b_ids = getattr(r_walls, "canonical_bounding_wall_ids", ()) or getattr(r_walls, "bounding_wall_ids", ())
+                    canonical_ids = getattr(r_walls, "canonical_bounding_wall_ids", ())
+                    b_ids = canonical_ids or getattr(r_walls, "bounding_wall_ids", ())
                     if b_ids:
                         missing_wids = tuple(wid for wid in b_ids if wid not in wall_by_id)
                         if missing_wids:
@@ -705,6 +706,16 @@ def build_live_floor_finish_area_source_traces(
                             or getattr(wall_by_id[wid], "physical_identity_resolved", None) is not True
                         )
                         if unresolved_faces:
+                            # Candidate references have not asserted canonical binding.
+                            # Keep their diagnostics recoverable, but never seal them.
+                            if not canonical_ids and not floor.canonical_bounding_wall_ids:
+                                raise FloorFinishBoundingWallAuthorityIncompleteError(
+                                    f"floor-finish candidate bounding face authority incomplete: {quantity.quantity_id}",
+                                    quantity_id=quantity.quantity_id,
+                                    room_entity_id=floor.room_entity_id,
+                                    missing_bounding_wall_ids=tuple(wid for wid in b_ids if wid not in wall_by_id),
+                                    unresolved_finished_face_wall_ids=unresolved_faces,
+                                )
                             # Existing but contradictory wall evidence is a hard conflict,
                             # not the recoverable missing-wall family abstention.
                             raise SourceClosedRunConflictError(
