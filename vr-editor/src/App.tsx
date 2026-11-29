@@ -1,3 +1,4 @@
+import {subdivideLocalJunctions} from "./wallJunctionSubdivision";
 import {editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPreview } from "./CommandPreview";
@@ -212,7 +213,7 @@ export function App() {
     setDraftState(freshDrafts(result)); setReviewNotes(freshReviewNotes(result));
     setWallMoveState(freshWallMoves(result)); setMoveMode("inspect"); setMoveError(null);
     setTeleportMode(false); setTeleportMessage(null);
-    setPlaced(origin==="starter"?{scene:result,build:starterBuild(result)}:null); setCatalogueSession(origin==="starter"?{scene:result,itemId:null,turn:0,draft:starterFurnishings(result)}:null); setResize(null);
+    if(origin==="starter"){const initial=starterBuild(result),items=starterFurnishings(result);const key=scopeKey(result);let normalized={build:initial,items};for(const level of new Set(initial.walls.map(w=>w.levelId)))normalized=subdivideLocalJunctions(normalized.build,normalized.items,key,level,STARTING_SIZES,()=>newPlacementId("wall"));setPlaced({scene:result,build:{...normalized.build,history:[],future:[]}});setCatalogueSession({scene:result,itemId:null,turn:0,draft:normalized.items});}else{setPlaced(null);setCatalogueSession(null);} setResize(null);
     setShellStore(origin==="starter"?{scene:result,settings:STARTER_SHELL}:null);
     setAddedWallSketch(null); setAddedWallBatchSketches([]); setWallReview(null);
     setSelectedId(null); setClipboardMessage(null); setCaptureStatus(null);
@@ -427,8 +428,22 @@ export function App() {
       setVrDraftStatus(error instanceof Error?error.message:"Could not read local VR draft.");
     }
   }
+  function commitJunctionEdit(next:BuildState):boolean {
+    if(!manifest||!buildLevel||next.walls===buildState.walls)return false;
+    const before=catalogue?.draft??emptyItemDraft(scopeKey(manifest));
+    const result=subdivideLocalJunctions(next,before,scopeKey(manifest),buildLevel,buildSizes,()=>newPlacementId("wall"));
+    if(!result.count)return false;
+    const collect=(draft:ItemDraft,geometry:BuildState)=>currentItemPlacements(draft.items,manifest,[...activeBatchSketches,...geometry.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,geometry.ceilings);
+    const retained=new Set(collect(result.items,result.build).map(p=>p.id));
+    if(collect(before,buildState).some(p=>!retained.has(p.id))||result.items.items.some(p=>!before.items.some(q=>q.id===p.id)&&!retained.has(p.id))){setToolMessage("Junction subdivision rejected: a hosted finish or fitting would be lost.");return true;}
+    const integrated={...result.build,history:next.history};
+    const forward=resizeJournal.current.get(buildState.walls)??new WeakMap();forward.set(integrated.walls,{items:before,otherItems:result.items});resizeJournal.current.set(buildState.walls,forward);
+    const reverse=resizeJournal.current.get(integrated.walls)??new WeakMap();reverse.set(buildState.walls,{items:result.items,otherItems:before});resizeJournal.current.set(integrated.walls,reverse);
+    setPlaced({scene:manifest,build:integrated});changeCatalogue(current=>({...current,draft:result.items}));setLastEdit("draw");setToolMessage(result.count+" wall junction sections created · independent room-facing finishes retained."+(result.blocked?" Some junctions could not be split safely.":""));return true;
+  }
   function applyBuild(action: BuildAction) {
     if (!manifest) return;
+    if(action.kind!=="undo"&&action.kind!=="redo"&&action.kind!=="tool"&&action.kind!=="done"&&commitJunctionEdit(updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes)))return;
     setPlaced(previous => {
       const current = previous?.scene === manifest ? previous.build : EMPTY_BUILD;
       const build = updateBuild(current, action, scopeKey(manifest), buildLevel, buildSizes);
@@ -593,6 +608,7 @@ export function App() {
       if(next===buildState){setToolMessage("Edit rejected: check wall connections, opening sizes or ceiling dimensions.");return;}
       const collect=(geometry:BuildState)=>currentItemPlacements(catalogue?.draft.items??[],manifest,[...activeBatchSketches,...geometry.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,geometry.ceilings);
       const ids=new Set(collect(next).map(p=>p.id));if(collect(buildState).some(p=>!ids.has(p.id))){setToolMessage("Edit would invalidate a hosted fitting. Move it first or use footprint resizing.");return;}
+      if(commitJunctionEdit(next))return;
       setPlaced({scene:manifest,build:next});if(activeItem)enterMode("inspect");setLastEdit("draw");setToolMessage("Building and plan updated.");return;
     }
     if(action.kind==="edit-local-outline"){
@@ -601,6 +617,7 @@ export function App() {
       const collect=(geometry:BuildState)=>currentItemPlacements(catalogue?.draft.items??[],manifest,[...activeBatchSketches,...geometry.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,geometry.ceilings);
       const ids=new Set(collect(next).map(p=>p.id));
       if(collect(buildState).some(p=>!ids.has(p.id))){setToolMessage("Outline edit would invalidate a hosted fitting. Move that fitting first.");return;}
+      if(commitJunctionEdit(next))return;
       setPlaced({scene:manifest,build:next});setLastEdit("draw");setToolMessage("Outline and 3D model updated.");return;
     }
     if(action.kind==="rotate-local-wall"){
