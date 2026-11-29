@@ -351,7 +351,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     sunlight.shadow.mapSize.set(shadowMapSize(visualSettings.current.quality),
       shadowMapSize(visualSettings.current.quality));
     sunlight.shadow.bias = -0.0001;
-    sunlight.shadow.normalBias = 0.03;
+    sunlight.shadow.normalBias = 0.012;
     sunlight.shadow.radius = 2;
     scene.add(sunlight);
     const grid = new THREE.GridHelper(50, 50, 0x72919f, 0x91a9b0);
@@ -2417,8 +2417,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         }
       }
       const outdoor=visualSettings.current.outdoor&&!topEditing();
-      // Keep the presentation horizon neutral; HDR is lighting only, never neighbouring scenery.
-      const photographicSky=false;
+      // Show the packaged photographic environment only in outdoor daylight presentation; plan views remain neutral.
+      const photographicSky=outdoor&&activeMood==="daylight"&&activeQuality!=="performance"&&outdoorHdr!==null;
       environment.update(outdoor,activeMood==="night",lightEye.x,lightEye.z,photographicSky);
       const budget=realismBudget(activeQuality,renderer.xr.isPresenting);
       siteFence.update(visualSettings.current.siteBounds,visualSettings.current.fence,outdoor);
@@ -2469,7 +2469,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         lastDetail = activeDetail;
       }
       scene.background=photographicSky?outdoorHdr:fallbackSky;
-      const desiredEnvironment=budget.detail?(activeMood==="daylight"&&outdoorHdr?outdoorHdr:environmentMap):null;
+      const desiredEnvironment=budget.detail&&activeMood==="daylight"&&outdoorHdr?outdoorHdr:environmentMap;
       if(scene.environment!==desiredEnvironment)scene.environment=desiredEnvironment;
       scene.environmentIntensity=budget.environmentIntensity*(activeMood==="daylight"&&outdoorHdr?0.6:1);
       if (lastQuality !== activeQuality||lastPresenting!==renderer.xr.isPresenting) {
