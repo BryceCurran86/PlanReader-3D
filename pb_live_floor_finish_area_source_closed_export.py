@@ -705,11 +705,10 @@ def build_live_floor_finish_area_source_traces(
                             or getattr(wall_by_id[wid], "physical_identity_resolved", None) is not True
                         )
                         if unresolved_faces:
-                            raise FloorFinishBoundingWallAuthorityIncompleteError(
-                                f"floor-finish bounding wall is not an internal finished face or physical identity is not resolved: {unresolved_faces}",
-                                quantity_id=quantity.quantity_id,
-                                room_entity_id=floor.room_entity_id,
-                                unresolved_finished_face_wall_ids=unresolved_faces,
+                            # Existing but contradictory wall evidence is a hard conflict,
+                            # not the recoverable missing-wall family abstention.
+                            raise SourceClosedRunConflictError(
+                                f"floor-finish bounding wall is not an internal finished face or physical identity is not resolved: {unresolved_faces}"
                             )
             owners = tuple(
                 room for room in claim.canonical_rooms
