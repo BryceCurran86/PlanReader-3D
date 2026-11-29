@@ -579,3 +579,31 @@ def test_family_only_floor_area_projection_error_writes_no_family_file(
     fam_manifest = summary["family_only_verified_outputs"]["floor_area"]
     assert fam_manifest["verified"] is False
     assert "bijection mismatch" in fam_manifest["error"]
+
+
+@pytest.mark.parametrize("role,resolved", [("external_wall", True), ("internal_finished_wall_face", False)])
+def test_mixed_missing_and_contradictory_wall_evidence_is_hard_conflict(role, resolved):
+    wall = SimpleNamespace(canonical_wall_id="wall-present", role=role, physical_identity_resolved=resolved)
+    claim = _make_claim(
+        sha="d" * 64, walls=(wall,),
+        room_bounding_ids=("wall-absent", "wall-present"),
+        canonical_bounding_ids=("wall-absent", "wall-present"),
+    )
+    with pytest.raises(SourceClosedRunConflictError) as exc:
+        build_live_floor_finish_area_source_traces(claim, workspace_id=1, project_id="proj_synth")
+    assert type(exc.value) is SourceClosedRunConflictError
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_duplicate_referenced_wall_identity_is_hard_conflict(reverse):
+    good = SimpleNamespace(canonical_wall_id="wall-duplicate", role="internal_finished_wall_face", physical_identity_resolved=True)
+    bad = SimpleNamespace(canonical_wall_id="wall-duplicate", role="external_wall", physical_identity_resolved=True)
+    walls = (good, bad) if reverse else (bad, good)
+    claim = _make_claim(
+        sha="e" * 64, walls=walls,
+        room_bounding_ids=("wall-duplicate",),
+        canonical_bounding_ids=("wall-duplicate",),
+    )
+    with pytest.raises(SourceClosedRunConflictError, match="duplicate floor-finish bounding wall identity") as exc:
+        build_live_floor_finish_area_source_traces(claim, workspace_id=1, project_id="proj_synth")
+    assert type(exc.value) is SourceClosedRunConflictError
