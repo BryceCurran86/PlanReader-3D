@@ -231,12 +231,12 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       softBox(w*.94,h*.20,d*.9,0,h*.17,0);
       softBox(w*.94,h*.57,d*.18,0,h*.67,-d*.39);
       for(let i=0;i<3;i++){const x=(i-1)*w*.28;softBox(w*.27,h*.19,d*.68,x,h*.40,d*.04);softBox(w*.27,h*.35,d*.13,x,h*.65,-d*.27);}
-      for(const sign of [-1,1]){softBox(w*.105,h*.43,d*.91,sign*w*.447,h*.48,0);for(const z of [-1,1])box(.045,.11,.045,sign*w*.43,.055,z*d*.39,detail);}
+      for(const sign of [-1,1]){const cushion=softBox(w*.16,h*.28,d*.14,sign*w*.29,h*.58,-d*.15);cushion.rotation.z=sign*.16;cushion.name="Scatter cushion";softBox(w*.105,h*.43,d*.91,sign*w*.447,h*.48,0);for(const z of [-1,1])box(.045,.11,.045,sign*w*.43,.055,z*d*.39,detail);}
       break;
     case "bed":
-      box(w,h*.26,d,0,h*.19,0,detail);
+      softBox(w,h*.26,d,0,h*.19,0,detail);
       softBox(w*.98,h*.27,d*.98,0,h*.45,0,white);
-      softBox(w*.98,h*.075,d*.71,0,h*.62,d*.14);
+      softBox(w*.98,h*.075,d*.71,0,h*.62,d*.14);softBox(w*.96,h*.045,d*.22,0,h*.665,d*.34).name="Folded bed throw";
       softBox(w,h*.8,.07,0,h*.60,-d*.48);
       for(const sign of [-1,1])oval(w*.41,.12,d*.22,sign*w*.25,h*.65,-d*.30,white);
       break;
@@ -248,7 +248,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
     case "cabinet":
     case "bench":
       const plinth=box(w*.91,h*.085,d*.80,0,h*.0425,-d*.06,detail);plinth.name="Recessed cabinet plinth";
-      const carcass=box(w,h*.87,d*.91,0,h*.52,-d*.035);carcass.name="Cabinet carcass";
+      const carcass=softBox(w,h*.87,d*.91,0,h*.52,-d*.035);carcass.name="Cabinet carcass";
       const topMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.topColor,roughness:.48}):h<1.3?white:body;
       const frontMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.frontColor,roughness:.55}):body;
       const hardware=cabinet?new THREE.MeshStandardMaterial({color:cabinet.handleColor,roughness:.34,metalness:.65}):detail;
