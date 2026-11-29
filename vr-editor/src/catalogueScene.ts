@@ -351,11 +351,11 @@ export function createCatalogueScene(scene: THREE.Scene) {
           node.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(up, placement.turn * Math.PI / 2));
         }
       } else {
-        const { group, worktop } = createCatalogueFixture(visual, host.target,placement.cabinet);
+        const { group, worktop } = createCatalogueFixture(visual.kind==="fixture"&&placement.fixtureSize?{...visual,...placement.fixtureSize}:visual, host.target,placement.cabinet);
         group.position.set(...placement.point).addScaledVector(normal, 0.001);
         const useUp = host.target === "floor" || host.target === "worktop";
         group.quaternion.setFromUnitVectors(useUp ? up : front, normal);
-        group.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(useUp ? up : front, placement.turn * Math.PI / 2));
+        group.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(useUp ? up : front, (placement.rotationDeg??placement.turn*90)*Math.PI/180));
         if (worktop) addHost({ id: worktopId(placement.id), target: "worktop", mesh: worktop });
         node = group;
       }
