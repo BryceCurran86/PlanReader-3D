@@ -18,7 +18,7 @@ export function createIndependentSlabs(scene:THREE.Scene){
  let previous:readonly IndependentSlab[]|null=null,priorLevel="";
  function clear(){for(const child of [...group.children]){group.remove(child);if(child instanceof THREE.Mesh)child.geometry.dispose();}}
  function update(slabs:readonly IndependentSlab[],level:string){if(previous===slabs&&priorLevel===level)return;previous=slabs;priorLevel=level;clear();
- for(const s of slabs){if(!validSlab(s)||(level!=="all"&&s.levelId!==level))continue;const t=s.thicknessMm/1000,m=new THREE.Mesh(new THREE.BoxGeometry(s.widthM,t,s.depthM),material);m.position.set(s.x+s.widthM/2,s.topM-t/2,s.z+s.depthM/2);m.name=s.kind+" slab";m.receiveShadow=true;group.add(m);}
+ for(const s of slabs){if(!validSlab(s)||(level!=="all"&&s.levelId!==level))continue;const t=s.thicknessMm/1000,m=new THREE.Mesh(new THREE.BoxGeometry(s.widthM,t,s.depthM),material);m.position.set(s.x+s.widthM/2,s.topM-t/2,s.z+s.depthM/2);m.name=s.kind+" slab";m.userData.slabId=s.id;m.receiveShadow=true;group.add(m);}
  }
- return {update,dispose(){clear();material.dispose();scene.remove(group);}};
+ return {update,pick(ray:THREE.Raycaster){const hit=ray.intersectObjects(group.children,false)[0];return hit?{id:String(hit.object.userData.slabId),distance:hit.distance}:null;},dispose(){clear();material.dispose();scene.remove(group);}};
 }
