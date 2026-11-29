@@ -6,7 +6,9 @@ import type {IndependentSlab} from "./independentSlabs.ts";
 import {getCatalogueItem} from "./itemCatalogue.ts";
 import type {PlacedWall} from "./buildPlacement.ts";
 import type {DraftShell,ShellSettings} from "./connectedDraftShell.ts";
-import {DEFAULT_ROOF_OPTIONS} from "./roofPresentation.ts";
+import {validSlab} from "./independentSlabs.ts";
+import {validFixtureSize,validCabinetOptions} from "./itemPlacement.ts";
+import {DEFAULT_ROOF_OPTIONS,validRoofOptions} from "./roofPresentation.ts";
 import {exactDraftOpening} from "./vrDraftGeometry.ts";
 export type ObjectTarget={kind:"roof";shell:DraftShell;settings:ShellSettings}|{kind:"item";entry:PlacedItem}|{kind:"slab";slab:IndependentSlab}|{kind:"opening";wall:PlacedWall;id:string};
 type Axis="MOVE"|"WIDTH"|"DEPTH"|"HEIGHT"|"ROTATE"|"THICKNESS"|"SILL"|"PITCH"|"OVERHANG"|"FASCIA"|"GUTTER WIDTH"|"GUTTER DEPTH";
@@ -58,4 +60,55 @@ export function createObjectEditHandles(scene:THREE.Scene){
  const root=new THREE.Group();scene.add(root);const tags=Object.keys(colors).map(axis=>({axis:axis as Axis,...createEditTag(axis,colors[axis as Axis])}));
  for(const t of tags){root.add(t.sprite);t.sprite.visible=false;}
  return {update(target:ObjectTarget|null){const points=target?objectTags(target):[];for(const t of tags){const p=points.find(p=>p.axis===t.axis);t.sprite.visible=!!p;if(p)t.sprite.position.copy(p.point);}},dispose(){scene.remove(root);tags.forEach(t=>t.dispose());}};
+}
+
+/** Geometry-only preview, never changes the saved design. Host collision
+ * and retention checks still run on release in the existing edit reducers. */
+export function objectPreview(d:ObjectDrag,delta:THREE.Vector3):{target:ObjectTarget;valid:boolean;label:string}{
+ const o=d.target,axis=d.tag.axis,amount=delta.dot(d.tag.direction),mm=(v:number)=>Math.round(v*1000),round=(v:number)=>mm(v)/1000;
+ if(o.kind==="opening"){
+  const wall=openingHandleEdit(d,delta);
+  const opening=wall?.openings.find(x=>x.openingId===o.id);
+  return {target:wall?{...o,wall}:o,valid:!!wall,label:opening?axis+" "+mm(axis==="MOVE"?opening.offsetM:axis==="WIDTH"?opening.widthM:axis==="HEIGHT"?opening.heightM:opening.sillHeightM)+" mm":"Outside opening limits"};
+ }
+ if(o.kind==="slab"){
+  const s=o.slab,next=axis==="MOVE"?{...s,x:round(s.x+delta.x),z:round(s.z+delta.z)}:axis==="WIDTH"?{...s,widthM:round(s.widthM+amount)}:axis==="DEPTH"?{...s,depthM:round(s.depthM+amount)}:{...s,thicknessMm:Math.round(s.thicknessMm+amount*1000)};
+  return {target:{...o,slab:next},valid:validSlab(next),label:axis+" "+(axis==="MOVE"?mm(Math.hypot(delta.x,delta.z)):axis==="WIDTH"?mm(next.widthM):axis==="DEPTH"?mm(next.depthM):next.thicknessMm)+" mm"};
+ }
+ if(o.kind==="roof"){
+  const current=o.settings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS;
+  if(axis==="PITCH"){const pitchDeg=Math.max(5,Math.min(60,current.pitchDeg+amount*20));return {target:{...o,settings:{...current,pitchDeg}},valid:current.roof==="gable",label:"PITCH "+pitchDeg.toFixed(1)+"°"};}
+  const key=axis==="OVERHANG"?"overhangM":axis==="FASCIA"?"fasciaM":axis==="GUTTER WIDTH"?"gutterWidthM":"gutterDepthM";
+  const next={...options,[key]:round(options[key]+amount*(axis==="FASCIA"||axis==="GUTTER DEPTH"?-1:1))};
+  return {target:{...o,settings:{...current,roofOptions:next}},valid:validRoofOptions(next),label:axis+" "+mm(next[key])+" mm"};
+ }
+ const e=o.entry,c=cabinetOptions(e),v=getCatalogueItem(e.itemId)?.visual;
+ if(v?.kind!=="fixture")return {target:o,valid:false,label:"Unsupported fitting"};
+ if(axis==="MOVE")return {target:{...o,entry:{...e,point:[e.point[0]+delta.x,e.point[1],e.point[2]+delta.z]}},valid:true,label:"MOVE "+mm(Math.hypot(delta.x,delta.z))+" mm"};
+ if(axis==="ROTATE"){
+  const x=d.tag.point.x-e.point[0],z=d.tag.point.z-e.point[2],angle=Math.atan2(z+delta.z,x+delta.x)-Math.atan2(z,x);
+  const rotationDeg=(e.rotationDeg??e.turn*90)-angle*180/Math.PI;
+  return {target:{...o,entry:{...e,rotationDeg}},valid:Number.isFinite(rotationDeg),label:"ROTATE "+((rotationDeg%360+360)%360).toFixed(1)+"°"};
+ }
+ const size=c??e.fixtureSize??{widthM:v.widthM,heightM:v.heightM,depthM:v.depthM};
+ const key=axis==="WIDTH"?"widthM":axis==="DEPTH"?"depthM":"heightM";
+ if(c){const cabinet={...c,[key]:round(c[key]+amount)};return {target:{...o,entry:{...e,cabinet}},valid:validCabinetOptions(cabinet),label:axis+" "+mm(cabinet[key])+" mm"};}
+ const fixtureSize={...size,[key]:round(size[key]+amount)};
+ return {target:{...o,entry:{...e,fixtureSize}},valid:validFixtureSize(fixtureSize),label:axis+" "+mm(fixtureSize[key])+" mm"};
+}
+/** Reusable wireframe envelope. No scene/model mutations and no per-frame mesh allocation. */
+export function createObjectDragPreview(scene:THREE.Scene){
+ const geometry=new THREE.EdgesGeometry(new THREE.BoxGeometry(1,1,1));
+ const material=new THREE.LineBasicMaterial({color:0x35e5d2,depthTest:false,transparent:true,opacity:.9});
+ const outline=new THREE.LineSegments(geometry,material);outline.visible=false;outline.renderOrder=21;scene.add(outline);
+ return {update(o:ObjectTarget|null,valid=true){
+  outline.visible=false;if(!o)return;
+  let x=0,y=0,z=0,w=0,h=0,d=0,rotation=0;
+  if(o.kind==="item"){const e=o.entry,v=getCatalogueItem(e.itemId)?.visual;if(v?.kind!=="fixture")return;const s=cabinetOptions(e)??e.fixtureSize??v;w=s.widthM;h=s.heightM;d=s.depthM;[x,y,z]=e.point;y+=h/2;rotation=(e.rotationDeg??e.turn*90)*Math.PI/180;}
+  else if(o.kind==="slab"){const s=o.slab;w=s.widthM;h=s.thicknessMm/1000;d=s.depthM;x=s.x+w/2;y=s.topM-h/2;z=s.z+d/2;}
+  else if(o.kind==="opening"){const a=o.wall.openings.find(v=>v.openingId===o.id);if(!a)return;const dx=o.wall.end[0]-o.wall.start[0],dz=o.wall.end[1]-o.wall.start[1],len=Math.hypot(dx,dz);if(!len)return;w=a.widthM;h=a.heightM;d=.08;x=o.wall.start[0]+dx/len*(a.offsetM+w/2);z=o.wall.start[1]+dz/len*(a.offsetM+w/2);y=a.sillHeightM+h/2;rotation=-Math.atan2(dz,dx);}
+  else{const vertices=o.shell.surfaces.find(s=>s.kind==="roof")?.vertices;if(!vertices?.length)return;const box=new THREE.Box3().setFromPoints(vertices.map(p=>new THREE.Vector3(...p))),center=box.getCenter(new THREE.Vector3()),size=box.getSize(new THREE.Vector3()),overhang=o.settings.roofOptions?.overhangM??DEFAULT_ROOF_OPTIONS.overhangM;[x,y,z]=center.toArray();w=size.x+2*overhang;d=size.z+2*overhang;h=Math.max(.05,size.y);}
+  if(![x,y,z,w,h,d,rotation].every(Number.isFinite))return;
+  outline.position.set(x,y,z);outline.scale.set(Math.max(.01,w),Math.max(.01,h),Math.max(.01,d));outline.rotation.y=rotation;material.color.setHex(valid?0x35e5d2:0xff6559);outline.visible=true;
+ },dispose(){scene.remove(outline);geometry.dispose();material.dispose();}};
 }
