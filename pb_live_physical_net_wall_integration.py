@@ -1272,6 +1272,7 @@ def _collect_live_physical_net_wall_claim(
                     canonical_floors = enrich_cross_sheet_floor_with_documented_area(
                         floors=canonical_floors,
                         room_areas=cross_view_area,
+                        correspondence_records=correspondence_records,
                     )
                 else:
                     correspondence_status = "correspondence_empty"
