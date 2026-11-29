@@ -39,9 +39,17 @@ test("immersive fitting palette exposes direct edits without replacing finish co
  assert.equal(edits.length,6);assert.ok(edits.every(b=>b.action.action.id==="cab"&&b.y+b.h<=layout.height));
  assert.ok(layout.buttons.some(b=>b.action.area==="finish"&&b.action.action==="apply"));
  const cabinetLayout=buildMenuLayout(build,"ground",EMPTY_ITEM_BROWSER,undefined,false,0,"","finished",false,undefined,undefined,{finishContext:{entry,hit:entry},finishGroup:null});
- assert.equal(cabinetLayout.buttons.filter(b=>b.action.area==="items"&&b.action.action.kind==="edit-fixture").length,6);
- assert.ok(cabinetLayout.buttons.some(b=>b.action.area==="items"&&b.action.action.kind==="edit-cabinet"));
+ assert.equal(cabinetLayout.buttons.filter(b=>b.action.area==="cabinet-page").length,4);
  assert.ok(cabinetLayout.buttons.some(b=>b.action.area==="finish"&&b.action.action==="group"));
+ assert.ok(cabinetLayout.buttons.some(b=>b.action.area==="context-edit"&&b.action.action==="remove"));
+ for(const page of ["dimensions","movement","fronts","finishes"]){
+  const layout=buildMenuLayout(build,"ground",EMPTY_ITEM_BROWSER,undefined,false,0,"","finished",false,undefined,undefined,{finishContext:{entry,hit:entry},finishGroup:null,cabinetPage:page});
+  const edits=layout.buttons.filter(b=>b.action.area==="items"&&b.action.action.kind===(page==="movement"?"edit-fixture":"edit-cabinet"));
+  assert.equal(edits.length,6);assert.ok(edits.every(b=>b.action.action.id==="cab"));
+  assert.ok(layout.buttons.some(b=>b.action.area==="cabinet-page"&&b.action.page==="home"));
+  assert.ok(layout.buttons.some(b=>b.action.area==="finish"&&b.action.action==="close"));
+  assert.ok(layout.height<=450&&layout.buttons.every(b=>b.y+b.h<=layout.height&&b.x+b.w<=layout.width));
+ }
 });
 
 test("trigger drag moves the selected fitting to a snapped destination, rejects stale grabs",()=>{
@@ -51,4 +59,16 @@ test("trigger drag moves the selected fitting to a snapped destination, rejects 
  assert.equal(editLocalFloorFixture(moved,key,"cab","move-to",build.walls,undefined,{from:entry.point,to:[4,2.5]}).draft,moved);
  assert.equal(editLocalFloorFixture(d,key,"cab","move-to",build.walls,undefined,{from:entry.point,to:[-1,2]}).draft,d);
  assert.equal(editLocalFloorFixture(d,key,"cab","move-to",build.walls,undefined,{from:entry.point,to:[NaN,2]}).draft,d);
+});
+
+// Integration wiring guard: explicit actions and external changes must both refresh the XR menu.
+test("XR toolbox retains action invalidation and bounded external refresh",async()=>{
+ const {readFile}=await import("node:fs/promises");
+ const source=await readFile(new URL("../src/Scene.tsx",import.meta.url),"utf8");
+ const activate=source.slice(source.indexOf("function activateMenu("),source.indexOf("function activateDisplayedMenu("));
+ assert.match(activate,/displayedMenuLayout=null;cachedMenu=null/);
+ const refresh=source.slice(source.indexOf("// Cache the menu model"),source.indexOf("const layout=toolsOpen?cachedMenu:null"));
+ for(const key of ["finishContext","finishGroup","finishPage","cabinetPage","selectedDraftId","itemBrowser"])assert.ok(refresh.includes(key),key);
+ assert.match(refresh,/now-lastMenuLayoutTime>=100/);
+ assert.match(refresh,/cachedMenu=menuLayout\(prompt\)/);
 });

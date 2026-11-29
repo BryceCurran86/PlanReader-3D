@@ -32,7 +32,9 @@ export type ItemAction =
   | { kind: "undo" | "redo" | "done" | "rotate" };
 type BrowseAction = { kind: "toggle" } | { kind: "groups" } | { kind: "category" | "page" | "group-page"; step: number }
   | { kind: "choose-group"; index: number };
+export type CabinetPage="home"|"dimensions"|"movement"|"fronts"|"finishes";
 export type MenuAction =
+  | {area:"cabinet-page";page:CabinetPage}
   | {area:"opening-component";frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted";hardware?:DoorHardwareFinish}
   | {area:"roof-edit";roof?:ShellSettings["roof"];pitch?:number;field?:"overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM";delta?:number;material?:RoofMaterial;color?:number}
   | {area:"context-edit";action:"wall"|"opening"|"move"|"stretch"|"slab"|"remove"|"install-door"|"install-window"|"split-wall"}
@@ -72,6 +74,7 @@ export type MenuLayout = { title: string; width: number; height: number;
 export type NumericDraftField = "angle" | "length" | "height" | "x" | "z" |
   "opening-offset" | "opening-width" | "opening-height" | "opening-sill";
 export type QuestMenuState = {
+  cabinetPage?:CabinetPage;
   shellSettings?:ShellSettings;
   fenceTools?:boolean;fence?:FenceSettings;hasSite?:boolean;
   simpleHome?:boolean;outdoor?:boolean;quality?:"performance"|"balanced"|"high";finishContext?:FinishContext|null;finishGroup?:CatalogueGroup|null;finishPage?:number;activeFinishId?:string;hoverContext?:boolean;slabMm?:number;slabTools?:boolean;
@@ -161,20 +164,26 @@ export function buildMenuLayout(
     }
     const cabinet=c.entry&&cabinetOptions(c.entry);
     if(cabinet&&c.entry&&!group){
-      const id=c.entry.id;let y=88;
-      const edit=(label:string,patch:Partial<import("./itemPlacement.ts").CabinetOptions>,x:number,row:number)=>add(label,x,row,440,64,items({kind:"edit-cabinet",id,patch}));
-      for(const field of ["widthM","heightM","depthM"] as const){edit(field.slice(0,-1)+" −50 mm ("+Math.round(cabinet[field]*1000)+")",{[field]:cabinet[field]-.05},24,y);edit(field.slice(0,-1)+" +50 mm",{[field]:cabinet[field]+.05},484,y);y+=74;}
-      edit("Flat front",{front:"flat"},24,y);edit("Shaker front",{front:"shaker"},484,y);y+=74;
-      edit("Fluted front",{front:"fluted"},24,y);edit("Handleless",{handle:"none"},484,y);y+=74;
-      edit("Bar handle",{handle:"bar"},24,y);edit("Knob",{handle:"knob"},484,y);y+=74;
-      edit("White front",{frontColor:0xeeeae0},24,y);edit("Oak tone front",{frontColor:0xad8965},484,y);y+=74;
-      edit("Black hardware",{handleColor:0x252525},24,y);edit("Brass hardware",{handleColor:0xb99b63},484,y);y+=74;
-      edit("White benchtop",{topColor:0xf0ece2},24,y);edit("Dark benchtop",{topColor:0x424447},484,y);y+=74;
-      const moves:[string,FixtureEdit][]=[["Rotate 90°","rotate"],["X −100","left"],["X +100","right"],["Z −100","forward"],["Z +100","back"],["Duplicate","duplicate"]];
-      moves.forEach(([label,edit],i)=>add(label,24+(i%2)*460,y+Math.floor(i/2)*74,440,64,items({kind:"edit-fixture",id,edit})));y+=222;
-      const finish=contextGroups(c)[0];if(finish){add("Catalogue finishes",24,y,440,64,{area:"finish",action:"group",group:finish});}
-      add("Close",484,y,440,64,{area:"finish",action:"close"});
-      return {buttons,title:contextTitle(c),width:936,height:y+100,note:"Edit this cabinet independently. Resize is checked against walls and fittings."};
+      const id=c.entry.id,page=quest.cabinetPage??"home";let y=88;
+      const edit=(label:string,patch:Partial<import("./itemPlacement.ts").CabinetOptions>,i:number)=>add(label,24+(i%2)*460,88+Math.floor(i/2)*84,440,74,items({kind:"edit-cabinet",id,patch}));
+      const moves:[string,FixtureEdit][]=[["Rotate 90°","rotate"],["Left 100 mm","left"],["Right 100 mm","right"],["Forward 100 mm","forward"],["Back 100 mm","back"],["Duplicate","duplicate"]];
+      if(page==="home"){
+        const pages:[string,CabinetPage][]=[["Dimensions","dimensions"],["Move / rotate","movement"],["Doors / handles","fronts"],["Colours / benchtop","finishes"]];
+        pages.forEach(([label,page],i)=>add(label,24+(i%2)*460,88+Math.floor(i/2)*84,440,74,{area:"cabinet-page",page}));
+        const finish=contextGroups(c)[0];if(finish)add("Catalogue finishes",24,256,440,74,{area:"finish",action:"group",group:finish});
+        add("Remove selection",484,256,440,74,{area:"context-edit",action:"remove"});y=342;
+      }else if(page==="dimensions"){
+        (["widthM","heightM","depthM"] as const).forEach((field,i)=>{const label=field.slice(0,-1);edit(label+" −50 ("+Math.round(cabinet[field]*1000)+" mm)",{[field]:cabinet[field]-.05},i*2);edit(label+" +50 mm",{[field]:cabinet[field]+.05},i*2+1);});y=342;
+      }else if(page==="movement"){
+        moves.forEach(([label,edit],i)=>add(label,24+(i%2)*460,88+Math.floor(i/2)*84,440,74,items({kind:"edit-fixture",id,edit})));y=342;
+      }else if(page==="fronts"){
+        edit("Flat front",{front:"flat"},0);edit("Shaker front",{front:"shaker"},1);edit("Fluted front",{front:"fluted"},2);edit("Handleless",{handle:"none"},3);edit("Bar handle",{handle:"bar"},4);edit("Knob",{handle:"knob"},5);y=342;
+      }else{
+        edit("White front",{frontColor:0xeeeae0},0);edit("Oak tone front",{frontColor:0xad8965},1);edit("Black hardware",{handleColor:0x252525},2);edit("Brass hardware",{handleColor:0xb99b63},3);edit("White benchtop",{topColor:0xf0ece2},4);edit("Dark benchtop",{topColor:0x424447},5);y=342;
+      }
+      if(page!=="home")add("Back to cabinet",24,y,440,68,{area:"cabinet-page",page:"home"});
+      add("Close",484,y,440,68,{area:"finish",action:"close"});
+      return {buttons,title:contextTitle(c)+" · "+page,width:936,height:444,note:"Edit only this cabinet. Resize is checked against walls and fittings."};
     }
     const groups=contextGroups(c);
     const page=Math.max(0,quest.finishPage??0);
