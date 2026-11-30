@@ -609,10 +609,17 @@ def _collect_dark_painted_source_wall_strips(
             continue
         if not math.isfinite(fill_opacity) or fill_opacity < 0.995:
             continue
-        for item in row.get("items", ()):
+        items = row.get("items", ())
+        rectangles = []
+        for item in items:
             bounds = _rect_of_item(item)
-            if bounds is None:
-                continue
+            if bounds is not None:
+                rectangles.append(bounds)
+        if not rectangles:
+            polygon = _polygon_of_closed_line_path(items)
+            if polygon is not None and polygon.equals(box(*polygon.bounds)):
+                rectangles.append(polygon.bounds)
+        for bounds in rectangles:
             x0, y0, x1, y1 = bounds
             if not all(math.isfinite(v) for v in bounds):
                 continue
