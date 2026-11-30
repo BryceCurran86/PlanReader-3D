@@ -191,7 +191,7 @@ export function buildMenuLayout(
     const page=Math.max(0,quest.finishPage??0);
     const target=localContextTarget(c),localWall=target&&build.walls.find(w=>w.proposalId===target.id&&w.levelId===levelId),localCeiling=target&&build.ceilings.find(w=>w.proposalId===target.id&&w.levelId===levelId);
     const editRows:{label:string;action:MenuAction}[]=[];
-    if(!c.entry&&!c.component&&(localWall||localCeiling||c.hit.hostId.startsWith("draft-floor:")||c.hit.hostId.startsWith("draft-room-floor:")))editRows.push({label:"Return to original finishes",action:{area:"context-edit",action:"restore-surface"}});
+    if(!c.entry&&!c.component&&(localWall||localCeiling||c.hit.hostId?.startsWith("draft-floor:")||c.hit.hostId?.startsWith("draft-room-floor:")))editRows.push({label:"Return to original finishes",action:{area:"context-edit",action:"restore-surface"}});
     if(target?.kind==="wall"&&localWall)editRows.push({label:"Edit geometry · move / size",action:{area:"context-edit",action:"wall"}},{label:"Install door",action:{area:"context-edit",action:"install-door"}},{label:"Install window",action:{area:"context-edit",action:"install-window"}},{label:"Split at selected point",action:{area:"context-edit",action:"split-wall"}});
     if(target?.kind==="opening"&&localWall?.openings.some(o=>o.openingId===target.openingId))editRows.push({label:"Edit frame / opening",action:{area:"context-edit",action:"opening"}});
     if(target?.kind==="ceiling"&&localCeiling)editRows.push({label:"Move ceiling",action:{area:"context-edit",action:"move"}},{label:"Stretch ceiling",action:{area:"context-edit",action:"stretch"}});
