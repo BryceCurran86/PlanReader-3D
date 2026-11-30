@@ -92,6 +92,42 @@ def _legend(
     )
 
 
+@pytest.mark.parametrize("point", [(100, 50), (100, 0), (100, 100)])
+def test_epoxy_label_on_shared_boundary_has_no_room_owner(point):
+    rooms = (_room("left", _rect(0, 0, 100, 100)), _room("right", _rect(100, 0, 200, 100)))
+    for ordered in (rooms, rooms[::-1]):
+        report = gee.link_green_exclusions_and_epoxy_labels(
+            rooms=ordered, green_witnesses=(),
+            label_observations=(_obs("epoxy", "epoxy floor", point),),
+        )
+        assert all(not r.epoxy_label_observation_ids for r in report.room_records)
+        assert all(r.classification == gee.CLASS_UNLINKED for r in report.room_records)
+
+
+def test_epoxy_label_inside_concave_room_keeps_its_source_owner():
+    room = _room("room", ((0, 0), (100, 0), (100, 40), (40, 40), (40, 100), (0, 100)))
+    report = gee.link_green_exclusions_and_epoxy_labels(
+        rooms=(room,), green_witnesses=(),
+        label_observations=(_obs("inside", "epoxy floor", (20, 80)), _obs("notch", "by others", (80, 80))),
+    )
+    record, = report.room_records
+    assert record.classification == gee.CLASS_EPOXY_LABEL_ONLY
+    assert record.epoxy_label_observation_ids == ("inside",)
+    assert record.exclusion_label_observation_ids == ()
+    assert not record.customer_write_allowed
+
+
+def test_self_touching_room_polygon_cannot_own_an_epoxy_label():
+    room = _room("room", ((0, 0), (100, 0), (100, 100), (50, 100), (50, 0), (25, 25), (0, 100)))
+    report = gee.link_green_exclusions_and_epoxy_labels(
+        rooms=(room,), green_witnesses=(),
+        label_observations=(_obs("epoxy", "epoxy floor", (75, 50)),),
+    )
+    record, = report.room_records
+    assert record.status is EvidenceResolutionStatus.ABSTAINED
+    assert record.reason_codes == ("invalid_or_degenerate_room_polygon",)
+
+
 def test_links_green_hatch_coldroom_exclusion_and_epoxy_legend_codes_read_only() -> None:
     rooms = [
         _room("floor-cold", _rect(0, 0, 100, 100)),

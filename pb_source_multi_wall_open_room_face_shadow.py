@@ -208,7 +208,7 @@ def compose_multi_wall_open_room_face_shadow(
             room_label=clean_label,
             reasons=("room_face_interior_boundaries_unrepresented",),
         )
-    boundary = chosen.exterior
+    boundary = chosen.normalize().exterior
     perim = float(boundary.length)
     if perim <= 0.0:
         return _abstain(
@@ -261,7 +261,6 @@ def compose_multi_wall_open_room_face_shadow(
         "source_sha256": source_sha256,
         "page_id": page_id,
         "viewport_id": viewport_id,
-        "room_label": clean_label,
         "coords": coords,
         "walls": sorted(set(contrib_walls)),
         "thresholds": sorted(set(contrib_thresh)),

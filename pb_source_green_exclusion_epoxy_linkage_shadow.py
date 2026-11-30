@@ -19,10 +19,11 @@ import math
 import re
 from typing import Sequence
 
+from shapely.geometry import Point as GeometryPoint, Polygon
+
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
 from pb_source_green_hatch_room_exclusion import (
     SourceGreenHatchRoomWitness,
-    _inside,
     _source_polygon_is_simple,
 )
 
@@ -191,7 +192,7 @@ def _valid_polygon(poly: Sequence[Point]) -> bool:
         pts = tuple(_req_pt(p, "polygon_pt") for p in poly)
     except ValueError:
         return False
-    return _source_polygon_is_simple(pts)
+    return _source_polygon_is_simple(pts) and Polygon(pts).is_valid
 
 
 def link_green_exclusions_and_epoxy_labels(
@@ -244,12 +245,17 @@ def link_green_exclusions_and_epoxy_labels(
         key=lambda r: (r.document_id, r.revision_id, r.source_sha256, r.page_id, r.viewport_id, r.canonical_floor_id),
     )
     valid_poly = {r.canonical_floor_id: _valid_polygon(r.polygon_pdf_pts) for r in ordered_rooms}
+    room_polygons = {
+        r.canonical_floor_id: Polygon(r.polygon_pdf_pts)
+        for r in ordered_rooms if valid_poly[r.canonical_floor_id]
+    }
 
     # Map each label observation to all valid containing rooms in the exact same
     # (doc, rev, sha, page_id, viewport_id). Labels inside >1 overlapping room fail closed.
     obs_by_room: dict[str, list[FloorFinishLabelObservation]] = {r.canonical_floor_id: [] for r in ordered_rooms}
     overlapping_rooms: set[str] = set()
     for obs in sorted(label_observations, key=lambda o: o.observation_id):
+        anchor = GeometryPoint(obs.anchor_pt_pdf_pts)
         hits = [
             r for r in ordered_rooms
             if valid_poly[r.canonical_floor_id]
@@ -258,7 +264,7 @@ def link_green_exclusions_and_epoxy_labels(
             and r.source_sha256 == obs.source_sha256
             and r.page_id == obs.page_id
             and r.viewport_id == obs.viewport_id
-            and _inside(obs.anchor_pt_pdf_pts[0], obs.anchor_pt_pdf_pts[1], r.polygon_pdf_pts)
+            and room_polygons[r.canonical_floor_id].contains(anchor)
         ]
         if len(hits) > 1:
             for r in hits:

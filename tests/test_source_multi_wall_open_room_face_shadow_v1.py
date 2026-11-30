@@ -203,3 +203,45 @@ def test_room_with_inner_boundary_abstains_until_holes_are_represented():
     assert result.area_pts2 is None
     assert result.polygon_pdf_pts == ()
     assert result.reason_codes == ("room_face_interior_boundaries_unrepresented",)
+
+
+def test_open_plan_sections_share_one_geometry_identity():
+    walls = (
+        _w("bottom", (0, 0), (100, 0)), _w("right", (100, 0), (100, 80)),
+        _w("top", (100, 80), (0, 80)), _w("left", (0, 80), (0, 0)),
+    )
+
+    def section(label, anchor, segments):
+        return compose_multi_wall_open_room_face_shadow(
+            wall_segments=segments, thresholds=(), room_label=label,
+            room_label_anchor_pts=anchor, source_sha256=_SHA,
+            page_id="1", viewport_id="vp_1",
+        )
+
+    first = section("SECTION A", (25, 40), walls)
+    reversed_walls = tuple(replace(w, p1_pts=w.p2_pts, p2_pts=w.p1_pts) for w in reversed(walls))
+    second = section("SECTION B", (75, 40), reversed_walls)
+    assert first.resolved and second.resolved
+    assert first.room_label != second.room_label
+    assert first.face_digest_sha256 == second.face_digest_sha256
+    assert first.polygon_pdf_pts == second.polygon_pdf_pts
+    assert first.area_pts2 == second.area_pts2 == 8000
+
+
+def test_witnessed_threshold_keeps_separate_faces_and_identities():
+    walls = (
+        _w("bottom", (0, 0), (100, 0)), _w("right", (100, 0), (100, 80)),
+        _w("top", (100, 80), (0, 80)), _w("left", (0, 80), (0, 0)),
+    )
+    threshold = _t("transition", "finish_transition", (50, 0), (50, 80))
+    results = [
+        compose_multi_wall_open_room_face_shadow(
+            wall_segments=walls, thresholds=(threshold,), room_label="ROOM",
+            room_label_anchor_pts=anchor, source_sha256=_SHA,
+            page_id="1", viewport_id="vp_1",
+        )
+        for anchor in ((25, 40), (75, 40))
+    ]
+    assert all(r.resolved and r.area_pts2 == 4000 for r in results)
+    assert all(r.contributing_threshold_ids == ("transition",) for r in results)
+    assert results[0].face_digest_sha256 != results[1].face_digest_sha256

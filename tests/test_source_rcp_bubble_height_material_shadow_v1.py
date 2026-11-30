@@ -158,3 +158,32 @@ def test_bulkhead_parent_does_not_hide_an_unrelated_overlapping_room():
         assert all(not a.resolved for a in report.associations)
         assert report.rejected_bubble_ids == ("bubble",)
         assert report.rejection_reasons_by_bubble["bubble"] == "ambiguous_overlapping_ceiling_zones"
+
+
+@pytest.mark.parametrize("leader", [False, True])
+def test_ceiling_bubble_on_shared_zone_boundary_has_no_owner(leader):
+    lineage = _lin()
+    zones = (
+        RcpCeilingZonePolygon("left", lineage, ((0, 0), (100, 0), (100, 100), (0, 100))),
+        RcpCeilingZonePolygon("right", lineage, ((100, 0), (200, 0), (200, 100), (100, 100))),
+    )
+    point = (100, 50)
+    bubble = RcpMaterialHeightBubble(
+        "bubble", lineage, (-10, -10) if leader else point, ("CL1", "2700"),
+        leader_target_pt=point if leader else None,
+    )
+    report = associate_rcp_bubbles_to_ceiling_zones_shadow(zones, (bubble,))
+    assert all(not a.resolved for a in report.associations)
+    assert report.rejected_bubble_ids == ("bubble",)
+
+
+def test_self_touching_ceiling_region_cannot_own_a_bubble():
+    lineage = _lin()
+    zone = RcpCeilingZonePolygon(
+        "invalid", lineage,
+        ((0, 0), (100, 0), (100, 100), (50, 100), (50, 0), (25, 25), (0, 100)),
+    )
+    bubble = RcpMaterialHeightBubble("bubble", lineage, (75, 50), ("CL1", "2700"))
+    report = associate_rcp_bubbles_to_ceiling_zones_shadow((zone,), (bubble,))
+    assert report.associations == ()
+    assert report.rejected_bubble_ids == ("bubble",)

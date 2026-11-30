@@ -30,6 +30,8 @@ import re
 import unicodedata
 from typing import Any, Sequence
 
+from shapely.geometry import Point, Polygon
+
 
 _MIN_CEILING_HEIGHT_MM = 1500
 _MAX_CEILING_HEIGHT_MM = 8000
@@ -82,20 +84,10 @@ def _canonical_sha(payload: dict[str, Any]) -> str:
 
 
 def _point_in_polygon(pt: tuple[float, float], polygon: Sequence[tuple[float, float]]) -> bool:
-    """Ray-casting point-in-polygon test (coordinate-frame invariant)."""
+    """A boundary point has no uniquely owned ceiling-zone interior."""
     if len(polygon) < 3:
         return False
-    x, y = pt
-    inside = False
-    n = len(polygon)
-    j = n - 1
-    for i in range(n):
-        xi, yi = polygon[i]
-        xj, yj = polygon[j]
-        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-12) + xi):
-            inside = not inside
-        j = i
-    return inside
+    return Polygon(polygon).contains(Point(pt))
 
 
 def _polygon_area_abs(polygon: Sequence[tuple[float, float]]) -> float:
@@ -278,7 +270,10 @@ def associate_rcp_bubbles_to_ceiling_zones_shadow(
 ) -> RcpBubbleAssociationReport:
     """Associate RCP bubbles to ceiling zones while preserving distinct explicit heights."""
     valid_zones: list[RcpCeilingZonePolygon] = [
-        z for z in zones if _clean(z.zone_id) and z.lineage.is_valid() and _polygon_area_abs(z.polygon_pdf_pts) > 1e-6
+        z for z in zones
+        if _clean(z.zone_id) and z.lineage.is_valid()
+        and _polygon_area_abs(z.polygon_pdf_pts) > 1e-6
+        and Polygon(z.polygon_pdf_pts).is_valid
     ]
     zone_areas = {z.zone_id: _polygon_area_abs(z.polygon_pdf_pts) for z in valid_zones}
     zone_lineages = {z.zone_id: z.lineage.normalized() for z in valid_zones}
