@@ -344,17 +344,6 @@ def attempt_source_native_outer_wall_first(
             for idx in (seam.first_host_path_id, seam.second_host_path_id)
         )
     )
-    # Only source-dark verified jamb-side bodies are included in this
-    # TOPOLOGY union, never in customer wall area or published quantities.
-    door_host_ink = tuple(
-        box(*wall_ink[idx]["rect"])
-        for idx in sorted({
-            path
-            for bridge in (*swing_bridges, *sliding_bridges)
-            for path in (bridge.first_host_path_id, bridge.second_host_path_id)
-            if path not in source_bar_paths
-        })
-    )
     if viewports is not None:
         window_bridges = tuple(
             b for b in window_bridges
@@ -376,6 +365,17 @@ def attempt_source_native_outer_wall_first(
             s for s in neutral_seams
             if any(_bbox_intersects(s.bounds_pdf_pts, vp) for vp in viewports)
         )
+    # Only source-dark verified jamb-side bodies are included in this
+    # TOPOLOGY union, never in customer wall area or published quantities.
+    door_host_ink = tuple(
+        box(*wall_ink[idx]["rect"])
+        for idx in sorted({
+            path
+            for bridge in (*swing_bridges, *sliding_bridges)
+            for path in (bridge.first_host_path_id, bridge.second_host_path_id)
+            if path not in source_bar_paths
+        })
+    )
     counts = {
         "window_footprint_bridges": window_bridges,
         "garage_door_footprint_bridges": garage_bridges,
