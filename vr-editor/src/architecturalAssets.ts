@@ -1,5 +1,5 @@
 import * as THREE from "three";
-export type ArchitecturalMap="wood-colour.jpg"|"wood-normal.jpg"|"wood-rough.jpg"|"plaster-normal.jpg"|"plaster-rough.jpg"|"grass-colour.jpg";
+export type ArchitecturalMap="wood-colour.jpg"|"wood-normal.jpg"|"wood-rough.jpg"|"plaster-normal.jpg"|"plaster-rough.jpg"|"grass-colour.jpg"|"tile-colour.jpg"|"tile-normal.jpg"|"fabric-colour.jpg"|"fabric-normal.jpg"|"concrete-colour.jpg"|"brick-colour.jpg";
 export const architecturalAssetUrl=(name:ArchitecturalMap|"outdoor.hdr")=>new URL("architectural-assets/"+name,document.baseURI).href;
 const images=new Map<string,Promise<HTMLCanvasElement>>();
 // Separate Texture wrappers retain per-material disposal/UV ownership, while
@@ -18,7 +18,7 @@ function sourceFor(name:ArchitecturalMap){
      const ctx=canvas.getContext("2d");
      if(!ctx||canvas.width<1||canvas.height<1)throw Error("Cannot decode photographic map: "+name);
      ctx.drawImage(image,0,0);
-     if(name==="wood-colour.jpg"){
+     if(name.endsWith("-colour.jpg")&&name!=="grass-colour.jpg"){
       // Neutralize photographed diffuse hue while retaining grain for editable colourways.
       const p=ctx.getImageData(0,0,canvas.width,canvas.height);
       let mean=0;for(let i=0;i<p.data.length;i+=4)mean+=.2126*p.data[i]+.7152*p.data[i+1]+.0722*p.data[i+2];
@@ -47,7 +47,7 @@ export function photoTexture(name:ArchitecturalMap):THREE.Texture|null{
  const normal=name.includes("normal"),colour=name.includes("colour");
  ctx.fillStyle=normal?"#8080ff":name==="grass-colour.jpg"?"#637d45":colour?"#eeeeee":"#ffffff";ctx.fillRect(0,0,1,1);
  const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=colour?THREE.SRGBColorSpace:THREE.NoColorSpace;
- texture.wrapS=texture.wrapT=THREE.RepeatWrapping;texture.anisotropy=4;texture.magFilter=THREE.LinearFilter;texture.minFilter=THREE.LinearMipmapLinearFilter;
+ texture.wrapS=texture.wrapT=THREE.RepeatWrapping;texture.anisotropy=8;texture.magFilter=THREE.LinearFilter;texture.minFilter=THREE.LinearMipmapLinearFilter;
  let disposed=false;const onDispose=()=>{disposed=true;};texture.addEventListener("dispose",onDispose);
  void sourceFor(name).then(source=>{
   if(disposed)return;

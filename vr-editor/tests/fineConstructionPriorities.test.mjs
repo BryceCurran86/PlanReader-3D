@@ -25,7 +25,7 @@ test("external windows get tracks and flashings without altering aperture",()=>{
 });
 test("drawer unit has horizontal independent fronts and preserves its worktop",()=>{
  const spec={kind:"fixture",shape:"cabinet",widthM:.9,heightM:.9,depthM:.59,count:3,color:0xeeeeee,metalness:0};
- const {group,worktop}=createCatalogueFixture(spec,"floor"),fronts=group.children.filter(c=>c.name==="Radiused drawer front");
- assert.equal(fronts.length,3);assert.ok(fronts.every(c=>c.position.x===0));assert.equal(new Set(fronts.map(c=>c.position.y)).size,3);
- assert.ok(worktop&&group.children.includes(worktop));assert.equal(group.children.filter(c=>c.name==="Pull mounting post").length,6);
+ const {group,worktop}=createCatalogueFixture(spec,"floor"),fronts=[];group.traverse(c=>{if(c.name==="Radiused drawer front")fronts.push(c);});group.updateMatrixWorld(true);
+ assert.equal(fronts.length,3);assert.ok(fronts.every(c=>c.position.x===0));assert.equal(new Set(fronts.map(c=>c.getWorldPosition(new THREE.Vector3()).y)).size,3);
+ assert.ok(worktop&&group.children.includes(worktop));const posts=[];group.traverse(c=>{if(c.name==="Pull mounting post")posts.push(c);});assert.equal(posts.length,6);
 });

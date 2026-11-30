@@ -20,8 +20,8 @@ export const VISUAL_PRESETS: Readonly<Record<LightingMood, Readonly<VisualPreset
   daylight: {
     label: "Architectural daylight (illustrative)",
     background: 0xc6d9e5, ambientSky: 0xe9f0fa, ambientGround: 0x8d887d,
-    ambientIntensity: 1.1, sunColor: 0xfff5e7, sunIntensity: 2.7,
-    sunPosition: [9, 12, 7], exposure: 0.92, materialRoughness: 0.78,
+    ambientIntensity: .65, sunColor: 0xfff8ee, sunIntensity: 3.1,
+    sunPosition: [10, 9, 7], exposure: 0.88, materialRoughness: 0.78,
   },
   studio: {
     label: "Neutral model studio (illustrative)",
@@ -38,7 +38,7 @@ export const VISUAL_PRESETS: Readonly<Record<LightingMood, Readonly<VisualPreset
   dusk: {
     label: "Warm evening light (illustrative)",
     background: 0x354358, ambientSky: 0x849ac1, ambientGround: 0x574d48,
-    ambientIntensity: 1.5, sunColor: 0xffc18c, sunIntensity: 2.2,
+    ambientIntensity: .65, sunColor: 0xffd4ae, sunIntensity: 2.4,
     sunPosition: [16, 9, 5], exposure: 0.91, materialRoughness: 0.91,
   },
 };

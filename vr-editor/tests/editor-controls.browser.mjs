@@ -43,13 +43,21 @@ try {
     for(const [name,info] of files){if(name.endsWith(".jpg")){const image=new Image();image.src="/architectural-assets/"+name;await image.decode();decoded.push({name,width:image.naturalWidth,height:image.naturalHeight});}}
     return {count:files.length,decoded};
   });
-  assert.equal(photoFiles.count,7);assert.equal(photoFiles.decoded.length,6);
+  assert.equal(photoFiles.count,13);assert.equal(photoFiles.decoded.length,12);
+  assert.deepEqual(photoFiles.decoded.map(f=>f.name).sort(),["wood-colour.jpg","wood-normal.jpg","wood-rough.jpg","plaster-normal.jpg","plaster-rough.jpg","grass-colour.jpg","tile-colour.jpg","tile-normal.jpg","fabric-colour.jpg","fabric-normal.jpg","concrete-colour.jpg","brick-colour.jpg"].sort(),"Every packaged photographic map must be present and decodable");
   // Verify the real renderer's material loader consumed the photos, not merely that URLs decode.
-  await page.waitForFunction(()=>["wood-colour","wood-normal","wood-rough","plaster-normal","plaster-rough","grass-colour"].every(name=>document.documentElement.getAttribute("data-photo-"+name)==="loaded"),undefined,{timeout:30000});
+  await page.waitForFunction(()=>["wood-colour","wood-normal","wood-rough","plaster-normal","plaster-rough","grass-colour","concrete-colour"].every(name=>document.documentElement.getAttribute("data-photo-"+name)==="loaded"),undefined,{timeout:30000});
   assert.ok(photoFiles.decoded.every(f=>f.width>=512&&f.height>=512),"Photographic maps must decode at useful resolution");
-  await page.locator(".build-tools").getByText("Draft walls (7)",{exact:true}).waitFor();
+  // Automatic subdivision increases the seven original wall segments at real
+  // room junctions; the starter must still expose all four editable ceilings.
+  const starterWalls=page.locator(".build-tools").getByText(/^Draft walls \(\d+\)$/);
+  await starterWalls.waitFor();
+  const starterCount=Number((await starterWalls.textContent()).match(/\((\d+)\)/)[1]);
+  assert.ok(starterCount>7,"Starter must subdivide physical room junctions");
   const selection=page.locator("#selected-draft-object");
-  assert.equal(await selection.locator("option").count(),12,"Seven editable walls and four editable ceilings");
+  assert.equal(await selection.locator("option").count(),starterCount+5,"All subdivided walls and four ceilings are selectable");
+  for(const id of ["living-ceiling","bedroom-one-ceiling","bedroom-two-ceiling","bath-ceiling"])
+    assert.equal(await selection.locator('option[value="'+id+'"]').count(),1,"Every original room ceiling remains selectable");
   await selection.selectOption("living-ceiling");
   await page.getByLabel("Selected ceiling height (mm)",{exact:true}).fill("2600");
   await page.getByLabel("Selected ceiling height (mm)",{exact:true}).press("Tab");

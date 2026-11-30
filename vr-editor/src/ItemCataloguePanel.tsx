@@ -1,3 +1,4 @@
+import {catalogueSource} from "./auCatalogueRegistry";
 import { useMemo, useRef, useState } from "react";
 import {
   CATALOGUE_GROUPS, catalogueGroupLabel, getCatalogueItem, itemCanRotate, searchCatalogue,
@@ -26,13 +27,14 @@ export function ItemCataloguePanel({
 }: Props) {
   const [group, setGroup] = useState<CatalogueGroup | "">("");
   const [query, setQuery] = useState("");
+  const [source,setSource]=useState("");
   const [page, setPage] = useState(0);
   const results = useRef<HTMLUListElement>(null);
   function changePage(index: number) {
     setPage(index);
     results.current?.scrollTo({ top: 0 });
   }
-  const matches = useMemo(() => searchCatalogue(query, group || undefined), [query, group]);
+  const matches = useMemo(() => searchCatalogue(query, group || undefined,source||undefined), [query, group,source]);
   const pages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
   const options = matches.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
   const rows = useMemo(() => itemSchedule(items), [items]);
@@ -62,6 +64,7 @@ export function ItemCataloguePanel({
           {[...CATALOGUE_GROUPS].sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
       </label>
+      <label>Manufacturer reference<select value={source} onChange={e=>{setSource(e.currentTarget.value);changePage(0);}}><option value="">All / generic</option><option value="colorbond">COLORBOND reference colours</option></select></label>
     </div>
     <p className="catalogue-count" role="status">{matches.length} matching {matches.length === 1 ? "item" : "items"}</p>
     {!matches.length && <p>Try another search or choose All categories.</p>}
@@ -75,7 +78,7 @@ export function ItemCataloguePanel({
           }}>
           <span className="catalogue-swatch" style={{ backgroundColor: "#" +
             item.visual.color.toString(16).padStart(6, "0") }} aria-hidden="true" />
-          <span><strong>{item.label}</strong><small>{catalogueGroupLabel(item.group)}</small></span>
+          <span><strong>{item.label}</strong><small>{catalogueGroupLabel(item.group)}{item.reference?" · indicative manufacturer reference":""}</small></span>
         </button>
       </li>)}
     </ul>
@@ -86,6 +89,7 @@ export function ItemCataloguePanel({
     </div>}
     {active && <section className="catalogue-instructions">
       <strong>{active.label}</strong>
+      {active.reference&&<p>Indicative digital swatch, not a verified product SKU. <a href={catalogueSource(active.reference.sourceId)?.url} target="_blank" rel="noreferrer">Manufacturer reference</a></p>}
       <p>{itemGuide(active)} Click to place or drag an item onto the scene.</p>
       <div className="catalogue-actions">
         {itemCanRotate(active) && <button type="button" onClick={onRotate}>

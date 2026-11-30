@@ -20,9 +20,9 @@ test("desktop governor suspends loading and yields after slow frames",()=>{
 test("cabinet joinery preserves worktop identity and draw count",()=>{
  const spec={kind:"fixture",shape:"cabinet",widthM:.9,heightM:.9,depthM:.6,count:2,color:0xeeeae1,metalness:0};
  const {group,worktop}=createCatalogueFixture(spec,"floor");
- assert.equal(group.children.length,13);assert.equal(worktop.name,"Bevelled benchtop");
- assert.ok(group.children.includes(worktop));assert.equal(group.children.filter(o=>o.name==="Radiused cabinet front").length,2);
- assert.equal(group.children.filter(o=>o.name==="Cabinet pull").length,2);
+ const meshes=[];group.traverse(o=>{if(o.isMesh)meshes.push(o);});assert.equal(meshes.length,13);assert.equal(worktop.name,"Bevelled benchtop");
+ assert.ok(group.children.includes(worktop));assert.equal(meshes.filter(o=>o.name==="Radiused cabinet front").length,2);
+ assert.equal(meshes.filter(o=>o.name==="Cabinet pull").length,2);
  assert.equal(worktop.position.y,spec.heightM*.9765);
 });
 test("toilet now has an actual hollow bowl and open seat",()=>{

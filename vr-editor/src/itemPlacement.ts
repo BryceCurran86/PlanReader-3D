@@ -1,3 +1,4 @@
+import {roomFloorHostId,roomFloorContains,roomFloorCentre,subdivideFloorRegions} from "./roomFloorRegions.ts";
 import {sameFixtureFamily} from "./contextFinishes.ts";
 import {localOutline} from "./localOutline.ts";
 import {profileDetails} from "./wallProfiles.ts";
@@ -26,7 +27,29 @@ export type ItemHit = {
   roofEdgeKey?: string;
   anchor?: { kind: "wall"; offsetM: number } | { kind: "ceiling"; xFraction: number; zFraction: number };
 };
-export type PlacedItem = ItemHit & { id: string; itemId: string; turn: number };
+export type CabinetOptions={widthM:number;heightM:number;depthM:number;front:"flat"|"shaker"|"fluted";handle:"bar"|"knob"|"none";frontColor:number;handleColor:number;topColor:number};
+export type FixtureSize={widthM:number;heightM:number;depthM:number};
+export function validFixtureSize(s:FixtureSize){return [s.widthM,s.heightM,s.depthM].every(v=>Number.isFinite(v)&&v>=.05&&v<=10);}
+export type PlacedItem = ItemHit & { id: string; itemId: string; turn: number;cabinet?:CabinetOptions;fixtureSize?:FixtureSize;rotationDeg?:number };
+export function cabinetOptions(entry:PlacedItem):CabinetOptions|null{
+ const v=getCatalogueItem(entry.itemId)?.visual;if(v?.kind!=="fixture"||!["cabinet","vanity","bench"].includes(v.shape))return null;
+ return entry.cabinet??{widthM:v.widthM,heightM:v.heightM,depthM:v.depthM,front:"flat",handle:"bar",frontColor:v.color,handleColor:0x2d3337,topColor:0xf0ece2};
+}
+export function validCabinetOptions(o:CabinetOptions){return !!o&&[o.widthM,o.heightM,o.depthM].every(Number.isFinite)&&o.widthM>=.25&&o.widthM<=3&&o.heightM>=.35&&o.heightM<=2.5&&o.depthM>=.25&&o.depthM<=1.2&&["flat","shaker","fluted"].includes(o.front)&&["bar","knob","none"].includes(o.handle)&&[o.frontColor,o.handleColor,o.topColor].every(c=>Number.isInteger(c)&&c>=0&&c<=0xffffff);}
+export function editCabinet(draft:ItemDraft,sourceKey:string,id:string,patch:Partial<CabinetOptions>,walls:readonly WallVisual[]):{draft:ItemDraft;reason:string}{
+ const reject=(reason:string)=>({draft,reason});const old=draft.items.find(p=>p.id===id);if(!old||draft.sourceKey!==sourceKey||!canEditFloorFixture(old))return reject("Select a local cabinet.");
+ const prior=cabinetOptions(old);if(!prior)return reject("Select a cabinet, vanity or island.");
+ const options={...prior,...patch};if(!validCabinetOptions(options))return reject("Cabinet dimensions or finishes outside design limits.");
+ if(JSON.stringify(prior)===JSON.stringify(options))return reject("Cabinet unchanged.");
+ if(draft.items.some(p=>p.hostId===worktopId(id))&&(options.widthM!==prior.widthM||options.heightM!==prior.heightM||options.depthM!==prior.depthM))return reject("Remove attached worktop fittings before resizing this cabinet.");
+ const peers=walls.filter(w=>w.levelId===old.hostId.slice("draft-floor:".length)&&w.scopeKey===sourceKey);
+ const exterior=peers.filter(w=>profileDetails(w.assembly).role==="external");const ring=localOutline((exterior.length?exterior:peers) as import("./buildPlacement.ts").PlacedWall[]);
+ if(!ring)return reject("Close the local floor outline first.");
+ const next={...old,cabinet:options},r=fixtureRect(next)!;
+ for(const x of [r.left,r.right])for(const z of [r.front,r.back])if(!pointInsideLocalFloor([x,next.point[1],z],ring.points))return reject("Cabinet would extend beyond the floor.");
+ if((options.widthM!==prior.widthM||options.depthM!==prior.depthM)&&(peers.some(w=>crossesRect(w,r))||draft.items.some(p=>{if(p.id===id||p.hostId!==old.hostId)return false;const q=fixtureRect(p);return !!q&&r.left<q.right-.001&&r.right>q.left+.001&&r.front<q.back-.001&&r.back>q.front+.001;})))return reject("Cabinet would cross a wall or fitting.");
+ return {draft:checkpoint(draft,draft.items.map(p=>p===old?next:p)),reason:"Cabinet updated."};
+}
 export type ItemDraft = { sourceKey: string; items: PlacedItem[]; history: PlacedItem[][]; future?: PlacedItem[][] };
 export const emptyItemDraft = (sourceKey: string): ItemDraft => ({ sourceKey, items: [], history: [] });
 
@@ -165,6 +188,33 @@ export function replaceItemFinish(draft:ItemDraft,sourceKey:string,id:string,ite
  if(!sameFixtureFamily(old,next))return draft;
  return checkpoint(draft,draft.items.map(i=>i===entry?{...i,itemId}:i));
 }
+/** Rehost a split wall's finishes and attachments without changing opening IDs.
+ * A continuous surface/trim is copied to both sections; point fixtures travel
+ * to the section containing their original anchor. */
+export function rehostSplitWallItems(draft:ItemDraft,wallId:string,newWallId:string,offsetM:number):ItemDraft|null{
+ const left=makeItemHostId("draft-wall",wallId),right=makeItemHostId("draft-wall",newWallId);
+ if(!Number.isFinite(offsetM)||offsetM<=0||!newWallId||newWallId===wallId)return null;
+ const items:PlacedItem[]=[];
+ for(const p of draft.items){
+  if(p.hostId!==left){items.push(p);continue;}
+  const item=getCatalogueItem(p.itemId);
+  if(!item)return null;
+  if(item.visual.kind==="surface"||item.visual.kind==="trim"){
+   const anchor=p.anchor?.kind==="wall"?p.anchor:undefined;
+   items.push({...p,...(anchor?{anchor:{kind:"wall",offsetM:Math.min(anchor.offsetM,offsetM/2)}}:{})});
+   items.push({...p,id:p.id+"-split-"+newWallId,hostId:right,...(anchor?{anchor:{kind:"wall",offsetM:0}}:{})});continue;
+  }
+  if(p.anchor?.kind!=="wall")return null;
+  if(p.anchor.offsetM>=offsetM)items.push({...p,hostId:right,anchor:{kind:"wall",offsetM:p.anchor.offsetM-offsetM}});
+  else items.push(p);
+ }
+ if(items.length>250||new Set(items.map(p=>p.id)).size!==items.length)return null;
+ return {...draft,items};
+}
+export function rehostSplitOpeningItems(draft:ItemDraft,wallId:string,newWallId:string,moved:readonly string[]):ItemDraft{
+ const ids=new Map(moved.map(id=>[openingHostId(wallId,id),openingHostId(newWallId,id)]));
+ return {...draft,items:draft.items.map(p=>ids.has(p.hostId)?{...p,hostId:ids.get(p.hostId)!}:p)};
+}
 export const localFloorHostId=(levelId:string)=>makeItemHostId("draft-floor",levelId);
 function pointInsideLocalFloor(p:Vector,points:readonly [number,number][]){
  let inside=false;
@@ -245,13 +295,17 @@ export function currentItemPlacements(
     const ring=localOutline(external.length?external:peers);
     if(ring){const id=localFloorHostId(levelId);hosts.set(id,"floor");localFloors.set(id,ring);}
   }
-  return items.flatMap(entry => {
+  const roomFloors=new Map<string,CeilingDraft>();
+  for(const c of [...ceilings,...subdivideFloorRegions(ceilings,walls)]){const ring=localFloors.get(localFloorHostId(c.levelId));if(ring){const id=roomFloorHostId(c.proposalId);hosts.set(id,"floor");roomFloors.set(id,c);}}
+  const retained=items.flatMap(entry => {
     let placement = entry;
     // Saved drafts cannot bypass surface compatibility or source-host binding.
     if (hosts.get(entry.hostId) !== entry.target) return [];
     const localFloor=localFloors.get(entry.hostId);
     if(localFloor&&!pointInsideLocalFloor(entry.point,localFloor.points))return [];
     const item = getCatalogueItem(entry.itemId);
+    const room=roomFloors.get(entry.hostId);
+    if(room&&(!item||item.visual.kind!=="surface"||!roomFloorContains(room,entry.point[0],entry.point[2])||!pointInsideLocalFloor([entry.point[0],.002,entry.point[2]],localFloors.get(localFloorHostId(room.levelId))!.points)))return [];
     if (!item || !item.targets.includes(entry.target) ||
         (entry.target === "opening" && openingFitMessage(item, openingSizes.get(entry.hostId)))) return [];
     if (entry.target === "roof" && (!Array.isArray(entry.normal) || entry.normal.length !== 3 ||
@@ -290,6 +344,15 @@ export function currentItemPlacements(
     if (makesWorktop(item)) hosts.set(worktopId(entry.id), "worktop");
     return [placement];
   });
+  // Render derived child finishes without mutating the saved catalogue. An
+  // explicit child choice overrides inherited parent material on that child.
+  const regions=subdivideFloorRegions(ceilings,walls);
+  const childIds=new Set(regions.map(c=>roomFloorHostId(c.proposalId)));
+  const inherited=retained.flatMap(entry=>{
+    if(!entry.hostId.startsWith("draft-room-floor:")||childIds.has(entry.hostId))return [entry];
+    return regions.filter(c=>roomFloorHostId(c.proposalId).startsWith(entry.hostId+"|")).filter(c=>!retained.some(p=>p.hostId===roomFloorHostId(c.proposalId))).map(c=>({...entry,hostId:roomFloorHostId(c.proposalId),point:[roomFloorCentre(c)[0],.006,roomFloorCentre(c)[1]] as Vector}));
+  });
+  return inherited;
 }
 
 export type ItemScheduleRow = {
@@ -317,14 +380,16 @@ export function itemScheduleCsv(rows: ItemScheduleRow[]) {
 }
 
 /** Local-design fixture editing only; no modification of source-owned geometry. */
-export type FixtureEdit="rotate"|"left"|"right"|"forward"|"back"|"duplicate"|"move-to";
+export type FixtureEdit="rotate"|"left"|"right"|"forward"|"back"|"duplicate"|"move-to"|"transform";
 export function canEditFloorFixture(entry:PlacedItem){
  return entry.target==="floor"&&entry.hostId.startsWith("draft-floor:")&&getCatalogueItem(entry.itemId)?.visual.kind==="fixture";
 }
 type FixtureRect={left:number;right:number;front:number;back:number};
 function fixtureRect(entry:PlacedItem):FixtureRect|null{
  const v=getCatalogueItem(entry.itemId)?.visual;if(v?.kind!=="fixture")return null;
- const w=(entry.turn%2?v.depthM:v.widthM)/2,d=(entry.turn%2?v.widthM:v.depthM)/2;
+ const size=entry.cabinet??entry.fixtureSize??v;
+ const a=(entry.rotationDeg??entry.turn*90)*Math.PI/180,c=Math.abs(Math.cos(a)),s=Math.abs(Math.sin(a));
+ const w=(c*size.widthM+s*size.depthM)/2,d=(s*size.widthM+c*size.depthM)/2;
  return {left:entry.point[0]-w,right:entry.point[0]+w,front:entry.point[2]-d,back:entry.point[2]+d};
 }
 function crossesRect(wall:WallVisual,r:FixtureRect){
@@ -337,11 +402,11 @@ function crossesRect(wall:WallVisual,r:FixtureRect){
  }
  return true;
 }
-export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string,action:FixtureEdit,walls:readonly WallVisual[],newId?:string,move?:{from:Vector;to:[number,number]}):{draft:ItemDraft;reason:string}{
+export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string,action:FixtureEdit,walls:readonly WallVisual[],newId?:string,move?:{from:Vector;to:[number,number]},transform?:{size?:FixtureSize;rotationDeg?:number}):{draft:ItemDraft;reason:string}{
  const reject=(reason:string)=>({draft,reason});
  const old=draft.items.find(p=>p.id===id);
  if(draft.sourceKey!==sourceKey||!old||!canEditFloorFixture(old))return reject("Select a floor-mounted fitting on an editable local floor.");
- if(!["rotate","left","right","forward","back","duplicate","move-to"].includes(action))return reject("Unknown fitting edit.");
+ if(!["rotate","left","right","forward","back","duplicate","move-to","transform"].includes(action))return reject("Unknown fitting edit.");
  const level=old.hostId.slice("draft-floor:".length),peers=walls.filter(w=>w.levelId===level&&w.scopeKey===sourceKey);
  const external=peers.filter(w=>profileDetails(w.assembly).role==="external");
  const ring=localOutline((external.length?external:peers) as import("./buildPlacement.ts").PlacedWall[]);
@@ -355,7 +420,13 @@ export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string
   if(!move||!move.to.every(n=>Number.isFinite(n)&&Math.abs(n)<=10000)||move.from.some((n,i)=>Math.abs(n-old.point[i])>1e-6))return reject("Fitting changed during the grab; select it again.");
   next.point[0]=move.to[0];next.point[2]=move.to[1];
   if(Math.hypot(next.point[0]-old.point[0],next.point[2]-old.point[2])<.025)return reject("Hold trigger and move the fitting to a new position.");
- }else if(action==="rotate")next.turn=(old.turn+1)%4;
+ }else if(action==="transform"){
+  if(!transform||(!transform.size&&transform.rotationDeg===undefined)||transform.size&&!validFixtureSize(transform.size)||transform.rotationDeg!==undefined&&!Number.isFinite(transform.rotationDeg))return reject("Invalid fitting transform.");
+  if(transform.size&&(cabinetOptions(old)||draft.items.some(p=>p.hostId===worktopId(id))))return reject("Use cabinet dimensions or remove attached fittings first.");
+  if(transform.rotationDeg!==undefined&&draft.items.some(p=>p.hostId===worktopId(id)))return reject("Remove attached worktop fittings before free rotation.");
+  if(transform.size)next.fixtureSize=transform.size;
+  if(transform.rotationDeg!==undefined)next.rotationDeg=((transform.rotationDeg%360)+360)%360;
+ }else if(action==="rotate"){next.turn=(old.turn+1)%4;if(old.rotationDeg!==undefined)next.rotationDeg=(old.rotationDeg+90)%360;}
  else if(action==="left")next.point[0]-=.1;
  else if(action==="right")next.point[0]+=.1;
  else if(action==="forward")next.point[2]-=.1;
@@ -372,5 +443,5 @@ export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string
  }
  // Keep the original position in the list so worktop children remain bound
  // to their parent and continue to inherit the parent's transform.
- return {draft:checkpoint(draft,duplicate?[...draft.items,next]:draft.items.map(p=>p.id===id?next:p)),reason:duplicate?"Fitting duplicated.":action==="rotate"?"Fitting rotated 90°.":action==="move-to"?"Fitting moved.":"Fitting moved 100 mm."};
+ return {draft:checkpoint(draft,duplicate?[...draft.items,next]:draft.items.map(p=>p.id===id?next:p)),reason:action==="transform"?"Fitting dimensions or angle updated.":duplicate?"Fitting duplicated.":action==="rotate"?"Fitting rotated 90°.":action==="move-to"?"Fitting moved.":"Fitting moved 100 mm."};
 }

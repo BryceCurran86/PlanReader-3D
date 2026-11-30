@@ -7,8 +7,8 @@ import {roofComponentMesh} from "../src/roofComponentGeometry.ts";
 const fixture={kind:"fixture",shape:"cabinet",widthM:.9,heightM:.9,depthM:.6,count:2,color:0xeeeeee,metalness:0};
 test("cabinet retains worktop and gains physical pull posts",()=>{
  const {group,worktop}=createCatalogueFixture(fixture,"floor");
- assert.ok(worktop);assert.equal(group.children.length,13);
- assert.ok(group.children.every(o=>o.geometry.attributes.position.count>0));
+ assert.ok(worktop);const meshes=[];group.traverse(o=>{if(o.isMesh)meshes.push(o);});assert.equal(meshes.length,13);
+ assert.ok(meshes.every(o=>o.geometry.attributes.position.count>0));
 });
 test("tap aerator and basin waste are visible mesh details",()=>{
  for(const shape of ["gooseneck","basin"]){

@@ -56,9 +56,11 @@ export type BuildAction =
   | { kind: "set-wall-assembly"; proposalId:string; assembly:WallAssembly }
   | { kind: "edit-local-outline"; expected: string; edit: OutlineEdit }
   | { kind: "group-local-walls"; proposalIds: string[]; operation: "translate" | "rotate" | "delete" | "duplicate" | "height"; delta?: PlanPoint; copyIds?: string[]; heightMm?: number }
+  | {kind:"split-local-wall";proposalId:string;newId:string;offsetM:number}
   | { kind: "delete-local-wall"; proposalId: string }
   | { kind: "duplicate-local-wall"; proposalId: string; id: string }
   | { kind: "exact-local-wall"; proposalId: string; field: ExactWallField; valueMm: number }
+  | {kind:"set-opening-finish";proposalId:string;openingId:string;frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted"}
   | {kind:"set-door-hardware";proposalId:string;openingId:string;finish:DoorHardwareFinish}
   | { kind: "set-door-mechanism"; proposalId:string; openingId:string; mechanism:DoorMechanism }
   | { kind: "exact-local-opening"; proposalId: string; openingId: string;
@@ -389,6 +391,19 @@ export function updateBuild(
     if (!next) return state;
     return { ...checkpoint(state, next), future: state.future!.slice(0, -1) };
   }
+  if(action.kind==="split-local-wall"){
+    const w=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
+    if(!w||!action.newId||state.walls.some(x=>x.proposalId===action.newId)||state.walls.length>=MAX_DRAFT_WALLS)return state;
+    const length=planLength(w.start,w.end),offset=action.offsetM;
+    if(!Number.isFinite(offset)||!validWallLength(offset)||!validWallLength(length-offset)||w.openings.some(o=>o.offsetM<offset+1e-6&&o.offsetM+o.widthM>offset-1e-6))return state;
+    const mid=millimetrePoint([w.start[0]+(w.end[0]-w.start[0])*offset/length,w.start[1]+(w.end[1]-w.start[1])*offset/length]);
+    if(!mid)return state;
+    const actual=planLength(w.start,mid);
+    const first={...w,end:mid,openings:w.openings.filter(o=>o.offsetM<offset)};
+    const second={...w,proposalId:action.newId,start:mid,openings:w.openings.filter(o=>o.offsetM>=offset).map(o=>({...o,offsetM:o.offsetM-actual}))};
+    if(!validEditedWall(first)||!validEditedWall(second))return state;
+    return checkpoint(state,{walls:state.walls.flatMap(x=>x===w?[first,second]:[x]),ceilings:state.ceilings});
+  }
   if(action.kind==="rotate-local-wall"){
     const wall=action.previous;
     if(!levelId||wall.scopeKey!==scopeKey||wall.levelId!==levelId||!state.walls.includes(wall))return state;
@@ -421,6 +436,17 @@ export function updateBuild(
         !validCeiling(ceiling.start, ceiling.end) || !validHeight(ceiling.heightM)) return state;
     return checkpoint(state, { walls: state.walls,
       ceilings: state.ceilings.map(item => item === previous ? ceiling : item) });
+  }
+  if(action.kind==="set-opening-finish"){
+    const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
+    const opening=wall?.openings.find(o=>o.openingId===action.openingId);
+    if(!wall||!opening||opening.openingKind==="passage")return state;
+    const {frameColor,glassFinish}=action;
+    if(frameColor!==undefined&&(!Number.isInteger(frameColor)||frameColor<0||frameColor>0xffffff))return state;
+    if(glassFinish!==undefined&&(opening.openingKind!=="window"||!["clear","tinted","frosted"].includes(glassFinish)))return state;
+    if((frameColor===undefined||frameColor===opening.frameColor)&&(glassFinish===undefined||glassFinish===opening.glassFinish))return state;
+    const next={...wall,openings:wall.openings.map(o=>o===opening?{...o,...(frameColor!==undefined?{frameColor}:{}),...(glassFinish!==undefined?{glassFinish}:{})}:o)};
+    return checkpoint(state,{walls:state.walls.map(w=>w===wall?next:w),ceilings:state.ceilings});
   }
   if(action.kind==="set-door-hardware"){
     const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);

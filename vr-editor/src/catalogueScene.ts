@@ -14,14 +14,14 @@ import type {FinishContext} from "./contextFinishes.ts";
 import type { CatalogueItem, ItemTarget, ItemVisual } from "./itemCatalogue.ts";
 import { makeItemHostId, openingFitMessage, openingHostId, timberFitsWall, worktopId } from "./itemPlacement.ts";
 import type { ItemHit, OpeningSize, PlacedItem, Vector, WallSection } from "./itemPlacement.ts";
-import { createCatalogueFixture } from "./catalogueFixtures.ts";
+import { createCatalogueFixture,toggleCabinetFront } from "./catalogueFixtures.ts";
 import {applyMaterialDetailBudget,ownedDetailTextures} from "./materialQuality.ts";
 import { finishMesh, trimRun } from "./catalogueGeometry.ts";
 import {architraveMitres} from "./architraveMitres.ts";
 import {skirtingEndCuts,applySkirtingCuts} from "./skirtingMitres.ts";
 import type {WallCornerJoins} from "./wallCornerJoin.ts";
 import { createEntryAssembly, createTimberSection } from "./exteriorGeometry.ts";
-import { createDesignAssembly, createOpeningStyle } from "./extensionGeometry.ts";
+import { createDesignAssembly, createOpeningStyle,toggleOpeningPanel } from "./extensionGeometry.ts";
 import { SITE_HOST_ID } from "./itemPlacement.ts";
 import {wallAssembly} from "./wallProfiles.ts";
 
@@ -33,6 +33,7 @@ export type CatalogueHost = {
   id: string;
   target: ItemTarget;
   mesh: THREE.Mesh;
+  component?:{id:string;label:string;selectionOnly:boolean};
   run?: WallRun;
   opening?: Opening;
   roofEdges?: RoofEdge[];
@@ -81,7 +82,10 @@ export function draftCatalogueHosts(wall: WallVisual, group: THREE.Group,cornerJ
     geometry.computeVertexNormals();
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, visible: false }));
     group.add(mesh);
-    hosts.push({ id: openingHostId(wall.proposalId, opening.openingId), target: "opening", mesh, opening: outline });
+    const openingId=openingHostId(wall.proposalId, opening.openingId);
+    hosts.push({ id: openingId, target: "opening", mesh, opening: outline });
+    let componentIndex=0;
+    group.traverse(part=>{const tag=part.userData.openingComponent;if(!(part instanceof THREE.Mesh)||tag?.openingId!==opening.openingId)return;const id="opening-component:"+JSON.stringify([wall.proposalId,opening.openingId,tag.part,componentIndex++]);hosts.push({id,target:"opening",mesh:part,opening:outline,component:{id,label:tag.part==="frame"?(outline.size.door?"Door frame":"Window frame"):tag.part==="glass"?"Window glass":"Door hardware",selectionOnly:true}});});
   }
   if (face instanceof THREE.Mesh) {
     const left=group.children.find(c=>c.userData.draftFinishFace==="left"),right=group.children.find(c=>c.userData.draftFinishFace==="right");
@@ -190,6 +194,9 @@ export function createCatalogueScene(scene: THREE.Scene) {
   }
   const coveredLeaves = new Map<THREE.Mesh, boolean>();
   const hosts = new Map<THREE.Object3D, CatalogueHost>();
+  const hostById=new Map<string,CatalogueHost>();
+  let lastAimHost:CatalogueHost|null=null;
+  let lastAimKey="";
   let meshes: THREE.Object3D[] = [];
   let sourceKey: readonly CatalogueHost[] | null = null;
   let draftKey: readonly CatalogueHost[] | null = null;
@@ -211,7 +218,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     for (const root of mounts) dispose(root);
     mounts.length = 0;mountedEntries.clear();previewFixtures.length=0;previewSwitches.length=0;
     for(const light of previewPool)light.intensity=0;
-    hosts.clear();
+    hosts.clear();hostById.clear();lastAimHost=null;lastAimKey="";
     meshes = [];
     sourceKey = draftKey = itemKey = null;
   }
@@ -264,7 +271,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     });
     const byId = new Map<string, CatalogueHost>();
     function addHost(host: CatalogueHost) {
-      hosts.set(host.mesh, host);
+      hosts.set(host.mesh, host);hostById.set(host.id,host);
       byId.set(host.id, host);
     }
     for (const host of [...source, ...drafts]) addHost(host);
@@ -344,11 +351,11 @@ export function createCatalogueScene(scene: THREE.Scene) {
           node.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(up, placement.turn * Math.PI / 2));
         }
       } else {
-        const { group, worktop } = createCatalogueFixture(visual, host.target);
+        const { group, worktop } = createCatalogueFixture(visual.kind==="fixture"&&placement.fixtureSize?{...visual,...placement.fixtureSize}:visual, host.target,placement.cabinet);
         group.position.set(...placement.point).addScaledVector(normal, 0.001);
         const useUp = host.target === "floor" || host.target === "worktop";
         group.quaternion.setFromUnitVectors(useUp ? up : front, normal);
-        group.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(useUp ? up : front, placement.turn * Math.PI / 2));
+        group.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(useUp ? up : front, (placement.rotationDeg??placement.turn*90)*Math.PI/180));
         if (worktop) addHost({ id: worktopId(placement.id), target: "worktop", mesh: worktop });
         node = group;
       }
@@ -370,7 +377,8 @@ export function createCatalogueScene(scene: THREE.Scene) {
   function candidate(raycaster: THREE.Raycaster, item: CatalogueItem, turn = 0, selectedHit?:THREE.Intersection): { hit: ItemHit | null; reason?: string } {
     for (const hit of selectedHit?[selectedHit]:raycaster.intersectObjects(meshes, false)) {
       const host = hosts.get(hit.object);
-      if (!host || !hit.face) continue;
+      if (!host || !hit.face || host.component?.selectionOnly) continue;
+      if(host.id.startsWith("draft-room-floor:")&&item.visual.kind!=="surface")continue;
       // Keep floor and interior placement available under roof finishes and behind opening targets.
       if ((host.target === "opening" || host.target === "roof" || host.target === "site" ||
           (host.target === "ceiling" && !showConstructionSurface(stageKey, "ceiling")) ||
@@ -386,7 +394,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
       }
       const normal = hit.face.normal.clone().normalize();
       const worldNormal = normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(host.mesh.matrixWorld));
-      const side = worldNormal.dot(raycaster.ray.direction) > 0 ? -1 : 1;
+      const side:1|-1 = worldNormal.dot(raycaster.ray.direction) > 0 ? -1 : 1;
       if (host.target === "roof" && worldNormal.y * side <= 0.001) {
         return { hit: null, reason: "Aim at the top of the roof face." };
       }
@@ -404,6 +412,11 @@ export function createCatalogueScene(scene: THREE.Scene) {
         const along = ((point[0] - start[0]) * (end[0] - start[0]) +
           (point[2] - start[1]) * (end[1] - start[1])) / length;
         hitValue.anchor = { kind: "wall", offsetM: Math.max(0, Math.min(length, along)) };
+        // The side key must be relative to the wall tangent, not triangle winding.
+        // Opposite physical faces remain independent even on double-sided meshes.
+        const facing=hitValue.normal[0]*(end[1]-start[1])-hitValue.normal[2]*(end[0]-start[0]);
+        hitValue.side=facing>=0?1:-1;
+        hitValue.normal=[(end[1]-start[1])/length*hitValue.side,0,-(end[0]-start[0])/length*hitValue.side];
       }
       if (host.ceilingDraft) {
         const { start, end } = host.ceilingDraft;
@@ -418,7 +431,9 @@ export function createCatalogueScene(scene: THREE.Scene) {
 
   function contextAt(ray:THREE.Raycaster,maxDistance=4):FinishContext|null{
     // One explicit controller action, never per-frame catalogue traversal.
-    const hostHits=ray.intersectObjects(meshes,false).filter(h=>{
+    const previousFar=ray.far;ray.far=Math.min(previousFar,maxDistance+.10);
+    try{
+    const hostHits=ray.intersectObjects(meshes.filter(mesh=>visibleInScene(mesh)),false).filter(h=>{
       const host=hosts.get(h.object);
       if(!host||!visibleInScene(h.object))return false;
       if(host.target==="ceiling"||host.target==="roof")return !cutawayKey&&showConstructionSurface(stageKey,host.target);
@@ -429,12 +444,13 @@ export function createCatalogueScene(scene: THREE.Scene) {
     if(picked&&picked.distance<=(hostHits[0]?.distance??Infinity)+.10){
       for(let p:THREE.Object3D|null=picked.object;p;p=p.parent){
         const entry=mountedEntries.get(p);
-        if(entry)return {hit:entry,entry,worldPoint:picked.point.toArray() as Vector};
+        if(entry){const firstHost=hostHits[0]&&hosts.get(hostHits[0].object);if(entry.target==="floor"&&entry.hostId.startsWith("draft-floor:")&&firstHost?.id.startsWith("draft-room-floor:")&&getCatalogueItem(entry.itemId)?.visual.kind==="surface")break;return {hit:entry,entry,worldPoint:picked.point.toArray() as Vector};}
       }
     }
     const first=hostHits[0];
     if(!first||first.distance>maxDistance)return null;
     const host=hosts.get(first.object)!;
+    if(host.component?.selectionOnly&&first.face){const point=host.mesh.worldToLocal(first.point.clone()).toArray() as Vector;const normal=first.face.normal.clone().normalize().toArray() as Vector;return {hit:{hostId:host.id,target:host.target,point,normal,side:1,opening:host.opening?.size},component:host.component,worldPoint:first.point.toArray() as Vector};}
     const probe=ITEM_CATALOGUE.find(i=>i.targets.includes(host.target)&&
       (host.target==="opening"?i.group===(host.opening?.size.door?"doors":"windows"):
         host.target==="wall"||host.target==="ceiling"?i.group==="paint":
@@ -444,19 +460,34 @@ export function createCatalogueScene(scene: THREE.Scene) {
     // raycast can hit a hidden roof or an unrelated host before this surface.
     const result=candidate(ray,probe,0,first);
     return result.hit&&result.hit.hostId===host.id?{hit:result.hit,worldPoint:first.point.toArray() as Vector}:null;
+    }finally{ray.far=previousFar;}
   }
 
+  const componentOutline=new THREE.BoxHelper(new THREE.Mesh(),0x16ad83);componentOutline.visible=false;scene.add(componentOutline);
   function aim(hit: ItemHit | null) {
+    componentOutline.visible=false;
     marker.visible = false;
-    if (!hit) return;
-    const host = [...hosts.values()].find(entry => entry.id === hit.hostId);
+    if (!hit) {lastAimHost=null;lastAimKey="";return;}
+    const host = hostById.get(hit.hostId);
     if (!host) return;
+    if(host.component){if(lastAimHost!==host)componentOutline.setFromObject(host.mesh);componentOutline.visible=true;}
+    lastAimHost=host;
+    const key=hit.point.join(",")+"|"+hit.normal.join(",");
+    if(lastAimKey===key&&marker.userData.host===host){marker.visible=true;return;}
+    lastAimKey=key;marker.userData.host=host;
     const normal = new THREE.Vector3(...hit.normal).applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(host.mesh.matrixWorld));
     marker.position.copy(host.mesh.localToWorld(new THREE.Vector3(...hit.point))).addScaledVector(normal, 0.015+(host.halfThickness??0));
     marker.quaternion.setFromUnitVectors(front, normal);
     marker.visible = true;
   }
 
+  function operateCabinet(ray:THREE.Raycaster,maxDistance=4){
+    const hit=ray.intersectObjects(mounts.filter(visibleInScene),true).find(h=>visibleInScene(h.object)&&h.distance<=maxDistance);
+    if(!hit)return false;
+    const barrier=ray.intersectObjects(meshes,false).find(h=>visibleInScene(h.object)&&hosts.get(h.object)?.target==="wall");
+    if(barrier&&barrier.distance<hit.distance-.025)return false;
+    return toggleCabinetFront(hit.object)||toggleOpeningPanel(hit.object);
+  }
   function setDetailEnabled(enabled:boolean){for(const root of mounts)applyMaterialDetailBudget(root,enabled);}
-  return { sync, clear, candidate, aim, contextAt, updatePreviewLights, previewSwitchDistance, setDetailEnabled };
+  return { sync, clear, candidate, aim, contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled };
 }

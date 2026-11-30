@@ -3,16 +3,19 @@ import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js"
 import {applyFixtureFabric} from "./fixtureFabric.ts";
 import type { ItemTarget, ItemVisual } from "./itemCatalogue";
 
+import type {CabinetOptions} from "./itemPlacement.ts";
 type FixtureSpec = Extract<ItemVisual, { kind: "fixture" }>;
 
-export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget) {
+export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, cabinet?:CabinetOptions) {
   const group = new THREE.Group();
-  const { widthM: w, heightM: h, depthM: d, count, shape } = spec;
+  const { widthM: w, heightM: h, depthM: d } = cabinet??spec;
+  const {count,shape}=spec;
   const body = new THREE.MeshStandardMaterial({
-    color: spec.color, roughness: spec.metalness > 0.4 ? 0.31 : 0.54, metalness: spec.metalness,
+    color: spec.color, roughness: spec.metalness > 0.4 ? 0.22 : 0.48, metalness: spec.metalness,
+    envMapIntensity: spec.metalness > .4 ? 1.25 : .8,
   });
   const detail = new THREE.MeshStandardMaterial({ color: 0x2d3337, roughness: 0.67 });
-  const white = new THREE.MeshStandardMaterial({ color: 0xf0ece2, roughness: 0.34 });
+  const white = new THREE.MeshStandardMaterial({ color: 0xf4f1eb, roughness: 0.24 });
   const lens = new THREE.MeshStandardMaterial({ color: 0xfff3db, emissive: 0xffedc9, emissiveIntensity: 0.18 });
   let worktop: THREE.Mesh | undefined;
 
@@ -144,7 +147,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget) {
     case "switch":
     case "port":
     case "isolator":
-      box(w, h, d, 0, 0, d / 2);
+      softBox(w, h, d, 0, 0, d / 2);
       for (let index = 0; index < count; index++) {
         const horizontal = shape !== "switch" || w > h;
         const position = (index + 0.5) / count - 0.5;
@@ -153,8 +156,8 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget) {
         const componentWidth = w * (horizontal ? 0.72 / count : 0.6);
         const componentHeight = h * (horizontal ? 0.52 : 0.76 / count);
         if (shape === "socket") {
-          box(componentWidth * 0.12, componentHeight * 0.34, 0.003, x - componentWidth * 0.22, y + h * 0.07, d, detail);
-          box(componentWidth * 0.12, componentHeight * 0.34, 0.003, x + componentWidth * 0.22, y + h * 0.07, d, detail);
+          box(componentWidth * 0.12, componentHeight * 0.34, 0.003, x - componentWidth * 0.22, y + h * 0.07, d, detail).rotation.z=-Math.PI/6;
+          box(componentWidth * 0.12, componentHeight * 0.34, 0.003, x + componentWidth * 0.22, y + h * 0.07, d, detail).rotation.z=Math.PI/6;
           box(componentWidth * 0.11, componentHeight * 0.21, 0.003, x, y - h * 0.14, d, detail);
         } else if (shape === "isolator") {
           disk(Math.min(componentWidth, componentHeight) * 0.4, 0.009, x, y, d, detail);
@@ -231,9 +234,9 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget) {
       for(const sign of [-1,1]){softBox(w*.105,h*.43,d*.91,sign*w*.447,h*.48,0);for(const z of [-1,1])box(.045,.11,.045,sign*w*.43,.055,z*d*.39,detail);}
       break;
     case "bed":
-      box(w,h*.26,d,0,h*.19,0,detail);
+      softBox(w,h*.26,d,0,h*.19,0,detail);
       softBox(w*.98,h*.27,d*.98,0,h*.45,0,white);
-      softBox(w*.98,h*.075,d*.71,0,h*.62,d*.14);
+      softBox(w*.98,h*.075,d*.71,0,h*.62,d*.14);softBox(w*.96,h*.045,d*.22,0,h*.665,d*.34).name="Folded bed throw";
       softBox(w,h*.8,.07,0,h*.60,-d*.48);
       for(const sign of [-1,1])oval(w*.41,.12,d*.22,sign*w*.25,h*.65,-d*.30,white);
       break;
@@ -245,8 +248,10 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget) {
     case "cabinet":
     case "bench":
       const plinth=box(w*.91,h*.085,d*.80,0,h*.0425,-d*.06,detail);plinth.name="Recessed cabinet plinth";
-      const carcass=box(w,h*.87,d*.91,0,h*.52,-d*.035);carcass.name="Cabinet carcass";
-      const topMaterial=h<1.3?white:body;
+      const carcass=softBox(w,h*.87,d*.91,0,h*.52,-d*.035);carcass.name="Cabinet carcass";
+      const topMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.topColor,roughness:.48}):h<1.3?white:body;
+      const frontMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.frontColor,roughness:.55}):body;
+      const hardware=cabinet?new THREE.MeshStandardMaterial({color:cabinet.handleColor,roughness:.34,metalness:.65}):detail;
       worktop=softBox(w*1.018,h*.047,d*1.02,0,h*.9765,0,topMaterial);worktop.name="Bevelled benchtop";
       // Three-count cabinet is the catalogue drawer unit (not three skinny
       // doors); islands remain vertical panels. Reveals are actual gaps.
@@ -255,10 +260,20 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget) {
       for(let i=0;i<count;i++){
         const panelWidth=drawers?w-.012:w/count-.009,panelHeight=drawers?span/count-.006:span-.008;
         const x=drawers?0:((i+.5)/count-.5)*w,y=drawers?lo+(i+.5)*span/count:(lo+hi)/2;
-        const front=softBox(panelWidth,panelHeight,.018,x,y,d*.5);front.name=drawers?"Radiused drawer front":"Radiused cabinet front";
+        const panelStart=group.children.length;
+        const front=softBox(panelWidth,panelHeight,.018,x,y,d*.5,frontMaterial);front.name=drawers?"Radiused drawer front":"Radiused cabinet front";
+        if(cabinet?.front==="shaker"){const rail=Math.min(.06,panelWidth/5,panelHeight/5);for(const sign of [-1,1]){box(rail,panelHeight,.012,x+sign*(panelWidth-rail)/2,y,d*.5+.012,frontMaterial);box(panelWidth-2*rail,rail,.012,x,y+sign*(panelHeight-rail)/2,d*.5+.012,frontMaterial);}}
+        if(cabinet?.front==="fluted"){const n=Math.min(32,Math.max(3,Math.floor(panelWidth/.025)));for(let j=0;j<n;j++)softBox(panelWidth/n*.55,panelHeight,.012,x+((j+.5)/n-.5)*panelWidth,y,d*.5+.012,frontMaterial);}
         const pull=Math.min(.16,panelWidth*.48),handleY=drawers?y+panelHeight*.25:hi-.10;
-        const handle=softBox(pull,.012,.016,x,handleY,d*.5+.029,detail);handle.name="Cabinet pull";
-        for(const sign of [-1,1])box(.012,.012,.025,x+sign*pull*.36,handleY,d*.5+.015,detail).name="Pull mounting post";
+        if(cabinet?.handle==="knob"){oval(.032,.032,.036,x,handleY,d*.5+.03,hardware);}
+        else if(cabinet?.handle!=="none"){
+        const handle=softBox(pull,.012,.016,x,handleY,d*.5+.029,hardware);handle.name="Cabinet pull";
+        for(const sign of [-1,1])box(.012,.012,.025,x+sign*pull*.36,handleY,d*.5+.015,hardware).name="Pull mounting post";
+        }
+        const moving=new THREE.Group();moving.name=drawers?"Operable drawer":"Operable cabinet door";
+        moving.position.set(drawers?x:x-panelWidth/2,y,d*.5);moving.userData.cabinetMotion={kind:drawers?"drawer":"door",closed:moving.position.toArray(),travel:Math.min(d*.7,.55),open:false};
+        group.add(moving);group.updateMatrixWorld(true);for(const piece of group.children.slice(panelStart).filter(piece=>piece!==moving))moving.attach(piece);
+        if(drawers){const tray=new THREE.Mesh(new THREE.BoxGeometry(panelWidth*.92,.025,d*.65),body);tray.position.set(0,-panelHeight*.4,-d*.33);moving.add(tray);}
         // A recessed shadow-line behind the face, not a painted fake drawer.
         box(panelWidth*.88,.004,.003,x,drawers?y-panelHeight/2-.003:hi-.002,d*.485,detail).name="Joinery reveal";
       }
@@ -266,7 +281,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget) {
       break;
   }
   if(shape==="sofa"||shape==="bed")applyFixtureFabric(group,shape==="bed"?[body,white]:[body]);
-  const used = new Set(group.children.flatMap(part => part instanceof THREE.Mesh ? [part.material] : []));
+  const used = new Set<THREE.Material>();group.traverse(part=>{if(part instanceof THREE.Mesh)for(const material of Array.isArray(part.material)?part.material:[part.material])used.add(material);});
   for (const material of [body, detail, white, lens]) if (!used.has(material)) material.dispose();
   return { group, worktop };
 }
@@ -281,4 +296,9 @@ export function ceramicBowlGeometry(w:number,h:number,d:number){
  const bottom=positions.length/3;positions.push(0,0,0);const inner=positions.length/3;positions.push(0,h*.19,0);
  for(let i=0;i<segments;i++){const n=(i+1)%segments;indices.push(bottom,i,n,inner,(rings.length-1)*segments+n,(rings.length-1)*segments+i);}
  const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(positions,3));g.setIndex(indices);g.computeVertexNormals();return g;
+}
+
+/** Toggle a selected front without moving the carcass or benchtop. */
+export function toggleCabinetFront(object:THREE.Object3D):boolean{
+ for(let node:THREE.Object3D|null=object;node;node=node.parent){const m=node.userData.cabinetMotion;if(!m)continue;m.open=!m.open;node.position.fromArray(m.closed);if(m.kind==="drawer")node.position.z+=m.open?m.travel:0;else node.rotation.y=m.open?-Math.PI*.55:0;node.updateMatrixWorld(true);return true;}return false;
 }

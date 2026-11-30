@@ -11,6 +11,12 @@ const plan=[
  ["white_plaster_02","nor_gl","1k","jpg","plaster-normal.jpg"],
  ["white_plaster_02","Rough","1k","jpg","plaster-rough.jpg"],
  ["leafy_grass","Diffuse","1k","jpg","grass-colour.jpg"],
+ ["granite_tile","Diffuse","1k","jpg","tile-colour.jpg"],
+ ["granite_tile","nor_gl","1k","jpg","tile-normal.jpg"],
+ ["fabric_pattern_07","col_03","1k","jpg","fabric-colour.jpg"],
+ ["fabric_pattern_07","nor_gl","1k","jpg","fabric-normal.jpg"],
+ ["concrete_floor_02","Diffuse","1k","jpg","concrete-colour.jpg"],
+ ["brick_wall_001","Diffuse","1k","jpg","brick-colour.jpg"],
  ["suburban_field_02","hdri","2k","hdr","outdoor.hdr"]
 ];
 const hash=(algorithm,bytes)=>createHash(algorithm).update(bytes).digest("hex");
