@@ -149,6 +149,33 @@ def _viewport_compatible(
     return len(viewports) <= 1
 
 
+def _unique_track_evidence(
+    tracks: Sequence[tuple[int, float, float]],
+) -> tuple[tuple[int, float, float], ...]:
+    """Count one native path once; reject conflicting representations.
+
+    One path may be collected as both fill and line. Repeated collection
+    must not manufacture independent track support or inflate coverage.
+    """
+    by_path: dict[int, tuple[float, float]] = {}
+    conflicting: set[int] = set()
+    for path, center, length in tracks:
+        if (type(path) is not int or path < 0
+                or not math.isfinite(center) or not math.isfinite(length)
+                or length <= 0):
+            continue
+        prior = by_path.get(path)
+        if prior is None:
+            by_path[path] = (center, length)
+        elif abs(prior[0] - center) > 0.1 or abs(prior[1] - length) > 0.1:
+            conflicting.add(path)
+    return tuple(
+        (path, center, length)
+        for path, (center, length) in sorted(by_path.items())
+        if path not in conflicting
+    )
+
+
 def detect_exterior_sliding_door_footprint_bridges(
     drawings: Sequence[Mapping[str, Any] | object],
     source_words: Sequence[Mapping[str, Any] | Sequence[Any]],
@@ -447,7 +474,6 @@ def detect_exterior_sliding_door_footprint_bridges(
                         else:
                             bounds = (min(cap_a_geom[0], cap_b_geom[0]), bounds[1], max(cap_a_geom[2], cap_b_geom[2]), bounds[3])
                     tracks = []
-                    total_rail_len = 0.0
                     for k, tracklayer, c in rails:
                         if has_wall_layers and tracklayer != layer:
                             continue
@@ -470,9 +496,10 @@ def detect_exterior_sliding_door_footprint_bridges(
                             and length >= 5.0
                         ):
                             tracks.append((k, center, length))
-                            total_rail_len += length
+                    tracks = _unique_track_evidence(tracks)
                     if len(tracks) < 2:
                         continue
+                    total_rail_len = math.fsum(length for _, _, length in tracks)
                     midpoint = (
                         (bounds[0] + bounds[2]) / 2
                         if axis == "h"
