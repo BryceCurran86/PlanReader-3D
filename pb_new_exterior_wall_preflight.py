@@ -148,6 +148,32 @@ def _independent_outside_nonwall_audit_complete(
         return False
 
 
+def _unique_enclosing_closed_component(closed: Sequence[Polygon]) -> Polygon | None:
+    """Select an actual closed painted exterior, not an unrelated inner loop.
+
+    Detached enclosed internal partitions can contribute additional closed
+    components. Only a source-painted component whose own exterior contains
+    every other closed component qualifies. Never union, hull or bridge the
+    candidates; separate wings and competing envelopes remain unresolved.
+    """
+    if len(closed) == 1:
+        return closed[0]
+    if not closed:
+        return None
+    ranked = sorted(closed, key=lambda part: Polygon(part.exterior).area, reverse=True)
+    candidate = ranked[0]
+    envelope = Polygon(candidate.exterior)
+    if not envelope.is_valid or envelope.is_empty:
+        return None
+    if any(
+        not envelope.covers(part)
+        or envelope.equals(Polygon(part.exterior))
+        for part in ranked[1:]
+    ):
+        return None
+    return candidate
+
+
 def attempt_source_native_outer_wall_first(
     drawings: Sequence[Mapping[str, Any]],
     *,
@@ -473,14 +499,14 @@ def attempt_source_native_outer_wall_first(
                 diagnostic_closed_wall_loop_count=len(closed),
                 **counts,
             )
-    elif len(closed) != 1:
-        return SourceNativeOuterWallAttempt(
-            "ABSTAINED", "source_exterior_perimeter_not_unique_and_closed",
-            diagnostic_closed_wall_loop_count=len(closed),
-            **counts,
-        )
     else:
-        outer = closed[0]
+        outer = _unique_enclosing_closed_component(closed)
+        if outer is None:
+            return SourceNativeOuterWallAttempt(
+                "ABSTAINED", "source_exterior_perimeter_not_unique_and_closed",
+                diagnostic_closed_wall_loop_count=len(closed),
+                **counts,
+            )
     # A building-wall union may have a fully closed VOID on either side
     # of an internal party wall. Such an interior ring is not the shared
     # outside footprint. Track this proof separately; NEVER promote the
