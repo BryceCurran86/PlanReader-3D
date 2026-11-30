@@ -377,18 +377,30 @@ def box_correspondence(
     sup = side_evidence(box_support, lines_support, band=band)
     tgt = side_evidence(box_target, lines_target, band=band)
     sides: dict[str, Any] = {}
+    matrix = D4[orientation]
     for name in sup:
-        tgt_name = name
-        shift = translation[1] if name in ("x0", "x1") else translation[0]
-        t_iv = [(a - shift, b - shift) for a, b in tgt[tgt_name]["covered_intervals"]]
+        # D4 maps the outward normal and tangent independently. Compare
+        # coverage in the support frame even when the target is reflected
+        # or quarter-turned; a reversed run must reverse both endpoints.
+        normal_axis = 0 if name[0] == "x" else 1
+        tangent_axis = 1 - normal_axis
+        outward = -1 if name[1] == "0" else 1
+        normal_column = (matrix[normal_axis], matrix[2 + normal_axis])
+        tangent_column = (matrix[tangent_axis], matrix[2 + tangent_axis])
+        target_normal_axis = 0 if normal_column[0] else 1
+        target_tangent_axis = 1 - target_normal_axis
+        target_sign = outward * normal_column[target_normal_axis]
+        tgt_name = ("x" if target_normal_axis == 0 else "y") + ("0" if target_sign < 0 else "1")
+        shift = translation[target_tangent_axis]
+        direction = tangent_column[target_tangent_axis]
+        t_iv = [
+            tuple(sorted(((lo - shift) * direction, (hi - shift) * direction)))
+            for lo, hi in tgt[tgt_name]["covered_intervals"]
+        ]
         sides[name] = {
             "support_sheet": sup[name],
             "target_sheet": tgt[tgt_name],
-            "covered_interval_iou": (
-                interval_iou(sup[name]["covered_intervals"], t_iv)
-                if orientation == "identity"
-                else None
-            ),
+            "covered_interval_iou": interval_iou(sup[name]["covered_intervals"], t_iv),
             "wall_side": (
                 "full"
                 if min(sup[name]["face_coverage"], tgt[tgt_name]["face_coverage"]) >= SIDE_FULL
