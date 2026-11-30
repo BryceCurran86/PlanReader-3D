@@ -1,3 +1,4 @@
+import {chooseVisibleObject} from "./objectPickPriority";
 import {roomFloorHostId,roomFloorVertices,subdivideFloorRegions} from "./roomFloorRegions";
 import {DesktopRenderGovernor,DesktopFrameDemand} from "./visualRealism";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -989,13 +990,16 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     }
     function pickObject():ObjectTarget|null{
       if(interaction.current.mode!=="inspect"||multiSelect||resize.current.enabled||resize.current.projection||itemControls.current.active||teleportSettings.current.teleportMode)return null;
-      syncItems();const ctx=itemView.contextAt(raycaster,60);
-      if(ctx?.hit.target==="roof"&&construction.current.shell&&construction.current.shellSettings.roof!=="off")return {kind:"roof",shell:construction.current.shell,settings:construction.current.shellSettings};
-      if(ctx?.entry&&canEditFloorFixture(ctx.entry))return {kind:"item",entry:ctx.entry};
-      if(ctx?.hit.target==="opening"){for(const wall of build.current.buildState.walls)for(const o of wall.openings)if(openingHostId(wall.proposalId,o.openingId)===ctx.hit.hostId)return {kind:"opening",wall,id:o.openingId};}
-      const hit=slabsView.pick(raycaster);const slab=visualSettings.current.independentSlabs.find(s=>s.id===hit?.id);
-      if(slab&&hit&&(!ctx?.worldPoint||hit.distance<raycaster.ray.origin.distanceTo(new THREE.Vector3(...ctx.worldPoint))))return {kind:"slab",slab};
-      return null;
+      const maxDistance=topEditing()||!renderer.xr.isPresenting?60:4;
+      syncItems();const ctx=itemView.contextAt(raycaster,maxDistance);
+      const distance=ctx?.worldPoint?raycaster.ray.origin.distanceTo(new THREE.Vector3(...ctx.worldPoint)):Infinity;
+      const candidates:{distance:number;target:ObjectTarget;priority:number}[]=[];
+      if(ctx?.hit.target==="roof"&&construction.current.shell&&construction.current.shellSettings.roof!=="off")candidates.push({distance,target:{kind:"roof",shell:construction.current.shell,settings:construction.current.shellSettings},priority:0});
+      if(ctx?.entry&&canEditFloorFixture(ctx.entry))candidates.push({distance,target:{kind:"item",entry:ctx.entry},priority:0});
+      if(ctx?.hit.target==="opening"){for(const wall of build.current.buildState.walls)for(const o of wall.openings)if(openingHostId(wall.proposalId,o.openingId)===ctx.hit.hostId)candidates.push({distance,target:{kind:"opening",wall,id:o.openingId},priority:0});}
+      const hit=slabsView.pick(raycaster);const slab=visualSettings.current.independentSlabs.find(s=>s.id===hit?.id&&(interaction.current.level==="all"||s.levelId===interaction.current.level));
+      if(slab&&hit)candidates.push({distance:hit.distance,target:{kind:"slab",slab},priority:1});
+      return chooseVisibleObject(candidates,distance,maxDistance);
     }
     function chooseObject(o:ObjectTarget){objectSelection=o;updateDraftSelection(null);select(null);closeTools();reportTool("Object selected · drag its labelled handles.");}
     function startObject(index?:number){const o=currentObject();return o&&interaction.current.mode==="inspect"&&!resize.current.enabled&&!resize.current.projection?beginObjectDrag(o,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3())):null;}
