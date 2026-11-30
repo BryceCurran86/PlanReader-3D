@@ -773,30 +773,30 @@ export function createBuildOverlay(scene: THREE.Scene) {
     context.setTransform(scale[0],0,0,scale[1],0,0);
     context.textAlign="left";context.textBaseline="alphabetic";context.globalAlpha=1;
     context.globalCompositeOperation="source-over";
-    context.fillStyle = "#13242c";
+    context.fillStyle = "#171a20";
     if(layout.radial){context.beginPath();context.arc(layout.width/2,layout.height/2,layout.width/2-2,0,Math.PI*2);context.fill();}
     // Transparent gaps expose the building between individual physical keys.
-    else {context.fillStyle="#18232c";context.fillRect(0,0,layout.width,layout.height);}
+    else {context.fillStyle="#20242c";context.fillRect(0,0,layout.width,layout.height);}
     context.font = "bold 33px sans-serif";
-    context.fillStyle = "#f0fbfc";
+    context.fillStyle = "#f5f7fa";
     if(layout.radial){/* title is rendered in the centre below */}
     else context.fillText(layout.title, 20, 45, layout.width - 40);
     if (layout.subtitle) {
-      context.fillStyle = "#ceeceb";
+      context.fillStyle = "#d4deec";
       context.font = "bold 27px sans-serif";
       context.textAlign = "center";
       context.fillText(layout.subtitle, layout.width / 2, 105, 560);
       context.textAlign = "left";
     }
     for (const section of layout.sections ?? []) {
-      context.fillStyle = "#96e6dd";
+      context.fillStyle = "#a6c5eb";
       context.font = "bold 24px sans-serif";
       context.fillText(section.label, 20, section.y, layout.width - 40);
     }
     if (layout.helpLines) {
       context.font = "bold 27px sans-serif";
       layout.helpLines.forEach((line,index) => {
-        context.fillStyle = index%2===0 ? "#f0fbfc" : "#b9d5d8";
+        context.fillStyle = index%2===0 ? "#f5f7fa" : "#b6c1d0";
         context.fillText(line, 28, 95+index*44, layout.width-56);
       });
     }
@@ -807,33 +807,33 @@ export function createBuildOverlay(scene: THREE.Scene) {
         const active=i===hover&&!button.disabled;
         context.beginPath();context.arc(cx,cy,outer,angle-half,angle+half);
         context.arc(cx,cy,inner,angle+half,angle-half,true);context.closePath();
-        context.fillStyle=button.disabled?"#203039":active?"#69dbca":"#355463";context.fill();
-        context.strokeStyle="#13242c";context.lineWidth=3;context.stroke();
-        context.font="bold 32px sans-serif";context.fillStyle=active?"#102421":button.disabled?"#8d9aa0":"#fff";context.textAlign="center";context.textBaseline="middle";
+        context.fillStyle=button.disabled?"#292d35":active?"#9dbce4":"#353f50";context.fill();
+        context.strokeStyle="#171a20";context.lineWidth=3;context.stroke();
+        context.font="bold 32px sans-serif";context.fillStyle=active?"#111924":button.disabled?"#a0a9b6":"#fff";context.textAlign="center";context.textBaseline="middle";
         context.fillText(button.label,cx+Math.cos(angle)*218,cy+Math.sin(angle)*218,162);
       }
-      context.beginPath();context.arc(cx,cy,inner-5,0,Math.PI*2);context.fillStyle=hover===8?"#69dbca":"#142a34";context.fill();
-      context.fillStyle=hover===8?"#102421":"#fff";context.font="bold 27px sans-serif";context.fillText("Close",cx,cy-12,140);
+      context.beginPath();context.arc(cx,cy,inner-5,0,Math.PI*2);context.fillStyle=hover===8?"#9dbce4":"#242b36";context.fill();
+      context.fillStyle=hover===8?"#111924":"#fff";context.font="bold 27px sans-serif";context.fillText("Close",cx,cy-12,140);
       context.font="18px sans-serif";context.fillText("Grip / trigger",cx,cy+22,150);
       context.textAlign="left";context.textBaseline="alphabetic";
       texture.needsUpdate=true;drawn=key;return true;
     }
     for (const [index, button] of layout.buttons.entries()) {
       const highlight = !button.disabled&&(index===hover||button.active);
-      context.fillStyle=button.disabled?"#303943":highlight?"#346e68":"#354651";
+      context.fillStyle=button.disabled?"#30343c":highlight?"#355478":"#343b47";
       context.fillRect(button.x,button.y,button.w,button.h);
-      if(highlight){context.strokeStyle="#b6e2d8";context.lineWidth=3;context.strokeRect(button.x+2,button.y+2,button.w-4,button.h-4);}
+      if(highlight){context.strokeStyle="#abc8ed";context.lineWidth=3;context.strokeRect(button.x+2,button.y+2,button.w-4,button.h-4);}
       if(button.swatch!==undefined){context.fillStyle="#"+button.swatch.toString(16).padStart(6,"0");context.fillRect(button.x+10,button.y+(button.h-30)/2,29,30);}
       const middle = button.y + button.h / 2;
       // Colour samples are physical swatches, separate from the text atlas.
-      context.fillStyle = button.disabled ? "#a1aeb4" : "#fff";
+      context.fillStyle = button.disabled ? "#a7b0bd" : "#fff";
       context.font = "bold 28px sans-serif";
       context.textAlign = "center";
       const inset = button.swatch === undefined ? 0 : 38;
       context.fillText(button.label, button.x + (button.w + inset) * 0.5, middle + 9, button.w - 18 - inset);
       context.textAlign = "left";
     }
-    context.fillStyle = "#edf9fc";
+    context.fillStyle = "#e4eaf2";
     context.font = "27px sans-serif";
     if(layout.radial){context.textAlign="center";context.fillText(layout.note,layout.width/2,layout.height-33,240);context.textAlign="left";}
     else context.fillText(layout.note, 20, layout.height - 23, layout.width - 40);
