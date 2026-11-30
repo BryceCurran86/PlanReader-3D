@@ -92,3 +92,23 @@ def test_matching_single_line_rectangle_is_not_matching_wall_evidence():
                for side in result["sides"].values())
     assert not result["wall_bounded_on_both_sheets"]
     assert not result["wall_evidence_identical_on_both_sheets"]
+
+
+@pytest.mark.parametrize("orientation", tuple(D4))
+def test_staggered_parallel_ink_is_not_a_second_wall_face(orientation):
+    raw = _segments()
+    # First face covers only the first half; the nearby parallel ink
+    # covers only the second. Both separately meet the 50% threshold.
+    raw = [s for s in raw if not (s[0] == s[2] and s[0] in (0, -5))]
+    raw.extend([(0, 0, 0, 40), (-5, 40, -5, 80)])
+    shift = (311.0, 227.0)
+    result = box_correspondence(
+        (0, 0, 120, 80),
+        lines_support=_lines(raw, "identity", (0, 0)),
+        lines_target=_lines(raw, orientation, shift),
+        orientation=orientation, translation=shift,
+    )
+    assert result["sides"]["x0"]["support_sheet"]["face_coverage"] == 0.5
+    assert not result["sides"]["x0"]["support_sheet"]["second_face"]
+    assert result["side_kinds"]["x0"] == "not_wall"
+    assert not result["wall_evidence_identical_on_both_sheets"]
