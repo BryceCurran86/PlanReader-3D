@@ -63,7 +63,7 @@ def _point(value: Any) -> tuple[float, float] | None:
         x, y = float(value.x), float(value.y)
         if math.isfinite(x) and math.isfinite(y):
             return x, y
-    except (AttributeError, ValueError, TypeError):
+    except (AttributeError, ValueError, TypeError, OverflowError):
         return None
     return None
 
@@ -79,16 +79,19 @@ def _rect(row: Mapping[str, Any]) -> tuple[float, float, float, float] | None:
             and nums[3] > nums[1]
         ):
             return nums
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     return None
 
 
 def _line(row: Mapping[str, Any]) -> tuple[tuple[float, float], tuple[float, float]] | None:
     items = row.get("items", ())
-    if len(items) != 1 or items[0][0] != "l" or len(items[0]) < 3:
+    if not isinstance(items, (list, tuple)) or len(items) != 1:
         return None
-    a, b = _point(items[0][1]), _point(items[0][2])
+    item = items[0]
+    if not isinstance(item, (list, tuple)) or len(item) < 3 or item[0] != "l":
+        return None
+    a, b = _point(item[1]), _point(item[2])
     if a is None or b is None or math.dist(a, b) < 0.5:
         return None
     return a, b
@@ -108,9 +111,15 @@ def _words(
             else:
                 raw = str(word[4])
                 bounds = tuple(float(x) for x in word[:4])
-            if pattern.fullmatch(raw.strip()) and len(bounds) == 4 and all(map(math.isfinite, bounds)):
+            if (
+                pattern.fullmatch(raw.strip())
+                and len(bounds) == 4
+                and all(map(math.isfinite, bounds))
+                and bounds[0] < bounds[2]
+                and bounds[1] < bounds[3]
+            ):
                 out.append((raw, bounds))
-        except (KeyError, IndexError, TypeError, ValueError):
+        except (KeyError, IndexError, TypeError, ValueError, OverflowError):
             continue
     return out
 
