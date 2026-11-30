@@ -427,7 +427,7 @@ def produce_all_source_roles(
             role["sha256"], family_group=family_group,
         )
         command = [
-            sys.executable, "-m", producer_module,
+            sys.executable, "-B", "-m", producer_module,
             "--pdf", str(role["path"]), "--project-id", project_id,
             "--family-group", family_group, "--output-dir", str(role_dir),
         ]

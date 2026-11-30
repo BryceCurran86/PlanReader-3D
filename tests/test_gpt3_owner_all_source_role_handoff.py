@@ -347,7 +347,38 @@ def test_legacy_role_commands_and_reports_do_not_activate_native_audit(tmp_path,
     )
     assert "native_source_input_coverage_verified" not in result
     assert all("native_source_input_coverage" not in row for row in result["roles"])
-    assert len(calls) == 2 and all(command[2] == "tools.run_source_closed_project_handoff" for command in calls)
+    assert len(calls) == 2 and all(command[3] == "tools.run_source_closed_project_handoff" for command in calls)
+
+
+def test_source_role_subprocesses_leave_pinned_app_tree_cache_free(tmp_path, monkeypatch):
+    import os
+    import subprocess
+
+    project, root, _docs = _fake_sources(tmp_path, monkeypatch)
+    app = tmp_path / "app"
+    tools = app / "tools"
+    tools.mkdir(parents=True)
+    (tools / "__init__.py").write_text("")
+    (tools / "run_source_closed_project_handoff.py").write_text("import bytecode_probe\n")
+    (app / "bytecode_probe.py").write_text("value = 1\n")
+    env = dict(os.environ)
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+    env.pop("PYTHONPYCACHEPREFIX", None)
+    env["PYTHONPATH"] = str(app)
+    calls = []
+
+    def run(command, _cwd, _log_path, **_kwargs):
+        subprocess.run(command, cwd=app, env=env, check=True, timeout=30)
+        calls.append(command)
+        return 0, "COMPLETED", {}
+
+    monkeypatch.setattr(module, "run_logged", run)
+    module.produce_all_source_roles(
+        project_id=project, source_dir=root, output_dir=tmp_path / "output",
+    )
+    assert len(calls) == 2
+    assert list(app.rglob("__pycache__")) == []
+    assert list(app.rglob("*.pyc")) == []
 
 
 @pytest.mark.parametrize("flag", (0, 1, "true", None, [], {}))
