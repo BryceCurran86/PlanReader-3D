@@ -62,3 +62,33 @@ def test_missing_target_span_cannot_be_hidden_by_orientation(orientation):
     )
     assert not result["wall_evidence_identical_on_both_sheets"]
     assert result["sides"]["x0"]["covered_interval_iou"] < 0.98
+
+
+@pytest.mark.parametrize("orientation", tuple(D4))
+def test_missing_side_on_both_sheets_is_not_identical(orientation):
+    raw = [segment for segment in _segments()
+           if not (segment[0] == segment[2] and segment[0] in (0, -5))]
+    shift = (311.0, 227.0)
+    result = box_correspondence(
+        (0, 0, 120, 80),
+        lines_support=_lines(raw, "identity", (0, 0)),
+        lines_target=_lines(raw, orientation, shift),
+        orientation=orientation, translation=shift,
+    )
+    assert result["sides"]["x0"]["covered_interval_iou"] is None
+    assert not result["wall_bounded_on_both_sheets"]
+    assert not result["wall_evidence_identical_on_both_sheets"]
+
+
+def test_matching_single_line_rectangle_is_not_matching_wall_evidence():
+    raw = [(0, 0, 120, 0), (120, 0, 120, 80),
+           (120, 80, 0, 80), (0, 80, 0, 0)]
+    lines = _lines(raw, "identity", (0, 0))
+    result = box_correspondence(
+        (0, 0, 120, 80), lines_support=lines, lines_target=lines,
+        orientation="identity", translation=(0, 0),
+    )
+    assert all(side["covered_interval_iou"] == pytest.approx(1.0)
+               for side in result["sides"].values())
+    assert not result["wall_bounded_on_both_sheets"]
+    assert not result["wall_evidence_identical_on_both_sheets"]
