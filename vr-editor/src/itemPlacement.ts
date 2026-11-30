@@ -179,6 +179,45 @@ export function placeItem(
   return checkpoint(draft, [...items, entry]);
 }
 
+/** Batch paint is all-or-nothing, with one undo entry and no intermediate
+ * states. Both face identity and existing unrelated finishes are retained. */
+export function applyWallPaintBatch(draft:ItemDraft,sourceKey:string,itemId:string,hits:readonly {id:string;hit:ItemHit}[],accept:(items:PlacedItem[],changedIds:string[])=>boolean):ItemDraft{
+ const item=getCatalogueItem(itemId);
+ if(draft.sourceKey!==sourceKey||item?.group!=="paint"||item.visual.kind!=="surface"||!hits.length)return draft;
+ const seen=new Set<string>(),changedIds:string[]=[];
+ let next=draft;
+ for(const {id,hit} of hits){
+  if(hit.target!=="wall"||!hit.hostId.startsWith("draft-wall:"))return draft;
+  const slot=JSON.stringify([hit.hostId,hit.side]);
+  if(seen.has(slot))return draft;
+  seen.add(slot);
+  const existing=next.items.find(p=>p.hostId===hit.hostId&&p.side===hit.side&&getCatalogueItem(p.itemId)?.group==="paint");
+  if(existing?.itemId===itemId)continue;
+  const applied=placeItem(next,sourceKey,id,itemId,hit,0);
+  if(applied===next)return draft;
+  next=applied;changedIds.push(id);
+ }
+ return changedIds.length&&accept(next.items,changedIds)?checkpoint(draft,next.items):draft;
+}
+
+/** Restore the original surface choices for exactly one host face. This does
+ * not remove fixtures, trim, or other finishes on the opposite wall face. */
+export function restoreSurfaceFinishes(draft:ItemDraft,baseline:ItemDraft,hit:ItemHit,accept:(items:PlacedItem[],restoredIds:string[])=>boolean):ItemDraft{
+ if(draft.sourceKey!==baseline.sourceKey)return draft;
+ const matches=(p:PlacedItem)=>{
+  if(p.hostId!==hit.hostId||p.target!==hit.target)return false;
+  const item=getCatalogueItem(p.itemId);
+  if(!item||item.visual.kind!=="surface")return false;
+  return (hit.target!=="wall"&&hit.target!=="opening")||p.side===hit.side;
+ };
+ const originals=baseline.items.filter(matches);
+ const current=draft.items.filter(matches);
+ if(JSON.stringify(current)===JSON.stringify(originals))return draft;
+ const items=[...draft.items.filter(p=>!matches(p)),...originals];
+ if(new Set(items.map(p=>p.id)).size!==items.length||items.length>300||!accept(items,originals.map(p=>p.id)))return draft;
+ return checkpoint(draft,items);
+}
+
 /** Replace only the selected placed fixture colourway, preserving position,
  * dimensions, identity and dependent worktop anchors. */
 export function replaceItemFinish(draft:ItemDraft,sourceKey:string,id:string,itemId:string):ItemDraft{
