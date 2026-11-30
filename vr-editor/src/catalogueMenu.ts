@@ -27,7 +27,7 @@ export type ItemAction =
   | {kind:"edit-cabinet";id:string;patch:Partial<import("./itemPlacement.ts").CabinetOptions>}
   | { kind: "choose"; itemId: string }
   | { kind:"apply-finish";itemId:string;hit:ItemHit;replaceId?:string }
-  | {kind:"edit-fixture";id:string;edit:FixtureEdit;move?:{from:Vector;to:[number,number]}}
+  | {kind:"edit-fixture";id:string;edit:FixtureEdit;move?:{from:Vector;to:[number,number]};transform?:{size?:import("./itemPlacement.ts").FixtureSize;rotationDeg?:number}}
   | {kind:"remove-context-item";id:string}
   | { kind: "undo" | "redo" | "done" | "rotate" };
 type BrowseAction = { kind: "toggle" } | { kind: "groups" } | { kind: "category" | "page" | "group-page"; step: number }
@@ -51,7 +51,7 @@ export type MenuAction =
   | { area: "level"; id: string }
   | { area: "done" }
   | { area: "quest"; action: "grid" | "axis" | "nudge-size" | "pin" | "recenter" | "help" | "back" |
-      "drag-gain" | "compact" | "next-stage" | "next-floor" | "openings" | "next-opening" |
+      "drag-gain" | "object-grid" | "compact" | "next-stage" | "next-floor" | "openings" | "next-opening" |
       "teleport" | "save" | "review" | "overview" | "elevated-view" | "walk-speed" | "multi-select" | "magnetic" | "clear-group" | "budget" | "budget-baseline" | "budget-clear" | "budget-page" | "wall-profiles" | "dimensions" | "layers" | "reset-layers" | "more-tools" | "hide-tools" | "ghost" | "lighting-night" | "lighting-on" | "all-dimensions" | "environment" | "home" | "quality" }
   | {area:"layer";layer:ConstructionLayer}
   | {area:"lining";action:"board"|"inspect"}
@@ -84,7 +84,7 @@ export type QuestMenuState = {
   pinned: boolean; help: boolean; deleteArmed: boolean;
   compact?: boolean; openingTools?: boolean; openingIndex?: number;
   canTeleport?:boolean; teleport?:boolean; overview?:boolean;
-  elevatedView?:boolean; walkSpeed?:number; dragGain?:number; ghost?:boolean; night?:boolean; previewLights?:boolean;
+  elevatedView?:boolean; walkSpeed?:number; dragGain?:number; objectGrid?:number; ghost?:boolean; night?:boolean; previewLights?:boolean;
   multiSelect?:boolean; selectedCount?:number; magnetic?:boolean;
   wallProfilesOpen?:boolean; nextWallAssembly?:WallAssembly; dimensions?:boolean; allDimensions?:boolean;
   layers?:LayerOverrides; layersOpen?:boolean; radial?:boolean;
@@ -254,6 +254,7 @@ export function buildMenuLayout(
       {label:"Angle",action:{area:"wall-angle",action:"panel"}},
       {label:"More tools",action:questAction("more-tools")},
       {label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")},
+      {label:"Object snap: "+(quest.objectGrid===0?"off":Math.round((quest.objectGrid??.01)*1000)+"mm"),action:questAction("object-grid")},
     ]:[
       {label:"Build / edit",action:questAction("more-tools")},
       {label:"Materials & fixtures",action:browse({kind:"groups"})},
@@ -555,6 +556,7 @@ export function buildMenuLayout(
       {label:"Build tools",action:questAction("compact")},
       {label:"Property fence",action:{area:"fence"}},
       {label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")},
+      {label:"Object snap: "+(quest.objectGrid===0?"off":Math.round((quest.objectGrid??.01)*1000)+"mm"),action:questAction("object-grid")},
       {label:"Home",action:questAction("home")},
       {label:"Recenter",action:questAction("recenter")},
       {label:"Wall construction",action:questAction("wall-profiles")},
@@ -591,6 +593,7 @@ export function buildMenuLayout(
       {label:"Compact",target:questAction("compact")},
       {label:"Property fence",target:{area:"fence"}},
       {label:"Drag speed: "+(quest.dragGain??1)+"×",target:questAction("drag-gain")},
+      {label:"Object snap: "+(quest.objectGrid===0?"off":Math.round((quest.objectGrid??.01)*1000)+"mm"),target:questAction("object-grid")},
       {label:"Home",target:questAction("home")},
       {label:"Wall construction",target:questAction("wall-profiles")},
       {label:"Layers",target:questAction("layers")},

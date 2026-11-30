@@ -28,7 +28,9 @@ export type ItemHit = {
   anchor?: { kind: "wall"; offsetM: number } | { kind: "ceiling"; xFraction: number; zFraction: number };
 };
 export type CabinetOptions={widthM:number;heightM:number;depthM:number;front:"flat"|"shaker"|"fluted";handle:"bar"|"knob"|"none";frontColor:number;handleColor:number;topColor:number};
-export type PlacedItem = ItemHit & { id: string; itemId: string; turn: number;cabinet?:CabinetOptions };
+export type FixtureSize={widthM:number;heightM:number;depthM:number};
+export function validFixtureSize(s:FixtureSize){return [s.widthM,s.heightM,s.depthM].every(v=>Number.isFinite(v)&&v>=.05&&v<=10);}
+export type PlacedItem = ItemHit & { id: string; itemId: string; turn: number;cabinet?:CabinetOptions;fixtureSize?:FixtureSize;rotationDeg?:number };
 export function cabinetOptions(entry:PlacedItem):CabinetOptions|null{
  const v=getCatalogueItem(entry.itemId)?.visual;if(v?.kind!=="fixture"||!["cabinet","vanity","bench"].includes(v.shape))return null;
  return entry.cabinet??{widthM:v.widthM,heightM:v.heightM,depthM:v.depthM,front:"flat",handle:"bar",frontColor:v.color,handleColor:0x2d3337,topColor:0xf0ece2};
@@ -378,15 +380,16 @@ export function itemScheduleCsv(rows: ItemScheduleRow[]) {
 }
 
 /** Local-design fixture editing only; no modification of source-owned geometry. */
-export type FixtureEdit="rotate"|"left"|"right"|"forward"|"back"|"duplicate"|"move-to";
+export type FixtureEdit="rotate"|"left"|"right"|"forward"|"back"|"duplicate"|"move-to"|"transform";
 export function canEditFloorFixture(entry:PlacedItem){
  return entry.target==="floor"&&entry.hostId.startsWith("draft-floor:")&&getCatalogueItem(entry.itemId)?.visual.kind==="fixture";
 }
 type FixtureRect={left:number;right:number;front:number;back:number};
 function fixtureRect(entry:PlacedItem):FixtureRect|null{
  const v=getCatalogueItem(entry.itemId)?.visual;if(v?.kind!=="fixture")return null;
- const size=entry.cabinet??v;
- const w=(entry.turn%2?size.depthM:size.widthM)/2,d=(entry.turn%2?size.widthM:size.depthM)/2;
+ const size=entry.cabinet??entry.fixtureSize??v;
+ const a=(entry.rotationDeg??entry.turn*90)*Math.PI/180,c=Math.abs(Math.cos(a)),s=Math.abs(Math.sin(a));
+ const w=(c*size.widthM+s*size.depthM)/2,d=(s*size.widthM+c*size.depthM)/2;
  return {left:entry.point[0]-w,right:entry.point[0]+w,front:entry.point[2]-d,back:entry.point[2]+d};
 }
 function crossesRect(wall:WallVisual,r:FixtureRect){
@@ -399,11 +402,11 @@ function crossesRect(wall:WallVisual,r:FixtureRect){
  }
  return true;
 }
-export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string,action:FixtureEdit,walls:readonly WallVisual[],newId?:string,move?:{from:Vector;to:[number,number]}):{draft:ItemDraft;reason:string}{
+export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string,action:FixtureEdit,walls:readonly WallVisual[],newId?:string,move?:{from:Vector;to:[number,number]},transform?:{size?:FixtureSize;rotationDeg?:number}):{draft:ItemDraft;reason:string}{
  const reject=(reason:string)=>({draft,reason});
  const old=draft.items.find(p=>p.id===id);
  if(draft.sourceKey!==sourceKey||!old||!canEditFloorFixture(old))return reject("Select a floor-mounted fitting on an editable local floor.");
- if(!["rotate","left","right","forward","back","duplicate","move-to"].includes(action))return reject("Unknown fitting edit.");
+ if(!["rotate","left","right","forward","back","duplicate","move-to","transform"].includes(action))return reject("Unknown fitting edit.");
  const level=old.hostId.slice("draft-floor:".length),peers=walls.filter(w=>w.levelId===level&&w.scopeKey===sourceKey);
  const external=peers.filter(w=>profileDetails(w.assembly).role==="external");
  const ring=localOutline((external.length?external:peers) as import("./buildPlacement.ts").PlacedWall[]);
@@ -417,7 +420,13 @@ export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string
   if(!move||!move.to.every(n=>Number.isFinite(n)&&Math.abs(n)<=10000)||move.from.some((n,i)=>Math.abs(n-old.point[i])>1e-6))return reject("Fitting changed during the grab; select it again.");
   next.point[0]=move.to[0];next.point[2]=move.to[1];
   if(Math.hypot(next.point[0]-old.point[0],next.point[2]-old.point[2])<.025)return reject("Hold trigger and move the fitting to a new position.");
- }else if(action==="rotate")next.turn=(old.turn+1)%4;
+ }else if(action==="transform"){
+  if(!transform||(!transform.size&&transform.rotationDeg===undefined)||transform.size&&!validFixtureSize(transform.size)||transform.rotationDeg!==undefined&&!Number.isFinite(transform.rotationDeg))return reject("Invalid fitting transform.");
+  if(transform.size&&(cabinetOptions(old)||draft.items.some(p=>p.hostId===worktopId(id))))return reject("Use cabinet dimensions or remove attached fittings first.");
+  if(transform.rotationDeg!==undefined&&draft.items.some(p=>p.hostId===worktopId(id)))return reject("Remove attached worktop fittings before free rotation.");
+  if(transform.size)next.fixtureSize=transform.size;
+  if(transform.rotationDeg!==undefined)next.rotationDeg=((transform.rotationDeg%360)+360)%360;
+ }else if(action==="rotate"){next.turn=(old.turn+1)%4;if(old.rotationDeg!==undefined)next.rotationDeg=(old.rotationDeg+90)%360;}
  else if(action==="left")next.point[0]-=.1;
  else if(action==="right")next.point[0]+=.1;
  else if(action==="forward")next.point[2]-=.1;
@@ -434,5 +443,5 @@ export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string
  }
  // Keep the original position in the list so worktop children remain bound
  // to their parent and continue to inherit the parent's transform.
- return {draft:checkpoint(draft,duplicate?[...draft.items,next]:draft.items.map(p=>p.id===id?next:p)),reason:duplicate?"Fitting duplicated.":action==="rotate"?"Fitting rotated 90°.":action==="move-to"?"Fitting moved.":"Fitting moved 100 mm."};
+ return {draft:checkpoint(draft,duplicate?[...draft.items,next]:draft.items.map(p=>p.id===id?next:p)),reason:action==="transform"?"Fitting dimensions or angle updated.":duplicate?"Fitting duplicated.":action==="rotate"?"Fitting rotated 90°.":action==="move-to"?"Fitting moved.":"Fitting moved 100 mm."};
 }

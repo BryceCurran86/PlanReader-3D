@@ -2,7 +2,7 @@ import * as THREE from "three";
 import {
   activeStart, aimOpening, buildGuide, MAX_DRAFT_WALLS, nearWall,
   openingFits, planLength, projectOnWall, snappedPoint, snapDraftWallPoint, validWallLength,
-  draftShape, validCeiling, validEditedWall, followDraftCeilingEdges,
+  draftShape, validCeiling, validEditedWall, followDraftCeilingEdges, rotateDraftWallTo,
 } from "./buildPlacement.ts";
 import type { BuildAction, BuildHit, BuildSizes, BuildState, CeilingDraft, PlanPoint, PlacedWall, WallSnapOptions, WallVisual } from "./buildPlacement.ts";
 import type { WallAdditionOpening } from "./wallAdditionProtocol.ts";
@@ -274,7 +274,7 @@ type DragOpening = {kind:"opening";mode:"opening-move";from:PlanPoint;
   previous:PlacedWall;openingId:string};
 export type DraftGesture = (DragDraw | (DragEdit & (
   { kind: "wall"; previous: PlacedWall } | { kind: "ceiling"; previous: CeilingDraft }
-)) | DragOpening) & { levelId: string; fromController?: PlanPoint; precisionSource?:boolean; direct?:boolean };
+)) | DragOpening) & { levelId: string; fromController?: PlanPoint; precisionSource?:boolean; direct?:boolean; handleY?:number; handleAxis?:"height"|"rotate"|"width"|"depth"; handleOriginY?:number; handleControllerY?:number };
 
 function planPoint(ray: THREE.Ray) {
   const floor = ray.intersectPlane(PLAN, new THREE.Vector3());
@@ -362,15 +362,50 @@ export function directDraftGesture(state:BuildState,levelId:string|null,ray:THRE
  return gesture?{...gesture,direct:true}:null;
 }
 
+/** Closest vertical-axis coordinate to the aiming ray; parallel rays abstain. */
+export function verticalHandleY(ray:THREE.Ray,anchor:PlanPoint):number|null{
+  const dx=ray.direction.x,dz=ray.direction.z,den=dx*dx+dz*dz;
+  if(den<1e-6)return null;
+  const t=((anchor[0]-ray.origin.x)*dx+(anchor[1]-ray.origin.z)*dz)/den;
+  return t>=0?ray.origin.y+t*ray.direction.y:null;
+}
 export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ray: THREE.Ray,
-  state?: BuildState, controllerPosition?: PlanPoint, options: WallSnapOptions = {}, connected=false, dragGain=1) {
+  state?: BuildState, controllerPosition?: PlanPoint, options: WallSnapOptions = {}, connected=false, dragGain=1, controllerY?:number) {
   const gain=Number.isFinite(dragGain)?Math.max(.25,Math.min(5,dragGain)):1;
+  if("previous" in gesture && gesture.kind!=="opening" && gesture.handleAxis==="height"){
+    const currentY=controllerY!==undefined&&gesture.handleControllerY!==undefined
+      ? gesture.handleOriginY!+(controllerY-gesture.handleControllerY)*gain
+      : verticalHandleY(ray,gesture.anchor);
+    if(currentY===null||gesture.handleOriginY===undefined||!Number.isFinite(currentY))return null;
+    const heightM=Math.round((gesture.previous.heightM+currentY-gesture.handleOriginY)*100)/100;
+    if(Math.abs(heightM-gesture.previous.heightM)<.009)return null;
+    const next={...gesture.previous,heightM};
+    const valid=heightM>=.1&&heightM<=20&&(gesture.kind==="wall"?validEditedWall({...gesture.previous,heightM}):validCeiling(next.start,next.end));
+    const action:BuildAction=gesture.kind==="wall"?{kind:"adjust",previous:gesture.previous,wall:{...gesture.previous,heightM}}:{kind:"adjust-ceiling",previous:gesture.previous,ceiling:{...gesture.previous,heightM}};
+    const line=gesture.kind==="wall"?[new THREE.Vector3(next.start[0],heightM,next.start[1]),new THREE.Vector3(next.end[0],heightM,next.end[1])]:rectangle(next.start,next.end,heightM);
+    if(gesture.kind==="ceiling")line.push(line[0]);
+    return {action:valid?action:null,aim:{hit:null,valid,line,hint:valid?"Height · "+Math.round(heightM*1000)+" mm":"Height or hosted opening is invalid."} as Aim};
+  }
+  const handleHit=gesture.handleY===undefined?null:ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-gesture.handleY),new THREE.Vector3());
+  if(gesture.handleAxis==="rotate"&&"previous" in gesture&&gesture.kind==="wall"){
+    const centre=gesture.anchor;
+    const point=gesture.fromController&&controllerPosition?[gesture.from[0]+(controllerPosition[0]-gesture.fromController[0])*gain,gesture.from[1]+(controllerPosition[1]-gesture.fromController[1])*gain]:handleHit?[handleHit.x,handleHit.z]:null;
+    if(!point)return null;
+    const delta=Math.atan2(point[1]-centre[1],point[0]-centre[0])-Math.atan2(gesture.from[1]-centre[1],gesture.from[0]-centre[0]);
+    const old=Math.atan2(gesture.previous.end[1]-gesture.previous.start[1],gesture.previous.end[0]-gesture.previous.start[0])*180/Math.PI;
+    const angle=Math.round((old+delta*180/Math.PI)/5)*5;
+    if(Math.abs(Math.sin(delta/2))<.015)return null;
+    const wall=rotateDraftWallTo(gesture.previous,angle,"centre");
+    if(!wall)return null;
+    const action:BuildAction={kind:"adjust",previous:gesture.previous,wall,...(connected?{connected:true,allowTJunctions:true}:{})};
+    return {action,aim:{hit:null,valid:true,line:[new THREE.Vector3(wall.start[0],wall.heightM,wall.start[1]),new THREE.Vector3(wall.end[0],wall.heightM,wall.end[1])],hint:"Rotation · "+angle+"°"} as Aim};
+  }
   // With Quest controllers, manipulation should follow the hand in X/Z, not
   // require aiming at an imaginary ground plane throughout the drag.
   const current = "previous" in gesture && gesture.fromController && controllerPosition
     ? snappedPoint([gesture.from[0] + (controllerPosition[0] - gesture.fromController[0])*gain,
         gesture.from[1] + (controllerPosition[1] - gesture.fromController[1])*gain])
-    : planPoint(ray);
+    : handleHit ? snappedPoint([handleHit.x,handleHit.z]) : gesture.handleY!==undefined ? null : planPoint(ray);
   if (!current) return null;
   const floor = ray.intersectPlane(PLAN, new THREE.Vector3());
   const aligned = gesture.mode === "wall" && !("previous" in gesture) && state && floor
@@ -428,7 +463,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
       ? Math.max(previous.start[0], previous.end[0]) : Math.min(previous.start[0], previous.end[0]),
     anchor[1] === Math.min(previous.start[1], previous.end[1])
       ? Math.max(previous.start[1], previous.end[1]) : Math.min(previous.start[1], previous.end[1])];
-    const target: PlanPoint = [corner[0] + to[0] - from[0], corner[1] + to[1] - from[1]];
+    const target: PlanPoint = [corner[0] + (gesture.handleAxis==="depth"?0:to[0] - from[0]), corner[1] + (gesture.handleAxis==="width"?0:to[1] - from[1])];
     const shape = draftShape(previous, mode, from, mode === "stretch" ? target : to, anchor);
     if (!shape) return null;
     valid = validCeiling(shape.start, shape.end);

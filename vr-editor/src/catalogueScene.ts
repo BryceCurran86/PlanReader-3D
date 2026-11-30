@@ -351,11 +351,11 @@ export function createCatalogueScene(scene: THREE.Scene) {
           node.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(up, placement.turn * Math.PI / 2));
         }
       } else {
-        const { group, worktop } = createCatalogueFixture(visual, host.target,placement.cabinet);
+        const { group, worktop } = createCatalogueFixture(visual.kind==="fixture"&&placement.fixtureSize?{...visual,...placement.fixtureSize}:visual, host.target,placement.cabinet);
         group.position.set(...placement.point).addScaledVector(normal, 0.001);
         const useUp = host.target === "floor" || host.target === "worktop";
         group.quaternion.setFromUnitVectors(useUp ? up : front, normal);
-        group.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(useUp ? up : front, placement.turn * Math.PI / 2));
+        group.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(useUp ? up : front, (placement.rotationDeg??placement.turn*90)*Math.PI/180));
         if (worktop) addHost({ id: worktopId(placement.id), target: "worktop", mesh: worktop });
         node = group;
       }
@@ -394,7 +394,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
       }
       const normal = hit.face.normal.clone().normalize();
       const worldNormal = normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(host.mesh.matrixWorld));
-      const side = worldNormal.dot(raycaster.ray.direction) > 0 ? -1 : 1;
+      const side:1|-1 = worldNormal.dot(raycaster.ray.direction) > 0 ? -1 : 1;
       if (host.target === "roof" && worldNormal.y * side <= 0.001) {
         return { hit: null, reason: "Aim at the top of the roof face." };
       }
@@ -412,6 +412,11 @@ export function createCatalogueScene(scene: THREE.Scene) {
         const along = ((point[0] - start[0]) * (end[0] - start[0]) +
           (point[2] - start[1]) * (end[1] - start[1])) / length;
         hitValue.anchor = { kind: "wall", offsetM: Math.max(0, Math.min(length, along)) };
+        // The side key must be relative to the wall tangent, not triangle winding.
+        // Opposite physical faces remain independent even on double-sided meshes.
+        const facing=hitValue.normal[0]*(end[1]-start[1])-hitValue.normal[2]*(end[0]-start[0]);
+        hitValue.side=facing>=0?1:-1;
+        hitValue.normal=[(end[1]-start[1])/length*hitValue.side,0,-(end[0]-start[0])/length*hitValue.side];
       }
       if (host.ceilingDraft) {
         const { start, end } = host.ceilingDraft;

@@ -47,7 +47,7 @@ export function photoTexture(name:ArchitecturalMap):THREE.Texture|null{
  const normal=name.includes("normal"),colour=name.includes("colour");
  ctx.fillStyle=normal?"#8080ff":name==="grass-colour.jpg"?"#637d45":colour?"#eeeeee":"#ffffff";ctx.fillRect(0,0,1,1);
  const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=colour?THREE.SRGBColorSpace:THREE.NoColorSpace;
- texture.wrapS=texture.wrapT=THREE.RepeatWrapping;texture.anisotropy=4;texture.magFilter=THREE.LinearFilter;texture.minFilter=THREE.LinearMipmapLinearFilter;
+ texture.wrapS=texture.wrapT=THREE.RepeatWrapping;texture.anisotropy=8;texture.magFilter=THREE.LinearFilter;texture.minFilter=THREE.LinearMipmapLinearFilter;
  let disposed=false;const onDispose=()=>{disposed=true;};texture.addEventListener("dispose",onDispose);
  void sourceFor(name).then(source=>{
   if(disposed)return;
