@@ -168,6 +168,17 @@ function dispose(root: THREE.Object3D) {
   for(const texture of textures)texture.dispose();
 }
 
+/** Keep a room finish above its parent slab finish, regardless of the
+ * direction from which it was selected. No change to the quantity geometry. */
+export function localFloorFinishLift(hostId:string):number {
+  return hostId.startsWith("draft-room-floor:") ? .002 : .0008;
+}
+export function preferRoomFloor<T extends {distance:number;hostId:string}>(hits:readonly T[]):T|undefined {
+  const first=hits[0];
+  if(!first?.hostId.startsWith("draft-floor:"))return first;
+  return hits.find(h=>h.hostId.startsWith("draft-room-floor:")&&Math.abs(h.distance-first.distance)<=.012)??first;
+}
+
 function surfaceKey(entry: PlacedItem) {
   return JSON.stringify([entry.hostId, entry.target === "wall" || entry.target === "opening" ? entry.side : 1]);
 }
@@ -247,6 +258,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
       const face=host.finishFaces&&host.run?((host.run.end[0]-host.run.start[0])*normal.z-(host.run.end[1]-host.run.start[1])*normal.x>0?host.finishFaces.left:host.finishFaces.right):null;
       const node=finishMesh(face??host.mesh,item.visual,host.target,normal,face?1:p.side);
       if(face)node.position.set(0,0,0);
+      if(host.target==="floor"&&host.id.startsWith("draft-"))node.position.set(0,localFloorFinishLift(host.id),0);
       if(host.target==="wall"&&host.halfThickness&&!face)node.position.addScaledVector(normal,host.halfThickness);
       pending.push({placement:p,node,host});
     }
@@ -310,6 +322,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
         actualFinishFace=!!face;
         node = finishMesh(face??host.mesh, visual, host.target, normal, face?1:placement.side);
         if(face)node.position.set(0,0,0);
+        if(host.target==="floor"&&host.id.startsWith("draft-"))node.position.set(0,localFloorFinishLift(host.id),0);
       } else if (visual.kind === "trim") {
         node = trimMount(host, item, normal);
       } else if (visual.kind === "entry" || visual.kind === "opening-style") {
@@ -444,10 +457,10 @@ export function createCatalogueScene(scene: THREE.Scene) {
     if(picked&&picked.distance<=(hostHits[0]?.distance??Infinity)+.10){
       for(let p:THREE.Object3D|null=picked.object;p;p=p.parent){
         const entry=mountedEntries.get(p);
-        if(entry){const firstHost=hostHits[0]&&hosts.get(hostHits[0].object);if(entry.target==="floor"&&entry.hostId.startsWith("draft-floor:")&&firstHost?.id.startsWith("draft-room-floor:")&&getCatalogueItem(entry.itemId)?.visual.kind==="surface")break;return {hit:entry,entry,worldPoint:picked.point.toArray() as Vector};}
+        if(entry){const preferred=preferRoomFloor(hostHits.map(hit=>({distance:hit.distance,hostId:hosts.get(hit.object)!.id,hit})));const firstHost=preferred&&hosts.get(preferred.hit.object);if(entry.target==="floor"&&entry.hostId.startsWith("draft-floor:")&&firstHost?.id.startsWith("draft-room-floor:")&&getCatalogueItem(entry.itemId)?.visual.kind==="surface")break;return {hit:entry,entry,worldPoint:picked.point.toArray() as Vector};}
       }
     }
-    const first=hostHits[0];
+    const first=preferRoomFloor(hostHits.map(hit=>({distance:hit.distance,hostId:hosts.get(hit.object)!.id,hit})))?.hit;
     if(!first||first.distance>maxDistance)return null;
     const host=hosts.get(first.object)!;
     if(host.component?.selectionOnly&&first.face){const point=host.mesh.worldToLocal(first.point.clone()).toArray() as Vector;const normal=first.face.normal.clone().normalize().toArray() as Vector;return {hit:{hostId:host.id,target:host.target,point,normal,side:1,opening:host.opening?.size},component:host.component,worldPoint:first.point.toArray() as Vector};}
