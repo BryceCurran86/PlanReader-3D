@@ -24,9 +24,9 @@ export function createIndependentSlabs(scene:THREE.Scene){
 }
 
 /** Local independent slabs never modify the imported source or shell. */
-export function addIndependentSlab(slabs:readonly IndependentSlab[],id:string,levelId:string,kind:SlabKind,x:number,z:number):IndependentSlab[]{
+export function addIndependentSlab(slabs:IndependentSlab[],id:string,levelId:string,kind:SlabKind,x:number,z:number):IndependentSlab[]{
  const next:IndependentSlab={id,levelId,kind,x,z,widthM:3,depthM:3,topM:.01,thicknessMm:100};
- return slabs.length<100&&!slabs.some(s=>s.id===id)&&validSlab(next)?[...slabs,next]:[...slabs];
+ return slabs.length<100&&!slabs.some(s=>s.id===id)&&validSlab(next)?[...slabs,next]:slabs;
 }
 export type SlabAdjustment="widthM"|"depthM"|"thicknessMm"|"x"|"z"|"topM";
 export function adjustIndependentSlab(s:IndependentSlab,field:SlabAdjustment,delta:number):IndependentSlab{
