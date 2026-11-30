@@ -115,6 +115,36 @@ def _words(
     return out
 
 
+def _compatible_window_owners(drawings, ids) -> bool:
+    scopes = set()
+    for k in ids:
+        if type(k) is not int or not 0 <= k < len(drawings):
+            return False
+        row = drawings[k]
+        if not isinstance(row, Mapping):
+            return False
+        scope = str(row.get("viewport_id") or row.get("source_viewport_id") or "").strip()
+        if scope:
+            scopes.add(scope)
+    return len(scopes) <= 1
+
+
+def _window_label_already_covered(label, bounds, bridges) -> bool:
+    """Printed codes repeat; only an observation near this aperture is covered."""
+    x, y = (bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2
+    for bridge in bridges:
+        if bridge.label_text.strip().casefold() != label.strip().casefold():
+            continue
+        x0, y0, x1, y1 = bridge.bounds_pdf_pts
+        if bridge.axis == "h":
+            if x0 - 1 <= x <= x1 + 1 and min(abs(bounds[1] - y0), abs(bounds[3] - y1), abs(y - (y0 + y1)/2)) < 35:
+                return True
+        elif bridge.axis == "v":
+            if y0 - 1 <= y <= y1 + 1 and min(abs(bounds[0] - x0), abs(bounds[2] - x1), abs(x - (x0 + x1)/2)) < 35:
+                return True
+    return False
+
+
 def detect_exterior_window_footprint_bridges(
     drawings: Sequence[Mapping[str, Any] | object],
     source_words: Sequence[Mapping[str, Any] | Sequence[Any]],
@@ -390,7 +420,8 @@ def detect_exterior_window_footprint_bridges(
                         if bounds[1]+label_margin <= (w[1]+w[3])/2 <= bounds[3]-label_margin
                         and min(abs(w[0]-mx),abs(w[2]-mx)) < 35
                     ]
-                    if len(matching)==1 and not door_competitors:
+                    if (len(matching)==1 and not door_competitors
+                            and _compatible_window_owners(drawings, (i, j, a_path, b_path))):
                         candidates.append((i,j,bounds,matching[0]))
             # Select the two immediately adjacent native wall faces, not a
             # distant bar that happens to be collinear behind the window.
@@ -441,8 +472,10 @@ def detect_exterior_window_footprint_bridges(
 
     # Parallel window frame line witness for standard residential plans
     # where windows are drawn as parallel frame/glazing lines across the gap.
-    covered_labels = {r.label_text for r in results}
-    unmatched_labels = [lbl for lbl in labels if lbl[0] not in covered_labels]
+    unmatched_labels = [
+        (label, bounds) for label, bounds in labels
+        if not _window_label_already_covered(label, bounds, results)
+    ]
     for label_raw, label_bounds in unmatched_labels:
         lx = (label_bounds[0] + label_bounds[2]) / 2
         ly = (label_bounds[1] + label_bounds[3]) / 2
@@ -514,7 +547,8 @@ def detect_exterior_window_footprint_bridges(
                                     and total_len >= 0.7 * gap
                                 ):
                                     marker_ids = tuple(sorted(dict.fromkeys(fl[0] for fl in flines)))[:4]
-                                    cand_list.append((i, j, bounds, label_raw, marker_ids, "h"))
+                                    if _compatible_window_owners(drawings, (i, j, *(fl[0] for fl in flines))):
+                                        cand_list.append((i, j, bounds, label_raw, marker_ids, "h"))
                 # Vertical opening
                 if v_possible and first[3] < second[1]:
                     gap = second[1] - first[3]
@@ -566,7 +600,8 @@ def detect_exterior_window_footprint_bridges(
                                     and total_len >= 0.7 * gap
                                 ):
                                     marker_ids = tuple(sorted(dict.fromkeys(fl[0] for fl in flines)))[:4]
-                                    cand_list.append((i, j, bounds, label_raw, marker_ids, "v"))
+                                    if _compatible_window_owners(drawings, (i, j, *(fl[0] for fl in flines))):
+                                        cand_list.append((i, j, bounds, label_raw, marker_ids, "v"))
 
         unique_cands = {(c[0], c[1], c[2], c[3], c[4], c[5]) for c in cand_list}
         if unique_cands:
