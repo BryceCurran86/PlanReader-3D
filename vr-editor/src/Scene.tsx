@@ -469,7 +469,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         const right=inputSources.findIndex(source=>source?.handedness==="right"&&source.targetRayMode==="tracked-pointer");
         if(contextual&&right>=0&&interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled){
           syncItems();aimController(controllers[right]);finishContext=itemView.contextAt(raycaster,topEditing()?60:4);
-          if(finishContext)finishGroup=initialFinishGroup(finishContext);
+          if(multiSelect&&groupIds().length){const wall=build.current.buildState.walls.find(w=>groupIds().includes(w.proposalId));if(wall){const dx=wall.end[0]-wall.start[0],dz=wall.end[1]-wall.start[1],length=Math.hypot(dx,dz);if(length>.001){const hit:ItemHit={hostId:makeItemHostId("draft-wall",wall.proposalId),target:"wall",point:[(wall.start[0]+wall.end[0])/2,wall.heightM/2,(wall.start[1]+wall.end[1])/2],normal:[dz/length,0,-dx/length],side:1};finishContext={hit,worldPoint:hit.point};}}}
+          if(finishContext)finishGroup=multiSelect&&groupIds().length?"paint":initialFinishGroup(finishContext);
           else{closeTools();reportTool("Aim at a wall, floor, door or fitting, then squeeze right grip.");return;}
         }
         displayedMenuLayout=null;cachedMenu=null;lastMenuLayoutTime=-Infinity;menuPose=null;lastMenuDraw=0;lastMenuHover=-2;menuFocus=-1;menuStickArmed=false;menuStickFocus=false;
@@ -589,6 +590,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         const target=localContextTarget(context),b=build.current.buildState,level=build.current.buildLevel;
         const wall=target&&b.walls.find(w=>w.proposalId===target.id&&w.scopeKey===sceneScope&&w.levelId===level);
         const ceiling=target&&b.ceilings.find(w=>w.proposalId===target.id&&w.scopeKey===sceneScope&&w.levelId===level);
+        if(choice.action==="restore-surface"&&!context.entry&&!context.component){itemControls.current.onAction({kind:"restore-surface",hit:context.hit});return;}
         if(choice.action==="remove"&&context.entry){
           if(!deleteArmed){deleteArmed=true;reportTool("Choose Remove selection again to confirm. Undo restores it.");return;}
           itemControls.current.onAction({kind:"remove-context-item",id:context.entry.id});closeTools();return;
@@ -634,6 +636,20 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         if(choice.action==="group"&&choice.group&&contextGroups(finishContext).includes(choice.group)){finishGroup=choice.group;finishPage=0;cabinetPage="home";return;}
         if(choice.action==="page"){const n=finishGroup?contextChoices(finishContext,finishGroup).length:contextGroups(finishContext).length;finishPage=Math.max(0,Math.min(Math.ceil(n/(finishGroup?6:8))-1,finishPage+(choice.step??0)));return;}
         if(choice.action==="apply"&&finishGroup&&choice.itemId&&contextChoices(finishContext,finishGroup).some(i=>i.id===choice.itemId)){
+          if(multiSelect&&groupIds().length&&finishGroup==="paint"&&finishContext.hit.target==="wall"){
+            const hits:ItemHit[]=[];
+            const ids=new Set(groupIds());
+            // Group selection names whole walls, not individual faces. Apply both
+            // faces explicitly; retain other materials and all hosted fittings.
+            for(const w of build.current.buildState.walls){
+              if(!ids.has(w.proposalId)||w.scopeKey!==sceneScope||w.levelId!==build.current.buildLevel)continue;
+              const dx=w.end[0]-w.start[0],dz=w.end[1]-w.start[1],length=Math.hypot(dx,dz);
+              if(length<.001||w.heightM<=0){reportTool("Invalid selected wall · paint not applied.");return;}
+              for(const side of [1,-1] as const)hits.push({hostId:makeItemHostId("draft-wall",w.proposalId),target:"wall",point:[(w.start[0]+w.end[0])/2,w.heightM/2,(w.start[1]+w.end[1])/2],normal:[dz/length*side,0,-dx/length*side],side});
+            }
+            if(hits.length!==ids.size*2){reportTool("Selection changed · paint not applied.");return;}
+            itemControls.current.onAction({kind:"batch-wall-paint",itemId:choice.itemId,hits});return;
+          }
           const existing=finishContext.entry&&getCatalogueItem(finishContext.entry.itemId);
           itemControls.current.onAction({kind:"apply-finish",itemId:choice.itemId,hit:finishContext.hit,...(existing?.visual.kind==="fixture"?{replaceId:finishContext.entry!.id}:{})});
           // Keep the selected face and palette open for repeated comparisons.
