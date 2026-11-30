@@ -228,13 +228,16 @@ def detect_source_wall_joint_paint(
     if not bars_by_scope:
         return ()
 
-    wall_face_cache: dict[str, Any] = {}
+    wall_face_cache: dict[tuple[str, bool], Any] = {}
 
-    def _wall_face_for(scope_key: str):
-        if scope_key not in wall_face_cache:
-            scoped_bars = bars_by_scope.get(scope_key, ())
-            wall_face_cache[scope_key] = _outline_segments(scoped_bars) if scoped_bars else None
-        return wall_face_cache[scope_key]
+    def _wall_face_for(scope_key: str, *, include_unscoped: bool = False):
+        cache_key = (scope_key, include_unscoped)
+        if cache_key not in wall_face_cache:
+            scoped_bars = list(bars_by_scope.get(scope_key, ()))
+            if include_unscoped and scope_key:
+                scoped_bars.extend(bars_by_scope.get("", ()))
+            wall_face_cache[cache_key] = _outline_segments(scoped_bars) if scoped_bars else None
+        return wall_face_cache[cache_key]
 
     selected: list[SourceWallJointPaint] = []
     seen_keys: set[tuple[int, tuple[tuple[float, float], ...]]] = set()
@@ -269,8 +272,7 @@ def detect_source_wall_joint_paint(
             target_scope = next(iter(touching_scopes)) if touching_scopes else ""
             if target_scope:
                 # Allow compatible unscoped + single declared scope only when no other scope touches.
-                combined_bars = bars_by_scope.get(target_scope, []) + bars_by_scope.get("", [])
-                wall_face = _outline_segments(combined_bars)
+                wall_face = _wall_face_for(target_scope, include_unscoped=True)
             else:
                 wall_face = _wall_face_for("")
                 if wall_face is None:
