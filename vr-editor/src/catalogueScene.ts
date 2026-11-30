@@ -388,7 +388,12 @@ export function createCatalogueScene(scene: THREE.Scene) {
   }
 
   function candidate(raycaster: THREE.Raycaster, item: CatalogueItem, turn = 0, selectedHit?:THREE.Intersection): { hit: ItemHit | null; reason?: string } {
-    for (const hit of selectedHit?[selectedHit]:raycaster.intersectObjects(meshes, false)) {
+    let intersections=selectedHit?[selectedHit]:raycaster.intersectObjects(meshes, false);
+    if(!selectedHit&&item.group==="floors"){
+      const preferred=preferRoomFloor(intersections.map(hit=>({hit,distance:hit.distance,hostId:hosts.get(hit.object)?.id??""})));
+      if(preferred&&preferred.hit!==intersections[0])intersections=[preferred.hit,...intersections.filter(hit=>hit!==preferred.hit)];
+    }
+    for (const hit of intersections) {
       const host = hosts.get(hit.object);
       if (!host || !hit.face || host.component?.selectionOnly) continue;
       if(host.id.startsWith("draft-room-floor:")&&item.visual.kind!=="surface")continue;
