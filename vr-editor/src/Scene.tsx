@@ -81,7 +81,7 @@ import { evaluateSourceFloorTeleport,describeTeleportReason } from "./verifiedTe
 import { scopeKey } from "./reviewDraft";
 import { safeWallMoves } from "./wallMoveStudy";
 import type { MoveMode, WallMoveHistory } from "./wallMoveStudy";
-import { PcVrSqueezeTracker, inspectPcVrController, standardSqueezePressed } from "./pcVr2Support";
+import { PcVrSqueezeTracker, inspectPcVrController, standardSqueezePressed, questBPressed, questBEdge } from "./pcVr2Support";
 import type { PcVrControllerInfo, PcVrInputSource } from "./pcVr2Support";
 import type { PcVrSessionReport } from "./PcVr2SetupPanel";
 import { drawReviewStamp, reviewStamp, safeCaptureSize } from "./reviewCapture";
@@ -1965,6 +1965,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     // Original geometry stays untouched: only renderer Object3D.position moves.
     let activeGrip: { index:number; objectId:string; from:THREE.Vector3 } | null = null;
     const nativeGripSeen = [false,false], fallbackGripDown = [false,false];
+    const previousB: (boolean|null)[] = [null,null];
     const beginGrip = (index:number) => {
       if (interaction.current.mode !== "wall-move" || itemBrowser.open || stageMenuOpen || budgetOpen || activeGrip) return;
       const id = picked.current;
@@ -2010,6 +2011,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       const source = event && typeof event === "object" && "data" in event
         ? (event as {data?: PcVrInputSource}).data ?? null : null;
       inputSources[index] = source;
+      previousB[index]=null;
       squeezeTracker.clear(String(index));
       nativeGripSeen[index]=false;
       fallbackGripDown[index]=false;
@@ -2018,6 +2020,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     };
     const disconnect = (index: number) => {
       inputSources[index] = null;
+      previousB[index]=null;
       squeezeTracker.clear(String(index));
       selectEnd(index);
       menuConsumed[index]=false;
@@ -2032,7 +2035,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     const disconnected1 = () => disconnect(1);
     const onSessionStart = () => {
       toolsOpen=false;automaticContext=false;hoverDwell.reset();ghostMode=false;displayedMenuLayout=null;menuPose=null;menuConsumed.fill(false);renderer.shadowMap.enabled=false;
-      reportTool("Left grip: tools. Right grip while aiming: finishes. Aim or move right stick, then trigger.");
+      previousB.fill(null);
+      reportTool("Left grip: tools. Right grip: finishes. B: deselect. Aim or move right stick, then trigger.");
       elevatedReturn=null;navBase=null;navOffset=identityNavOffset();turnArmed=true;lastNavTime=0;
       cancelPointer();
       lastController = -1;
@@ -2214,6 +2218,10 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       if (interaction.current.mode !== "wall-move" || itemBrowser.open || stageMenuOpen || budgetOpen) activeGrip=null;
       if (renderer.xr.isPresenting) {
         for (let index=0;index<inputSources.length;index++) {
+          const b=questBPressed(inputSources[index]);
+          const deselect=questBEdge(previousB[index],b);
+          previousB[index]=b;
+          if(deselect){deselectScene();interaction.current.onDone();reportTool("Selection cleared · edits retained.");continue;}
           const pressed=standardSqueezePressed(inputSources[index]);
           if (moveSettings.current.moveMode === "move" &&
               !nativeGripSeen[index] && pressed !== null && inputSources[index]?.handedness!=="left") {
