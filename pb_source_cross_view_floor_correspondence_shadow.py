@@ -333,8 +333,16 @@ def side_evidence(
         second = []
         for k in index.keys[orient]:
             signed = (k - coord) * sign
-            if band[0] <= abs(signed) <= band[1]:
-                c2 = sum(max(0.0, min(b, hi) - max(a, lo)) for a, b in lines[orient][k]) / length
+            if length > 0.0 and band[0] <= abs(signed) <= band[1]:
+                # A nearby parallel annotation or staggered wall is not
+                # the second face of this run. Require actual longitudinal
+                # overlap with the first-face ink, not just the same bbox.
+                second_intervals = merge_intervals(
+                    (max(a, lo), min(b, hi))
+                    for a, b in lines[orient][k]
+                    if min(b, hi) > max(a, lo)
+                )
+                c2 = _overlap(covered, second_intervals) / length
                 if c2 >= SIDE_PARTIAL:
                     second.append((round(signed, 2), round(c2, 3)))
         out[name] = {
