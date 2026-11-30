@@ -5,6 +5,7 @@ import pytest
 from pb_source_garage_door_footprint_continuity import (
     GarageDoorFootprintBridge,
     _independent_garage_bridges,
+    detect_exterior_garage_door_footprint_bridges,
 )
 
 
@@ -56,3 +57,39 @@ def test_independent_third_opening_survives_local_conflict():
         (b, frozenset((3, 4, 5))),
         (c, frozenset((6, 7, 8))),
     ]) == (c,)
+
+
+@pytest.mark.parametrize("axis", ["h", "v"])
+@pytest.mark.parametrize(
+    ("offset", "found"),
+    [(0, True), (0.125, True), (0.5, False), (4.5, False)],
+    ids=["aligned", "within-tolerance", "partial", "disjoint"],
+)
+def test_native_cap_covers_the_transverse_bridge(axis, offset, found):
+    def orient(rect):
+        x0, y0, x1, y1 = rect
+        return rect if axis == "h" else (y0, x0, y1, x1)
+
+    drawings = [
+        {"rect": orient(rect), "layer": "Exterior wall", "fill": (tone,) * 3}
+        for rect, tone in (
+            ((0, 0, 30, 4), 0.1),
+            ((90, 0, 120, 4), 0.1),
+            ((29.7, offset, 30.3, 4 + offset), 0.5),
+            ((89.7, 0, 90.3, 4), 0.5),
+        )
+    ]
+    words = [
+        {"text": token, "bbox_pdf_pts": orient((x, 1, x + 4, 3))}
+        for x, token in zip((44, 54, 64), ("panel", "lift", "door"))
+    ]
+    bridges = detect_exterior_garage_door_footprint_bridges(drawings, words)
+    if found:
+        bridge, = bridges
+        assert bridge.bounds_pdf_pts == orient((30, 0, 90, 4))
+        assert bridge.jamb_cap_path_ids == (2, 3)
+        assert bridge.axis == axis
+        assert not bridge.physical_wall_authenticated
+        assert not bridge.measurement_authorized
+    else:
+        assert bridges == ()

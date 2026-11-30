@@ -17,6 +17,7 @@ _EXTERIOR_WALL = re.compile(
     r"(?:wall.*extern|extern.*wall|wall.*exterior|exterior.*wall)", re.IGNORECASE
 )
 _GARAGE_TOKENS = frozenset(("panel", "lift", "door"))
+_JAMB_EDGE_TOLERANCE_PT = 0.15
 
 
 @dataclass(frozen=True)
@@ -190,20 +191,21 @@ def detect_exterior_garage_door_footprint_bridges(
                         if c in (a, b) or clayer != layer:
                             continue
                         if axis == "v":
-                            cross = rect[2] - rect[0]
-                            cap_along = rect[3] - rect[1]
-                            centered = abs((rect[0] + rect[2]) / 2 - mid) < margin
-                            anchored = rect[1] - 0.15 <= edge <= rect[3] + 0.15
+                            cross_min, cross_max = rect[0], rect[2]
+                            bridge_min, bridge_max = bounds[0], bounds[2]
+                            along_min, along_max = rect[1], rect[3]
                         else:
-                            cross = rect[3] - rect[1]
-                            cap_along = rect[2] - rect[0]
-                            centered = abs((rect[1] + rect[3]) / 2 - mid) < margin
-                            anchored = rect[0] - 0.15 <= edge <= rect[2] + 0.15
+                            cross_min, cross_max = rect[1], rect[3]
+                            bridge_min, bridge_max = bounds[1], bounds[3]
+                            along_min, along_max = rect[0], rect[2]
+                        tol = _JAMB_EDGE_TOLERANCE_PT
                         if (
-                            anchored
-                            and centered
-                            and cross >= min(thick_a, thick_b)
-                            and cap_along <= max(1.2, 0.8 * thick_a)
+                            along_min - tol <= edge <= along_max + tol
+                            and abs((cross_min + cross_max) / 2 - mid) < margin
+                            and cross_max - cross_min >= min(thick_a, thick_b)
+                            and cross_min <= bridge_min + tol
+                            and cross_max >= bridge_max - tol
+                            and along_max - along_min <= max(1.2, 0.8 * thick_a)
                         ):
                             matches.append(c)
                     cap_by_end.append(sorted(set(matches)))
