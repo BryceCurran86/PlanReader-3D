@@ -1,0 +1,64 @@
+import pytest
+
+from pb_source_cross_view_floor_correspondence_shadow import (
+    D4,
+    box_correspondence,
+    build_lines,
+)
+
+
+def _segments():
+    # Asymmetric spans distinguish opposing sides and reversed tangents.
+    raw = [
+        (0, 0, 0, 30), (0, 40, 0, 80),
+        (-5, 0, -5, 30), (-5, 40, -5, 80),
+        (120, 0, 120, 80), (125, 0, 125, 80),
+        (0, 0, 90, 0), (105, 0, 120, 0),
+        (0, -5, 90, -5), (105, -5, 120, -5),
+        (0, 80, 120, 80), (0, 85, 120, 85),
+    ]
+    return raw
+
+
+def _lines(raw, orientation, shift):
+    a, b, c, d = D4[orientation]
+    def point(x, y):
+        return a*x+b*y+shift[0], c*x+d*y+shift[1]
+    return build_lines([
+        dict(zip(("x1", "y1", "x2", "y2"), (*point(x1,y1), *point(x2,y2))))
+        for x1,y1,x2,y2 in raw
+    ])
+
+
+@pytest.mark.parametrize("orientation", tuple(D4))
+def test_exact_side_coverage_survives_every_orientation(orientation):
+    raw = _segments()
+    shift = (311.0, 227.0)
+    result = box_correspondence(
+        (0, 0, 120, 80),
+        lines_support=_lines(raw, "identity", (0, 0)),
+        lines_target=_lines(raw, orientation, shift),
+        orientation=orientation, translation=shift,
+    )
+    assert result["wall_bounded_on_both_sheets"]
+    assert result["wall_evidence_identical_on_both_sheets"]
+    assert result["side_kinds"] == {
+        "x0": "with_openings", "x1": "full",
+        "y0": "with_openings", "y1": "full",
+    }
+    assert all(side["covered_interval_iou"] == pytest.approx(1.0)
+               for side in result["sides"].values())
+
+
+@pytest.mark.parametrize("orientation", tuple(D4))
+def test_missing_target_span_cannot_be_hidden_by_orientation(orientation):
+    raw = _segments()
+    shift = (311.0, 227.0)
+    result = box_correspondence(
+        (0, 0, 120, 80),
+        lines_support=_lines(raw, "identity", (0, 0)),
+        lines_target=_lines(raw[1:], orientation, shift),
+        orientation=orientation, translation=shift,
+    )
+    assert not result["wall_evidence_identical_on_both_sheets"]
+    assert result["sides"]["x0"]["covered_interval_iou"] < 0.98
