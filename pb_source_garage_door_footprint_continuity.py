@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from pb_source_window_footprint_continuity import _rect
+from pb_source_window_footprint_continuity import _rect, _compatible_window_owners
 
 _EXTERIOR_WALL = re.compile(
     r"(?:wall.*extern|extern.*wall|wall.*exterior|exterior.*wall)", re.IGNORECASE
@@ -59,9 +59,10 @@ def _words(
                 )
             else:
                 text, bounds = str(row[4]), tuple(float(v) for v in row[:4])
-            if len(bounds) == 4 and all(math.isfinite(v) for v in bounds):
+            if (len(bounds) == 4 and all(math.isfinite(v) for v in bounds)
+                    and bounds[0] < bounds[2] and bounds[1] < bounds[3]):
                 out.append((text.strip().casefold(), bounds))
-        except (KeyError, IndexError, TypeError, ValueError):
+        except (KeyError, IndexError, TypeError, ValueError, OverflowError):
             continue
     return out
 
@@ -92,7 +93,13 @@ def detect_exterior_garage_door_footprint_bridges(
         fill = item.get("fill")
         if rect is None or not isinstance(fill, (tuple, list)) or len(fill) < 3:
             continue
-        tone = max(float(v) for v in fill[:3])
+        try:
+            channels = tuple(float(v) for v in fill[:3])
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not all(math.isfinite(v) and 0 <= v <= 1 for v in channels):
+            continue
+        tone = max(channels)
         width, height = rect[2] - rect[0], rect[3] - rect[1]
         # Grey source-painted jamb caps are genuine source ink; the
         # main wall bodies themselves must still be dark structural fill.
@@ -105,7 +112,7 @@ def detect_exterior_garage_door_footprint_bridges(
         if tone < 0.65 and 0.2 <= min(width, height) <= 3:
             caps.append((idx, layer, rect))
 
-    results: list[GarageDoorFootprintBridge] = []
+    results: list[tuple[GarageDoorFootprintBridge, frozenset[int]]] = []
     for a, layer, first in faces:
         for b, other_layer, second in faces:
             if a == b or layer != other_layer:
@@ -154,7 +161,8 @@ def detect_exterior_garage_door_footprint_bridges(
                     continue
                 margin = max(3, 2 * max(thick_a, thick_b))
                 witnesses = {}
-                for token, word in words:
+                witness_ids = set()
+                for word_id, (token, word) in enumerate(words):
                     if token not in _GARAGE_TOKENS:
                         continue
                     wx, wy = (word[0] + word[2]) / 2, (word[1] + word[3]) / 2
@@ -164,6 +172,7 @@ def detect_exterior_garage_door_footprint_bridges(
                         close = abs(wy - mid) < margin and bounds[0] <= wx <= bounds[2]
                     if close:
                         witnesses.setdefault(token, []).append((wx, wy))
+                        witness_ids.add(word_id)
                 if set(witnesses) != _GARAGE_TOKENS or any(
                     len(v) != 1 for v in witnesses.values()
                 ):
@@ -202,6 +211,8 @@ def detect_exterior_garage_door_footprint_bridges(
                     continue
                 if cap_by_end[0][0] == cap_by_end[1][0]:
                     continue
+                if not _compatible_window_owners(drawings, (a, b, cap_by_end[0][0], cap_by_end[1][0])):
+                    continue
                 # An unexpected third full-thickness wall bar within this
                 # span means the host pair is not the physical door opening.
                 competing = False
@@ -221,7 +232,7 @@ def detect_exterior_garage_door_footprint_bridges(
                         break
                 if competing:
                     continue
-                results.append(
+                results.append((
                     GarageDoorFootprintBridge(
                         start_host_path_id=a,
                         end_host_path_id=b,
@@ -230,12 +241,30 @@ def detect_exterior_garage_door_footprint_bridges(
                         native_label_words=("panel", "lift", "door"),
                         axis=axis,
                         page_index=page_index,
-                    )
-                )
-    # Ambiguous host chains must abstain rather than choose a longer door.
-    unique = {(b.start_host_path_id, b.end_host_path_id): b for b in results}
-    if len(unique) > 1:
-        # One label group cannot authorize multiple overlapping door spans.
-        # Multiple legitimate garage doors need separately scoped label groups.
-        return ()
-    return tuple(unique.values())
+                    ), frozenset(witness_ids)
+                ))
+    return _independent_garage_bridges(results)
+
+
+def _independent_garage_bridges(
+    candidates: Sequence[tuple[GarageDoorFootprintBridge, frozenset[int]]],
+) -> tuple[GarageDoorFootprintBridge, ...]:
+    """Keep disjoint source-owned openings; quarantine every conflicting pair."""
+    unique = list(dict.fromkeys(candidates))
+    conflicts: set[int] = set()
+    for i, (a, words_a) in enumerate(unique):
+        owners_a = {a.start_host_path_id, a.end_host_path_id, *a.jamb_cap_path_ids}
+        for j in range(i + 1, len(unique)):
+            b, words_b = unique[j]
+            owners_b = {b.start_host_path_id, b.end_host_path_id, *b.jamb_cap_path_ids}
+            ab, bb = a.bounds_pdf_pts, b.bounds_pdf_pts
+            overlaps = min(ab[2], bb[2]) > max(ab[0], bb[0]) and min(ab[3], bb[3]) > max(ab[1], bb[1])
+            # Adjacent garage doors can share an intervening wall host,
+            # but never a jamb cap or the same printed label observation.
+            shared_caps = bool(set(a.jamb_cap_path_ids) & owners_b or set(b.jamb_cap_path_ids) & owners_a)
+            if words_a & words_b or overlaps or shared_caps:
+                conflicts.update((i, j))
+    return tuple(sorted(
+        (bridge for i, (bridge, _) in enumerate(unique) if i not in conflicts),
+        key=lambda b: (b.page_index, b.start_host_path_id, b.end_host_path_id),
+    ))
