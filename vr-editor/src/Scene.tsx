@@ -67,7 +67,7 @@ import {nextDoorMechanism} from "./localDoorMotion";
 import type {LocalDoorMotion} from "./localDoorMotion";
 import { budgetHeadline } from "./vrAssemblyStudy";
 import { defaultWallAssembly, wallAssembly, wallDimensionText, profileDetails } from "./wallProfiles";
-import {chooseWallAim,wallAimWithin,MAGNET_RELEASE} from "./wallMagnet";
+import {chooseWallAim,wallAimWithin,MAGNET_ACQUIRE,nextMagnetDistance,magnetReleaseRadius} from "./wallMagnet";
 import type {WallAim,WallTarget} from "./wallMagnet";
 import {displayedMenuAction,thumbstickSector,adjacentMenuButton} from "./toolWheelInput";
 import {createWallTextureLibrary} from "./wallTextures";
@@ -446,6 +446,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     let deleteArmed = false;
     let snapGrid: 0.05 | 0.1 | 0.25 = 0.05;
     let dragGain=1;
+    let magnetDistance=MAGNET_ACQUIRE;
     let objectGrid=0.01;
     let snapAxis: WallAxis = "auto";
     let nudgeStep: 0.05 | 0.1 | 0.25 = 0.05;
@@ -532,7 +533,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         anchorKey=key;
         cachedAnchors=resize.current.projection ? [] : verifiedSourceWallAnchors(manifest,build.current.buildLevel,interaction.current.visibleIds);
       }
-      return {gridM:snapGrid,axis:snapAxis,magnetic,preferredDraftId:wallLock?.target.kind==="draft"?wallLock.target.id:null,
+      return {gridM:snapGrid,axis:snapAxis,magnetic,magneticDistanceM:magnetDistance,preferredDraftId:wallLock?.target.kind==="draft"?wallLock.target.id:null,
         wallSegments:cachedSegments,
         verifiedAnchors: cachedAnchors};
     }
@@ -551,7 +552,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           compact: compactMenu, openingTools, openingIndex, numeric: numberPad,
           canTeleport:teleportSettings.current.teleportAvailable,
           teleport:teleportSettings.current.teleportMode,overview:overviewOpen,
-          elevatedView:!!elevatedReturn,walkSpeed,dragGain,objectGrid,ghost:ghostMode,night:visualSettings.current.mood==="night",previewLights:visualSettings.current.previewLights,magnetic,multiSelect,selectedCount:groupIds().length,
+          elevatedView:!!elevatedReturn,walkSpeed,dragGain,objectGrid,ghost:ghostMode,night:visualSettings.current.mood==="night",previewLights:visualSettings.current.previewLights,magnetic,magnetDistance,multiSelect,selectedCount:groupIds().length,
           budget:liveBudget.current.summary,budgetOpen,budgetPage,
           wallProfilesOpen,nextWallAssembly:build.current.buildSizes.wallAssembly,dimensions,allDimensions:construction.current.allDimensions,
           radial,layersOpen,layers:construction.current.layers,liningBoard:construction.current.liningBoard,liningHidden:!!selectedDraftId&&inspectedWall===selectedDraftId,
@@ -762,6 +763,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         }
         if(choice.action==="clear-group"){deselectScene();interaction.current.onDone();return;}
         if (choice.action === "grid") snapGrid = nextStep(snapGrid);
+        if(choice.action==="magnet-distance"){magnetDistance=nextMagnetDistance(magnetDistance);wallLock=null;reportTool("Magnetic attraction · "+Math.round(magnetDistance*1000)+" mm");return;}
         if(choice.action==="object-grid"){objectGrid=objectGrid===0?0.01:objectGrid===0.01?0.05:objectGrid===0.05?0.1:objectGrid===0.1?0.25:0;reportTool("Object snap · "+(objectGrid?Math.round(objectGrid*1000)+" mm":"off"));return;}
         if(choice.action==="drag-gain"){dragGain=dragGain===.25?1:dragGain===1?3:dragGain===3?5:.25;reportTool("Drag sensitivity · "+dragGain+"×");return;}
         if (choice.action === "nudge-size") nudgeStep = nextStep(nudgeStep);
@@ -1340,7 +1342,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       return targets;
     }
     function targetWallAim(previous=wallLock?.target.key??null){
-      return chooseWallAim(raycaster.ray,visibleWallTargets().filter(t=>!multiSelect||t.kind==="draft"),previous,magnetic);
+      return chooseWallAim(raycaster.ray,visibleWallTargets().filter(t=>!multiSelect||t.kind==="draft"),previous,magnetic,magnetDistance);
     }
     // Source opening outlines carry review evidence only. Inspect the exact
     // outline, never fabricate a cutout or a swing/slide mechanism.
@@ -1411,7 +1413,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function selectAtRay(pressedKey?:string|null) {
       if(renderer.xr.isPresenting&&magnetic&&!resize.current.enabled){
         const target=pressedKey?visibleWallTargets().find(t=>t.key===pressedKey):null;
-        const aimed=pressedKey?(target?wallAimWithin(raycaster.ray,target,MAGNET_RELEASE):null):pressedKey===null?null:targetWallAim();
+        const aimed=pressedKey?(target?wallAimWithin(raycaster.ray,target,magnetic?magnetReleaseRadius(magnetDistance):0):null):pressedKey===null?null:targetWallAim();
         if(pressedKey!==undefined&&!aimed){if(pressedKey===null&&!multiSelect){selectedDraftId=null;pick(true);}else reportTool("Wall lock released · aim again.");return;}
         if(aimed){
           wallLock=aimed;
@@ -1431,7 +1433,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       }
       const walls = renderer.xr.isPresenting && !resize.current.enabled &&
         !resize.current.projection ?
-        magneticDraftWalls(build.current.buildState, build.current.buildLevel, raycaster.ray, hoveredDraftId, magnetic ? 0.15 : 0) : [];
+        magneticDraftWalls(build.current.buildState, build.current.buildLevel, raycaster.ray, hoveredDraftId, magnetic ? magnetDistance*.15/.22 : 0) : [];
       if(multiSelect){
         const wall=walls[0];
         if(wall&&!itemBrowser.open&&!stageMenuOpen){
@@ -2415,7 +2417,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         if(canLock&&magnetic){
           const held=xrPress[active]?.wallKey;
           const target=held?visibleWallTargets().find(t=>t.key===held):null;
-          wallLock=held?(target?wallAimWithin(raycaster.ray,target):null):hostTool?chooseWallAim(raycaster.ray,visibleWallTargets().filter(t=>t.kind==="draft"),wallLock?.target.key??null,true):targetWallAim();
+          wallLock=held?(target?wallAimWithin(raycaster.ray,target,magnetic?magnetReleaseRadius(magnetDistance):0):null):hostTool?chooseWallAim(raycaster.ray,visibleWallTargets().filter(t=>t.kind==="draft"),wallLock?.target.key??null,magnetic,magnetDistance):targetWallAim();
         }else wallLock=null;
         hoveredSourceId=wallLock?.target.kind==="source"?wallLock.target.id:null;
         hoveredDraftId=wallLock?.target.kind==="draft"?wallLock.target.id:null;
