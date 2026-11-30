@@ -83,6 +83,59 @@ def _bubble(
     )
 
 
+@pytest.mark.parametrize("point", [(0, 50), (100, 50), (50, 0), (50, 100), (0, 0)])
+def test_room_number_on_boundary_has_no_room_owner(point):
+    parsed = rll.parse_room_legend_rows([
+        _row(("ROOM NO.", "ROOM NAME"), obs="header"),
+        _row(("01", "ROOM"), obs="entry"),
+    ])
+    report = rll.link_room_legend_to_physical_rooms(
+        legend_result=parsed,
+        room_faces=(_face("room", _rect(0, 0, 100, 100)),),
+        number_callouts=(_bubble("bubble", "01", point),),
+    )
+    link, = report.room_links
+    assert link.status is EvidenceResolutionStatus.ABSTAINED
+    assert link.linked_room_name is None
+
+
+def test_shared_wall_number_is_not_assigned_to_one_side():
+    parsed = rll.parse_room_legend_rows([
+        _row(("ROOM NO.", "ROOM NAME"), obs="header"),
+        _row(("01", "ROOM"), obs="entry"),
+    ])
+    faces = (_face("left", _rect(0, 0, 100, 100)), _face("right", _rect(100, 0, 200, 100)))
+    for ordered in (faces, faces[::-1]):
+        report = rll.link_room_legend_to_physical_rooms(
+            legend_result=parsed, room_faces=ordered,
+            number_callouts=(_bubble("bubble", "01", (100, 50)),),
+        )
+        assert all(link.status is EvidenceResolutionStatus.ABSTAINED for link in report.room_links)
+
+
+def test_self_touching_room_boundary_cannot_own_a_number():
+    polygon = ((0, 0), (100, 0), (100, 100), (50, 100), (50, 0), (25, 25), (0, 100))
+    parsed = rll.parse_room_legend_rows([
+        _row(("ROOM NO.", "ROOM NAME"), obs="header"),
+        _row(("01", "ROOM"), obs="entry"),
+    ])
+    report = rll.link_room_legend_to_physical_rooms(
+        legend_result=parsed, room_faces=(_face("room", polygon),),
+        number_callouts=(_bubble("bubble", "01", (75, 50)),),
+    )
+    link, = report.room_links
+    assert link.status is EvidenceResolutionStatus.ABSTAINED
+    assert link.reason_codes == ("invalid_or_degenerate_room_polygon",)
+
+
+def test_concave_room_keeps_interior_number_and_excludes_notch():
+    polygon = ((0, 0), (100, 0), (100, 40), (40, 40), (40, 100), (0, 100))
+    assert rll._polygon_is_simple(polygon)
+    assert rll._point_in_polygon((20, 80), polygon)
+    assert not rll._point_in_polygon((80, 80), polygon)
+    assert not rll._point_in_polygon((40, 80), polygon)
+
+
 def test_parses_tabular_and_inline_room_legends_and_rejects_door_schedules() -> None:
     rows = [
         # Door schedule MUST be ignored (never read as room legend)

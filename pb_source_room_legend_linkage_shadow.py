@@ -22,6 +22,8 @@ import re
 import unicodedata
 from typing import Sequence
 
+from shapely.geometry import Point as GeometryPoint, Polygon
+
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
 
 SCHEMA_VERSION = "1.0.0"
@@ -147,28 +149,11 @@ def _polygon_is_simple(points: Sequence[Point]) -> bool:
     if abs(twice_area) < 1e-6:
         return False
 
-    def orient(a: Point, b: Point, c: Point) -> float:
-        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-
-    for i in range(n):
-        a, b = pts[i], pts[(i + 1) % n]
-        for j in range(i + 2, n):
-            if i == 0 and j == n - 1:
-                continue
-            c, d = pts[j], pts[(j + 1) % n]
-            if orient(a, b, c) * orient(a, b, d) < 0.0 and orient(c, d, a) * orient(c, d, b) < 0.0:
-                return False
-    return True
+    return Polygon(pts).is_valid
 
 
 def _point_in_polygon(pt: Point, polygon: Sequence[Point]) -> bool:
-    pts = tuple(polygon[:-1] if len(polygon) > 3 and polygon[0] == polygon[-1] else polygon)
-    x, y = pt
-    inside = False
-    for (x0, y0), (x1, y1) in zip(pts, (*pts[1:], pts[0])):
-        if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / (y1 - y0):
-            inside = not inside
-    return inside
+    return Polygon(polygon).contains(GeometryPoint(pt))
 
 
 @dataclass(frozen=True)
