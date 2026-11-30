@@ -181,6 +181,24 @@ def test_legacy_global_legend_conflict_remains_conservative():
     assert link.status is EvidenceResolutionStatus.CONFLICT
 
 
+def test_partial_scoped_conflict_data_keeps_unscoped_conflicts():
+    parsed = rll.parse_room_legend_rows([
+        _row(("ROOM NO.", "ROOM NAME"), obs="header"),
+        _row(("02", "OFFICE"), obs="entry"),
+    ])
+    parsed = replace(
+        parsed, conflicting_canonical_numbers=("1", "2"),
+        conflicting_scope_numbers=(("other-doc", "rev-1", _SHA_1, "1"),),
+    )
+    report = rll.link_room_legend_to_physical_rooms(
+        legend_result=parsed,
+        room_faces=(_face("room", _rect(0, 0, 100, 100)),),
+        number_callouts=(_bubble("bubble", "02", (50, 50)),),
+    )
+    link, = report.room_links
+    assert link.status is EvidenceResolutionStatus.CONFLICT
+
+
 def test_parses_tabular_and_inline_room_legends_and_rejects_door_schedules() -> None:
     rows = [
         # Door schedule MUST be ignored (never read as room legend)

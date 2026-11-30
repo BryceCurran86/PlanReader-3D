@@ -55,6 +55,8 @@ from pb_new_source_dark_ink_scope import is_source_neutral_dark
 # running an obsolete source-painted prototype. These original-producer
 # functions preserve native path indices; their results remain topology-only.
 from pb_layered_wall_doorway_room_ring_shadow import (
+    _polygon_of_closed_line_path,
+    _rect_of_closed_line_path,
     _ROLE_EVIDENCE as _ORIGINAL_ROLE_EVIDENCE,
     _collect_dark_painted_source_wall_strips as _original_source_dark_bars,
     _source_wall_ink_candidate_drawings as _original_source_wall_ink,
@@ -143,22 +145,6 @@ def _rect_of_item(item: Sequence[Any]) -> Optional[tuple[float, float, float, fl
     return None
 
 
-def _rect_of_closed_line_path(items: Sequence[Sequence[Any]]) -> Optional[tuple[float, float, float, float]]:
-    if len(items) != 4 or any(it[0] != "l" for it in items):
-        return None
-    pts = []
-    for it in items:
-        pts.append(_xy(it[1]))
-        pts.append(_xy(it[2]))
-    xs = sorted({round(p[0], 4) for p in pts})
-    ys = sorted({round(p[1], 4) for p in pts})
-    if len(xs) != 2 or len(ys) != 2:
-        return None
-    for it in items:
-        (ax, ay), (bx, by) = _xy(it[1]), _xy(it[2])
-        if not ((_close(ax, bx, 1e-3) and not _close(ay, by, 1e-3)) or (_close(ay, by, 1e-3) and not _close(ax, bx, 1e-3))):
-            return None
-    return xs[0], ys[0], xs[1], ys[1]
 
 
 @dataclass(frozen=True)
@@ -1100,20 +1086,6 @@ def _collect_stroke_pair_strips(
     return maximal
 
 
-def _polygon_of_closed_line_path(items: Sequence[Sequence[Any]]) -> Optional[Polygon]:
-    """Exact outline of a closed straight-line path (any simple polygon), else None."""
-    if len(items) < 3 or any(it[0] != "l" for it in items):
-        return None
-    pts = [_xy(items[0][1])]
-    for it in items:
-        end = _xy(it[2])
-        if _close(end[0], pts[0][0], 1e-3) and _close(end[1], pts[0][1], 1e-3):
-            break
-        pts.append(end)
-    if len(pts) < 3 or not all(math.isfinite(v) for p in pts for v in p):
-        return None
-    polygon = Polygon(pts)
-    return polygon if polygon.is_valid and polygon.area > 0.0 else None
 
 
 def _collect_strips(drawings: Sequence[Mapping[str, Any]]) -> tuple[list[_Strip], list[tuple[int, Polygon]]]:

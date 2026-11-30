@@ -335,6 +335,9 @@ def _rect_of_closed_line_path(items: Sequence[Sequence[Any]]) -> Optional[tuple[
         (ax, ay), (bx, by) = _xy(it[1]), _xy(it[2])
         if not ((_close(ax, bx, 1e-3) and not _close(ay, by, 1e-3)) or (_close(ay, by, 1e-3) and not _close(ax, bx, 1e-3))):
             return None
+    polygon = _polygon_of_closed_line_path(items)
+    if polygon is None or len(polygon.exterior.coords) != 5:
+        return None
     return xs[0], ys[0], xs[1], ys[1]
 
 
@@ -488,10 +491,13 @@ def _polygon_of_closed_line_path(items: Sequence[Sequence[Any]]) -> Optional[Pol
         return None
     pts = [_xy(items[0][1])]
     for it in items:
+        start = _xy(it[1])
+        if not (_close(start[0], pts[-1][0], 1e-3) and _close(start[1], pts[-1][1], 1e-3)):
+            return None
         end = _xy(it[2])
-        if _close(end[0], pts[0][0], 1e-3) and _close(end[1], pts[0][1], 1e-3):
-            break
         pts.append(end)
+    if _close(pts[-1][0], pts[0][0], 1e-3) and _close(pts[-1][1], pts[0][1], 1e-3):
+        pts.pop()
     if len(pts) < 3 or not all(math.isfinite(v) for p in pts for v in p):
         return None
     polygon = Polygon(pts)

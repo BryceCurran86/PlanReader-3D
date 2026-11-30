@@ -480,10 +480,9 @@ def link_room_legend_to_physical_rooms(
         legend_by_rev_num[rev_num] = entry
     conflicting_legend_scopes = set(legend_result.conflicting_scope_numbers)
     # Older parse results carry only a global conflict list.
-    conflicting_legend_nums = (
-        set(legend_result.conflicting_canonical_numbers)
-        if not conflicting_legend_scopes else set()
-    )
+    conflicting_legend_nums = set(legend_result.conflicting_canonical_numbers) - {
+        key[3] for key in conflicting_legend_scopes
+    }
 
     ordered_faces = sorted(
         room_faces,
