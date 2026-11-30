@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from dataclasses import replace
+
+import pytest
 
 from pb_source_multi_wall_open_room_face_shadow import (
     MarkedOpeningOrFinishThresholdInput,
@@ -125,3 +128,78 @@ def test_threshold_only_box_without_sufficient_wall_support_rejected():
 def test_zero_job_specific_shared_source_rules():
     path = Path(__file__).resolve().parents[1] / "pb_source_multi_wall_open_room_face_shadow.py"
     assert audit_shared_source(path.read_text(encoding="utf-8"), filename=path.name) == ()
+
+
+def _compose(walls, thresholds=(), **kwargs):
+    return compose_multi_wall_open_room_face_shadow(
+        wall_segments=walls, thresholds=thresholds,
+        room_label="ROOM", room_label_anchor_pts=(50, 40),
+        source_sha256=_SHA, page_id="1", viewport_id="vp_1",
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_duplicate_wall_strokes_cannot_supply_missing_perimeter(reverse):
+    wall = _w("w", (0, 0), (100, 0))
+    duplicates = tuple(replace(wall, segment_id=f"w{i}") for i in range(5))
+    if reverse:
+        duplicates = tuple(replace(w, p1_pts=w.p2_pts, p2_pts=w.p1_pts) for w in duplicates)
+    thresholds = (
+        _t("right", "finish_transition", (100, 0), (100, 80)),
+        _t("top", "finish_transition", (100, 80), (0, 80)),
+        _t("left", "finish_transition", (0, 80), (0, 0)),
+    )
+    result = _compose(duplicates, thresholds)
+    assert not result.resolved
+    assert result.reason_codes == ("wall_boundary_support_insufficient",)
+
+
+def test_overlapping_wall_observations_count_their_union_once():
+    walls = (
+        _w("bottom", (0, 0), (100, 0)),
+        _w("bottom_partial", (20, 0), (80, 0)),
+        _w("right", (100, 0), (100, 80)),
+    )
+    thresholds = (
+        _t("top", "finish_transition", (100, 80), (0, 80)),
+        _t("left", "finish_transition", (0, 80), (0, 0)),
+    )
+    result = _compose(walls, thresholds)
+    assert result.resolved
+    assert result.wall_perimeter_fraction == 0.5
+    assert result.area_pts2 == 8000
+    assert set(result.contributing_wall_segment_ids) == {"bottom", "bottom_partial", "right"}
+
+
+def test_nearby_wall_is_not_boundary_support():
+    walls = (
+        _w("bottom", (0, 0), (100, 0)),
+        _w("right", (100, 0), (100, 80)),
+        _w("near_top", (0, 80.125), (100, 80.125)),
+    )
+    thresholds = (
+        _t("top", "finish_transition", (100, 80), (0, 80)),
+        _t("left", "finish_transition", (0, 80), (0, 0)),
+    )
+    result = _compose(walls, thresholds, endpoint_snap_pt=0.125)
+    assert result.resolved
+    assert result.wall_perimeter_fraction == 0.5
+    assert result.contributing_wall_segment_ids == ("bottom", "right")
+
+
+def test_room_with_inner_boundary_abstains_until_holes_are_represented():
+    walls = tuple(
+        _w(f"w{i}", a, b)
+        for i, (a, b) in enumerate((
+            ((0, 0), (100, 0)), ((100, 0), (100, 80)),
+            ((100, 80), (0, 80)), ((0, 80), (0, 0)),
+            ((70, 50), (90, 50)), ((90, 50), (90, 70)),
+            ((90, 70), (70, 70)), ((70, 70), (70, 50)),
+        ))
+    )
+    result = _compose(walls)
+    assert not result.resolved
+    assert result.area_pts2 is None
+    assert result.polygon_pdf_pts == ()
+    assert result.reason_codes == ("room_face_interior_boundaries_unrepresented",)

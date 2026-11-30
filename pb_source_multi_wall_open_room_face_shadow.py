@@ -188,9 +188,7 @@ def compose_multi_wall_open_room_face_shadow(
             reasons=("open_room_boundary_unclosed",),
         )
 
-    # Choose strictly smallest enclosing face; abstain if two distinct faces tie within 1%
-    enclosing.sort(key=lambda poly: poly.area)
-    if len(enclosing) > 1 and abs(enclosing[1].area - enclosing[0].area) <= 0.01 * enclosing[0].area:
+    if len(enclosing) != 1:
         return _abstain(
             source_sha256=source_sha256,
             page_id=page_id,
@@ -200,6 +198,16 @@ def compose_multi_wall_open_room_face_shadow(
         )
 
     chosen = enclosing[0]
+    # The result contract carries one exterior ring. A face with holes needs
+    # an explicit interior-ring contract to keep geometry and area consistent.
+    if chosen.interiors:
+        return _abstain(
+            source_sha256=source_sha256,
+            page_id=page_id,
+            viewport_id=viewport_id,
+            room_label=clean_label,
+            reasons=("room_face_interior_boundaries_unrepresented",),
+        )
     boundary = chosen.exterior
     perim = float(boundary.length)
     if perim <= 0.0:
@@ -213,19 +221,21 @@ def compose_multi_wall_open_room_face_shadow(
 
     # Compute exact contributing wall vs threshold lengths along the chosen face boundary
     contrib_walls: list[str] = []
-    wall_shared_len = 0.0
+    wall_support = []
     for wid, ls in wall_lines:
-        inter = boundary.intersection(ls.buffer(snap * 0.5))
+        inter = boundary.intersection(ls)
         if inter.length > 0.25:
             contrib_walls.append(wid)
-            wall_shared_len += float(inter.length)
+            wall_support.append(inter)
 
     contrib_thresh: list[str] = []
     for tid, ls in thresh_lines:
-        inter = boundary.intersection(ls.buffer(snap * 0.5))
+        inter = boundary.intersection(ls)
         if inter.length > 0.25:
             contrib_thresh.append(tid)
 
+    # Multiple observations of the same boundary span provide one length.
+    wall_shared_len = float(unary_union(wall_support).length)
     wall_frac = min(1.0, wall_shared_len / perim)
     if wall_frac < min_wall_perimeter_fraction or not contrib_walls:
         return _abstain(
