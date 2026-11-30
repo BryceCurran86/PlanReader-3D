@@ -233,8 +233,11 @@ def test_real_owner_roster_dispatches_only_sha_authenticated_matching_role(
         project_id=project, source_dir=root, output_dir=out,
     )
     assert len(calls) == 2
-    assert calls[0][2] == "tools.q5446_source_role_customer_runtime"
-    assert calls[1][2] == "tools.run_source_closed_project_handoff"
+    modules = [command[command.index("-m") + 1] for command in calls]
+    assert modules == [
+        "tools.q5446_source_role_customer_runtime",
+        "tools.run_source_closed_project_handoff",
+    ]
     assert result["source_role_coverage_verified"] is False
     assert not (out / "ALL_SOURCE_ROLES.sealed.json").exists()
     assert not (out / "ALL_SOURCE_ROLES.customer_rows.json").exists()
