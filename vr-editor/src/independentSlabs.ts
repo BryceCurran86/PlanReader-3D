@@ -22,3 +22,15 @@ export function createIndependentSlabs(scene:THREE.Scene){
  }
  return {update,pick(ray:THREE.Raycaster){const hit=ray.intersectObjects(group.children,false)[0];return hit?{id:String(hit.object.userData.slabId),distance:hit.distance}:null;},dispose(){clear();material.dispose();scene.remove(group);}};
 }
+
+/** Local independent slabs never modify the imported source or shell. */
+export function addIndependentSlab(slabs:readonly IndependentSlab[],id:string,levelId:string,kind:SlabKind,x:number,z:number):IndependentSlab[]{
+ const next:IndependentSlab={id,levelId,kind,x,z,widthM:3,depthM:3,topM:.01,thicknessMm:100};
+ return slabs.length<100&&!slabs.some(s=>s.id===id)&&validSlab(next)?[...slabs,next]:[...slabs];
+}
+export type SlabAdjustment="widthM"|"depthM"|"thicknessMm"|"x"|"z"|"topM";
+export function adjustIndependentSlab(s:IndependentSlab,field:SlabAdjustment,delta:number):IndependentSlab{
+ if(!Number.isFinite(delta))return s;
+ const next={...s,[field]:Math.round((s[field]+delta)*1000)/1000};
+ return validSlab(next)?next:s;
+}
