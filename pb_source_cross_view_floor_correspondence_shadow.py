@@ -191,8 +191,16 @@ def axis_support(src: Lines, dst: LineIndex, orient: str, dx: float, dy: float, 
     total = 0.0
     for k, ivs in src[orient].items():
         shifted = [(lo + shift_a, hi + shift_a) for lo, hi in ivs]
-        for k2 in dst.near(orient, k + shift_c, tol):
-            total += _overlap(shifted, dst.lines[orient][k2])
+        nearby = dst.near(orient, k + shift_c, tol)
+        if len(nearby) == 1:
+            total += _overlap(shifted, dst.lines[orient][nearby[0]])
+        elif nearby:
+            # Multiple nearly coincident target strokes may describe one
+            # source face. Count their union, not repeated overlap.
+            target_coverage = merge_intervals(
+                interval for k2 in nearby for interval in dst.lines[orient][k2]
+            )
+            total += _overlap(shifted, target_coverage)
     return total
 
 
