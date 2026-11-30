@@ -172,3 +172,22 @@ export class PcVrSqueezeTracker {
     else this.state.delete(key);
   }
 }
+
+/** Quest Touch B: right-hand secondary face button, xr-standard index 5.
+ * Restrict to the advertised Touch family: other controllers may map this
+ * button to a different physical control. Missing/unknown inputs abstain.
+ */
+export function questBPressed(source: PcVrInputSource | null | undefined): boolean | null {
+  if (source?.handedness !== "right" || source.targetRayMode !== "tracked-pointer" ||
+      source.gamepad?.mapping !== "xr-standard" ||
+      !source.profiles?.some(profile => /^(oculus-touch|meta-quest-touch)(-|$)/.test(profile))) return null;
+  const button = source.gamepad.buttons?.[5];
+  if (!button) return null;
+  if (typeof button.pressed === "boolean") return button.pressed;
+  return typeof button.value === "number" && Number.isFinite(button.value) ? button.value > .65 : null;
+}
+
+/** Require a neutral observation before a press can fire, including after reconnect. */
+export function questBEdge(previous: boolean | null, current: boolean | null): boolean {
+  return previous === false && current === true;
+}
