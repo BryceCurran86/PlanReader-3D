@@ -27,6 +27,8 @@ export type ItemAction =
   | {kind:"edit-cabinet";id:string;patch:Partial<import("./itemPlacement.ts").CabinetOptions>}
   | { kind: "choose"; itemId: string }
   | { kind:"apply-finish";itemId:string;hit:ItemHit;replaceId?:string }
+  | {kind:"batch-wall-paint";itemId:string;hits:ItemHit[]}
+  | {kind:"restore-surface";hit:ItemHit}
   | {kind:"edit-fixture";id:string;edit:FixtureEdit;move?:{from:Vector;to:[number,number]};transform?:{size?:import("./itemPlacement.ts").FixtureSize;rotationDeg?:number}}
   | {kind:"remove-context-item";id:string}
   | { kind: "undo" | "redo" | "done" | "rotate" };
@@ -37,7 +39,7 @@ export type MenuAction =
   | {area:"cabinet-page";page:CabinetPage}
   | {area:"opening-component";frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted";hardware?:DoorHardwareFinish}
   | {area:"roof-edit";roof?:ShellSettings["roof"];pitch?:number;field?:"overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM";delta?:number;material?:RoofMaterial;color?:number}
-  | {area:"context-edit";action:"wall"|"opening"|"move"|"stretch"|"slab"|"remove"|"install-door"|"install-window"|"split-wall"}
+  | {area:"context-edit";action:"wall"|"opening"|"move"|"stretch"|"slab"|"remove"|"install-door"|"install-window"|"split-wall"|"restore-surface"}
   | {area:"finish";action:"group"|"page"|"apply"|"back"|"close"|"hardware";group?:CatalogueGroup;step?:number;itemId?:string;hardware?:DoorHardwareFinish}
   | { area: "build"; action: BuildAction }
   | { area: "items"; action: ItemAction }
@@ -185,10 +187,11 @@ export function buildMenuLayout(
       add("Close",484,y,440,68,{area:"finish",action:"close"});
       return {buttons,title:contextTitle(c)+" · "+page,width:936,height:444,note:"Edit only this cabinet. Resize is checked against walls and fittings."};
     }
-    const groups=contextGroups(c);
+    const groups=quest.multiSelect&&c.hit.target==="wall"?contextGroups(c).filter(g=>g==="paint"):contextGroups(c);
     const page=Math.max(0,quest.finishPage??0);
     const target=localContextTarget(c),localWall=target&&build.walls.find(w=>w.proposalId===target.id&&w.levelId===levelId),localCeiling=target&&build.ceilings.find(w=>w.proposalId===target.id&&w.levelId===levelId);
     const editRows:{label:string;action:MenuAction}[]=[];
+    if(!c.entry&&!c.component)editRows.push({label:"Return to original finishes",action:{area:"context-edit",action:"restore-surface"}});
     if(target?.kind==="wall"&&localWall)editRows.push({label:"Edit geometry · move / size",action:{area:"context-edit",action:"wall"}},{label:"Install door",action:{area:"context-edit",action:"install-door"}},{label:"Install window",action:{area:"context-edit",action:"install-window"}},{label:"Split at selected point",action:{area:"context-edit",action:"split-wall"}});
     if(target?.kind==="opening"&&localWall?.openings.some(o=>o.openingId===target.openingId))editRows.push({label:"Edit frame / opening",action:{area:"context-edit",action:"opening"}});
     if(target?.kind==="ceiling"&&localCeiling)editRows.push({label:"Move ceiling",action:{area:"context-edit",action:"move"}},{label:"Stretch ceiling",action:{area:"context-edit",action:"stretch"}});
@@ -205,7 +208,7 @@ export function buildMenuLayout(
       const editing=!!c.entry&&canEditFloorFixture(c.entry);
       if(editing){const actions:[string,FixtureEdit][]=[["Rotate 90°","rotate"],["X −100","left"],["X +100","right"],["Z −100","forward"],["Z +100","back"],["Duplicate","duplicate"]];actions.forEach(([label,edit],i)=>add(label,24+i*150,438,142,64,items({kind:"edit-fixture",id:c.entry!.id,edit})));}
       const height=editing?560:476;const extra=contextRows(height-28);
-      return {buttons,title:contextTitle(c)+" · "+finishGroupLabel(group)+" "+(p+1)+"/"+(max+1),width:936,height:height+extra,note:editing?"Change finish or edit this fitting · movement in mm, local design.":"Choose a finish to apply directly to the selected item or face."};
+      return {buttons,title:(quest.multiSelect&&c.hit.target==="wall"?`Paint ${quest.selectedCount??0} selected walls`:contextTitle(c))+" · "+finishGroupLabel(group)+" "+(p+1)+"/"+(max+1),width:936,height:height+extra,note:editing?"Change finish or edit this fitting · movement in mm, local design.":"Choose a finish to apply directly to the selected item or face."};
     }
     const max=Math.max(0,Math.ceil(groups.length/8)-1),p=Math.min(page,max);
     groups.slice(p*8,p*8+8).forEach((g,i)=>add(finishGroupLabel(g),24+(i%2)*460,86+Math.floor(i/2)*74,440,64,{area:"finish",action:"group",group:g}));
