@@ -37,7 +37,7 @@ import { isRoughIn } from "./constructionStages";
 import type { ConstructionStage } from "./constructionStages";
 import { ItemCataloguePanel } from "./ItemCataloguePanel";
 import { getCatalogueItem, itemCanRotate } from "./itemCatalogue";
-import { currentItemPlacements, emptyItemDraft, itemGuide, placeItem, replaceItemFinish, editLocalFloorFixture, redoItem, removeItem, undoItem } from "./itemPlacement";
+import { applyWallPaintBatch, restoreSurfaceFinishes, currentItemPlacements, emptyItemDraft, itemGuide, placeItem, replaceItemFinish, editLocalFloorFixture, redoItem, removeItem, undoItem } from "./itemPlacement";
 import type { ItemDraft, ItemHit, PlacedItem } from "./itemPlacement";
 import type { ItemAction } from "./catalogueMenu";
 import { activeStart, buildGuide, EMPTY_BUILD, newPlacementId, STARTING_SIZES, updateBuild } from "./buildPlacement";
@@ -80,6 +80,7 @@ export function App() {
   const [addedWallSketch, setAddedWallSketch] = useState<WallVisual | null>(null);
   const [addedWallBatchSketches, setAddedWallBatchSketches] = useState<WallVisual[]>([]);
   const [placed, setPlaced] = useState<{ scene: SceneManifest; build: BuildState } | null>(null);
+  const originalFinishDraft=useRef<ItemDraft|null>(null);
   const resizeJournal=useRef(new WeakMap<BuildState["walls"],WeakMap<BuildState["walls"],{items:ItemDraft;otherItems:ItemDraft}>>());
   const [buildSizes, setBuildSizes] = useState(STARTING_SIZES);
   const [buildHint, setBuildHint] = useState("");
@@ -213,7 +214,8 @@ export function App() {
     setDraftState(freshDrafts(result)); setReviewNotes(freshReviewNotes(result));
     setWallMoveState(freshWallMoves(result)); setMoveMode("inspect"); setMoveError(null);
     setTeleportMode(false); setTeleportMessage(null);
-    if(origin==="starter"){const initial=starterBuild(result),items=starterFurnishings(result);const key=scopeKey(result);let normalized:{build:BuildState;items:ItemDraft}={build:initial,items};for(const level of new Set(initial.walls.map(w=>w.levelId)))normalized=subdivideLocalJunctions(normalized.build,normalized.items,key,level,STARTING_SIZES,()=>newPlacementId("wall"));setPlaced({scene:result,build:{...normalized.build,history:[],future:[]}});setCatalogueSession({scene:result,itemId:null,turn:0,draft:normalized.items});}else{setPlaced(null);setCatalogueSession(null);} setResize(null);
+    originalFinishDraft.current=emptyItemDraft(scopeKey(result));
+    if(origin==="starter"){const initial=starterBuild(result),items=starterFurnishings(result);const key=scopeKey(result);let normalized:{build:BuildState;items:ItemDraft}={build:initial,items};for(const level of new Set(initial.walls.map(w=>w.levelId)))normalized=subdivideLocalJunctions(normalized.build,normalized.items,key,level,STARTING_SIZES,()=>newPlacementId("wall"));setPlaced({scene:result,build:{...normalized.build,history:[],future:[]}});originalFinishDraft.current=normalized.items;setCatalogueSession({scene:result,itemId:null,turn:0,draft:normalized.items});}else{setPlaced(null);setCatalogueSession(null);} setResize(null);
     setShellStore(origin==="starter"?{scene:result,settings:STARTER_SHELL}:null);
     setAddedWallSketch(null); setAddedWallBatchSketches([]); setWallReview(null);
     setSelectedId(null); setClipboardMessage(null); setCaptureStatus(null);
@@ -479,6 +481,29 @@ export function App() {
   }
 
   function onItemAction(action: ItemAction) {
+    if(action.kind==="batch-wall-paint"||action.kind==="restore-surface"){
+      if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect"){setToolMessage("Finish the active edit first.");return;}
+      const key=scopeKey(manifest), walls=[...activeBatchSketches,...buildState.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])];
+      const baseline=originalFinishDraft.current;
+      const accepts=(items:PlacedItem[],ids:string[])=>{
+        const visible=new Set(currentItemPlacements(items,manifest,walls,isDemo,buildState.ceilings).map(p=>p.id));
+        return ids.every(id=>visible.has(id));
+      };
+      const hits=action.kind==="batch-wall-paint"?action.hits.map(hit=>({id:newPlacementId("item"),hit})):[];
+      const apply=(draft:ItemDraft)=>action.kind==="batch-wall-paint"
+        ?applyWallPaintBatch(draft,key,action.itemId,hits,accepts)
+        :baseline?restoreSurfaceFinishes(draft,baseline,action.hit,accepts):draft;
+      const next=apply(catalogue.draft);
+      if(next===catalogue.draft){setToolMessage("No compatible finish changes applied.");return;}
+      changeCatalogue(current=>({...current,draft:apply(current.draft)}));
+      setLastEdit("place");
+      if(action.kind==="batch-wall-paint"){
+        const item=getCatalogueItem(action.itemId);
+        if(item){if(!itemLayerVisible(stage,item,layers))setStage("finished");if(layers[itemLayer(item)]==="hide")setLayers(current=>({...current,[itemLayer(item)]:"auto"}));}
+      }
+      setToolMessage(action.kind==="batch-wall-paint"?"Selected walls painted · one undo.":"Original surface finishes restored · one undo.");
+      return;
+    }
     if(action.kind==="remove-context-item"){
       if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect"||!catalogue.draft.items.some(p=>p.id===action.id)){setToolMessage("Selected placement is no longer editable.");return;}
       changeCatalogue(current=>({...current,draft:removeItem(current.draft,action.id)}));setLastEdit("place");setToolMessage("Placement removed. Undo restores it and attached items.");return;
