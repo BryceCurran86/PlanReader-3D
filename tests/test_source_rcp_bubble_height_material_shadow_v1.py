@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from itertools import permutations
+
+import pytest
 
 from pb_source_rcp_bubble_height_material_shadow import (
     RcpCeilingZonePolygon,
@@ -114,3 +117,44 @@ def test_conflicting_heights_in_same_undivided_zone_and_outside_proximity_abstai
 def test_shared_source_audit_is_clean() -> None:
     p = Path(__file__).resolve().parent.parent / "pb_source_rcp_bubble_height_material_shadow.py"
     assert audit_shared_source(p.read_text(encoding="utf-8"), filename=p.name) == ()
+
+
+@pytest.mark.parametrize("conflicted_lines", [("FPB", "2700 / 3000"), ("FPB",)])
+def test_valid_bubble_cannot_override_an_unresolved_bubble(conflicted_lines):
+    lineage = _lin()
+    zone = RcpCeilingZonePolygon(
+        "room", lineage, ((0, 0), (100, 0), (100, 100), (0, 100)),
+    )
+    bubbles = (
+        RcpMaterialHeightBubble("valid", lineage, (25, 50), ("FPB", "2700")),
+        RcpMaterialHeightBubble("unresolved", lineage, (75, 50), conflicted_lines),
+    )
+    for ordered in permutations(bubbles):
+        report = associate_rcp_bubbles_to_ceiling_zones_shadow((zone,), ordered)
+        association, = report.associations
+        assert not association.resolved
+        assert association.height_mm is None
+        assert association.material_code is None
+        assert set(association.supporting_bubble_ids) == {"valid", "unresolved"}
+        assert "rcp_bubble_missing_or_conflicting_explicit_ceiling_height" in association.blocking_reasons
+        assert not report.commercial_authority_granted
+
+
+def test_bulkhead_parent_does_not_hide_an_unrelated_overlapping_room():
+    lineage = _lin()
+    parent = RcpCeilingZonePolygon(
+        "parent", lineage, ((0, 0), (200, 0), (200, 200), (0, 200)),
+    )
+    child = RcpCeilingZonePolygon(
+        "bulkhead", lineage, ((20, 20), (80, 20), (80, 80), (20, 80)),
+        parent_zone_id="parent", is_bulkhead_subzone=True,
+    )
+    other_room = RcpCeilingZonePolygon(
+        "other_room", lineage, ((40, 40), (140, 40), (140, 140), (40, 140)),
+    )
+    bubble = RcpMaterialHeightBubble("bubble", lineage, (50, 50), ("FPB", "2400"))
+    for zones in permutations((parent, child, other_room)):
+        report = associate_rcp_bubbles_to_ceiling_zones_shadow(zones, (bubble,))
+        assert all(not a.resolved for a in report.associations)
+        assert report.rejected_bubble_ids == ("bubble",)
+        assert report.rejection_reasons_by_bubble["bubble"] == "ambiguous_overlapping_ceiling_zones"

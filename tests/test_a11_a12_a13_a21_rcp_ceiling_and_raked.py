@@ -45,6 +45,34 @@ def test_a11_conflicting_flat_heights_in_one_bubble_abstain() -> None:
     assert raked is None
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "RAKED 2700-3400 / 2800-3600",
+        "RAKED 2.7-3.4M / 2.8-3.6M",
+        "RAKED 2700-3400 / 2.8-3.6M",
+        "RAKED 2700-3400 / FCL 3000",
+        "RAKED 2700-2700 / FCL 3000",
+    ],
+)
+def test_one_bubble_preserves_competing_height_specs_as_unresolved(text):
+    assert parse_rcp_bubble_material_and_height(("CL1", text)) == ("CL1", None, None)
+
+
+@pytest.mark.parametrize("text", ["12700", "12.7m", "-2700", "-2.7m", "CL12700"])
+def test_height_parser_does_not_read_a_numeric_suffix_or_signed_height(text):
+    _material, flat, raked = parse_rcp_bubble_material_and_height(("CL1", text))
+    assert flat is None
+    assert raked is None
+
+
+@pytest.mark.parametrize(
+    "text", ["2700-3400 / 2700-3400", "2.7-3.4M / 2700-3400"],
+)
+def test_agreeing_repeated_range_notation_retains_the_full_range(text):
+    assert parse_rcp_bubble_material_and_height(("CL1", text)) == ("CL1", None, (2700, 3400))
+
+
 def test_a11_a21_stepped_bulkhead_and_raked_zones_never_flatten_heights() -> None:
     lineage = RcpLineageRef("doc-1", "rev-1", _SHA, "9", "vp-rcp")
     main_zone = RcpCeilingZonePolygon(

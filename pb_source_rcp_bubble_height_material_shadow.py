@@ -58,11 +58,11 @@ _RAKED_RANGE_M_RE = re.compile(
     re.IGNORECASE,
 )
 _SINGLE_HEIGHT_MM_RE = re.compile(
-    r"(?:(?:ch|clg|ceiling\s*(?:ht|height)?|affl|fcl|ht|h|@)\s*[:=]?\s*)?(?P<mm>[1-7]\d{3}|8000)\s*(?:mm|affl|fcl)?\b",
+    r"(?<![\w.+-])(?:(?:ch|clg|ceiling\s*(?:ht|height)?|affl|fcl|ht|h|@)\s*[:=]?\s*)?(?P<mm>[1-7]\d{3}|8000)\s*(?:mm|affl|fcl)?\b",
     re.IGNORECASE,
 )
 _SINGLE_HEIGHT_M_RE = re.compile(
-    r"(?:(?:ch|clg|ceiling\s*(?:ht|height)?|affl|fcl|ht|h|@)\s*[:=]?\s*)?(?P<m>[1-8]\.\d{1,3})\s*m(?:\s*(?:affl|fcl))?\b",
+    r"(?<![\w.+-])(?:(?:ch|clg|ceiling\s*(?:ht|height)?|affl|fcl|ht|h|@)\s*[:=]?\s*)?(?P<m>[1-8]\.\d{1,3})\s*m(?:\s*(?:affl|fcl))?\b",
     re.IGNORECASE,
 )
 _MATERIAL_CODE_RE = re.compile(
@@ -229,30 +229,32 @@ def parse_rcp_bubble_material_and_height(
     raked_range: tuple[int, int] | None = None
     flat_height: int | None = None
 
-    m_raked = _RAKED_RANGE_RE.search(joined)
-    m_raked_m = None if m_raked else _RAKED_RANGE_M_RE.search(joined)
-    if m_raked:
-        lo, hi = int(m_raked.group("lo")), int(m_raked.group("hi"))
-        if _MIN_CEILING_HEIGHT_MM <= min(lo, hi) and max(lo, hi) <= _MAX_CEILING_HEIGHT_MM and lo != hi:
-            raked_range = (min(lo, hi), max(lo, hi))
-    elif m_raked_m:
-        lo = round(float(m_raked_m.group("lo")) * 1000.0)
-        hi = round(float(m_raked_m.group("hi")) * 1000.0)
-        if _MIN_CEILING_HEIGHT_MM <= min(lo, hi) and max(lo, hi) <= _MAX_CEILING_HEIGHT_MM and lo != hi:
-            raked_range = (min(lo, hi), max(lo, hi))
-    else:
-        heights_found: list[int] = []
-        for m_h in _SINGLE_HEIGHT_MM_RE.finditer(joined):
-            val = int(m_h.group("mm"))
-            if _MIN_CEILING_HEIGHT_MM <= val <= _MAX_CEILING_HEIGHT_MM:
-                heights_found.append(val)
-        for m_hm in _SINGLE_HEIGHT_M_RE.finditer(joined):
-            val = round(float(m_hm.group("m")) * 1000.0)
-            if _MIN_CEILING_HEIGHT_MM <= val <= _MAX_CEILING_HEIGHT_MM:
-                heights_found.append(val)
-        unique_h = sorted(set(heights_found))
-        if len(unique_h) == 1:
-            flat_height = unique_h[0]
+    ranges: set[tuple[int, int]] = set()
+    invalid_range = False
+    for pattern, multiplier in ((_RAKED_RANGE_RE, 1), (_RAKED_RANGE_M_RE, 1000)):
+        for match in pattern.finditer(joined):
+            lo = round(float(match.group("lo")) * multiplier)
+            hi = round(float(match.group("hi")) * multiplier)
+            if _MIN_CEILING_HEIGHT_MM <= min(lo, hi) < max(lo, hi) <= _MAX_CEILING_HEIGHT_MM:
+                ranges.add((min(lo, hi), max(lo, hi)))
+            else:
+                invalid_range = True
+
+    remaining = _RAKED_RANGE_M_RE.sub(" ", _RAKED_RANGE_RE.sub(" ", joined))
+    heights: set[int] = set()
+    for pattern, group, multiplier in (
+        (_SINGLE_HEIGHT_MM_RE, "mm", 1),
+        (_SINGLE_HEIGHT_M_RE, "m", 1000),
+    ):
+        for match in pattern.finditer(remaining):
+            value = round(float(match.group(group)) * multiplier)
+            if _MIN_CEILING_HEIGHT_MM <= value <= _MAX_CEILING_HEIGHT_MM:
+                heights.add(value)
+    if not invalid_range:
+        if len(ranges) == 1 and not heights:
+            raked_range = next(iter(ranges))
+        elif not ranges and len(heights) == 1:
+            flat_height = next(iter(heights))
 
     # Strip recognized numeric heights before scanning material codes so digits don't collide
     cleaned_for_mat = _RAKED_RANGE_RE.sub(" ", joined)
@@ -323,7 +325,9 @@ def associate_rcp_bubbles_to_ceiling_zones_shadow(
                 z for z in containing
                 if z.is_bulkhead_subzone and z.parent_zone_id in {p.zone_id for p in containing}
             ]
-            if len(children) == 1:
+            if len(children) == 1 and {
+                z.zone_id for z in containing
+            } == {children[0].zone_id, children[0].parent_zone_id}:
                 owner_zone = children[0]
             else:
                 rejected_bubbles.append(bid)
@@ -350,6 +354,8 @@ def associate_rcp_bubbles_to_ceiling_zones_shadow(
             b_ids.append(bubble.bubble_id)
             modes.add(mode)
             mat, h_mm, r_range = parse_rcp_bubble_material_and_height(bubble.lines)
+            if h_mm is None and r_range is None:
+                z_reasons.append("rcp_bubble_missing_or_conflicting_explicit_ceiling_height")
             if mat is not None:
                 mat_codes.add(mat)
             if h_mm is not None:
