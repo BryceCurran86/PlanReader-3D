@@ -51,7 +51,7 @@ export type MenuAction =
   | { area: "level"; id: string }
   | { area: "done" }
   | { area: "quest"; action: "grid" | "axis" | "nudge-size" | "pin" | "recenter" | "help" | "back" |
-      "drag-gain" | "object-grid" | "compact" | "next-stage" | "next-floor" | "openings" | "next-opening" |
+      "drag-gain" | "object-grid" | "magnet-distance" | "compact" | "next-stage" | "next-floor" | "openings" | "next-opening" |
       "teleport" | "save" | "review" | "overview" | "elevated-view" | "walk-speed" | "multi-select" | "magnetic" | "clear-group" | "budget" | "budget-baseline" | "budget-clear" | "budget-page" | "wall-profiles" | "dimensions" | "layers" | "reset-layers" | "more-tools" | "hide-tools" | "ghost" | "lighting-night" | "lighting-on" | "all-dimensions" | "environment" | "home" | "quality" }
   | {area:"layer";layer:ConstructionLayer}
   | {area:"lining";action:"board"|"inspect"}
@@ -85,7 +85,7 @@ export type QuestMenuState = {
   compact?: boolean; openingTools?: boolean; openingIndex?: number;
   canTeleport?:boolean; teleport?:boolean; overview?:boolean;
   elevatedView?:boolean; walkSpeed?:number; dragGain?:number; objectGrid?:number; ghost?:boolean; night?:boolean; previewLights?:boolean;
-  multiSelect?:boolean; selectedCount?:number; magnetic?:boolean;
+  multiSelect?:boolean; selectedCount?:number; magnetic?:boolean; magnetDistance?:number;
   wallProfilesOpen?:boolean; nextWallAssembly?:WallAssembly; dimensions?:boolean; allDimensions?:boolean;
   layers?:LayerOverrides; layersOpen?:boolean; radial?:boolean;
   liningBoard?:LiningBoard; liningHidden?:boolean;
@@ -255,6 +255,7 @@ export function buildMenuLayout(
       {label:"More tools",action:questAction("more-tools")},
       {label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")},
       {label:"Object snap: "+(quest.objectGrid===0?"off":Math.round((quest.objectGrid??.01)*1000)+"mm"),action:questAction("object-grid")},
+      {label:"Magnetic attraction: "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
     ]:[
       {label:"Build / edit",action:questAction("more-tools")},
       {label:"Materials & fixtures",action:browse({kind:"groups"})},
@@ -369,6 +370,7 @@ export function buildMenuLayout(
       ...(quest.budget?[{label:"Live budget",action:questAction("budget")}]:[]),
       {label:"Clear selection",action:questAction("clear-group"),disabled:!count},
       {label:"Magnetic "+(quest.magnetic===false?"off":"on"),action:questAction("magnetic")},
+      {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
       {label:"Step "+Math.round(quest.nudgeM*1000)+"mm",action:questAction("nudge-size")},
       ...(["left","right","forward","back"] as const).map(direction=>({label:"Nudge "+direction,action:edit("nudge",direction),disabled:!count})),
       {label:"Rotate group 90°",action:edit("rotate"),disabled:!count},
