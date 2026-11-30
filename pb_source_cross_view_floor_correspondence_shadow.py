@@ -414,9 +414,15 @@ def box_correspondence(
             ),
         }
     kinds = [s["wall_side"] for s in sides.values()]
-    ious = [s["covered_interval_iou"] for s in sides.values() if s["covered_interval_iou"] is not None]
-    bounded = all(k != "not_wall" for k in kinds)
-    identical = bool(ious) and all(i is not None and i >= 0.98 for i in ious)
+    ious = [s["covered_interval_iou"] for s in sides.values()]
+    bounded = len(kinds) == 4 and all(k != "not_wall" for k in kinds)
+    # Missing coverage on both sheets is not evidence of an identical wall.
+    # Require the complete four-side census, including its empty unions.
+    identical = (
+        bounded
+        and len(ious) == 4
+        and all(i is not None and math.isfinite(i) and i >= 0.98 for i in ious)
+    )
     return {
         "box_support_sheet": tuple(round(v, 3) for v in box_support),
         "box_target_sheet": tuple(round(v, 3) for v in box_target),
