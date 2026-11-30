@@ -174,6 +174,55 @@ def _unique_enclosing_closed_component(closed: Sequence[Polygon]) -> Polygon | N
     return candidate
 
 
+def _scoped_short_door_host_paint(
+    bridges: Sequence[Any],
+    wall_ink: Sequence[Mapping[str, Any]],
+    source_bar_paths: set[int],
+    viewports: Sequence[tuple[float, float, float, float]] | None,
+) -> tuple[Polygon, ...]:
+    """Recover native jamb host bodies only inside the admitted aperture scope.
+
+    The host must survive source filtering as dark native fill; an index
+    alone is not evidence. The recovered rectangle is topology only.
+    """
+    indices = {
+        path
+        for bridge in bridges
+        if viewports is None or any(
+            _bbox_intersects(bridge.bounds_pdf_pts, vp) for vp in viewports
+        )
+        for path in (bridge.first_host_path_id, bridge.second_host_path_id)
+        if type(path) is int and path not in source_bar_paths
+    }
+    paint = []
+    for idx in sorted(indices):
+        if not 0 <= idx < len(wall_ink):
+            continue
+        row = wall_ink[idx]
+        if not isinstance(row, Mapping):
+            continue
+        fill = row.get("fill")
+        rect = row.get("rect")
+        try:
+            if fill is None or len(fill) < 3 or any(
+                not math.isfinite(float(v)) or not 0 <= float(v) < .3
+                for v in fill[:3]
+            ):
+                continue
+            bounds = tuple(float(v) for v in rect)
+            if (len(bounds) != 4 or not all(math.isfinite(v) for v in bounds)
+                    or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]):
+                continue
+            if viewports is not None and not any(
+                _bbox_intersects(bounds, vp) for vp in viewports
+            ):
+                continue
+            paint.append(box(*bounds))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return tuple(paint)
+
+
 def attempt_source_native_outer_wall_first(
     drawings: Sequence[Mapping[str, Any]],
     *,
@@ -365,16 +414,8 @@ def attempt_source_native_outer_wall_first(
             s for s in neutral_seams
             if any(_bbox_intersects(s.bounds_pdf_pts, vp) for vp in viewports)
         )
-    # Only source-dark verified jamb-side bodies are included in this
-    # TOPOLOGY union, never in customer wall area or published quantities.
-    door_host_ink = tuple(
-        box(*wall_ink[idx]["rect"])
-        for idx in sorted({
-            path
-            for bridge in (*swing_bridges, *sliding_bridges)
-            for path in (bridge.first_host_path_id, bridge.second_host_path_id)
-            if path not in source_bar_paths
-        })
+    door_host_ink = _scoped_short_door_host_paint(
+        (*swing_bridges, *sliding_bridges), wall_ink, source_bar_paths, viewports,
     )
     counts = {
         "window_footprint_bridges": window_bridges,
