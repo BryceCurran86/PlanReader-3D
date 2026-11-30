@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from dataclasses import replace
 import pytest
 
 from pb_migration_contracts import EvidenceResolutionStatus
@@ -134,6 +135,50 @@ def test_concave_room_keeps_interior_number_and_excludes_notch():
     assert rll._point_in_polygon((20, 80), polygon)
     assert not rll._point_in_polygon((80, 80), polygon)
     assert not rll._point_in_polygon((40, 80), polygon)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("document_id", "doc-2"), ("revision_id", "rev-2"), ("source_sha256", _SHA_2)],
+)
+def test_legend_number_conflict_is_limited_to_its_source_revision(field, value):
+    duplicate_rows = [
+        _row(("ROOM NO.", "ROOM NAME"), obs="header"),
+        _row(("01", "STORE"), obs="first"),
+        _row(("01", "ARCHIVE"), obs="duplicate"),
+    ]
+    valid_rows = [
+        replace(row, **{field: value})
+        for row in (
+            _row(("ROOM NO.", "ROOM NAME"), obs="other-header"),
+            _row(("01", "OFFICE"), obs="other-entry"),
+        )
+    ]
+    parsed = rll.parse_room_legend_rows(duplicate_rows + valid_rows)
+    assert parsed.conflicting_canonical_numbers == ("1",)
+    assert parsed.conflicting_scope_numbers == (("doc-1", "rev-1", _SHA_1, "1"),)
+    valid_face = replace(_face("valid", _rect(0, 0, 100, 100)), **{field: value})
+    valid_bubble = replace(_bubble("valid-bubble", "01", (50, 50)), **{field: value})
+    report = rll.link_room_legend_to_physical_rooms(
+        legend_result=parsed,
+        room_faces=(_face("conflicted", _rect(0, 0, 100, 100)), valid_face),
+        number_callouts=(_bubble("bad-bubble", "01", (50, 50)), valid_bubble),
+    )
+    by_face = {link.room_face_id: link for link in report.room_links}
+    assert by_face["conflicted"].status is EvidenceResolutionStatus.CONFLICT
+    assert by_face["valid"].status is EvidenceResolutionStatus.CORROBORATED
+    assert by_face["valid"].linked_room_name == "OFFICE"
+
+
+def test_legacy_global_legend_conflict_remains_conservative():
+    parsed = rll.RoomLegendParseResult((), ("1",), ())
+    report = rll.link_room_legend_to_physical_rooms(
+        legend_result=parsed,
+        room_faces=(_face("room", _rect(0, 0, 100, 100)),),
+        number_callouts=(_bubble("bubble", "01", (50, 50)),),
+    )
+    link, = report.room_links
+    assert link.status is EvidenceResolutionStatus.CONFLICT
 
 
 def test_parses_tabular_and_inline_room_legends_and_rejects_door_schedules() -> None:

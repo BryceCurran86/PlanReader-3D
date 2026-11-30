@@ -199,6 +199,7 @@ class RoomLegendParseResult:
     entries: tuple[RoomLegendEntryShadow, ...]
     conflicting_canonical_numbers: tuple[str, ...]
     reason_codes: tuple[str, ...]
+    conflicting_scope_numbers: tuple[tuple[str, str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -436,9 +437,12 @@ def parse_room_legend_rows(
 
     clean_entries: list[RoomLegendEntryShadow] = []
     conflicting_nums: set[str] = set()
-    for (_doc, _rev, _sha, canon_num), items in sorted(by_rev_num.items()):
+    conflicting_scopes: list[tuple[str, str, str, str]] = []
+    for scope_key, items in sorted(by_rev_num.items()):
+        canon_num = scope_key[3]
         if len(items) > 1:
             conflicting_nums.add(canon_num)
+            conflicting_scopes.append(scope_key)
             reasons.add("duplicate_room_legend_number")
         else:
             clean_entries.append(items[0])
@@ -447,6 +451,7 @@ def parse_room_legend_rows(
         entries=tuple(sorted(clean_entries, key=lambda e: (e.document_id, e.revision_id, e.canonical_room_number, e.entry_id))),
         conflicting_canonical_numbers=tuple(sorted(conflicting_nums)),
         reason_codes=tuple(sorted(reasons)),
+        conflicting_scope_numbers=tuple(conflicting_scopes),
     )
 
 
@@ -473,7 +478,12 @@ def link_room_legend_to_physical_rooms(
     for entry in legend_result.entries:
         rev_num = (entry.document_id, entry.revision_id, entry.source_sha256, entry.canonical_room_number)
         legend_by_rev_num[rev_num] = entry
-    conflicting_legend_nums = set(legend_result.conflicting_canonical_numbers)
+    conflicting_legend_scopes = set(legend_result.conflicting_scope_numbers)
+    # Older parse results carry only a global conflict list.
+    conflicting_legend_nums = (
+        set(legend_result.conflicting_canonical_numbers)
+        if not conflicting_legend_scopes else set()
+    )
 
     ordered_faces = sorted(
         room_faces,
@@ -550,11 +560,11 @@ def link_room_legend_to_physical_rooms(
                 printed_no = bubble.raw_text
                 canon_no = canonical_room_number_label(bubble.raw_text)
                 assert canon_no is not None
-                if canon_no in conflicting_legend_nums:
+                rev_key = (face.document_id, face.revision_id, face.source_sha256, canon_no)
+                if rev_key in conflicting_legend_scopes or canon_no in conflicting_legend_nums:
                     status = EvidenceResolutionStatus.CONFLICT
                     f_reasons.append("conflicting_room_legend_definition")
                 else:
-                    rev_key = (face.document_id, face.revision_id, face.source_sha256, canon_no)
                     entry = legend_by_rev_num.get(rev_key)
                     if entry is None:
                         status = EvidenceResolutionStatus.ABSTAINED
