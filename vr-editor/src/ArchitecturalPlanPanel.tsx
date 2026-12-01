@@ -115,7 +115,18 @@ export function ArchitecturalPlan({scene,build,level,visible,projection,moves,ex
  }
  function slabCandidate(e:PointerEvent<HTMLCanvasElement>){const d=slabDrag.current;if(!d||d.id!==e.pointerId)return null;const p=modelPoint(e,d.t),dx=Math.round((p[0]-d.start[0])*1000)/1000,dz=Math.round((p[1]-d.start[1])*1000)/1000,s=d.slab;const next=edit==="move"?{...s,x:s.x+dx,z:s.z+dz}:{...s,x:s.x+(d.left?dx:0),z:s.z+(d.front?dz:0),widthM:s.widthM+(d.left?-dx:dx),depthM:s.depthM+(d.front?-dz:dz)};return validSlab(next)?next:null;}
  function up(e:PointerEvent<HTMLCanvasElement>){
-  if(openingDrag.current?.id===e.pointerId){const next=openingCandidate(e);openingDrag.current=null;setPreview(null);if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);if(enabled&&next){onEdit?.({kind:"adjust",previous:d.wall,wall:next});setHint("Opening edit submitted to shared model.");}return;}
+  const opening=openingDrag.current;
+  if(opening?.id===e.pointerId){
+   const next=openingCandidate(e);
+   openingDrag.current=null;
+   setPreview(null);
+   if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);
+   if(enabled&&next){
+    onEdit?.({kind:"adjust",previous:opening.wall,wall:next});
+    setHint("Opening edit submitted to shared model.");
+   }
+   return;
+  }
   if(slabDrag.current?.id===e.pointerId){const next=slabCandidate(e);slabDrag.current=null;setSlabPreview(null);if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);if(enabled&&next)onSlabEdit?.(next);return;}
   const d=drag.current;if(!d||d.id!==e.pointerId)return;
   const next=candidate(e);drag.current=null;setPreview(null);
