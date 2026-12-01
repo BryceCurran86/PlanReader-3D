@@ -15,15 +15,78 @@ export function readSlabs(raw:unknown,levels?:ReadonlySet<string>):IndependentSl
  const ids=new Set<string>();
  return raw.map(v=>{if(!validSlab(v)||ids.has(v.id)||(levels&&!levels.has(v.levelId)))throw Error("Invalid independent slab geometry");ids.add(v.id);const {id,kind,levelId,x,z,widthM,depthM,topM,thicknessMm,finish}=v;return {id,kind,levelId,x,z,widthM,depthM,topM,thicknessMm,...(finish===undefined?{}:{finish})};});
 }
-export function createIndependentSlabs(scene:THREE.Scene){
- const group=new THREE.Group();group.name="Independent local slabs";scene.add(group);
- const materials=new Map(SLAB_FINISHES.map(f=>[f,new THREE.MeshStandardMaterial(SLAB_FINISH_MATERIALS[f])]));
- let previous:readonly IndependentSlab[]|null=null,priorLevel="";
- function clear(){for(const child of [...group.children]){group.remove(child);if(child instanceof THREE.Mesh)child.geometry.dispose();}}
- function update(slabs:readonly IndependentSlab[],level:string){if(previous===slabs&&priorLevel===level)return;previous=slabs;priorLevel=level;clear();
- for(const s of slabs){if(!validSlab(s)||(level!=="all"&&s.levelId!==level))continue;const t=s.thicknessMm/1000,m=new THREE.Mesh(new THREE.BoxGeometry(s.widthM,t,s.depthM),materials.get(s.finish??"plain")!);m.position.set(s.x+s.widthM/2,s.topM-t/2,s.z+s.depthM/2);m.name=s.kind+" slab";m.userData.slabId=s.id;m.receiveShadow=true;group.add(m);}
- }
- return {update,pick(ray:THREE.Raycaster){const hit=ray.intersectObjects(group.children,false)[0];return hit?{id:String(hit.object.userData.slabId),distance:hit.distance}:null;},dispose(){clear();for(const material of materials.values())material.dispose();scene.remove(group);}};
+export function createIndependentSlabs(scene: THREE.Scene) {
+  const group = new THREE.Group();
+  group.name = "Independent local slabs";
+  scene.add(group);
+
+  const materials = new Map(SLAB_FINISHES.map(finish => [
+    finish, new THREE.MeshStandardMaterial(SLAB_FINISH_MATERIALS[finish]),
+  ] as const));
+  type SlabMesh = THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
+  const meshes = new Map<string, SlabMesh>();
+  let pickTargets: SlabMesh[] = [];
+  let previous: readonly IndependentSlab[] | null = null;
+  let previousLevel = "";
+
+  function remove(id: string, mesh: SlabMesh) {
+    group.remove(mesh);
+    mesh.geometry.dispose();
+    meshes.delete(id);
+  }
+
+  function update(slabs: readonly IndependentSlab[], level: string) {
+    if (previous === slabs && previousLevel === level) return;
+    previous = slabs;
+    previousLevel = level;
+    const visibleIds = new Set<string>();
+    pickTargets = [];
+
+    for (const slab of slabs) {
+      if (!validSlab(slab) || (level !== "all" && slab.levelId !== level) || visibleIds.has(slab.id)) continue;
+      visibleIds.add(slab.id);
+
+      const thickness = slab.thicknessMm / 1000;
+      const material = materials.get(slab.finish ?? "plain")!;
+      let mesh = meshes.get(slab.id);
+      if (!mesh) {
+        mesh = new THREE.Mesh(new THREE.BoxGeometry(slab.widthM, thickness, slab.depthM), material);
+        mesh.userData.slabId = slab.id;
+        mesh.receiveShadow = true;
+        meshes.set(slab.id, mesh);
+        group.add(mesh);
+      } else {
+        const size = mesh.geometry.parameters;
+        if (size.width !== slab.widthM || size.height !== thickness || size.depth !== slab.depthM) {
+          mesh.geometry.dispose();
+          mesh.geometry = new THREE.BoxGeometry(slab.widthM, thickness, slab.depthM);
+        }
+        mesh.material = material;
+      }
+      mesh.name = slab.kind + " slab";
+      mesh.position.set(slab.x + slab.widthM / 2, slab.topM - thickness / 2, slab.z + slab.depthM / 2);
+      mesh.updateWorldMatrix(true, false);
+      pickTargets.push(mesh);
+    }
+
+    for (const [id, mesh] of meshes) {
+      if (!visibleIds.has(id)) remove(id, mesh);
+    }
+  }
+
+  return {
+    update,
+    pick(ray: THREE.Raycaster) {
+      const hit = ray.intersectObjects(pickTargets, false)[0];
+      return hit ? { id: String(hit.object.userData.slabId), distance: hit.distance } : null;
+    },
+    dispose() {
+      for (const [id, mesh] of meshes) remove(id, mesh);
+      pickTargets = [];
+      for (const material of materials.values()) material.dispose();
+      scene.remove(group);
+    },
+  };
 }
 
 /** Local independent slabs never modify the imported source or shell. */
