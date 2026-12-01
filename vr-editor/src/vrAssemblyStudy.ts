@@ -3,7 +3,7 @@ import type {BuildState} from "./buildPlacement.ts";
 import {draftAssembly,draftAssemblyCost,STUDY_PROFILE} from "./vrDraftAssembly.ts";
 import type {AssemblyProfile,AssemblyRates,ShellStudyMetrics} from "./vrDraftAssembly.ts";
 
-export type StudyGeometry=Pick<BuildState,"walls"|"ceilings">&{shellMetrics?:ShellStudyMetrics};
+export type StudyGeometry=Pick<BuildState,"walls"|"ceilings">&{shellMetrics?:ShellStudyMetrics;independentSlabM3?:number};
 export const assemblyFields:readonly [keyof AssemblyProfile,string,number][]=[
  ["spacingMm","Stud spacing (mm)",1],["nogginRows","Noggin rows",1],
  ["wastePct","Material waste (%)",0.1],["sheetM2","Board sheet area (m²)",0.01],
@@ -32,7 +32,11 @@ export function evaluateAssemblyStudy(build:StudyGeometry,study:AssemblyStudyCon
    Object.assign(p,{[key]:value?Number(value):null});
   }
   if(!study.margin.trim()||!study.gst.trim())throw Error("Enter margin/markup and GST, including zero if not applicable.");
-  const calculate=(geometry:StudyGeometry)=>draftAssemblyCost(draftAssembly(geometry,p,study.followShell===false?undefined:geometry.shellMetrics),study.rates,Number(study.margin),Number(study.gst),study.mode);
+  const calculate=(geometry:StudyGeometry)=>{
+   const shell=study.followShell===false?undefined:geometry.shellMetrics;
+   const rows=draftAssembly(geometry,p,shell,geometry.independentSlabM3);
+   return draftAssemblyCost(rows,study.rates,Number(study.margin),Number(study.gst),study.mode);
+  };
   const result=calculate(build);
   let prior:Cost|null=null,baselineError="";
   if(study.baseline)try{prior=calculate(study.baseline);}catch{baselineError="Baseline no longer fits the current assumptions.";}
