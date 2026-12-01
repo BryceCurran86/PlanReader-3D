@@ -169,6 +169,8 @@ try {
   await page.waitForFunction(() => innerWidth === 390 && document.documentElement.scrollWidth <= 391);
   assert.equal(await layoutClear(), true, "The toolbar obscures the narrow-view canvas");
   await page.setViewportSize({width:1280,height:900});
+  await selection.selectOption(wallId);
+  assert.equal(await selection.inputValue(),wallId);
   await button(view,"Architectural plan (2D)").click();
   const plan=page.getByRole("region",{name:"Architectural plan preview"});
   await plan.waitFor();
