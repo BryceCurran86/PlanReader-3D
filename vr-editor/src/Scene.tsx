@@ -2664,6 +2664,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       const useShadows=activeInspection.showShadows&&budget.shadows;
       sunlight.castShadow=useShadows;renderer.shadowMap.enabled=useShadows;
       presentationFloor.visible=useShadows&&!outdoor;
+      itemView.setContactShadows(useShadows);
       const nextShadowKey=[activeMood,activeQuality,useShadows,renderer.xr.isPresenting,openDoors,lastAddedWall,currentShell,itemControls.current.items,currentStage,construction.current.layers,interaction.current.visibleIds,resize.current.projection,draftMap.current,moveSettings.current.wallMoveState];
       if(useShadows&&now-lastShadowRefresh>=budget.shadowRefreshMs&&(!nextShadowKey.every((v,i)=>v===shadowKey[i])||renderer.xr.isPresenting!==lastPresenting)){
         shadowKey=nextShadowKey;lastShadowRefresh=now;renderer.shadowMap.needsUpdate=true;
@@ -2935,7 +2936,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       }
       if(draftDimension){scene.remove(draftDimension);draftDimension.material.map?.dispose();draftDimension.material.dispose();}
       clearDimensions();scene.remove(dimensionGroup);
-      itemView.clear();
+      itemView.dispose();
       editHandles.dispose();scene.remove(editHandles.group);objectHandles.dispose();objectOutline.dispose();clearObjectDimension();gizmo.dispose();
       scene.traverse((o) => {
         if (o instanceof THREE.Mesh || o instanceof THREE.Line) {
