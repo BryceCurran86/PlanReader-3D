@@ -5,8 +5,8 @@ import {sceneCoverage,restoreAlternative} from "./vrDesignReview";
 import type {DesignAlternative} from "./vrDesignReview";
 import {evaluateAssemblyStudy,budgetMoney,hasPricedWork} from "./vrAssemblyStudy";
 import type {AssemblyStudyConfig} from "./vrAssemblyStudy";
-type Props={scene:SceneManifest;build:BuildState;items:number;alternatives:DesignAlternative[];blocked:boolean;onSave:(name:string)=>void;onRestore:(entry:DesignAlternative)=>void;onRemove:(id:string)=>void;study:AssemblyStudyConfig;status:string};
-export function DesignReviewPanel({scene,build,items,alternatives,blocked,onSave,onRestore,onRemove,study,status}:Props){
+type Props={scene:SceneManifest;build:BuildState;items:number;slabs:number;alternatives:DesignAlternative[];blocked:boolean;onSave:(name:string)=>void;onRestore:(entry:DesignAlternative)=>void;onRemove:(id:string)=>void;study:AssemblyStudyConfig;status:string};
+export function DesignReviewPanel({scene,build,items,slabs,alternatives,blocked,onSave,onRestore,onRemove,study,status}:Props){
  const [name,setName]=useState("");
  const coverage=useMemo(()=>sceneCoverage(scene),[scene]);
  const compared=useMemo(()=>alternatives.map(a=>{
@@ -27,12 +27,12 @@ export function DesignReviewPanel({scene,build,items,alternatives,blocked,onSave
  <p>Cyan dashed openings are review guides, not verified apertures. Missing positions and conflicting records are withheld.</p>
  </div>
  <h3>Compare local alternatives</h3>
- <p>Capture up to eight designs in this open scene. Restoring replaces the local walls, ceilings and catalogue items, not the original plan. Save the current design before restoring another. These alternatives are session-only; use the existing draft export for durable copies. Costs use the same current assumptions and rates, exclude catalogue prices, and may be partial.</p>
+ <p>Capture up to eight designs in this open scene. Restore a snapshot of the local walls, ceilings, catalogue items, slabs, site and shell. Use draft export to keep a copy after closing the session. Cost comparisons use the current rates and may be partial.</p>
  <label>Alternative name<input value={name} maxLength={64} onChange={e=>setName(e.currentTarget.value)}/></label>
  <button type="button" disabled={blocked||!name.trim()||alternatives.length>=8} onClick={()=>{onSave(name);}}>Capture current design</button>
- <p>Current: {build.walls.length} walls · {build.ceilings.length} ceilings · {items} items · {budgetMoney(total)}{current?.partial?" (partial)":""}</p>
+ <p>Current: {build.walls.length} walls · {build.ceilings.length} ceilings · {items} items · {slabs} slabs · {budgetMoney(total)}{current?.partial?" (partial)":""}</p>
  {compared.map(({a,cost,partial})=><div className="scope-info" key={a.id}>
- <strong>{a.name}</strong><span>{a.walls} walls · {a.ceilings} ceilings · {a.items} items</span>
+ <strong>{a.name}</strong><span>{a.walls} walls · {a.ceilings} ceilings · {a.items} items · {a.slabs} slabs</span>
  <span>{budgetMoney(cost)}{partial&&cost!==null?" (partial)":""}{cost!==null&&total!==null?" · change vs current "+budgetMoney(cost-total):""}</span>
  <button type="button" disabled={blocked} onClick={()=>{if(window.confirm("Replace current local design with "+a.name+"? Capture the current design first if needed."))onRestore(a);}}>Restore</button>
  <button type="button" onClick={()=>onRemove(a.id)}>Remove</button>

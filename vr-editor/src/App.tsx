@@ -378,18 +378,24 @@ export function App() {
     if(!manifest||projection||resizeEnabled)return;
     if(alternatives.length>=8){setVrDraftStatus("Maximum eight alternatives per open scene.");return;}
     try{
-      const entry=captureAlternative(manifest,buildState,catalogue?.draft??null,name,newPlacementId("alternative"));
+      const entry=captureAlternative(manifest,buildState,catalogue?.draft??null,name,newPlacementId("alternative"),
+        {site:savedSite,slabs:independentSlabs,shell:shellSettings});
       setAlternativeStore({scene:manifest,entries:[...alternatives,entry]});
-      setVrDraftStatus("Alternative captured. Local geometry and catalogue placements only.");
+      setVrDraftStatus("Alternative captured with site, slab and shell settings.");
     }catch(e){setVrDraftStatus(e instanceof Error?e.message:"Cannot capture alternative.");}
   }
   function loadAlternative(entry:DesignAlternative){
     if(!manifest||projection||resizeEnabled)return;
     try{
       const restored=restoreAlternative(manifest,entry);
-      enterMode("inspect");setPlaced({scene:manifest,build:restored.build});
+      deselectAll();
+      setPlaced({scene:manifest,build:restored.build});
+      setSiteStore(restored.site?{scene:manifest,...restored.site}:null);
+      setSlabStore({scene:manifest,slabs:restored.slabs});
+      setShellStore(restored.shell?{scene:manifest,settings:restored.shell}:null);
       setCatalogueSession({scene:manifest,itemId:null,turn:0,draft:restored.itemDraft});
-      setLastEdit("draw");setVrDraftStatus("Restored "+entry.name+" · original source unchanged.");
+      setLastEdit("draw");
+      setVrDraftStatus("Restored "+entry.name+" · walls, ceilings, items, slabs, site and shell.");
     }catch(e){setVrDraftStatus(e instanceof Error?e.message:"Cannot restore alternative.");}
   }
   function exportLocalVrDraft() {
@@ -1090,7 +1096,7 @@ export function App() {
             <button type="button" onClick={restoreRecovery}>Restore saved draft</button>
             <button type="button" onClick={discardRecovery}>Discard recovery</button>
           </div>
-          <DesignReviewPanel scene={manifest} build={buildState} items={catalogue?.draft.items.length??0} alternatives={alternatives} blocked={!!projection||resizeEnabled} onSave={saveAlternative} onRestore={loadAlternative} onRemove={id=>setAlternativeStore({scene:manifest,entries:alternatives.filter(a=>a.id!==id)})} study={assemblyStudy.study} status={vrDraftStatus}/>
+          <DesignReviewPanel scene={manifest} build={buildState} items={catalogue?.draft.items.length??0} slabs={independentSlabs.length} alternatives={alternatives} blocked={!!projection||resizeEnabled} onSave={saveAlternative} onRestore={loadAlternative} onRemove={id=>setAlternativeStore({scene:manifest,entries:alternatives.filter(a=>a.id!==id)})} study={assemblyStudy.study} status={vrDraftStatus}/>
           <AssemblyStudyPanel controller={assemblyStudy}/>
           <div className="section-block">
             <h2>Review source objects</h2>
