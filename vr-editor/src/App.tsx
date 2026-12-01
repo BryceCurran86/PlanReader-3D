@@ -29,6 +29,8 @@ import type {LayerOverrides} from "./constructionLayers";
 import {itemLayerVisible,itemLayer} from "./constructionLayers";
 import { activeControl, EMPTY_RESIZE_HISTORY, historyShortcut, historyTarget, recordResize, stepResize } from "./editorControls";
 import type { ControlMode, HistoryAction, HistoryTarget, ResizeHistory } from "./editorControls";
+import { DEFAULT_GESTURE_SETTINGS, DRAG_GAINS } from "./editorGestureSettings";
+import { MAGNET_DISTANCES } from "./wallMagnet";
 import { FootprintTools } from "./FootprintTools";
 import {commitLocalFootprint} from "./localFootprintEdit";
 import { footprintBounds, footprintDepth, footprintWidth, originalPlacement, previewFootprint, sameFootprint, projectWall, projectCeiling } from "./footprintResize";
@@ -104,6 +106,7 @@ export function App() {
   const catalogueOpen = panel === "items";
   const [stage, setStage] = useState<ConstructionStage>("finished");
   const [planPreview,setPlanPreview]=useState(false);
+  const [gestureSettings,setGestureSettings]=useState(DEFAULT_GESTURE_SETTINGS);
   const [liningBoard,setLiningBoard]=useState<LiningBoard>("standard");
   const [layers,setLayers]=useState<LayerOverrides>({});
   const [resize, setResize] = useState<{
@@ -361,7 +364,7 @@ export function App() {
   const shell=useMemo(()=>manifest&&buildLevel?localBuildingShell(studyGeometry.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest)),studyGeometry.ceilings.filter(c=>c.levelId===buildLevel&&c.scopeKey===scopeKey(manifest)),shellSettings):null,[manifest,buildLevel,studyGeometry,shellSettings]);
   const pricedStudyGeometry=useMemo(()=>{
     if(!shell||!manifest||!buildLevel||[...studyGeometry.walls,...studyGeometry.ceilings].some(o=>o.scopeKey!==scopeKey(manifest)||o.levelId!==buildLevel))return studyGeometry;
-    return {...studyGeometry,shellMetrics:{floorM2:shell.floorM2,roofM2:shell.roofM2,slabM3:shell.slabM3,ceilingM2:shell.surfaces.some(s=>s.kind==="ceiling")?shell.floorM2:0}};
+    return {...studyGeometry,shellMetrics:{floorM2:shell.floorM2,roofM2:shell.roofM2,slabM3:shell.slabM3,ceilingM2:shell.ceilingM2}};
   },[shell,manifest,buildLevel,studyGeometry]);
   const assemblyStudy=useAssemblyStudy(pricedStudyGeometry,manifest?JSON.stringify(manifest.scope):null);
   const resizeEnabled = scopedResize?.enabled ?? false;
@@ -383,18 +386,24 @@ export function App() {
     if(!manifest||projection||resizeEnabled)return;
     if(alternatives.length>=8){setVrDraftStatus("Maximum eight alternatives per open scene.");return;}
     try{
-      const entry=captureAlternative(manifest,buildState,catalogue?.draft??null,name,newPlacementId("alternative"));
+      const entry=captureAlternative(manifest,buildState,catalogue?.draft??null,name,newPlacementId("alternative"),
+        {site:savedSite,slabs:independentSlabs,shell:shellSettings});
       setAlternativeStore({scene:manifest,entries:[...alternatives,entry]});
-      setVrDraftStatus("Alternative captured. Local geometry and catalogue placements only.");
+      setVrDraftStatus("Alternative captured with site, slab and shell settings.");
     }catch(e){setVrDraftStatus(e instanceof Error?e.message:"Cannot capture alternative.");}
   }
   function loadAlternative(entry:DesignAlternative){
     if(!manifest||projection||resizeEnabled)return;
     try{
       const restored=restoreAlternative(manifest,entry);
-      enterMode("inspect");setPlaced({scene:manifest,build:restored.build});
+      deselectAll();
+      setPlaced({scene:manifest,build:restored.build});
+      setSiteStore(restored.site?{scene:manifest,...restored.site}:null);
+      setSlabStore({ scene: manifest, history: freshSlabHistory(restored.slabs) });
+      setShellStore(restored.shell?{scene:manifest,settings:restored.shell}:null);
       setCatalogueSession({scene:manifest,itemId:null,turn:0,draft:restored.itemDraft});
-      setLastEdit("draw");setVrDraftStatus("Restored "+entry.name+" · original source unchanged.");
+      setLastEdit("draw");
+      setVrDraftStatus("Restored "+entry.name+" · walls, ceilings, items, slabs, site and shell.");
     }catch(e){setVrDraftStatus(e instanceof Error?e.message:"Cannot restore alternative.");}
   }
   function exportLocalVrDraft() {
@@ -1003,7 +1012,7 @@ export function App() {
             {(["overhangM","fasciaM","gutterWidthM","gutterDepthM"] as const).map((field,i)=><label key={field}>{["Roof overhang","Fascia height","Gutter width","Gutter depth"][i]} (mm)<input type="number" min={i===0?50:i===3?50:75} max={[1200,350,300,250][i]} step="10" value={Math.round((shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS)[field]*1000)} onChange={e=>{const options={...(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS),[field]:e.currentTarget.valueAsNumber/1000};if(validRoofOptions(options))setShellStore({scene:manifest,settings:{...shellSettings,roofOptions:options}});}}/></label>)}
             <label>Concrete slab <input type="checkbox" checked={shellSettings.slabEnabled??shellSettings.roof!=="off"} onChange={e=>changeSlab(e.currentTarget.checked?shellSettings.slabMm:0)}/></label>
             <label>Slab thickness (mm) <input type="number" min="50" max="600" step="10" value={shellSettings.slabMm} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=50&&n<=600)changeSlab(n);}}/></label>
-            {shell?<p>{shell.floorM2.toFixed(2)} m² slab/ceiling · {shell.roofM2.toFixed(2)} m² roof · {shell.slabM3.toFixed(2)} m³ nominal slab. Excludes structural design and overhangs.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: resolve the exterior outline and wall heights.</p>:null}
+            {shell?<p>{shell.floorM2.toFixed(2)} m² floor · {shell.ceilingM2.toFixed(2)} m² generated ceiling · {shell.roofM2.toFixed(2)} m² roof · {shell.slabM3.toFixed(2)} m³ nominal slab. Excludes structural design and overhangs.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: resolve the exterior outline and wall heights.</p>:null}
           </details>}
           <PreciseCommandPanel key={scopeKey(manifest)} state={buildState} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
           <div className="tool-group" aria-label="Direct object editing">
@@ -1015,6 +1024,23 @@ export function App() {
             {draftSelection&&[...buildState.walls,...buildState.ceilings].filter(o=>o.proposalId===draftSelection).map(o=><output key={o.proposalId} aria-label="Selected draft position">Start {o.start.map(v=>Math.round(v*1000)).join(", ")} · End {o.end.map(v=>Math.round(v*1000)).join(", ")} mm</output>)}
             {isStarter&&<span className="muted">Local draft house · not an authenticated plan</span>}
           </div>
+          <details className="scene-edit-settings">
+            <summary>3D drag and snapping</summary>
+            <label><input type="checkbox" checked={gestureSettings.magnetic}
+              onChange={e=>{const magnetic=e.currentTarget.checked;setGestureSettings(s=>({...s,magnetic}));}} />
+              Magnetic snapping
+            </label>
+            <label>Magnetic attraction <select value={gestureSettings.magnetDistance} disabled={!gestureSettings.magnetic}
+              onChange={e=>{const value=Number(e.currentTarget.value),magnetDistance=MAGNET_DISTANCES.find(m=>m===value);
+                if(magnetDistance!==undefined)setGestureSettings(s=>({...s,magnetDistance}));}}>
+              {MAGNET_DISTANCES.map(m=><option key={m} value={m}>{Math.round(m*1000)} mm</option>)}
+            </select></label>
+            <label>Drag sensitivity <select value={gestureSettings.dragGain}
+              onChange={e=>{const value=Number(e.currentTarget.value),dragGain=DRAG_GAINS.find(g=>g===value);
+                if(dragGain!==undefined)setGestureSettings(s=>({...s,dragGain}));}}>
+              {DRAG_GAINS.map(g=><option key={g} value={g}>{g}×</option>)}
+            </select></label>
+          </details>
           <BuildTools state={buildState} sizes={buildSizes} levelId={buildLevel}
             layoutEnabled={!projection && !resizeEnabled} hint={hint} onAction={onBuildAction} onSizes={setBuildSizes}
             onReview={reviewWall} catalogueOpen={catalogueOpen} busy={mode !== "inspect"}
@@ -1024,13 +1050,14 @@ export function App() {
           {toolMessage && <span className="sr-only" role="status">{toolMessage}</span>}
 
           <div className="viewport">
-            {planPreview?<ArchitecturalPlan key={deselectSerial} scene={manifest} build={buildState} level={level} visible={visibleIds} projection={projection} moves={activeWallMoves?safeWallMoves(activeWallMoves,manifest):[]} extra={[...activeBatchSketches,...(activeAddedWallSketch?[activeAddedWallSketch]:[])]} shell={shell} slabs={independentSlabs} onSlabEdit={editLocalSlab} onEdit={onBuildAction} onSelect={id=>{enterMode("inspect");setDraftSelection(id);}} blocked={mode!=="inspect"||resizeEnabled||!buildLevel}/>:<Suspense fallback={<div className="scene-loading" role="status">Loading 3D viewer…</div>}>
+            {planPreview?<ArchitecturalPlan key={deselectSerial} draftSelection={draftSelection} scene={manifest} build={buildState} level={level} visible={visibleIds} projection={projection} moves={activeWallMoves?safeWallMoves(activeWallMoves,manifest):[]} extra={[...activeBatchSketches,...(activeAddedWallSketch?[activeAddedWallSketch]:[])]} shell={shell} slabs={independentSlabs} onSlabEdit={editLocalSlab} onEdit={onBuildAction} onSelect={id=>{enterMode("inspect");setDraftSelection(id);}} blocked={mode!=="inspect"||resizeEnabled||!buildLevel}/>:<Suspense fallback={<div className="scene-loading" role="status">Loading 3D viewer…</div>}>
               <SceneView manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
                 outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={siteBounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={fence} onFence={next=>editSite(siteBounds,next)} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
                 cameraRequest={cameraRequest} captureSerial={captureSerial} onCapture={setCaptureStatus}
-                mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory} onDone={cancelTool}
+                mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory}
+                gestureSettings={gestureSettings} onGestureSettings={setGestureSettings} onDone={cancelTool}
                 moveMode={canMoveSource ? moveMode : "inspect"} wallMoveState={activeWallMoves} onMoveDelta={handleMoveDelta}
                 addedWallSketch={activeAddedWallSketch} addedWallSketches={activeBatchSketches}
                 buildState={buildState} buildLevel={buildLevel} buildSizes={buildSizes} stage={stage} onStage={onStage} liningBoard={liningBoard} onLiningBoard={setLiningBoard} layers={layers} onLayers={setLayers} allDimensions={allDimensions} onAllDimensions={setAllDimensions} shell={shell} shellSettings={shellSettings} onShellSettings={next=>{if(next.roofOptions&&!validRoofOptions(next.roofOptions))return;if(manifest)setShellStore({scene:manifest,settings:next});}} slabMm={(shellSettings.slabEnabled??shellSettings.roof!=="off")?shellSettings.slabMm:0} onSlab={changeSlab}
@@ -1114,7 +1141,7 @@ export function App() {
             <button type="button" onClick={restoreRecovery}>Restore saved draft</button>
             <button type="button" onClick={discardRecovery}>Discard recovery</button>
           </div>
-          <DesignReviewPanel scene={manifest} build={buildState} items={catalogue?.draft.items.length??0} alternatives={alternatives} blocked={!!projection||resizeEnabled} onSave={saveAlternative} onRestore={loadAlternative} onRemove={id=>setAlternativeStore({scene:manifest,entries:alternatives.filter(a=>a.id!==id)})} study={assemblyStudy.study} status={vrDraftStatus}/>
+          <DesignReviewPanel scene={manifest} build={buildState} items={catalogue?.draft.items.length??0} slabs={independentSlabs.length} alternatives={alternatives} blocked={!!projection||resizeEnabled} onSave={saveAlternative} onRestore={loadAlternative} onRemove={id=>setAlternativeStore({scene:manifest,entries:alternatives.filter(a=>a.id!==id)})} study={assemblyStudy.study} status={vrDraftStatus}/>
           <AssemblyStudyPanel controller={assemblyStudy}/>
           <div className="section-block">
             <h2>Review source objects</h2>

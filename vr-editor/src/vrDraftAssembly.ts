@@ -14,7 +14,7 @@ export function draftAssembly(state:Pick<BuildState,"walls"|"ceilings">,p:Assemb
  if(!inRange(p.spacingMm,100,1200)||!Number.isInteger(p.nogginRows)||!inRange(p.nogginRows,0,10)||!inRange(p.wastePct,0,100)||!inRange(p.sheetM2,.1,20)||!inRange(p.paintCoverage,.1,100)||!Number.isInteger(p.paintCoats)||!inRange(p.paintCoats,1,10)||!inRange(p.paintPackL,.1,100)||!inRange(p.floorPackM2,.01,100)||!inRange(p.slabMm,20,1000)||!inRange(p.roofPitchDeg,0,75))throw Error("Invalid study assumptions");
  for(const n of [p.floorM2,p.roofPlanM2])if(n!==null&&!inRange(n,0,100000))throw Error("Invalid surface area");
  for(const n of [p.electricalPoints,p.plumbingPoints])if(n!==null&&(!Number.isInteger(n)||!inRange(n,0,100000)))throw Error("Invalid point count");
- if(shell&&(![shell.floorM2,shell.roofM2,shell.slabM3,shell.ceilingM2].every(n=>inRange(n,0,100000))||shell.floorM2<=0||shell.roofM2<=0||shell.slabM3<=0))throw Error("Invalid local shell metrics");
+ if(shell&&![shell.floorM2,shell.roofM2,shell.slabM3,shell.ceilingM2].every(n=>inRange(n,0,100000)))throw Error("Invalid local shell metrics");
  let studs=0,plates=0,noggins=0,jambs=0,headers=0,sills=0,net=0,skirting=0,trim=0,doors=0,windows=0,ceiling=0;
  let steelStuds=0,steelTracks=0,steelNoggins=0,steelJambs=0,steelHeads=0,steelSills=0,liningArea=0,brick=0,doubleBrick=0,block=0,concrete=0,cladding=0;
  for(const w of state.walls){

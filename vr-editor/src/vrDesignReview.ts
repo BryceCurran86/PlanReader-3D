@@ -5,6 +5,9 @@ import {wallAssembly} from "./wallProfiles.ts";
 import {localOutline} from "./localOutline.ts";
 import {saveVrReview,restoreVrReview} from "./vrDraftSave.ts";
 import type {ItemDraft} from "./itemPlacement.ts";
+import type {ShellSettings} from "./connectedDraftShell.ts";
+import type {IndependentSlab} from "./independentSlabs.ts";
+import type {SavedSite} from "./vrDraftSave.ts";
 export function sceneCoverage(scene:SceneManifest){
  const walls=scene.objects.filter(o=>o.objectType==="wall");
  const faces=walls.filter(o=>o.geometry?.kind==="wallFace");
@@ -42,15 +45,21 @@ export function reviewDimensions(scene:SceneManifest,build:Pick<BuildState,"wall
  }
  return entries;
 }
-export type DesignAlternative={id:string;name:string;payload:string;walls:number;ceilings:number;items:number};
-export function captureAlternative(scene:SceneManifest,build:BuildState,items:ItemDraft|null,name:string,id:string):DesignAlternative{
+export type DesignAlternative={id:string;name:string;payload:string;walls:number;ceilings:number;items:number;slabs:number};
+type AlternativeDesign={site?:SavedSite;slabs?:readonly IndependentSlab[];shell?:ShellSettings};
+
+export function captureAlternative(
+ scene:SceneManifest,build:BuildState,items:ItemDraft|null,name:string,id:string,design:AlternativeDesign={},
+):DesignAlternative{
  const clean=name.trim();
  if(!clean||clean.length>64||!id)throw Error("Enter an alternative name (1–64 characters).");
  // Use existing exact-source schema and validate before accepting.
- const payload=saveVrReview(scene,{...build,tool:null,start:null,history:[],future:[]},items?{...items,history:[],future:[]}:null);
- if(payload.length>3*1024*1024)throw Error("Alternative exceeds local draft limit.");
+ const payload=saveVrReview(scene,{...build,tool:null,start:null,history:[],future:[]},
+  items?{...items,history:[],future:[]}:null,design.site,design.slabs,design.shell);
+ if(new TextEncoder().encode(payload).length>3*1024*1024)throw Error("Alternative exceeds local draft limit.");
  const restored=restoreVrReview(scene,JSON.parse(payload));
- return {id,name:clean,payload,walls:restored.build.walls.length,ceilings:restored.build.ceilings.length,items:restored.itemDraft.items.length};
+ return {id,name:clean,payload,walls:restored.build.walls.length,ceilings:restored.build.ceilings.length,
+  items:restored.itemDraft.items.length,slabs:restored.slabs.length};
 }
 export function restoreAlternative(scene:SceneManifest,alternative:DesignAlternative){
  return restoreVrReview(scene,JSON.parse(alternative.payload));
