@@ -417,7 +417,10 @@ def box_correspondence(
         sides[name] = {
             "support_sheet": sup[name],
             "target_sheet": tgt[tgt_name],
-            "covered_interval_iou": interval_iou(sup[name]["covered_intervals"], t_iv),
+            "covered_interval_iou": (interval_iou(sup[name]["covered_intervals"], t_iv)
+                                     if orientation == "identity" else None),
+            **({"oriented_covered_interval_iou": interval_iou(sup[name]["covered_intervals"], t_iv)}
+               if orientation != "identity" else {}),
             "wall_side": (
                 "full"
                 if min(sup[name]["face_coverage"], tgt[tgt_name]["face_coverage"]) >= SIDE_FULL
