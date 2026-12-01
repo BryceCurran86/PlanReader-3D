@@ -19,11 +19,13 @@ type Props = {
   onRotate: () => void;
   onUndo: () => void;
   onRemove: (id: string) => void;
+  canRestoreOriginal?: (id: string) => boolean;
+  onRestoreOriginal?: (id: string) => void;
   onEdit?: (id:string,edit:FixtureEdit)=>void;
 };
 
 export function ItemCataloguePanel({
-  active, items, canUndo, turn, onChoose, onCancel, onRotate, onUndo, onRemove,onEdit,
+  active, items, canUndo, turn, onChoose, onCancel, onRotate, onUndo, onRemove,onEdit,canRestoreOriginal,onRestoreOriginal,
 }: Props) {
   const [group, setGroup] = useState<CatalogueGroup | "">("");
   const [query, setQuery] = useState("");
@@ -109,6 +111,8 @@ export function ItemCataloguePanel({
           <ul>{items.map((placement, index) => <li key={placement.id}>
             <span>{getCatalogueItem(placement.itemId)?.label} · {placement.target}</span>
             {onEdit&&canEditFloorFixture(placement)&&<div className="catalogue-actions" aria-label={"Edit fitting "+(index+1)}>{([["Rotate 90°","rotate"],["X −100 mm","left"],["X +100 mm","right"],["Z −100 mm","forward"],["Z +100 mm","back"],["Duplicate","duplicate"]] as [string,FixtureEdit][]).map(([label,edit])=><button key={edit} type="button" onClick={()=>onEdit(placement.id,edit)}>{label}</button>)}</div>}
+            {canRestoreOriginal?.(placement.id)&&onRestoreOriginal&&<button type="button"
+              onClick={()=>onRestoreOriginal(placement.id)}>Return fitting to original</button>}
             <button type="button" onClick={() => onRemove(placement.id)}
               aria-label={"Remove placement " + (index + 1)}>Remove</button>
           </li>)}</ul>

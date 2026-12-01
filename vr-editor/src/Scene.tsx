@@ -176,6 +176,7 @@ type Props = {
     canUndo: boolean;
     turn: number;
     onAction: (action: ItemAction) => void;
+    canRestoreOriginal: (id: string) => boolean;
     onPlace: (itemId: string, hit: ItemHit, edit?: Extract<BuildAction,{kind:"adjust"}>) => void;
   };
   teleportMode: boolean;
@@ -573,6 +574,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         construction.current.stage, stageMenuOpen, {
           available: !!resize.current.box, enabled: resize.current.enabled, changed: !!resize.current.projection,
         }, interaction.current, {
+          canRestoreOriginalFixture:!!liveContext?.entry&&itemControls.current.canRestoreOriginal(liveContext.entry.id),
           simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,finishGroup,finishPage,cabinetPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,selectedSlab:slabTools?visualSettings.current.independentSlabs.find(s=>objectSelection?.kind==="slab"&&objectSelection.slab.id===s.id):undefined,canAddSlab:!!buildLevel&&visualSettings.current.independentSlabs.length<100,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
           canResetStarter:starterReset.current.canResetStarter,confirmStarterReset,restoreStarterObjectId,
            selectedWall: selectedDraftWall(), rotationPivot, connectedRotation, angleTools, feedback:interaction.current.toolFeedback, gridM: snapGrid, axis: snapAxis,

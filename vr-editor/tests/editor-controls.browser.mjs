@@ -90,6 +90,22 @@ try {
   await page.locator(".build-tools").getByRole("button", { name: "Redo", exact: true }).click();
   await selection.selectOption("living-ceiling");
   assert.equal(await ceilingHeight.inputValue(), originalHeight, "Redo must restore the original house");
+  await page.locator(".inspector-nav").getByRole("button", {name:"Items", exact:true}).click();
+  const starterSchedule=page.locator("#item-catalogue .catalogue-schedule");
+  await starterSchedule.locator(":scope > summary").click();
+  await starterSchedule.getByText("Individual placements", {exact:true}).click();
+  const island=starterSchedule.locator("details li").filter({hasText:"Kitchen island 1600 mm · Pale oak"});
+  const restoreIsland=island.getByRole("button", {name:"Return fitting to original", exact:true});
+  assert.equal(await restoreIsland.count(),0,"An unchanged starter fitting needs no restore");
+  await island.getByRole("button", {name:"X +100 mm", exact:true}).click();
+  await restoreIsland.waitFor();
+  await restoreIsland.click();
+  await restoreIsland.waitFor({state:"hidden"});
+  await page.locator("#item-catalogue").getByRole("button", {name:"Undo item placement", exact:true}).click();
+  await restoreIsland.waitFor();
+  await page.locator("#item-catalogue").getByRole("button", {name:"Undo item placement", exact:true}).click();
+  await restoreIsland.waitFor({state:"hidden"});
+  await page.locator(".inspector-nav").getByRole("button", {name:"Plan", exact:true}).click();
   await canvas.evaluate(element=>{window.starterCanvas=element;});
   await page.getByRole("button", { name: "Open example", exact: true }).click();
   try{await page.locator(".header-state").getByText("Example plan",{exact:true}).waitFor();}
