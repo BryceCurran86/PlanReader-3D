@@ -626,6 +626,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         const selected=currentObject();if(selected?.kind!=="slab")return;
         if(choice.action==="handles"){closeTools();reportTool("Drag labelled slab handles.");return;}
         if(choice.action==="remove"){if(!deleteArmed){deleteArmed=true;return;}visualSettings.current.onIndependentSlabRemove(selected.slab.id);objectSelection=null;closeTools();return;}
+        if(choice.action==="finish"){deleteArmed=false;visualSettings.current.onIndependentSlabEdit({...selected.slab,finish:choice.finish});return;}
         if(choice.action==="adjust"){deleteArmed=false;const next=adjustIndependentSlab(selected.slab,choice.field,choice.delta);if(next!==selected.slab)visualSettings.current.onIndependentSlabEdit(next);else reportTool("Slab adjustment outside design limits.");return;}
         return;
       }

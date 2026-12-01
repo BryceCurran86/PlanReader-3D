@@ -18,8 +18,8 @@ import {captureAlternative,restoreAlternative} from "./vrDesignReview";
 import type {DesignAlternative} from "./vrDesignReview";
 import { ConstructionView, ConstructionLayerPanel, StandardsPanel } from "./ConstructionView";
 import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
-import {SLAB_KINDS,validSlab,slabArea,slabVolume,addIndependentSlab} from "./independentSlabs";
-import type {IndependentSlab,SlabKind} from "./independentSlabs";
+import {SLAB_KINDS,SLAB_FINISHES,validSlab,slabArea,slabVolume,addIndependentSlab} from "./independentSlabs";
+import type {IndependentSlab,SlabKind,SlabFinish} from "./independentSlabs";
 const NO_SLABS:readonly IndependentSlab[]=[];
 import {DEFAULT_FENCE,FENCE_STYLES,validSiteBounds,validFence,importSiteBoundary,siteArea,sitePerimeter} from "./siteFence";
 import type {FenceSettings,SiteBounds,FenceStyle} from "./siteFence";
@@ -949,6 +949,7 @@ export function App() {
             {independentSlabs.map(s=>{const edit=(patch:Partial<IndependentSlab>)=>{const next={...s,...patch};if(validSlab(next))setSlabStore({scene:manifest,slabs:independentSlabs.map(v=>v.id===s.id?next:v)});};return <fieldset key={s.id}><legend>{s.kind} · {s.levelId}</legend>
               <label>Type <select value={s.kind} onChange={e=>edit({kind:e.currentTarget.value as SlabKind})}>{SLAB_KINDS.map(k=><option key={k}>{k}</option>)}</select></label>
               {([["x","X (m)"],["z","Z (m)"],["widthM","Width (m)"],["depthM","Depth (m)"],["topM","Top elevation (m)"],["thicknessMm","Thickness (mm)"]] as const).map(([k,label])=><label key={k}>{label}<input type="number" step={k==="thicknessMm"?10:.05} key={s[k]} defaultValue={s[k]} onBlur={e=>edit({[k]:e.currentTarget.valueAsNumber})}/></label>)}
+              <label>Concrete finish <select value={s.finish??"plain"} onChange={e=>edit({finish:e.currentTarget.value as SlabFinish})}>{SLAB_FINISHES.map(f=><option key={f} value={f}>{f}</option>)}</select></label>
               <p>{slabArea(s).toFixed(2)} m² · {slabVolume(s).toFixed(3)} m³ nominal concrete</p>
               <button type="button" onClick={()=>setSlabStore({scene:manifest,slabs:independentSlabs.filter(v=>v.id!==s.id)})}>Remove slab</button></fieldset>;})}
           </details>

@@ -1,4 +1,5 @@
-import type {IndependentSlab,SlabKind,SlabAdjustment} from "./independentSlabs.ts";
+import {SLAB_FINISHES} from "./independentSlabs.ts";
+import type {IndependentSlab,SlabKind,SlabAdjustment,SlabFinish} from "./independentSlabs.ts";
 import type {FenceSettings,FenceStyle} from "./siteFence.ts";
 import { activeStart, BUILD_TOOLS } from "./buildPlacement.ts";
 import {wallAngleDegrees} from "./buildPlacement.ts";
@@ -51,6 +52,7 @@ export type MenuAction =
   | {area:"slab";mm?:number}
   | {area:"independent-slab";action:"add";kind:SlabKind}
   | {area:"independent-slab";action:"adjust";field:SlabAdjustment;delta:number}
+  | {area:"independent-slab";action:"finish";finish:SlabFinish}
   | {area:"independent-slab";action:"remove"|"handles"}
   | {area:"fence";style?:FenceStyle;heightM?:number;color?:string;close?:boolean}
   | { area: "history"; action: HistoryAction }
@@ -244,7 +246,8 @@ export function buildMenuLayout(
       const rows:[string,SlabAdjustment,number][]=[["Width −250", "widthM",-.25],["Width +250","widthM",.25],["Depth −250","depthM",-.25],["Depth +250","depthM",.25],["Thickness −25","thicknessMm",-25],["Thickness +25","thicknessMm",25],["X −250","x",-.25],["X +250","x",.25],["Z −250","z",-.25],["Z +250","z",.25]];
       rows.forEach(([label,field,delta],i)=>add(label,24+i%2*460,88+Math.floor(i/2)*70,440,62,{area:"independent-slab",action:"adjust",field,delta}));
       add("Drag handles",24,448,440,66,{area:"independent-slab",action:"handles"});add(quest.deleteArmed?"Confirm remove":"Remove slab…",484,448,440,66,{area:"independent-slab",action:"remove"});
-      return {buttons,title:selected.kind.toUpperCase()+" SLAB · "+selected.widthM.toFixed(2)+" × "+selected.depthM.toFixed(2)+" m · "+selected.thicknessMm+" mm",width:936,height:570,note:"Changes in mm · local design only."};
+      SLAB_FINISHES.forEach((finish,i)=>add(finish,24+i%2*460,526+Math.floor(i/2)*70,440,62,{area:"independent-slab",action:"finish",finish},{active:(selected.finish??"plain")===finish}));
+      return {buttons,title:selected.kind.toUpperCase()+" SLAB · "+selected.widthM.toFixed(2)+" × "+selected.depthM.toFixed(2)+" m · "+selected.thicknessMm+" mm",width:936,height:710,note:"Changes in mm · illustrative finish, local design only."};
     }
     const mm=quest.slabMm??0;
     add(mm?"Concrete slab · "+mm+" mm":"Add 100 mm concrete slab",24,88,900,74,{area:"slab",mm:mm||100},{active:!!mm});
