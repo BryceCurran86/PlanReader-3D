@@ -366,10 +366,22 @@ def box_correspondence(
     sup = side_evidence(box_support, lines_support, band=band)
     tgt = side_evidence(box_target, lines_target, band=band)
     sides: dict[str, Any] = {}
+    a, b, c, d = D4[orientation]
     for name in sup:
-        tgt_name = name
-        shift = translation[1] if name in ("x0", "x1") else translation[0]
-        t_iv = [(a - shift, b - shift) for a, b in tgt[tgt_name]["covered_intervals"]]
+        # Transform the outward side normal and the positive interval axis.
+        # D4 consists only of signed permutation matrices, so there is no
+        # interpolation or inferred wall geometry in this correspondence.
+        vertical = name[0] == "x"
+        sign = -1 if name[1] == "0" else 1
+        nx, ny = (a * sign, c * sign) if vertical else (b * sign, d * sign)
+        tgt_name = ("x" if nx else "y") + ("0" if (nx or ny) < 0 else "1")
+        tx, ty = (b, d) if vertical else (a, c)
+        interval_sign = tx or ty
+        shift = translation[0] if tx else translation[1]
+        t_iv = [
+            tuple(sorted(((lo - shift) * interval_sign, (hi - shift) * interval_sign)))
+            for lo, hi in tgt[tgt_name]["covered_intervals"]
+        ]
         sides[name] = {
             "support_sheet": sup[name],
             "target_sheet": tgt[tgt_name],
@@ -378,6 +390,8 @@ def box_correspondence(
                 if orientation == "identity"
                 else None
             ),
+            **({"oriented_covered_interval_iou": interval_iou(sup[name]["covered_intervals"], t_iv)}
+               if orientation != "identity" else {}),
             "wall_side": (
                 "full"
                 if min(sup[name]["face_coverage"], tgt[tgt_name]["face_coverage"]) >= SIDE_FULL
