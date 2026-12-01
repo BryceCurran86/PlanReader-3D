@@ -117,7 +117,7 @@ type Props = {
   outdoor:boolean;
   siteBounds:SiteBounds|null;
   independentSlabs:readonly IndependentSlab[];
-  onIndependentSlabEdit:(slab:IndependentSlab)=>void;
+  onIndependentSlabEdit:(previous:IndependentSlab,next:IndependentSlab)=>void;
   onIndependentSlabAdd:(kind:IndependentSlab["kind"])=>void;
   onIndependentSlabRemove:(id:string)=>void;
   fence:FenceSettings;
@@ -625,8 +625,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         const selected=currentObject();if(selected?.kind!=="slab")return;
         if(choice.action==="handles"){closeTools();reportTool("Drag labelled slab handles.");return;}
         if(choice.action==="remove"){if(!deleteArmed){deleteArmed=true;return;}visualSettings.current.onIndependentSlabRemove(selected.slab.id);objectSelection=null;closeTools();return;}
-        if(choice.action==="finish"){deleteArmed=false;visualSettings.current.onIndependentSlabEdit({...selected.slab,finish:choice.finish});return;}
-        if(choice.action==="adjust"){deleteArmed=false;const next=adjustIndependentSlab(selected.slab,choice.field,choice.delta);if(next!==selected.slab)visualSettings.current.onIndependentSlabEdit(next);else reportTool("Slab adjustment outside design limits.");return;}
+        if(choice.action==="finish"){deleteArmed=false;visualSettings.current.onIndependentSlabEdit(selected.slab,{...selected.slab,finish:choice.finish});return;}
+        if(choice.action==="adjust"){deleteArmed=false;const next=adjustIndependentSlab(selected.slab,choice.field,choice.delta);if(next!==selected.slab)visualSettings.current.onIndependentSlabEdit(selected.slab,next);else reportTool("Slab adjustment outside design limits.");return;}
         return;
       }
       if(choice.area==="slab"){if(choice.mm===undefined){slabTools=!slabTools;return;}construction.current.onSlab(choice.mm);return;}
@@ -1043,7 +1043,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       const o=d.target,n=preview.target;
       if(o.kind==="roof"&&n.kind==="roof"){construction.current.onShellSettings(n.settings);return;}
       if(o.kind==="opening"&&n.kind==="opening"){build.current.onBuildAction({kind:"adjust",previous:o.wall,wall:n.wall});return;}
-      if(o.kind==="slab"&&n.kind==="slab"){visualSettings.current.onIndependentSlabEdit(n.slab);return;}
+      if(o.kind==="slab"&&n.kind==="slab"){visualSettings.current.onIndependentSlabEdit(o.slab,n.slab);return;}
       if(o.kind!=="item"||n.kind!=="item")return;
       const e=o.entry,next=n.entry,axis=d.tag.axis;
       if(axis==="MOVE")itemControls.current.onAction({kind:"edit-fixture",id:e.id,edit:"move-to",move:{from:e.point,to:[next.point[0],next.point[2]]}});

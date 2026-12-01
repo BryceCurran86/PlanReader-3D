@@ -18,9 +18,10 @@ import {captureAlternative,restoreAlternative} from "./vrDesignReview";
 import type {DesignAlternative} from "./vrDesignReview";
 import { ConstructionView, ConstructionLayerPanel, StandardsPanel } from "./ConstructionView";
 import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
-import {SLAB_KINDS,SLAB_FINISHES,validSlab,slabArea,slabVolume,addIndependentSlab} from "./independentSlabs";
+import {SLAB_KINDS,SLAB_FINISHES,slabArea,slabVolume,addIndependentSlab} from "./independentSlabs";
 import type {IndependentSlab,SlabKind,SlabFinish} from "./independentSlabs";
-const NO_SLABS:readonly IndependentSlab[]=[];
+import { freshSlabHistory, recordSlabEdit, replaceSlab, stepSlabHistory } from "./slabHistory";
+import type { SlabHistory } from "./slabHistory";
 import {DEFAULT_FENCE,FENCE_STYLES,validSiteBounds,validFence,importSiteBoundary,siteArea,sitePerimeter} from "./siteFence";
 import type {FenceSettings,SiteBounds,FenceStyle} from "./siteFence";
 import type {LiningBoard} from "./constructionLiningVisual";
@@ -72,6 +73,8 @@ const SceneView = lazy(() => import("./Scene").then(m => ({ default: m.SceneView
 type CatalogueSession = { scene: SceneManifest; itemId: string | null; turn: number; draft: ItemDraft };
 const NO_ITEMS: readonly PlacedItem[] = [];
 
+const EMPTY_SLAB_HISTORY = freshSlabHistory();
+
 export function App() {
   const [manifest, setManifest] = useState<SceneManifest | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -116,7 +119,7 @@ export function App() {
   const [reviewNotes, setReviewNotes] = useState<ReviewNotesState | null>(null);
   const [level, setLevel] = useState("all");
   const [outdoor,setOutdoor]=useState(true);
-  const [slabStore,setSlabStore]=useState<{scene:SceneManifest;slabs:IndependentSlab[]}|null>(null);
+  const [slabStore,setSlabStore]=useState<{ scene: SceneManifest; history: SlabHistory } | null>(null);
   const [siteStore,setSiteStore]=useState<{scene:SceneManifest;bounds:SiteBounds|null;fence:FenceSettings}|null>(null);
   const [lightingMood, setLightingMood] = useState<LightingMood>("daylight");
   const [previewLights,setPreviewLights]=useState(true);
@@ -206,6 +209,7 @@ export function App() {
       return;
     }
     setManifest(result);
+    setSlabStore(null);
     setSiteStore(result.siteBoundary!==undefined?{scene:result,bounds:importSiteBoundary(result.siteBoundary,result.scope.sourceSha256),fence:DEFAULT_FENCE}:null);
     setAuthenticatedSource(origin === "workspace");
     setDemoScene(origin === "demo" ? result : null);
@@ -296,7 +300,8 @@ export function App() {
   const catalogue = catalogueSession?.scene === manifest ? catalogueSession : null;
   const recoveryKey=manifest?"planreader-vr-recovery:"+scopeKey(manifest):null;
   const recoveryDraft=catalogue?.draft??null;
-  const independentSlabs=slabStore?.scene===manifest?slabStore.slabs:NO_SLABS;
+  const slabHistory = slabStore?.scene === manifest ? slabStore.history : EMPTY_SLAB_HISTORY;
+  const independentSlabs = slabHistory.slabs;
   const savedSite=siteStore?.scene===manifest?siteStore:undefined;
   useEffect(()=>{
     if(!manifest||recoveryScene!==manifest||!recoveryKey)return;
@@ -318,7 +323,7 @@ export function App() {
       const restored=restoreVrReview(manifest,JSON.parse(saved));
       setPlaced({scene:manifest,build:restored.build});
       setSiteStore(restored.site?{scene:manifest,...restored.site}:null);
-      setSlabStore({scene:manifest,slabs:restored.slabs});
+      setSlabStore({ scene: manifest, history: freshSlabHistory(restored.slabs) });
       if(restored.shell)setShellStore({scene:manifest,settings:restored.shell});
       setCatalogueSession({scene:manifest,itemId:null,turn:0,draft:restored.itemDraft});
       setLastEdit("draw");setRecoveryScene(manifest);
@@ -421,7 +426,7 @@ export function App() {
       const restored=restoreVrReview(source,data);
       setPlaced({scene:source,build:restored.build});
       setSiteStore(restored.site?{scene:source,...restored.site}:null);
-      setSlabStore({scene:source,slabs:restored.slabs});
+      setSlabStore({ scene: source, history: freshSlabHistory(restored.slabs) });
       if(restored.shell)setShellStore({scene:source,settings:restored.shell});
       setCatalogueSession({scene:source,itemId:null,turn:0,draft:restored.itemDraft});
       setLastEdit("draw");
@@ -715,21 +720,33 @@ export function App() {
     setResize(previous => previous?.scene === manifest ? { ...recordResize(previous, null), hint: "" } : previous);
   }
 
-  function createLocalSlab(kind:SlabKind){
-    if(!manifest||!buildLevel||resizeEnabled||projection)return;
-    const id=newPlacementId("slab");
-    setSlabStore(previous=>{
-      const slabs=previous?.scene===manifest?previous.slabs:[];
-      const next=addIndependentSlab(slabs,id,buildLevel,kind,baseFootprint?.minX??0,(baseFootprint?.minZ??0)-3);
-      return next===slabs?previous:{scene:manifest,slabs:next};
+  function changeIndependentSlabs(update: (slabs: IndependentSlab[]) => IndependentSlab[]) {
+    if (!manifest || resizeEnabled || projection) return;
+    const next = update(independentSlabs);
+    if (next === independentSlabs) return;
+    setSlabStore(current => {
+      const history = current?.scene === manifest ? current.history : EMPTY_SLAB_HISTORY;
+      const changed = recordSlabEdit(history, history === slabHistory ? next : update(history.slabs));
+      return changed === history ? current : { scene: manifest, history: changed };
     });
+    setLastEdit("slab");
   }
-  function deleteLocalSlab(id:string){
-    if(!manifest||resizeEnabled||projection)return;
-    setSlabStore(previous=>{
-      if(previous?.scene!==manifest||!previous.slabs.some(s=>s.id===id&&s.levelId===buildLevel))return previous;
-      return {scene:manifest,slabs:previous.slabs.filter(s=>s.id!==id)};
-    });
+
+  function createLocalSlab(kind: SlabKind) {
+    if (!buildLevel) return;
+    const id = newPlacementId("slab");
+    changeIndependentSlabs(slabs => addIndependentSlab(slabs, id, buildLevel, kind,
+      baseFootprint?.minX ?? 0, (baseFootprint?.minZ ?? 0) - 3));
+  }
+
+  function deleteLocalSlab(id: string, levelId = buildLevel) {
+    changeIndependentSlabs(slabs => slabs.some(s => s.id === id && s.levelId === levelId)
+      ? slabs.filter(s => s.id !== id)
+      : slabs);
+  }
+
+  function editLocalSlab(previous: IndependentSlab, next: IndependentSlab) {
+    changeIndependentSlabs(slabs => replaceSlab(slabs, previous, next));
   }
   function changeSlab(thickness:number){
     if(!manifest||!Number.isFinite(thickness)||thickness!==0&&(thickness<50||thickness>600))return;
@@ -805,17 +822,23 @@ export function App() {
     undoTarget === "source" ? activeDraftState : null;
   const canUndo = undoTarget === "draw" ? !projection && (!!buildState.history.length || !!activeStart(buildState, buildLevel)) :
     undoTarget === "place" ? !!catalogue?.draft.history.length :
-    undoTarget === "resize" ? !!scopedResize?.past.length : !!movements?.past.length;
+    undoTarget === "resize" ? !!scopedResize?.past.length :
+    undoTarget === "slab" ? !projection && !!slabHistory.past.length : !!movements?.past.length;
   const canRedo = undoTarget === "draw" ? !projection && !!buildState.future?.length :
     undoTarget === "place" ? !!catalogue?.draft.future?.length :
-    undoTarget === "resize" ? !!scopedResize?.future.length : !!movements?.future.length;
+    undoTarget === "resize" ? !!scopedResize?.future.length :
+    undoTarget === "slab" ? !projection && !!slabHistory.future.length : !!movements?.future.length;
 
   function stepHistory(action: HistoryAction) {
     if (!manifest || (action === "undo" ? !canUndo : !canRedo)) return;
     setToolMessage("");
     if (undoTarget === "draw") return onBuildAction({ kind: action });
     if (undoTarget === "place") return onItemAction({ kind: action });
-    if (undoTarget === "resize") {
+    if (undoTarget === "slab") {
+      setSlabStore(current => current?.scene === manifest
+        ? { scene: manifest, history: stepSlabHistory(current.history, action) }
+        : current);
+    } else if (undoTarget === "resize") {
       setResize(current => current?.scene === manifest ? { ...stepResize(current, action), hint: "" } : current);
     } else if (undoTarget === "wall-move") {
       setWallMoveState(current => current?.scopeKey === scopeKey(manifest) ?
@@ -879,7 +902,7 @@ export function App() {
   const unresolved = allForLevel.some(object => object.unresolvedIssues.length > 0);
   const canMoveSelected = !!selected?.geometry && selected.objectType === "wall";
   const historyLabel = { draw: "draft geometry", place: "item placement", resize: "footprint resize",
-    "wall-move": "wall position", source: "source study" }[undoTarget];
+    "wall-move": "wall position", source: "source study", slab: "independent slabs" }[undoTarget];
   const hint = toolMessage || (mode === "resize" ? "Drag a corner or enter a size." :
     mode === "place" && activeItem ? buildHint || itemGuide(activeItem) :
     mode === "draw" ? buildHint || buildGuide(buildState, buildLevel) :
@@ -945,13 +968,14 @@ export function App() {
 
           <details className="footprint-tools"><summary>Independent concrete slabs</summary>
             <p>Local design rectangles, independent of the building shell. Volumes are nominal; overlapping slabs are not deducted.</p>
-            <button type="button" disabled={!buildLevel||independentSlabs.length>=100} onClick={()=>{if(buildLevel)setSlabStore({scene:manifest,slabs:[...independentSlabs,{id:crypto.randomUUID(),kind:"driveway",levelId:buildLevel,x:baseFootprint?.minX??0,z:(baseFootprint?.minZ??0)-3,widthM:3,depthM:3,topM:.01,thicknessMm:100}]});}}>Add independent slab</button>
-            {independentSlabs.map(s=>{const edit=(patch:Partial<IndependentSlab>)=>{const next={...s,...patch};if(validSlab(next))setSlabStore({scene:manifest,slabs:independentSlabs.map(v=>v.id===s.id?next:v)});};return <fieldset key={s.id}><legend>{s.kind} · {s.levelId}</legend>
+            <button type="button" disabled={!buildLevel || resizeEnabled || !!projection || independentSlabs.length >= 100}
+              onClick={() => createLocalSlab("driveway")}>Add independent slab</button>
+            {independentSlabs.map(s=>{const edit=(patch:Partial<IndependentSlab>)=>editLocalSlab(s,{...s,...patch});return <fieldset key={s.id} disabled={resizeEnabled||!!projection}><legend>{s.kind} · {s.levelId}</legend>
               <label>Type <select value={s.kind} onChange={e=>edit({kind:e.currentTarget.value as SlabKind})}>{SLAB_KINDS.map(k=><option key={k}>{k}</option>)}</select></label>
               {([["x","X (m)"],["z","Z (m)"],["widthM","Width (m)"],["depthM","Depth (m)"],["topM","Top elevation (m)"],["thicknessMm","Thickness (mm)"]] as const).map(([k,label])=><label key={k}>{label}<input type="number" step={k==="thicknessMm"?10:.05} key={s[k]} defaultValue={s[k]} onBlur={e=>edit({[k]:e.currentTarget.valueAsNumber})}/></label>)}
               <label>Concrete finish <select value={s.finish??"plain"} onChange={e=>edit({finish:e.currentTarget.value as SlabFinish})}>{SLAB_FINISHES.map(f=><option key={f} value={f}>{f}</option>)}</select></label>
               <p>{slabArea(s).toFixed(2)} m² · {slabVolume(s).toFixed(3)} m³ nominal concrete</p>
-              <button type="button" onClick={()=>setSlabStore({scene:manifest,slabs:independentSlabs.filter(v=>v.id!==s.id)})}>Remove slab</button></fieldset>;})}
+              <button type="button" onClick={()=>deleteLocalSlab(s.id,s.levelId)}>Remove slab</button></fieldset>;})}
           </details>
           <details className="footprint-tools"><summary>Property boundary &amp; visual fence</summary>
             <label>Import registered site boundary JSON <input type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";if(file)void importBoundaryFile(file);}}/></label>
@@ -1000,11 +1024,11 @@ export function App() {
           {toolMessage && <span className="sr-only" role="status">{toolMessage}</span>}
 
           <div className="viewport">
-            {planPreview?<ArchitecturalPlan key={deselectSerial} scene={manifest} build={buildState} level={level} visible={visibleIds} projection={projection} moves={activeWallMoves?safeWallMoves(activeWallMoves,manifest):[]} extra={[...activeBatchSketches,...(activeAddedWallSketch?[activeAddedWallSketch]:[])]} shell={shell} slabs={independentSlabs} onSlabEdit={next=>{if(validSlab(next))setSlabStore({scene:manifest,slabs:independentSlabs.map(v=>v.id===next.id?next:v)});}} onEdit={onBuildAction} onSelect={id=>{enterMode("inspect");setDraftSelection(id);}} blocked={mode!=="inspect"||resizeEnabled||!buildLevel}/>:<Suspense fallback={<div className="scene-loading" role="status">Loading 3D viewer…</div>}>
+            {planPreview?<ArchitecturalPlan key={deselectSerial} scene={manifest} build={buildState} level={level} visible={visibleIds} projection={projection} moves={activeWallMoves?safeWallMoves(activeWallMoves,manifest):[]} extra={[...activeBatchSketches,...(activeAddedWallSketch?[activeAddedWallSketch]:[])]} shell={shell} slabs={independentSlabs} onSlabEdit={editLocalSlab} onEdit={onBuildAction} onSelect={id=>{enterMode("inspect");setDraftSelection(id);}} blocked={mode!=="inspect"||resizeEnabled||!buildLevel}/>:<Suspense fallback={<div className="scene-loading" role="status">Loading 3D viewer…</div>}>
               <SceneView manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
-                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={siteBounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={next=>{if(validSlab(next)&&independentSlabs.some(s=>s.id===next.id&&s.levelId===next.levelId))setSlabStore({scene:manifest,slabs:independentSlabs.map(s=>s.id===next.id?next:s)});}} fence={fence} onFence={next=>editSite(siteBounds,next)} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
+                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={siteBounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={fence} onFence={next=>editSite(siteBounds,next)} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
                 cameraRequest={cameraRequest} captureSerial={captureSerial} onCapture={setCaptureStatus}
                 mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory} onDone={cancelTool}
                 moveMode={canMoveSource ? moveMode : "inspect"} wallMoveState={activeWallMoves} onMoveDelta={handleMoveDelta}
