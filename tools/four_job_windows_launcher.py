@@ -369,6 +369,18 @@ def run_logged(
                     if ((max_private_mb is not None and private_kb <= 0)
                             or (min_free_commit_mb is not None and free_kb is None)):
                         rc = proc.poll()
+                        # A terminating worker may have lost its RSS before
+                        # waitpid reports its exit. Only allow a brief terminal
+                        # wait if earlier samples satisfied every enabled guard.
+                        had_guard_samples = (
+                            (max_private_mb is None or usage["peak_private_kb"] > 0)
+                            and (min_free_commit_mb is None or usage["min_system_free_commit_kb"] is not None)
+                        )
+                        if rc is None and had_guard_samples:
+                            try:
+                                rc = proc.wait(timeout=min(0.05, max(0.0, timeout_s - elapsed)))
+                            except subprocess.TimeoutExpired:
+                                pass
                         if rc is None:
                             kill_tree(proc)
                             return None, "MEMORY_SAMPLING_UNAVAILABLE", usage
