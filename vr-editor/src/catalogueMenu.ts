@@ -55,6 +55,8 @@ export type MenuAction =
   | {area:"independent-slab";action:"finish";finish:SlabFinish}
   | {area:"independent-slab";action:"remove"|"handles"}
   | {area:"fence";style?:FenceStyle;heightM?:number;color?:string;close?:boolean}
+  | { area: "starter-object-reset"; id: string }
+  | { area: "starter-reset"; action: "ask" | "cancel" | "confirm" }
   | { area: "history"; action: HistoryAction }
   | { area: "level"; id: string }
   | { area: "done" }
@@ -82,6 +84,9 @@ export type MenuLayout = { title: string; width: number; height: number;
 export type NumericDraftField = "angle" | "length" | "height" | "x" | "z" |
   "opening-offset" | "opening-width" | "opening-height" | "opening-sill";
 export type QuestMenuState = {
+  canResetStarter?: boolean;
+  confirmStarterReset?: boolean;
+  restoreStarterObjectId?: string;
   cabinetPage?:CabinetPage;
   shellSettings?:ShellSettings;
   fenceTools?:boolean;fence?:FenceSettings;hasSite?:boolean;
@@ -139,6 +144,11 @@ export function buildMenuLayout(
   const items = (action: ItemAction): MenuAction => ({ area: "items", action });
   const questAction = (action: Extract<MenuAction, {area:"quest"}>["action"]): MenuAction =>
     ({ area: "quest", action });
+  if(quest?.confirmStarterReset){
+    add("Cancel",24,100,440,70,{area:"starter-reset",action:"cancel"});
+    add("Restore starter house",484,100,440,70,{area:"starter-reset",action:"confirm"},{disabled:!quest.canResetStarter});
+    return {buttons,title:"Restore the starter house?",width:936,height:245,note:"This resets the local house, finishes and site. Undo brings back your design."};
+  }
   if(quest?.finishContext){
     const c=quest.finishContext,group=quest.finishGroup;
     if(c.component?.id.startsWith("opening-component:")){
@@ -197,6 +207,9 @@ export function buildMenuLayout(
     const page=Math.max(0,quest.finishPage??0);
     const target=localContextTarget(c),localWall=target&&build.walls.find(w=>w.proposalId===target.id&&w.levelId===levelId),localCeiling=target&&build.ceilings.find(w=>w.proposalId===target.id&&w.levelId===levelId);
     const editRows:{label:string;action:MenuAction}[]=[];
+    if(!c.entry&&!c.component&&quest.restoreStarterObjectId===target?.id&&quest.restoreStarterObjectId){
+      editRows.push({label:"Return to original geometry",action:{area:"starter-object-reset",id:quest.restoreStarterObjectId}});
+    }
     if(!c.entry&&!c.component&&(localWall||localCeiling||c.hit.hostId?.startsWith("draft-floor:")||c.hit.hostId?.startsWith("draft-room-floor:")))editRows.push({label:"Return to original finishes",action:{area:"context-edit",action:"restore-surface"}});
     if(target?.kind==="wall"&&localWall)editRows.push({label:"Edit geometry · move / size",action:{area:"context-edit",action:"wall"}},{label:"Install door",action:{area:"context-edit",action:"install-door"}},{label:"Install window",action:{area:"context-edit",action:"install-window"}},{label:"Split at selected point",action:{area:"context-edit",action:"split-wall"}});
     if(target?.kind==="opening"&&localWall?.openings.some(o=>o.openingId===target.openingId))editRows.push({label:"Edit frame / opening",action:{area:"context-edit",action:"opening"}});
@@ -279,6 +292,8 @@ export function buildMenuLayout(
       {label:"More tools",action:questAction("more-tools")},
       {label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")},
       {label:"Object snap: "+(quest.objectGrid===0?"off":Math.round((quest.objectGrid??.01)*1000)+"mm"),action:questAction("object-grid")},
+      ...(quest.restoreStarterObjectId&&quest.restoreStarterObjectId===quest.selectedWall?.proposalId?[{label:"Return to original geometry",
+        action:{area:"starter-object-reset",id:quest.restoreStarterObjectId} as const}]:[]),
     ]:[
       {label:"Build / edit",action:questAction("more-tools")},
       {label:"Materials & fixtures",action:browse({kind:"groups"})},
@@ -288,6 +303,7 @@ export function buildMenuLayout(
       {label:"Budget",action:questAction("budget")},
       {label:"Resize footprint",action:{area:"footprint"},disabled:!footprint.available},
       {label:quest.slabMm?"Concrete slab · "+quest.slabMm+" mm":"Concrete slabs",action:{area:"slab"}},
+      ...(quest.canResetStarter?[{label:"Reset starter house…",action:{area:"starter-reset",action:"ask"} as const}]:[]),
     ];
     entries.forEach((e,i)=>add(e.label,24+(i%2)*460,88+Math.floor(i/2)*86,440,76,e.action,{disabled:e.disabled}));
     const footer=98+Math.ceil(entries.length/2)*86;
