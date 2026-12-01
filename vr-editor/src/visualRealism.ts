@@ -53,6 +53,11 @@ export function maxRenderPixelRatio(quality: RenderQuality, isXR: boolean): numb
   // Headset compositor controls its own size; don't add an expensive desktop multiplier.
   return isXR ? 1 : quality === "high" ? 2 : quality==="performance"?1:1.5;
 }
+/** Apply before opening an immersive session; Three.js sizes the XR layer once. */
+export function xrFramebufferScale(quality: RenderQuality): number {
+  return quality === "high" ? 1 : quality === "balanced" ? 0.9 : 0.8;
+}
+
 export function shadowMapSize(quality: RenderQuality): number {
   return quality === "high" ? 2048 : quality==="performance"?512:1024;
 }

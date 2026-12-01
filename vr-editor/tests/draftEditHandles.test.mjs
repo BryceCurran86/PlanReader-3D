@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
 import {draftHandlePoints,pickDraftEditHandle,createDraftEditHandles} from "../src/draftEditHandles.ts";
+import {draftGesturePreview} from "../src/buildScene.ts";
+import {EMPTY_BUILD,STARTING_SIZES,updateBuild} from "../src/buildPlacement.ts";
 const w={proposalId:"w",scopeKey:"scope",levelId:"ground",start:[0,0],end:[4,0],heightM:2.4,openings:[]};
 const c={proposalId:"c",scopeKey:"scope",levelId:"ground",start:[0,0],end:[4,3],heightM:2.4};
 const ray=(x,z)=>new THREE.Ray(new THREE.Vector3(x,8,z),new THREE.Vector3(0,-1,0));
@@ -38,4 +40,34 @@ test("advanced top-down grips select translation rather than the overlapping hei
   assert.ok(gesture);assert.equal(gesture.mode,"move");assert.equal(gesture.handleAxis,undefined);
   assert.equal(gesture.handleY,shape.object.heightM+.16);
  }
+});
+
+
+test("rotation handle reports an invalid connected corner before committing the drag",()=>{
+ const wideDoor={openingId:"wide",openingKind:"door",offsetM:.1,widthM:2.8,heightM:2.1,sillHeightM:0};
+ const walls=[
+  w,
+  {...w,proposalId:"right",start:[4,0],end:[4,3],openings:[wideDoor]},
+  {...w,proposalId:"back",start:[4,3],end:[0,3]},
+  {...w,proposalId:"left",start:[0,3],end:[0,0]},
+ ];
+ const state={...EMPTY_BUILD,walls};
+ const gesture={kind:"wall",mode:"move",levelId:"ground",previous:w,from:[3,0],anchor:[2,0],handleAxis:"rotate",handleY:2.56};
+ const rotate=degrees=>{
+  const radians=degrees*Math.PI/180;
+  return ray(2+Math.cos(radians),Math.sin(radians));
+ };
+ const blocked=draftGesturePreview(gesture,STARTING_SIZES,rotate(15),state,undefined,{},true);
+ assert.equal(blocked.action,null);
+ assert.equal(blocked.aim.valid,false);
+ assert.match(blocked.aim.hint,/Connected edit blocked/);
+ const independent=draftGesturePreview(gesture,STARTING_SIZES,rotate(15),state);
+ assert.equal(independent.aim.valid,true);
+ assert.ok(independent.action);
+ const allowed=draftGesturePreview(gesture,STARTING_SIZES,rotate(-15),state,undefined,{},true);
+ assert.equal(allowed.aim.valid,true);
+ const edited=updateBuild(state,allowed.action,"scope","ground",STARTING_SIZES);
+ assert.notEqual(edited,state);
+ assert.deepEqual(edited.walls[0].end,edited.walls[1].start);
+ assert.deepEqual(edited.walls[0].start,edited.walls[3].end);
 });
