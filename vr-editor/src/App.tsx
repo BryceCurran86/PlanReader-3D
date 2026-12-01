@@ -18,7 +18,7 @@ import {captureAlternative,restoreAlternative} from "./vrDesignReview";
 import type {DesignAlternative} from "./vrDesignReview";
 import { ConstructionView, ConstructionLayerPanel, StandardsPanel } from "./ConstructionView";
 import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
-import {SLAB_KINDS,validSlab,slabArea,slabVolume} from "./independentSlabs";
+import {SLAB_KINDS,validSlab,slabArea,slabVolume,addIndependentSlab} from "./independentSlabs";
 import type {IndependentSlab,SlabKind} from "./independentSlabs";
 const NO_SLABS:readonly IndependentSlab[]=[];
 import {DEFAULT_FENCE,FENCE_STYLES,validSiteBounds,validFence,importSiteBoundary,siteArea,sitePerimeter} from "./siteFence";
@@ -715,6 +715,22 @@ export function App() {
     setResize(previous => previous?.scene === manifest ? { ...recordResize(previous, null), hint: "" } : previous);
   }
 
+  function createLocalSlab(kind:SlabKind){
+    if(!manifest||!buildLevel||resizeEnabled||projection)return;
+    const id=newPlacementId("slab");
+    setSlabStore(previous=>{
+      const slabs=previous?.scene===manifest?previous.slabs:[];
+      const next=addIndependentSlab(slabs,id,buildLevel,kind,baseFootprint?.minX??0,(baseFootprint?.minZ??0)-3);
+      return next===slabs?previous:{scene:manifest,slabs:next};
+    });
+  }
+  function deleteLocalSlab(id:string){
+    if(!manifest||resizeEnabled||projection)return;
+    setSlabStore(previous=>{
+      if(previous?.scene!==manifest||!previous.slabs.some(s=>s.id===id&&s.levelId===buildLevel))return previous;
+      return {scene:manifest,slabs:previous.slabs.filter(s=>s.id!==id)};
+    });
+  }
   function changeSlab(thickness:number){
     if(!manifest||!Number.isFinite(thickness)||thickness!==0&&(thickness<50||thickness>600))return;
     if(thickness===0&&catalogue?.draft.items.some(p=>p.hostId.startsWith("draft-floor:"))){setToolMessage("Remove or relocate hosted floor items before removing their slab.");return;}
@@ -987,7 +1003,7 @@ export function App() {
               <SceneView manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
-                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={siteBounds} independentSlabs={independentSlabs} onIndependentSlabEdit={next=>{if(validSlab(next)&&independentSlabs.some(s=>s.id===next.id&&s.levelId===next.levelId))setSlabStore({scene:manifest,slabs:independentSlabs.map(s=>s.id===next.id?next:s)});}} fence={fence} onFence={next=>editSite(siteBounds,next)} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
+                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={siteBounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={next=>{if(validSlab(next)&&independentSlabs.some(s=>s.id===next.id&&s.levelId===next.levelId))setSlabStore({scene:manifest,slabs:independentSlabs.map(s=>s.id===next.id?next:s)});}} fence={fence} onFence={next=>editSite(siteBounds,next)} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
                 cameraRequest={cameraRequest} captureSerial={captureSerial} onCapture={setCaptureStatus}
                 mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory} onDone={cancelTool}
                 moveMode={canMoveSource ? moveMode : "inspect"} wallMoveState={activeWallMoves} onMoveDelta={handleMoveDelta}

@@ -1,3 +1,4 @@
+import type {IndependentSlab,SlabKind,SlabAdjustment} from "./independentSlabs.ts";
 import type {FenceSettings,FenceStyle} from "./siteFence.ts";
 import { activeStart, BUILD_TOOLS } from "./buildPlacement.ts";
 import {wallAngleDegrees} from "./buildPlacement.ts";
@@ -48,6 +49,9 @@ export type MenuAction =
   | { area: "footprint"; reset?: boolean }
   | {area:"footprint-size";axis:"x"|"z";delta:number}
   | {area:"slab";mm?:number}
+  | {area:"independent-slab";action:"add";kind:SlabKind}
+  | {area:"independent-slab";action:"adjust";field:SlabAdjustment;delta:number}
+  | {area:"independent-slab";action:"remove"|"handles"}
   | {area:"fence";style?:FenceStyle;heightM?:number;color?:string;close?:boolean}
   | { area: "history"; action: HistoryAction }
   | { area: "level"; id: string }
@@ -79,7 +83,7 @@ export type QuestMenuState = {
   cabinetPage?:CabinetPage;
   shellSettings?:ShellSettings;
   fenceTools?:boolean;fence?:FenceSettings;hasSite?:boolean;
-  simpleHome?:boolean;outdoor?:boolean;quality?:"performance"|"balanced"|"high";finishContext?:FinishContext|null;finishGroup?:CatalogueGroup|null;finishPage?:number;activeFinishId?:string;hoverContext?:boolean;slabMm?:number;slabTools?:boolean;
+  simpleHome?:boolean;outdoor?:boolean;quality?:"performance"|"balanced"|"high";finishContext?:FinishContext|null;finishGroup?:CatalogueGroup|null;finishPage?:number;activeFinishId?:string;hoverContext?:boolean;slabMm?:number;slabTools?:boolean;selectedSlab?:IndependentSlab;canAddSlab?:boolean;
   rotationPivot?:WallRotationPivot; connectedRotation?:boolean; angleTools?:boolean; feedback?:string;
   selectedWall: PlacedWall | null; gridM: 0.05 | 0.1 | 0.25;
   axis: WallAxis; nudgeM: 0.05 | 0.1 | 0.25;
@@ -235,11 +239,19 @@ export function buildMenuLayout(
     return {buttons,title:"PROPERTY FENCE · "+Math.round(f.heightM*1000)+" mm",width:936,height:620,note:quest.hasSite?"Visual boundary only · choose material, height and colour.":"Create a manual site boundary in desktop property settings first."};
   }
   if(quest?.slabTools){
+    const selected=quest.selectedSlab;
+    if(selected){
+      const rows:[string,SlabAdjustment,number][]=[["Width −250", "widthM",-.25],["Width +250","widthM",.25],["Depth −250","depthM",-.25],["Depth +250","depthM",.25],["Thickness −25","thicknessMm",-25],["Thickness +25","thicknessMm",25],["X −250","x",-.25],["X +250","x",.25],["Z −250","z",-.25],["Z +250","z",.25]];
+      rows.forEach(([label,field,delta],i)=>add(label,24+i%2*460,88+Math.floor(i/2)*70,440,62,{area:"independent-slab",action:"adjust",field,delta}));
+      add("Drag handles",24,448,440,66,{area:"independent-slab",action:"handles"});add(quest.deleteArmed?"Confirm remove":"Remove slab…",484,448,440,66,{area:"independent-slab",action:"remove"});
+      return {buttons,title:selected.kind.toUpperCase()+" SLAB · "+selected.widthM.toFixed(2)+" × "+selected.depthM.toFixed(2)+" m · "+selected.thicknessMm+" mm",width:936,height:570,note:"Changes in mm · local design only."};
+    }
     const mm=quest.slabMm??0;
     add(mm?"Concrete slab · "+mm+" mm":"Add 100 mm concrete slab",24,88,900,74,{area:"slab",mm:mm||100},{active:!!mm});
     add("−25 mm",24,174,440,74,{area:"slab",mm:Math.max(50,mm-25)},{disabled:mm<=50});add("+25 mm",484,174,440,74,{area:"slab",mm:Math.min(600,mm+25)},{disabled:!mm||mm>=600});
     add("Remove slab",24,260,440,74,{area:"slab",mm:0},{disabled:!mm});add("Back",484,260,440,74,{area:"slab"});
-    return {buttons,title:"CONCRETE SLAB",width:936,height:406,note:"Slab follows the closed local perimeter. Nominal thickness only; no engineering specification."};
+    (["house","garage","driveway","alfresco"] as const).forEach((kind,i)=>add("Add "+kind+" slab",24+i%2*460,346+Math.floor(i/2)*74,440,66,{area:"independent-slab",action:"add",kind},{disabled:!quest.canAddSlab}));
+    return {buttons,title:"CONCRETE SLABS",width:936,height:530,note:"Shell slab or independent 3 × 3 m slabs. Nominal design only."};
   }
   if(footprint.enabled&&quest){
     add("Width −500 mm",24,88,440,74,{area:"footprint-size",axis:"x",delta:-.5});add("Width +500 mm",484,88,440,74,{area:"footprint-size",axis:"x",delta:.5});
