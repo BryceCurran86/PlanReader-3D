@@ -217,13 +217,14 @@ def _shift_votes(src: Lines, dst: LineIndex, topn: int, limit: float = 3000.0) -
         # coordinates in this invocation. Keep the original summation and key
         # order, but do not sum those same intervals for every coordinate pair.
         destination_totals: dict[float, float] = {}
+        keys = dst.keys[o]
+        finite_keys = all(math.isfinite(key) for key in keys)
         for k, ivs in src[o].items():
             t_src = sum(hi - lo for lo, hi in ivs)
             # Binary-search the actual rounded displacement, not k +/- limit:
             # cancellation at an inclusive boundary can otherwise lose votes.
             # Subtraction by a finite constant preserves coordinate ordering.
-            keys = dst.keys[o]
-            if math.isfinite(k) and math.isfinite(limit) and limit >= 0:
+            if finite_keys and math.isfinite(k) and math.isfinite(limit) and limit >= 0:
                 displacement = lambda coordinate: coordinate - k
                 start = bisect.bisect_left(keys, -limit, key=displacement)
                 stop = bisect.bisect_right(keys, limit, key=displacement)
