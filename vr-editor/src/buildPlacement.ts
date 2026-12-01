@@ -148,7 +148,7 @@ export function snappedPoint(point: PlanPoint): PlanPoint | null {
 export type DraftWallSnap = { point: PlanPoint; kind: "corner" | "straight" | "grid" | "verified" | "wall-face";
   witness?: string };
 export type WallAxis = "auto" | "free" | "horizontal" | "vertical";
-export type WallSnapOptions = { magnetic?:boolean; preferredDraftId?:string|null; wallSegments?:readonly {start:PlanPoint;end:PlanPoint;objectId:string}[]; gridM?: 0.05 | 0.1 | 0.25; axis?: WallAxis;
+export type WallSnapOptions = { magnetic?:boolean; magneticDistanceM?:number; preferredDraftId?:string|null; wallSegments?:readonly {start:PlanPoint;end:PlanPoint;objectId:string}[]; gridM?: 0.05 | 0.1 | 0.25; axis?: WallAxis;
   verifiedAnchors?: readonly {point: PlanPoint; objectId: string}[] };
 export function snapDraftWallPoint(
   state: Pick<BuildState, "walls">,
@@ -159,6 +159,8 @@ export function snapDraftWallPoint(
 ): DraftWallSnap | null {
   if (!snappedPoint(raw)) return null;
   const step = options.gridM ?? 0.05;
+  const radius=typeof options.magneticDistanceM==="number"&&Number.isFinite(options.magneticDistanceM)?Math.max(.025,Math.min(.35,options.magneticDistanceM)):.22;
+  const scale=radius/.22;
   const gridRound = (value: number) => Math.round(Math.round(value / step) * step * 100) / 100;
   const grid: PlanPoint = [gridRound(raw[0]), gridRound(raw[1])];
   if(options.magnetic===false)return {point:anchor&&options.axis==="horizontal"?[grid[0],anchor[1]]:anchor&&options.axis==="vertical"?[anchor[0],grid[1]]:grid,kind:"grid"};
@@ -172,7 +174,7 @@ export function snapDraftWallPoint(
       const axisAligned = !anchor || axis === "auto" || axis === "free" ||
         (axis === "horizontal" && Math.abs(endpoint[1] - anchor[1]) <= 0.001) ||
         (axis === "vertical" && Math.abs(endpoint[0] - anchor[0]) <= 0.001);
-      if (axisAligned && distance <= 0.20 && (!nearest || distance < nearest.distance)) {
+      if (axisAligned && distance <= 0.20*scale && (!nearest || distance < nearest.distance)) {
         nearest = { point: endpoint, distance };
       }
     }
@@ -183,7 +185,7 @@ export function snapDraftWallPoint(
   const candidates = (options.verifiedAnchors ?? []).filter(candidate =>
     candidate.objectId && candidate.point.length === 2 &&
     candidate.point.every(v => Number.isFinite(v) && Math.abs(v) <= 10000) &&
-    planLength(raw, candidate.point) <= 0.20 &&
+    planLength(raw, candidate.point) <= 0.20*scale &&
     (!anchor || options.axis !== "horizontal" ||
       Math.abs(candidate.point[1] - anchor[1]) <= 0.001) &&
     (!anchor || options.axis !== "vertical" ||
@@ -210,7 +212,7 @@ export function snapDraftWallPoint(
     if(anchor&&options.axis==="vertical"&&Math.abs(p[0]-anchor[0])>.001)return [];
     if(anchor&&planLength(anchor,p)<.05)return [];
     return [{point:p,distance:planLength(raw,p),id:s.objectId}];
-  }).filter(s=>s.distance<=.22).sort((a,b)=>a.distance-b.distance||a.id.localeCompare(b.id));
+  }).filter(s=>s.distance<=radius).sort((a,b)=>a.distance-b.distance||a.id.localeCompare(b.id));
   if(options.magnetic===true&&along.length){
     const point=millimetrePoint(along[0].point);
     if(point)return {point,kind:"wall-face"};
@@ -225,10 +227,10 @@ export function snapDraftWallPoint(
     // Orthogonal guide holds when the pointer is close to horizontal/vertical,
     // but not at the origin where accidental zero-length walls are likely.
     if (Math.hypot(dx, dz) > 0.20) {
-      if (Math.abs(dx) <= 0.15 && Math.abs(dx) <= Math.abs(dz)) {
+      if (Math.abs(dx) <= 0.15*scale && Math.abs(dx) <= Math.abs(dz)) {
         return { point: [anchor[0], grid[1]], kind: "straight" };
       }
-      if (Math.abs(dz) <= 0.15) {
+      if (Math.abs(dz) <= 0.15*scale) {
         return { point: [grid[0], anchor[1]], kind: "straight" };
       }
     }
