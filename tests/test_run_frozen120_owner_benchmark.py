@@ -380,3 +380,24 @@ def test_parallel_pool_does_not_wait_for_slow_batch_partner(tmp_path, monkeypatc
     monkeypatch.setattr(runner, "report_evidence", score)
     assert runner.run_benchmark(source_dir=source, identity_map_dir=maps,
                                 output_dir=output, timeout_min=20, project_workers=2) == 2
+
+
+@pytest.mark.parametrize("enabled", (False, True))
+def test_viewport_wall_links_worker_dispatch_is_explicit(tmp_path, monkeypatch, enabled):
+    seen = []
+    def produce(**kwargs):
+        seen.append(kwargs)
+        return {"status": "COMPLETE"}
+    monkeypatch.setattr(handoff, "produce_all_source_roles", produce)
+    runner._produce_project("synthetic", tmp_path, tmp_path / "out", 20,
+                            viewport_wall_identity_links=enabled)
+    assert seen[0].get("viewport_wall_identity_links", False) is enabled
+    assert ("viewport_wall_identity_links" in seen[0]) is enabled
+
+
+@pytest.mark.parametrize("mode", ("--check-only", "--saved-run-dir"))
+def test_viewport_wall_links_requires_fresh_extraction(mode, tmp_path):
+    args = [mode] if mode == "--check-only" else [mode, str(tmp_path)]
+    with pytest.raises(SystemExit) as exc:
+        runner.main(["--viewport-wall-identity-links", *args])
+    assert exc.value.code == 2
