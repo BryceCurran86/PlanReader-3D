@@ -64,6 +64,29 @@ try {
   await selection.selectOption("");
   await selection.selectOption("living-ceiling");
   assert.equal(await page.getByLabel("Selected ceiling height (mm)",{exact:true}).inputValue(),"2600","Ceiling height must persist when reselected");
+  const returnGeometry = page.getByRole("button", {name:"Return to original geometry", exact:true});
+  await returnGeometry.click();
+  const geometryHeight=page.getByLabel("Selected ceiling height (mm)", {exact:true});
+  assert.notEqual(await geometryHeight.inputValue(),"2600","Selected ceiling restoration must restore only its geometry");
+  await page.locator(".build-tools").getByRole("button", { name: "Undo", exact: true }).click();
+  assert.equal(await geometryHeight.inputValue(),"2600","Undo must return the edited ceiling");
+
+  const resetStarter = page.getByRole("button", { name: "Reset starter house…", exact: true });
+  const ceilingHeight = page.getByLabel("Selected ceiling height (mm)", { exact: true });
+  page.once("dialog", dialog => dialog.dismiss());
+  await resetStarter.click();
+  assert.equal(await ceilingHeight.inputValue(), "2600", "Cancelling must preserve the edited house");
+  page.once("dialog", dialog => dialog.accept());
+  await resetStarter.click();
+  await selection.selectOption("living-ceiling");
+  const originalHeight = await ceilingHeight.inputValue();
+  assert.notEqual(originalHeight, "2600", "Confirming must restore the original ceiling");
+  await page.locator(".build-tools").getByRole("button", { name: "Undo", exact: true }).click();
+  await selection.selectOption("living-ceiling");
+  assert.equal(await ceilingHeight.inputValue(), "2600", "One undo must restore the edited house");
+  await page.locator(".build-tools").getByRole("button", { name: "Redo", exact: true }).click();
+  await selection.selectOption("living-ceiling");
+  assert.equal(await ceilingHeight.inputValue(), originalHeight, "Redo must restore the original house");
   await canvas.evaluate(element=>{window.starterCanvas=element;});
   await page.getByRole("button", { name: "Open example", exact: true }).click();
   try{await page.locator(".header-state").getByText("Example plan",{exact:true}).waitFor();}
