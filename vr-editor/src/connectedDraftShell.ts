@@ -7,7 +7,7 @@ export type ShellSettings={roof:"off"|"flat"|"gable";pitchDeg:number;slabMm:numb
 export const DEFAULT_SHELL:ShellSettings={roof:"off",pitchDeg:22.5,slabMm:100};
 type Vertex=[number,number,number];
 export type ShellSurface={kind:"floor"|"ceiling"|"roof";vertices:Vertex[]};
-export type DraftShell={surfaces:ShellSurface[];floorM2:number;roofM2:number;slabM3:number;heightM:number;levelId:string};
+export type DraftShell={surfaces:ShellSurface[];floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;heightM:number;levelId:string};
 const EPS=1e-6;
 /** Clip each source plan triangle independently at the ridge. This preserves
  * concave outlines without filling recesses or inventing hips/valleys. */
@@ -96,7 +96,7 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
  const surfaces:ShellSurface[]=[];
  if(slab)surfaces.push({kind:"floor",vertices:floor});
  if(settings.roof!=="off")surfaces.push({kind:"ceiling",vertices:ceiling},{kind:"roof",vertices:roof});
- return {surfaces,floorM2:slab?ring.areaM2:0,roofM2,slabM3:slab?ring.areaM2*settings.slabMm/1000:0,heightM:height,levelId:walls[0].levelId};
+ return {surfaces,floorM2:slab?ring.areaM2:0,roofM2,slabM3:slab?ring.areaM2*settings.slabMm/1000:0,ceilingM2:settings.roof==="off"?0:ring.areaM2,heightM:height,levelId:walls[0].levelId};
 }
 
 /** Local design only: an explicitly marked exterior ring takes precedence.
@@ -110,5 +110,5 @@ export function localBuildingShell(walls:readonly PlacedWall[],ceilings:readonly
  const boundary=exterior.length?exterior:walls;
  const shell=connectedDraftShell(boundary,settings);
  if(!shell)return null;
- return ceilings.length?{...shell,surfaces:shell.surfaces.filter(s=>s.kind!=="ceiling")}:shell;
+ return ceilings.length?{...shell,ceilingM2:0,surfaces:shell.surfaces.filter(s=>s.kind!=="ceiling")}:shell;
 }

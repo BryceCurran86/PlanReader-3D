@@ -1,13 +1,41 @@
 import {slabCorners} from "./independentSlabs.ts";
 import type {IndependentSlab} from "./independentSlabs.ts";
 import type {SceneManifest} from "./types.ts";
-import type {BuildState,PlanPoint,WallVisual} from "./buildPlacement.ts";
+import type {BuildState,CeilingDraft,PlacedWall,PlanPoint,WallVisual} from "./buildPlacement.ts";
 import {openingFits,planLength} from "./buildPlacement.ts";
 import {wallAssembly} from "./wallProfiles.ts";
 import {wallCornerJoins} from "./wallCornerJoin.ts";
 import type {DraftShell} from "./connectedDraftShell.ts";
 import {projectPlan,projectWall} from "./footprintResize.ts";
 import type {FootprintProjection} from "./footprintResize.ts";
+
+type PlanEditTarget =
+ | {kind:"wall"; object:PlacedWall}
+ | {kind:"ceiling"; object:CeilingDraft}
+ | {kind:"slab"; object:IndependentSlab}
+ | {kind:"opening"; object:PlacedWall["openings"][number]};
+
+export function planEditDimensions(target: PlanEditTarget): string {
+ const mm = (value: number) => Math.round(value * 1000);
+ switch (target.kind) {
+  case "wall": {
+   const {start,end,heightM} = target.object;
+   return `Wall ${mm(planLength(start,end))} mm long · ${mm(heightM)} mm high`;
+  }
+  case "ceiling": {
+   const {start,end,heightM} = target.object;
+   return `Ceiling ${mm(Math.abs(end[0]-start[0]))} × ${mm(Math.abs(end[1]-start[1]))} mm · height ${mm(heightM)} mm`;
+  }
+  case "slab": {
+   const {widthM,depthM,thicknessMm} = target.object;
+   return `Slab ${mm(widthM)} × ${mm(depthM)} mm · ${thicknessMm} mm thick`;
+  }
+  case "opening": {
+   const {widthM,heightM,offsetM} = target.object;
+   return `Opening ${mm(widthM)} × ${mm(heightM)} mm · ${mm(offsetM)} mm from wall start`;
+  }
+ }
+}
 
 type PlanLine={a:PlanPoint;b:PlanPoint;kind:"wall"|"source"|"review"|"opening"|"window"|"door"|"dimension"|"floor";weight:number};
 type PlanText={at:PlanPoint;text:string};

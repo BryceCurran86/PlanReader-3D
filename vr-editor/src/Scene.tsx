@@ -8,7 +8,7 @@ import type { EditorObject, SceneManifest } from "./types";
 import { studyColor } from "./finishStudy";
 import { safeDrafts } from "./reviewDraft";
 import type { DraftHistory, WallDraft } from "./reviewDraft";
-import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,adaptiveRenderQuality,architecturalShadowExtent } from "./visualRealism";
+import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,adaptiveRenderQuality,architecturalShadowExtent,xrFramebufferScale } from "./visualRealism";
 import {createMaterialDetailLibrary,physicalUV} from "./materialDetail";
 import {createIndependentSlabs,validSlab,adjustIndependentSlab} from "./independentSlabs";
 import {createObjectEditHandles,beginObjectDrag,objectDelta,adjustedObjectDelta,objectPreview,createObjectDragPreview} from "./objectEditHandles";
@@ -70,6 +70,8 @@ import { budgetHeadline } from "./vrAssemblyStudy";
 import { defaultWallAssembly, wallAssembly, wallDimensionText, profileDetails } from "./wallProfiles";
 import {chooseWallAim,wallAimWithin,MAGNET_ACQUIRE,nextMagnetDistance,magnetReleaseRadius} from "./wallMagnet";
 import type {WallAim,WallTarget} from "./wallMagnet";
+import {nextDragGain} from "./editorGestureSettings";
+import type {EditorGestureSettings} from "./editorGestureSettings";
 import {displayedMenuAction,thumbstickSector,adjacentMenuButton} from "./toolWheelInput";
 import {createWallTextureLibrary} from "./wallTextures";
 import {layerVisible,editableSurfaceVisible,draftWallLayerVisible,cycleLayer,itemLayerVisible} from "./constructionLayers";
@@ -107,6 +109,8 @@ type Props = {
   onResetStarter: () => void;
   canRestoreStarterObject: (id: string) => boolean;
   onRestoreStarterObject: (id: string) => void;
+  gestureSettings: EditorGestureSettings;
+  onGestureSettings: (settings: EditorGestureSettings) => void;
   onDone: () => void;
   toolFeedback?:string;
   onToolMessage: (message: string) => void;
@@ -293,7 +297,7 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
@@ -301,6 +305,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
   interaction.current = { visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback };
   const starterReset = useRef({ canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject });
   starterReset.current = { canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject };
+  const gestures = useRef({ settings: gestureSettings, onChange: onGestureSettings });
+  gestures.current = { settings: gestureSettings, onChange: onGestureSettings };
   const [renderError, setRenderError] = useState<string | null>(null);
   const directSelection=useRef({kind:draftPickKind,id:draftSelection,reset:deselectSerial,onSelect:onDraftSelection});
   directSelection.current={kind:draftPickKind,id:draftSelection,reset:deselectSerial,onSelect:onDraftSelection};
@@ -411,7 +417,6 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     }).catch(error=>{if(!disposedScene)renderer.domElement.dataset.architecturalEnvironment="failed";console.error("Local architectural HDR unavailable",error);});
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType("local-floor");
-    renderer.xr.setFramebufferScaleFactor(visualSettings.current.quality==="high"?1:visualSettings.current.quality==="balanced"?.9:.8);
     parent.append(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -448,14 +453,12 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     const updateDraftSelection=(id:string|null)=>{selectedDraftId=id;lastExternalDraft=id;directSelection.current.onSelect(id);};
     let inspectedWall:string|null=null;
     let hoveredDraftId: string | null = null;
-    let magnetic=true, multiSelect=false;
+    let multiSelect=false;
     let wallLock:WallAim|null=null;let hoveredSourceId:string|null=null;
     const selectedGroup=new Set<string>();
     function groupIds(){return build.current.buildState.walls.filter(w=>w.levelId===build.current.buildLevel&&selectedGroup.has(w.proposalId)).map(w=>w.proposalId);}
     let deleteArmed = false, confirmStarterReset = false;
     let snapGrid: 0.05 | 0.1 | 0.25 = 0.05;
-    let dragGain=1;
-    let magnetDistance=MAGNET_ACQUIRE;
     let objectGrid=0.01;
     let snapAxis: WallAxis = "auto";
     let nudgeStep: 0.05 | 0.1 | 0.25 = 0.05;
@@ -536,7 +539,14 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     let cachedAnchors: ReturnType<typeof verifiedSourceWallAnchors> = [];
     let segmentTargets: readonly WallTarget[] | null = null;
     let cachedSegments: {start:WallTarget["start"];end:WallTarget["end"];objectId:string}[] = [];
+    function changeGestureSettings(patch: Partial<EditorGestureSettings>) {
+      const settings = { ...gestures.current.settings, ...patch };
+      gestures.current.settings = settings;
+      gestures.current.onChange(settings);
+      wallLock = null;
+    }
     function snapOptions() {
+      const { magnetic, magnetDistance } = gestures.current.settings;
       const targets = resize.current.projection ? null : visibleWallTargets();
       if (targets !== segmentTargets) {
         segmentTargets=targets;
@@ -570,7 +580,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           compact: compactMenu, openingTools, openingIndex, numeric: numberPad,
           canTeleport:teleportSettings.current.teleportAvailable,
           teleport:teleportSettings.current.teleportMode,overview:overviewOpen,
-          elevatedView:!!elevatedReturn,walkSpeed,dragGain,objectGrid,ghost:ghostMode,night:visualSettings.current.mood==="night",previewLights:visualSettings.current.previewLights,magnetic,magnetDistance,multiSelect,selectedCount:groupIds().length,
+          elevatedView:!!elevatedReturn,walkSpeed,objectGrid,ghost:ghostMode,night:visualSettings.current.mood==="night",previewLights:visualSettings.current.previewLights,...gestures.current.settings,multiSelect,selectedCount:groupIds().length,
           budget:liveBudget.current.summary,budgetOpen,budgetPage,
           wallProfilesOpen,nextWallAssembly:build.current.buildSizes.wallAssembly,dimensions,allDimensions:construction.current.allDimensions,
           radial,layersOpen,layers:construction.current.layers,liningBoard:construction.current.liningBoard,liningHidden:!!selectedDraftId&&inspectedWall===selectedDraftId,
@@ -813,7 +823,10 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         if(choice.action==="budget-baseline"){liveBudget.current.onCapture();return;}
         if(choice.action==="budget-clear"){liveBudget.current.onClear();return;}
         if(choice.action==="budget-page"){budgetPage=(budgetPage+1)%Math.max(1,Math.ceil(liveBudget.current.summary.trades.length/4));return;}
-        if(choice.action==="magnetic"){magnetic=!magnetic;hoveredDraftId=null;hoveredSourceId=null;wallLock=null;return;}
+        if(choice.action==="magnetic"){
+          changeGestureSettings({magnetic:!gestures.current.settings.magnetic});
+          hoveredDraftId=null;hoveredSourceId=null;return;
+        }
         if(choice.action==="multi-select"){
           if(resize.current.enabled||resize.current.projection)return;
           multiSelect=!multiSelect;selectedGroup.clear();
@@ -824,9 +837,15 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         }
         if(choice.action==="clear-group"){deselectScene();interaction.current.onDone();return;}
         if (choice.action === "grid") snapGrid = nextStep(snapGrid);
-        if(choice.action==="magnet-distance"){magnetDistance=nextMagnetDistance(magnetDistance);wallLock=null;reportTool("Magnetic attraction · "+Math.round(magnetDistance*1000)+" mm");return;}
+        if(choice.action==="magnet-distance"){
+          const magnetDistance=nextMagnetDistance(gestures.current.settings.magnetDistance);
+          changeGestureSettings({magnetDistance});reportTool("Magnetic attraction · "+Math.round(magnetDistance*1000)+" mm");return;
+        }
         if(choice.action==="object-grid"){objectGrid=objectGrid===0?0.01:objectGrid===0.01?0.05:objectGrid===0.05?0.1:objectGrid===0.1?0.25:0;reportTool("Object snap · "+(objectGrid?Math.round(objectGrid*1000)+" mm":"off"));return;}
-        if(choice.action==="drag-gain"){dragGain=dragGain===.25?1:dragGain===1?3:dragGain===3?5:.25;reportTool("Drag sensitivity · "+dragGain+"×");return;}
+        if(choice.action==="drag-gain"){
+          const dragGain=nextDragGain(gestures.current.settings.dragGain);
+          changeGestureSettings({dragGain});reportTool("Drag sensitivity · "+dragGain+"×");return;
+        }
         if (choice.action === "nudge-size") nudgeStep = nextStep(nudgeStep);
         if (choice.action === "axis") {
           const axes: WallAxis[] = ["auto","free","horizontal","vertical"];
@@ -1066,6 +1085,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function chooseObject(o:ObjectTarget){objectSelection=o;updateDraftSelection(null);select(null);closeTools();if(o.kind==="slab"&&renderer.xr.isPresenting){toolsOpen=true;slabTools=true;cachedMenu=null;lastMenuLayoutTime=-Infinity;menuPose=null;}reportTool("Object selected · edit in toolbox or drag labelled handles.");}
     function startObject(index?:number){const o=currentObject();return o&&interaction.current.mode==="inspect"&&!resize.current.enabled&&!resize.current.projection?beginObjectDrag(o,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3())):null;}
     function objectMovement(d:ObjectDrag,index?:number){
+      const {dragGain,magnetic} = gestures.current.settings;
       return objectDelta(d,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3()),dragGain,magnetic?objectGrid:0);
     }
     function finishObject(d:ObjectDrag,index?:number){
@@ -1406,6 +1426,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       return targets;
     }
     function targetWallAim(previous=wallLock?.target.key??null){
+      const {magnetic,magnetDistance} = gestures.current.settings;
       return chooseWallAim(raycaster.ray,visibleWallTargets().filter(t=>!multiSelect||t.kind==="draft"),previous,magnetic,magnetDistance);
     }
     // Source opening outlines carry review evidence only. Inspect the exact
@@ -1475,9 +1496,10 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       return true;
     }
     function selectAtRay(pressedKey?:string|null) {
+      const {magnetic,magnetDistance} = gestures.current.settings;
       if(renderer.xr.isPresenting&&magnetic&&!resize.current.enabled){
         const target=pressedKey?visibleWallTargets().find(t=>t.key===pressedKey):null;
-        const aimed=pressedKey?(target?wallAimWithin(raycaster.ray,target,magnetic?magnetReleaseRadius(magnetDistance):0):null):pressedKey===null?null:targetWallAim();
+        const aimed=pressedKey?(target?wallAimWithin(raycaster.ray,target,magnetReleaseRadius(magnetDistance)):null):pressedKey===null?null:targetWallAim();
         if(pressedKey!==undefined&&!aimed){if(pressedKey===null&&!multiSelect){selectedDraftId=null;pick(true);}else reportTool("Wall lock released · aim again.");return;}
         if(aimed){
           wallLock=aimed;
@@ -1497,7 +1519,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       }
       const walls = renderer.xr.isPresenting && !resize.current.enabled &&
         !resize.current.projection ?
-        magneticDraftWalls(build.current.buildState, build.current.buildLevel, raycaster.ray, hoveredDraftId, magnetic ? magnetDistance*.15/.22 : 0) : [];
+        magneticDraftWalls(build.current.buildState, build.current.buildLevel, raycaster.ray, hoveredDraftId, magnetic ? magnetDistance*.15/MAGNET_ACQUIRE : 0) : [];
       if(multiSelect){
         const wall=walls[0];
         if(wall&&!itemBrowser.open&&!stageMenuOpen){
@@ -1546,6 +1568,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function resizeDrag(drag: ResizeDrag,index?:number) {
       if (!resize.current.enabled) return;
       const raw=index!==undefined&&drag.hand?controllers[index].getWorldPosition(new THREE.Vector3()).sub(drag.hand):raycaster.ray.intersectPlane(resizePlane,new THREE.Vector3())?.sub(drag.at);
+      const {dragGain,magnetic} = gestures.current.settings;
       const at=raw?adjustedObjectDelta(raw,dragGain,magnetic?objectGrid:0).add(drag.at):null;
       if (!at) return;
       const [x, z] = footprintHandlePoint(drag.box, drag.corner);
@@ -1595,7 +1618,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       const hand = controllerIndex === undefined || (topEditing()&&gesture.handleY===undefined) ? undefined :
         controllers[controllerIndex].getWorldPosition(new THREE.Vector3());
       return draftGesturePreview(gesture, buildSizes, raycaster.ray, buildState,
-        hand ? [hand.x, hand.z] : undefined,snapOptions(),connectedRotation,dragGain,hand?.y);
+        hand ? [hand.x, hand.z] : undefined,snapOptions(),connectedRotation,gestures.current.settings.dragGain,hand?.y);
     }
     function completeDrag(gesture: DraftGesture, controllerIndex?: number) {
       const preview = previewDrag(gesture, controllerIndex);
@@ -1756,6 +1779,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       const hand=controllers[index].getWorldPosition(new THREE.Vector3());
       const at=topEditing()&&grab.planePoint?raycaster.ray.intersectPlane(fixturePlane,new THREE.Vector3()):null;
       const raw=at&&grab.planePoint?at.clone().sub(grab.planePoint):hand.clone().sub(grab.hand);
+      const {dragGain,magnetic} = gestures.current.settings;
       const delta=adjustedObjectDelta(raw,dragGain,magnetic?objectGrid:0),dx=delta.x,dz=delta.z;
       return [Math.round((grab.entry.point[0]+dx)*20)/20,Math.round((grab.entry.point[2]+dz)*20)/20];
     }
@@ -1811,7 +1835,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         return;
       }
       const menu = null;
-      xrPress[index] = { context: pointerContext(), menu,wallKey:!menu&&magnetic&&!build.current.buildState.tool&&!itemControls.current.active&&!resize.current.enabled&&!teleportSettings.current.teleportMode?targetWallAim()?.target.key??null:undefined };
+      xrPress[index] = { context: pointerContext(), menu,wallKey:!menu&&gestures.current.settings.magnetic&&!build.current.buildState.tool&&!itemControls.current.active&&!resize.current.enabled&&!teleportSettings.current.teleportMode?targetWallAim()?.target.key??null:undefined };
       if (toolsOpen && (itemBrowser.open || stageMenuOpen || budgetOpen || layersOpen || wallProfilesOpen || helpOpen || menu !== null)) return;
       xrResize[index] = startResize(index);
       if (!xrResize[index]) {
@@ -2188,6 +2212,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       try {
         const existing=renderer.xr.getSession();
         if(existing){await existing.end();return;}
+        renderer.xr.setFramebufferScaleFactor(xrFramebufferScale(visualSettings.current.quality));
         session=await xr.requestSession("immersive-vr",{optionalFeatures:["local-floor","bounded-floor"]});
         if(vrClosed){await session.end();return;}
         requestedSession=session;
@@ -2448,7 +2473,10 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         // Cache the menu model and avoid large canvas uploads on every XR frame.
         if(toolsOpen&&finishContext&&finishContext.entry&&!refreshFinishContext(finishContext,itemControls.current.items)){closeTools();reportTool("Selected fitting is no longer available. Aim at a current object.");}
         if(toolsOpen){
-          const inputs=[buildState,buildLevel,itemControls.current.items,itemControls.current.active,itemControls.current.canUndo,itemControls.current.turn,construction.current.shellSettings,currentStage,construction.current.layers,interaction.current.toolFeedback,prompt,finishContext,finishGroup,finishPage,cabinetPage,itemBrowser,selectedDraftId,stageMenuOpen,numberPad,budgetOpen,budgetPage,liveBudget.current.summary,visualSettings.current.quality,visualSettings.current.outdoor,visualSettings.current.fence,visualSettings.current.mood,visualSettings.current.previewLights,teleportSettings.current.teleportMode,resize.current.enabled,resize.current.projection];
+          const inputs=[buildState,buildLevel,itemControls.current.items,itemControls.current.active,itemControls.current.canUndo,itemControls.current.turn,construction.current.shellSettings,currentStage,construction.current.layers,interaction.current.toolFeedback,prompt,finishContext,finishGroup,finishPage,cabinetPage,itemBrowser,selectedDraftId,stageMenuOpen,numberPad,budgetOpen,budgetPage,liveBudget.current.summary,visualSettings.current.quality,visualSettings.current.outdoor,
+            interaction.current.mode,interaction.current.canUndo,interaction.current.canRedo,
+            visualSettings.current.independentSlabs,construction.current.slabMm,gestures.current.settings,
+            starterReset.current.canResetStarter,confirmStarterReset,visualSettings.current.fence,visualSettings.current.mood,visualSettings.current.previewLights,teleportSettings.current.teleportMode,resize.current.enabled,resize.current.projection];
           // Immediate refresh for known changes; bounded fallback covers other live controls.
           if(!cachedMenu||inputs.some((v,i)=>v!==menuModelInputs[i])||now-lastMenuLayoutTime>=100){cachedMenu=menuLayout(prompt);menuModelInputs=inputs;lastMenuLayoutTime=now;}
         }
@@ -2477,10 +2505,11 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         const hover=toolsOpen&&active>=0&&displayedMenuLayout?menuTarget(displayedMenuLayout):null;
         const hostTool=buildState.tool==="door"||buildState.tool==="window"||buildState.tool==="frame"||buildState.tool==="move"||buildState.tool==="stretch"||buildState.tool==="opening-move";
         const canLock=active>=0&&!hover&&(!buildState.tool||hostTool)&&!item&&!toolsOpen&&!resize.current.enabled&&!teleportSettings.current.teleportMode;
+        const {magnetic,magnetDistance}=gestures.current.settings;
         if(canLock&&magnetic){
           const held=xrPress[active]?.wallKey;
           const target=held?visibleWallTargets().find(t=>t.key===held):null;
-          wallLock=held?(target?wallAimWithin(raycaster.ray,target,magnetic?magnetReleaseRadius(magnetDistance):0):null):hostTool?chooseWallAim(raycaster.ray,visibleWallTargets().filter(t=>t.kind==="draft"),wallLock?.target.key??null,magnetic,magnetDistance):targetWallAim();
+          wallLock=held?(target?wallAimWithin(raycaster.ray,target,magnetReleaseRadius(magnetDistance)):null):hostTool?chooseWallAim(raycaster.ray,visibleWallTargets().filter(t=>t.kind==="draft"),wallLock?.target.key??null,magnetic,magnetDistance):targetWallAim();
         }else wallLock=null;
         hoveredSourceId=wallLock?.target.kind==="source"?wallLock.target.id:null;
         hoveredDraftId=wallLock?.target.kind==="draft"?wallLock.target.id:null;

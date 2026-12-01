@@ -375,6 +375,20 @@ export function scaledDraftPointer(from:PlanPoint,to:PlanPoint,gain:number):Plan
  const g=Number.isFinite(gain)?Math.max(.25,Math.min(5,gain)):1;
  return [from[0]+(to[0]-from[0])*g,from[1]+(to[1]-from[1])*g];
 }
+function validDraftWallGesture(
+  state: BuildState | undefined, previous: PlacedWall, wall: PlacedWall, connected: boolean,
+): boolean {
+  if (!validEditedWall(wall)) return false;
+  if (!connected) return true;
+  if (!state) return false;
+  const joined = connectedWallEdit(state.walls, previous, wall, true);
+  return joined !== null && joined.every(validEditedWall) &&
+    followDraftCeilingEdges(state.ceilings, previous, wall) !== null;
+}
+
+const CONNECTED_GESTURE_BLOCKED =
+  "Connected edit blocked: junction, wall size or opening conflict. Turn Junctions OFF to edit independently.";
+
 export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ray: THREE.Ray,
   state?: BuildState, controllerPosition?: PlanPoint, options: WallSnapOptions = {}, connected=false, dragGain=1, controllerY?:number) {
   const gain=Number.isFinite(dragGain)?Math.max(.25,Math.min(5,dragGain)):1;
@@ -405,7 +419,11 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
     const wall=rotateDraftWallTo(gesture.previous,angle,"centre");
     if(!wall)return null;
     const action:BuildAction={kind:"adjust",previous:gesture.previous,wall,...(connected?{connected:true,allowTJunctions:true}:{})};
-    return {action,aim:{hit:null,valid:true,line:[new THREE.Vector3(wall.start[0],wall.heightM,wall.start[1]),new THREE.Vector3(wall.end[0],wall.heightM,wall.end[1])],hint:"Rotation · "+angle+"°"} as Aim};
+    const valid=validDraftWallGesture(state,gesture.previous,wall,connected);
+    const line=[new THREE.Vector3(wall.start[0],wall.heightM,wall.start[1]),
+      new THREE.Vector3(wall.end[0],wall.heightM,wall.end[1])];
+    const hint=valid?"Rotation · "+angle+"°":connected?CONNECTED_GESTURE_BLOCKED:"Rotation is invalid.";
+    return {action:valid?action:null,aim:{hit:null,valid,line,hint} as Aim};
   }
   // With Quest controllers, manipulation should follow the hand in X/Z, not
   // require aiming at an imaginary ground plane throughout the drag.
@@ -459,8 +477,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
       ? { ...previous, start: target, end: anchor }
       : draftShape(previous, mode, from, mode === "stretch" ? target : to, anchor);
     if (!shape) return null;
-    const connectedWalls=connected&&state?connectedWallEdit(state.walls,previous,shape,true):null;
-    valid = validEditedWall(shape)&&(!connected||(connectedWalls!==null&&connectedWalls.every(validEditedWall)&&state!==undefined&&followDraftCeilingEdges(state.ceilings,previous,shape)!==null));
+    valid = validDraftWallGesture(state,previous,shape,connected);
     line = [new THREE.Vector3(shape.start[0], shape.heightM, shape.start[1]),
       new THREE.Vector3(shape.end[0], shape.heightM, shape.end[1])];
     action = { kind: "adjust", previous, wall: shape, ...(connected ? {connected:true,allowTJunctions:true} : {}) };
@@ -478,7 +495,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
     line.push(line[0]);
     action = { kind: "adjust-ceiling", previous, ceiling: shape };
   }
-  const hint = !valid ? connected&&"previous" in gesture&&gesture.kind==="wall" ? "Connected edit blocked: junction, wall size or opening conflict. Turn Junctions OFF to edit independently." : "Size is invalid or an opening would no longer fit."
+  const hint = !valid ? connected&&"previous" in gesture&&gesture.kind==="wall" ? CONNECTED_GESTURE_BLOCKED : "Size is invalid or an opening would no longer fit."
     : gesture.mode === "opening-move" ?
       "Release to slide draft opening along its host wall."
     : gesture.mode === "wall" && !("previous" in gesture)

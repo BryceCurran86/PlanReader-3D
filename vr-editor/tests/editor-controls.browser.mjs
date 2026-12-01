@@ -23,7 +23,10 @@ await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 let browser;
 try {
   browser = await chromium.launch({
-    channel: "chrome", headless: true,
+    ...(process.env.PLANREADER_TEST_CHROMIUM
+      ? { executablePath: process.env.PLANREADER_TEST_CHROMIUM }
+      : { channel: "chrome" }),
+    headless: true,
     args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
   });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -192,6 +195,8 @@ try {
   await page.waitForFunction(() => innerWidth === 390 && document.documentElement.scrollWidth <= 391);
   assert.equal(await layoutClear(), true, "The toolbar obscures the narrow-view canvas");
   await page.setViewportSize({width:1280,height:900});
+  await selection.selectOption(wallId);
+  assert.equal(await selection.inputValue(),wallId);
   await button(view,"Architectural plan (2D)").click();
   const plan=page.getByRole("region",{name:"Architectural plan preview"});
   await plan.waitFor();
@@ -201,9 +206,42 @@ try {
     const canvas=document.querySelector('canvas[aria-label="2D architectural plan drawing"]');
     return canvas?.getContext("2d")?.getImageData(0,0,1,1).data[3]===255;
   });
+  const measurements = plan.getByLabel("Plan selection measurements");
+  await measurements.waitFor();
+  assert.match(await measurements.textContent(), /Wall \d+ mm long/, "2D must show the selected 3D wall");
+  const beforePlanEdit = await position.textContent();
+  await image.scrollIntoViewIfNeeded();
+  // Grab the cyan selection handle drawn by the real plan renderer.
+  const grab = await image.evaluate(element => {
+    const {width, height} = element;
+    const pixels = element.getContext("2d").getImageData(0, 0, width, height).data;
+    let minX = width, minY = height, maxY = 0;
+    const matches = (x,y) => {
+      const i = (y * width + x) * 4;
+      return pixels[i] === 8 && pixels[i+1] === 127 && pixels[i+2] === 140;
+    };
+    for (let y = 0; y < height; y++) for (let x = 0; x < width && x <= minX; x++) {
+      if (!matches(x,y)) continue;
+      if (x < minX) { minX = x; minY = y; maxY = y; }
+      else { minY = Math.min(minY,y); maxY = Math.max(maxY,y); }
+      break;
+    }
+    const box = element.getBoundingClientRect();
+    return minX < width ? {x:box.x+(minX+4)/width*box.width,y:box.y+(minY+maxY)/2/height*box.height} : null;
+  });
+  assert.ok(grab, "Selected wall must be highlighted in 2D");
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.down();
+  await page.mouse.move(grab.x + 20, grab.y + 20, {steps:4});
+  await page.waitForFunction(()=>document.querySelector('[aria-label="Plan selection measurements"]')?.dataset.preview==="true");
+  await page.mouse.up();
+  await page.waitForFunction(before=>document.querySelector('output[aria-label="Selected draft position"]')?.textContent!==before,beforePlanEdit);
+  const afterPlanEdit = await position.textContent();
   await button(view,"Return to 3D").click();
   await plan.waitFor({state:"hidden"});
   await canvas.waitFor();
+  assert.equal(await selection.inputValue(),wallId);
+  assert.equal(await position.textContent(),afterPlanEdit,"The 3D editor must receive the geometry changed in plan view");
   assert.deepEqual(errors, [], "Browser runtime exceptions");
   assert.deepEqual(assetErrors, [], "Photographic assets must load without decoder errors");
   assert.deepEqual(externalRequests, [], "Runtime must not contact an external asset provider");

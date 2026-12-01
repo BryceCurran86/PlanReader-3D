@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   isLightingMood, isRenderQuality, maxRenderPixelRatio, mayRenderWallFace,
-  shadowMapSize, VISUAL_PRESETS,
+  shadowMapSize, xrFramebufferScale, VISUAL_PRESETS,
 } from "../src/visualRealism.ts";
 
 test("four bounded illumination presets provide finite plausible values", () => {
@@ -32,6 +32,7 @@ test("render quality caps are bounded and VR never gets a desktop pixel multipli
   assert.equal(maxRenderPixelRatio("balanced", false), 1.5);
   assert.equal(maxRenderPixelRatio("high", false), 2);
   assert.equal(maxRenderPixelRatio("high", true), 1);
+  assert.deepEqual(["performance", "balanced", "high"].map(xrFramebufferScale), [0.8, 0.9, 1]);
   assert.equal(shadowMapSize("high"), 2048);
   assert.equal(shadowMapSize("balanced"), 1024);
 });
