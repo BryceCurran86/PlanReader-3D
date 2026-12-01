@@ -52,3 +52,24 @@ test("roof-only and slab-only models keep the rest of the live estimate valid",(
  assert.equal(quantity(slabOnly.result,"slab"),8);
  assert.equal(quantity(slabOnly.result,"ceiling"),0);
 });
+
+test("independent slab prices update separately from the shell and keep the baseline",()=>{
+ const baseline={...geometry(80,86,8),independentSlabM3:1.5};
+ const next={...baseline,independentSlabM3:3};
+ const study={...newAssemblyStudy(),enabled:true,baseline,gst:"0",
+  rates:{"independent-slabs":{material:"0",labour:"40"}}};
+ const e=evaluateAssemblyStudy(next,study);
+ assert.equal(e.error,"");
+ assert.equal(quantity(e.result,"slab"),8);
+ assert.equal(quantity(e.result,"independent-slabs"),3);
+ assert.equal(quantity(e.prior,"independent-slabs"),1.5);
+ assert.equal(e.result.total-e.prior.total,6000);
+
+ const manual=evaluateAssemblyStudy(next,{...study,followShell:false});
+ assert.equal(quantity(manual.result,"slab"),null);
+ assert.equal(quantity(manual.result,"independent-slabs"),3);
+ const removed=evaluateAssemblyStudy({walls:[],ceilings:[],independentSlabM3:0},study);
+ assert.equal(removed.result.rows.some(r=>r.id==="independent-slabs"),false);
+ assert.equal(removed.result.total-removed.prior.total,-6000);
+ assert.match(evaluateAssemblyStudy({...next,independentSlabM3:-1},study).error,/Invalid independent slab volume/);
+});

@@ -10,7 +10,10 @@ export type AssemblyRates=Record<string,{material?:string;labour?:string}>;
 const round=(n:number)=>Math.round(n*1000)/1000;
 const pack=(n:number,size:number)=>Math.ceil(n/size-1e-9);
 const inRange=(n:number,min:number,max:number)=>Number.isFinite(n)&&n>=min&&n<=max;
-export function draftAssembly(state:Pick<BuildState,"walls"|"ceilings">,p:AssemblyProfile,shell?:ShellStudyMetrics):AssemblyLine[] {
+export function draftAssembly(
+ state:Pick<BuildState,"walls"|"ceilings">,p:AssemblyProfile,shell?:ShellStudyMetrics,independentSlabM3=0,
+):AssemblyLine[] {
+ if(!inRange(independentSlabM3,0,600000))throw Error("Invalid independent slab volume");
  if(!inRange(p.spacingMm,100,1200)||!Number.isInteger(p.nogginRows)||!inRange(p.nogginRows,0,10)||!inRange(p.wastePct,0,100)||!inRange(p.sheetM2,.1,20)||!inRange(p.paintCoverage,.1,100)||!Number.isInteger(p.paintCoats)||!inRange(p.paintCoats,1,10)||!inRange(p.paintPackL,.1,100)||!inRange(p.floorPackM2,.01,100)||!inRange(p.slabMm,20,1000)||!inRange(p.roofPitchDeg,0,75))throw Error("Invalid study assumptions");
  for(const n of [p.floorM2,p.roofPlanM2])if(n!==null&&!inRange(n,0,100000))throw Error("Invalid surface area");
  for(const n of [p.electricalPoints,p.plumbingPoints])if(n!==null&&(!Number.isInteger(n)||!inRange(n,0,100000)))throw Error("Invalid point count");
@@ -87,6 +90,7 @@ export function draftAssembly(state:Pick<BuildState,"walls"|"ceilings">,p:Assemb
  const floor=shell?shell.floorM2:p.floorM2;
  add("floor","Flooring",shell?"Local draft shell floor coverage":"Entered floor coverage","m²",floor,floor===null?null:pack(floor*f,p.floorPackM2)*p.floorPackM2);
  add("slab","Concrete",shell?"Local draft shell slab volume":"Entered floor area × slab thickness","m³",shell?shell.slabM3:p.floorM2===null?null:p.floorM2*p.slabMm/1000);
+ if(independentSlabM3>0)add("independent-slabs","Concrete","Independent slabs (nominal, overlap not deducted)","m³",independentSlabM3);
  add("roof","Roofing",shell?"Local draft shell roof area":"Entered projected area × pitch factor","m²",shell?shell.roofM2:p.roofPlanM2===null?null:p.roofPlanM2/Math.cos(p.roofPitchDeg*Math.PI/180));
  add("doors","Openings","Draft door count","each",doors,doors);
  add("windows","Openings","Draft window count","each",windows,windows);
