@@ -495,7 +495,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
 function openingHost(walls: PlacedWall[], ray: THREE.Ray, floor: THREE.Vector3 | null,options:WallSnapOptions={}) {
   if(options.magnetic===true){
     const targets=walls.map(w=>({key:"draft:"+w.proposalId,id:w.proposalId,kind:"draft" as const,start:w.start,end:w.end,heightM:w.heightM,halfThickness:wallAssembly(w.assembly).thicknessMm/2000}));
-    const aim=chooseWallAim(ray,targets,options.preferredDraftId?"draft:"+options.preferredDraftId:null,true);
+    const aim=chooseWallAim(ray,targets,options.preferredDraftId?"draft:"+options.preferredDraftId:null,true,options.magneticDistanceM);
     const wall=aim&&walls.find(w=>w.proposalId===aim.target.id);
     if(aim&&wall)return {wall,point:aim.point,distance:aim.distance*aim.distance};
   }
