@@ -15,6 +15,7 @@ import type { CatalogueItem, ItemTarget, ItemVisual } from "./itemCatalogue.ts";
 import { makeItemHostId, openingFitMessage, openingHostId, timberFitsWall, worktopId } from "./itemPlacement.ts";
 import type { ItemHit, OpeningSize, PlacedItem, Vector, WallSection } from "./itemPlacement.ts";
 import { createCatalogueFixture,toggleCabinetFront } from "./catalogueFixtures.ts";
+import {createFixtureContactShadows} from "./fixtureContactShadows.ts";
 import {applyMaterialDetailBudget,ownedDetailTextures} from "./materialQuality.ts";
 import { finishMesh, trimRun } from "./catalogueGeometry.ts";
 import {architraveMitres} from "./architraveMitres.ts";
@@ -187,6 +188,7 @@ import {MAX_PREVIEW_LIGHTS,nearestPreviewLights,previewLightingRole,previewBeam}
 
 export function createCatalogueScene(scene: THREE.Scene) {
   const mounts: THREE.Object3D[] = [];
+  const contactShadows = createFixtureContactShadows(scene);
   const mountedEntries=new Map<THREE.Object3D,PlacedItem>();
   const previewFixtures: {id:string;node:THREE.Object3D;shape:string}[]=[];
   const previewSwitches: THREE.Object3D[]=[];
@@ -228,6 +230,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     for (const root of mounts) root.removeFromParent();
     for (const root of mounts) dispose(root);
     mounts.length = 0;mountedEntries.clear();previewFixtures.length=0;previewSwitches.length=0;
+    contactShadows.clear();
     for(const light of previewPool)light.intensity=0;
     hosts.clear();hostById.clear();lastAimHost=null;lastAimKey="";
     meshes = [];
@@ -380,6 +383,10 @@ export function createCatalogueScene(scene: THREE.Scene) {
       parent.add(node);
       node.updateWorldMatrix(true, true);
       mounts.push(node);mountedEntries.set(node,placement);
+      if (host.target === "floor" && visual.kind === "fixture" && normal.y >= 0.999) {
+        const size = placement.cabinet ?? placement.fixtureSize ?? visual;
+        contactShadows.add(node,size.widthM,size.depthM);
+      }
       const lightingRole=previewLightingRole(item);
       if(lightingRole==="light"&&visual.kind==="fixture")previewFixtures.push({id:placement.id,node,shape:visual.shape});
       if(lightingRole==="switch")previewSwitches.push(node);
@@ -507,5 +514,8 @@ export function createCatalogueScene(scene: THREE.Scene) {
     return toggleCabinetFront(hit.object)||toggleOpeningPanel(hit.object);
   }
   function setDetailEnabled(enabled:boolean){for(const root of mounts)applyMaterialDetailBudget(root,enabled);}
-  return { sync, clear, candidate, aim, contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled };
+  return { sync, clear, candidate, aim, contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled,
+    setContactShadows: contactShadows.setVisible,
+    dispose() { clear(); contactShadows.dispose(); },
+  };
 }
