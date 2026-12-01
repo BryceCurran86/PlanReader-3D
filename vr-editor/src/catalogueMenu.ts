@@ -255,7 +255,6 @@ export function buildMenuLayout(
       {label:"More tools",action:questAction("more-tools")},
       {label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")},
       {label:"Object snap: "+(quest.objectGrid===0?"off":Math.round((quest.objectGrid??.01)*1000)+"mm"),action:questAction("object-grid")},
-      {label:"Magnetic attraction: "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
     ]:[
       {label:"Build / edit",action:questAction("more-tools")},
       {label:"Materials & fixtures",action:browse({kind:"groups"})},
@@ -566,6 +565,7 @@ export function buildMenuLayout(
       ...(quest.budget?[{label:"Live budget",action:questAction("budget")}]:[]),
       {label:"Multi-select",action:questAction("multi-select"),disabled:!hasWall||footprint.enabled||footprint.changed},
       {label:"Magnetic "+(quest.magnetic===false?"off":"on"),action:questAction("magnetic")},
+      {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
       {label:"Items",action:browse({kind:"groups"})},
       {label:"Next stage",action:questAction("next-stage")},
       {label:"Next level",action:questAction("next-floor")},
