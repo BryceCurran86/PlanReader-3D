@@ -122,6 +122,69 @@ def _require_exact_floor_finish_semantic(
         )
 
 
+def _recover_exact_boundary_member_ids(room, floor, walls, unresolved_ids) -> dict[str, str]:
+    """Recover missing canonical addresses from existing producer-owned members.
+
+    This does not infer walls, geometry, or finished-face roles. Only an exact,
+    unique, same-scope member of an already resolved canonical wall is eligible.
+    A missing or ambiguous member remains a missing boundary.
+    """
+    raw_ids = tuple(getattr(room, "bounding_wall_ids", ()) or ())
+    if not raw_ids or raw_ids != tuple(floor.bounding_wall_ids):
+        return {}
+    if getattr(room, "canonical_bounding_wall_ids", ()) or floor.canonical_bounding_wall_ids:
+        return {}
+    fields = ("document_id", "revision_id", "source_sha256", "snapshot_id", "page_id")
+    scope = getattr(room, "decision_scope_id", None)
+    lineage = tuple(getattr(room, name, None) for name in fields)
+    if (
+        not isinstance(scope, str) or not scope
+        or not all(isinstance(value, str) and value for value in lineage)
+        or lineage != tuple(getattr(floor, name, None) for name in fields)
+    ):
+        return {}
+    raw_set = set(raw_ids)
+    unresolved = set(unresolved_ids or ())
+    by_member = {}
+    canonical_counts = {}
+    for wall in walls:
+        canonical_id = getattr(wall, "canonical_wall_id", None)
+        if not isinstance(canonical_id, str) or not canonical_id:
+            continue
+        canonical_counts[canonical_id] = canonical_counts.get(canonical_id, 0) + 1
+        for member_id in set(getattr(wall, "member_wall_candidate_ids", ()) or ()) & raw_set:
+            by_member.setdefault(member_id, []).append(wall)
+    aliases = {}
+    for member_id, owners in by_member.items():
+        if member_id in unresolved or member_id in canonical_counts or len(owners) != 1:
+            continue
+        wall = owners[0]
+        canonical_id = wall.canonical_wall_id
+        if (
+            canonical_counts[canonical_id] != 1
+            or getattr(wall, "physical_identity_resolved", None) is not True
+            or not getattr(wall, "physical_wall_id", None)
+            or getattr(wall, "role", None) != "internal_finished_wall_face"
+            or not getattr(wall, "whole_wall_role_record_id", None)
+            or tuple(getattr(wall, name, None) for name in fields) != lineage
+            or getattr(wall, "decision_scope_id", None) != scope
+        ):
+            continue
+        members = tuple(
+            member for member in (getattr(wall, "plan_members", ()) or ())
+            if getattr(member, "wall_candidate_id", None) == member_id
+        )
+        if (
+            len(members) != 1
+            or not getattr(members[0], "physical_identity_id", None)
+            or not getattr(members[0], "source_primitive_ids", ())
+            or not getattr(members[0], "supporting_evidence_ids", ())
+        ):
+            continue
+        aliases[member_id] = canonical_id
+    return aliases
+
+
 def build_live_floor_finish_area_source_traces(
     claim: LivePhysicalNetWallClaim,
     *,
@@ -692,6 +755,12 @@ def build_live_floor_finish_area_source_traces(
                     canonical_ids = getattr(r_walls, "canonical_bounding_wall_ids", ())
                     b_ids = canonical_ids or getattr(r_walls, "bounding_wall_ids", ())
                     if b_ids:
+                        aliases = _recover_exact_boundary_member_ids(
+                            r_walls, floor, claim.canonical_walls,
+                            getattr(claim, "unresolved_wall_candidate_ids", ()),
+                        )
+                        if aliases:
+                            b_ids = tuple(dict.fromkeys(aliases.get(wid, wid) for wid in b_ids))
                         # Never let an absent wall hide a contradictory present wall.
                         # Reject duplicate referenced identities before the ID map can
                         # silently select one of two incompatible records.
