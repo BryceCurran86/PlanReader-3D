@@ -286,7 +286,7 @@ def test_estimate_is_deterministic_under_replay():
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("contrary_status", [
     EvidenceResolutionStatus.CORROBORATED,
-    EvidenceResolutionStatus.ABSTAIN,
+    EvidenceResolutionStatus.ABSTAINED,
 ])
 def test_contrary_wall_role_trace_vetoes_provisional_area(reverse, contrary_status):
     roles = _roles("wall-1")
