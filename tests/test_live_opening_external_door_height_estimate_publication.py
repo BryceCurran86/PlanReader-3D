@@ -281,3 +281,41 @@ def test_estimate_is_deterministic_under_replay():
     assert publish_live_opening_area_quantities(first) == (
         publish_live_opening_area_quantities(second)
     )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("contrary_status", [
+    EvidenceResolutionStatus.CORROBORATED,
+    EvidenceResolutionStatus.ABSTAIN,
+])
+def test_contrary_wall_role_trace_vetoes_provisional_area(reverse, contrary_status):
+    roles = _roles("wall-1")
+    contrary = replace(
+        roles.traces[0], role=WallRoleClassification.INTERNAL,
+        status=contrary_status, record_id="contrary-role",
+    )
+    traces = (roles.traces[0], contrary)
+    if reverse:
+        traces = traces[::-1]
+    original = _bare_external_door()
+    result = apply_live_external_door_height_estimates(
+        composition=_composition(original),
+        whole_wall_role_composition=replace(roles, traces=traces),
+    )
+    assert result.canonical_openings[0] == original
+    assert _opening_quantity(result.canonical_openings[0]) is None
+
+
+def test_internal_host_cannot_be_overridden_by_external_frame():
+    roles = _roles("frame-wall")
+    internal = _roles("wall-1", role=WallRoleClassification.INTERNAL)
+    original = _bare_external_door(
+        host_wall_id="wall-1", wall_local_frame_id="frame-wall",
+    )
+    result = apply_live_external_door_height_estimates(
+        composition=_composition(original),
+        whole_wall_role_composition=replace(
+            roles, traces=roles.traces + internal.traces,
+        ),
+    )
+    assert result.canonical_openings[0] == original
