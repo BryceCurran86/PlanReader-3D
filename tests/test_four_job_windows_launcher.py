@@ -276,6 +276,49 @@ def test_exit_during_sampling_uses_verified_memory_history(tmp_path, monkeypatch
         assert not killed
 
 
+@pytest.mark.parametrize("exit_code,expected", (
+    (0, (0, "COMPLETED")),
+    (7, (7, "PROCESS_FAILED")),
+    (None, (None, "MEMORY_SAMPLING_UNAVAILABLE")),
+))
+def test_exit_between_poll_and_bounded_wait_uses_guard_history(
+    tmp_path, monkeypatch, exit_code, expected,
+):
+    # The root loses its procfs memory record before poll() sees its exit.
+    # Reap only after a bounded confirmation and retain the earlier samples.
+    waits = []
+    killed = []
+
+    class Worker:
+        pid = 123
+
+        def wait(self, timeout):
+            waits.append(timeout)
+            if len(waits) == 3 and exit_code is not None:
+                return exit_code
+            raise subprocess.TimeoutExpired("worker", timeout)
+
+        def poll(self):
+            return None
+
+    worker = Worker()
+    samples = iter(((1024, 2048, 4096), (0, 0, None)))
+    monkeypatch.setattr(launcher.subprocess, "Popen", lambda *args, **kwargs: worker)
+    monkeypatch.setattr(launcher, "sample_memory_kb", lambda pid: next(samples))
+    monkeypatch.setattr(launcher, "kill_tree", killed.append)
+
+    rc, status, usage = launcher.run_logged(
+        ["worker"], tmp_path, tmp_path / "exit-confirmation.log",
+        poll_s=0.3, max_private_mb=4, min_free_commit_mb=1,
+    )
+
+    assert (rc, status) == expected
+    assert waits == [0.3, 0.3, 0.05]
+    assert usage["peak_private_kb"] == 2048
+    assert usage["min_system_free_commit_kb"] == 4096
+    assert killed == ([worker] if exit_code is None else [])
+
+
 def test_a_process_under_its_limits_still_completes_and_reports_peaks(tmp_path):
     rc, status, usage = launcher.run_logged(
         [sys.executable, "-c", "import time; time.sleep(1.5)"], tmp_path, tmp_path / "ok.log",
