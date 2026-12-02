@@ -45,3 +45,16 @@ test("alternatives restore or clear slabs, fencing and shell settings with the l
  assert.equal(restoreAlternative(scene,empty).shell,undefined);
  assert.throws(()=>captureAlternative(scene,build,null,"Invalid","invalid",{slabs:[{...slab,levelId:"unrecognised-level"}]}),/Invalid independent slab geometry/);
 });
+
+import {pricedDesignGeometry} from "../src/vrAssemblyStudy.ts";
+test("alternative costing uses captured slab size and level rather than the live design",()=>{
+ const slab={id:"budget-slab",kind:"alfresco",levelId:level,x:1,z:2,widthM:4,depthM:3,topM:.01,thicknessMm:125};
+ const alt=captureAlternative(scene,build,null,"Budget","budget",{slabs:[slab]});
+ const saved=restoreAlternative(scene,alt);
+ const captured=pricedDesignGeometry(saved.build,scopeKey(scene),level,"all",saved.slabs,saved.shell);
+ const current=pricedDesignGeometry(build,scopeKey(scene),level,"all",[{...slab,widthM:8}]);
+ assert.equal(captured.independentSlabM3,1.5);
+ assert.equal(current.independentSlabM3,3);
+ assert.equal(pricedDesignGeometry(saved.build,scopeKey(scene),level,"different",saved.slabs).independentSlabM3,0);
+ assert.equal(pricedDesignGeometry(saved.build,"other",level,"all",saved.slabs).shellMetrics,undefined);
+});
