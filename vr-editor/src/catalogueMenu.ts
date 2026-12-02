@@ -31,6 +31,7 @@ export type ItemAction =
   | { kind:"apply-finish";itemId:string;hit:ItemHit;replaceId?:string }
   | {kind:"batch-wall-paint";itemId:string;hits:ItemHit[]}
   | {kind:"restore-surface";hit:ItemHit}
+  | {kind:"restore-fixture";id:string}
   | {kind:"edit-fixture";id:string;edit:FixtureEdit;move?:{from:Vector;to:[number,number]};transform?:{size?:import("./itemPlacement.ts").FixtureSize;rotationDeg?:number}}
   | {kind:"remove-context-item";id:string}
   | { kind: "undo" | "redo" | "done" | "rotate" };
@@ -87,6 +88,7 @@ export type QuestMenuState = {
   canResetStarter?: boolean;
   confirmStarterReset?: boolean;
   restoreStarterObjectId?: string;
+  canRestoreOriginalFixture?: boolean;
   cabinetPage?:CabinetPage;
   shellSettings?:ShellSettings;
   fenceTools?:boolean;fence?:FenceSettings;hasSite?:boolean;
@@ -199,9 +201,13 @@ export function buildMenuLayout(
       }else{
         edit("White front",{frontColor:0xeeeae0},0);edit("Oak tone front",{frontColor:0xad8965},1);edit("Black hardware",{handleColor:0x252525},2);edit("Brass hardware",{handleColor:0xb99b63},3);edit("White benchtop",{topColor:0xf0ece2},4);edit("Dark benchtop",{topColor:0x424447},5);y=342;
       }
+      if(page==="home"&&quest.canRestoreOriginalFixture){
+        add("Return fitting to original",24,y,440,68,items({kind:"restore-fixture",id}));
+        y+=76;
+      }
       if(page!=="home")add("Back to cabinet",24,y,440,68,{area:"cabinet-page",page:"home"});
       add("Close",484,y,440,68,{area:"finish",action:"close"});
-      return {buttons,title:contextTitle(c)+" · "+page,width:936,height:444,note:"Edit only this cabinet. Resize is checked against walls and fittings."};
+      return {buttons,title:contextTitle(c)+" · "+page,width:936,height:y+102,note:"Edit only this cabinet. Resize is checked against walls and fittings."};
     }
     const groups=quest.multiSelect&&c.hit.target==="wall"?contextGroups(c).filter(g=>g==="paint"):contextGroups(c);
     const page=Math.max(0,quest.finishPage??0);
@@ -215,6 +221,7 @@ export function buildMenuLayout(
     if(target?.kind==="opening"&&localWall?.openings.some(o=>o.openingId===target.openingId))editRows.push({label:"Edit frame / opening",action:{area:"context-edit",action:"opening"}});
     if(target?.kind==="ceiling"&&localCeiling)editRows.push({label:"Move ceiling",action:{area:"context-edit",action:"move"}},{label:"Stretch ceiling",action:{area:"context-edit",action:"stretch"}});
     if(c.hit.hostId?.startsWith("draft-floor:"))editRows.push({label:"Concrete slab",action:{area:"context-edit",action:"slab"}});
+    if(c.entry&&quest.canRestoreOriginalFixture)editRows.push({label:"Return fitting to original",action:items({kind:"restore-fixture",id:c.entry.id})});
     if(c.entry)editRows.push({label:"Remove selection…",action:{area:"context-edit",action:"remove"}});
     function contextRows(y:number){editRows.forEach((e,i)=>add(e.label,24+(i%2)*460,y+Math.floor(i/2)*78,440,68,e.action));return editRows.length?Math.ceil(editRows.length/2)*78:0;}
     if(group){

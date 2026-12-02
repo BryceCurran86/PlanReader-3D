@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {ITEM_CATALOGUE} from "../src/itemCatalogue.ts";
-import {emptyItemDraft,placeItem,editLocalFloorFixture,undoItem,redoItem,localFloorHostId,worktopId,currentItemPlacements} from "../src/itemPlacement.ts";
+import {emptyItemDraft,placeItem,editLocalFloorFixture,originalLocalFixture,restoreLocalFloorFixture,undoItem,redoItem,localFloorHostId,worktopId,currentItemPlacements} from "../src/itemPlacement.ts";
 import {starterManifest,starterBuild} from "../src/starterHouse.ts";
 import {scopeKey} from "../src/reviewDraft.ts";
 import {buildMenuLayout,EMPTY_ITEM_BROWSER} from "../src/catalogueMenu.ts";
@@ -71,4 +71,47 @@ test("XR toolbox retains action invalidation and bounded external refresh",async
  for(const key of ["finishContext","finishGroup","finishPage","cabinetPage","selectedDraftId","itemBrowser"])assert.ok(refresh.includes(key),key);
  assert.match(refresh,/now-lastMenuLayoutTime>=100/);
  assert.match(refresh,/cachedMenu=menuLayout\(prompt\)/);
+});
+
+test("restoring an original fitting is one edit and retains its attachments",()=>{
+ const initialDraft=initial(),original=initialDraft.items[0];
+ const tap=ITEM_CATALOGUE.find(i=>i.group==="tapware"&&i.targets.includes("worktop"));
+ const baseline=placeItem(initialDraft,key,"tap",tap.id,{hostId:worktopId("cab"),
+  target:"worktop",point:[0,.02,0],normal:[0,1,0],side:1},0);
+ const moved=editLocalFloorFixture(baseline,key,"cab","move-to",build.walls,undefined,
+  {from:original.point,to:[3,3]}).draft;
+ assert.notEqual(moved,baseline);
+ const restored=restoreLocalFloorFixture(moved,baseline,"cab",build.walls);
+ assert.equal(restored.draft.items[0],original);
+ assert.equal(restored.draft.items[1],baseline.items[1]);
+ assert.equal(restored.draft.history.length,moved.history.length+1);
+ assert.equal(undoItem(restored.draft).items,moved.items);
+ assert.equal(redoItem(undoItem(restored.draft)).items,restored.draft.items);
+ assert.equal(restoreLocalFloorFixture(restored.draft,baseline,"cab",build.walls).draft,restored.draft);
+ const reopened={...baseline,items:structuredClone(baseline.items)};
+ assert.equal(originalLocalFixture(reopened,baseline,"cab"),null);
+});
+
+test("restoring a fitting rejects a changed source or occupied original position",()=>{
+ const baseline=initial(),original=baseline.items[0];
+ const moved=editLocalFloorFixture(baseline,key,"cab","move-to",build.walls,undefined,
+  {from:original.point,to:[3,3]}).draft;
+ assert.notEqual(moved,baseline);
+ const occupied={...moved,items:[...moved.items,{...original,id:"another"}]};
+ const result=restoreLocalFloorFixture(occupied,baseline,"cab",build.walls);
+ assert.equal(result.draft,occupied);
+ assert.match(result.reason,/overlap another/);
+ assert.equal(restoreLocalFloorFixture(moved,{...baseline,sourceKey:"other"},"cab",build.walls).draft,moved);
+ assert.equal(restoreLocalFloorFixture(moved,baseline,"new-fitting",build.walls).draft,moved);
+ assert.equal(restoreLocalFloorFixture(moved,baseline,"cab",[]).draft,moved);
+});
+
+test("the headset exposes fitting restoration only for an eligible original fitting",()=>{
+ const entry=initial().items[0];
+ const layout=canRestoreOriginalFixture=>buildMenuLayout(build,"ground",EMPTY_ITEM_BROWSER,undefined,
+  false,0,"","finished",false,undefined,undefined,{finishContext:{entry,hit:entry},canRestoreOriginalFixture});
+ assert.equal(layout(false).buttons.some(b=>b.label==="Return fitting to original"),false);
+ const eligible=layout(true),button=eligible.buttons.find(b=>b.label==="Return fitting to original");
+ assert.deepEqual(button.action,{area:"items",action:{kind:"restore-fixture",id:"cab"}});
+ assert.ok(button.y+button.h<=eligible.height);
 });

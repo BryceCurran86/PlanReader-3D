@@ -42,7 +42,7 @@ import { isRoughIn } from "./constructionStages";
 import type { ConstructionStage } from "./constructionStages";
 import { ItemCataloguePanel } from "./ItemCataloguePanel";
 import { getCatalogueItem, itemCanRotate } from "./itemCatalogue";
-import { applyWallPaintBatch, restoreSurfaceFinishes, currentItemPlacements, emptyItemDraft, itemGuide, placeItem, replaceItemFinish, editLocalFloorFixture, redoItem, removeItem, undoItem } from "./itemPlacement";
+import { applyWallPaintBatch, restoreSurfaceFinishes, originalLocalFixture, restoreLocalFloorFixture, currentItemPlacements, emptyItemDraft, itemGuide, placeItem, replaceItemFinish, editLocalFloorFixture, redoItem, removeItem, undoItem } from "./itemPlacement";
 import type { ItemDraft, ItemHit, PlacedItem } from "./itemPlacement";
 import type { ItemAction } from "./catalogueMenu";
 import { activeStart, buildGuide, EMPTY_BUILD, newPlacementId, STARTING_SIZES, updateBuild } from "./buildPlacement";
@@ -559,7 +559,30 @@ export function App() {
     setPanel(next);
   }
 
+  function canRestoreOriginalFixture(id: string) {
+    const baseline=originalFinishDraft.current;
+    return !!(catalogue&&baseline&&isStarter&&mode==="inspect"&&!projection&&
+      originalLocalFixture(catalogue.draft,baseline,id));
+  }
+
   function onItemAction(action: ItemAction) {
+    if(action.kind==="restore-fixture"){
+      const baseline=originalFinishDraft.current;
+      if(!manifest||!catalogue||!baseline||!canRestoreOriginalFixture(action.id))return;
+      const walls=[...activeBatchSketches,...buildState.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])];
+      const restored=restoreLocalFloorFixture(catalogue.draft,baseline,action.id,walls);
+      if(restored.draft!==catalogue.draft){
+        const kept=new Set(currentItemPlacements(restored.draft.items,manifest,walls,isDemo,buildState.ceilings).map(item=>item.id));
+        if(!kept.has(action.id)||placedItems.some(item=>!kept.has(item.id))){
+          setToolMessage("Restoring the original fitting would invalidate a hosted item.");
+          return;
+        }
+        changeCatalogue(current=>current.draft===catalogue.draft?{...current,draft:restored.draft}:current);
+        setLastEdit("place");
+      }
+      setToolMessage(restored.reason);
+      return;
+    }
     if(action.kind==="batch-wall-paint"||action.kind==="restore-surface"){
       if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect"){setToolMessage("Finish the active edit first.");return;}
       const key=scopeKey(manifest), walls=[...activeBatchSketches,...buildState.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])];
@@ -1145,7 +1168,7 @@ export function App() {
                 onBuildAction={onBuildAction} onBuildHint={setBuildHint} onBuildSizes={setBuildSizes} toolFeedback={toolMessage} onToolMessage={setToolMessage}
                 catalogue={{ active: activeItem, items: placedItems, demo: isDemo,
                   canUndo: !!catalogue?.draft.history.length, turn: catalogue?.turn ?? 0,
-                  onAction: onItemAction, onPlace: placeSelectedItem }}
+                  onAction: onItemAction, onPlace: placeSelectedItem, canRestoreOriginal: canRestoreOriginalFixture }}
                 teleportMode={mode === "teleport" && canTeleport}
                 teleportAvailable={canTeleport} onTeleportToggle={toggleTeleport}
                 onTeleportMessage={setTeleportMessage}
@@ -1202,6 +1225,8 @@ export function App() {
               onRotate={() => onItemAction({ kind: "rotate" })}
               onUndo={() => onItemAction({ kind: "undo" })}
               onEdit={(id,edit)=>onItemAction({kind:"edit-fixture",id,edit})}
+              canRestoreOriginal={canRestoreOriginalFixture}
+              onRestoreOriginal={id=>onItemAction({kind:"restore-fixture",id})}
               onRemove={id => { setLastEdit("place"); changeCatalogue(current => ({ ...current, draft: removeItem(current.draft, id) })); }} />
           </div>
           <div className="section-block">
