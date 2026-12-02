@@ -77,12 +77,16 @@ def _external_wall_role_record_ids(
     for trace in whole_wall_role_composition.traces:
         wall_id = _clean(trace.physical_wall_id)
         record_id = _clean(trace.record_id)
+        if not wall_id:
+            continue
+        # A contrary or unresolved role is not absence of evidence. Preserve
+        # the veto even when an external trace appears earlier or later.
         if (
-            not wall_id
-            or not record_id
+            not record_id
             or trace.role is not WallRoleClassification.EXTERNAL
             or trace.status is not EvidenceResolutionStatus.CORROBORATED
         ):
+            conflicts.add(wall_id)
             continue
         existing = mapping.get(wall_id)
         if existing is not None and existing != record_id:
@@ -90,7 +94,7 @@ def _external_wall_role_record_ids(
             continue
         mapping[wall_id] = record_id
     for wall_id in conflicts:
-        mapping.pop(wall_id, None)
+        mapping[wall_id] = ""
     return mapping
 
 
@@ -133,6 +137,11 @@ def _apply_one(
         return opening
     host_wall_id = _clean(opening.host_wall_id)
     framed_wall_id = _clean(opening.wall_local_frame_id)
+    if any(
+        key in external_wall_role_record_ids and not external_wall_role_record_ids[key]
+        for key in (host_wall_id, framed_wall_id) if key
+    ):
+        return opening
     matched_role_ids = tuple(
         dict.fromkeys(
             role_id
