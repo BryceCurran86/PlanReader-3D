@@ -1,9 +1,20 @@
 /** Shared local budget study for desktop and immersive display. No commercial authority. */
+import {localBuildingShell,DEFAULT_SHELL} from "./connectedDraftShell.ts";
+import type {ShellSettings} from "./connectedDraftShell.ts";
+import {slabVolume} from "./independentSlabs.ts";
+import type {IndependentSlab} from "./independentSlabs.ts";
 import type {BuildState} from "./buildPlacement.ts";
 import {draftAssembly,draftAssemblyCost,STUDY_PROFILE} from "./vrDraftAssembly.ts";
 import type {AssemblyProfile,AssemblyRates,ShellStudyMetrics} from "./vrDraftAssembly.ts";
 
 export type StudyGeometry=Pick<BuildState,"walls"|"ceilings">&{shellMetrics?:ShellStudyMetrics;independentSlabM3?:number};
+/** Use identical scope and level rules for live and captured geometry. */
+export function pricedDesignGeometry(build:StudyGeometry,sourceKey:string|null,buildLevel:string|null,level:string,slabs:readonly IndependentSlab[],settings:ShellSettings=DEFAULT_SHELL):StudyGeometry{
+ const geometry={walls:build.walls,ceilings:build.ceilings,independentSlabM3:slabs.reduce((total,slab)=>level==="all"||slab.levelId===level?total+slabVolume(slab):total,0)};
+ if(!sourceKey||!buildLevel||[...build.walls,...build.ceilings].some(o=>o.scopeKey!==sourceKey||o.levelId!==buildLevel))return geometry;
+ const shell=localBuildingShell(build.walls,build.ceilings,settings);
+ return shell?{...geometry,shellMetrics:{floorM2:shell.floorM2,roofM2:shell.roofM2,slabM3:shell.slabM3,ceilingM2:shell.ceilingM2}}:geometry;
+}
 export const assemblyFields:readonly [keyof AssemblyProfile,string,number][]=[
  ["spacingMm","Stud spacing (mm)",1],["nogginRows","Noggin rows",1],
  ["wastePct","Material waste (%)",0.1],["sheetM2","Board sheet area (m²)",0.01],
