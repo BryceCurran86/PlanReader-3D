@@ -357,6 +357,10 @@ def run_logged(
             except subprocess.TimeoutExpired:
                 elapsed = time.monotonic() - started
                 if measure:
+                    had_guard_samples = (
+                        (max_private_mb is None or usage["peak_private_kb"] > 0)
+                        and (min_free_commit_mb is None or usage["min_system_free_commit_kb"] is not None)
+                    )
                     ws_kb, private_kb, free_kb = sample_memory_kb(proc.pid)
                     usage["peak_working_set_kb"] = max(usage["peak_working_set_kb"], ws_kb)
                     usage["peak_private_kb"] = max(usage["peak_private_kb"], private_kb)
@@ -369,6 +373,14 @@ def run_logged(
                     if ((max_private_mb is not None and private_kb <= 0)
                             or (min_free_commit_mb is not None and free_kb is None)):
                         rc = proc.poll()
+                        if rc is None and had_guard_samples:
+                            # procfs can lose VmRSS before waitpid observes exit.
+                            # Confirm termination in a bounded interval; never
+                            # accept a still-running worker with missing evidence.
+                            try:
+                                rc = proc.wait(timeout=0.05)
+                            except subprocess.TimeoutExpired:
+                                pass
                         if rc is None:
                             kill_tree(proc)
                             return None, "MEMORY_SAMPLING_UNAVAILABLE", usage
