@@ -1844,8 +1844,10 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       xrResize[index] = startResize(index);
       if (!xrResize[index]) {
         objectGrabs[index]=startObject(index);if(objectGrabs[index])return;
-        const object=pickObject();if(object){chooseObject(object);menuConsumed[index]=true;return;}
-        if(interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled&&!multiSelect&&!itemControls.current.active&&!teleportSettings.current.teleportMode){
+        // Match desktop priority: explicit wall/ceiling intent must not be stolen by a fixture or roof.
+        const explicitDraft=directSelection.current.kind!=="auto"?draftGesture():null;
+        const object=explicitDraft?null:pickObject();if(object){chooseObject(object);menuConsumed[index]=true;return;}
+        if(!explicitDraft&&interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled&&!multiSelect&&!itemControls.current.active&&!teleportSettings.current.teleportMode){
           syncItems();const context=itemView.contextAt(raycaster,topEditing()?60:4),entry=context?.entry;
           if(entry&&canEditFloorFixture(entry)){
             fixtureGrabs[index]={entry,hand:controllers[index].getWorldPosition(new THREE.Vector3()),planePoint:raycaster.ray.intersectPlane(fixturePlane,new THREE.Vector3())};
@@ -1853,9 +1855,9 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           }
         }
         // Explicitly selected components take precedence over magnetic wall grabs.
-        const pickedContext=interaction.current.mode==="inspect"&&!multiSelect&&!teleportSettings.current.teleportMode?itemView.contextAt(raycaster,topEditing()?60:4):null;
+        const pickedContext=!explicitDraft&&interaction.current.mode==="inspect"&&!multiSelect&&!teleportSettings.current.teleportMode?itemView.contextAt(raycaster,topEditing()?60:4):null;
         if(pickedContext?.component&&!selectedHandleShape()){finishContext=pickedContext;finishGroup=null;finishPage=0;cabinetPage="home";reportTool("Selected "+pickedContext.component.label+" · right grip to edit.");return;}
-        const gesture = draftGesture();
+        const gesture = explicitDraft ?? draftGesture();
         if (gesture && "previous" in gesture) {
           if(gesture.direct){updateDraftSelection(gesture.previous.proposalId);select(null);}
           const hand = controllers[index].getWorldPosition(new THREE.Vector3());
