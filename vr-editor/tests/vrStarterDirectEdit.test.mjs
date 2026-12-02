@@ -57,3 +57,12 @@ test("direct wall and magnetic targets share visible construction-layer eligibil
  assert.equal(draftWallLayerVisible("slab",{wall:"show"},false),true);
  assert.equal(draftWallLayerVisible("slab",{wall:"hide",framing:"show"},false),true);
 });
+
+import {readFileSync} from "node:fs";
+test("desktop explicit draft pick is attempted before generic object selection",()=>{
+ const source=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
+ const down=source.slice(source.indexOf("function pointerDown(e:"),source.indexOf("function trackPointer(e:"));
+ assert.match(down,/directSelection\.current\.kind!=="auto"\s*\? draftGesture\(\)/);
+ assert.match(down,/const target=resizing\|\|object\|\|explicitDraft\?null:pickObject\(\)/);
+ assert.match(down,/const gesture = explicitDraft \?\?/);
+});
