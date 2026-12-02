@@ -3,16 +3,17 @@ import type {SceneManifest} from "./types";
 import type {BuildState} from "./buildPlacement";
 import {sceneCoverage,restoreAlternative} from "./vrDesignReview";
 import type {DesignAlternative} from "./vrDesignReview";
-import {evaluateAssemblyStudy,budgetMoney,hasPricedWork} from "./vrAssemblyStudy";
-import type {AssemblyStudyConfig} from "./vrAssemblyStudy";
-type Props={scene:SceneManifest;build:BuildState;items:number;slabs:number;alternatives:DesignAlternative[];blocked:boolean;onSave:(name:string)=>void;onRestore:(entry:DesignAlternative)=>void;onRemove:(id:string)=>void;study:AssemblyStudyConfig;status:string};
-export function DesignReviewPanel({scene,build,items,slabs,alternatives,blocked,onSave,onRestore,onRemove,study,status}:Props){
+import {evaluateAssemblyStudy,budgetMoney,hasPricedWork,pricedDesignGeometry} from "./vrAssemblyStudy";
+import {scopeKey} from "./reviewDraft";
+import type {AssemblyStudyConfig,StudyGeometry} from "./vrAssemblyStudy";
+type Props={scene:SceneManifest;build:BuildState;geometry:StudyGeometry;level:string;buildLevel:string|null;items:number;slabs:number;alternatives:DesignAlternative[];blocked:boolean;onSave:(name:string)=>void;onRestore:(entry:DesignAlternative)=>void;onRemove:(id:string)=>void;study:AssemblyStudyConfig;status:string};
+export function DesignReviewPanel({scene,build,geometry,level,buildLevel,items,slabs,alternatives,blocked,onSave,onRestore,onRemove,study,status}:Props){
  const [name,setName]=useState("");
  const coverage=useMemo(()=>sceneCoverage(scene),[scene]);
  const compared=useMemo(()=>alternatives.map(a=>{
-  try{const draft=restoreAlternative(scene,a);const cost=evaluateAssemblyStudy(draft.build,{...study,baseline:null}).result;return {a,cost:cost&&hasPricedWork(cost)?cost.total:null,partial:cost?.partial??true};}catch{return {a,cost:null,partial:true};}
- }),[scene,alternatives,study]);
- const current=evaluateAssemblyStudy(build,{...study,baseline:null}).result;
+  try{const draft=restoreAlternative(scene,a);const cost=evaluateAssemblyStudy(pricedDesignGeometry(draft.build,scopeKey(scene),buildLevel,level,draft.slabs,draft.shell),{...study,baseline:null}).result;return {a,cost:cost&&hasPricedWork(cost)?cost.total:null,partial:cost?.partial??true};}catch{return {a,cost:null,partial:true};}
+ }),[scene,alternatives,study,buildLevel,level]);
+ const current=evaluateAssemblyStudy(geometry,{...study,baseline:null}).result;
  const total=current&&hasPricedWork(current)?current.total:null;
  return <details className="section-block">
  <summary>3D import coverage and design alternatives</summary>
