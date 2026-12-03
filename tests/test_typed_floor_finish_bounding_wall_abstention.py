@@ -700,3 +700,83 @@ def test_live_cross_sheet_enrichment_requires_per_floor_receipt(monkeypatch):
         rejected = correspondence.enrich_cross_sheet_floor_with_documented_area(
             floors=floors, room_areas=areas, correspondence_records=receipts)
         assert rejected.floors == (first, second)
+
+
+def _exact_boundary_member_wall(**overrides):
+    fields = dict(
+        canonical_wall_id="canonical-1",
+        physical_wall_id="physical-1",
+        physical_identity_resolved=True,
+        role="internal_finished_wall_face",
+        whole_wall_role_record_id="role-proof-1",
+        document_id="doc-1",
+        revision_id="rev-1",
+        source_sha256="a" * 64,
+        snapshot_id="snap-1",
+        page_id="1",
+        decision_scope_id="scope-1",
+        member_wall_candidate_ids=("raw-1",),
+        plan_members=(SimpleNamespace(
+            wall_candidate_id="raw-1",
+            physical_identity_id="member-proof-1",
+            source_primitive_ids=("source-line-1",),
+            supporting_evidence_ids=("source-evidence-1",),
+        ),),
+    )
+    fields.update(overrides)
+    return SimpleNamespace(**fields)
+
+
+def _exact_boundary_member_claim(walls, *, unresolved=(), raw=("raw-1",)):
+    claim = _make_claim(sha="a" * 64, walls=walls, room_bounding_ids=raw,
+                        unresolved_walls=unresolved)
+    claim.canonical_rooms[0].decision_scope_id = "scope-1"
+    return claim
+
+
+def test_exact_boundary_member_recovers_existing_finished_wall_address():
+    claim = _exact_boundary_member_claim((_exact_boundary_member_wall(),))
+    traces = build_live_floor_finish_area_source_traces(
+        claim, workspace_id=1, project_id="proj_synth")
+    assert "floor-finish-q1" in traces
+    assert claim.canonical_rooms[0].bounding_wall_ids == ("raw-1",)
+    assert claim.canonical_floors[0].metric_area_m2 == 8.64
+
+
+@pytest.mark.parametrize("override", [
+    {"document_id": "foreign"},
+    {"revision_id": "foreign"},
+    {"source_sha256": "b" * 64},
+    {"snapshot_id": "foreign"},
+    {"page_id": "2"},
+    {"decision_scope_id": "foreign"},
+    {"physical_identity_resolved": False},
+    {"physical_wall_id": None},
+    {"role": "external_wall"},
+    {"whole_wall_role_record_id": None},
+    {"plan_members": ()},
+    {"member_wall_candidate_ids": ("different-member",)},
+])
+def test_boundary_member_requires_exact_source_and_existing_face_authority(override):
+    claim = _exact_boundary_member_claim((_exact_boundary_member_wall(**override),))
+    with pytest.raises(FloorFinishBoundingWallAuthorityIncompleteError) as exc:
+        build_live_floor_finish_area_source_traces(claim, workspace_id=1, project_id="proj_synth")
+    assert exc.value.missing_bounding_wall_ids == ("raw-1",)
+
+
+@pytest.mark.parametrize("unresolved,duplicate", [(("raw-1",), False), ((), True)])
+def test_boundary_member_rejects_unresolved_or_competing_owners(unresolved, duplicate):
+    walls = (_exact_boundary_member_wall(),)
+    if duplicate:
+        walls += (_exact_boundary_member_wall(canonical_wall_id="canonical-2"),)
+    claim = _exact_boundary_member_claim(walls, unresolved=unresolved)
+    with pytest.raises(FloorFinishBoundingWallAuthorityIncompleteError):
+        build_live_floor_finish_area_source_traces(claim, workspace_id=1, project_id="proj_synth")
+
+
+def test_boundary_member_recovery_does_not_fill_missing_edges():
+    claim = _exact_boundary_member_claim((_exact_boundary_member_wall(),),
+                                          raw=("raw-1", "raw-2"))
+    with pytest.raises(FloorFinishBoundingWallAuthorityIncompleteError) as exc:
+        build_live_floor_finish_area_source_traces(claim, workspace_id=1, project_id="proj_synth")
+    assert exc.value.missing_bounding_wall_ids == ("raw-2",)

@@ -602,3 +602,38 @@ def test_incomplete_terminal_sample_waits_briefly_for_confirmed_exit(tmp_path, m
     assert usage["peak_private_kb"] == 2048
     assert usage["min_system_free_commit_kb"] == 4096
     assert killed == ([worker] if terminal_code is None else [])
+
+
+@pytest.mark.parametrize("terminal_exit", [0, 7, None])
+def test_memory_sample_terminal_wait_preserves_fail_closed_policy(tmp_path, monkeypatch, terminal_exit):
+    class Worker:
+        pid = 123
+        waits = []
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout):
+            self.waits.append(timeout)
+            if timeout <= 0.05 and terminal_exit is not None:
+                return terminal_exit
+            raise subprocess.TimeoutExpired("worker", timeout)
+
+    worker = Worker()
+    samples = iter([(2048, 2048, 4096), (0, 0, None)])
+    killed = []
+    monkeypatch.setattr(launcher.subprocess, "Popen", lambda *a, **kw: worker)
+    monkeypatch.setattr(launcher, "sample_memory_kb", lambda pid: next(samples))
+    monkeypatch.setattr(launcher, "kill_tree", killed.append)
+    rc, status, usage = launcher.run_logged(
+        ["worker"], tmp_path, tmp_path / "terminal-race.log",
+        poll_s=0.3, max_private_mb=4, min_free_commit_mb=1,
+    )
+    assert worker.waits == [0.3, 0.3, 0.05]
+    assert usage["peak_private_kb"] == 2048
+    if terminal_exit is None:
+        assert (rc, status) == (None, "MEMORY_SAMPLING_UNAVAILABLE")
+        assert killed == [worker]
+    else:
+        assert (rc, status) == (terminal_exit, "COMPLETED" if terminal_exit == 0 else "PROCESS_FAILED")
+        assert not killed

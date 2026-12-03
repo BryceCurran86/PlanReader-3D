@@ -271,3 +271,15 @@ def test_the_collector_passes_the_switch_to_the_room_composer_only_when_named(tm
     assert all(r.canonical_bounding_wall_ids == () for r in off.canonical_rooms)
     assert off.canonical_rooms and all(r.canonical_bounding_wall_ids for r in on.canonical_rooms)
     assert on.quantity_m2 == off.quantity_m2 and on.reason_codes == off.reason_codes
+
+
+@pytest.mark.parametrize("duplicate_side", ["page", "viewport"])
+def test_duplicate_candidate_address_across_distinct_signatures_is_not_linked(duplicate_side):
+    page = [_record("p1"), _record("p2", lines=("obs-2",)), _record("p3", lines=("obs-3",))]
+    view = [_record("v1"), _record("v2", lines=("obs-2",)), _record("v3", lines=("obs-3",))]
+    if duplicate_side == "page":
+        page[1] = _record("p1", lines=("obs-2",))
+    else:
+        view[1] = _record("v1", lines=("obs-2",))
+    assert _links(page, view) == {"v3": "p3"}
+    assert _links(list(reversed(page)), list(reversed(view))) == {"v3": "p3"}

@@ -378,7 +378,7 @@ def run_logged(
                             # Confirm termination in a bounded interval; never
                             # accept a still-running worker with missing evidence.
                             try:
-                                rc = proc.wait(timeout=0.05)
+                                rc = proc.wait(timeout=min(0.05, max(0.0, timeout_s - elapsed)))
                             except subprocess.TimeoutExpired:
                                 pass
                         if rc is None:

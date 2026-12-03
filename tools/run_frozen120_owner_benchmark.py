@@ -210,7 +210,7 @@ def _publish_project_evidence(role_dir: Path, sealed_path: Path, customer_path: 
             stage.unlink(missing_ok=True)
 
 
-def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min: int) -> tuple[dict, dict]:
+def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min: int, *, viewport_wall_identity_links: bool = False) -> tuple[dict, dict]:
     """Run one isolated project; never publish benchmark evidence from a worker."""
     from tools.gpt3_owner_all_source_role_handoff import produce_all_source_roles
 
@@ -222,6 +222,7 @@ def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min
             project_id=project, source_dir=source_dir, output_dir=role_dir,
             timeout_min=timeout_min, record_native_source_input_coverage=True,
             source_native_finish_text_shadow=True, source_role_abstention_receipts=True,
+            **({"viewport_wall_identity_links": True} if viewport_wall_identity_links else {}),
         )
         outcome = {"project_id": project, "status": status["status"]}
         # Only carry the verified publication flags across the process boundary.
@@ -244,8 +245,14 @@ def run_benchmark(
     check_execution: Callable[[], None] | None = None,
     project_workers: int = 1,
     app_identity: str | None = None,
+    viewport_wall_identity_links: bool = False,
 ) -> int:
     """Run independent projects in a bounded worker pool, or re-score existing evidence."""
+    if type(viewport_wall_identity_links) is not bool:
+        raise ValueError("viewport_wall_identity_links must be an explicit boolean")
+    if viewport_wall_identity_links and saved_run_dir is not None:
+        raise ValueError("viewport wall identity links require fresh extraction")
+    worker_options = {"viewport_wall_identity_links": True} if viewport_wall_identity_links else {}
     if type(project_workers) is not int or project_workers not in (1, 2):
         raise ValueError("project_workers must be 1 or 2")
     if saved_run_dir is not None and project_workers != 1:
@@ -296,6 +303,7 @@ def run_benchmark(
                 jobs[project] = executor.submit(
                     _produce_project, project, source_dir,
                     output_dir / "production" / project, timeout_min,
+                    **worker_options,
                 )
         for project in PROJECTS:
             if check_execution is not None:
@@ -303,7 +311,7 @@ def run_benchmark(
             role_dir = output_dir / "production" / project
             outcome, status = (
                 jobs[project].result() if executor is not None
-                else _produce_project(project, source_dir, role_dir, timeout_min)
+                else _produce_project(project, source_dir, role_dir, timeout_min, **worker_options)
             )
             if check_execution is not None:
                 check_execution()
@@ -353,7 +361,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="Independent project processes (default 1; 2 needs sufficient RAM)")
     parser.add_argument("--saved-run-dir", type=Path,
                         help="Verify and re-score an existing sealed/customer run without extracting PDFs")
+    parser.add_argument("--viewport-wall-identity-links", action="store_true",
+                        help="Test exact source-owned viewport-to-page wall links")
     args = parser.parse_args(argv)
+    if args.viewport_wall_identity_links and (args.check_only or args.saved_run_dir is not None):
+        parser.error("--viewport-wall-identity-links requires fresh extraction")
     if args.timeout_min < 1:
         parser.error("--timeout-min must be positive")
     if args.project_workers != 1 and (args.check_only or args.saved_run_dir is not None):
@@ -402,6 +414,7 @@ def main(argv: list[str] | None = None) -> int:
             output_dir=output_dir, timeout_min=args.timeout_min,
             check_execution=check_execution, app_identity=expected_head,
             project_workers=args.project_workers,
+            **({"viewport_wall_identity_links": True} if args.viewport_wall_identity_links else {}),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"Local benchmark could not run ({type(exc).__name__}).\n")

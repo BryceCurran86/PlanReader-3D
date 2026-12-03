@@ -288,7 +288,13 @@ def _viewport_to_page_wall_candidate_ids(page_scope, viewport_scope) -> dict[str
 
     def unique_by_signature(records) -> dict:
         by_signature: dict = {}
+        # A candidate address must be unique across the entire scope, not
+        # merely within one path signature. Otherwise a conflicting record
+        # can overwrite its link even when each signature is unique.
+        candidate_counts = Counter(record.wall_candidate_id for record in records)
         for record in records:
+            if candidate_counts[record.wall_candidate_id] != 1:
+                continue
             identity = record.physical_identity
             if (
                 identity is None

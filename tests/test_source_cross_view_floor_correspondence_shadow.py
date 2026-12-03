@@ -1035,3 +1035,40 @@ def test_floor_and_ceiling_registry_duplicate_key_sanitized_reason_code_privacy(
     assert "dim1-secret" not in err_ceil
     assert "secret-rec-key" not in err_ceil
     assert snap not in err_ceil
+
+
+@pytest.mark.parametrize("orientation", ["rot90", "rot180", "rot270", "mirror_x", "mirror_y", "transpose", "anti_transpose"])
+@pytest.mark.parametrize("box", [(20, 40, 140, 240), (-40, -20, 220, 100)])
+def test_oriented_wall_side_diagnostic_preserves_opening_and_authority(orientation, box):
+    from pb_source_cross_view_floor_correspondence_shadow import D4
+
+    a, b, c, d = D4[orientation]
+    dx, dy = 500.0, -300.0
+    x0, y0, x1, y1 = box
+    source = room(*box, gaps=(("y0", x0 + 20, x0 + 50),))
+
+    def transform(s):
+        x, y, xx, yy = (s[k] for k in ("x1", "y1", "x2", "y2"))
+        return seg(a*x+b*y+dx, c*x+d*y+dy,
+                   a*xx+b*yy+dx, c*xx+d*yy+dy)
+
+    def evaluate(segments):
+        return box_correspondence(
+            box, lines_support=build_lines(source),
+            lines_target=build_lines([transform(s) for s in segments]),
+            orientation=orientation, translation=(dx, dy),
+        )
+
+    result = evaluate(source)
+    assert result["wall_bounded_on_both_sheets"]
+    assert result["side_kinds"]["y0"] == "with_openings"
+    assert all(s["oriented_covered_interval_iou"] == pytest.approx(1)
+               for s in result["sides"].values())
+    # Diagnostic improvement does not bypass the existing identity-only gate.
+    assert not result["wall_evidence_identical_on_both_sheets"]
+    assert all(s["covered_interval_iou"] is None for s in result["sides"].values())
+
+    missing = [s for s in source if not (s["x1"] == s["x2"] == x0)]
+    negative = evaluate(missing)
+    assert negative["side_kinds"]["x0"] == "not_wall"
+    assert not negative["wall_bounded_on_both_sheets"]

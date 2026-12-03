@@ -63,10 +63,21 @@ class SourceWallJointPaint:
         }
 
 
-def _scope(row: Any) -> str:
+def _scope(row: Any) -> str | None:
+    """Return a unique declared source viewport; malformed ownership abstains."""
     if not isinstance(row, Mapping):
-        return ""
-    return str(row.get("viewport_id") or row.get("source_viewport_id") or "").strip()
+        return None
+    scopes = set()
+    for field in ("viewport_id", "source_viewport_id"):
+        value = row.get(field)
+        if value is None or (type(value) is str and value == ""):
+            continue
+        if type(value) is not str or not value.strip() or value != value.strip():
+            return None
+        scopes.add(value)
+    if len(scopes) > 1:
+        return None
+    return next(iter(scopes)) if scopes else ""
 
 
 def _on_line(side: _Side, point: tuple[float, float]) -> bool:
@@ -190,6 +201,8 @@ def _bar_scope(bar: Any, source_drawings: Sequence[Mapping[str, Any] | object]) 
         if type(index) is not int or not (0 <= index < len(source_drawings)):
             return None
         scope = _scope(source_drawings[index])
+        if scope is None:
+            return None
         if scope:
             scopes.add(scope)
     if len(scopes) > 1:
@@ -252,7 +265,13 @@ def detect_source_wall_joint_paint(
             and _opaque(row)
         ):
             continue
+        # The emitted receipt carries only an exterior outline: admitting a
+        # holed polygon would silently fill unpainted native source geometry.
+        if polygon.interiors:
+            continue
         row_scope = _scope(row)
+        if row_scope is None:
+            continue
         if row_scope:
             # A joint declaring a viewport evaluates contact strictly against
             # wall bars in that same viewport; overlapping foreign viewports
