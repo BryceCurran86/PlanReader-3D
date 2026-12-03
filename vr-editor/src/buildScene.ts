@@ -20,7 +20,7 @@ import {nominalWallConnections,nominalCeilingFraming} from "./constructionFrameV
 import {fineTrimMesh} from "./fineConstructionTrim.ts";
 import type {WallCornerJoins} from "./wallCornerJoin.ts";
 import {MENU_ATLAS_SIZE,menuAtlasScale} from "./menuAtlas.ts";
-import {openingFrameVisual,nominalDoorSlab,windowDetailVisual} from "./openingFinishVisual.ts";
+import {openingFrameVisual,nominalDoorSlab,windowDetailVisual,openingTrimVisual} from "./openingFinishVisual.ts";
 import {doorJunctionDetails} from "./doorJunctionDetails.ts";
 import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
 import {physicalUV} from "./materialDetail.ts";
@@ -148,6 +148,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
     surface(opening.offsetM, right, 0, opening.sillHeightM);
     surface(opening.offsetM, right, opening.sillHeightM + opening.heightM, wall.heightM);
     const frame=openingFrameVisual(wall,opening);if(frame)group.add(frame);
+    group.add(...openingTrimVisual(wall,opening));
     const points = openingOutline(wall, opening);
     const openingGuide=new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),new THREE.LineBasicMaterial({ color: 0xf5d9ad }));openingGuide.userData.draftGuide=true;group.add(openingGuide);
     if(opening.openingKind==="window"){

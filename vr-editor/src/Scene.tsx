@@ -36,7 +36,7 @@ import { roofEdges } from "./roofComponents";
 import { CATALOGUE_DRAG_TYPE, OPENING_DRAG_TYPE, CONSTRUCTION_STAGES, isLiningStage } from "./constructionStages";
 import {setLiningAppearance,LINING_BOARDS,makeShellCeilingLining} from "./constructionLiningVisual";
 import {nominalShellFraming} from "./constructionFrameVisual";
-import {roofPresentationParts,roofSkinAndGables,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions} from "./roofPresentation";
+import {roofPresentationParts,roofSkinAndGables,roofFaceComponents,gableComponents,roofComponentMaterial,setRoofComponentMaterial,adjustRoofDimension,adjustRoofFacePitch,moveVerandahPost,roofComponentKey,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions} from "./roofPresentation";
 import {junctionBackingMesh} from "./constructionJunctionVisual";
 import {wallCornerJoins} from "./wallCornerJoin";
 import {corniceContactRuns,corniceMesh} from "./fineConstructionTrim";
@@ -457,6 +457,44 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     let multiSelect=false;
     let wallLock:WallAim|null=null;let hoveredSourceId:string|null=null;
     const selectedGroup=new Set<string>();
+    const roofGroup=new Map<string,FinishContext>();
+    const fixtureGroup=new Set<string>();
+    const doorGroup=new Map<string,{proposalId:string;openingId:string}>();
+    function doorIds(){return [...doorGroup.values()].filter(d=>build.current.buildState.walls.some(w=>w.proposalId===d.proposalId&&w.scopeKey===sceneScope&&w.levelId===build.current.buildLevel&&w.openings.some(o=>o.openingId===d.openingId&&o.openingKind==="door")));}
+    function toggleDoorGroup(context:FinishContext){
+      if(context.hit.target!=="opening")return false;
+      try{
+        const id=context.component?.id??context.hit.hostId;
+        const prefix=id.startsWith("opening-component:")?"opening-component:":id.startsWith("opening:")?"opening:":"";
+        if(!prefix)return false;
+        const [proposalId,openingId]=JSON.parse(id.slice(prefix.length));
+        if(!build.current.buildState.walls.some(w=>w.proposalId===proposalId&&w.scopeKey===sceneScope&&w.levelId===build.current.buildLevel&&w.openings.some(o=>o.openingId===openingId&&o.openingKind==="door")))return false;
+        if(roofGroup.size||fixtureGroup.size||selectedGroup.size){reportTool("Clear other component selections first.");return true;}
+        const key=JSON.stringify([proposalId,openingId]);if(doorGroup.has(key))doorGroup.delete(key);else doorGroup.set(key,{proposalId,openingId});
+        cachedMenu=null;lastMenuLayoutTime=-Infinity;reportTool(doorIds().length+" doors selected.");return true;
+      }catch{return false;}
+    }
+    function fixtureIds(){return itemControls.current.items.filter(p=>fixtureGroup.has(p.id)&&canEditFloorFixture(p)).map(p=>p.id);}
+    function toggleFixtureGroup(context:FinishContext){const p=context.entry;if(!p||!canEditFloorFixture(p))return false;if(roofGroup.size||selectedGroup.size||doorGroup.size){reportTool("Clear other component selections first.");return true;}if(fixtureGroup.has(p.id))fixtureGroup.delete(p.id);else fixtureGroup.add(p.id);cachedMenu=null;lastMenuLayoutTime=-Infinity;reportTool(fixtureIds().length+" fittings selected.");return true;}
+    function roofGroupContext():FinishContext|null{
+      for(const [id,context] of roofGroup){
+        if(shellFloorHosts.some(h=>h.id===id&&h.mesh.visible))return context;
+        roofGroup.delete(id);
+      }
+      return null;
+    }
+    function toggleRoofGroup(context:FinishContext):boolean{
+      const id=context.component?.id;
+      if(fixtureGroup.size||doorGroup.size)return false;
+      if(!id||!roofPartOptions(id)||!shellFloorHosts.some(h=>h.id===id&&h.mesh.visible))return false;
+      selectedGroup.clear();
+      const existing=roofGroupContext();
+      if(existing&&roofPartOptions(existing.component!.id)!==roofPartOptions(id)){
+        reportTool("Select matching component types, or clear selection first.");return true;
+      }
+      if(roofGroup.has(id))roofGroup.delete(id);else roofGroup.set(id,context);
+      cachedMenu=null;lastMenuLayoutTime=-Infinity;reportTool(roofGroup.size+" roof components selected.");return true;
+    }
     function groupIds(){return build.current.buildState.walls.filter(w=>w.scopeKey===sceneScope&&w.levelId===build.current.buildLevel&&selectedGroup.has(w.proposalId)).map(w=>w.proposalId);}
     function groupPaintContext():FinishContext|null{
       const ids=new Set(groupIds());
@@ -496,7 +534,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         const right=inputSources.findIndex(source=>source?.handedness==="right"&&source.targetRayMode==="tracked-pointer");
         if(contextual&&right>=0&&interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled){
           syncItems();aimController(controllers[right]);finishContext=itemView.contextAt(raycaster,topEditing()?60:4);
-          if(multiSelect)finishContext=groupPaintContext();
+          if(multiSelect)finishContext=roofGroupContext()??groupPaintContext();
           if(finishContext)finishGroup=multiSelect&&groupIds().length?"paint":initialFinishGroup(finishContext);
           else{closeTools();reportTool("Aim at a wall, floor, door or fitting, then squeeze right grip.");return;}
         }
@@ -591,7 +629,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           compact: compactMenu, openingTools, openingIndex, numeric: numberPad,
           canTeleport:teleportSettings.current.teleportAvailable,
           teleport:teleportSettings.current.teleportMode,overview:overviewOpen,
-          elevatedView:!!elevatedReturn,walkSpeed,objectGrid,ghost:ghostMode,night:visualSettings.current.mood==="night",previewLights:visualSettings.current.previewLights,...gestures.current.settings,multiSelect,selectedCount:groupIds().length,
+          elevatedView:!!elevatedReturn,walkSpeed,objectGrid,ghost:ghostMode,night:visualSettings.current.mood==="night",previewLights:visualSettings.current.previewLights,...gestures.current.settings,multiSelect,selectedCount:groupIds().length,roofSelectedCount:roofGroup.size,fixtureGroupIds:fixtureIds(),doorGroup:doorIds(),
           budget:liveBudget.current.summary,budgetOpen,budgetPage,
           wallProfilesOpen,nextWallAssembly:build.current.buildSizes.wallAssembly,dimensions,allDimensions:construction.current.allDimensions,
           radial,layersOpen,layers:construction.current.layers,liningBoard:construction.current.liningBoard,liningHidden:!!selectedDraftId&&inspectedWall===selectedDraftId,
@@ -623,11 +661,13 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       }
       if(choice.area==="cabinet-page"){cabinetPage=choice.page;return;}
       if(choice.area==="opening-component"){
+        if(multiSelect&&doorGroup.size){const doors=doorIds();if(doors.length!==doorGroup.size)return;if(choice.operation){operateDoorGroup(doors,choice.operation==="open");return;}if(choice.resize){build.current.onBuildAction({kind:"group-door-resize",doors,...choice.resize});return;}build.current.onBuildAction({kind:"group-door-finish",doors,frameColor:choice.frameColor,finish:choice.hardware});return;}
         const id=finishContext?.component?.id;if(!id?.startsWith("opening-component:"))return;
         try{
           const [proposalId,openingId,part]=JSON.parse(id.slice("opening-component:".length));
           if(typeof proposalId!=="string"||typeof openingId!=="string")return;
           if(part==="hardware"&&choice.hardware)build.current.onBuildAction({kind:"set-door-hardware",proposalId,openingId,finish:choice.hardware});
+          else if((part==="jamb-left"||part==="jamb-right"||part==="architrave-left"||part==="architrave-right")&&choice.frameColor!==undefined)build.current.onBuildAction({kind:"set-opening-trim",proposalId,openingId,part,color:choice.frameColor});
           else if(part==="frame"&&choice.frameColor!==undefined)build.current.onBuildAction({kind:"set-opening-finish",proposalId,openingId,frameColor:choice.frameColor});
           else if(part==="glass"&&choice.glassFinish)build.current.onBuildAction({kind:"set-opening-finish",proposalId,openingId,glassFinish:choice.glassFinish});
         }catch{/* ignore invalid component identity */}
@@ -637,8 +677,16 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         const current=construction.current.shellSettings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS;
         const part=finishContext?.component&&roofPartOptions(finishContext.component.id);if(!part)return;
         if(choice.roof){construction.current.onShellSettings({...current,roof:choice.roof});closeTools();return;}
-        if(choice.pitch!==undefined){construction.current.onShellSettings({...current,pitchDeg:Math.max(5,Math.min(60,current.pitchDeg+choice.pitch))});return;}
-        const next=choice.field&&choice.delta!==undefined?{...options,[choice.field]:Math.round((options[choice.field]+choice.delta)*1000)/1000}:choice.material&&choice.color!==undefined?{...options,materials:{...options.materials,[part]:{material:choice.material,color:choice.color}}}:options;
+        if(choice.pitch!==undefined){if(multiSelect&&roofGroup.size){reportTool("Select one roof face for pitch changes.");return;}const id=finishContext!.component!.id;if(part==="roof"&&roofComponentKey(id)){construction.current.onShellSettings({...current,roofOptions:adjustRoofFacePitch(options,id,current.pitchDeg,choice.pitch)});}else construction.current.onShellSettings({...current,pitchDeg:Math.max(5,Math.min(60,current.pitchDeg+choice.pitch))});return;}
+        if(choice.postMove!==undefined&&construction.current.shell){if(multiSelect&&roofGroup.size){reportTool("Select one post for movement.");return;}construction.current.onShellSettings({...current,roofOptions:moveVerandahPost(construction.current.shell,options,finishContext!.component!.id,choice.postMove)});return;}
+        const ids=multiSelect&&roofGroup.size?[...roofGroup.keys()].filter(id=>shellFloorHosts.some(h=>h.id===id&&h.mesh.visible)&&roofPartOptions(id)===part):[finishContext!.component!.id];
+        if(!ids.length)return;
+        let next=options;
+        for(const id of ids){
+          const changed=choice.field&&choice.delta!==undefined?adjustRoofDimension(next,id,choice.field,choice.delta):choice.material&&choice.color!==undefined?setRoofComponentMaterial(next,id,choice.material,choice.color):next;
+          if(changed===next&&choice.field){reportTool("Group adjustment rejected: component limit reached.");return;}
+          next=changed;
+        }
         if(validRoofOptions(next))construction.current.onShellSettings({...current,roofOptions:next});return;
       }
       if(choice.area==="context-edit"){
@@ -682,6 +730,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       }
       if(choice.area==="slab"){if(choice.mm===undefined){slabTools=!slabTools;return;}construction.current.onSlab(choice.mm);return;}
       if(choice.area==="footprint-size"){const b=resize.current.box;if(!b||!resize.current.enabled)return;resize.current.onResize(resizeFromDimensions(b,footprintWidth(b)+(choice.axis==="x"?choice.delta:0),footprintDepth(b)+(choice.axis==="z"?choice.delta:0),"centre"));return;}
+      if(choice.area==="items"&&choice.action.kind==="edit-fixture-group"){if(multiSelect&&choice.action.ids.length===fixtureIds().length&&choice.action.ids.every(id=>fixtureGroup.has(id)))itemControls.current.onAction(choice.action);return;}
       if(choice.area==="items"&&choice.action.kind==="edit-fixture"){
         const live=finishContext&&refreshFinishContext(finishContext,itemControls.current.items);
         if(!live?.entry||live.entry.id!==choice.action.id){closeTools();reportTool("Select a current fitting first.");return;}
@@ -841,7 +890,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         }
         if(choice.action==="multi-select"){
           if(resize.current.enabled||resize.current.projection)return;
-          multiSelect=!multiSelect;selectedGroup.clear();
+          multiSelect=!multiSelect;selectedGroup.clear();roofGroup.clear();fixtureGroup.clear();doorGroup.clear();
           if(multiSelect&&selectedDraftId)selectedGroup.add(selectedDraftId);
           selectedDraftId=null;openingTools=false;numberPad=null;deleteArmed=false;
           if(multiSelect){build.current.onBuildAction({kind:"done"});select(null);}
@@ -849,8 +898,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         }
         if(choice.action==="group-paint"){
           if(!multiSelect||resize.current.enabled||resize.current.projection)return;
-          const context=groupPaintContext();if(!context){reportTool("Select at least one current wall.");return;}
-          finishContext=context;finishGroup="paint";finishPage=0;cabinetPage="home";return;
+          const context=roofGroupContext()??groupPaintContext();if(!context){reportTool("Select at least one current component.");return;}
+          finishContext=context;finishGroup=roofGroup.size?null:"paint";finishPage=0;cabinetPage="home";return;
         }
         if(choice.action==="clear-group"){deselectScene();interaction.current.onDone();return;}
         if (choice.action === "grid") snapGrid = nextStep(snapGrid);
@@ -899,7 +948,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           const levels=["all",...interaction.current.levels];
           const index=levels.indexOf(interaction.current.level);
           interaction.current.onLevel(levels[(index+1)%levels.length]);
-          selectedDraftId=null;selectedGroup.clear();multiSelect=false;openingTools=false;numberPad=null;
+          selectedDraftId=null;selectedGroup.clear();roofGroup.clear();fixtureGroup.clear();doorGroup.clear();multiSelect=false;openingTools=false;numberPad=null;
         }
         if (choice.action === "openings") {
           openingTools=!openingTools;angleTools=false;openingIndex=0;numberPad=null;radial=!openingTools;
@@ -1151,17 +1200,26 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         for(const child of [...shellGroup.children]){shellGroup.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
         for(const surface of next?.surfaces??[]){
           const split=surface.kind==="roof"?roofSkinAndGables(surface.vertices):null;
-          const profiled=surface.kind==="roof"&&(!roofOptions.materials.roof||roofOptions.materials.roof.material==="steel")?corrugatedRoofGeometry(split?.skin??surface.vertices):null;
-          const geometry=profiled??new THREE.BufferGeometry();if(!profiled){geometry.setAttribute("position",new THREE.Float32BufferAttribute((split?.skin??surface.vertices).flat(),3));geometry.computeVertexNormals();}
-          if(split?.gables.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(split.gables.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofOptions.materials.gable?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);registerShellComponent(m,next!.levelId+":gable","Gable ends");}
-          const material=new THREE.MeshStandardMaterial({color:surface.kind==="floor"?0xb4b1a8:surface.kind==="roof"?(roofOptions.materials.roof?.color??0x687783):0xf4f0e6,roughness:.85,side:THREE.DoubleSide});
-          const tiledRoof=surface.kind==="roof"&&roofOptions.materials.roof?.material==="tile";
-          physicalUV(geometry,surface.kind==="roof"?(tiledRoof?.30:.076):.5,surface.kind==="roof"?(tiledRoof?.33:1.4):.5);
+          if(surface.kind==="roof"&&next&&split){
+          if(split?.gables.length)for(const component of gableComponents(split.gables)){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);registerShellComponent(m,next!.levelId+":"+component.id,"Gable end "+(component.id.split("@")[1]??""));}
+            for(const face of roofFaceComponents(split.skin)){
+              const finish=roofComponentMaterial(roofOptions,face.id),tiled=finish?.material==="tile";
+              const profiled=!finish||finish.material==="steel"?corrugatedRoofGeometry(face.vertices):null;
+              const geometry=profiled??new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(face.vertices.flat(),3));if(!profiled)geometry.computeVertexNormals();
+              physicalUV(geometry,tiled?.30:.076,tiled?.33:1.4);
+              const maps=details.get(tiled?"roof-tile":"roof");
+              const material=new THREE.MeshStandardMaterial({color:finish?.color??0x687783,side:THREE.DoubleSide,map:maps.map,bumpMap:maps.bumpMap,bumpScale:tiled?.008:profiled?.0005:.004,roughness:tiled?.9:.48,metalness:tiled?0:.25});
+              const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);
+              registerShellComponent(mesh,next.levelId+":"+face.id,"Roof face "+(face.id.split("@")[1]??""));
+            }
+            continue;
+          }
+          const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(surface.vertices.flat(),3));geometry.computeVertexNormals();
+          const material=new THREE.MeshStandardMaterial({color:surface.kind==="floor"?0xb4b1a8:0xf4f0e6,roughness:.85,side:THREE.DoubleSide});
+          physicalUV(geometry,.5,.5);
           if(surface.kind==="floor"){const maps=details.get("concrete");material.color.setHex(0xc8c5bc);material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.0015;material.roughness=.87;material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;}
-          if(surface.kind==="roof"){const maps=details.get(tiledRoof?"roof-tile":"roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=tiledRoof?.008:profiled?.0005:.004;material.roughness=tiledRoof?.9:.48;material.metalness=roofOptions.materials.roof?.material==="tile"?0:.25;}
           if(surface.kind==="ceiling"){const maps=details.get("plaster");material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;material.normalScale.set(.15,.15);material.roughness=.86;}
           const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind=surface.kind;mesh.receiveShadow=true;mesh.castShadow=surface.kind!=="floor";shellGroup.add(mesh);
-          if(next&&surface.kind==="roof")registerShellComponent(mesh,next.levelId+":roof","Roof surface");
           if(next&&surface.kind==="ceiling")registerShellComponent(mesh,next.levelId+":ceiling","Ceiling","ceiling");
           if(surface.kind==="floor"&&next){const vertices=surface.vertices.flatMap((_,i)=>i%3===0&&surface.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?surface.vertices.slice(i,i+3):[]);if(vertices.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();const host=new THREE.Mesh(g,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));host.userData.surfaceKind="floor";shellGroup.add(host);shellFloorHosts.push({id:localFloorHostId(next.levelId),target:"floor",mesh:host});for(const c of regions.filter(c=>c.levelId===next.levelId)){const room=roomFloorVertices(vertices,c);if(!room.length)continue;const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(room.flat(),3));geometry.computeVertexNormals();const region=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));region.userData.surfaceKind="floor";shellGroup.add(region);shellFloorHosts.push({id:roomFloorHostId(c.proposalId),target:"floor",mesh:region});}}}
           if(surface.kind==="ceiling"){const lining=makeShellCeilingLining(surface.vertices);if(lining)shellGroup.add(lining); }
@@ -1169,14 +1227,14 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         if(next){
           for(const accessory of nominalShellFraming(next).children.slice())shellGroup.add(accessory);
           for(const part of roofPresentationParts(next,roofOptions)){
-            const selectedMaterial=(roofOptions.materials[part.kind]??roofOptions.materials.roof)?.material;
+            const selectedMaterial=(roofComponentMaterial(roofOptions,part.id)??roofOptions.materials.roof)?.material;
             const profiled=part.kind==="skin"&&(!selectedMaterial||selectedMaterial==="steel")?corrugatedRoofGeometry(part.vertices):null;
             const g=profiled??new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(part.vertices.flat(),3));if(!profiled)g.computeVertexNormals();
-            physicalUV(g,.3,1.4);const material=new THREE.MeshStandardMaterial({color:roofOptions.materials[part.kind]?.color??(part.kind==="skin"?0x687783:part.kind==="soffit"?0xe5e1d7:0x4c575c),roughness:part.kind==="soffit"?.88:.62,metalness:part.kind==="gutter"?.35:.05,side:THREE.DoubleSide});
-            const choice=roofOptions.materials[part.kind];if(choice){material.roughness=choice.material==="timber"||choice.material==="tile"?.88:.45;material.metalness=choice.material==="steel"||choice.material==="aluminium"?.45:0;}
+            physicalUV(g,.3,1.4);const material=new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,part.id)?.color??(part.kind==="skin"?0x687783:part.kind==="soffit"?0xe5e1d7:0x4c575c),roughness:part.kind==="soffit"?.88:.62,metalness:part.kind==="gutter"?.35:.05,side:THREE.DoubleSide});
+            const choice=roofComponentMaterial(roofOptions,part.id);if(choice){material.roughness=choice.material==="timber"||choice.material==="tile"?.88:.45;material.metalness=choice.material==="steel"||choice.material==="aluminium"?.45:0;}
             if(part.kind==="skin"){const tiled=(choice??roofOptions.materials.roof)?.material==="tile";physicalUV(g,tiled?.30:.076,tiled?.33:1.4);const maps=details.get(tiled?"roof-tile":"roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=tiled?.008:profiled?.0005:.004;}
             if(part.kind==="soffit"){const maps=details.get("plaster");material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;material.normalScale.set(.12,.12);}
-            const mesh=new THREE.Mesh(g,material);mesh.name="Architectural roof "+part.kind;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);registerShellComponent(mesh,next.levelId+":"+part.kind,part.kind==="skin"?"Roof overhang":part.kind==="soffit"?"Soffit":part.kind==="fascia"?"Fascia":"Gutters");
+            const mesh=new THREE.Mesh(g,material);mesh.name="Architectural roof "+part.kind;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);registerShellComponent(mesh,next.levelId+":"+part.id,(part.kind==="skin"?"Roof overhang":part.kind==="soffit"?"Soffit":part.kind==="fascia"?"Fascia":part.kind==="downpipe"?"Downpipe":part.kind==="ridge"?"Ridge capping":part.kind==="bargeboard"?"Bargeboard":part.kind==="flashing"?"Flashing":part.kind==="verandah-post"?"Verandah post":part.kind==="verandah-beam"?"Verandah beam":part.kind==="verandah-roof"?"Verandah roof":part.kind==="verandah-base"?"Post base plate":part.kind==="verandah-cap"?"Post cap plate":"Gutter")+" · "+part.id.split("@")[1]);
           }
         }
       }
@@ -1494,10 +1552,21 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       if(blocked&&blocked.distance<hit.distance-.015)return false;
       return toggleLocalDoorLeaf(hit.object as THREE.Mesh);
     }
+    function operateDoorGroup(doors:readonly {proposalId:string;openingId:string}[],opening:boolean){
+      if(resize.current.projection||elevatedReturn)return;
+      const targets=doors.map(d=>{const group=wallAdditionLayer.children.find(g=>g.visible&&g.userData.proposalId===d.proposalId);return group?.children.find((p):p is THREE.Mesh=>p instanceof THREE.Mesh&&p.visible&&p.userData.catalogueDoorLeaf===d.openingId&&!!p.userData.localDoorMotion);});
+      if(targets.some(p=>!p)){reportTool("Group operation rejected: a selected door is not visible or operable.");return;}
+      for(const leaf of targets)setLocalDoorLeaf(leaf!,opening);
+      reportTool(doors.length+(opening?" doors opened.":" doors closed."));
+    }
     function toggleLocalDoorLeaf(leaf:THREE.Mesh){
       if(multiSelect||resize.current.projection||elevatedReturn||!leaf.parent||!leaf.userData.localDoorMotion)return false;
+      const opening=!openDoors.has(doorKey(leaf.parent.userData.proposalId,leaf.userData.catalogueDoorLeaf));
+      return setLocalDoorLeaf(leaf,opening);
+    }
+    function setLocalDoorLeaf(leaf:THREE.Mesh,opening:boolean){
+      if(!leaf.parent||!leaf.userData.localDoorMotion)return false;
       const key=doorKey(leaf.parent.userData.proposalId,leaf.userData.catalogueDoorLeaf);
-      const opening=!openDoors.has(key);
       for(const panel of leaf.parent.children){if(!(panel instanceof THREE.Mesh)||panel.userData.catalogueDoorLeaf!==leaf.userData.catalogueDoorLeaf||!panel.userData.localDoorMotion)continue;
       const motion=panel.userData.localDoorMotion as LocalDoorMotion;
       const pivot=new THREE.Vector3(...motion.pivot);
@@ -1513,6 +1582,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       return true;
     }
     function selectAtRay(pressedKey?:string|null) {
+      if(multiSelect){syncItems();const context=itemView.contextAt(raycaster,topEditing()?60:4);if(context&&(toggleDoorGroup(context)||toggleFixtureGroup(context)||toggleRoofGroup(context)))return;if(fixtureGroup.size||doorGroup.size)return;if(roofGroup.size){reportTool("Clear roof selection before selecting walls.");return;}}
       const {magnetic,magnetDistance} = gestures.current.settings;
       if(renderer.xr.isPresenting&&magnetic&&!resize.current.enabled){
         const target=pressedKey?visibleWallTargets().find(t=>t.key===pressedKey):null;
@@ -1678,7 +1748,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function leaveCanvas() { hoveringCanvas = false; }
     function deselectScene(notifyParent=true){
       cancelPointer();for(let i=0;i<xrPress.length;i++){menuConsumed[i]=true;selectEnd(i);}
-      selectedGroup.clear();multiSelect=false;wallLock=null;hoveredDraftId=null;hoveredSourceId=null;activeGrip=null;
+      selectedGroup.clear();roofGroup.clear();fixtureGroup.clear();doorGroup.clear();multiSelect=false;wallLock=null;hoveredDraftId=null;hoveredSourceId=null;activeGrip=null;
       objectSelection=null;objectHandles.update(null);objectOutline.update(null);clearObjectDimension();
       if(notifyParent){updateDraftSelection(null);select(null);}
       else {selectedDraftId=directSelection.current.id;lastExternalDraft=selectedDraftId;}
@@ -1721,7 +1791,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         else reportTool(target.hint);
         return;
       }
-      if (!resize.current.enabled){syncItems();if(interaction.current.mode==="inspect"&&itemView.operateCabinet(raycaster,60)){reportTool("Cabinet front operated.");return;}const context=itemView.contextAt(raycaster,60);finishContext=context;finishGroup=context?initialFinishGroup(context):null;finishPage=0;cabinetPage="home";updateDraftSelection(null);selectAtRay();if(context?.component)reportTool("Selected "+context.component.label); }
+      if (!resize.current.enabled){syncItems();if(!multiSelect&&interaction.current.mode==="inspect"&&itemView.operateCabinet(raycaster,60)){reportTool("Cabinet front operated.");return;}const context=itemView.contextAt(raycaster,60);finishContext=context;finishGroup=context?initialFinishGroup(context):null;finishPage=0;cabinetPage="home";updateDraftSelection(null);selectAtRay();if(context?.component)reportTool("Selected "+context.component.label); }
     }
     function dragOver(event: DragEvent) {
       if (event.dataTransfer?.types.some(type => type === CATALOGUE_DRAG_TYPE || type === OPENING_DRAG_TYPE) &&
@@ -1948,7 +2018,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           const hit=raycaster.intersectObjects(pickables.filter(o=>o.visible&&o instanceof THREE.Mesh&&sourceVisible(o)&&displaySurface(construction.current.stage,o.userData.surfaceKind)),false)[0];
           if(!hit||hit.distance>=switchDistance-.02){visualSettings.current.onPreviewLights(!visualSettings.current.previewLights);reportTool("Local preview lights toggled (not electrical circuit wiring).");return;}
         }
-        syncItems();const component=itemView.contextAt(raycaster,topEditing()?60:4);if(component?.component&&!multiSelect){openSelectedContext(component);reportTool("Selected "+component.component.label+" · choose an editing option.");return;}
+        syncItems();const component=itemView.contextAt(raycaster,topEditing()?60:4);if(multiSelect&&component&&(toggleDoorGroup(component)||toggleFixtureGroup(component)||toggleRoofGroup(component)))return;if(multiSelect&&(fixtureGroup.size||doorGroup.size))return;if(component?.component&&!multiSelect){openSelectedContext(component);reportTool("Selected "+component.component.label+" · choose an editing option.");return;}
+        if(multiSelect){selectAtRay(press?.wallKey);return;}
         if(!itemView.operateCabinet(raycaster,topEditing()?60:4)&&!toggleAimedDoor()&&!inspectAimedSourceOpening())selectAtRay(press?.wallKey);return;
       }
       if(!renderer.xr.isPresenting){
@@ -2591,6 +2662,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         setBuildHint(item ? (itemPick?.hit ? "Click to place " + item.label + "." :
           itemPick?.reason ?? itemGuide(item)) : buildTarget?.hint ?? "");
       }
+      itemView.highlightGroup(multiSelect?fixtureIds():[],multiSelect?[...roofGroup.keys(),...doorIds().map(d=>openingHostId(d.proposalId,d.openingId))]:[]);
       // Local draft-only selection/hover highlight. No source mesh or priced
       // quantity is modified; original colours are restored when deselected.
       for (const group of wallAdditionLayer.children) {

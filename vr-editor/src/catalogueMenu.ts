@@ -8,8 +8,8 @@ import { CATALOGUE_GROUPS, ITEM_CATALOGUE, itemCanRotate } from "./itemCatalogue
 import type { CatalogueItem,CatalogueGroup } from "./itemCatalogue.ts";
 import {contextGroups,contextChoices,contextTitle,finishGroupLabel,localContextTarget} from "./contextFinishes.ts";
 import type {FinishContext} from "./contextFinishes.ts";
-import {DEFAULT_ROOF_OPTIONS,roofPartOptions} from "./roofPresentation.ts";
-import type {RoofMaterial} from "./roofPresentation.ts";
+import {DEFAULT_ROOF_OPTIONS,roofPartOptions,roofComponentMaterial,roofDimension,roofFacePitch} from "./roofPresentation.ts";
+import type {RoofMaterial,RoofDimension} from "./roofPresentation.ts";
 import type {ShellSettings} from "./connectedDraftShell.ts";
 import {canEditFloorFixture,cabinetOptions} from "./itemPlacement.ts";
 import type {ItemHit,FixtureEdit,Vector} from "./itemPlacement.ts";
@@ -26,6 +26,7 @@ import type {ConstructionLayer,LayerOverrides} from "./constructionLayers.ts";
 import type {LiningBoard} from "./constructionLiningVisual.ts";
 
 export type ItemAction =
+  | {kind:"edit-fixture-group";ids:string[];edit:import("./itemPlacement.ts").FixtureGroupEdit}
   | {kind:"edit-cabinet";id:string;patch:Partial<import("./itemPlacement.ts").CabinetOptions>}
   | { kind: "choose"; itemId: string }
   | { kind:"apply-finish";itemId:string;hit:ItemHit;replaceId?:string }
@@ -40,8 +41,8 @@ type BrowseAction = { kind: "toggle" } | { kind: "groups" } | { kind: "category"
 export type CabinetPage="home"|"dimensions"|"movement"|"fronts"|"finishes";
 export type MenuAction =
   | {area:"cabinet-page";page:CabinetPage}
-  | {area:"opening-component";frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted";hardware?:DoorHardwareFinish}
-  | {area:"roof-edit";roof?:ShellSettings["roof"];pitch?:number;field?:"overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM";delta?:number;material?:RoofMaterial;color?:number}
+  | {area:"opening-component";resize?:{field:"widthM"|"heightM";deltaMm:number};operation?:"open"|"close";frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted";hardware?:DoorHardwareFinish}
+  | {area:"roof-edit";postMove?:number;roof?:ShellSettings["roof"];pitch?:number;field?:RoofDimension;delta?:number;material?:RoofMaterial;color?:number}
   | {area:"context-edit";action:"wall"|"opening"|"move"|"stretch"|"slab"|"remove"|"install-door"|"install-window"|"split-wall"|"restore-surface"}
   | {area:"finish";action:"group"|"page"|"apply"|"back"|"close"|"hardware";group?:CatalogueGroup;step?:number;itemId?:string;hardware?:DoorHardwareFinish}
   | { area: "build"; action: BuildAction }
@@ -100,7 +101,7 @@ export type QuestMenuState = {
   compact?: boolean; openingTools?: boolean; openingIndex?: number;
   canTeleport?:boolean; teleport?:boolean; overview?:boolean;
   elevatedView?:boolean; walkSpeed?:number; dragGain?:number; objectGrid?:number; ghost?:boolean; night?:boolean; previewLights?:boolean;
-  multiSelect?:boolean; selectedCount?:number; magnetic?:boolean; magnetDistance?:number;
+  multiSelect?:boolean; selectedCount?:number; roofSelectedCount?:number; fixtureGroupIds?:string[]; doorGroup?:{proposalId:string;openingId:string}[]; magnetic?:boolean; magnetDistance?:number;
   wallProfilesOpen?:boolean; nextWallAssembly?:WallAssembly; dimensions?:boolean; allDimensions?:boolean;
   layers?:LayerOverrides; layersOpen?:boolean; radial?:boolean;
   liningBoard?:LiningBoard; liningHidden?:boolean;
@@ -151,11 +152,34 @@ export function buildMenuLayout(
     add("Restore starter house",484,100,440,70,{area:"starter-reset",action:"confirm"},{disabled:!quest.canResetStarter});
     return {buttons,title:"Restore the starter house?",width:936,height:245,note:"This resets the local house, finishes and site. Undo brings back your design."};
   }
+  if(quest?.multiSelect&&quest.doorGroup?.length){
+    const doors=quest.doorGroup;
+    const colors=[["White",0xeeeae0],["Charcoal",0x363a3d],["Timber tone",0xa67d52]] as const;
+    colors.forEach(([label,frameColor],i)=>add(label,24+i*300,88,288,64,{area:"opening-component",frameColor},{swatch:frameColor}));
+    (["chrome","matte-black","brushed-brass","brushed-nickel"] as const).forEach((hardware,i)=>add(hardware,24+(i%2)*460,172+Math.floor(i/2)*74,440,64,{area:"opening-component",hardware}));
+    (["widthM","heightM"] as const).forEach((field,j)=>[-50,50].forEach((deltaMm,i)=>add((field==="widthM"?"Width ":"Height ")+(deltaMm>0?"+50":"−50")+" mm",24+i*460,340+j*74,440,64,{area:"opening-component",resize:{field,deltaMm}})));
+    add("Open all",24,500,440,64,{area:"opening-component",operation:"open"});add("Close all",484,500,440,64,{area:"opening-component",operation:"close"});
+    add("Clear selection",24,574,440,64,questAction("clear-group"));add("Close toolbox",484,574,440,64,{area:"finish",action:"close"});
+    return {buttons,title:"EDIT "+doors.length+" DOORS",width:936,height:660,note:"Resize, refinish or operate selected local doors."};
+  }
+  if(quest?.multiSelect&&quest.fixtureGroupIds?.length){
+    const ids=quest.fixtureGroupIds;
+    const actions:[string,import("./itemPlacement.ts").FixtureGroupEdit][]=[
+      ["Left 100 mm",{kind:"move",dx:-.1,dz:0}],["Right 100 mm",{kind:"move",dx:.1,dz:0}],
+      ["Forward 100 mm",{kind:"move",dx:0,dz:-.1}],["Back 100 mm",{kind:"move",dx:0,dz:.1}],
+      ["Rotate 15°",{kind:"rotate",degrees:15}],["Rotate −15°",{kind:"rotate",degrees:-15}],
+      ...(["widthM","heightM","depthM"] as const).flatMap(field=>[-.05,.05].map(delta=>[field.slice(0,-1)+(delta<0?" −50 mm":" +50 mm"),{kind:"resize",field,delta}] as [string,import("./itemPlacement.ts").FixtureGroupEdit]))
+    ];
+    actions.forEach(([label,edit],i)=>add(label,24+(i%3)*300,88+Math.floor(i/3)*74,288,64,items({kind:"edit-fixture-group",ids,edit})));
+    add("Clear selection",24,390,440,64,questAction("clear-group"));
+    add("Close toolbox",484,390,440,64,{area:"finish",action:"close"});
+    return {buttons,title:"EDIT "+ids.length+" FITTINGS",width:936,height:490,note:"One validated group change and one undo. Close toolbox to select additional fittings."};
+  }
   if(quest?.finishContext){
     const c=quest.finishContext,group=quest.finishGroup;
     if(c.component?.id.startsWith("opening-component:")){
       const label=c.component.label;
-      if(label.includes("frame"))([["White",0xeeeae0],["Charcoal",0x363a3d],["Silver",0xaeb5bb],["Black",0x202224],["Timber tone",0xa67d52]] as const).forEach(([name,color],i)=>add(name,24+(i%2)*460,88+Math.floor(i/2)*74,440,64,{area:"opening-component",frameColor:color},{swatch:color}));
+      if(label.toLowerCase().includes("frame")||label.toLowerCase().includes("jamb")||label.toLowerCase().includes("architrave"))([["White",0xeeeae0],["Charcoal",0x363a3d],["Silver",0xaeb5bb],["Black",0x202224],["Timber tone",0xa67d52]] as const).forEach(([name,color],i)=>add(name,24+(i%2)*460,88+Math.floor(i/2)*74,440,64,{area:"opening-component",frameColor:color},{swatch:color}));
       else if(label==="Window glass")(["clear","tinted","frosted"] as const).forEach((glassFinish,i)=>add(glassFinish,24+(i%2)*460,88+Math.floor(i/2)*74,440,64,{area:"opening-component",glassFinish}));
       else if(label==="Door hardware")(["chrome","matte-black","brushed-brass","brushed-nickel"] as const).forEach((hardware,i)=>add(hardware,24+(i%2)*460,88+Math.floor(i/2)*74,440,64,{area:"opening-component",hardware}));
       add("Close",24,330,900,64,{area:"finish",action:"close"});
@@ -165,20 +189,26 @@ export function buildMenuLayout(
     if(part&&settings){
       const options=settings.roofOptions??DEFAULT_ROOF_OPTIONS;
       const materials: [string,RoofMaterial,number][]=part==="roof"||part==="skin"?[["Charcoal steel","steel",0x31363a],["Surfmist steel","steel",0xd9d9cc],["Terracotta tile","tile",0xa34d36],["Slate tile","tile",0x62666a]]:part==="gable"||part==="soffit"?[["White paint","painted",0xf2efe6],["Grey paint","painted",0x90989a],["Natural timber","timber",0x9e724a],["Charcoal","painted",0x383e42]]:[["Charcoal steel","steel",0x31363a],["White aluminium","aluminium",0xe9e7dd],["Grey aluminium","aluminium",0x878f96],["Black steel","steel",0x222527]];
-      materials.forEach(([label,material,color],i)=>add(label,24+(i%2)*460,92+Math.floor(i/2)*74,440,64,{area:"roof-edit",material,color},{swatch:color,active:options.materials[part]?.color===color&&options.materials[part]?.material===material}));
+      materials.forEach(([label,material,color],i)=>add(label,24+(i%2)*460,92+Math.floor(i/2)*74,440,64,{area:"roof-edit",material,color},{swatch:color,active:roofComponentMaterial(options,c.component!.id)?.color===color&&roofComponentMaterial(options,c.component!.id)?.material===material}));
       let y=278;
-      const dimension=(label:string,field:"overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM",min:number,max:number)=>{
-        add(label+" −25 mm ("+Math.round(options[field]*1000)+")",24,y,440,64,{area:"roof-edit",field,delta:-.025},{disabled:options[field]-.025<min-1e-6});
-        add(label+" +25 mm",484,y,440,64,{area:"roof-edit",field,delta:.025},{disabled:options[field]+.025>max+1e-6});y+=74;
+      const dimension=(label:string,field:RoofDimension,min:number,max:number)=>{
+        const value=roofDimension(options,c.component!.id,field),step=field==="pipePosition"?.05:field==="pipeDiameterM"?.01:.025,unit=field==="pipePosition"?"%":" mm",factor=field==="pipePosition"?100:1000;
+        add(label+" −"+Math.round(step*factor)+unit+" ("+Math.round(value*factor)+")",24,y,440,64,{area:"roof-edit",field,delta:-step},{disabled:value-step<min-1e-6});
+        add(label+" +"+Math.round(step*factor)+unit,484,y,440,64,{area:"roof-edit",field,delta:step},{disabled:value+step>max+1e-6});y+=74;
       };
       if(part==="roof"||part==="gable"||part==="skin"){
-        add("Pitch −2.5° ("+settings.pitchDeg+"°)",24,y,440,64,{area:"roof-edit",pitch:-2.5},{disabled:settings.roof!=="gable"||settings.pitchDeg<=5});
-        add("Pitch +2.5°",484,y,440,64,{area:"roof-edit",pitch:2.5},{disabled:settings.roof!=="gable"||settings.pitchDeg>=60});y+=74;
+        const pitch=part==="roof"?roofFacePitch(options,c.component!.id,settings.pitchDeg):settings.pitchDeg;
+        add("Pitch −2.5° ("+pitch+"°)",24,y,440,64,{area:"roof-edit",pitch:-2.5},{disabled:settings.roof!=="gable"||pitch<=5});
+        add("Pitch +2.5°",484,y,440,64,{area:"roof-edit",pitch:2.5},{disabled:settings.roof!=="gable"||pitch>=60});y+=74;
         add("Flat roof",24,y,440,64,{area:"roof-edit",roof:"flat"},{active:settings.roof==="flat"});add("Pitched gable",484,y,440,64,{area:"roof-edit",roof:"gable"},{active:settings.roof==="gable"});y+=74;
       }
       if(part==="roof"||part==="skin"||part==="soffit")dimension("Overhang","overhangM",.05,1.2);
       if(part==="fascia")dimension("Fascia height","fasciaM",.075,.35);
       if(part==="gutter"){dimension("Gutter width","gutterWidthM",.075,.30);dimension("Gutter depth","gutterDepthM",.05,.25);}
+      if(part==="verandah-post"){add("Move along beam −5%",24,y,440,64,{area:"roof-edit",postMove:-.05});add("Move along beam +5%",484,y,440,64,{area:"roof-edit",postMove:.05});y+=74;}
+      if(part==="ridge")dimension("Capping width","ridgeWidthM",.10,.60);
+      if(part==="bargeboard")dimension("Bargeboard height","bargeHeightM",.075,.35);
+      if(part==="downpipe"){dimension("Diameter","pipeDiameterM",.05,.20);dimension("Position along eave","pipePosition",.05,.95);}
       add("Close",24,y,900,64,{area:"finish",action:"close"});
       return {buttons,title:contextTitle(c),width:936,height:y+100,sections:[{label:"MATERIAL / FINISH",y:74},{label:"GEOMETRY",y:260}],note:"Changes rebuild local design geometry. Dimensions are nominal, not structural certification."};
     }
@@ -409,13 +439,13 @@ export function buildMenuLayout(
       ] };
   }
   if (quest?.multiSelect && !viewsOpen && !browser.open && !footprint.enabled && !footprint.changed) {
-    const count=quest.selectedCount??0;
+    const roofCount=quest.roofSelectedCount??0,count=quest.selectedCount??0;
     const edit=(action:Extract<MenuAction,{area:"draft"}>["action"],direction?:Extract<MenuAction,{area:"draft"}>["direction"]):MenuAction=>({area:"draft",action,direction});
     const controls:{label:string;action:MenuAction;disabled?:boolean}[]=[
       {label:"Single select",action:questAction("multi-select")},
       ...(quest.budget?[{label:"Live budget",action:questAction("budget")}]:[]),
-      {label:"Paint selected walls",action:questAction("group-paint"),disabled:!count},
-      {label:"Clear selection",action:questAction("clear-group"),disabled:!count},
+      {label:roofCount?"Edit selected components":"Paint selected walls",action:questAction("group-paint"),disabled:!(count||roofCount)},
+      {label:"Clear selection",action:questAction("clear-group"),disabled:!(count||roofCount)},
       {label:"Magnetic "+(quest.magnetic===false?"off":"on"),action:questAction("magnetic")},
       {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
       {label:"Step "+Math.round(quest.nudgeM*1000)+"mm",action:questAction("nudge-size")},
@@ -427,7 +457,7 @@ export function buildMenuLayout(
       {label:"Redo",action:{area:"history",action:"redo"},disabled:!interaction?.canRedo},
     ];
     for(const [i,e] of controls.entries())add(e.label,20+(i%4)*235,105+Math.floor(i/4)*82,221,69,e.action,{disabled:e.disabled});
-    return {buttons,title:"MULTI-SELECT · "+count+" WALLS",width:WIDTH,height:105+Math.ceil(controls.length/4)*82+68,note:"Point at a local draft wall and trigger to add or remove it. Green walls are selected."};
+    return {buttons,title:"MULTI-SELECT · "+(roofCount?roofCount+" COMPONENTS":count+" WALLS"),width:WIDTH,height:105+Math.ceil(controls.length/4)*82+68,note:"Trigger on matching roof components or draft walls to add/remove. Edit selected components together."};
   }
   if(quest?.angleTools&&quest.selectedWall&&!viewsOpen&&!browser.open&&!footprint.enabled&&!footprint.changed){
     const wall=quest.selectedWall;

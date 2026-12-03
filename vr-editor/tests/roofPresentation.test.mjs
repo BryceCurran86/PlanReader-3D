@@ -8,8 +8,9 @@ test("gable closures are separate from roof covering and rectangular roof gains 
  const shell=localBuildingShell(build.walls,build.ceilings,STARTER_SHELL),before=JSON.stringify(shell);
  const roof=shell.surfaces.find(s=>s.kind==="roof"),split=roofSkinAndGables(roof.vertices);
  assert.ok(split.skin.length>0);assert.ok(split.gables.length>0);assert.equal(split.skin.length+split.gables.length,roof.vertices.length);
- const parts=roofPresentationParts(shell);assert.deepEqual(parts.map(p=>p.kind),["skin","soffit","fascia","gutter"]);
- const skin=parts[0].vertices;
+ const parts=roofPresentationParts(shell);assert.deepEqual([...new Set(parts.map(p=>p.kind))].sort(),["bargeboard","downpipe","fascia","flashing","gutter","ridge","skin","soffit"]);
+ assert.equal(parts.filter(p=>p.kind==="skin").length,4);
+ const skin=parts.filter(p=>p.kind==="skin").flatMap(p=>p.vertices);
  assert.ok(Math.abs(Math.min(...skin.map(v=>v[0]))+.3)<1e-7);assert.ok(Math.abs(Math.max(...skin.map(v=>v[0]))-10.3)<1e-7);
  assert.ok(Math.abs(Math.min(...skin.map(v=>v[2]))+.3)<1e-7);assert.ok(Math.abs(Math.max(...skin.map(v=>v[2]))-8.3)<1e-7);
  assert.ok(parts.every(p=>p.vertices.length%3===0&&p.vertices.flat().every(Number.isFinite)));
