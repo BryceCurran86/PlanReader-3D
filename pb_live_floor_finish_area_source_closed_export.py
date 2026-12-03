@@ -42,12 +42,14 @@ class FloorFinishBoundingWallAuthorityIncompleteError(
         room_entity_id: Optional[str] = None,
         missing_bounding_wall_ids: Sequence[str] = (),
         unresolved_finished_face_wall_ids: Sequence[str] = (),
+        known_boundary_candidate_links: Sequence[tuple[str, str]] = (),
     ) -> None:
         super().__init__(message)
         self.quantity_id = str(quantity_id)
         self.room_entity_id = str(room_entity_id) if room_entity_id is not None else None
         self.missing_bounding_wall_ids = tuple(str(v) for v in missing_bounding_wall_ids)
         self.unresolved_finished_face_wall_ids = tuple(str(v) for v in unresolved_finished_face_wall_ids)
+        self.known_boundary_candidate_links = tuple(known_boundary_candidate_links)
         self.reason_code = FLOOR_FINISH_BOUNDING_WALL_AUTHORITY_INCOMPLETE
 
 
@@ -754,6 +756,39 @@ def build_live_floor_finish_area_source_traces(
                     r_walls = owners_for_walls[0]
                     canonical_ids = getattr(r_walls, "canonical_bounding_wall_ids", ())
                     b_ids = canonical_ids or getattr(r_walls, "bounding_wall_ids", ())
+                    if b_ids and not canonical_ids and getattr(r_walls, "partial_boundary_wall_links", ()):
+                        # A partial producer mapping is useful recovery evidence,
+                        # not authority to seal a quantity. Diagnose each known
+                        # canonical wall separately from truly missing addresses.
+                        lineage_fields = ("document_id", "revision_id", "source_sha256", "snapshot_id", "page_id")
+                        source_lineage = tuple(getattr(r_walls, name, None) for name in lineage_fields)
+                        known = {}
+                        wall_counts = {}
+                        for wall in claim.canonical_walls:
+                            wid = getattr(wall, "canonical_wall_id", None)
+                            wall_counts[wid] = wall_counts.get(wid, 0) + 1
+                        for raw_id, canonical_id in r_walls.partial_boundary_wall_links:
+                            wall = wall_by_id.get(canonical_id)
+                            if (
+                                raw_id in b_ids
+                                and wall is not None
+                                and wall_counts.get(canonical_id) == 1
+                                and all(isinstance(value, str) and value for value in source_lineage)
+                                and source_lineage == tuple(getattr(wall, name, None) for name in lineage_fields)
+                            ):
+                                known[raw_id] = canonical_id
+                        raise FloorFinishBoundingWallAuthorityIncompleteError(
+                            f"floor-finish source boundary mapping incomplete: {quantity.quantity_id}",
+                            quantity_id=quantity.quantity_id,
+                            room_entity_id=floor.room_entity_id,
+                            missing_bounding_wall_ids=tuple(wid for wid in b_ids if wid not in known),
+                            unresolved_finished_face_wall_ids=tuple(dict.fromkeys(
+                                wid for wid in known.values()
+                                if getattr(wall_by_id[wid], "role", None) != "internal_finished_wall_face"
+                                or getattr(wall_by_id[wid], "physical_identity_resolved", None) is not True
+                            )),
+                            known_boundary_candidate_links=tuple(known.items()),
+                        )
                     if b_ids:
                         aliases = _recover_exact_boundary_member_ids(
                             r_walls, floor, claim.canonical_walls,
