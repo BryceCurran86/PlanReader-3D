@@ -165,3 +165,26 @@ def test_closed_native_finish_zone_requires_own_label_and_explicit_layer():
     assert authenticate_marked_section_boundaries([partial],owner,parent,family="floor")==()
     whole=dict(path,items=[("re",fitz.Rect(0,0,100,100),1)])
     assert authenticate_marked_section_boundaries([whole],owner,parent,family="floor")==()
+
+
+def test_unlayered_native_section_cycle_requires_source_finish_occurrence():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import recover_unlayered_section_boundaries
+    owner = {"physical_room_id":"shared", "sections": (
+        {"section_id":"a","label_bounds_pdf_pts":(10,10,20,20)},
+        {"section_id":"b","label_bounds_pdf_pts":(60,10,70,20)})}
+    parent=((0,0),(100,0),(100,100),(0,100))
+    points=((0,0),(50,0),(50,100),(0,100))
+    paths=[{"type":"s","stroke_opacity":1.,"width":.5,"color":(0,0,0),
+            "items":[("l",fitz.Point(*a),fitz.Point(*b))]}
+           for a,b in zip(points,points[1:]+points[:1])]
+    words=((25,30,35,40,"FT3",2,0,0),)
+    def run(ink,marks=words):
+        return recover_unlayered_section_boundaries(ink,owner,parent,
+            family="floor",native_words=marks,finish_code="FT3")
+    result=run(paths)
+    assert len(result)==1 and result[0].source_section_id=="a"
+    assert run(paths[:-1])==()
+    assert run(paths,())==()
+    assert run(paths,words+((30,50,40,60,"FT3",3,0,0),))==()
+    assert run(paths,((55,30,65,40,"FT3",2,0,0),))==()

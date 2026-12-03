@@ -242,7 +242,7 @@ def issue_all_original_maryborough_customer_quantities(
                     from pb_source_room_trace_acceptance_runtime import review_original_section_quantity
                     review = review_original_section_quantity(
                         document, source_sha256=source_sha, page_id=cr.support_page_id,
-                        room_label=room_label, family="floor")
+                        room_label=room_label, family="floor", finish_code=cr.material_code)
                     return MaryboroughCustomerResult("ABSTAIN",
                         (MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE,), section_review=(review,))
                 return _blocked(MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE)

@@ -501,8 +501,98 @@ def authenticate_marked_section_boundaries(drawings, ownership, parent_ring, *, 
     return tuple(section for _, section in selected)
 
 
+def recover_unlayered_section_boundaries(drawings, ownership, parent_ring, *,
+                                         family, native_words, finish_code):
+    """Native unlayered section candidates; preserve actual linework only.
+
+    Exact closed cycles must own a unique label and one complete source finish
+    occurrence. No gap extensions, midpoint dividers or guessed metric areas.
+    This is candidate evidence, not authenticated material or wall authority.
+    """
+    from collections import defaultdict
+    from shapely.geometry import Polygon, LineString, box
+    from shapely.ops import polygonize, unary_union
+    from pb_gpt1_figured_metric_plane_shadow import OriginalInternalSourceSection
+    from pb_migration_contracts import stable_contract_id
+    if family not in ("floor", "ceiling") or not finish_code:
+        return ()
+    parent = Polygon(parent_ring)
+    if not parent.is_valid or parent.area <= 0:
+        return ()
+    labels = {row["section_id"]: box(*row["label_bounds_pdf_pts"])
+              for row in ownership["sections"]}
+    marks = [(tuple(w[:4]), tuple(w[5:8])) for w in native_words
+             if len(w) >= 8 and str(w[4]).strip().upper() == str(finish_code).upper()]
+    if not marks:
+        return ()
+    groups = defaultdict(list)
+    for index, d in enumerate(drawings):
+        if d.get("layer") or "s" not in str(d.get("type", "")):
+            continue
+        try:
+            opacity = float(d.get("stroke_opacity") or 0)
+            width = float(d.get("width") or 0)
+            color = tuple(float(x) for x in d.get("color") or ())
+        except (TypeError, ValueError):
+            continue
+        if not (0 < opacity <= 1 and math.isfinite(width) and width > 0
+                and color and all(math.isfinite(c) and 0 <= c <= 1 for c in color)
+                and "".join(str(d.get("dashes") or "").split()) in ("", "[]0")):
+            continue
+        for j, item in enumerate(d.get("items") or ()):
+            if item[0] == "l":
+                pairs = [(tuple(item[1]),tuple(item[2]))]
+            elif item[0] == "re":
+                r = item[1]
+                pts = [(r.x0,r.y0),(r.x1,r.y0),(r.x1,r.y1),(r.x0,r.y1)]
+                pairs = list(zip(pts,pts[1:]+pts[:1]))
+            else:
+                continue
+            for a,b in pairs:
+                if not all(math.isfinite(v) for pt in (a,b) for v in pt) or a == b:
+                    continue
+                line = LineString((a,b))
+                if parent.covers(line):
+                    groups[(width,color,opacity)].append((line,(index,j)))
+    candidates = defaultdict(list)
+    for rows in groups.values():
+        if len(rows) > 4000:
+            continue  # no unbounded source-wide linework inference
+        if not rows:
+            continue
+        for poly in polygonize(unary_union([line for line,_ in rows])):
+            if not poly.is_valid or poly.interiors or not parent.covers(poly):
+                continue
+            owners = [key for key,glyph in labels.items() if poly.contains(glyph)]
+            if len(owners) != 1 or any(poly.intersects(glyph) for key,glyph in labels.items() if key != owners[0]):
+                continue
+            local_marks = [(bounds,address) for bounds,address in marks if poly.contains(box(*bounds))]
+            if len(local_marks) != 1:
+                continue
+            source_ids = tuple(sorted({ref for line,ref in rows
+                if line.intersection(poly.boundary).length > 0}))
+            if not source_ids:
+                continue
+            candidates[owners[0]].append((poly,source_ids,local_marks[0][1]))
+    chosen = []
+    for key, matches in candidates.items():
+        if len(matches) != 1:
+            continue
+        poly, refs, mark = matches[0]
+        if any(poly.intersection(other).area > 0 for other,_ in chosen):
+            return ()
+        receipt = stable_contract_id("unlayered_native_section_boundary", {
+            "parent": ownership["physical_room_id"], "family": family,
+            "paths": refs, "polygon": tuple(poly.exterior.coords)})
+        mark_id = stable_contract_id("native_section_finish_occurrence", {
+            "parent": ownership["physical_room_id"], "family": family, "word": mark})
+        chosen.append((poly, OriginalInternalSourceSection(
+            key,(receipt,),tuple(poly.exterior.coords)[:-1],(mark_id,))))
+    return tuple(section for _,section in chosen)
+
+
 def review_original_section_quantity(document, *, source_sha256, page_id, room_label,
-                                     family, ring_result=None):
+                                     family, ring_result=None, finish_code=None):
     """Source-reachable review bridge for a named section, never a FIRM issuer.
 
     An open physical enclosure and a section are different entities. A missing
@@ -548,6 +638,10 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                       if r.record_id == matches[0]["physical_room_id"])
         sections = authenticate_marked_section_boundaries(
             drawings, matches[0], parent.polygon_pdf_pts, family=family)
+        if not sections and finish_code:
+            sections = recover_unlayered_section_boundaries(
+                drawings, matches[0], parent.polygon_pdf_pts, family=family,
+                native_words=words, finish_code=finish_code)
         result["section_boundaries"] = tuple({
             "section_id": section.source_section_id,
             "polygon_pdf_pts": section.source_pdf_ring,

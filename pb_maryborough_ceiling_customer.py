@@ -197,7 +197,7 @@ def issue_original_maryborough_ceiling_customer_quantities(
                     from pb_source_room_trace_acceptance_runtime import review_original_section_quantity
                     review = review_original_section_quantity(
                         document, source_sha256=source_sha, page_id=cr.support_page_id,
-                        room_label=room_label, family="ceiling")
+                        room_label=room_label, family="ceiling", finish_code=cr.finish_code)
                     return MaryboroughCustomerResult("ABSTAIN",
                         (MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE,), section_review=(review,))
                 return _blocked(MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE)
