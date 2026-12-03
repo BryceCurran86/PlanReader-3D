@@ -2,7 +2,7 @@ import {validLocalDoorMechanisms} from "./localDoorMotion.ts";
 import type { DoorHardwareFinish, DoorMechanism, WallAdditionOpening, WallAdditionSketch } from "./wallAdditionProtocol.ts";
 import { exactDraftOpening, exactDraftWall } from "./vrDraftGeometry.ts";
 import type { ExactWallField, OpeningField } from "./vrDraftGeometry.ts";
-import { editLocalOutline } from "./localOutline.ts";
+import { editLocalOutline,outlineArea } from "./localOutline.ts";
 import {connectedWallEdit} from "./connectedWallEdit.ts";
 import type { OutlineEdit } from "./localOutline.ts";
 import {isWallAssembly,wallAssembly} from "./wallProfiles.ts";
@@ -29,7 +29,7 @@ export type PlacedWall = WallAdditionSketch & { openings: WallAdditionOpening[];
 export type WallVisual = WallAdditionSketch & { openings?: WallAdditionOpening[]; assembly?:WallAssembly };
 export type CeilingDraft = {
   proposalId: string; scopeKey: string; levelId: string;
-  start: PlanPoint; end: PlanPoint; heightM: number;
+  start: PlanPoint; end: PlanPoint; heightM: number; polygon?:PlanPoint[];
 };
 type DraftGeometry = { walls: PlacedWall[]; ceilings: CeilingDraft[] };
 type StartPoint = { levelId: string; point: PlanPoint };
@@ -50,6 +50,7 @@ export type BuildAction =
   | { kind: "saved"; proposalId: string }
   | { kind: "adjust"; previous: PlacedWall; wall: PlacedWall; connected?: boolean; allowTJunctions?: boolean }
   | { kind: "rotate-local-wall"; previous: PlacedWall; angleDeg:number; pivot:WallRotationPivot; relative?:boolean; connected?:boolean }
+  | {kind:"reshape-ceiling";proposalId:string;polygon:PlanPoint[]}
   | { kind: "adjust-ceiling"; previous: CeilingDraft; ceiling: CeilingDraft }
   | { kind: "drag"; from: PlanPoint; to: PlanPoint; id: string; levelId: string;
       precisionSource?:boolean }
@@ -375,6 +376,38 @@ export function followDraftCeilingEdges(ceilings:CeilingDraft[],before:PlacedWal
  return changed?result:ceilings;
 }
 
+/** Move points attached to changed wall segments using the original segment
+ * fraction. Unattached vertices stay fixed; ambiguous junctions reject. */
+export function followCeilingOutline(ceilings:CeilingDraft[],before:readonly PlacedWall[],after:readonly PlacedWall[]):CeilingDraft[]|null{
+ const result:CeilingDraft[]=[];
+ for(const c of ceilings){
+  const x0=Math.min(c.start[0],c.end[0]),x1=Math.max(c.start[0],c.end[0]),z0=Math.min(c.start[1],c.end[1]),z1=Math.max(c.start[1],c.end[1]);
+  const original=c.polygon??[[x0,z0],[x1,z0],[x1,z1],[x0,z1]] as PlanPoint[];
+  let changed=false;
+  const polygon:PlanPoint[]=[];
+  for(const p of original){
+   const candidates:PlanPoint[]=[];
+   for(const w of before){
+    if(w.scopeKey!==c.scopeKey||w.levelId!==c.levelId)continue;
+    const next=after.find(q=>q.proposalId===w.proposalId&&q.scopeKey===w.scopeKey&&q.levelId===w.levelId);
+    if(!next)continue;
+    const dx=w.end[0]-w.start[0],dz=w.end[1]-w.start[1],l=dx*dx+dz*dz;
+    if(l<1e-8)continue;
+    const t=((p[0]-w.start[0])*dx+(p[1]-w.start[1])*dz)/l;
+    if(t< -1e-7||t>1+1e-7||Math.hypot(p[0]-w.start[0]-t*dx,p[1]-w.start[1]-t*dz)>1e-6)continue;
+    candidates.push([next.start[0]+t*(next.end[0]-next.start[0]),next.start[1]+t*(next.end[1]-next.start[1])]);
+   }
+   const q=candidates[0]??p;
+   if(candidates.some(v=>Math.hypot(v[0]-q[0],v[1]-q[1])>1e-5))return null;
+   if(Math.hypot(q[0]-p[0],q[1]-p[1])>1e-7)changed=true;
+   polygon.push(q);
+  }
+  if(!changed){result.push(c);continue;}
+  if(outlineArea(polygon)===null)return null;
+  result.push({...c,polygon,start:[Math.min(...polygon.map(p=>p[0])),Math.min(...polygon.map(p=>p[1]))],end:[Math.max(...polygon.map(p=>p[0])),Math.max(...polygon.map(p=>p[1]))]});
+ }
+ return result;
+}
 export function updateBuild(
   state: BuildState, action: BuildAction, scopeKey: string,
   levelId: string | null, sizes: BuildSizes,
@@ -437,6 +470,13 @@ export function updateBuild(
     }
     return checkpoint(state, { walls, ceilings });
   }
+  if(action.kind==="reshape-ceiling"){
+    const old=state.ceilings.find(c=>c.proposalId===action.proposalId&&c.scopeKey===scopeKey&&c.levelId===levelId);
+    if(!old||outlineArea(action.polygon)===null)return state;
+    const polygon=action.polygon.map(p=>[...p] as PlanPoint);
+    const next={...old,polygon,start:[Math.min(...polygon.map(p=>p[0])),Math.min(...polygon.map(p=>p[1]))] as PlanPoint,end:[Math.max(...polygon.map(p=>p[0])),Math.max(...polygon.map(p=>p[1]))] as PlanPoint};
+    return checkpoint(state,{walls:state.walls,ceilings:state.ceilings.map(c=>c===old?next:c)});
+  }
   if (action.kind === "adjust-ceiling") {
     const { previous, ceiling } = action;
     if (levelId !== previous.levelId || ceiling.scopeKey !== scopeKey ||
@@ -496,7 +536,8 @@ export function updateBuild(
     if(!next||state.walls.length-walls.length+next.length>MAX_DRAFT_WALLS||next.some(w=>!validEditedWall(w)))return state;
     const other=state.walls.filter(w=>!walls.includes(w));
     if(next.some(w=>other.some(o=>o.proposalId===w.proposalId)))return state;
-    return checkpoint(state,{walls:[...other,...next],ceilings:state.ceilings});
+    const ceilings=followCeilingOutline(state.ceilings,walls,next);if(!ceilings)return state;
+    return checkpoint(state,{walls:[...other,...next],ceilings});
   }
   if(action.kind==="group-local-walls"){
     const ids=new Set(action.proposalIds);
