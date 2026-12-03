@@ -81,3 +81,39 @@ def test_producer_profiles_preserve_individual_source_flanks_without_frame_promo
     profiles=producer._raster_component_source_face_profiles(ctx,normal)
     assert len(profiles)==4 and len({p[4] for p in profiles})==2
     assert producer._raster_component_source_faces(ctx,normal) is None
+
+
+def test_native_overlay_opposition_releases_frames_only_on_authenticated_tiled_source(monkeypatch):
+    import fitz
+    import test_gptmax_source_face_frame as fixture_module
+    from test_raster_connected_host_frame import _pdf
+    from pb_migration_contracts import EvidenceResolutionStatus as Status
+    from pb_new_source_modality_router import classify_source_page_modality
+    # Keep identical architectural pixels in both captures. Only the native
+    # line colour and image modality vary; no source-role labels are injected.
+    with fitz.open(stream=_pdf(),filetype='pdf') as doc:
+        page=doc[0]
+        image=Image.open(BytesIO(doc.extract_image(page.get_images()[0][0])['image']))
+        size=(page.rect.width,page.rect.height)
+        image.load()
+    width,height=image.size
+    for tiled,color,expected in ((True,(1.,0.,0.),True),(True,(0.,0.,0.),False),(False,(1.,0.,0.),False)):
+        with fitz.open() as doc:
+            page=doc.new_page(width=size[0],height=size[1])
+            n=2 if tiled else 1
+            for x in range(n):
+                for y in range(n):
+                    tile=image.crop((x*width//n,y*height//n,(x+1)*width//n,(y+1)*height//n))
+                    buf=BytesIO();tile.save(buf,format='PNG')
+                    rect=fitz.Rect(x*size[0]/n,y*size[1]/n,(x+1)*size[0]/n,(y+1)*size[1]/n)
+                    page.insert_image(rect,stream=buf.getvalue(),keep_proportion=False)
+            page.draw_line((10.,64.25),(30.,64.25),color=color,width=.5)
+            assert (classify_source_page_modality(page).route=='tiled_raster_underlay') == tiled
+            payload=doc.tobytes()
+        monkeypatch.setattr(fixture_module,'_pdf',lambda:payload)
+        _, composition, _, _=fixture_module._fixture()
+        assert len(composition.host_frames)==2
+        for frame in composition.host_frames:
+            assert (frame.status is Status.CORROBORATED) == expected
+            assert any(reason.startswith('opening_host_frame_original_native_overlay_opposed:')
+                       for reason in frame.reason_codes) == expected
