@@ -128,3 +128,19 @@ def test_wall_coverage_must_belong_to_the_same_registered_door():
                     dict(side_name="x0"), dict(doorway_wall_coverage=.90),
                     dict(covered_interval_iou=float("nan")), dict(doorway_wall_coverage=1.1)]:
         assert not producer._wall_corresponds_at_door(replace(wall, **changed), record)
+
+
+def test_original_ceiling_cannot_borrow_adjacent_room_rectangle():
+    path = Path(os.getenv("PLANREADER_ORIGINAL_MARYBOROUGH",
+                          "documents/sources/Arch_Combined_Maryborough_Service_Station.pdf"))
+    if not path.is_file():
+        pytest.skip("private original unavailable")
+    payload = path.read_bytes()
+    result = producer.authenticate_maryborough_food_prep_rcp_ceiling_correspondence(
+        document_id="test", revision_id="test", snapshot_id="test",
+        source_sha256=producer.MARYBOROUGH_SOURCE_SHA256, source_bytes=payload,
+        canonical_ceiling_id="ceiling", physical_room_id="room",
+        canonical_room_id="canonical", source_room_face_record_id="face",
+    )
+    assert result.reason_codes == (producer.ROOM_LABEL_UNAVAILABLE,)
+    assert not result.takeoff_eligible and not result.commercial_projection_allowed

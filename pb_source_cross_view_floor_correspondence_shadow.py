@@ -4733,6 +4733,11 @@ def authenticate_maryborough_food_prep_rcp_ceiling_correspondence(
                 w_rcp = p_rcp.get_text("words") or []
                 w_tgt = p_tgt.get_text("words") or []
 
+                # A ceiling mark cannot assign a figured rectangle to an adjacent room.
+                # Require the same native label ownership on the plan and RCP.
+                if not _box_contains_native_label(box_rcp, w_rcp, ("FOOD", "PREP")) or not _box_contains_native_label(box_tgt, w_tgt, ("FOOD", "PREP")):
+                    return _abstained(reason_codes=(ROOM_LABEL_UNAVAILABLE,))
+
                 # Authenticate Ceiling Legend on Page 9: FPB -> FLUSHSET PLASTERBOARD
                 has_fpb_legend = any(
                     str(w[4]).strip() == "FPB" and 1370.0 <= float(w[0]) <= 1395.0 and 335.0 <= float(w[1]) <= 360.0
