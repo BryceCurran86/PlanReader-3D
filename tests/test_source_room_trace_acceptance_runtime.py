@@ -217,3 +217,22 @@ def test_three_named_sections_have_one_quantity_owner():
     assert result["physical_room_count"]==result["quantity_owner_count"]==1
     assert result["quantity_scope"]=="shared_physical_room"
     assert not result["independent_section_quantities_required"]
+
+def test_customer_review_consumes_native_connected_room_with_wall_island():
+    from types import SimpleNamespace as N
+    from pb_migration_contracts import EvidenceResolutionStatus as S
+    from pb_source_room_trace_acceptance_runtime import review_original_section_quantity
+    words=((10,10,20,15,"PREP",0,0,0),(70,60,80,65,"STORE",1,0,0))
+    page=N(get_text=lambda mode:words,get_drawings=lambda:())
+    holes=(((40,40),(60,40),(60,60),(40,60)),)
+    ring=N(status=S.CANDIDATE,hole_count=1,record_id="shared",
+        polygon_pdf_pts=((0,0),(100,0),(100,100),(0,100)),
+        interior_hole_rings_pdf_pts=holes,edge_owner_ids=(("wall",),)*4)
+    rings=N(status=S.CANDIDATE,rings=(ring,),closures=())
+    review=review_original_section_quantity([page],source_sha256="a"*64,
+        page_id="1",room_label="PREP",family="floor",ring_result=rings)
+    assert review["quantity_scope"]=="shared_physical_room"
+    assert review["section_labels"]==("PREP","STORE")
+    assert review["interior_holes_pdf_pts"]==holes
+    assert review["source_section_ownership"]["parent_area_pdf_pt2"]==9600
+    assert not review["commercial_publishable"]

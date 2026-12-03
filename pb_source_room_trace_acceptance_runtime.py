@@ -725,7 +725,15 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
         audit = audit_open_plan_room_rings(
             drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
             native_words=words, open_section_labels=labels, ring_result=ring_result)
-        matches = [owner for owner in audit.source_section_ownership
+        # Native connected components are the preferred source of shared
+        # physical room ownership, including real wall islands. Retain
+        # unresolved components for review, never convert them to quantities.
+        connected = [owner for owner in audit.connected_physical_rooms
+                     if label in owner["section_labels"]]
+        result["unresolved_connected_components"] = tuple(
+            owner for owner in audit.unresolved_connected_components
+            if label in owner["section_labels"])
+        matches = connected or [owner for owner in audit.source_section_ownership
                    if any(row["label"] == label for row in owner["sections"])]
         if len(matches) != 1:
             recovered = recover_bounded_section_parent(
@@ -741,9 +749,14 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
         result["source_section_ownership"] = matches[0]
         parent = next(r for r in ring_result.rings
                       if r.record_id == matches[0]["physical_room_id"])
-        sections = authenticate_marked_section_boundaries(
+        # Hole-aware physical grouping does not yet authorize hole-blind
+        # section extraction. Preserve all native exclusions for review.
+        holes = getattr(parent, "interior_hole_rings_pdf_pts", ())
+        result["parent_polygon_pdf_pts"] = parent.polygon_pdf_pts
+        result["interior_holes_pdf_pts"] = holes
+        sections = () if holes else authenticate_marked_section_boundaries(
             drawings, matches[0], parent.polygon_pdf_pts, family=family)
-        if not sections and finish_code:
+        if not holes and not sections and finish_code:
             sections = recover_unlayered_section_boundaries(
                 drawings, matches[0], parent.polygon_pdf_pts, family=family,
                 native_words=words, finish_code=finish_code)
