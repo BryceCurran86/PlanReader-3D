@@ -145,3 +145,23 @@ def test_source_section_review_bridge_keeps_floor_and_ceiling_independent():
     assert floor["candidate_area_m2"] is None
     assert not floor["commercial_publishable"]
     assert ceiling["status"] == "ABSTAINED"
+
+
+def test_closed_native_finish_zone_requires_own_label_and_explicit_layer():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import authenticate_marked_section_boundaries
+    owner = {"physical_room_id":"shared", "sections": (
+        {"section_id":"a","label_bounds_pdf_pts":(10,10,20,20)},
+        {"section_id":"b","label_bounds_pdf_pts":(60,10,70,20)})}
+    parent=((0,0),(100,0),(100,100),(0,100))
+    path={"layer":"Floor Finish Boundary", "type":"s","stroke_opacity":1.,
+          "width":.5,"items":[("re",fitz.Rect(0,0,50,100),1)]}
+    result=authenticate_marked_section_boundaries([path],owner,parent,family="floor")
+    assert len(result)==1 and result[0].source_section_id=="a"
+    assert authenticate_marked_section_boundaries([path],owner,parent,family="ceiling")==()
+    assert authenticate_marked_section_boundaries([path,path],owner,parent,family="floor")==()
+    assert authenticate_marked_section_boundaries([dict(path,layer="Furniture")],owner,parent,family="floor")==()
+    partial=dict(path,items=[("l",fitz.Point(50,0),fitz.Point(50,100))])
+    assert authenticate_marked_section_boundaries([partial],owner,parent,family="floor")==()
+    whole=dict(path,items=[("re",fitz.Rect(0,0,100,100),1)])
+    assert authenticate_marked_section_boundaries([whole],owner,parent,family="floor")==()

@@ -428,6 +428,79 @@ def measure_open_plan_section_finishes(ownership, *, floor_parent=None,
     return result
 
 
+def authenticate_marked_section_boundaries(drawings, ownership, parent_ring, *, family):
+    """Resolve explicit, closed native finish-zone ink within its physical parent.
+
+    Only named finish-boundary layers qualify. Never extend a partial divider
+    or infer a section boundary from a label or the desired quantity.
+    """
+    from shapely.geometry import Polygon, box
+    from pb_gpt1_figured_metric_plane_shadow import OriginalInternalSourceSection
+    from pb_migration_contracts import stable_contract_id
+    import math
+    parent = Polygon(parent_ring)
+    if not parent.is_valid or parent.area <= 0 or family not in ("floor", "ceiling"):
+        return ()
+    labels = {row["section_id"]: box(*row["label_bounds_pdf_pts"])
+              for row in ownership["sections"]}
+    candidates = {key: [] for key in labels}
+    for index, drawing in enumerate(drawings):
+        layer = "".join(c for c in str(drawing.get("layer") or "").lower() if c.isalnum())
+        if not (family in layer and "finish" in layer and
+                ("boundary" in layer or "zone" in layer)):
+            continue
+        if any(x in layer for x in ("furniture", "annotation", "dimension", "grid")):
+            continue
+        if ("s" not in str(drawing.get("type", "")) or
+                not isinstance(drawing.get("stroke_opacity"), (int, float)) or
+                not 0 < drawing["stroke_opacity"] <= 1 or
+                not isinstance(drawing.get("width"), (int, float)) or
+                not math.isfinite(drawing["width"]) or drawing["width"] <= 0 or
+                "".join(str(drawing.get("dashes") or "").split()) not in ("", "[]0")):
+            continue
+        points = []
+        items = drawing.get("items") or ()
+        if len(items) == 1 and items[0][0] == "re":
+            r = items[0][1]
+            points = [(r.x0,r.y0),(r.x1,r.y0),(r.x1,r.y1),(r.x0,r.y1),(r.x0,r.y0)]
+        else:
+            for item in items:
+                if item[0] != "l":
+                    points = []
+                    break
+                a,b = (tuple(float(x) for x in pt) for pt in item[1:3])
+                if points and points[-1] != a:
+                    points = []
+                    break
+                if not points:
+                    points.append(a)
+                points.append(b)
+        if len(points) < 4 or points[0] != points[-1] or not all(
+                math.isfinite(v) for pt in points for v in pt):
+            continue
+        poly = Polygon(points)
+        if not poly.is_valid or poly.area <= 0 or not parent.covers(poly):
+            continue
+        owners = [key for key, glyph in labels.items() if poly.contains(glyph)]
+        if len(owners) != 1 or any(poly.intersects(glyph) for key,glyph in labels.items() if key != owners[0]):
+            continue
+        key = owners[0]
+        candidates[key].append((poly, index, tuple(points[:-1])))
+    selected = []
+    for key, matches in candidates.items():
+        if len(matches) != 1:
+            continue
+        poly, index, points = matches[0]
+        if any(poly.intersection(other).area > 0 for other, _ in selected):
+            return ()
+        receipt = stable_contract_id("native_section_boundary", {
+            "parent": ownership["physical_room_id"], "family": family,
+            "path_index": index, "points": points})
+        selected.append((poly, OriginalInternalSourceSection(
+            key, (receipt,), points, (receipt,))))
+    return tuple(section for _, section in selected)
+
+
 def review_original_section_quantity(document, *, source_sha256, page_id, room_label,
                                      family, ring_result=None):
     """Source-reachable review bridge for a named section, never a FIRM issuer.
@@ -471,7 +544,20 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             result["ring_reason"] = audit.reason
             return result
         result["source_section_ownership"] = matches[0]
+        parent = next(r for r in ring_result.rings
+                      if r.record_id == matches[0]["physical_room_id"])
+        sections = authenticate_marked_section_boundaries(
+            drawings, matches[0], parent.polygon_pdf_pts, family=family)
+        result["section_boundaries"] = tuple({
+            "section_id": section.source_section_id,
+            "polygon_pdf_pts": section.source_pdf_ring,
+            "boundary_receipt_ids": section.source_section_boundary_ids,
+        } for section in sections)
         result["status"] = "CANDIDATE"
+        if any(row["section_id"] == section.source_section_id
+               and row["label"] == label for row in matches[0]["sections"]
+               for section in sections):
+            result["reason"] = "native_section_boundary_candidate_metric_authority_required"
         return result
     except (ValueError, RuntimeError, TypeError, IndexError, AttributeError):
         result["reason"] = "section_source_geometry_unavailable"
