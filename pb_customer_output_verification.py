@@ -308,23 +308,38 @@ def _verify_row_lineage(
                 raise CustomerOutputVerificationError(
                     f"customer row {quantity_id!r} source finish {field} contradicts signed source"
                 )
+        # A signed plain material name is not an abbreviated schedule code.
+        # Its direct-material display is determined by the immutable code/semantic
+        # pair, never by caller-controlled caption or project/source identity.
+        direct_material_display = {
+            ("VINYL", "VINYL"): "Vinyl",
+            ("TILES", "TILED"): "Tiles",
+        }.get((parts[2], parts[3]))
+        direct_material = (
+            direct_material_display is not None
+            and sealed.authority in ("figured_dimension", "documented_dimension")
+            and producer_metadata.get("finish_system") == direct_material_display
+            and producer_metadata.get("element") == "Floor finish area"
+            and row.get("element") == "Floor finish area"
+        )
+        expected_finish_system = direct_material_display if direct_material else parts[3]
         if (
             type(row.get("finish_system")) is not str
-            or row["finish_system"] != parts[3]
+            or row["finish_system"] != expected_finish_system
         ):
             raise CustomerOutputVerificationError(
                 f"customer row {quantity_id!r} finish_system differs from signed original finish material"
             )
-        # The sealed source semantic key authenticates the FT code but does
-        # NOT sign a display-mode/version witness. A customer can rewrite both
-        # mutable metadata.element and its recomputable projection fingerprint.
-        # Therefore a generic caption cannot be accepted as a legacy positive:
-        # it is indistinguishable from a coded-to-generic downgrade. Require
-        # the exact signed FT code in both provenance and customer display.
+        # For abbreviated schedule codes the signed key does not sign a
+        # display-mode witness. A recomputable fingerprint cannot authorize
+        # hiding that code. Direct material names above retain the material
+        # identity in finish_system; all other pairs must display their code.
         producer_element = producer_metadata.get("element")
         if (
             type(producer_element) is not str
-            or producer_element != f"Floor finish area ({parts[2]})"
+            or producer_element != (
+                "Floor finish area" if direct_material else f"Floor finish area ({parts[2]})"
+            )
             or type(row.get("element")) is not str
             or row["element"] != producer_element
         ):

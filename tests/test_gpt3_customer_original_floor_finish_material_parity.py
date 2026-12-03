@@ -222,3 +222,57 @@ def test_source_floor_finish_material_check_never_reissues_quantity():
     verify_sealed_customer_output(run, rows)
     assert run.to_dict() == original_signed
     assert rows == original_customer
+
+
+@pytest.mark.parametrize("code,semantic,display", [
+    ("VINYL", "VINYL", "Vinyl"),
+    ("TILES", "TILED", "Tiles"),
+])
+def test_signed_direct_material_keeps_historical_customer_caption(code, semantic, display):
+    from pb_migration_contracts import QuantityEvidence
+    from pb_quantity_takeoff_adapter import (
+        CommercialTakeoffSourceTrace, CommercialMeasurementAuthority,
+        quantities_to_takeoff_output_rows, compute_commercial_projection_fingerprint,
+    )
+    from pb_source_closed_run_export import seal_source_closed_run
+
+    _, rows = _real_floor_finish_receipt()
+    prov = deepcopy(rows[0]["commercial_projection_provenance"])
+    payload = prov["quantity"]
+    payload["semantic_key"] = f"floor_finish_area:floor-1:{code}:{semantic}"
+    payload["authority"] = "documented_dimension"
+    payload["metadata"].update(
+        finish_code=code, semantic_finish=semantic, finish_system=display,
+        element="Floor finish area", figured_dimension_ids=("dim-1", "dim-2"),
+    )
+    quantity = QuantityEvidence(**payload)
+    trace = CommercialTakeoffSourceTrace(**prov["source_trace"])
+    authority = CommercialMeasurementAuthority(
+        method="figured_dimension", figured_dimension_ids=("dim-1", "dim-2"),
+    )
+    run = seal_source_closed_run((quantity,), project_id="project-1",
+                                 traces_by_quantity_id={quantity.quantity_id: trace})
+    rows = quantities_to_takeoff_output_rows(
+        (quantity,), traces_by_quantity_id={quantity.quantity_id: trace},
+        authorities_by_quantity_id={quantity.quantity_id: authority},
+    )
+    before = deepcopy(rows)
+    sealed_before = run.to_dict()
+    assert rows[0]["finish_system"] == display
+    assert rows[0]["element"] == "Floor finish area"
+    assert verify_sealed_customer_output(run, rows).verified_quantity_ids == (quantity.quantity_id,)
+    assert rows == before and run.to_dict() == sealed_before
+
+    # A self-consistent fingerprint cannot switch the signed material to a
+    # different presentation or substitute a schedule code.
+    for wrong in ("Epoxy", "Tiles" if display == "Vinyl" else "Vinyl"):
+        forged = deepcopy(rows)
+        forged[0]["finish_system"] = wrong
+        altered = forged[0]["commercial_projection_provenance"]
+        altered["quantity"]["metadata"]["finish_system"] = wrong
+        forged[0]["notes"] = json.dumps(altered)
+        forged[0]["commercial_projection_fingerprint"] = compute_commercial_projection_fingerprint(
+            QuantityEvidence(**altered["quantity"]), trace=trace, authority=authority,
+        )
+        with pytest.raises(CustomerOutputVerificationError, match="finish_system differs"):
+            verify_sealed_customer_output(run, forged)
