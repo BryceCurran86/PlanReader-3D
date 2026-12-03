@@ -42,7 +42,25 @@ def printed_room_names(words: Sequence[Sequence[Any]]) -> tuple[str, ...]:
             continue
         token = re.sub(r"[^A-Z0-9]", "", str(word[4]).upper())
         if token in _SINGLE_ROOM_WORDS:
+            # Do not emit a second standalone label for a recognized compound.
+            if token == "STORE" and i > 0 and isinstance(words[i - 1], (tuple, list)) and len(words[i - 1]) >= 8:
+                previous = words[i - 1]
+                if (str(previous[4]).strip().upper() == "DRY"
+                        and (previous[5], previous[6]) == (word[5], word[6])
+                        and 0 <= float(word[0]) - float(previous[2]) <= 20):
+                    continue
             names[token] = None
+        elif token in ("FOOD", "COLD", "DRY") and i + 1 < len(words):
+            following = words[i + 1]
+            if isinstance(following, (tuple, list)) and len(following) >= 8:
+                pair = (token, str(following[4]).strip().upper())
+                if (
+                    pair in {("FOOD", "PREP"), ("FOOD", "SERVICE"),
+                             ("COLD", "ROOM"), ("DRY", "STORE")}
+                    and (word[5], word[6]) == (following[5], following[6])
+                    and 0 <= float(following[0]) - float(word[2]) <= 20
+                ):
+                    names[" ".join(pair)] = None
         elif token in ("BED", "BEDROOM"):
             name = token
             if i + 1 < len(words):
