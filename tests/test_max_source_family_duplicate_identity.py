@@ -21,6 +21,14 @@ def _case(monkeypatch, ids, sealed_ids=None, verified_ids=None):
             self.family = "floor_finish"
             self.abstained = False
             self.status = "firm"
+            self.semantic_key = "floor:" + identity
+            self.value = 12.5
+            self.unit = "m2"
+            self.authority = "documented_dimension"
+            self.confidence = 1.0
+            self.input_entity_ids = self.object_identity_refs = (identity,)
+            self.evidence_ids = ("ev-" + identity,)
+            self.blocking_reasons = self.reason_codes = ()
             self.metadata = {
                 "source_sha256": SHA,
                 "commercial_projection_allowed": True,
@@ -135,3 +143,26 @@ def test_independently_sealed_finish_issuers_need_distinct_floor_owners(tile_own
     assert (result is not None) is accepted
     if accepted:
         assert result == (quantities, sealed, tuple(rows))
+
+
+@pytest.mark.parametrize("changes", [
+    {"value": 19.5}, {"semantic_key": "different-face"},
+    {"input_entity_ids": ("another-floor",)}, {"evidence_ids": ("different-source",)},
+    {"confidence": 0.5}, {"authority": "scaled_geometry"},
+    {"reason_codes": ("different_reason",)}, {"unit": "m"},
+])
+def test_same_id_different_issued_body_rejected(changes):
+    q = quantity("qty-1", "floor-1")
+    q = replace(q, status="firm", metadata={**q.metadata, "commercial_projection_allowed": True})
+    t = trace(q)
+    seal = seal_source_closed_run((q,), project_id="project-7", traces_by_quantity_id={q.quantity_id: t})
+    rows = quantities_to_takeoff_output_rows((q,), traces_by_quantity_id={q.quantity_id: t},
+                                            authorities_by_quantity_id={q.quantity_id: authority()})
+    args = dict(pdf_path=Path("synthetic.pdf"), workspace_id=7, source_sha256=SHA,
+                family="floor_area", expected_count=1)
+    def issuer(quantity):
+        return lambda path, workspace_id: SimpleNamespace(
+            status="FIRM_SOURCE_CUSTOMER_TO_REVIEW", sealed_run=seal,
+            quantities=(quantity,), customer_rows=rows)
+    assert handoff._verified_source_family_handoff(**args, issuer=issuer(q)) is not None
+    assert handoff._verified_source_family_handoff(**args, issuer=issuer(replace(q, **changes))) is None

@@ -196,6 +196,24 @@ def _source_family_customers_verified(
     verified = verify_sealed_customer_output(sealed, rows)
     issued_ids = {quantity.quantity_id for quantity in quantities}
     sealed_ids = {quantity.quantity_id for quantity in sealed.quantities}
+    # An issuer can return a stale quantity body under the same ID as a
+    # valid sealed/customer pair. The exact signed fields, not just IDs,
+    # must agree before the family participates in the project composer.
+    by_id = {quantity.quantity_id: quantity for quantity in sealed.quantities}
+    for quantity in quantities:
+        signed = by_id.get(quantity.quantity_id)
+        if signed is None or any(
+            getattr(quantity, field) != getattr(signed, field)
+            for field in ("family", "semantic_key", "value", "unit", "status",
+                          "authority", "confidence", "abstained")
+        ) or any(
+            tuple(sorted(getattr(quantity, field))) != getattr(signed, signed_field)
+            for field, signed_field in (("input_entity_ids", "object_identity_refs"),
+                                        ("evidence_ids", "evidence_ids"),
+                                        ("blocking_reasons", "blocking_reasons"),
+                                        ("reason_codes", "reason_codes"))
+        ):
+            return False
     floor_owners = [
         owner
         for quantity in sealed.quantities

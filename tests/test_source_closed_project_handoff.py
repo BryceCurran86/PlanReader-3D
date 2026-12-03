@@ -1410,6 +1410,10 @@ def test_source_family_customer_verifier_is_project_neutral_and_fail_closed(monk
             quantity_id=quantity.quantity_id,
             family=quantity.family,
             object_identity_refs=quantity.input_entity_ids,
+            **{name: getattr(quantity, name) for name in (
+                "semantic_key", "value", "unit", "status", "authority", "confidence",
+                "abstained", "evidence_ids", "blocking_reasons", "reason_codes",
+            )},
         ),),
         source_sha256s=(arbitrary_sha,),
     )
