@@ -425,9 +425,16 @@ export function updateBuild(
       ? connectedWallEdit(state.walls,previous,wall,action.allowTJunctions)
       : state.walls.map(item => item === previous ? wall : item);
     if (!walls || walls.some(w => !validEditedWall(w))) return state;
-    const ceilings = action.connected && action.allowTJunctions
-      ? followDraftCeilingEdges(state.ceilings,previous,wall) : state.ceilings;
-    if (!ceilings) return state;
+    let ceilings=state.ceilings;
+    if(action.connected&&action.allowTJunctions){
+      for(const before of state.walls){
+        const after=walls.find(w=>w.proposalId===before.proposalId&&w.scopeKey===before.scopeKey&&w.levelId===before.levelId);
+        if(!after||after===before)continue;
+        const followed=followDraftCeilingEdges(ceilings,before,after);
+        if(!followed)return state;
+        ceilings=followed;
+      }
+    }
     return checkpoint(state, { walls, ceilings });
   }
   if (action.kind === "adjust-ceiling") {
