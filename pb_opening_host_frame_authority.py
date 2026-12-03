@@ -940,8 +940,16 @@ class OpeningHostFrameProducer:
         for oid in wall_scope.source_observation_ids:
             # Raw records are addressing hints only. Authenticate the named
             # candidate below; never infer an exclusion from a lookup miss.
-            hint = store.observations.get((opening.snapshot_id, oid))
-            if hint is None or hint.source_primitive_ref != expected_ref:
+            key = (opening.snapshot_id, oid)
+            hint = store.observations.get(key)
+            if hint is None:
+                # Native visibility can be a lazy alias of a stored segment.
+                # Follow the producer's receipt for addressing, not proof.
+                parent_id = visibility._visibility_receipts.get(key)
+                parent = store.observations.get((opening.snapshot_id, parent_id)) if parent_id else None
+                if parent is None or "visible:" + str(parent.source_primitive_ref) != expected_ref:
+                    continue
+            elif hint.source_primitive_ref != expected_ref:
                 continue
             selector = ObservationSelector(opening.document_id, opening.revision_id,
                 opening.source_sha256, opening.snapshot_id, oid)
