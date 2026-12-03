@@ -1451,6 +1451,7 @@ def classify_open_plan_room_sections(parent_polygon, native_words, room_labels,
                                "section_id": stable_contract_id("open_plan_section",
                                    {"parent": physical_room_id, "label": name}),
                                "area_m2": None,
+                               "label_bounds_pdf_pts": tuple(owners[name][0].bounds),
                                "boundary_status": "independent_section_boundary_required"}
                               for name in sorted(owners)),
             "additional_physical_wall_count": 0}

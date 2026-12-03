@@ -102,7 +102,7 @@ def test_open_plan_runtime_measures_floor_and_ceiling_independently():
     from pb_source_room_trace_acceptance_runtime import measure_open_plan_section_finishes
     parent = _parent()
     ownership = {"physical_room_id": parent.physical_room_id,
-                 "sections": ({"section_id":"left"}, {"section_id":"right"})}
+                 "sections": ({"section_id":"left", "label_bounds_pdf_pts":(1,1,2,2)}, {"section_id":"right", "label_bounds_pdf_pts":(7,1,8,2)})}
     left = _section("left", ((0,0),(5,0),(5,5),(0,5)))
     right = _section("right", ((5,0),(10,0),(10,5),(5,5)))
     result = measure_open_plan_section_finishes(ownership, floor_parent=parent,
@@ -110,7 +110,25 @@ def test_open_plan_runtime_measures_floor_and_ceiling_independently():
     assert result["floor"] == (("left",5.0),("right",5.0))
     assert result["ceiling"] == ()
     result = measure_open_plan_section_finishes(ownership, floor_parent=parent,
-        floor_sections=(left,right), ceiling_parent=parent, ceiling_sections=(left,))
+        floor_sections=(left,right), ceiling_parent=parent, ceiling_sections=(left,), ceiling_ownership=ownership)
     assert result["ceiling"] == (("left",5.0),)
     assert result["ceiling_unallocated_m2"] == 5.0
     assert not result["commercial_publishable"]
+
+
+def test_section_boundary_cannot_borrow_neighbour_label_or_floor_labels_for_ceiling():
+    from pb_source_room_trace_acceptance_runtime import measure_open_plan_section_finishes
+    parent = _parent()
+    ownership = {"physical_room_id": parent.physical_room_id,
+                 "sections": ({"section_id":"left", "label_bounds_pdf_pts":(1,1,2,2)},
+                              {"section_id":"right", "label_bounds_pdf_pts":(7,1,8,2)})}
+    wrong = _section("left", ((5,0),(10,0),(10,5),(5,5)))
+    whole = _section("left", ((0,0),(10,0),(10,5),(0,5)))
+    left = _section("left", ((0,0),(5,0),(5,5),(0,5)))
+    for candidate in (wrong, whole):
+        assert measure_open_plan_section_finishes(ownership, floor_parent=parent,
+            floor_sections=(candidate,))["floor"] == ()
+    result = measure_open_plan_section_finishes(ownership, floor_parent=parent,
+        floor_sections=(left,), ceiling_parent=parent, ceiling_sections=(left,))
+    assert result["floor"] == (("left",5.0),)
+    assert result["ceiling"] == ()

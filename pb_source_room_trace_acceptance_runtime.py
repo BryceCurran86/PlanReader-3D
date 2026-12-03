@@ -381,7 +381,7 @@ def build_source_trace_regression_packet(
 
 def measure_open_plan_section_finishes(ownership, *, floor_parent=None,
                                       floor_sections=(), ceiling_parent=None,
-                                      ceiling_sections=()):
+                                      ceiling_sections=(), ceiling_ownership=None):
     """Map independently witnessed floor and RCP sections on their own metric planes."""
     from pb_gpt1_figured_metric_plane_shadow import (
         resolve_source_figured_metric_plane_shadow,
@@ -392,16 +392,32 @@ def measure_open_plan_section_finishes(ownership, *, floor_parent=None,
               "commercial_publishable": False}
     if not ownership:
         return result
-    allowed = {x["section_id"] for x in ownership["sections"]}
-    for family, parent, sections in (
-        ("floor", floor_parent, floor_sections),
-        ("ceiling", ceiling_parent, ceiling_sections),
+    from shapely.geometry import Polygon, box
+    for family, parent, sections, local_owner in (
+        ("floor", floor_parent, floor_sections, ownership),
+        ("ceiling", ceiling_parent, ceiling_sections, ceiling_ownership),
     ):
-        if parent is None or not sections:
+        if parent is None or not sections or not local_owner:
             continue
-        if parent.physical_room_id != ownership["physical_room_id"]:
+        if parent.physical_room_id != ownership["physical_room_id"] or parent.physical_room_id != local_owner["physical_room_id"]:
             continue
-        if any(x.source_section_id not in allowed for x in sections):
+        allowed = {x["section_id"]: x for x in local_owner["sections"]}
+        if set(allowed) != {x["section_id"] for x in ownership["sections"]}:
+            continue
+        try:
+            labels = {key: box(*value["label_bounds_pdf_pts"]) for key, value in allowed.items()}
+            valid = True
+            for section in sections:
+                polygon = Polygon(section.source_pdf_ring)
+                key = section.source_section_id
+                if (key not in labels or not polygon.is_valid or polygon.area <= 0
+                        or not polygon.contains(labels[key])
+                        or any(polygon.intersects(glyph) for other, glyph in labels.items() if other != key)):
+                    valid = False
+                    break
+            if not valid:
+                continue
+        except (KeyError, TypeError, ValueError):
             continue
         plane = resolve_source_figured_metric_plane_shadow(parent)
         measured = measure_source_internal_sections_on_metric_plane_shadow(
@@ -425,6 +441,7 @@ def run_room_trace_acceptance_stage(**kwargs) -> dict[str, object]:
         open_plan.get("source_section_ownership"),
         floor_parent=kwargs.get("floor_parent"), floor_sections=kwargs.get("floor_sections") or (),
         ceiling_parent=kwargs.get("ceiling_parent"), ceiling_sections=kwargs.get("ceiling_sections") or (),
+        ceiling_ownership=kwargs.get("ceiling_ownership"),
     )
     return {
         "watertight": validate_watertight_polygon(
