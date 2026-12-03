@@ -344,7 +344,17 @@ export function currentItemPlacements(
     if(localFloor&&!pointInsideLocalFloor(entry.point,localFloor.points))return [];
     const item = getCatalogueItem(entry.itemId);
     const room=roomFloors.get(entry.hostId);
-    if(room&&(!item||item.visual.kind!=="surface"||!roomFloorContains(room,entry.point[0],entry.point[2])||!pointInsideLocalFloor([entry.point[0],.002,entry.point[2]],localFloors.get(localFloorHostId(room.levelId))!.points)))return [];
+    if(room){
+      if(!item||item.visual.kind!=="surface")return [];
+      const ring=localFloors.get(localFloorHostId(room.levelId))!;
+      // A room finish belongs to its stable region host, not a stale world
+      // coordinate. Re-anchor only when the old sample no longer fits.
+      if(!roomFloorContains(room,entry.point[0],entry.point[2])||!pointInsideLocalFloor([entry.point[0],.002,entry.point[2]],ring.points)){
+        const centre=roomFloorCentre(room);
+        if(!roomFloorContains(room,...centre)||!pointInsideLocalFloor([centre[0],.002,centre[1]],ring.points))return [];
+        placement={...entry,point:[centre[0],.006,centre[1]]};
+      }
+    }
     if (!item || !item.targets.includes(entry.target) ||
         (entry.target === "opening" && openingFitMessage(item, openingSizes.get(entry.hostId)))) return [];
     if (entry.target === "roof" && (!Array.isArray(entry.normal) || entry.normal.length !== 3 ||
