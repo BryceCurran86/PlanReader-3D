@@ -1,5 +1,5 @@
 import {serviceRouteStudy,serviceEndpointKinds} from "./serviceRouteStudy";
-import type {ServiceConnection,ServiceKind} from "./serviceRouteStudy";
+import type {ServiceConnection,ServiceKind,ServiceSpec} from "./serviceRouteStudy";
 import {subdivideLocalJunctions} from "./wallJunctionSubdivision";
 import {editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1261,7 +1261,16 @@ export function App() {
             <label>From <select value={serviceFrom} onChange={e=>setServiceFrom(e.currentTarget.value)}><option value="">Select point</option>{serviceEndpoints.map(p=><option key={p.id} value={p.id}>{p.itemId} · {p.id}</option>)}</select></label>
             <label>To <select value={serviceTo} onChange={e=>setServiceTo(e.currentTarget.value)}><option value="">Select point</option>{serviceEndpoints.filter(p=>p.id!==serviceFrom).map(p=><option key={p.id} value={p.id}>{p.itemId} · {p.id}</option>)}</select></label>
             <button type="button" disabled={!!projection||resizeEnabled||serviceConnections.length>=500||!serviceEndpoints.some(p=>p.id===serviceFrom)||!serviceEndpoints.some(p=>p.id===serviceTo)||serviceFrom===serviceTo} onClick={()=>{setServiceStore({scene:manifest,connections:[...serviceConnections,{id:newPlacementId("service"),kind:serviceKind,from:serviceFrom,to:serviceTo}]});setServiceTo("");}}>Connect points</button>
-            {serviceConnections.map(c=><div key={c.id}>{c.kind} · {serviceStudy.routes.find(p=>p.id===c.id)?.lengthM.toFixed(2)??"Unresolved"} m <button type="button" onClick={()=>setServiceStore({scene:manifest,connections:serviceConnections.filter(p=>p.id!==c.id)})}>Remove</button></div>)}
+            {serviceConnections.map(c=>{
+              const update=(spec:ServiceSpec)=>setServiceStore({scene:manifest,connections:serviceConnections.map(link=>link.id===c.id?{...link,spec}:link)});
+              const numeric=(field:"cableMm2"|"pipeDiameterMm"|"minimumFallPct",min:number,max:number,label:string)=><label>{label}<input type="number" min={min} max={max} step="any" value={c.spec?.[field]??""} onChange={e=>{const spec={...c.spec};if(!e.currentTarget.value){delete spec[field];update(spec);return;}const n=e.currentTarget.valueAsNumber;if(Number.isFinite(n)&&n>=min&&n<=max)update({...spec,[field]:n});}}/></label>;
+              const route=serviceStudy.routes.find(p=>p.id===c.id);
+              return <fieldset key={c.id}><legend>{c.kind} · {route?route.lengthM.toFixed(2)+" m":"Unresolved"}</legend>
+                {c.kind==="electrical"?<><label>Circuit reference<input maxLength={80} value={c.spec?.circuitId??""} onChange={e=>{const spec={...c.spec};const value=e.currentTarget.value;if(value.trim())spec.circuitId=value;else delete spec.circuitId;update(spec);}}/></label>{numeric("cableMm2",.5,400,"Design cable cross-section (mm²)")}</>:numeric("pipeDiameterMm",10,600,"Design pipe diameter (mm)")}
+                {c.kind==="drainage"&&<>{numeric("minimumFallPct",0,100,"Required design fall (%)")}<p>Observed minimum fall: {route?.fallPct===undefined?"Unresolved":route.fallPct.toFixed(2)+"%"}</p></>}
+                <button type="button" onClick={()=>setServiceStore({scene:manifest,connections:serviceConnections.filter(p=>p.id!==c.id)})}>Remove connection</button>
+              </fieldset>;
+            })}
           </details>
           <AssemblyStudyPanel controller={assemblyStudy}/>
           <div className="section-block">
