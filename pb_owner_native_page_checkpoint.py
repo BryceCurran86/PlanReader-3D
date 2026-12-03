@@ -1,0 +1,164 @@
+"""Opt-in owner-private raw page checkpoints; never serialize measurement authority.
+
+The pinned offline launcher owns this cache. It is not a public import format
+or a security boundary against equal-privilege code. Ordinary producers and
+independent native coverage verification do not use it.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import sys
+import tempfile
+
+_ROOT = "PB_OWNER_NATIVE_PAGE_CACHE"
+_APP = "PB_OWNER_NATIVE_PAGE_CACHE_APP"
+_LIMIT = 128 * 1024 * 1024
+
+
+def _private_directory(root: Path) -> Path:
+    if os.name != "posix":
+        raise ValueError("native page checkpoint requires POSIX private directory permissions")
+    root = root.absolute()
+    if any(p.is_symlink() for p in (root, *root.parents)):
+        raise ValueError("symbolic native page checkpoint directory")
+    info = root.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("native page checkpoint directory must be owner-private (0700)")
+    return root
+
+
+def _read(path: Path, limit: int) -> bytes:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > limit):
+            raise ValueError("untrusted native page checkpoint file")
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("oversized native page checkpoint")
+    return data
+
+
+def _publish(path: Path, data: bytes) -> None:
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            staged = Path(stream.name)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(staged, path)
+        except FileExistsError:
+            pass  # another worker finished this identical page first
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+
+
+@contextmanager
+def native_page_checkpoint_scope(root: Path | None, app_identity: str, *, protected_roots=()):
+    """Enable only after app/network checks; keep raw source data out of app tree."""
+    prior = {k: os.environ.get(k) for k in (_ROOT, _APP)}
+    try:
+        for k in prior:
+            os.environ.pop(k, None)
+        if root is not None:
+            if not re.fullmatch(r"(?:archive-sha256:[0-9a-f]{64}|[0-9a-f]{40})", app_identity):
+                raise ValueError("native page checkpoint requires exact app identity")
+            destination = root.absolute()
+            if any(p.is_symlink() for p in (destination, *destination.parents)):
+                raise ValueError("symbolic native page checkpoint directory")
+            for protected in protected_roots:
+                protected = Path(protected).resolve()
+                if (destination.resolve().is_relative_to(protected)
+                        or protected.is_relative_to(destination.resolve())):
+                    raise ValueError("native page checkpoint overlaps protected path")
+            if os.name != "posix":
+                raise ValueError("native page checkpoint requires POSIX private directory permissions")
+            destination.mkdir(mode=0o700, exist_ok=True)
+            destination = _private_directory(destination)
+            key_path = destination / ".local-key"
+            if not key_path.exists():
+                _publish(key_path, secrets.token_bytes(32))
+            if len(_read(key_path, 32)) != 32:
+                raise ValueError("invalid native page checkpoint key")
+            os.environ[_ROOT], os.environ[_APP] = str(destination), app_identity
+        yield
+    finally:
+        for k, value in prior.items():
+            if value is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = value
+
+
+def _pack(value):
+    if type(value) is tuple:
+        return {"$tuple": [_pack(v) for v in value]}
+    if type(value) is list:
+        return [_pack(v) for v in value]
+    if type(value) is dict:
+        if "$tuple" in value or any(type(k) is not str for k in value):
+            raise ValueError("unsupported raw page mapping")
+        return {k: _pack(v) for k, v in value.items()}
+    if value is None or type(value) in (str, bool, int, float):
+        return value
+    raise ValueError("unsupported raw page value")
+
+
+def _unpack(value):
+    if type(value) is list:
+        return [_unpack(v) for v in value]
+    if type(value) is dict:
+        if "$tuple" in value:
+            if set(value) != {"$tuple"} or type(value["$tuple"]) is not list:
+                raise ValueError("invalid raw page tuple")
+            return tuple(_unpack(v) for v in value["$tuple"])
+        return {k: _unpack(v) for k, v in value.items()}
+    return value
+
+
+def cached_native_page(page, *, source_sha256: str, page_number: int, extract):
+    """Cache only successfully extracted raw primitives; rebuild all authority."""
+    root, app = os.environ.get(_ROOT), os.environ.get(_APP)
+    if not root or not app:
+        return extract(page)
+    try:
+        import fitz
+        directory = _private_directory(Path(root))
+        key = _read(directory / ".local-key", 32)
+        if len(key) != 32 or not re.fullmatch(r"[0-9a-f]{64}", source_sha256):
+            raise ValueError("invalid native checkpoint context")
+        if type(page_number) is not int or page_number < 1 or page.number != page_number - 1:
+            raise ValueError("native checkpoint page mismatch")
+        context = json.dumps(["native-raw-v1", app, source_sha256, page_number,
+                              sys.version, fitz.VersionBind], separators=(",", ":")).encode()
+        target = directory / (hashlib.sha256(context).hexdigest() + ".page")
+        if target.exists():
+            data = _read(target, _LIMIT)
+            signature, body = data[:32], data[32:]
+            if hmac.compare_digest(signature, hmac.digest(key, context + body, "sha256")):
+                native = _unpack(json.loads(body))
+                if type(native) is dict:
+                    return native
+    except (OSError, ValueError, TypeError, RecursionError):
+        return extract(page)
+    native = extract(page)
+    try:
+        body = json.dumps(_pack(native), ensure_ascii=True, allow_nan=False,
+                          separators=(",", ":")).encode()
+        if len(body) + 32 <= _LIMIT:
+            _publish(target, hmac.digest(key, context + body, "sha256") + body)
+    except (OSError, ValueError, TypeError, RecursionError):
+        pass  # cache availability never controls source evidence
+    return native
