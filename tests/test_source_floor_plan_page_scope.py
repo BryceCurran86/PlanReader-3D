@@ -634,3 +634,47 @@ def test_corroborated_ocr_title_fallback_is_opt_in_and_separates_outlined_plan_f
         assert ocr_scope.topology_page_indices() == (0, 2)
     finally:
         doc.close()
+
+
+@pytest.mark.parametrize("title", ["ELEVATIONS", "SLAB PLAN"])
+def test_bound_other_title_cannot_exclude_authenticated_floor_viewport(monkeypatch, title):
+    doc = _doc("FLOOR PLAN", title, "ROOF PLAN")
+    def signals(_page, page_no):
+        if page_no == 2:
+            return (1, ("floor_plan", "detail"), False)
+        return (0, (), False)
+    monkeypatch.setattr(scope_module, "_viewport_scope_signals", signals)
+    result = classify_source_floor_plan_pages(doc, range(3))
+    assert result.topology_page_indices() == (0, 1)
+    row = result.decisions[1]
+    assert row.classification == FLOOR_PLAN
+    assert row.sheet_role == "mixed_floor_plan"
+    assert row.reason_code == FLOOR_PLAN_PAGE_F07_VIEWPORT
+    assert row.title == title and row.authenticated_floor_plan_viewport_count == 1
+    doc.close()
+
+
+def test_bound_structural_layout_roles_stay_evidence_only(monkeypatch):
+    doc = _doc("FLOOR PLAN", "SLAB PLAN", "WALL BRACING PLAN", "ROOF PLAN", "DETAILS")
+    monkeypatch.setattr(scope_module, "_viewport_scope_signals", lambda *args: (0, (), False))
+    result = classify_source_floor_plan_pages(doc, range(5))
+    assert result.topology_page_indices() == (0,)
+    packet = result.build_source_set_admission_packet()
+    assert packet.slab_plan_pages == (1,)
+    assert packet.structural_plan_pages == (2,)
+    assert packet.roof_plan_pages == (3,)
+    assert packet.to_dict()["commercial_quantity_authority"] is False
+    doc.close()
+
+
+def test_failed_viewport_read_keeps_nonfloor_title_unproven(monkeypatch):
+    doc = _doc("FLOOR PLAN", "ELEVATIONS")
+    def signals(_page, page_no):
+        if page_no == 2:
+            raise RuntimeError("unreadable source")
+        return (0, (), False)
+    monkeypatch.setattr(scope_module, "_viewport_scope_signals", signals)
+    result = classify_source_floor_plan_pages(doc, range(2))
+    assert result.decisions[1].classification == UNPROVEN
+    assert result.topology_page_indices() is None
+    doc.close()
