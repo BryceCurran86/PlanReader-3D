@@ -1,7 +1,7 @@
 import {serviceRouteStudy,serviceEndpointKinds,sizeServiceConnection} from "./serviceRouteStudy";
 import type {ServiceConnection,ServiceKind,ServiceSpec} from "./serviceRouteStudy";
 import {subdivideLocalJunctions} from "./wallJunctionSubdivision";
-import {editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
+import {relocateFloorFixtures,editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPreview } from "./CommandPreview";
 import { isSceneManifest } from "./types";
@@ -735,22 +735,24 @@ export function App() {
       const afterMap=resizeJournal.current.get(next.walls)??new WeakMap();afterMap.set(buildState.walls,{items:after,otherItems:before});resizeJournal.current.set(next.walls,afterMap);
       setPlaced({scene:manifest,build:next});changeCatalogue(current=>({...current,draft:after}));setLastEdit("draw");setDraftSelection(action.newId);setToolMessage("Wall sections split; compatible finishes and fittings retained.");return;
     }
-    if(action.kind==="adjust"||action.kind==="adjust-ceiling"){
+    if(action.kind==="adjust"||action.kind==="adjust-ceiling"||action.kind==="reshape-ceiling"||action.kind==="edit-local-outline"){
       const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
-      if(next===buildState){setToolMessage("Edit rejected: check wall connections, opening sizes or ceiling dimensions.");return;}
-      const collect=(geometry:BuildState)=>currentItemPlacements(catalogue?.draft.items??[],manifest,[...activeBatchSketches,...geometry.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,geometry.ceilings);
-      const ids=new Set(collect(next).map(p=>p.id));if(collect(buildState).some(p=>!ids.has(p.id))){setToolMessage("Edit would invalidate a hosted fitting. Move it first or use footprint resizing.");return;}
-      if(commitJunctionEdit(next))return;
-      setPlaced({scene:manifest,build:next});if(activeItem)enterMode("inspect");setLastEdit("draw");setToolMessage("Building and plan updated.");return;
-    }
-    if(action.kind==="edit-local-outline"){
-      const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
-      if(next===buildState){setToolMessage("Outline edit rejected: check connected walls and openings.");return;}
-      const collect=(geometry:BuildState)=>currentItemPlacements(catalogue?.draft.items??[],manifest,[...activeBatchSketches,...geometry.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,geometry.ceilings);
-      const ids=new Set(collect(next).map(p=>p.id));
-      if(collect(buildState).some(p=>!ids.has(p.id))){setToolMessage("Outline edit would invalidate a hosted fitting. Move that fitting first.");return;}
-      if(commitJunctionEdit(next))return;
-      setPlaced({scene:manifest,build:next});setLastEdit("draw");setToolMessage("Outline and 3D model updated.");return;
+      if(next===buildState){setToolMessage("Edit rejected: check connected walls, openings and ceiling geometry.");return;}
+      const before=catalogue?.draft??emptyItemDraft(scopeKey(manifest));
+      const after=next.walls!==buildState.walls?relocateFloorFixtures(before,next.walls,buildLevel??undefined):before;
+      if(!after){setToolMessage("Edit rejected: no collision-free position for an affected fitting.");return;}
+      const integrated=next.walls!==buildState.walls&&buildLevel?subdivideLocalJunctions(next,after,scopeKey(manifest),buildLevel,buildSizes,()=>newPlacementId("wall")):null;
+      const geometry=integrated?.count?{...integrated.build,history:next.history}:next;
+      const items=integrated?.count?integrated.items:after;
+      const collect=(draft:ItemDraft,g:BuildState)=>currentItemPlacements(draft.items,manifest,[...activeBatchSketches,...g.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,g.ceilings);
+      const retained=new Set(collect(items,geometry).map(p=>p.id));
+      if(collect(before,buildState).some(p=>!retained.has(p.id))){setToolMessage("Edit rejected: a hosted finish or fitting cannot be retained.");return;}
+      if(items!==before&&geometry.walls!==buildState.walls){
+        const forward=resizeJournal.current.get(buildState.walls)??new WeakMap();forward.set(geometry.walls,{items:before,otherItems:items});resizeJournal.current.set(buildState.walls,forward);
+        const reverse=resizeJournal.current.get(geometry.walls)??new WeakMap();reverse.set(buildState.walls,{items,otherItems:before});resizeJournal.current.set(geometry.walls,reverse);
+        changeCatalogue(current=>({...current,draft:items}));
+      }
+      setPlaced({scene:manifest,build:geometry});if(activeItem)enterMode("inspect");setLastEdit("draw");setToolMessage("Building, plan and hosted fittings updated together.");return;
     }
     if(action.kind==="rotate-local-wall"){
       const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
