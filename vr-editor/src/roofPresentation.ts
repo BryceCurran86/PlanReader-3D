@@ -1,13 +1,13 @@
 import type {DraftShell} from "./connectedDraftShell.ts";
 type V=[number,number,number];
-type Kind="skin"|"soffit"|"fascia"|"gutter"|"downpipe"|"ridge"|"bargeboard";
-export type RoofPart="roof"|"gable"|"skin"|"soffit"|"fascia"|"gutter"|"downpipe"|"ridge"|"bargeboard";
+type Kind="skin"|"soffit"|"fascia"|"gutter"|"downpipe"|"ridge"|"bargeboard"|"flashing";
+export type RoofPart="roof"|"gable"|"skin"|"soffit"|"fascia"|"gutter"|"downpipe"|"ridge"|"bargeboard"|"flashing";
 export type RoofMaterial="steel"|"tile"|"painted"|"timber"|"aluminium";
 export type RoofDimension="overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM"|"pipeDiameterM"|"pipePosition"|"ridgeWidthM"|"bargeHeightM"|"facePitchDeg";
 export type RoofOptions={componentDimensions?:Record<string,Partial<Record<RoofDimension,number>>>;overhangM:number;fasciaM:number;gutterWidthM:number;gutterDepthM:number;materials:Partial<Record<RoofPart,{color:number;material:RoofMaterial}>>; componentMaterials?:Record<string,{color:number;material:RoofMaterial}>};
 export const DEFAULT_ROOF_OPTIONS:RoofOptions={overhangM:.30,fasciaM:.17,gutterWidthM:.13,gutterDepthM:.14,materials:{}};
-export function validRoofOptions(o:RoofOptions){return validComponentDimensions(o)&& Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge","bargeboard"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge|bargeboard)@(west|east|north|south)$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
-export function roofPartOptions(id:string):RoofPart|null{const part=id.split(":").pop()?.split("@")[0];return ["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge","bargeboard"].includes(part??"")?part as RoofPart:null;}
+export function validRoofOptions(o:RoofOptions){return validComponentDimensions(o)&& Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge","bargeboard","flashing"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge|bargeboard|flashing)@(west|east|north|south)$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
+export function roofPartOptions(id:string):RoofPart|null{const part=id.split(":").pop()?.split("@")[0];return ["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge","bargeboard","flashing"].includes(part??"")?part as RoofPart:null;}
 
 type Part={kind:Kind;id:string;vertices:V[]};
 const EPS=1e-6;
@@ -69,6 +69,12 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
   const trim=!flat&&(!near(a[1],low)||!near(b[1],low))?"bargeboard":"fascia";
   const trimHeight=roofDimension(options,trim+"@"+side,trim==="bargeboard"?"bargeHeightM":"fasciaM");
   quad(trim,A,B,down(B,trimHeight),down(A,trimHeight));
+  // Perimeter drip-edge flashing follows the actual sloping trim, with
+  // a narrow return onto the roof skin and a folded vertical lip.
+  const inset=(p:V,q:V):V=>[p[0]+(q[0]-p[0])*.20,p[1]+(q[1]-p[1])*.20+.008,p[2]+(q[2]-p[2])*.20];
+  const raised=(p:V):V=>[p[0],p[1]+.008,p[2]];
+  quad("flashing",inset(A,a),inset(B,b),raised(B),raised(A));
+  quad("flashing",raised(A),raised(B),down(B,.045),down(A,.045));
   if(!flat&&(!near(a[1],low)||!near(b[1],low)))continue;
   const nx=near(a[0],b[0])?(near(a[0],minX)?-1:1):0,nz=near(a[2],b[2])?(near(a[2],minZ)?-1:1):0;
   const offset=(p:V,t:number,y:number):V=>[p[0]+nx*t,p[1]-y,p[2]+nz*t];
@@ -121,7 +127,7 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
 
 export function roofComponentKey(id:string):string|null{
  const key=id.split(":").pop()??"";
- return /^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge|bargeboard)@(west|east|north|south)$/.test(key)?key:null;
+ return /^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge|bargeboard|flashing)@(west|east|north|south)$/.test(key)?key:null;
 }
 export function roofComponentMaterial(options:RoofOptions,id:string){
  const key=roofComponentKey(id),part=roofPartOptions(id);
