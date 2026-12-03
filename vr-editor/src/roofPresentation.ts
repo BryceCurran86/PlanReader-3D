@@ -56,6 +56,7 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
  let side="";
  const quad=(kind:Kind,a:V,b:V,c:V,d:V)=>{const id=kind+"@"+side;let part=result.get(id);if(!part){part={kind,id,vertices:[]};result.set(id,part);}part.vertices.push(a,b,c,a,c,d);};
  const down=(p:V,h:number):V=>[p[0],p[1]-h,p[2]];
+ const drained=new Set<string>();
  for(const {a,b} of boundary){
   side=near(a[0],b[0])?(near(a[0],minX)?"west":"east"):(near(a[2],minZ)?"north":"south");
   const A=outer(a),B=outer(b);
@@ -72,6 +73,27 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
   quad("gutter",l,k,offset(B,width,top),offset(A,width,top));
   quad("gutter",offset(A,width,top),offset(B,width,top),offset(B,width-lip,top),offset(A,width-lip,top));
   quad("gutter",offset(A,.015,top),offset(B,.015,top),j,i);
+  // Nominal downpipe preview, one per eave side. Do not infer stormwater
+  // outlet, hydraulic capacity or underground drainage from this geometry.
+  if(!drained.has(side)){
+   drained.add(side);
+   const centre:V=[(a[0]+b[0])/2+nx*.055,0,(a[2]+b[2])/2+nz*.055];
+   const head=offset([(A[0]+B[0])/2,(A[1]+B[1])/2,(A[2]+B[2])/2],width/2,depth);
+   const upper:V=[centre[0],head[1]-.25,centre[2]];
+   if(upper[1]>.25){
+    const pipe=(p:V,q:V)=>{
+     const dx=q[0]-p[0],dy=q[1]-p[1],dz=q[2]-p[2],len=Math.hypot(dx,dy,dz);
+     if(len<EPS)return;
+     const axis:V=[dx/len,dy/len,dz/len],ref:V=Math.abs(axis[1])>.9?[1,0,0]:[0,1,0];
+     const u:V=[axis[1]*ref[2]-axis[2]*ref[1],axis[2]*ref[0]-axis[0]*ref[2],axis[0]*ref[1]-axis[1]*ref[0]];
+     const n=Math.hypot(...u);for(let k=0;k<3;k++)u[k]/=n;
+     const v:V=[axis[1]*u[2]-axis[2]*u[1],axis[2]*u[0]-axis[0]*u[2],axis[0]*u[1]-axis[1]*u[0]];
+     const at=(base:V,i:number):V=>{const t=i*Math.PI/6;return [base[0]+.045*(u[0]*Math.cos(t)+v[0]*Math.sin(t)),base[1]+.045*(u[1]*Math.cos(t)+v[1]*Math.sin(t)),base[2]+.045*(u[2]*Math.cos(t)+v[2]*Math.sin(t))];};
+     for(let k=0;k<12;k++)quad("downpipe",at(p,k),at(p,k+1),at(q,k+1),at(q,k));
+    };
+    pipe(head,upper);pipe(upper,[centre[0],.15,centre[2]]);
+   }
+  }
  }
  return [...result.values()];
 }
