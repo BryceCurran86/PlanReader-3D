@@ -458,6 +458,9 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     let wallLock:WallAim|null=null;let hoveredSourceId:string|null=null;
     const selectedGroup=new Set<string>();
     const roofGroup=new Map<string,FinishContext>();
+    const fixtureGroup=new Set<string>();
+    function fixtureIds(){return itemControls.current.items.filter(p=>fixtureGroup.has(p.id)&&canEditFloorFixture(p)).map(p=>p.id);}
+    function toggleFixtureGroup(context:FinishContext){const p=context.entry;if(!p||!canEditFloorFixture(p))return false;if(roofGroup.size||selectedGroup.size){reportTool("Clear other component selections first.");return true;}if(fixtureGroup.has(p.id))fixtureGroup.delete(p.id);else fixtureGroup.add(p.id);cachedMenu=null;lastMenuLayoutTime=-Infinity;reportTool(fixtureIds().length+" fittings selected.");return true;}
     function roofGroupContext():FinishContext|null{
       for(const [id,context] of roofGroup){
         if(shellFloorHosts.some(h=>h.id===id&&h.mesh.visible))return context;
@@ -467,6 +470,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     }
     function toggleRoofGroup(context:FinishContext):boolean{
       const id=context.component?.id;
+      if(fixtureGroup.size)return false;
       if(!id||!roofPartOptions(id)||!shellFloorHosts.some(h=>h.id===id&&h.mesh.visible))return false;
       selectedGroup.clear();
       const existing=roofGroupContext();
@@ -610,7 +614,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           compact: compactMenu, openingTools, openingIndex, numeric: numberPad,
           canTeleport:teleportSettings.current.teleportAvailable,
           teleport:teleportSettings.current.teleportMode,overview:overviewOpen,
-          elevatedView:!!elevatedReturn,walkSpeed,objectGrid,ghost:ghostMode,night:visualSettings.current.mood==="night",previewLights:visualSettings.current.previewLights,...gestures.current.settings,multiSelect,selectedCount:groupIds().length,roofSelectedCount:roofGroup.size,
+          elevatedView:!!elevatedReturn,walkSpeed,objectGrid,ghost:ghostMode,night:visualSettings.current.mood==="night",previewLights:visualSettings.current.previewLights,...gestures.current.settings,multiSelect,selectedCount:groupIds().length,roofSelectedCount:roofGroup.size,fixtureGroupIds:fixtureIds(),
           budget:liveBudget.current.summary,budgetOpen,budgetPage,
           wallProfilesOpen,nextWallAssembly:build.current.buildSizes.wallAssembly,dimensions,allDimensions:construction.current.allDimensions,
           radial,layersOpen,layers:construction.current.layers,liningBoard:construction.current.liningBoard,liningHidden:!!selectedDraftId&&inspectedWall===selectedDraftId,
@@ -709,6 +713,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       }
       if(choice.area==="slab"){if(choice.mm===undefined){slabTools=!slabTools;return;}construction.current.onSlab(choice.mm);return;}
       if(choice.area==="footprint-size"){const b=resize.current.box;if(!b||!resize.current.enabled)return;resize.current.onResize(resizeFromDimensions(b,footprintWidth(b)+(choice.axis==="x"?choice.delta:0),footprintDepth(b)+(choice.axis==="z"?choice.delta:0),"centre"));return;}
+      if(choice.area==="items"&&choice.action.kind==="edit-fixture-group"){if(multiSelect&&choice.action.ids.length===fixtureIds().length&&choice.action.ids.every(id=>fixtureGroup.has(id)))itemControls.current.onAction(choice.action);return;}
       if(choice.area==="items"&&choice.action.kind==="edit-fixture"){
         const live=finishContext&&refreshFinishContext(finishContext,itemControls.current.items);
         if(!live?.entry||live.entry.id!==choice.action.id){closeTools();reportTool("Select a current fitting first.");return;}
@@ -868,7 +873,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         }
         if(choice.action==="multi-select"){
           if(resize.current.enabled||resize.current.projection)return;
-          multiSelect=!multiSelect;selectedGroup.clear();roofGroup.clear();
+          multiSelect=!multiSelect;selectedGroup.clear();roofGroup.clear();fixtureGroup.clear();
           if(multiSelect&&selectedDraftId)selectedGroup.add(selectedDraftId);
           selectedDraftId=null;openingTools=false;numberPad=null;deleteArmed=false;
           if(multiSelect){build.current.onBuildAction({kind:"done"});select(null);}
@@ -926,7 +931,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           const levels=["all",...interaction.current.levels];
           const index=levels.indexOf(interaction.current.level);
           interaction.current.onLevel(levels[(index+1)%levels.length]);
-          selectedDraftId=null;selectedGroup.clear();roofGroup.clear();multiSelect=false;openingTools=false;numberPad=null;
+          selectedDraftId=null;selectedGroup.clear();roofGroup.clear();fixtureGroup.clear();multiSelect=false;openingTools=false;numberPad=null;
         }
         if (choice.action === "openings") {
           openingTools=!openingTools;angleTools=false;openingIndex=0;numberPad=null;radial=!openingTools;
@@ -1549,7 +1554,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       return true;
     }
     function selectAtRay(pressedKey?:string|null) {
-      if(multiSelect){syncItems();const context=itemView.contextAt(raycaster,topEditing()?60:4);if(context&&toggleRoofGroup(context))return;if(roofGroup.size){reportTool("Clear roof selection before selecting walls.");return;}}
+      if(multiSelect){syncItems();const context=itemView.contextAt(raycaster,topEditing()?60:4);if(context&&(toggleFixtureGroup(context)||toggleRoofGroup(context)))return;if(fixtureGroup.size)return;if(roofGroup.size){reportTool("Clear roof selection before selecting walls.");return;}}
       const {magnetic,magnetDistance} = gestures.current.settings;
       if(renderer.xr.isPresenting&&magnetic&&!resize.current.enabled){
         const target=pressedKey?visibleWallTargets().find(t=>t.key===pressedKey):null;
@@ -1715,7 +1720,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function leaveCanvas() { hoveringCanvas = false; }
     function deselectScene(notifyParent=true){
       cancelPointer();for(let i=0;i<xrPress.length;i++){menuConsumed[i]=true;selectEnd(i);}
-      selectedGroup.clear();roofGroup.clear();multiSelect=false;wallLock=null;hoveredDraftId=null;hoveredSourceId=null;activeGrip=null;
+      selectedGroup.clear();roofGroup.clear();fixtureGroup.clear();multiSelect=false;wallLock=null;hoveredDraftId=null;hoveredSourceId=null;activeGrip=null;
       objectSelection=null;objectHandles.update(null);objectOutline.update(null);clearObjectDimension();
       if(notifyParent){updateDraftSelection(null);select(null);}
       else {selectedDraftId=directSelection.current.id;lastExternalDraft=selectedDraftId;}
@@ -1758,7 +1763,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         else reportTool(target.hint);
         return;
       }
-      if (!resize.current.enabled){syncItems();if(interaction.current.mode==="inspect"&&itemView.operateCabinet(raycaster,60)){reportTool("Cabinet front operated.");return;}const context=itemView.contextAt(raycaster,60);finishContext=context;finishGroup=context?initialFinishGroup(context):null;finishPage=0;cabinetPage="home";updateDraftSelection(null);selectAtRay();if(context?.component)reportTool("Selected "+context.component.label); }
+      if (!resize.current.enabled){syncItems();if(!multiSelect&&interaction.current.mode==="inspect"&&itemView.operateCabinet(raycaster,60)){reportTool("Cabinet front operated.");return;}const context=itemView.contextAt(raycaster,60);finishContext=context;finishGroup=context?initialFinishGroup(context):null;finishPage=0;cabinetPage="home";updateDraftSelection(null);selectAtRay();if(context?.component)reportTool("Selected "+context.component.label); }
     }
     function dragOver(event: DragEvent) {
       if (event.dataTransfer?.types.some(type => type === CATALOGUE_DRAG_TYPE || type === OPENING_DRAG_TYPE) &&
@@ -1985,7 +1990,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           const hit=raycaster.intersectObjects(pickables.filter(o=>o.visible&&o instanceof THREE.Mesh&&sourceVisible(o)&&displaySurface(construction.current.stage,o.userData.surfaceKind)),false)[0];
           if(!hit||hit.distance>=switchDistance-.02){visualSettings.current.onPreviewLights(!visualSettings.current.previewLights);reportTool("Local preview lights toggled (not electrical circuit wiring).");return;}
         }
-        syncItems();const component=itemView.contextAt(raycaster,topEditing()?60:4);if(multiSelect&&component&&toggleRoofGroup(component))return;if(component?.component&&!multiSelect){openSelectedContext(component);reportTool("Selected "+component.component.label+" · choose an editing option.");return;}
+        syncItems();const component=itemView.contextAt(raycaster,topEditing()?60:4);if(multiSelect&&component&&(toggleFixtureGroup(component)||toggleRoofGroup(component)))return;if(multiSelect&&fixtureGroup.size)return;if(component?.component&&!multiSelect){openSelectedContext(component);reportTool("Selected "+component.component.label+" · choose an editing option.");return;}
+        if(multiSelect){selectAtRay(press?.wallKey);return;}
         if(!itemView.operateCabinet(raycaster,topEditing()?60:4)&&!toggleAimedDoor()&&!inspectAimedSourceOpening())selectAtRay(press?.wallKey);return;
       }
       if(!renderer.xr.isPresenting){
