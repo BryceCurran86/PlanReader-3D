@@ -509,7 +509,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="Private POSIX directory for authenticated raw page extraction checkpoints")
     parser.add_argument("--prewarm-native-page", type=int, action="append", default=[],
                         help="Prepare one original page (one-based), repeatable; no scoring")
+    parser.add_argument("--prewarm-source-visibility", action="store_true",
+                        help="Also prepare exact source visibility classifications for selected original pages")
     args = parser.parse_args(argv)
+    if args.prewarm_source_visibility and not args.prewarm_native_page:
+        parser.error("--prewarm-source-visibility requires --prewarm-native-page")
     if args.prewarm_native_page and (args.project is None or args.source_role is None
             or args.native_page_cache is None or args.check_only or args.saved_run_dir is not None
             or args.resume_from or args.role_resume_from or args.project_workers != 1):
@@ -581,6 +585,7 @@ def main(argv: list[str] | None = None) -> int:
                 receipt = prewarm_native_pages(
                     pdf_path=role["path"], source_sha256=role["sha256"],
                     page_count=role["page_count"], page_numbers=tuple(args.prewarm_native_page),
+                    prepare_visibility=args.prewarm_source_visibility,
                 )
                 check_execution()
                 print(json.dumps(receipt, sort_keys=True), flush=True)

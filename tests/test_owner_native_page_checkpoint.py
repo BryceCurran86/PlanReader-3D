@@ -146,3 +146,79 @@ def test_native_tuple_hook_matches_legacy_recursive_decoder():
     assert json.loads(encoded, object_hook=_native_tuple_object_hook) == _unpack(json.loads(encoded)) == raw
     with pytest.raises(ValueError):
         json.loads('{"$tuple":[],"unexpected":1}', object_hook=_native_tuple_object_hook)
+
+
+def test_visibility_checkpoint_prewarm_and_rebuild_exact_source_receipts(tmp_path, monkeypatch):
+    import pb_source_visibility_authority as visibility
+    from pb_owner_native_page_checkpoint import prewarm_native_pages
+    payload = _pdf()
+    pdf = tmp_path / 'original.pdf'
+    pdf.write_bytes(payload)
+    digest = sha256(payload).hexdigest()
+    def ingest(shadow=True):
+        producer = visibility.SourceVisibilityProducer(
+            producer_method='live-physical-net-wall', producer_version='test',
+            source_native_finish_text_shadow=shadow,
+        )
+        snapshot = producer.ingest_native_pdf_bytes(document_id='test', source_bytes=payload,
+                                                    source_locator='memory://test.pdf', page_ids=('1',))
+        return snapshot, dict(producer._visibility_receipts), dict(producer._text_integrity_receipts)
+    expected = ingest()
+    original = visibility._derive_visibility_page
+    calls = []
+    def count(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(visibility, '_derive_visibility_page', count)
+    cache = tmp_path / 'cache'
+    with native_page_checkpoint_scope(cache, '1' * 40):
+        report = prewarm_native_pages(pdf_path=pdf, source_sha256=digest, page_count=2,
+                                      page_numbers=(1,), prepare_visibility=True)
+        assert report['visibility_prepared_pages'] == [1]
+        assert report['measurement_authority_granted'] is False
+        assert calls == [1]
+        assert ingest() == expected and calls == [1]
+        ingest(shadow=False)
+        assert calls == [1, 1]
+        for path in cache.glob('*.stage'):
+            path.write_bytes(b'corrupt')
+        assert ingest() == expected and calls == [1, 1, 1]
+        assert ingest() == expected and calls == [1, 1, 1]
+
+
+def test_interrupted_visibility_page_reuses_completed_word_batch(tmp_path, monkeypatch):
+    import pb_source_visibility_authority as visibility
+    from pb_vector_geometry_v130 import extract_native_page
+    with fitz.open() as doc:
+        page = doc.new_page(width=600, height=1000)
+        for i in range(160):
+            page.insert_text((20 + (i % 4) * 120, 30 + (i // 4) * 20), f'W{i:03d}')
+        payload = doc.tobytes()
+    digest = sha256(payload).hexdigest()
+    with fitz.open(stream=payload, filetype='pdf') as doc:
+        page = doc[0]
+        native = extract_native_page(page)
+        assert len(native['words']) == 160
+        cold = visibility._derive_visibility_page(page, native_page=native)
+        original = visibility._native_word_integrity_for_receipt
+        calls = []
+        def interrupted(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 129:
+                raise KeyboardInterrupt()
+            return original(*args, **kwargs)
+        with native_page_checkpoint_scope(tmp_path / 'cache', '1' * 40):
+            monkeypatch.setattr(visibility, '_native_word_integrity_for_receipt', interrupted)
+            with pytest.raises(KeyboardInterrupt):
+                visibility._checkpoint_source_visibility_page(page, source_sha256=digest, native_page=native)
+            assert len(list((tmp_path / 'cache').glob('*.stage'))) == 1
+            calls.clear()
+            def resumed(*args, **kwargs):
+                calls.append(1)
+                return original(*args, **kwargs)
+            monkeypatch.setattr(visibility, '_native_word_integrity_for_receipt', resumed)
+            warm = visibility._checkpoint_source_visibility_page(page, source_sha256=digest, native_page=native)
+            assert warm == cold and len(calls) == 32
+            calls.clear()
+            assert visibility._checkpoint_source_visibility_page(page, source_sha256=digest, native_page=native) == cold
+            assert calls == []

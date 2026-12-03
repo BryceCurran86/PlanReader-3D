@@ -27,6 +27,7 @@ from copy import deepcopy
 import hashlib
 import json
 import math
+import os
 from typing import Any, Mapping, Optional, Sequence
 
 import fitz
@@ -63,6 +64,7 @@ from pb_raster_opening_source_primitives import (
     detect_raster_opening_source_primitives,
 )
 from pb_pdf_text_integrity_authority import (
+    NativeTextIntegrityDecision,
     PdfTextIntegrityAuthority,
     PdfTextIntegrityReceipt,
     _PDF_TEXT_AUTHORITY_SEAL,
@@ -319,6 +321,74 @@ def _derive_visibility_page(
     return _CachedVisibilityPage(
         words=tuple(words),
         visible_segments=tuple(visible_segments),
+    )
+
+
+def _checkpoint_source_visibility_page(
+    page: fitz.Page, *, source_sha256: str, native_page: Mapping[str, Any],
+    source_native_finish_text_shadow: bool = False,
+    source_raster_text_receipt_replay: bool = False, require_cached: bool = False,
+) -> _CachedVisibilityPage:
+    """Retain completed producer-owned page classification in an owner-private run.
+
+    The pinned application, authenticated PDF bytes, exact page and text policy
+    bind the local receipt. This contains only source classification values,
+    never live authority objects, source snapshots or signed measurements.
+    Ingestion below must still construct and bind all parent/child observations
+    and integrity receipts through the normal producer path.
+    """
+    from pb_owner_native_page_checkpoint import cached_geometry_stage
+
+    policy = (source_sha256, int(page.number) + 1,
+              source_native_finish_text_shadow, source_raster_text_receipt_replay)
+
+    def classify(native):
+        derived = _derive_visibility_page(
+            page, native_page=native,
+            source_native_finish_text_shadow=source_native_finish_text_shadow,
+            source_raster_text_receipt_replay=source_raster_text_receipt_replay,
+        )
+        return (
+            tuple((w.raw_text, w.geometry, w.primitive_ref,
+                   tuple(getattr(w.decision, field.name) for field in fields(NativeTextIntegrityDecision)),
+                   w.block_no, w.line_no, w.word_no) for w in derived.words),
+            tuple((v.raw_segment_id, v.geometry, v.reason_codes) for v in derived.visible_segments),
+        )
+
+    def compute():
+        if require_cached:
+            raise ValueError("source visibility checkpoint was not persisted")
+        native_words = native_page.get("words") or ()
+        if len(native_words) <= 128:
+            return classify(native_page)
+        # Long CAD sheets must save progress inside a page. Text visibility is
+        # independently source-proved for each word against this same PDF page;
+        # the immutable page model is still reused within each worker. Retain
+        # exact extraction order and never mint a partial visibility snapshot.
+        words = []
+        for start in range(0, len(native_words), 128):
+            stop = min(start + 128, len(native_words))
+            batch, _ = cached_geometry_stage(
+                "native-source-visibility-chunk", (*policy, "words", len(native_words), start, stop),
+                lambda: classify({"words": native_words[start:stop], "segments": ()}),
+            )
+            if len(batch) != stop - start:
+                raise ValueError("source visibility checkpoint word count mismatch")
+            words.extend(batch)
+        _, segments = cached_geometry_stage(
+            "native-source-visibility-chunk", (*policy, "segments", len(native_page.get("segments") or ())),
+            lambda: classify({"words": (), "segments": native_page.get("segments") or ()}),
+        )
+        return tuple(words), segments
+
+    words, segments = cached_geometry_stage(
+        "native-source-visibility", policy, compute,
+    )
+    return _CachedVisibilityPage(
+        words=tuple(_CachedVisibilityWord(text, geom, ref, NativeTextIntegrityDecision(*decision),
+                                          block, line, word)
+                    for text, geom, ref, decision, block, line, word in words),
+        visible_segments=tuple(_CachedVisibleSegment(*segment) for segment in segments),
     )
 
 
@@ -2614,20 +2684,31 @@ class SourceVisibilityProducer:
                     native_cached = self._producer._cached_native_page(
                         base.revision.source_sha256, int(page_number)
                     )
-                    derived = _derive_visibility_page(
-                        page,
-                        native_page=(
-                            None
-                            if native_cached is None or native_cached.failed
-                            else native_cached.native_page
-                        ),
-                        **({
-                            "source_native_finish_text_shadow": True
-                        } if self._source_native_finish_text_shadow else {}),
-                        **({
-                            "source_raster_text_receipt_replay": True
-                        } if self._source_raster_text_receipt_replay else {}),
-                    )
+                    if (self._producer._producer_method == "live-physical-net-wall"
+                            and os.environ.get("PB_OWNER_NATIVE_PAGE_CACHE")
+                            and native_cached is not None and not native_cached.failed
+                            and native_cached.native_page is not None):
+                        derived = _checkpoint_source_visibility_page(
+                            page, source_sha256=base.revision.source_sha256,
+                            native_page=native_cached.native_page,
+                            source_native_finish_text_shadow=self._source_native_finish_text_shadow,
+                            source_raster_text_receipt_replay=self._source_raster_text_receipt_replay,
+                        )
+                    else:
+                        derived = _derive_visibility_page(
+                            page,
+                            native_page=(
+                                None
+                                if native_cached is None or native_cached.failed
+                                else native_cached.native_page
+                            ),
+                            **({
+                                "source_native_finish_text_shadow": True
+                            } if self._source_native_finish_text_shadow else {}),
+                            **({
+                                "source_raster_text_receipt_replay": True
+                            } if self._source_raster_text_receipt_replay else {}),
+                        )
                     self._visibility_page_cache[visibility_cache_key] = derived
                     self._visibility_page_cache.move_to_end(visibility_cache_key)
                     while (

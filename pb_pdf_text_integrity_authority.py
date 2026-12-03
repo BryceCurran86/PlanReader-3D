@@ -162,8 +162,9 @@ def _ordered_unique(values: Sequence[str]) -> tuple[str, ...]:
 def _rect_tuple(value: Sequence[object]) -> tuple[float, float, float, float]:
     if len(value) < 4:
         raise ValueError("text geometry requires four bbox coordinates")
-    out = tuple(float(value[index]) for index in range(4))
-    if not all(math.isfinite(v) for v in out):
+    out = (float(value[0]), float(value[1]), float(value[2]), float(value[3]))
+    if not (math.isfinite(out[0]) and math.isfinite(out[1])
+            and math.isfinite(out[2]) and math.isfinite(out[3])):
         raise ValueError("text geometry must be finite")
     return out  # type: ignore[return-value]
 

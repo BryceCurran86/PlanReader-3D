@@ -192,7 +192,7 @@ def cached_native_page(page, *, source_sha256: str, page_number: int, extract):
 
 
 def prewarm_native_pages(*, pdf_path: Path, source_sha256: str, page_count: int,
-                         page_numbers: tuple[int, ...]) -> dict:
+                         page_numbers: tuple[int, ...], prepare_visibility: bool = False) -> dict:
     """Prepare bounded raw page shards; no source seal or benchmark credit."""
     import fitz
     from pb_vector_geometry_v130 import extract_native_page
@@ -205,6 +205,8 @@ def prewarm_native_pages(*, pdf_path: Path, source_sha256: str, page_count: int,
             or any(type(p) is not int or not 1 <= p <= page_count for p in page_numbers)):
         raise ValueError("prewarming requires unique original page numbers")
     payload, identity = _original_bytes(pdf_path, source_sha256)
+    if type(prepare_visibility) is not bool:
+        raise ValueError("visibility preparation requires explicit boolean")
     prepared = []
     with fitz.open(stream=payload, filetype="pdf") as doc:
         if doc.page_count != page_count:
@@ -219,11 +221,26 @@ def prewarm_native_pages(*, pdf_path: Path, source_sha256: str, page_count: int,
                                           extract=unavailable)
             if retained != native:
                 raise ValueError("native page checkpoint round trip differs")
+            if prepare_visibility:
+                from pb_source_visibility_authority import _checkpoint_source_visibility_page
+                visibility = _checkpoint_source_visibility_page(
+                    page, source_sha256=source_sha256, native_page=native,
+                    source_native_finish_text_shadow=True,
+                )
+                restored = _checkpoint_source_visibility_page(
+                    page, source_sha256=source_sha256, native_page=native,
+                    source_native_finish_text_shadow=True, require_cached=True,
+                )
+                if restored != visibility:
+                    raise ValueError("source visibility checkpoint round trip differs")
             prepared.append(number)
     if _stable_original_digest(pdf_path) != (source_sha256, identity):
         raise ValueError("original changed during native page preparation")
-    return {"source_sha256": source_sha256, "prepared_pages": prepared,
-            "measurement_authority_granted": False, "benchmark_score_granted": False}
+    report = {"source_sha256": source_sha256, "prepared_pages": prepared,
+              "measurement_authority_granted": False, "benchmark_score_granted": False}
+    if prepare_visibility:
+        report["visibility_prepared_pages"] = prepared
+    return report
 
 
 # Geometry-only kernels: the surrounding producers must rebuild and validate
@@ -231,7 +248,8 @@ def prewarm_native_pages(*, pdf_path: Path, source_sha256: str, page_count: int,
 _GEOMETRY_STAGES = frozenset({"footprint", "wall-graph", "opening-edge-dedup",
                               "room-planar-faces", "finished-face-polygon", "figured-area",
                               "intersection-chunk", "wall-fragment-lineage",
-                              "wall-snap", "wall-collinear-merge", "raster-opening-primitives"})
+                              "wall-snap", "wall-collinear-merge", "raster-opening-primitives", "native-source-visibility",
+                              "native-source-visibility-chunk"})
 
 
 def _stage_pack(value):
@@ -281,7 +299,7 @@ def _stage_object_hook(value):
 def _geometry_dependency_versions():
     import importlib.metadata as metadata
     dependencies = []
-    for name in ("numpy", "opencv-python", "opencv-python-headless", "shapely"):
+    for name in ("numpy", "opencv-python", "opencv-python-headless", "shapely", "fonttools"):
         try:
             dependencies.append((name, metadata.version(name)))
         except metadata.PackageNotFoundError:
