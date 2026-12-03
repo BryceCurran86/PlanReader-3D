@@ -101,7 +101,7 @@ export type QuestMenuState = {
   compact?: boolean; openingTools?: boolean; openingIndex?: number;
   canTeleport?:boolean; teleport?:boolean; overview?:boolean;
   elevatedView?:boolean; walkSpeed?:number; dragGain?:number; objectGrid?:number; ghost?:boolean; night?:boolean; previewLights?:boolean;
-  multiSelect?:boolean; selectedCount?:number; roofSelectedCount?:number; fixtureGroupIds?:string[]; magnetic?:boolean; magnetDistance?:number;
+  multiSelect?:boolean; selectedCount?:number; roofSelectedCount?:number; fixtureGroupIds?:string[]; doorGroup?:{proposalId:string;openingId:string}[]; magnetic?:boolean; magnetDistance?:number;
   wallProfilesOpen?:boolean; nextWallAssembly?:WallAssembly; dimensions?:boolean; allDimensions?:boolean;
   layers?:LayerOverrides; layersOpen?:boolean; radial?:boolean;
   liningBoard?:LiningBoard; liningHidden?:boolean;
@@ -151,6 +151,14 @@ export function buildMenuLayout(
     add("Cancel",24,100,440,70,{area:"starter-reset",action:"cancel"});
     add("Restore starter house",484,100,440,70,{area:"starter-reset",action:"confirm"},{disabled:!quest.canResetStarter});
     return {buttons,title:"Restore the starter house?",width:936,height:245,note:"This resets the local house, finishes and site. Undo brings back your design."};
+  }
+  if(quest?.multiSelect&&quest.doorGroup?.length){
+    const doors=quest.doorGroup;
+    const colors=[["White",0xeeeae0],["Charcoal",0x363a3d],["Timber tone",0xa67d52]] as const;
+    colors.forEach(([label,frameColor],i)=>add(label,24+i*300,88,288,64,{area:"opening-component",frameColor},{swatch:frameColor}));
+    (["chrome","matte-black","brushed-brass","brushed-nickel"] as const).forEach((hardware,i)=>add(hardware,24+(i%2)*460,172+Math.floor(i/2)*74,440,64,{area:"opening-component",hardware}));
+    add("Clear selection",24,340,440,64,questAction("clear-group"));add("Close toolbox",484,340,440,64,{area:"finish",action:"close"});
+    return {buttons,title:"EDIT "+doors.length+" DOORS",width:936,height:440,note:"Apply frame or hardware finishes to every selected local door in one undo."};
   }
   if(quest?.multiSelect&&quest.fixtureGroupIds?.length){
     const ids=quest.fixtureGroupIds;
