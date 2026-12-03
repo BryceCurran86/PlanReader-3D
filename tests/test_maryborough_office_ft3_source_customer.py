@@ -1486,3 +1486,13 @@ def test_registered_source_scope_recovers_actual_office_from_wrong_internal_outl
     ):
         with pytest.raises(SourceClosedRunConflictError):
             floor_finish_scope_view(altered)
+    # The ceiling path must recheck the same source inventory and reject
+    # an unissued receipt rather than reading a caller's room selector.
+    from pb_registered_floor_finish_scope import ceiling_recovery_scope_view
+    for altered in (
+        replace(ceiling_live,canonical_rooms=(replace(legacy_room,revision_id="foreign"),)),
+        replace(ceiling_live,canonical_floors=(replace(legacy_floor,area_page_pts2=1.0),)),
+        replace(ceiling_live,floor_finish_scope_recoveries=(replace(scope),)),
+    ):
+        with pytest.raises(SourceClosedRunConflictError):
+            ceiling_recovery_scope_view(altered)

@@ -250,20 +250,27 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
                  and new_counts[s.correspondence.canonical_floor_id]==1)
 
 
+def _require_issued_recovery_scopes(scopes):
+    """Authenticate recovery objects before inspecting their source selectors."""
+    from pb_source_cross_view_floor_correspondence_shadow import get_authenticated_floor_correspondence
+    from pb_source_closed_run_export import SourceClosedRunConflictError
+    if (type(scopes) is not tuple or any(
+            type(s) is not RegisteredFloorFinishScope or s._seal is not _SEAL
+            or _ISSUED.get((s.correspondence.record_id,s.original_quantity_id)) is not s
+            or get_authenticated_floor_correspondence(s.correspondence.snapshot_id,
+                s.correspondence.record_id) is not s.correspondence
+            for s in scopes)):
+        raise SourceClosedRunConflictError("unissued floor-finish recovery scope")
+
+
 def floor_finish_scope_view(claim):
     """Projection-only local scope; do not change independent plain-area receipts."""
     scopes=claim.floor_finish_scope_recoveries
     if not scopes:
         return claim
-    from pb_source_cross_view_floor_correspondence_shadow import get_authenticated_floor_correspondence
     from pb_live_canonical_floor_surface import ambiguous_canonical_wall_owner_ids
     from pb_source_closed_run_export import SourceClosedRunConflictError
-    if any(type(s) is not RegisteredFloorFinishScope or s._seal is not _SEAL
-           or _ISSUED.get((s.correspondence.record_id,s.original_quantity_id)) is not s
-           or get_authenticated_floor_correspondence(s.correspondence.snapshot_id,
-               s.correspondence.record_id) is not s.correspondence
-           for s in scopes):
-        raise SourceClosedRunConflictError("unissued floor-finish recovery scope")
+    _require_issued_recovery_scopes(scopes)
     old_floors={s.old_floor_id for s in scopes};old_rooms={s.old_room_id for s in scopes}
     if len(old_floors)!=len(scopes) or len(old_rooms)!=len(scopes):
         raise SourceClosedRunConflictError("competing recovered floor source")
@@ -382,16 +389,27 @@ def recover_registered_scope_ceilings(*, scopes, source, existing_ceilings,
 
 def ceiling_recovery_scope_view(claim):
     """Only add recovered room owners actually referenced by ceiling evidence."""
-    if not claim.floor_finish_scope_recoveries:
+    scopes=claim.floor_finish_scope_recoveries
+    if not scopes:
         return claim
+    from pb_source_closed_run_export import SourceClosedRunConflictError
+    _require_issued_recovery_scopes(scopes)
     target_ids={c.room_entity_id for c in claim.canonical_ceilings}
-    if not any(s.correspondence.physical_room_id in target_ids
-               for s in claim.floor_finish_scope_recoveries):
+    recovered_ids={s.correspondence.physical_room_id for s in scopes} & target_ids
+    if not recovered_ids:
         return claim
     validated=floor_finish_scope_view(claim)
-    # Keep original room owners for any unrelated ceiling quantity.
-    existing={r.canonical_room_id for r in claim.canonical_rooms}
-    additions=tuple(r for r in validated.canonical_rooms
-                    if r.canonical_room_id in target_ids and r.canonical_room_id not in existing)
-    return replace(claim,canonical_rooms=claim.canonical_rooms+additions,
+    # Keep original room owners for unrelated ceilings. A recovered owner
+    # cannot silently alias an existing, different room with the same ID.
+    additions=[]
+    for room_id in sorted(recovered_ids):
+        recovered=tuple(r for r in validated.canonical_rooms
+                        if r.canonical_room_id==room_id)
+        existing=tuple(r for r in claim.canonical_rooms
+                       if r.canonical_room_id==room_id)
+        if len(recovered)!=1 or (existing and existing!=recovered):
+            raise SourceClosedRunConflictError("competing recovered ceiling room owner")
+        if not existing:
+            additions.append(recovered[0])
+    return replace(claim,canonical_rooms=claim.canonical_rooms+tuple(additions),
                    floor_finish_scope_recoveries=())

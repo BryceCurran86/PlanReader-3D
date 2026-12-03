@@ -198,13 +198,13 @@ def build_live_floor_finish_area_source_traces(
     """Build exact source traces for already-authenticated floor finishes."""
     if type(claim) is not LivePhysicalNetWallClaim:
         raise TypeError("claim must be LivePhysicalNetWallClaim")
-    if claim.floor_finish_scope_recoveries:
-        from pb_registered_floor_finish_scope import floor_finish_scope_view
-        claim = floor_finish_scope_view(claim)
     if type(workspace_id) is not int or workspace_id <= 0:
         raise SourceClosedRunConflictError(
             "floor finish source workspace_id must be an original positive integer"
         )
+    if getattr(claim, "floor_finish_scope_recoveries", ()):
+        from pb_registered_floor_finish_scope import floor_finish_scope_view
+        claim = floor_finish_scope_view(claim)
 
     floors_by_id: dict[str, LiveCanonicalFloorSurfaceObject] = {}
     for floor in claim.canonical_floors:
