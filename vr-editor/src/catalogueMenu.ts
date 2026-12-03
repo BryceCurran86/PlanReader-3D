@@ -41,7 +41,7 @@ export type CabinetPage="home"|"dimensions"|"movement"|"fronts"|"finishes";
 export type MenuAction =
   | {area:"cabinet-page";page:CabinetPage}
   | {area:"opening-component";frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted";hardware?:DoorHardwareFinish}
-  | {area:"roof-edit";roof?:ShellSettings["roof"];pitch?:number;field?:RoofDimension;delta?:number;material?:RoofMaterial;color?:number}
+  | {area:"roof-edit";postMove?:number;roof?:ShellSettings["roof"];pitch?:number;field?:RoofDimension;delta?:number;material?:RoofMaterial;color?:number}
   | {area:"context-edit";action:"wall"|"opening"|"move"|"stretch"|"slab"|"remove"|"install-door"|"install-window"|"split-wall"|"restore-surface"}
   | {area:"finish";action:"group"|"page"|"apply"|"back"|"close"|"hardware";group?:CatalogueGroup;step?:number;itemId?:string;hardware?:DoorHardwareFinish}
   | { area: "build"; action: BuildAction }
@@ -181,6 +181,7 @@ export function buildMenuLayout(
       if(part==="roof"||part==="skin"||part==="soffit")dimension("Overhang","overhangM",.05,1.2);
       if(part==="fascia")dimension("Fascia height","fasciaM",.075,.35);
       if(part==="gutter"){dimension("Gutter width","gutterWidthM",.075,.30);dimension("Gutter depth","gutterDepthM",.05,.25);}
+      if(part==="verandah-post"){add("Move along beam −5%",24,y,440,64,{area:"roof-edit",postMove:-.05});add("Move along beam +5%",484,y,440,64,{area:"roof-edit",postMove:.05});y+=74;}
       if(part==="ridge")dimension("Capping width","ridgeWidthM",.10,.60);
       if(part==="bargeboard")dimension("Bargeboard height","bargeHeightM",.075,.35);
       if(part==="downpipe"){dimension("Diameter","pipeDiameterM",.05,.20);dimension("Position along eave","pipePosition",.05,.95);}
