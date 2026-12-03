@@ -71,3 +71,16 @@ test("rotation handle reports an invalid connected corner before committing the 
  assert.deepEqual(edited.walls[0].end,edited.walls[1].start);
  assert.deepEqual(edited.walls[0].start,edited.walls[3].end);
 });
+
+
+test("rotation ignores the undefined pivot direction and supports fine nonmagnetic movement",()=>{
+ const state={...EMPTY_BUILD,walls:[w]};
+ const g={kind:"wall",mode:"move",levelId:"ground",previous:w,from:[3,0],anchor:[2,0],handleAxis:"rotate",handleY:2.56};
+ const aim=d=>ray(2+Math.cos(d*Math.PI/180),Math.sin(d*Math.PI/180));
+ assert.equal(draftGesturePreview(g,STARTING_SIZES,ray(2,0),state),null);
+ assert.equal(draftGesturePreview(g,STARTING_SIZES,aim(1),state),null);
+ const fine=draftGesturePreview(g,STARTING_SIZES,aim(1),state,undefined,{magnetic:false});
+ assert.ok(fine?.action);assert.match(fine.aim.hint,/Rotation · 1°/);
+ const snapped=draftGesturePreview(g,STARTING_SIZES,aim(4),state,undefined,{magnetic:true});
+ assert.ok(snapped?.action);assert.match(snapped.aim.hint,/Rotation · 5°/);
+});
