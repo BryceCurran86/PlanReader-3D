@@ -133,6 +133,9 @@ class SourceSetAdmissionPacket:
     finish_specification_status: str
     commercial_quantity_authority: bool = False
     schema_version: str = SOURCE_FLOOR_PLAN_PAGE_SCOPE_SCHEMA_VERSION
+    slab_plan_pages: tuple[int, ...] = ()
+    structural_plan_pages: tuple[int, ...] = ()
+    roof_plan_pages: tuple[int, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -150,6 +153,9 @@ class SourceSetAdmissionPacket:
             "has_finish_specification_source": self.has_finish_specification_source,
             "finish_specification_status": self.finish_specification_status,
             "commercial_quantity_authority": False,
+            "slab_plan_pages": list(self.slab_plan_pages),
+            "structural_plan_pages": list(self.structural_plan_pages),
+            "roof_plan_pages": list(self.roof_plan_pages),
         }
 
 
@@ -262,6 +268,12 @@ class SourceFloorPlanPageScope:
             unproven_pages=unproven_pages,
             has_finish_specification_source=has_finish_spec,
             finish_specification_status=status,
+            slab_plan_pages=tuple(d.page_index for d in self.decisions
+                                  if d.sheet_role == "slab_plan"),
+            structural_plan_pages=tuple(d.page_index for d in self.decisions
+                                        if d.sheet_role == "structural_plan"),
+            roof_plan_pages=tuple(d.page_index for d in self.decisions
+                                  if d.sheet_role == DrawingViewType.ROOF_PLAN.value),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -409,6 +421,14 @@ def _infer_sheet_role(
         return UNPROVEN
     if classification == FLOOR_PLAN:
         return "mixed_floor_plan" if is_mixed else FLOOR_PLAN
+    # Explicit bound sheet titles distinguish physical engineering layouts
+    # from architectural floor plans. Notes mentioning beams or slabs are
+    # not titles and never select a role. No dimensions or counts are issued.
+    if title and not is_mixed:
+        if re.fullmatch(r"(?:[A-Z0-9]+\s+)*(?:SLAB|FOUNDATION|FOOTING)\s+PLAN", title.strip(), re.IGNORECASE):
+            return "slab_plan"
+        if re.fullmatch(r"(?:[A-Z0-9]+\s+)*(?:BRACING|FRAMING|STRUCTURAL)\s+PLAN", title.strip(), re.IGNORECASE):
+            return "structural_plan"
     for candidate in (
         DrawingViewType.SCHEDULE.value,
         DrawingViewType.LEGEND.value,
@@ -463,7 +483,26 @@ def _classify_page(page: Any, page_index: int) -> SourceFloorPlanPageDecision:
                 viewport_types=vp_types,
                 is_mixed_sheet=is_mixed,
             )
-        is_mixed = len(types) > 1
+        # A title naming a different drawing must not discard an independently
+        # authenticated floor-plan viewport on a mixed sheet. Preserve the
+        # page, but do not infer floor geometry from the title or other views.
+        try:
+            auth_fp_count, vp_types, _schedule_only = _viewport_scope_signals(
+                page, page_number
+            )
+        except Exception:  # unreadable viewport evidence cannot prove a split
+            return SourceFloorPlanPageDecision(
+                page_index, UNPROVEN, UNREADABLE_FLOOR_PLAN_PAGE, title, types,
+                sheet_role=UNPROVEN,
+            )
+        if auth_fp_count > 0:
+            return SourceFloorPlanPageDecision(
+                page_index, FLOOR_PLAN, FLOOR_PLAN_PAGE_F07_VIEWPORT,
+                title, types, sheet_role="mixed_floor_plan",
+                authenticated_floor_plan_viewport_count=auth_fp_count,
+                viewport_types=vp_types, is_mixed_sheet=True,
+            )
+        is_mixed = len(set(types) | set(vp_types)) > 1
         return SourceFloorPlanPageDecision(
             page_index,
             NOT_FLOOR_PLAN,
@@ -473,6 +512,8 @@ def _classify_page(page: Any, page_index: int) -> SourceFloorPlanPageDecision:
             sheet_role=_infer_sheet_role(
                 NOT_FLOOR_PLAN, types, is_mixed=is_mixed, title=title
             ),
+            authenticated_floor_plan_viewport_count=auth_fp_count,
+            viewport_types=vp_types,
             is_mixed_sheet=is_mixed,
         )
     try:
