@@ -505,7 +505,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--role-resume-from", type=Path, action="append", default=[],
                         help="Reuse completed role checkpoints from earlier pinned runs")
     parser.add_argument("--source-role", type=int, help="Run one original document role (one-based); requires --project")
+    parser.add_argument("--native-page-cache", type=Path,
+                        help="Private POSIX directory for authenticated raw page extraction checkpoints")
     args = parser.parse_args(argv)
+    if args.native_page_cache is not None and (args.check_only or args.saved_run_dir is not None):
+        parser.error("native page checkpoints require fresh extraction mode")
     if (args.role_checkpoints or args.role_resume_from or args.source_role is not None) and (args.check_only or args.saved_run_dir is not None):
         parser.error("role checkpoints require fresh extraction mode")
     if (args.project or args.resume_from) and (args.check_only or args.saved_run_dir is not None):
@@ -555,16 +559,22 @@ def main(argv: list[str] | None = None) -> int:
 
         _check_local_inputs(source_dir, identity_map_dir)
         print(f"Local benchmark app {expected_head}", flush=True)
-        return run_benchmark(
-            source_dir=source_dir, identity_map_dir=identity_map_dir,
-            output_dir=output_dir, timeout_min=args.timeout_min,
-            check_execution=check_execution, app_identity=expected_head,
-            project_workers=args.project_workers,
-            project=args.project, resume_from=tuple(args.resume_from),
-            role_checkpoints=args.role_checkpoints, role_resume_from=tuple(args.role_resume_from),
-            source_role_index=args.source_role,
-            **({"viewport_wall_identity_links": True} if args.viewport_wall_identity_links else {}),
-        )
+        from pb_owner_native_page_checkpoint import native_page_checkpoint_scope
+        with native_page_checkpoint_scope(
+            args.native_page_cache, expected_head,
+            protected_roots=(_REPO, source_dir, identity_map_dir, output_dir,
+                             *args.resume_from, *args.role_resume_from),
+        ):
+            return run_benchmark(
+                source_dir=source_dir, identity_map_dir=identity_map_dir,
+                output_dir=output_dir, timeout_min=args.timeout_min,
+                check_execution=check_execution, app_identity=expected_head,
+                project_workers=args.project_workers,
+                project=args.project, resume_from=tuple(args.resume_from),
+                role_checkpoints=args.role_checkpoints, role_resume_from=tuple(args.role_resume_from),
+                source_role_index=args.source_role,
+                **({"viewport_wall_identity_links": True} if args.viewport_wall_identity_links else {}),
+            )
     except (OSError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"Local benchmark could not run ({type(exc).__name__}).\n")
     except (TypeError, ValueError) as exc:
