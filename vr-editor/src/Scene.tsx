@@ -36,7 +36,7 @@ import { roofEdges } from "./roofComponents";
 import { CATALOGUE_DRAG_TYPE, OPENING_DRAG_TYPE, CONSTRUCTION_STAGES, isLiningStage } from "./constructionStages";
 import {setLiningAppearance,LINING_BOARDS,makeShellCeilingLining} from "./constructionLiningVisual";
 import {nominalShellFraming} from "./constructionFrameVisual";
-import {roofPresentationParts,roofSkinAndGables,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions} from "./roofPresentation";
+import {roofPresentationParts,roofSkinAndGables,gableComponents,roofComponentMaterial,setRoofComponentMaterial,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions} from "./roofPresentation";
 import {junctionBackingMesh} from "./constructionJunctionVisual";
 import {wallCornerJoins} from "./wallCornerJoin";
 import {corniceContactRuns,corniceMesh} from "./fineConstructionTrim";
@@ -638,7 +638,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         const part=finishContext?.component&&roofPartOptions(finishContext.component.id);if(!part)return;
         if(choice.roof){construction.current.onShellSettings({...current,roof:choice.roof});closeTools();return;}
         if(choice.pitch!==undefined){construction.current.onShellSettings({...current,pitchDeg:Math.max(5,Math.min(60,current.pitchDeg+choice.pitch))});return;}
-        const next=choice.field&&choice.delta!==undefined?{...options,[choice.field]:Math.round((options[choice.field]+choice.delta)*1000)/1000}:choice.material&&choice.color!==undefined?{...options,materials:{...options.materials,[part]:{material:choice.material,color:choice.color}}}:options;
+        const next=choice.field&&choice.delta!==undefined?{...options,[choice.field]:Math.round((options[choice.field]+choice.delta)*1000)/1000}:choice.material&&choice.color!==undefined?setRoofComponentMaterial(options,finishContext!.component!.id,choice.material,choice.color):options;
         if(validRoofOptions(next))construction.current.onShellSettings({...current,roofOptions:next});return;
       }
       if(choice.area==="context-edit"){
@@ -1153,7 +1153,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           const split=surface.kind==="roof"?roofSkinAndGables(surface.vertices):null;
           const profiled=surface.kind==="roof"&&(!roofOptions.materials.roof||roofOptions.materials.roof.material==="steel")?corrugatedRoofGeometry(split?.skin??surface.vertices):null;
           const geometry=profiled??new THREE.BufferGeometry();if(!profiled){geometry.setAttribute("position",new THREE.Float32BufferAttribute((split?.skin??surface.vertices).flat(),3));geometry.computeVertexNormals();}
-          if(split?.gables.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(split.gables.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofOptions.materials.gable?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);registerShellComponent(m,next!.levelId+":gable","Gable ends");}
+          if(split?.gables.length)for(const component of gableComponents(split.gables)){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);registerShellComponent(m,next!.levelId+":"+component.id,"Gable end "+(component.id.split("@")[1]??""));}
           const material=new THREE.MeshStandardMaterial({color:surface.kind==="floor"?0xb4b1a8:surface.kind==="roof"?(roofOptions.materials.roof?.color??0x687783):0xf4f0e6,roughness:.85,side:THREE.DoubleSide});
           const tiledRoof=surface.kind==="roof"&&roofOptions.materials.roof?.material==="tile";
           physicalUV(geometry,surface.kind==="roof"?(tiledRoof?.30:.076):.5,surface.kind==="roof"?(tiledRoof?.33:1.4):.5);
@@ -1169,14 +1169,14 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         if(next){
           for(const accessory of nominalShellFraming(next).children.slice())shellGroup.add(accessory);
           for(const part of roofPresentationParts(next,roofOptions)){
-            const selectedMaterial=(roofOptions.materials[part.kind]??roofOptions.materials.roof)?.material;
+            const selectedMaterial=(roofComponentMaterial(roofOptions,part.id)??roofOptions.materials.roof)?.material;
             const profiled=part.kind==="skin"&&(!selectedMaterial||selectedMaterial==="steel")?corrugatedRoofGeometry(part.vertices):null;
             const g=profiled??new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(part.vertices.flat(),3));if(!profiled)g.computeVertexNormals();
-            physicalUV(g,.3,1.4);const material=new THREE.MeshStandardMaterial({color:roofOptions.materials[part.kind]?.color??(part.kind==="skin"?0x687783:part.kind==="soffit"?0xe5e1d7:0x4c575c),roughness:part.kind==="soffit"?.88:.62,metalness:part.kind==="gutter"?.35:.05,side:THREE.DoubleSide});
-            const choice=roofOptions.materials[part.kind];if(choice){material.roughness=choice.material==="timber"||choice.material==="tile"?.88:.45;material.metalness=choice.material==="steel"||choice.material==="aluminium"?.45:0;}
+            physicalUV(g,.3,1.4);const material=new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,part.id)?.color??(part.kind==="skin"?0x687783:part.kind==="soffit"?0xe5e1d7:0x4c575c),roughness:part.kind==="soffit"?.88:.62,metalness:part.kind==="gutter"?.35:.05,side:THREE.DoubleSide});
+            const choice=roofComponentMaterial(roofOptions,part.id);if(choice){material.roughness=choice.material==="timber"||choice.material==="tile"?.88:.45;material.metalness=choice.material==="steel"||choice.material==="aluminium"?.45:0;}
             if(part.kind==="skin"){const tiled=(choice??roofOptions.materials.roof)?.material==="tile";physicalUV(g,tiled?.30:.076,tiled?.33:1.4);const maps=details.get(tiled?"roof-tile":"roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=tiled?.008:profiled?.0005:.004;}
             if(part.kind==="soffit"){const maps=details.get("plaster");material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;material.normalScale.set(.12,.12);}
-            const mesh=new THREE.Mesh(g,material);mesh.name="Architectural roof "+part.kind;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);registerShellComponent(mesh,next.levelId+":"+part.kind,part.kind==="skin"?"Roof overhang":part.kind==="soffit"?"Soffit":part.kind==="fascia"?"Fascia":"Gutters");
+            const mesh=new THREE.Mesh(g,material);mesh.name="Architectural roof "+part.kind;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);registerShellComponent(mesh,next.levelId+":"+part.id,(part.kind==="skin"?"Roof overhang":part.kind==="soffit"?"Soffit":part.kind==="fascia"?"Fascia":part.kind==="downpipe"?"Downpipe":"Gutter")+" · "+part.id.split("@")[1]);
           }
         }
       }
