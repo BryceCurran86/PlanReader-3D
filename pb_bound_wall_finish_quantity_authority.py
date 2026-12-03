@@ -385,7 +385,15 @@ class SourceBoundWallFinishQuantityProducer:
                 ),
             )
 
-        bindings_by_id = {binding.binding_id: binding for binding in finish_result.bindings}
+        bindings_by_id = {}
+        for binding in finish_result.bindings:
+            previous = bindings_by_id.get(binding.binding_id)
+            if previous is not None and previous != binding:
+                return self._store(selector, _blocked(
+                    EvidenceResolutionStatus.CONFLICT, FINISH_QUANTITY_SCOPE_CONFLICT,
+                    "contested_finish_binding_identity",
+                ))
+            bindings_by_id[binding.binding_id] = binding
         required_binding_ids = tuple(sorted(set(scope.binding_ids)))
         if not required_binding_ids or any(
             binding_id not in bindings_by_id
@@ -400,6 +408,7 @@ class SourceBoundWallFinishQuantityProducer:
             )
 
         face_bindings: dict[str, object] = {}
+        physical_scopes: dict[str, str] = {}
         for binding_id in required_binding_ids:
             binding = bindings_by_id[binding_id]
             if not self._binding_lineage_matches(selector, binding):
@@ -433,6 +442,21 @@ class SourceBoundWallFinishQuantityProducer:
                         f"binding_id={binding_id}",
                     ),
                 )
+            # Finish callout scope is not the physical wall geometry scope.
+            # Legacy same-scope receipts omit the separate physical address.
+            physical_scope = binding.physical_wall_decision_scope_id
+            if type(physical_scope) is not str or physical_scope != physical_scope.strip():
+                return self._store(selector, _blocked(
+                    EvidenceResolutionStatus.CONFLICT, FINISH_QUANTITY_BINDING_LINEAGE_MISMATCH,
+                    "invalid_physical_wall_scope",
+                ))
+            physical_scope = physical_scope or selector.decision_scope_id
+            prior_scope = physical_scopes.setdefault(binding.physical_wall_id, physical_scope)
+            if prior_scope != physical_scope:
+                return self._store(selector, _blocked(
+                    EvidenceResolutionStatus.CONFLICT, FINISH_QUANTITY_SCOPE_CONFLICT,
+                    "contested_physical_wall_scope",
+                ))
             previous = face_bindings.get(binding.physical_face_id)
             if previous is not None and (
                 getattr(previous, "physical_wall_id", None) != binding.physical_wall_id
@@ -471,7 +495,7 @@ class SourceBoundWallFinishQuantityProducer:
                 source_sha256=selector.source_sha256,
                 snapshot_id=selector.snapshot_id,
                 page_id=selector.page_id,
-                decision_scope_id=selector.decision_scope_id,
+                decision_scope_id=physical_scopes[wall_id],
                 physical_wall_id=wall_id,
                 trade_scope_id=selector.trade_scope_id,
             )
@@ -491,7 +515,7 @@ class SourceBoundWallFinishQuantityProducer:
                     ),
                 )
             if (
-                not self._net_lineage_matches(selector, net_record)
+                not self._net_lineage_matches(net_selector, net_record)
                 or net_record.physical_wall_id != wall_id
                 or net_record.trade_scope_id != selector.trade_scope_id
             ):
