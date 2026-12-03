@@ -1,7 +1,7 @@
 import {serviceRouteStudy,serviceEndpointKinds,sizeServiceConnection} from "./serviceRouteStudy";
 import type {ServiceConnection,ServiceKind,ServiceSpec} from "./serviceRouteStudy";
 import {subdivideLocalJunctions} from "./wallJunctionSubdivision";
-import {relocateFloorFixtures,editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
+import {retainRoomFinishes,relocateFloorFixtures,editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPreview } from "./CommandPreview";
 import { isSceneManifest } from "./types";
@@ -744,7 +744,8 @@ export function App() {
       if(!after){setToolMessage("Edit rejected: no collision-free position for an affected fitting.");return;}
       const integrated=next.walls!==buildState.walls&&buildLevel?subdivideLocalJunctions(next,after,scopeKey(manifest),buildLevel,buildSizes,()=>newPlacementId("wall")):null;
       const geometry=integrated?.count?{...integrated.build,history:next.history}:next;
-      const items=integrated?.count?integrated.items:after;
+      const items=retainRoomFinishes(integrated?.count?integrated.items:after,buildState.ceilings,buildState.walls,geometry.ceilings,geometry.walls);
+      if(!items){setToolMessage("Edit rejected: room finishes cannot be reconciled without losing a material choice.");return;}
       const collect=(draft:ItemDraft,g:BuildState)=>currentItemPlacements(draft.items,manifest,[...activeBatchSketches,...g.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,g.ceilings);
       const retained=new Set(collect(items,geometry).map(p=>p.id));
       if(collect(before,buildState).some(p=>!retained.has(p.id))){setToolMessage("Edit rejected: a hosted finish or fitting cannot be retained.");return;}
