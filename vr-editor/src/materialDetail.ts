@@ -73,7 +73,7 @@ export function microSurfacePixels(pattern:DetailPattern,size=SIZE){
 }
 export function materialDetailMaps(pattern:DetailPattern){const p=detailPixels(pattern),m=microSurfacePixels(pattern);return {map:texture(p.albedo,THREE.SRGBColorSpace),bumpMap:texture(p.relief,THREE.NoColorSpace),normalMap:texture(m.normal,THREE.NoColorSpace) as THREE.Texture,roughnessMap:texture(m.roughness,THREE.NoColorSpace) as THREE.Texture};}
 export function createMaterialDetailLibrary(){
- const cache=new Map<DetailPattern,ReturnType<typeof materialDetailMaps>&{normalMap?:THREE.Texture;roughnessMap?:THREE.Texture}>();
+ const cache=new Map<DetailPattern,ReturnType<typeof materialDetailMaps>>();
  function get(pattern:DetailPattern){
   let pair=cache.get(pattern);if(!pair){pair=materialDetailMaps(pattern);const photoName=pattern==="grain"?"wood-colour.jpg":pattern==="tile"?"tile-colour.jpg":pattern==="woven"?"fabric-colour.jpg":pattern==="concrete"?"concrete-colour.jpg":null;
   if(photoName){const photo=photoTexture(photoName);if(photo){pair.map.dispose();pair.map=photo as typeof pair.map;}}
