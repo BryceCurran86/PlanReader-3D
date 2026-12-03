@@ -25,11 +25,11 @@ function distance(p:PlanPoint,a:PlanPoint,b:PlanPoint){
 }
 export function ArchitecturalPlan({scene,build,level,visible,projection,moves,extra,shell,slabs,draftSelection,onSlabEdit,onEdit,onSelect,blocked}:Props){
  const canvas=useRef<HTMLCanvasElement>(null);
- const drawing=useMemo(()=>architecturalPlan(scene,build,level,visible,projection,moves,extra,shell,slabs),[scene,build.walls,level,visible,projection,moves,extra,shell,slabs]);
- const t=useMemo(()=>transform(drawing.bounds),[drawing]);
  const [kind,setKind]=useState<"wall"|"ceiling"|"slab"|"opening">(
   ()=>build.ceilings.some(c=>c.proposalId===draftSelection)?"ceiling":"wall",
  );
+ const drawing=useMemo(()=>architecturalPlan(scene,build,level,visible,projection,moves,extra,shell,slabs,kind==="ceiling"),[scene,build.walls,build.ceilings,level,visible,projection,moves,extra,shell,slabs,kind]);
+ const t=useMemo(()=>transform(drawing.bounds),[drawing]);
  const [edit,setEdit]=useState<"move"|"stretch"|"split">("move");
  const [split,setSplit]=useState<{wall:PlacedWall;offsetM:number}|null>(null);
  const [connected,setConnected]=useState(true);
