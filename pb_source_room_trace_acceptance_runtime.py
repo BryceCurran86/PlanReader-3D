@@ -428,6 +428,56 @@ def measure_open_plan_section_finishes(ownership, *, floor_parent=None,
     return result
 
 
+def review_original_section_quantity(document, *, source_sha256, page_id, room_label,
+                                     family, ring_result=None):
+    """Source-reachable review bridge for a named section, never a FIRM issuer.
+
+    An open physical enclosure and a section are different entities. A missing
+    sectional metric boundary must remain visible to both quantity consumers.
+    """
+    from pb_source_interior_face_open_plan_runtime import _open_section_labels_present
+    from pb_source_open_plan_room_ring_shadow import audit_open_plan_room_rings
+    from pb_layered_wall_doorway_room_ring_shadow import build_layered_wall_doorway_room_rings
+    result = {"family": family, "page_id": str(page_id), "section_label": room_label,
+              "status": "ABSTAINED", "reason": "independent_section_boundary_required",
+              "measurement_authorized": False, "commercial_publishable": False,
+              "candidate_area_m2": None}
+    if family not in ("floor", "ceiling"):
+        return result
+    try:
+        page = document[int(page_id) - 1]
+        words = page.get_text("words") or ()
+        labels = _open_section_labels_present(words)
+        label = " ".join(str(room_label).upper().split())
+        if label not in labels:
+            result["reason"] = "section_label_missing_or_ambiguous"
+            return result
+        drawings = page.get_drawings() or ()
+        if ring_result is None:
+            ring_result = build_layered_wall_doorway_room_rings(
+                drawings, source_sha256=source_sha256, page_index=int(page_id)-1)
+            if not ring_result.rings:
+                ring_result = build_layered_wall_doorway_room_rings(
+                    drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
+                    dark_painted_wall_source=True, door_jamb_returns=True,
+                    jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True)
+        audit = audit_open_plan_room_rings(
+            drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
+            native_words=words, open_section_labels=labels, ring_result=ring_result)
+        matches = [owner for owner in audit.source_section_ownership
+                   if any(row["label"] == label for row in owner["sections"])]
+        if len(matches) != 1:
+            result["reason"] = "section_parent_ring_unresolved_or_ambiguous"
+            result["ring_reason"] = audit.reason
+            return result
+        result["source_section_ownership"] = matches[0]
+        result["status"] = "CANDIDATE"
+        return result
+    except (ValueError, RuntimeError, TypeError, IndexError, AttributeError):
+        result["reason"] = "section_source_geometry_unavailable"
+        return result
+
+
 def run_room_trace_acceptance_stage(**kwargs) -> dict[str, object]:
     """Bundle #21..31 for the original-app runtime path."""
     open_plan = combine_open_plan_sections(

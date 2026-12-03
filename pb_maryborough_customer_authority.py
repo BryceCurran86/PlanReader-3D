@@ -24,6 +24,7 @@ from pb_source_closed_run_export import (
 from pb_customer_output_verification import verify_sealed_customer_output
 from pb_source_cross_view_floor_correspondence_shadow import (
     EvidenceResolutionStatus,
+    ROOM_LABEL_UNAVAILABLE,
     authenticate_maryborough_office_cross_sheet_correspondence,
     authenticate_maryborough_food_prep_cross_sheet_correspondence,
     authenticate_maryborough_pwd_cross_sheet_correspondence,
@@ -90,6 +91,7 @@ class MaryboroughCustomerResult:
     sealed_run: SealedSourceClosedRun | None = None
     customer_rows: tuple[dict[str, Any], ...] = ()
     identity_map_bindings: tuple[dict[str, Any], ...] = ()
+    section_review: tuple[dict[str, Any], ...] = ()
 
 
 def _blocked(code: str) -> MaryboroughCustomerResult:
@@ -236,6 +238,13 @@ def issue_all_original_maryborough_customer_quantities(
                 or not cr.commercial_projection_allowed
                 or cr.authority_blockers
             ):
+                if is_food_prep and ROOM_LABEL_UNAVAILABLE in cr.reason_codes:
+                    from pb_source_room_trace_acceptance_runtime import review_original_section_quantity
+                    review = review_original_section_quantity(
+                        document, source_sha256=source_sha, page_id=cr.support_page_id,
+                        room_label=room_label, family="floor")
+                    return MaryboroughCustomerResult("ABSTAIN",
+                        (MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE,), section_review=(review,))
                 return _blocked(MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE)
 
     except (ValueError, RuntimeError):

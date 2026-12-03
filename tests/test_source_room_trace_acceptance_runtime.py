@@ -123,3 +123,25 @@ def test_runtime_integrates_generic_open_plan_section_ownership():
         **args, has_physical_or_marked_boundary=True)["open_plan"]
     assert separated["physical_room_count"] == 2
     assert "source_section_ownership" not in separated
+
+
+def test_source_section_review_bridge_keeps_floor_and_ceiling_independent():
+    from types import SimpleNamespace as N
+    from pb_migration_contracts import EvidenceResolutionStatus as S
+    from pb_source_room_trace_acceptance_runtime import review_original_section_quantity
+    words = ((10,10,20,15,"FOOD",0,0,0),(21,10,35,15,"PREP",0,0,1),
+             (10,60,20,65,"WASH",1,0,0),(21,60,35,65,"UP",1,0,1))
+    page = N(get_text=lambda mode:words, get_drawings=lambda:())
+    ring = N(status=S.CANDIDATE, hole_count=0, record_id="shared",
+             polygon_pdf_pts=((0,0),(100,0),(100,100),(0,100)),
+             edge_owner_ids=(("wall",),)*4)
+    rings = N(status=S.CANDIDATE, rings=(ring,), closures=())
+    floor = review_original_section_quantity([page],source_sha256="a"*64,
+        page_id="1",room_label="FOOD PREP",family="floor",ring_result=rings)
+    ceiling = review_original_section_quantity([page],source_sha256="a"*64,
+        page_id="2",room_label="FOOD PREP",family="ceiling",ring_result=rings)
+    assert floor["status"] == "CANDIDATE"
+    assert floor["source_section_ownership"]["physical_room_id"] == "shared"
+    assert floor["candidate_area_m2"] is None
+    assert not floor["commercial_publishable"]
+    assert ceiling["status"] == "ABSTAINED"
