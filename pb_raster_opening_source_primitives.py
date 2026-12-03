@@ -369,6 +369,34 @@ def detect_raster_opening_source_primitives(
         _PRIMITIVE_CACHE.move_to_end(cache_key)
         return cached
 
+    from pb_owner_native_page_checkpoint import cached_geometry_stage
+
+    def extract():
+        return tuple((p.primitive_kind, p.pixel_geometry, p.geometry_pt)
+                     for p in _detect_uncached(raw_bytes, dpi=dpi, registration_scale=(sx, sy)))
+
+    packed = cached_geometry_stage(
+        "raster-opening-primitives", (RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION, *cache_key), extract,
+    )
+    result = tuple(RasterOpeningSourcePrimitive(*p) for p in packed)
+    if len(result) > MAX_PRIMITIVES:
+        raise ValueError("raster opening primitive count exceeds safety bound")
+    for primitive in result:
+        if not all(math.isfinite(value) for value in primitive.geometry_pt):
+            raise ValueError("raster opening primitive geometry is non-finite")
+        x0, y0, x1, y1 = primitive.geometry_pt
+        if math.hypot(x1 - x0, y1 - y0) <= 0.0:
+            raise ValueError("raster opening primitive geometry is degenerate")
+    _PRIMITIVE_CACHE[cache_key] = result
+    _PRIMITIVE_CACHE.move_to_end(cache_key)
+    while len(_PRIMITIVE_CACHE) > _PRIMITIVE_CACHE_MAX_ENTRIES:
+        _PRIMITIVE_CACHE.popitem(last=False)
+    return result
+
+
+def _detect_uncached(raw_bytes: bytes, *, dpi: int, registration_scale: tuple[float, float]):
+    """Neutral image perception; never emits an opening or authority token."""
+    sx, sy = registration_scale
     encoded = np.frombuffer(raw_bytes, dtype=np.uint8)
     gray = cv2.imdecode(encoded, cv2.IMREAD_GRAYSCALE)
     if gray is None or gray.ndim != 2 or gray.size == 0:
@@ -427,21 +455,7 @@ def detect_raster_opening_source_primitives(
         axis="vertical",
         registration_scale=registration_scale,
     ))
-    if len(primitives) > MAX_PRIMITIVES:
-        raise ValueError("raster opening primitive count exceeds safety bound")
-
-    result = tuple(sorted(primitives))
-    for primitive in result:
-        if not all(math.isfinite(value) for value in primitive.geometry_pt):
-            raise ValueError("raster opening primitive geometry is non-finite")
-        x0, y0, x1, y1 = primitive.geometry_pt
-        if math.hypot(x1 - x0, y1 - y0) <= 0.0:
-            raise ValueError("raster opening primitive geometry is degenerate")
-    _PRIMITIVE_CACHE[cache_key] = result
-    _PRIMITIVE_CACHE.move_to_end(cache_key)
-    while len(_PRIMITIVE_CACHE) > _PRIMITIVE_CACHE_MAX_ENTRIES:
-        _PRIMITIVE_CACHE.popitem(last=False)
-    return result
+    return tuple(sorted(primitives))
 
 
 __all__ = [

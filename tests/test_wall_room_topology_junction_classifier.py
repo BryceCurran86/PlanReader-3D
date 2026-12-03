@@ -502,3 +502,41 @@ class TestMetamorphicInvariance:
 
     def test_scale_invariance_double(self) -> None:
         self._assert_scale_invariant(2.0)
+
+
+def test_indexed_near_miss_preserves_legacy_order_and_float_boundaries():
+    import math
+    rng = random.Random(784)
+    nodes = [dict(id=i, x=rng.uniform(-50, 50), y=rng.uniform(-50, 50),
+                  degree=1 if i % 5 else 2) for i in range(300)]
+    nodes.extend([dict(id=300 + i, x=x, y=y, degree=1) for i, (x, y) in enumerate([
+        (0., 0.), (2.5, 0.), (7.5, 0.), (math.nextafter(7.5, math.inf), 0.),
+        (-7.5, 0.), (1e-16, 0.), (0., 7.5), (0., -7.5), (0., 0.),
+    ])])
+    nodes.append(dict(id=400, x=0., y=0., degree=1, merged_into_edge='old'))
+    rng.shuffle(nodes)
+    loose = [n for n in nodes if n['degree'] == 1 and not n.get('merged_into_edge')]
+    for snap, multiplier in [(2.5, 3.), (0., 3.), (1., 1.), (-1., -3.), (1., float('inf'))]:
+        expected = []
+        for i, a in enumerate(loose):
+            for b in loose[i + 1:]:
+                d = math.hypot(a['x'] - b['x'], a['y'] - b['y'])
+                if snap < d <= snap * multiplier:
+                    expected.append((a['id'], b['id'], d))
+        assert detect_near_miss_node_pairs({'nodes': nodes}, snap_tolerance_pt=snap,
+                                           review_multiplier=multiplier) == expected
+
+
+def test_indexed_near_miss_avoids_quadratic_distance_checks_on_long_runs(monkeypatch):
+    import pb_wall_room_topology_junction_classifier as classifier
+    nodes = [dict(id=i, x=0., y=i * 10., degree=1) for i in range(2000)]
+    calls = 0
+    original = classifier.math.hypot
+    def count(*args):
+        nonlocal calls
+        calls += 1
+        return original(*args)
+    monkeypatch.setattr(classifier.math, 'hypot', count)
+    pairs = detect_near_miss_node_pairs({'nodes': nodes}, snap_tolerance_pt=4., review_multiplier=3.)
+    assert pairs == [(i, i + 1, 10.) for i in range(1999)]
+    assert calls == 1999

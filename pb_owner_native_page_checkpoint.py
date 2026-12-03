@@ -204,7 +204,7 @@ def prewarm_native_pages(*, pdf_path: Path, source_sha256: str, page_count: int,
 _GEOMETRY_STAGES = frozenset({"footprint", "wall-graph", "opening-edge-dedup",
                               "room-planar-faces", "finished-face-polygon", "figured-area",
                               "intersection-chunk", "wall-fragment-lineage",
-                              "wall-snap", "wall-collinear-merge"})
+                              "wall-snap", "wall-collinear-merge", "raster-opening-primitives"})
 
 
 def _stage_pack(value):
