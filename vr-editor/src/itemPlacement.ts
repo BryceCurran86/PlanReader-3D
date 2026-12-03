@@ -518,3 +518,43 @@ export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string
  // to their parent and continue to inherit the parent's transform.
  return {draft:checkpoint(draft,duplicate?[...draft.items,next]:draft.items.map(p=>p.id===id?next:p)),reason:action==="transform"?"Fitting dimensions or angle updated.":duplicate?"Fitting duplicated.":action==="rotate"?"Fitting rotated 90°.":action==="move-to"?"Fitting moved.":"Fitting moved 100 mm."};
 }
+
+export type FixtureGroupEdit={kind:"move";dx:number;dz:number}|{kind:"rotate";degrees:number}|{kind:"resize";field:keyof FixtureSize;delta:number};
+/** Evaluate all proposed transforms together before committing one undo entry.
+ * Reject if even one fitting loses its local host or collides. */
+export function editFixtureGroup(draft:ItemDraft,sourceKey:string,ids:readonly string[],edit:FixtureGroupEdit,walls:readonly WallVisual[]):{draft:ItemDraft;reason:string}{
+ const reject=(reason:string)=>({draft,reason});
+ const unique=new Set(ids);
+ if(draft.sourceKey!==sourceKey||!ids.length||ids.length>100||unique.size!==ids.length)return reject("Invalid fitting group.");
+ const selected=draft.items.filter(p=>unique.has(p.id));
+ if(selected.length!==ids.length||selected.some(p=>!canEditFloorFixture(p)||p.hostId!==selected[0].hostId))return reject("Select editable fittings on one local floor.");
+ const replacements=new Map<string,PlacedItem>();
+ for(const p of selected){
+  const next:PlacedItem={...p,point:[...p.point]};
+  const attached=draft.items.some(item=>item.hostId===worktopId(p.id));
+  if(edit.kind==="move"){
+   if(![edit.dx,edit.dz].every(n=>Number.isFinite(n)&&Math.abs(n)<=2))return reject("Invalid group movement.");
+   next.point=[Math.round((p.point[0]+edit.dx)*1000)/1000,p.point[1],Math.round((p.point[2]+edit.dz)*1000)/1000];
+  }else if(edit.kind==="rotate"){
+   if(!Number.isFinite(edit.degrees)||attached)return reject("Group rotation unavailable for attached worktop items.");
+   next.rotationDeg=((p.rotationDeg??p.turn*90)+edit.degrees+3600)%360;
+  }else{
+   if(!["widthM","heightM","depthM"].includes(edit.field)||!Number.isFinite(edit.delta)||attached)return reject("Invalid group resize or attached worktop items.");
+   const cabinet=cabinetOptions(p),v=getCatalogueItem(p.itemId)?.visual;
+   if(v?.kind!=="fixture")return reject("Fitting dimensions unavailable.");
+   const old=cabinet??p.fixtureSize??{widthM:v.widthM,heightM:v.heightM,depthM:v.depthM};
+   const size={...old,[edit.field]:Math.round((old[edit.field]+edit.delta)*1000)/1000};
+   if(cabinet){const options={...cabinet,...size};if(!validCabinetOptions(options))return reject("Cabinet dimension outside design limits.");next.cabinet=options;}
+   else{if(!validFixtureSize(size))return reject("Fitting dimension outside design limits.");next.fixtureSize=size;}
+  }
+  replacements.set(p.id,next);
+ }
+ const items=draft.items.map(p=>replacements.get(p.id)??p),candidate={...draft,items};
+ for(const next of replacements.values()){
+  const {peers,ring}=localFixtureFloor(next,sourceKey,walls);
+  if(!ring)return reject("Close the local floor outline first.");
+  const reason=floorFixtureClearance(candidate,next,peers,ring.points,next.id);
+  if(reason)return reject("Group edit rejected: "+reason);
+ }
+ return {draft:checkpoint(draft,items),reason:ids.length+" fittings updated · one undo."};
+}
