@@ -226,7 +226,18 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
             scope=RegisteredFloorFinishScope(old_floor.canonical_floor_id,
                 old_room.canonical_room_id,q.quantity_id,rebound,local_claim,
                 original_floor=old_floor,original_room=old_room,_seal=_SEAL)
-            _ISSUED[(rebound.record_id,q.quantity_id)]=scope
+            # Exact replays reuse the first live receipt. A second caller
+            # cannot invalidate an already issued scope by replacing its
+            # registry entry, or give changed content the same source key.
+            key=(rebound.record_id,q.quantity_id)
+            prior=_ISSUED.get(key)
+            if prior is not None:
+                if prior != scope:
+                    note("competing_recovered_scope_receipt")
+                    continue
+                scope=prior
+            else:
+                _ISSUED[key]=scope
             recovered.append(scope)
         except (ValueError,TypeError,RuntimeError,AttributeError,IndexError,KeyError) as exc:
             note(f"recovery_exception:{type(exc).__name__}")
