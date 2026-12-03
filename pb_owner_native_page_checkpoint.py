@@ -197,3 +197,103 @@ def prewarm_native_pages(*, pdf_path: Path, source_sha256: str, page_count: int,
         raise ValueError("original changed during native page preparation")
     return {"source_sha256": source_sha256, "prepared_pages": prepared,
             "measurement_authority_granted": False, "benchmark_score_granted": False}
+
+
+# Geometry-only kernels: the surrounding producers must rebuild and validate
+# all source ownership, host/frame, measurement and customer authority.
+_GEOMETRY_STAGES = frozenset({"footprint", "wall-graph", "opening-edge-dedup",
+                              "room-planar-faces", "finished-face-polygon", "figured-area"})
+
+
+def _stage_pack(value):
+    # Preserve insertion order and exact tuple/list/map key types. No classes,
+    # pickle, callable names, sets, or process-local authority tokens.
+    if type(value) is dict:
+        if any(type(k) not in (str, int) for k in value):
+            raise ValueError("unsupported stage key")
+        return {"map": [[k, _stage_pack(v)] for k, v in value.items()]}
+    if type(value) is tuple:
+        return {"tuple": [_stage_pack(v) for v in value]}
+    if type(value) is list:
+        return [_stage_pack(v) for v in value]
+    if value is None or type(value) in (str, bool, int, float):
+        return value
+    raise ValueError("unsupported stage value")
+
+
+def _stage_unpack(value):
+    if type(value) is list:
+        return [_stage_unpack(v) for v in value]
+    if type(value) is dict:
+        if set(value) == {"tuple"} and type(value["tuple"]) is list:
+            return tuple(_stage_unpack(v) for v in value["tuple"])
+        if set(value) == {"map"} and type(value["map"]) is list:
+            result = {}
+            for key, item in value["map"]:
+                if type(key) not in (str, int) or key in result:
+                    raise ValueError("invalid stage map key")
+                result[key] = _stage_unpack(item)
+            return result
+        raise ValueError("invalid stage payload")
+    return value
+
+
+def cached_geometry_stage(stage, inputs, compute):
+    """Reuse a pure kernel for exact typed inputs in the pinned private cache.
+
+    No cached result may be a source seal, authority object, or commercial row.
+    The local key is not a boundary against malicious equal-privilege code.
+    Missing/invalid/unrepresentable entries fall back to the ordinary kernel.
+    """
+    if stage not in _GEOMETRY_STAGES:
+        raise ValueError("unknown geometry checkpoint stage")
+    root, app = os.environ.get(_ROOT), os.environ.get(_APP)
+    if not root or not app:
+        return compute()
+    try:
+        import fitz
+        import importlib.metadata as metadata
+        # Dependency versions are part of the kernel identity, as are the
+        # relevant opt-in graph audit policy and exact ordered typed inputs.
+        dependencies = []
+        for name in ("numpy", "opencv-python", "opencv-python-headless", "shapely"):
+            try:
+                dependencies.append((name, metadata.version(name)))
+            except metadata.PackageNotFoundError:
+                dependencies.append((name, None))
+        context = json.dumps(_stage_pack(("geometry-stage-v1", app, stage, sys.version,
+                            fitz.VersionBind, dependencies, os.environ.get("GPTMAX_W2_SHORT_SOURCE_AUDIT"), inputs)),
+                             allow_nan=False, separators=(",", ":")).encode()
+        if len(context) > _LIMIT:
+            raise ValueError("oversized stage inputs")
+        directory = _private_directory(Path(root))
+        key = _read(directory / ".local-key", 32)
+        if len(key) != 32:
+            raise ValueError("invalid stage key")
+        target = directory / (hashlib.sha256(context).hexdigest() + ".stage")
+        if target.exists():
+            data = _read(target, _LIMIT)
+            signature, body = data[:32], data[32:]
+            if hmac.compare_digest(signature, hmac.digest(key, context + body, "sha256")):
+                return _stage_unpack(json.loads(body))
+    except (OSError, ValueError, TypeError, RecursionError, ImportError):
+        return compute()
+    result = compute()
+    try:
+        body = json.dumps(_stage_pack(result), allow_nan=False, separators=(",", ":")).encode()
+        if len(body) + 32 <= _LIMIT:
+            _publish(target, hmac.digest(key, context + body, "sha256") + body)
+    except (OSError, ValueError, TypeError, RecursionError):
+        pass
+    return result
+
+
+def checkpoint_geometry(stage):
+    """Wrap a deterministic primitive kernel without bypassing caller gates."""
+    from functools import wraps
+    def decorate(function):
+        @wraps(function)
+        def wrapped(*args, **kwargs):
+            return cached_geometry_stage(stage, (args, kwargs), lambda: function(*args, **kwargs))
+        return wrapped
+    return decorate
