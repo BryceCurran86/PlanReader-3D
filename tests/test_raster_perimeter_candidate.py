@@ -44,7 +44,7 @@ def test_boundary_receipts_account_for_every_contour_step_without_claiming_wall_
     evidence = {}
     ring, _ = trace_closed_inside_face_pixels(image, pixels_per_pt=1., boundary_evidence=evidence)
     assert evidence['contour_edge_count'] == len(ring)
-    assert evidence['lattice_step_count'] == evidence['source_paint_outside_witnessed_steps'] + evidence['unresolved_steps']
+    assert evidence['lattice_step_count'] == evidence['source_paint_outside_witnessed_steps'] + evidence['source_paint_junction_witnessed_steps'] + evidence['source_paint_partition_junction_witnessed_steps'] + evidence['unresolved_steps']
     assert evidence['source_paint_outside_witnessed_steps'] > 0
     assert evidence['physical_exterior_authenticated'] is False
     assert evidence['opening_identity_authenticated'] is False
@@ -82,3 +82,63 @@ def test_failed_trace_clears_previous_receipt():
     evidence={'all_steps_paint_witnessed':True}
     ring,_=trace_closed_inside_face_pixels(np.zeros((2,2),dtype=np.uint8),pixels_per_pt=1.,boundary_evidence=evidence)
     assert not ring and not evidence
+
+
+def test_bounded_corner_paint_path_recovers_only_source_connected_ink():
+    from pb_raster_perimeter_candidate import _audit_boundary_pixels
+    selected = np.zeros((14,14), dtype=bool)
+    selected[5:9,5:9] = True
+    barrier = np.zeros_like(selected, dtype=np.uint8)
+    barrier[4,5:9] = 1
+    barrier[3,5:9] = 1
+    outside = np.zeros_like(selected)
+    outside[3,9] = True
+    rgb = np.full((14,14,3),255,dtype=np.uint8)
+    rgb[barrier != 0] = 0
+    ring=((5,5),(8,5),(8,8),(5,8))
+    evidence=_audit_boundary_pixels(ring,selected,barrier,outside,rgb,max_band=6)
+    assert evidence['source_paint_outside_witnessed_steps']==0
+    assert evidence['source_paint_junction_witnessed_steps']==3
+    assert not evidence['physical_exterior_authenticated']
+    for record in evidence['edges'][0]['junction_paths']:
+        path=record['pixel_path']
+        assert selected[path[0][1],path[0][0]]
+        assert outside[path[-1][1],path[-1][0]]
+        assert len(path)-2<=7
+        assert all(barrier[y,x] and not selected[y,x] and not rgb[y,x].any() for x,y in path[1:-1])
+        assert all(abs(a[0]-b[0])+abs(a[1]-b[1])==1 for a,b in zip(path,path[1:]))
+    # A coloured or missing source pixel cannot be used even if the mask
+    # claims it is barrier. Neither can a distant route beyond the cap.
+    rgb[3,8]=(0,100,0)
+    assert _audit_boundary_pixels(ring,selected,barrier,outside,rgb,max_band=6)['source_paint_junction_witnessed_steps']==0
+    rgb[3,8]=0
+    assert _audit_boundary_pixels(ring,selected,barrier,outside,rgb,max_band=1)['source_paint_junction_witnessed_steps']<3
+
+
+def test_partition_junction_requires_two_identical_straight_wall_cross_sections():
+    from pb_raster_perimeter_candidate import _audit_boundary_pixels
+    selected=np.zeros((24,24),dtype=bool)
+    selected[8:18,4:20]=True
+    barrier=np.zeros_like(selected,dtype=np.uint8)
+    barrier[4:8,4:20]=1
+    barrier[8:15,10:13]=1
+    outside=np.zeros_like(selected)
+    outside[3,4:20]=True
+    rgb=np.full((24,24,3),255,dtype=np.uint8)
+    rgb[barrier != 0]=0
+    ring=((4,8),(19,8),(19,17),(4,17))
+    evidence=_audit_boundary_pixels(ring,selected,barrier,outside,rgb,max_band=6)
+    assert evidence['source_paint_partition_junction_witnessed_steps']==4
+    run,=evidence['edges'][0]['partition_junction_runs']
+    assert run==dict(first_sample_index=6,last_sample_index=8,before_sample_index=5,after_sample_index=9,outward_normal=[0,-1],outside_depth=5)
+    assert not evidence['physical_exterior_authenticated']
+    # A missing source pixel anywhere in the proposed band, or a different
+    # wall thickness at an anchor, must withhold this junction continuation.
+    rgb[5,11]=255
+    assert _audit_boundary_pixels(ring,selected,barrier,outside,rgb,max_band=6)['source_paint_partition_junction_witnessed_steps']==0
+    rgb[5,11]=0
+    barrier[3,13]=1
+    rgb[3,13]=0
+    outside[3,13]=False
+    outside[2,13]=True
+    assert _audit_boundary_pixels(ring,selected,barrier,outside,rgb,max_band=6)['source_paint_partition_junction_witnessed_steps']==0
