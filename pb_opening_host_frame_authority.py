@@ -358,6 +358,8 @@ class OpeningHostFrameProducer:
         ] = None,
         raster_split_frame_shadow: bool = False,
         source_fragment_roles_shadow: bool = False,
+        flank_snap_end_tolerance_shadow: bool = False,
+        flank_source_straight_shadow: bool = False,
         raster_structural_rival_shadow: bool = False,
         _seal: object = None,
     ) -> None:
@@ -382,6 +384,14 @@ class OpeningHostFrameProducer:
             raise TypeError("source_fragment_roles_shadow must be a bool")
         if type(raster_structural_rival_shadow) is not bool:
             raise TypeError("raster_structural_rival_shadow must be a bool")
+        for policy_name, policy_value in (
+            ("flank_snap_end_tolerance_shadow", flank_snap_end_tolerance_shadow),
+            ("flank_source_straight_shadow", flank_source_straight_shadow),
+        ):
+            if type(policy_value) is not bool:
+                raise TypeError(f"{policy_name} must be a bool")
+        if (flank_snap_end_tolerance_shadow or flank_source_straight_shadow) and supplemental_wall_candidate_authority is None:
+            raise ValueError("flank recovery requires a supplemental source authority")
         if source_fragment_roles_shadow and supplemental_wall_candidate_authority is None:
             raise ValueError("source fragment roles require a supplemental source authority")
         self._opening = physical_opening_authority
@@ -391,6 +401,8 @@ class OpeningHostFrameProducer:
         # Opt-in diagnostic ONLY: never enabled in the default composition.
         self._raster_split_frame_shadow = raster_split_frame_shadow
         self._source_fragment_roles_shadow = source_fragment_roles_shadow
+        self._flank_snap_end_tolerance_shadow = flank_snap_end_tolerance_shadow
+        self._flank_source_straight_shadow = flank_source_straight_shadow
         # Report only: off-centre fragments proven to be solid wall ink. No decision ever reads this.
         self._raster_structural_rival_shadow = raster_structural_rival_shadow
         self._structural_rival_records: dict[tuple[str, str, str], dict] = {}
@@ -412,6 +424,8 @@ class OpeningHostFrameProducer:
         ] = None,
         raster_split_frame_shadow: bool = False,
         source_fragment_roles_shadow: bool = False,
+        flank_snap_end_tolerance_shadow: bool = False,
+        flank_source_straight_shadow: bool = False,
         raster_structural_rival_shadow: bool = False,
     ) -> "OpeningHostFrameProducer":
         return cls(
@@ -421,6 +435,8 @@ class OpeningHostFrameProducer:
             supplemental_wall_candidate_authority=supplemental_wall_candidate_authority,
             raster_split_frame_shadow=raster_split_frame_shadow,
             source_fragment_roles_shadow=source_fragment_roles_shadow,
+            flank_snap_end_tolerance_shadow=flank_snap_end_tolerance_shadow,
+            flank_source_straight_shadow=flank_source_straight_shadow,
             raster_structural_rival_shadow=raster_structural_rival_shadow,
             _seal=_PRODUCER_SEAL,
         )
@@ -675,6 +691,8 @@ class OpeningHostFrameProducer:
                     wall_scope.source_observation_ids,
                     supplemental.source_observation_ids,
                     source_fragment_roles_shadow=self._source_fragment_roles_shadow,
+                    flank_snap_end_tolerance_shadow=self._flank_snap_end_tolerance_shadow,
+                    flank_source_straight_shadow=self._flank_source_straight_shadow,
                 )
                 if (
                     mixed.status is EvidenceResolutionStatus.CORROBORATED
@@ -1724,7 +1742,9 @@ class OpeningHostFrameProducer:
                 proof = host_geometry._resolve_opening_local_mixed_scope_source_band(
                     self._opening, opening, geometry, ordinary.records, supplemental.records,
                     ordinary.source_observation_ids, supplemental.source_observation_ids,
-                    source_fragment_roles_shadow=source_fragment_roles_shadow)
+                    source_fragment_roles_shadow=source_fragment_roles_shadow,
+                    flank_snap_end_tolerance_shadow=self._flank_snap_end_tolerance_shadow,
+                    flank_source_straight_shadow=self._flank_source_straight_shadow)
         if (proof.status is not EvidenceResolutionStatus.CORROBORATED or len(proof.bands) != 1
                 or proof.bands[0].member_ids != tuple(sorted(binding.member_wall_candidate_ids))):
             return _blocked(EvidenceResolutionStatus.ABSTAINED,
