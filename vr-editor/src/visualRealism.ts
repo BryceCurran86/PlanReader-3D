@@ -73,6 +73,15 @@ export function realismBudget(quality:RenderQuality,xr:boolean){
  return {detail:quality!=="performance",landscape:quality!=="performance",shadows:quality!=="performance",shadowRefreshMs:xr?1000:100,environmentIntensity:quality==="performance"?.45:quality==="high"?.85:.65};
 }
 
+/** Render-only image-based fill. Avoid daylight-strength reflections and
+ * indirect diffuse at night; compensate for the brighter photographic HDR
+ * only when that texture is actually selected by the renderer. */
+export function indirectEnvironmentIntensity(mood:LightingMood,quality:RenderQuality,photographic:boolean):number{
+ const base=realismBudget(quality,false).environmentIntensity;
+ const moodScale=mood==="night"?.13:mood==="dusk"?.42:mood==="daylight"&&photographic?.6:1;
+ return base*moodScale;
+}
+
 /** Runtime cap below the user's selected quality; never raise above it. */
 export function adaptiveRenderQuality(requested:RenderQuality,cap:number):RenderQuality{
  const levels:RenderQuality[]=["performance","balanced","high"];
