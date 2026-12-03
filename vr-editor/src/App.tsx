@@ -1,5 +1,5 @@
 import {subdivideLocalJunctions} from "./wallJunctionSubdivision";
-import {editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
+import {editFixtureGroup,editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPreview } from "./CommandPreview";
 import { isSceneManifest } from "./types";
@@ -561,6 +561,14 @@ export function App() {
   }
 
   function onItemAction(action: ItemAction) {
+    if(action.kind==="edit-fixture-group"){
+      if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect")return;
+      const walls=[...activeBatchSketches,...buildState.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])];
+      const apply=(draft:ItemDraft)=>editFixtureGroup(draft,scopeKey(manifest),action.ids,action.edit,walls);
+      const result=apply(catalogue.draft);
+      if(result.draft!==catalogue.draft){changeCatalogue(current=>({...current,draft:apply(current.draft).draft}));setLastEdit("place");}
+      setToolMessage(result.reason);return;
+    }
     if(action.kind==="restore-fixture"){
       const baseline=originalFinishDraft.current;
       if(!manifest||!catalogue||!baseline||!canRestoreOriginalFixture(action.id))return;
