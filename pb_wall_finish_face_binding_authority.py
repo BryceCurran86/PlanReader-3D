@@ -203,7 +203,7 @@ def _normalise_text(value: str) -> str:
 
 def _finish_semantics(text: str) -> tuple[_Semantic, ...]:
     text = _normalise_text(text)
-    if "wall" not in text or "finish" not in text:
+    if "wall" not in text or ("finish" not in text and "lining" not in text):
         return ()
     if "externally" in text and "key" in text:
         return (_Semantic("external_key_pointing", "key_pointing", "externally"),)
@@ -212,6 +212,25 @@ def _finish_semantics(text: str) -> tuple[_Semantic, ...]:
             _Semantic("internal_plaster", "plaster", "internally"),
             _Semantic("internal_paint", "paint", "internally"),
         )
+    # Narrow additional source vocabulary: an explicit side, wall finish/lining
+    # and material are required. A bare tile/cladding note does not establish
+    # which physical face is meant; a local note does not establish its extent.
+    match = re.fullmatch(
+        r"(internal|external) wall (?:finish|lining)\s*[:=]\s*"
+        r"(plasterboard|plaster|paint|(?:ceramic |porcelain )?tiles?|(?:fibre cement )?cladding)"
+        r"(?:\s+to ceiling)?[.]?", text,
+    )
+    if match:
+        side, material = match.groups()
+        if material.endswith(("tile", "tiles")):
+            trade = "tile"
+            material = material.rstrip("s")
+        elif material.endswith("cladding"):
+            trade = "cladding"
+        else:
+            trade = "plaster" if material == "plasterboard" else material
+        direction = "internally" if side == "internal" else "externally"
+        return (_Semantic(f"{side}_{trade}", material.replace(" ", "_"), direction),)
     return ()
 
 
