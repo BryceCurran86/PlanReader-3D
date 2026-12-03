@@ -45,3 +45,20 @@ test("no missing, unknown or nonfinite height may be photorealistically extruded
   assert.equal(mayRenderWallFace("wallLine",2.7),false);
   assert.equal(mayRenderWallFace("room",2.7),false);
 });
+
+
+import {xrQualityWindow,xrQualityLimit} from "../src/visualRealism.ts";
+test("XR adaptation respects selected preset and recovers only after sustained healthy cadence",()=>{
+ assert.equal(xrQualityLimit("performance"),0);
+ assert.equal(xrQualityLimit("balanced"),1);
+ assert.deepEqual(xrQualityWindow("balanced",{cap:2,slow:0,fast:4},72,72,.8),{cap:1,slow:0,fast:0,nextFoveation:.7000000000000001});
+ const slow=xrQualityWindow("high",{cap:2,slow:1,fast:0},55,72,undefined);
+ assert.deepEqual(slow,{cap:1,slow:0,fast:0});
+ assert.equal(xrQualityWindow("high",{cap:1,slow:0,fast:3},72,72,undefined).cap,1);
+ assert.equal(xrQualityWindow("high",{cap:1,slow:0,fast:4},72,72,undefined).cap,2);
+});
+test("severe XR stalls reduce detail promptly and unsupported foveation is never written",()=>{
+ assert.deepEqual(xrQualityWindow("high",{cap:2,slow:0,fast:0},25,72,.4),{cap:1,slow:0,fast:0,nextFoveation:1});
+ assert.deepEqual(xrQualityWindow("high",{cap:2,slow:0,fast:0},25,72,undefined),{cap:1,slow:0,fast:0});
+ assert.deepEqual(xrQualityWindow("performance",{cap:2,slow:2,fast:4},NaN,72,NaN),{cap:0,slow:0,fast:0});
+});
