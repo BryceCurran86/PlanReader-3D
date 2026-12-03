@@ -591,6 +591,79 @@ def recover_unlayered_section_boundaries(drawings, ownership, parent_ring, *,
     return tuple(section for _,section in chosen)
 
 
+def recover_bounded_section_parent(drawings, native_words, *, label, labels,
+                                   source_sha256, page_index, builder=None):
+    """Retry a label-owned enclosure in bounded original native drawing scopes.
+
+    Preserve native path indices; no viewport edge is added to source ink.
+    Reject rings that touch the viewport, lack edge owners or compete.
+    """
+    from collections import defaultdict
+    from shapely.geometry import Polygon, box
+    from pb_layered_wall_doorway_room_ring_shadow import build_layered_wall_doorway_room_rings
+    from pb_source_open_plan_room_ring_shadow import audit_open_plan_room_rings
+    builder = builder or build_layered_wall_doorway_room_rings
+    groups = defaultdict(list)
+    for w in native_words:
+        if len(w) >= 8:
+            groups[w[5],w[6]].append(w)
+    target = []
+    for words in groups.values():
+        words.sort(key=lambda w:w[7])
+        if " ".join(str(w[4]).strip().upper() for w in words) == label:
+            target.append(box(min(w[0] for w in words),min(w[1] for w in words),
+                              max(w[2] for w in words),max(w[3] for w in words)))
+    if len(target) != 1:
+        return None
+    glyph = target[0]
+    # Expand from original label bounds, not job-specific page coordinates.
+    # Keep only whole native paths, preserving their original ordinal indices.
+    bounds = []
+    for d in drawings:
+        try:
+            rect = tuple(float(x) for x in d["rect"])
+            bounds.append(rect if len(rect)==4 and all(math.isfinite(x) for x in rect) else None)
+        except (KeyError,TypeError,ValueError):
+            bounds.append(None)
+    matches = {}
+    for radius in (120., 240., 480.):
+        viewport = glyph.buffer(radius,cap_style=3).envelope
+        x0,y0,x1,y1 = viewport.bounds
+        inside = [i for i,r in enumerate(bounds) if r is not None and
+                  x0 <= r[0] <= r[2] <= x1 and y0 <= r[1] <= r[3] <= y1]
+        if not inside or len(inside)>20000:
+            continue
+        selected = set(inside)
+        scope = tuple(d if i in selected else {} for i,d in enumerate(drawings))
+        result = builder(scope,source_sha256=source_sha256,page_index=page_index,
+            dark_painted_wall_source=True,door_jamb_returns=True,
+            jamb_caps_must_be_wall_ends=True,wall_mounted_symbol_exclusion=True,
+            sliding_leaf_frame_closure=True,aperture_complete_closures=True)
+        audit = audit_open_plan_room_rings(scope,source_sha256=source_sha256,
+            page_index=page_index,open_section_labels=labels,
+            native_words=native_words,ring_result=result)
+        for owner in audit.source_section_ownership:
+            if not any(row["label"]==label for row in owner["sections"]):
+                continue
+            ring = next(r for r in result.rings if r.record_id==owner["physical_room_id"])
+            poly = Polygon(ring.polygon_pdf_pts)
+            if not viewport.contains(poly) or poly.distance(viewport.boundary)<=0.75:
+                continue
+            # Any closure must have both native opening ink and native host ink.
+            closures = {c.closure_id:c for c in result.closures}
+            if any(cid not in closures or not closures[cid].native_path_indices
+                   or not closures[cid].wall_path_indices
+                   for cid in ring.bounding_closure_ids):
+                continue
+            matches[ring.record_id]=(result,owner,poly)
+    if not matches:
+        return None
+    entries=list(matches.values())
+    if any(not entries[0][2].equals(row[2]) for row in entries[1:]):
+        return None
+    return entries[0][:2]
+
+
 def review_original_section_quantity(document, *, source_sha256, page_id, room_label,
                                      family, ring_result=None, finish_code=None):
     """Source-reachable review bridge for a named section, never a FIRM issuer.
@@ -629,6 +702,13 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             native_words=words, open_section_labels=labels, ring_result=ring_result)
         matches = [owner for owner in audit.source_section_ownership
                    if any(row["label"] == label for row in owner["sections"])]
+        if len(matches) != 1:
+            recovered = recover_bounded_section_parent(
+                drawings, words, label=label, labels=labels,
+                source_sha256=source_sha256, page_index=int(page_id)-1)
+            if recovered:
+                ring_result, owner = recovered
+                matches = [owner]
         if len(matches) != 1:
             result["reason"] = "section_parent_ring_unresolved_or_ambiguous"
             result["ring_reason"] = audit.reason

@@ -188,3 +188,24 @@ def test_unlayered_native_section_cycle_requires_source_finish_occurrence():
     assert run(paths,())==()
     assert run(paths,words+((30,50,40,60,"FT3",3,0,0),))==()
     assert run(paths,((55,30,65,40,"FT3",2,0,0),))==()
+
+
+def test_bounded_parent_recovery_preserves_source_indices_and_rejects_competing_rings():
+    from types import SimpleNamespace as N
+    from pb_migration_contracts import EvidenceResolutionStatus as S
+    from pb_source_room_trace_acceptance_runtime import recover_bounded_section_parent
+    words=((10,10,20,15,"FOOD",0,0,0),(21,10,35,15,"PREP",0,0,1),
+           (10,60,20,65,"WASH",1,0,0),(21,60,35,65,"UP",1,0,1))
+    drawings=({"rect":(900,900,910,910)},{"rect":(0,0,100,100)})
+    calls=[]
+    def build(scope,**kw):
+        assert scope[0]=={} and scope[1] is drawings[1]
+        calls.append(1)
+        ring=N(status=S.CANDIDATE,hole_count=0,record_id="r",
+            polygon_pdf_pts=((0,0),(100,0),(100,100),(0,100)),
+            edge_owner_ids=(("wall",),)*4,bounding_closure_ids=())
+        return N(status=S.CANDIDATE,rings=(ring,),closures=())
+    result=recover_bounded_section_parent(drawings,words,label="FOOD PREP",
+        labels=("FOOD PREP","WASH UP"),source_sha256="a"*64,page_index=0,builder=build)
+    assert result and result[1]["physical_room_id"]=="r"
+    assert len(calls)==3
