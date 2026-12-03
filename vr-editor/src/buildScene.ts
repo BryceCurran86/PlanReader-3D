@@ -275,7 +275,7 @@ type DragOpening = {kind:"opening";mode:"opening-move";from:PlanPoint;
   previous:PlacedWall;openingId:string};
 export type DraftGesture = (DragDraw | (DragEdit & (
   { kind: "wall"; previous: PlacedWall } | { kind: "ceiling"; previous: CeilingDraft }
-)) | DragOpening) & { levelId: string; fromController?: PlanPoint; precisionSource?:boolean; direct?:boolean; handleY?:number; handleAxis?:"height"|"rotate"|"width"|"depth"; handleOriginY?:number; handleControllerY?:number };
+)) | DragOpening) & { levelId: string; fromController?: PlanPoint; precisionSource?:boolean; direct?:boolean; handleY?:number; handleAxis?:"height"|"rotate"|"width"|"depth"; heightDirection?:-1; handleOriginY?:number; handleControllerY?:number };
 
 function planPoint(ray: THREE.Ray) {
   const floor = ray.intersectPlane(PLAN, new THREE.Vector3());
@@ -399,7 +399,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
       : verticalHandleY(ray,gesture.anchor);
     if(currentY===null||gesture.handleOriginY===undefined||!Number.isFinite(currentY))return null;
     const heightDelta=(currentY-gesture.handleOriginY)*(controllerY!==undefined&&gesture.handleControllerY!==undefined?1:gain);
-    const heightM=Math.round((gesture.previous.heightM+heightDelta)*100)/100;
+    const heightM=Math.round((gesture.previous.heightM+heightDelta*(gesture.heightDirection??1))*100)/100;
     if(Math.abs(heightM-gesture.previous.heightM)<.009)return null;
     const next={...gesture.previous,heightM};
     const valid=heightM>=.1&&heightM<=20&&(gesture.kind==="wall"?validEditedWall({...gesture.previous,heightM}):validCeiling(next.start,next.end));

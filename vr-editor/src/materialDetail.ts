@@ -59,7 +59,10 @@ function texture(bytes:Uint8Array,colorSpace:THREE.ColorSpace){
 /** Tileable tangent-space normal and roughness maps from the same relief field.
  * Central differences wrap at tile boundaries; alpha remains opaque. */
 export function microSurfacePixels(pattern:DetailPattern,size=SIZE){
- const {relief}=detailPixels(pattern,size),normal=new Uint8Array(relief.length),roughness=new Uint8Array(relief.length);
+ return microSurfaceFromRelief(pattern,size,detailPixels(pattern,size).relief);
+}
+function microSurfaceFromRelief(pattern:DetailPattern,size:number,relief:Uint8Array){
+ const normal=new Uint8Array(relief.length),roughness=new Uint8Array(relief.length);
  const base:Record<DetailPattern,number>={plaster:.83,plank:.57,grain:.48,tile:.34,woven:.91,fleck:.78,stone:.42,roof:.48,"roof-tile":.82,concrete:.86};
  const strength=pattern==="plaster"?.35:pattern==="roof"||pattern==="roof-tile"?2.1:1.15;
  const at=(x:number,y:number)=>relief[((y+size)%size*size+(x+size)%size)*4]/255;
@@ -71,16 +74,35 @@ export function microSurfacePixels(pattern:DetailPattern,size=SIZE){
  }
  return {normal,roughness};
 }
-export function materialDetailMaps(pattern:DetailPattern){const p=detailPixels(pattern),m=microSurfacePixels(pattern);return {map:texture(p.albedo,THREE.SRGBColorSpace),bumpMap:texture(p.relief,THREE.NoColorSpace),normalMap:texture(m.normal,THREE.NoColorSpace) as THREE.Texture,roughnessMap:texture(m.roughness,THREE.NoColorSpace) as THREE.Texture};}
+type DetailMaps=Record<"map"|"bumpMap"|"normalMap"|"roughnessMap",THREE.Texture>;
+export function materialDetailMaps(pattern:DetailPattern):DetailMaps{
+ const p=detailPixels(pattern),m=microSurfaceFromRelief(pattern,SIZE,p.relief);
+ return {map:texture(p.albedo,THREE.SRGBColorSpace),bumpMap:texture(p.relief,THREE.NoColorSpace),
+  normalMap:texture(m.normal,THREE.NoColorSpace),roughnessMap:texture(m.roughness,THREE.NoColorSpace)};
+}
 export function createMaterialDetailLibrary(){
- const cache=new Map<DetailPattern,ReturnType<typeof materialDetailMaps>>();
+ const cache=new Map<DetailPattern,DetailMaps>();
  function get(pattern:DetailPattern){
-  let pair=cache.get(pattern);if(!pair){pair=materialDetailMaps(pattern);const photoName=pattern==="grain"?"wood-colour.jpg":pattern==="tile"?"tile-colour.jpg":pattern==="woven"?"fabric-colour.jpg":pattern==="concrete"?"concrete-colour.jpg":null;
-  if(photoName){const photo=photoTexture(photoName);if(photo){pair.map.dispose();pair.map=photo as typeof pair.map;}}
-  if(pattern==="tile"||pattern==="woven"||pattern==="grain"){const photo=photoTexture(pattern==="tile"?"tile-normal.jpg":pattern==="woven"?"fabric-normal.jpg":"wood-normal.jpg");if(photo){pair.normalMap.dispose();pair.normalMap=photo;}}
-  if(pattern==="plaster"||pattern==="grain"){const normal=pattern==="plaster"?photoTexture("plaster-normal.jpg"):null,rough=photoTexture(pattern==="plaster"?"plaster-rough.jpg":"wood-rough.jpg");if(normal){pair.normalMap.dispose();pair.normalMap=normal;}if(rough){pair.roughnessMap.dispose();pair.roughnessMap=rough;}}cache.set(pattern,pair);}return pair;
+  const cached=cache.get(pattern);
+  if(cached)return cached;
+  const maps=materialDetailMaps(pattern);
+  const replace=(key:keyof DetailMaps,name:Parameters<typeof photoTexture>[0])=>{
+   const photo=photoTexture(name);
+   if(photo){maps[key].dispose();maps[key]=photo;}
+  };
+  if(pattern==="grain"){
+   replace("map","wood-colour.jpg");replace("normalMap","wood-normal.jpg");replace("roughnessMap","wood-rough.jpg");
+  }else if(pattern==="plaster"){
+   replace("normalMap","plaster-normal.jpg");replace("roughnessMap","plaster-rough.jpg");
+  }else if(pattern==="tile"){
+   replace("map","tile-colour.jpg");replace("normalMap","tile-normal.jpg");
+  }else if(pattern==="woven"){
+   replace("map","fabric-colour.jpg");replace("normalMap","fabric-normal.jpg");
+  }else if(pattern==="concrete")replace("map","concrete-colour.jpg");
+  cache.set(pattern,maps);
+  return maps;
  }
- return {get,dispose(){for(const t of cache.values()){t.map.dispose();t.bumpMap.dispose();t.normalMap?.dispose();t.roughnessMap?.dispose();}cache.clear();}};
+ return {get,dispose(){for(const maps of cache.values())Object.values(maps).forEach(t=>t.dispose());cache.clear();}};
 }
 export type MaterialDetailLibrary=ReturnType<typeof createMaterialDetailLibrary>;
 export function physicalUV(geometry:THREE.BufferGeometry,repeatX:number,repeatY:number,tangent?:readonly [number,number]){

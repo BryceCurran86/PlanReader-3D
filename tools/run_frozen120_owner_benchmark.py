@@ -210,12 +210,71 @@ def _publish_project_evidence(role_dir: Path, sealed_path: Path, customer_path: 
             stage.unlink(missing_ok=True)
 
 
+_ROLE_FAILURE_CODES = frozenset({
+    "generic_role_source_scope_unverified", "original_role_signed_receipt_invalid",
+    "original_role_seal_source_envelope_conflict", "role_seal_output_path_untrusted",
+    "role_producer_no_sealable_result", "source_role_abstention_receipt_invalid",
+    "role_producer_summary_missing", "role_producer_did_not_complete",
+    "role_customer_output_invalid", "role_customer_output_unavailable",
+})
+_CUSTOMER_GATE_CODES = frozenset({
+    "NO_SEALED_PROJECT", "FULL_PROJECT_FAMILY_SCOPE",
+    "FLOOR_AREA_CUSTOMER_PROJECTION", "OPENING_CUSTOMER_PROJECTION",
+    "FLOOR_FINISH_CUSTOMER_UNVERIFIED", "CEILING_CUSTOMER_UNVERIFIED",
+    "EXACT_SEALED_PROJECT_CUSTOMER_BIJECTION", "PROJECT_VERIFIED", "UNAVAILABLE",
+})
+
+
+def _project_role_diagnostics(status: dict) -> dict:
+    """Summarize safe role evidence, never copy source text, paths or quantities."""
+    rows = status.get("roles")
+    if type(rows) is not list:
+        rows = []
+    first_failure = None
+    peaks = {"peak_working_set_kb": None, "peak_private_kb": None}
+    min_free = None
+    for index, row in enumerate(rows, 1):
+        if type(row) is not dict:
+            continue
+        usage = row.get("resource_usage")
+        if type(usage) is dict:
+            for key in peaks:
+                value = usage.get(key)
+                if type(value) is int and value >= 0:
+                    peaks[key] = value if peaks[key] is None else max(peaks[key], value)
+            value = usage.get("min_system_free_commit_kb")
+            if type(value) is int and value >= 0:
+                min_free = value if min_free is None else min(min_free, value)
+        if first_failure is None and row.get("customer_bijection_verified") is not True:
+            first_failure = {"role_index": index}
+            for key, allowed in (
+                ("first_failure", _ROLE_FAILURE_CODES),
+                ("customer_first_failure", _ROLE_FAILURE_CODES),
+                ("full_project_customer_first_gate", _CUSTOMER_GATE_CODES),
+            ):
+                value = row.get(key)
+                if type(value) is str and value in allowed:
+                    first_failure[key] = value
+            code = row.get("process_exit_code")
+            if type(code) is int:
+                first_failure["process_exit_code"] = code
+    return {
+        "reported_role_count": len(rows),
+        "first_failed_role": first_failure,
+        "role_process_resource_usage": {
+            **peaks, "min_system_free_commit_kb": min_free,
+        },
+    }
+
+
 def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min: int) -> tuple[dict, dict]:
     """Run one isolated project; never publish benchmark evidence from a worker."""
     from tools.gpt3_owner_all_source_role_handoff import produce_all_source_roles
 
     started = perf_counter()
-    print(f"Starting original-source replay for {project}", flush=True)
+    started_utc = datetime.now(timezone.utc).isoformat()
+    worker_pid = os.getpid()
+    print(f"Starting original-source replay for {project} at {started_utc} (worker {worker_pid})", flush=True)
     status = {}
     try:
         status = produce_all_source_roles(
@@ -223,7 +282,8 @@ def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min
             timeout_min=timeout_min, record_native_source_input_coverage=True,
             source_native_finish_text_shadow=True, source_role_abstention_receipts=True,
         )
-        outcome = {"project_id": project, "status": status["status"]}
+        outcome = {"project_id": project, "status": status["status"],
+                   **_project_role_diagnostics(status)}
         # Only carry the verified publication flags across the process boundary.
         status = {key: status.get(key) is True for key in (
             "native_source_input_coverage_verified",
@@ -234,7 +294,12 @@ def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min
         status = {}
         outcome = {"project_id": project, "status": "ROLE_REPLAY_FAILED",
                    "failure_type": type(exc).__name__}
-    outcome["elapsed_seconds"] = round(perf_counter() - started, 3)
+    outcome.update(
+        elapsed_seconds=round(perf_counter() - started, 3),
+        started_utc=started_utc,
+        finished_utc=datetime.now(timezone.utc).isoformat(),
+        worker_pid=worker_pid,
+    )
     return outcome, status
 
 
