@@ -25,6 +25,7 @@ from pb_live_canonical_floor_surface import (
     LiveCanonicalFloorSurfaceObject,
     compose_live_canonical_floor_surfaces,
     enrich_live_canonical_floor_metric_areas,
+    ambiguous_canonical_wall_owner_ids,
 )
 from pb_live_canonical_room_composition import (
     LiveCanonicalRoomObject,
@@ -173,6 +174,8 @@ class LivePhysicalNetWallClaim:
     surface_pipeline_diagnostics: Mapping[str, Any] = MappingProxyType({})
     schema_version: str = LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION
     source_owned_floor_scale_receipts: tuple[LiveFloorScaleSourceReceipt, ...] = ()
+    # Preserve competing source owners before the canonical-ID map collapses them.
+    floor_finish_boundary_owner_conflicts: frozenset[str] = frozenset()
 
 
 def _selected_page_indices(
@@ -1450,6 +1453,9 @@ def _collect_live_physical_net_wall_claim(
         physical_void
     )
 
+    floor_finish_boundary_owner_conflicts = ambiguous_canonical_wall_owner_ids((
+        canonical_wall_core.walls, publication.canonical_walls,
+    ))
     canonical_walls_by_id = {
         wall.canonical_wall_id: wall for wall in canonical_wall_core.walls
     }
@@ -1517,6 +1523,7 @@ def _collect_live_physical_net_wall_claim(
             opening_dimension_quantity_evidence=opening_dimension_quantity_evidence,
             room_area_quantity_evidence=tuple(room_area_quantity_evidence),
             floor_finish_quantity_evidence=tuple(floor_finish_quantity_evidence),
+            floor_finish_boundary_owner_conflicts=floor_finish_boundary_owner_conflicts,
             ceiling_lining_quantity_evidence=tuple(
                 ceiling_lining_quantity_evidence
             ),
@@ -1578,6 +1585,7 @@ def _collect_live_physical_net_wall_claim(
         opening_dimension_quantity_evidence=opening_dimension_quantity_evidence,
         room_area_quantity_evidence=tuple(room_area_quantity_evidence),
         floor_finish_quantity_evidence=tuple(floor_finish_quantity_evidence),
+            floor_finish_boundary_owner_conflicts=floor_finish_boundary_owner_conflicts,
         ceiling_lining_quantity_evidence=tuple(
             ceiling_lining_quantity_evidence
         ),

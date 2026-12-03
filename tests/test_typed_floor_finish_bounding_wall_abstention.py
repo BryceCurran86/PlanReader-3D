@@ -230,6 +230,8 @@ def test_complete_bounding_walls_succeed_trace_export() -> None:
         canonical_wall_id="wall-1",
         role="internal_finished_wall_face",
         physical_identity_resolved=True,
+        document_id="doc-1", revision_id="rev-1", source_sha256=sha,
+        snapshot_id="snap-1", page_id="1",
     )
     claim = _make_claim(
         sha=sha,
@@ -242,6 +244,7 @@ def test_complete_bounding_walls_succeed_trace_export() -> None:
         floor_status=EvidenceResolutionStatus.CORROBORATED,
         unresolved_walls=(),
     )
+    claim.canonical_rooms[0].wall_relationships_complete = True
     traces = build_live_floor_finish_area_source_traces(claim, workspace_id=1, project_id="proj_synth")
     assert "floor-finish-q1" in traces
 
@@ -878,3 +881,35 @@ def test_asserted_complete_room_cannot_downgrade_unresolved_wall_conflict():
         build_live_floor_finish_area_source_traces(
             claim, workspace_id=1, project_id="proj_synth")
     assert type(exc.value) is SourceClosedRunConflictError
+
+
+@pytest.mark.parametrize("fault", ["foreign", "incomplete", "ambiguous", "repeated"])
+def test_explicit_finished_wall_authority_cannot_be_laundered(fault):
+    wall = _exact_boundary_member_wall()
+    claim = _make_claim(
+        sha="a" * 64, walls=(wall,), room_bounding_ids=("raw-1",),
+        canonical_bounding_ids=("canonical-1",), unresolved_walls=(),
+    )
+    room = claim.canonical_rooms[0]
+    room.wall_relationships_complete = True
+    if fault == "foreign":
+        wall.snapshot_id = "different-snapshot"
+    elif fault == "incomplete":
+        room.wall_relationships_complete = False
+    elif fault == "ambiguous":
+        claim = replace(claim, floor_finish_boundary_owner_conflicts=frozenset({"canonical-1"}))
+    else:
+        room.canonical_bounding_wall_ids = ("canonical-1", "canonical-1")
+    with pytest.raises(SourceClosedRunConflictError) as exc:
+        build_live_floor_finish_area_source_traces(claim, workspace_id=1, project_id="proj_synth")
+    assert type(exc.value) is SourceClosedRunConflictError
+
+
+def test_source_wall_owner_conflicts_survive_canonical_map_merge():
+    from pb_live_canonical_floor_surface import ambiguous_canonical_wall_owner_ids
+
+    a = _exact_boundary_member_wall()
+    b = _exact_boundary_member_wall(physical_wall_id="other-physical")
+    assert ambiguous_canonical_wall_owner_ids(((a,), (b,))) == frozenset({"canonical-1"})
+    assert ambiguous_canonical_wall_owner_ids(((a,), (a,))) == frozenset()
+    assert ambiguous_canonical_wall_owner_ids(((a, a),)) == frozenset({"canonical-1"})
