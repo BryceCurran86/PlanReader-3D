@@ -91,6 +91,9 @@ def test_tampered_page_checkpoint_is_never_used(tmp_path, monkeypatch):
         calls.clear()
         assert _ingest(payload) == cold
         assert calls == [0, 1]
+        calls.clear()
+        assert _ingest(payload) == cold
+        assert calls == []  # repaired entries really persist for the next run
 
 
 def test_checkpoint_path_cannot_overlap_protected_input(tmp_path):

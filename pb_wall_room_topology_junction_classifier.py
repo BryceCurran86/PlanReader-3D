@@ -45,6 +45,7 @@ three ways a false crossing can reach this stage:
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
@@ -421,8 +422,40 @@ def detect_near_miss_node_pairs(
     ]
     review_band = snap_tolerance_pt * review_multiplier
     pairs: List[Tuple[int, int, float]] = []
+    # Preserve the legacy behavior for non-finite or unusual inputs. Native
+    # geometry is finite float/int coordinates and a positive review radius.
+    # For those inputs, range search on the narrower axis avoids scanning
+    # every unrelated dangling end, including long vertical/horizontal runs.
+    indexed = (type(review_band) in (int, float) and 0 < review_band <= 2**54 and snap_tolerance_pt >= 0
+               and all(type(n[k]) in (int, float) and -2**52 <= n[k] <= 2**52
+                       for n in nodes for k in ("x", "y")))
+    if indexed:
+        x_order = sorted((n["x"], i) for i, n in enumerate(nodes))
+        y_order = sorted((n["y"], i) for i, n in enumerate(nodes))
+        x_values = [v for v, _ in x_order]
+        y_values = [v for v, _ in y_order]
+
+        def bounds(values, center):
+            # Widen the radius before addition/subtraction to account for
+            # rounded distance even if cancellation leaves an endpoint near
+            # zero. Widen the bounds again, then use the unchanged hypot test.
+            radius = math.nextafter(review_band, math.inf)
+            low = math.nextafter(center - radius, -math.inf)
+            high = math.nextafter(center + radius, math.inf)
+            return bisect_left(values, low), bisect_right(values, high)
+
     for i, a in enumerate(nodes):
-        for b in nodes[i + 1 :]:
+        if indexed:
+            xl, xh = bounds(x_values, a["x"])
+            yl, yh = bounds(y_values, a["y"])
+            order, lo, hi = ((x_order, xl, xh) if xh - xl <= yh - yl
+                             else (y_order, yl, yh))
+            # The old loop emitted in original node order, not spatial order.
+            # Keep it: the last matching partner determines near-miss reasons.
+            candidates = (nodes[j] for j in sorted(j for _, j in order[lo:hi] if j > i))
+        else:
+            candidates = iter(nodes[i + 1 :])
+        for b in candidates:
             distance = math.hypot(a["x"] - b["x"], a["y"] - b["y"])
             if snap_tolerance_pt < distance <= review_band:
                 pairs.append((a["id"], b["id"], distance))

@@ -882,6 +882,133 @@ def _validate_source_handoff_inputs(
     return clean_family_group
 
 
+def _publish_source_measurement_artifacts(
+    *, summary, output_dir, family_runs, combined, project_id, clean_family_group,
+    floor_finish_family_abstained, verified_floor_area_family_only, workspace_id,
+    source_sha256, verified_ceiling_customer_rows, verified_floor_finish_customer_rows,
+    verified_wall_finish_customer_rows, verified_partial_customer_rows,
+):
+    """Publish verified artifacts; the callers own source and family gates."""
+    for family, run in family_runs:
+        run_path = _write_run(output_dir, family, run)
+        summary["family_run_ids"][family] = run.run_id
+        summary["family_run_files"][family] = str(run_path)
+
+    if combined is not None:
+        combined_filename = (
+            f"{project_id}.json"
+            if clean_family_group == "all"
+            else f"{project_id}.{clean_family_group}.json"
+        )
+        combined_path = output_dir / combined_filename
+        _write_text_atomic(combined_path, combined.to_json())
+        summary["combined_run_file"] = str(combined_path)
+        summary["combined_run_id"] = combined.run_id
+        summary["combined_quantity_count"] = len(combined.quantities)
+        summary["status"] = "sealed"
+    elif floor_finish_family_abstained:
+        summary["combined_quantity_count"] = 0
+        summary["combined_run_file"] = None
+        summary["combined_run_id"] = None
+        summary["customer_rows_verified"] = False
+        summary["customer_rows_file"] = None
+        summary["verified_customer_row_count"] = 0
+        summary["benchmark_score_granted"] = False
+        summary["status"] = "source_attempt_recorded_unsealed"
+        if verified_floor_area_family_only is not None:
+            floor_rows, floor_run, floor_qids = verified_floor_area_family_only
+            floor_family_customer_path = (
+                output_dir / "verified_floor_area_family_customer_rows.json"
+            )
+            encoded_rows = json.dumps(list(floor_rows), indent=2, sort_keys=True) + "\n"
+            _write_text_atomic(floor_family_customer_path, encoded_rows)
+            summary.setdefault("family_only_verified_outputs", {})["floor_area"] = {
+                "family": "floor_area",
+                "scope": "family_only_incomplete_project",
+                "project_id": project_id,
+                "workspace_id": workspace_id,
+                "verified": True,
+                "whole_project_verified": False,
+                "benchmark_score_granted": False,
+                "source_sha256": source_sha256,
+                "family_run_id": floor_run.run_id,
+                "family_run_file": str(output_dir / "family_runs" / "floor_area.sealed.json"),
+                "customer_rows_file": str(floor_family_customer_path),
+                "customer_row_count": len(floor_rows),
+                "verified_quantity_ids": list(floor_qids),
+                "customer_rows_sha256": hashlib.sha256(encoded_rows.encode("utf-8")).hexdigest(),
+            }
+    else:
+        summary["combined_quantity_count"] = 0
+        # ABSTAIN with a bounded-source complexity failure is not an empty
+        # successfully examined source universe. Keep an explicit, unsealed
+        # failure status and preserve the original reason for future recovery.
+        summary["status"] = (
+            "source_complexity_blocked"
+            if _source_complexity_blocked(summary["claim_reason_codes"])
+            else "no_sealable_quantities"
+        )
+
+    if verified_ceiling_customer_rows is not None:
+        ceiling_customer_path = (
+            output_dir / "verified_ceiling_customer_rows.json"
+        )
+        _write_json(ceiling_customer_path, list(verified_ceiling_customer_rows))
+        summary["ceiling_customer_rows_verified"] = True
+        summary["ceiling_customer_row_count"] = len(
+            verified_ceiling_customer_rows
+        )
+        summary["ceiling_customer_rows_file"] = str(ceiling_customer_path)
+
+    if verified_floor_finish_customer_rows is not None:
+        finish_customer_path = (
+            output_dir / "verified_floor_finish_customer_rows.json"
+        )
+        _write_json(
+            finish_customer_path, list(verified_floor_finish_customer_rows),
+        )
+        summary["floor_finish_customer_rows_verified"] = True
+        summary["floor_finish_customer_row_count"] = len(
+            verified_floor_finish_customer_rows
+        )
+        summary["floor_finish_customer_rows_file"] = str(finish_customer_path)
+
+    if verified_wall_finish_customer_rows is not None:
+        wall_customer_path = (
+            output_dir / "verified_wall_finish_customer_rows.json"
+        )
+        _write_json(
+            wall_customer_path, list(verified_wall_finish_customer_rows),
+        )
+        summary["wall_finish_customer_rows_verified"] = True
+        summary["wall_finish_customer_row_count"] = len(
+            verified_wall_finish_customer_rows
+        )
+        summary["wall_finish_customer_rows_file"] = str(wall_customer_path)
+
+    if verified_partial_customer_rows is not None:
+        customer_path = output_dir / "verified_customer_rows.json"
+        _write_json(customer_path, list(verified_partial_customer_rows))
+        summary["verified_customer_row_count"] = len(verified_partial_customer_rows)
+        summary["customer_rows_verified"] = True
+        summary["customer_rows_file"] = str(customer_path)
+
+    emitted_families = sorted({family for family, _run in family_runs})
+    expected_families = _EXPECTED_FAMILIES_BY_GROUP.get(clean_family_group, ())
+    unemitted_families = sorted(set(expected_families) - set(emitted_families))
+    all_expected_emitted = (
+        len(unemitted_families) == 0 and not floor_finish_family_abstained
+    )
+    summary["emitted_families"] = emitted_families
+    summary["unemitted_families"] = unemitted_families
+    summary["all_expected_families_emitted"] = all_expected_emitted
+    summary["completeness_status"] = (
+        "complete_requested_families"
+        if all_expected_emitted
+        else "incomplete_unemitted_or_abstained_families"
+    )
+
+
 def _generate_project_handoff_locked(
     *,
     pdf_path: Path,
@@ -1093,6 +1220,28 @@ def _generate_project_handoff_locked(
     })
 
     _write_json(output_dir / "production_summary.json", summary)
+
+    from pb_owner_verified_quantity_checkpoint import (
+        quantity_checkpoint_scope, load_verified_quantity_checkpoint, save_verified_quantity_checkpoint,
+    )
+    quantity_checkpoint = quantity_checkpoint_scope(summary)
+    restored = load_verified_quantity_checkpoint(quantity_checkpoint)
+    if restored is not None:
+        # The complete original source role was already produced in this exact
+        # pinned owner run. Rehash original bytes after checkpoint verification.
+        # The parent still independently verifies native coverage and the seal.
+        if _sha256(pdf_path) != source_sha256:
+            raise RuntimeError("original source changed during quantity checkpoint restore")
+        _publish_source_measurement_artifacts(
+            **restored, output_dir=output_dir, project_id=project_id,
+            clean_family_group=clean_family_group, floor_finish_family_abstained=False,
+            verified_floor_area_family_only=None, workspace_id=workspace_id,
+            source_sha256=source_sha256,
+        )
+        summary = restored["summary"]
+        _write_json(output_dir / "production_summary.json", summary)
+        _runtime_log("SOURCE_QUANTITY_CHECKPOINT_REUSED")
+        return summary
 
     # Keep the claim and both optional owner-review lanes on the same source
     # policy. Another door's page height cannot supply a target's second axis.
@@ -2082,123 +2231,24 @@ def _generate_project_handoff_locked(
             )
 
     stage_started = _runtime_checkpoint(stage_started, "customer_verification")
-    for family, run in family_runs:
-        run_path = _write_run(output_dir, family, run)
-        summary["family_run_ids"][family] = run.run_id
-        summary["family_run_files"][family] = str(run_path)
-
-    if combined is not None:
-        combined_filename = (
-            f"{project_id}.json"
-            if clean_family_group == "all"
-            else f"{project_id}.{clean_family_group}.json"
+    if quantity_checkpoint is not None:
+        save_verified_quantity_checkpoint(
+            quantity_checkpoint, summary=summary, family_runs=family_runs, combined=combined,
+            rows=verified_partial_customer_rows,
+            family_rows={"verified_ceiling_customer_rows": verified_ceiling_customer_rows,
+                         "verified_floor_finish_customer_rows": verified_floor_finish_customer_rows,
+                         "verified_wall_finish_customer_rows": verified_wall_finish_customer_rows},
         )
-        combined_path = output_dir / combined_filename
-        _write_text_atomic(combined_path, combined.to_json())
-        summary["combined_run_file"] = str(combined_path)
-        summary["combined_run_id"] = combined.run_id
-        summary["combined_quantity_count"] = len(combined.quantities)
-        summary["status"] = "sealed"
-    elif floor_finish_family_abstained:
-        summary["combined_quantity_count"] = 0
-        summary["combined_run_file"] = None
-        summary["combined_run_id"] = None
-        summary["customer_rows_verified"] = False
-        summary["customer_rows_file"] = None
-        summary["verified_customer_row_count"] = 0
-        summary["benchmark_score_granted"] = False
-        summary["status"] = "source_attempt_recorded_unsealed"
-        if verified_floor_area_family_only is not None:
-            floor_rows, floor_run, floor_qids = verified_floor_area_family_only
-            floor_family_customer_path = (
-                output_dir / "verified_floor_area_family_customer_rows.json"
-            )
-            encoded_rows = json.dumps(list(floor_rows), indent=2, sort_keys=True) + "\n"
-            _write_text_atomic(floor_family_customer_path, encoded_rows)
-            summary.setdefault("family_only_verified_outputs", {})["floor_area"] = {
-                "family": "floor_area",
-                "scope": "family_only_incomplete_project",
-                "project_id": project_id,
-                "workspace_id": workspace_id,
-                "verified": True,
-                "whole_project_verified": False,
-                "benchmark_score_granted": False,
-                "source_sha256": source_sha256,
-                "family_run_id": floor_run.run_id,
-                "family_run_file": str(output_dir / "family_runs" / "floor_area.sealed.json"),
-                "customer_rows_file": str(floor_family_customer_path),
-                "customer_row_count": len(floor_rows),
-                "verified_quantity_ids": list(floor_qids),
-                "customer_rows_sha256": hashlib.sha256(encoded_rows.encode("utf-8")).hexdigest(),
-            }
-    else:
-        summary["combined_quantity_count"] = 0
-        # ABSTAIN with a bounded-source complexity failure is not an empty
-        # successfully examined source universe. Keep an explicit, unsealed
-        # failure status and preserve the original reason for future recovery.
-        summary["status"] = (
-            "source_complexity_blocked"
-            if _source_complexity_blocked(summary["claim_reason_codes"])
-            else "no_sealable_quantities"
-        )
-
-    if verified_ceiling_customer_rows is not None:
-        ceiling_customer_path = (
-            output_dir / "verified_ceiling_customer_rows.json"
-        )
-        _write_json(ceiling_customer_path, list(verified_ceiling_customer_rows))
-        summary["ceiling_customer_rows_verified"] = True
-        summary["ceiling_customer_row_count"] = len(
-            verified_ceiling_customer_rows
-        )
-        summary["ceiling_customer_rows_file"] = str(ceiling_customer_path)
-
-    if verified_floor_finish_customer_rows is not None:
-        finish_customer_path = (
-            output_dir / "verified_floor_finish_customer_rows.json"
-        )
-        _write_json(
-            finish_customer_path, list(verified_floor_finish_customer_rows),
-        )
-        summary["floor_finish_customer_rows_verified"] = True
-        summary["floor_finish_customer_row_count"] = len(
-            verified_floor_finish_customer_rows
-        )
-        summary["floor_finish_customer_rows_file"] = str(finish_customer_path)
-
-    if verified_wall_finish_customer_rows is not None:
-        wall_customer_path = (
-            output_dir / "verified_wall_finish_customer_rows.json"
-        )
-        _write_json(
-            wall_customer_path, list(verified_wall_finish_customer_rows),
-        )
-        summary["wall_finish_customer_rows_verified"] = True
-        summary["wall_finish_customer_row_count"] = len(
-            verified_wall_finish_customer_rows
-        )
-        summary["wall_finish_customer_rows_file"] = str(wall_customer_path)
-
-    if verified_partial_customer_rows is not None:
-        customer_path = output_dir / "verified_customer_rows.json"
-        _write_json(customer_path, list(verified_partial_customer_rows))
-        summary["verified_customer_row_count"] = len(verified_partial_customer_rows)
-        summary["customer_rows_verified"] = True
-        summary["customer_rows_file"] = str(customer_path)
-
-    emitted_families = sorted({family for family, _run in family_runs})
-    expected_families = _EXPECTED_FAMILIES_BY_GROUP.get(clean_family_group, ())
-    unemitted_families = sorted(set(expected_families) - set(emitted_families))
-    all_expected_emitted = (
-        len(unemitted_families) == 0 and not floor_finish_family_abstained
-    )
-    summary["emitted_families"] = emitted_families
-    summary["unemitted_families"] = unemitted_families
-    summary["all_expected_families_emitted"] = all_expected_emitted
-    summary["completeness_status"] = (
-        "complete_requested_families"
-        if all_expected_emitted
-        else "incomplete_unemitted_or_abstained_families"
+    _publish_source_measurement_artifacts(
+        summary=summary, output_dir=output_dir, family_runs=family_runs, combined=combined,
+        project_id=project_id, clean_family_group=clean_family_group,
+        floor_finish_family_abstained=floor_finish_family_abstained,
+        verified_floor_area_family_only=verified_floor_area_family_only,
+        workspace_id=workspace_id, source_sha256=source_sha256,
+        verified_ceiling_customer_rows=verified_ceiling_customer_rows,
+        verified_floor_finish_customer_rows=verified_floor_finish_customer_rows,
+        verified_wall_finish_customer_rows=verified_wall_finish_customer_rows,
+        verified_partial_customer_rows=verified_partial_customer_rows,
     )
     if owner_door_height_approvals is not None:
         # Additive estimator-review lane: runs only after every other output is
