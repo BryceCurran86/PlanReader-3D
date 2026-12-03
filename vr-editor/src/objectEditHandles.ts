@@ -13,6 +13,7 @@ import {exactDraftOpening} from "./vrDraftGeometry.ts";
 export type ObjectTarget={kind:"roof";shell:DraftShell;settings:ShellSettings}|{kind:"item";entry:PlacedItem}|{kind:"slab";slab:IndependentSlab}|{kind:"opening";wall:PlacedWall;id:string};
 type Axis="MOVE"|"WIDTH"|"DEPTH"|"HEIGHT"|"ROTATE"|"THICKNESS"|"SILL"|"PITCH"|"OVERHANG"|"FASCIA"|"GUTTER WIDTH"|"GUTTER DEPTH";
 type Tag={axis:Axis;point:THREE.Vector3;direction:THREE.Vector3;opposite?:boolean};
+const verticalAxes=new Set<Axis>(["HEIGHT","SILL","THICKNESS","PITCH","FASCIA","GUTTER DEPTH"]);
 const colors:Record<Axis,number>={MOVE:0x16ad83,WIDTH:0x3b82f6,DEPTH:0x3b82f6,HEIGHT:0x3b82f6,ROTATE:0xe58b29,THICKNESS:0x16ad83,SILL:0x16ad83,PITCH:0x16ad83,OVERHANG:0x3b82f6,FASCIA:0x16ad83,"GUTTER WIDTH":0x3b82f6,"GUTTER DEPTH":0x16ad83};
 export function objectTags(target:ObjectTarget):Tag[]{
  const X=new THREE.Vector3(1,0,0),Y=new THREE.Vector3(0,1,0),Z=new THREE.Vector3(0,0,1);
@@ -31,7 +32,8 @@ export function objectTags(target:ObjectTarget):Tag[]{
  }
  if(target.kind==="slab"){
   const s=target.slab,c=new THREE.Vector3(s.x+s.widthM/2,s.topM+.22,s.z+s.depthM/2);
-  return [tag("MOVE",c,X),tag("WIDTH",c.clone().addScaledVector(X,s.widthM/2+.2),X),tag("DEPTH",c.clone().addScaledVector(Z,s.depthM/2+.2),Z),tag("THICKNESS",c.clone().addScaledVector(Y,.45),Y)];
+  const edge=(axis:Axis,d:THREE.Vector3,half:number,opposite=false):Tag=>{const outward=d.clone().multiplyScalar(opposite?-1:1);return {...tag(axis,c.clone().addScaledVector(outward,half),outward),opposite};};
+  return [tag("MOVE",c,X),edge("WIDTH",X,s.widthM/2),edge("WIDTH",X,s.widthM/2,true),edge("DEPTH",Z,s.depthM/2),edge("DEPTH",Z,s.depthM/2,true),tag("THICKNESS",c.clone().addScaledVector(Y,.45),Y)];
  }
  const e=target.entry,v=getCatalogueItem(e.itemId)?.visual;if(v?.kind!=="fixture")return [];
  const options=cabinetOptions(e),s=options??e.fixtureSize??v;
@@ -43,12 +45,12 @@ export function objectTags(target:ObjectTarget):Tag[]{
  };
  return [tag("MOVE",c,X),edge("WIDTH",x,s.widthM/2),edge("WIDTH",x,s.widthM/2,true),
   edge("HEIGHT",Y,s.heightM/2),edge("HEIGHT",Y,s.heightM/2,true),
-  edge("DEPTH",z,s.depthM/2),tag("ROTATE",c.clone().addScaledVector(z,-s.depthM/2-.45),z)];
+  edge("DEPTH",z,s.depthM/2),edge("DEPTH",z,s.depthM/2,true),tag("ROTATE",c.clone().addScaledVector(z,-s.depthM/2-.45),z)];
 }
 export type ObjectDrag={target:ObjectTarget;tag:Tag;origin:THREE.Vector3;plane:THREE.Plane;hand?:THREE.Vector3};
 export function beginObjectDrag(target:ObjectTarget,ray:THREE.Ray,hand?:THREE.Vector3,overhead=false):ObjectDrag|null{
- const hit=objectTags(target).filter(t=>t.axis!=="HEIGHT"||(!overhead&&Math.hypot(ray.direction.x,ray.direction.z)>.12)).filter(t=>t.point.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(t.point)<.26**2).sort((a,b)=>ray.distanceSqToPoint(a.point)-ray.distanceSqToPoint(b.point))[0];if(!hit)return null;
- const normal=hit.axis==="HEIGHT"||hit.axis==="SILL"||hit.axis==="THICKNESS"||hit.axis==="PITCH"||hit.axis==="FASCIA"||hit.axis==="GUTTER DEPTH"?new THREE.Vector3(ray.direction.x,0,ray.direction.z).normalize():new THREE.Vector3(0,1,0);
+ const hit=objectTags(target).filter(t=>!verticalAxes.has(t.axis)||(!overhead&&Math.hypot(ray.direction.x,ray.direction.z)>.12)).filter(t=>t.point.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(t.point)<.26**2).sort((a,b)=>ray.distanceSqToPoint(a.point)-ray.distanceSqToPoint(b.point))[0];if(!hit)return null;
+ const normal=verticalAxes.has(hit.axis)?new THREE.Vector3(ray.direction.x,0,ray.direction.z).normalize():new THREE.Vector3(0,1,0);
  if(normal.lengthSq()<.1)normal.set(0,0,1);
  const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(normal,hit.point);
  return {target,tag:hit,plane,origin:ray.intersectPlane(plane,new THREE.Vector3())??hit.point.clone(),hand:hand?.clone()};
@@ -84,13 +86,13 @@ export function createObjectEditHandles(scene:THREE.Scene){
  const diamond=new THREE.OctahedronGeometry(.17,0);
  const ring=new THREE.TorusGeometry(.15,.035,8,32);ring.rotateX(Math.PI/2);
  const slots=(Object.keys(colors) as Axis[]).map(axis=>({axis,opposite:false}));
- slots.push({axis:"WIDTH",opposite:true},{axis:"HEIGHT",opposite:true});
+ slots.push({axis:"WIDTH",opposite:true},{axis:"HEIGHT",opposite:true},{axis:"DEPTH",opposite:true});
  const tags=slots.map(({axis,opposite})=>{
   const material=new THREE.MeshBasicMaterial({color:colors[axis],depthTest:false,depthWrite:false});
   const mesh=new THREE.Mesh(axis==="ROTATE"?ring:diamond,material);
   mesh.name="Edit "+axis;mesh.renderOrder=22;mesh.visible=false;root.add(mesh);return {axis,opposite,mesh,material};
  });
- return {update(target:ObjectTarget|null,overhead=false){const points=target?objectTags(target):[];for(const t of tags){const p=points.find(p=>p.axis===t.axis&&!!p.opposite===t.opposite);t.mesh.visible=!!p&&!(overhead&&p.axis==="HEIGHT");if(p)t.mesh.position.copy(p.point);}},dispose(){scene.remove(root);diamond.dispose();ring.dispose();tags.forEach(t=>t.material.dispose());root.clear();}};
+ return {update(target:ObjectTarget|null,overhead=false){const points=target?objectTags(target):[];for(const t of tags){const p=points.find(p=>p.axis===t.axis&&!!p.opposite===t.opposite);t.mesh.visible=!!p&&!(overhead&&verticalAxes.has(p.axis));if(p)t.mesh.position.copy(p.point);}},dispose(){scene.remove(root);diamond.dispose();ring.dispose();tags.forEach(t=>t.material.dispose());root.clear();}};
 }
 
 /** Geometry-only preview, never changes the saved design. Host collision
@@ -104,7 +106,7 @@ export function objectPreview(d:ObjectDrag,delta:THREE.Vector3):{target:ObjectTa
   return {target:wall?{...o,wall}:o,valid:!!wall,label:opening?axis+" "+mm(axis==="MOVE"?opening.offsetM:axis==="WIDTH"?opening.widthM:axis==="HEIGHT"?opening.heightM:opening.sillHeightM)+" mm":"Outside opening limits"};
  }
  if(o.kind==="slab"){
-  const s=o.slab,next=axis==="MOVE"?{...s,x:round(s.x+delta.x),z:round(s.z+delta.z)}:axis==="WIDTH"?{...s,widthM:round(s.widthM+amount)}:axis==="DEPTH"?{...s,depthM:round(s.depthM+amount)}:{...s,thicknessMm:Math.round(s.thicknessMm+amount*1000)};
+  const s=o.slab,next=axis==="MOVE"?{...s,x:round(s.x+delta.x),z:round(s.z+delta.z)}:axis==="WIDTH"?{...s,widthM:round(s.widthM+amount),x:d.tag.opposite?round(s.x+s.widthM-round(s.widthM+amount)):s.x}:axis==="DEPTH"?{...s,depthM:round(s.depthM+amount),z:d.tag.opposite?round(s.z+s.depthM-round(s.depthM+amount)):s.z}:{...s,thicknessMm:Math.round(s.thicknessMm+amount*1000)};
   return {target:{...o,slab:next},valid:validSlab(next),label:axis+" "+(axis==="MOVE"?mm(Math.hypot(delta.x,delta.z)):axis==="WIDTH"?mm(next.widthM):axis==="DEPTH"?mm(next.depthM):next.thicknessMm)+" mm"};
  }
  if(o.kind==="roof"){
