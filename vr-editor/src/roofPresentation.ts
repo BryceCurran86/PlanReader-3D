@@ -3,9 +3,10 @@ type V=[number,number,number];
 type Kind="skin"|"soffit"|"fascia"|"gutter"|"downpipe";
 export type RoofPart="roof"|"gable"|"skin"|"soffit"|"fascia"|"gutter"|"downpipe";
 export type RoofMaterial="steel"|"tile"|"painted"|"timber"|"aluminium";
-export type RoofOptions={overhangM:number;fasciaM:number;gutterWidthM:number;gutterDepthM:number;materials:Partial<Record<RoofPart,{color:number;material:RoofMaterial}>>; componentMaterials?:Record<string,{color:number;material:RoofMaterial}>};
+export type RoofDimension="overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM"|"pipeDiameterM"|"pipePosition";
+export type RoofOptions={componentDimensions?:Record<string,Partial<Record<RoofDimension,number>>>;overhangM:number;fasciaM:number;gutterWidthM:number;gutterDepthM:number;materials:Partial<Record<RoofPart,{color:number;material:RoofMaterial}>>; componentMaterials?:Record<string,{color:number;material:RoofMaterial}>};
 export const DEFAULT_ROOF_OPTIONS:RoofOptions={overhangM:.30,fasciaM:.17,gutterWidthM:.13,gutterDepthM:.14,materials:{}};
-export function validRoofOptions(o:RoofOptions){return Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter","downpipe"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(skin|soffit|fascia|gutter|gable|downpipe)@(west|east|north|south)$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
+export function validRoofOptions(o:RoofOptions){return validComponentDimensions(o)&& Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter","downpipe"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(skin|soffit|fascia|gutter|gable|downpipe)@(west|east|north|south)$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
 export function roofPartOptions(id:string):RoofPart|null{const part=id.split(":").pop()?.split("@")[0];return ["roof","gable","skin","soffit","fascia","gutter","downpipe"].includes(part??"")?part as RoofPart:null;}
 
 type Part={kind:Kind;id:string;vertices:V[]};
@@ -62,12 +63,12 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
   const A=outer(a),B=outer(b);
   quad("skin",a,b,B,A);
   quad("soffit",down(a,.08),down(A,.14),down(B,.14),down(b,.08));
-  quad("fascia",A,B,down(B,options.fasciaM),down(A,options.fasciaM));
+  quad("fascia",A,B,down(B,roofDimension(options,"fascia@"+side,"fasciaM")),down(A,roofDimension(options,"fascia@"+side,"fasciaM")));
   if(!flat&&(!near(a[1],low)||!near(b[1],low)))continue;
   const nx=near(a[0],b[0])?(near(a[0],minX)?-1:1):0,nz=near(a[2],b[2])?(near(a[2],minZ)?-1:1):0;
   const offset=(p:V,t:number,y:number):V=>[p[0]+nx*t,p[1]-y,p[2]+nz*t];
   // Recessed open gutter trough with a folded outer lip, not a solid box.
-  const width=options.gutterWidthM,depth=options.gutterDepthM,lip=.025,top=depth*.30;
+  const width=roofDimension(options,"gutter@"+side,"gutterWidthM"),depth=roofDimension(options,"gutter@"+side,"gutterDepthM"),lip=.025,top=depth*.30;
   const i=offset(A,.015,depth),j=offset(B,.015,depth),k=offset(B,width,depth),l=offset(A,width,depth);
   quad("gutter",i,j,k,l);
   quad("gutter",l,k,offset(B,width,top),offset(A,width,top));
@@ -77,8 +78,10 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
   // outlet, hydraulic capacity or underground drainage from this geometry.
   if(!drained.has(side)){
    drained.add(side);
-   const centre:V=[(a[0]+b[0])/2+nx*.055,0,(a[2]+b[2])/2+nz*.055];
-   const head=offset([(A[0]+B[0])/2,(A[1]+B[1])/2,(A[2]+B[2])/2],width/2,depth);
+   const t=roofDimension(options,"downpipe@"+side,"pipePosition"),radius=roofDimension(options,"downpipe@"+side,"pipeDiameterM")/2;
+   const mix=(p:V,q:V):V=>p.map((n,i)=>n+(q[i]-n)*t) as V;
+   const base=mix(a,b),centre:V=[base[0]+nx*(radius+.01),0,base[2]+nz*(radius+.01)];
+   const head=offset(mix(A,B),width/2,depth);
    const upper:V=[centre[0],head[1]-.25,centre[2]];
    if(upper[1]>.25){
     const pipe=(p:V,q:V)=>{
@@ -88,7 +91,7 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
      const u:V=[axis[1]*ref[2]-axis[2]*ref[1],axis[2]*ref[0]-axis[0]*ref[2],axis[0]*ref[1]-axis[1]*ref[0]];
      const n=Math.hypot(...u);for(let k=0;k<3;k++)u[k]/=n;
      const v:V=[axis[1]*u[2]-axis[2]*u[1],axis[2]*u[0]-axis[0]*u[2],axis[0]*u[1]-axis[1]*u[0]];
-     const at=(base:V,i:number):V=>{const t=i*Math.PI/6;return [base[0]+.045*(u[0]*Math.cos(t)+v[0]*Math.sin(t)),base[1]+.045*(u[1]*Math.cos(t)+v[1]*Math.sin(t)),base[2]+.045*(u[2]*Math.cos(t)+v[2]*Math.sin(t))];};
+     const at=(base:V,i:number):V=>{const t=i*Math.PI/6;return [base[0]+radius*(u[0]*Math.cos(t)+v[0]*Math.sin(t)),base[1]+radius*(u[1]*Math.cos(t)+v[1]*Math.sin(t)),base[2]+radius*(u[2]*Math.cos(t)+v[2]*Math.sin(t))];};
      for(let k=0;k<12;k++)quad("downpipe",at(p,k),at(p,k+1),at(q,k+1),at(q,k));
     };
     pipe(head,upper);pipe(upper,[centre[0],.15,centre[2]]);
@@ -123,4 +126,26 @@ export function gableComponents(vertices:readonly V[]):{id:string;vertices:V[]}[
   groups.set(id,[...(groups.get(id)??[]),...t]);
  }
  return [...groups].map(([id,vertices])=>({id,vertices}));
+}
+
+const DIMENSIONS:Record<RoofDimension,[number,number,number]>={overhangM:[.05,1.2,.30],fasciaM:[.075,.35,.17],gutterWidthM:[.075,.30,.13],gutterDepthM:[.05,.25,.14],pipeDiameterM:[.05,.20,.09],pipePosition:[.05,.95,.5]};
+function validComponentDimensions(o:RoofOptions){
+ return o.componentDimensions===undefined||Object.keys(o.componentDimensions).length<=64&&Object.entries(o.componentDimensions).every(([id,fields])=>roofComponentKey(id)===id&&fields&&typeof fields==="object"&&Object.entries(fields).every(([field,v])=>{const bounds=DIMENSIONS[field as RoofDimension];return !!bounds&&typeof v==="number"&&Number.isFinite(v)&&v>=bounds[0]-EPS&&v<=bounds[1]+EPS;}));
+}
+export function roofDimension(o:RoofOptions,id:string,field:RoofDimension):number{
+ const key=roofComponentKey(id);
+ return (key?o.componentDimensions?.[key]?.[field]:undefined)??(field==="pipeDiameterM"||field==="pipePosition"?DIMENSIONS[field][2]:o[field]);
+}
+export function adjustRoofDimension(o:RoofOptions,id:string,field:RoofDimension,delta:number):RoofOptions{
+ const key=roofComponentKey(id),part=roofPartOptions(id);
+ if(!part||!Number.isFinite(delta))return o;
+ const allowed=field==="fasciaM"?part==="fascia":field==="gutterWidthM"||field==="gutterDepthM"?part==="gutter":field==="pipeDiameterM"||field==="pipePosition"?part==="downpipe":part==="roof"||part==="skin"||part==="soffit";
+ if(!allowed)return o;
+ // Overhang remains shared to keep the mitred roof shell closed.
+ const value=Math.round((roofDimension(o,id,field)+delta)*1000)/1000;
+ if(value<DIMENSIONS[field][0]-EPS||value>DIMENSIONS[field][1]+EPS)return o;
+ if(field==="overhangM")return {...o,overhangM:value};
+ if(!key)return field==="pipeDiameterM"||field==="pipePosition"?o:{...o,[field]:value};
+ const next={...o,componentDimensions:{...o.componentDimensions,[key]:{...o.componentDimensions?.[key],[field]:value}}};
+ return validRoofOptions(next)?next:o;
 }
