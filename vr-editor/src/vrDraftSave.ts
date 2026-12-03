@@ -1,3 +1,4 @@
+import {outlineArea} from "./localOutline.ts";
 import {readServiceConnections} from "./serviceRouteStudy.ts";
 import type {ServiceConnection} from "./serviceRouteStudy.ts";
 import type {ShellSettings} from "./connectedDraftShell.ts";
@@ -68,8 +69,9 @@ function readCeiling(value:unknown,key:string,levels:ReadonlySet<string>):Ceilin
   const ceiling=value as unknown as CeilingDraft;
   if(ceiling.heightM<=0||ceiling.heightM>20||!validCeiling(ceiling.start,ceiling.end))
     throw Error("Invalid ceiling dimensions");
+  if(ceiling.polygon!==undefined&&(!Array.isArray(ceiling.polygon)||ceiling.polygon.length>25||ceiling.polygon.some(p=>!vector(p,2))||outlineArea(ceiling.polygon)===null))throw Error("Invalid ceiling polygon");
   return {scopeKey:key,proposalId:ceiling.proposalId,levelId:ceiling.levelId,
-    start:[...ceiling.start],end:[...ceiling.end],heightM:ceiling.heightM};
+    start:[...ceiling.start],end:[...ceiling.end],heightM:ceiling.heightM,...(ceiling.polygon?{polygon:ceiling.polygon.map(p=>[...p] as [number,number])}:{})};
 }
 function readGeometry(raw:unknown,key:string,levels:ReadonlySet<string>){
   if(!record(raw)||!Array.isArray(raw.walls)||!Array.isArray(raw.ceilings)||
