@@ -411,11 +411,14 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
   if(gesture.handleAxis==="rotate"&&"previous" in gesture&&gesture.kind==="wall"){
     const centre=gesture.anchor;
     const point=gesture.fromController&&controllerPosition?[gesture.from[0]+(controllerPosition[0]-gesture.fromController[0])*gain,gesture.from[1]+(controllerPosition[1]-gesture.fromController[1])*gain]:handleHit?scaledDraftPointer(gesture.from,[handleHit.x,handleHit.z],gain):null;
-    if(!point)return null;
+    if(!point||!point.every(Number.isFinite)||planLength(point,centre)<.02||planLength(gesture.from,centre)<.02)return null;
     const delta=Math.atan2(point[1]-centre[1],point[0]-centre[0])-Math.atan2(gesture.from[1]-centre[1],gesture.from[0]-centre[0]);
     const old=Math.atan2(gesture.previous.end[1]-gesture.previous.start[1],gesture.previous.end[0]-gesture.previous.start[0])*180/Math.PI;
-    const angle=Math.round((old+delta*180/Math.PI)/5)*5;
-    if(Math.abs(Math.sin(delta/2))<.015)return null;
+    // Magnetic mode keeps the familiar five-degree increments. With it off,
+    // preserve fine rotation instead of silently snapping to five degrees.
+    const step=options.magnetic===false?1:5;
+    const angle=Math.round((old+delta*180/Math.PI)/step)*step;
+    if(Math.abs(Math.sin((angle-old)*Math.PI/360))<1e-6||Math.abs(Math.sin(delta/2))<.004)return null;
     const wall=rotateDraftWallTo(gesture.previous,angle,"centre");
     if(!wall)return null;
     const action:BuildAction={kind:"adjust",previous:gesture.previous,wall,...(connected?{connected:true,allowTJunctions:true}:{})};
