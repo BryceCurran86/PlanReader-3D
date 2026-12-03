@@ -149,7 +149,15 @@ def test_short_return_rejects_unlabelled_finish_translucent_and_invalid_paint():
 
 
 def test_existing_filled_wall_supports_can_anchor_a_short_native_return():
+    from pb_next_wall_ring_preview import _collect_dark_fill_strips
+
     source = _short_return_rows()
-    supports = _collect_source_heavy_stroke_strips([None, *source[:2]])
+    fills = [
+        {"fill": (0., 0., 0.), "color": None, "fill_opacity": 1.,
+         "items": [("re", fitz.Rect(x - 1., 20., x + 1., 80.), 1)]}
+        for x in (100., 110.)
+    ]
+    supports = _collect_dark_fill_strips([None, *fills])
+    assert len(supports) == 2
     short = _collect_source_heavy_stroke_strips([source[2]], existing_supports=supports)
     assert len(short) == 1 and short[0].span() == (101., 109.)
