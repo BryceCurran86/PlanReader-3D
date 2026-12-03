@@ -1,4 +1,4 @@
-import {serviceRouteStudy,serviceEndpointKinds,sizeServiceConnection} from "./serviceRouteStudy";
+import {fixtureServiceObstacles,serviceRouteStudy,serviceEndpointKinds,sizeServiceConnection} from "./serviceRouteStudy";
 import type {ServiceConnection,ServiceKind,ServiceSpec} from "./serviceRouteStudy";
 import {subdivideLocalJunctions} from "./wallJunctionSubdivision";
 import {retainRoomFinishes,relocateFloorFixtures,editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
@@ -923,7 +923,7 @@ export function App() {
     if (activeAddedWallSketch) drafts.push(activeAddedWallSketch);
     return currentItemPlacements(catalogue.draft.items, manifest, drafts, isDemo, buildState.ceilings);
   }, [manifest, catalogue?.draft.items, activeBatchSketches, buildState.walls, buildState.ceilings, activeAddedWallSketch, isDemo]);
-  const serviceStudy=useMemo(()=>serviceRouteStudy(placedItems,serviceConnections),[placedItems,serviceConnections]);
+  const serviceStudy=useMemo(()=>serviceRouteStudy(placedItems,serviceConnections,fixtureServiceObstacles(placedItems)),[placedItems,serviceConnections]);
   const routedStudyGeometry=useMemo(()=>serviceConnections.length?{...pricedStudyGeometry,serviceLengths:serviceStudy.lengths}:pricedStudyGeometry,[pricedStudyGeometry,serviceStudy,serviceConnections.length]);
   const assemblyStudy=useAssemblyStudy(routedStudyGeometry,manifest?JSON.stringify(manifest.scope):null);
   const serviceEndpoints=placedItems.filter(p=>serviceEndpointKinds(p).includes(serviceKind));
