@@ -80,16 +80,18 @@ export function editLocalOutline(walls:readonly PlacedWall[],edit:OutlineEdit):P
   if(n>=25||!edit.newId||walls.some(w=>w.proposalId===edit.newId))return null;
   const p=point(edit.point);if(!p)return null;
   const edge=edges[i],w=edge.wall;
-  // Preserve hosted apertures on a straight split. A bent split of a wall
-  // containing apertures requires a separate explicit aperture relocation.
+  // Use the new corner's projection on the old run to assign each intact
+  // aperture to a segment, then transport its centre along that segment.
   if(w.openings.length){
-   if(!on(w.start,w.end,p)||same(p,w.start)||same(p,w.end))return null;
-   const split=distance(w.start,p);
+   const len=distance(w.start,w.end);
+   const split=((p[0]-w.start[0])*(w.end[0]-w.start[0])+(p[1]-w.start[1])*(w.end[1]-w.start[1]))/len;
+   if(split<=EPS||split>=len-EPS)return null;
+   const joint:PlanPoint=[w.start[0]+(w.end[0]-w.start[0])*split/len,w.start[1]+(w.end[1]-w.start[1])*split/len];
    if(w.openings.some(o=>o.offsetM<split-EPS&&o.offsetM+o.widthM>split+EPS))return null;
    const left=w.openings.filter(o=>o.offsetM+o.widthM<=split+EPS);
    const right=w.openings.filter(o=>o.offsetM>=split-EPS).map(o=>({...o,offsetM:Math.max(0,o.offsetM-split)}));
    if(left.length+right.length!==w.openings.length)return null;
-   const first={...w,end:p,openings:left},second={...w,start:p,openings:right};
+   const first={...w,end:joint,openings:left},second={...w,start:joint,openings:right};
    edges[i]={wall:edge.reversed?{...second,proposalId:w.proposalId}:first,reversed:edge.reversed};
    edges.splice(i+1,0,{wall:{...(edge.reversed?first:second),proposalId:edit.newId},reversed:edge.reversed});
   }else edges.splice(i+1,0,{wall:{...w,proposalId:edit.newId,openings:[]},reversed:edge.reversed});
@@ -106,10 +108,15 @@ export function editLocalOutline(walls:readonly PlacedWall[],edit:OutlineEdit):P
   if(JSON.stringify(physicalAssembly(first))!==JSON.stringify(physicalAssembly(second)))return null;
   if(a.openings.length||b.openings.length){
    const start=points[prev],joint=points[i],end=points[j];
-   if(!on(start,end,joint))return null;
-   const len=distance(start,end),firstLen=distance(start,joint);
+   const len=distance(start,end),firstLen=distance(start,joint),secondLen=distance(joint,end);
+   const oldRun=firstLen+secondLen;
+   if(len<.05||oldRun<.05)return null;
    const directed=(edge:Edge,shift:number)=>edge.wall.openings.map(o=>({...o,offsetM:shift+(edge.reversed?distance(edge.wall.start,edge.wall.end)-o.offsetM-o.widthM:o.offsetM)}));
-   const openings=[...directed(first,0),...directed(second,firstLen)].map(o=>({...o,offsetM:first.reversed?len-o.offsetM-o.widthM:o.offsetM}));
+   const openings=[...directed(first,0),...directed(second,firstLen)].map(o=>{
+    const offsetM=(o.offsetM+o.widthM/2)*len/oldRun-o.widthM/2;
+    return {...o,offsetM:first.reversed?len-offsetM-o.widthM:offsetM};
+   });
+   if(openings.some(o=>o.offsetM<-EPS||o.offsetM+o.widthM>len+EPS))return null;
    if(new Set(openings.map(o=>o.openingId)).size!==openings.length)return null;
    edges[prev]={...first,wall:{...a,start:first.reversed?end:start,end:first.reversed?start:end,openings}};
   }
