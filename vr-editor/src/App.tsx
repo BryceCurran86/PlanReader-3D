@@ -1,3 +1,5 @@
+import {serviceRouteStudy,serviceEndpointKinds} from "./serviceRouteStudy";
+import type {ServiceConnection,ServiceKind} from "./serviceRouteStudy";
 import {subdivideLocalJunctions} from "./wallJunctionSubdivision";
 import {editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -80,7 +82,12 @@ const NO_ITEMS: readonly PlacedItem[] = [];
 
 const EMPTY_SLAB_HISTORY = freshSlabHistory();
 
+const EMPTY_SERVICE_CONNECTIONS:ServiceConnection[]=[];
 export function App() {
+  const [serviceStore,setServiceStore]=useState<{scene:SceneManifest;connections:ServiceConnection[]}|null>(null);
+  const [serviceKind,setServiceKind]=useState<ServiceKind>("electrical");
+  const [serviceFrom,setServiceFrom]=useState("");
+  const [serviceTo,setServiceTo]=useState("");
   const [manifest, setManifest] = useState<SceneManifest | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   // Source-scoped, bounded, local-only visual proposals. No persistence or pricing.
@@ -328,6 +335,7 @@ export function App() {
     levels.includes(level) ? level : null;
   const buildState = placed && placed.scene === manifest ? placed.build : EMPTY_BUILD;
   const catalogue = catalogueSession?.scene === manifest ? catalogueSession : null;
+  const serviceConnections=serviceStore?.scene===manifest?serviceStore.connections:EMPTY_SERVICE_CONNECTIONS;
   const recoveryKey=manifest?"planreader-vr-recovery:"+scopeKey(manifest):null;
   const recoveryDraft=catalogue?.draft??null;
   const slabHistory = slabStore?.scene === manifest ? slabStore.history : EMPTY_SLAB_HISTORY;
@@ -337,13 +345,13 @@ export function App() {
     if(!manifest||recoveryScene!==manifest||!recoveryKey)return;
     const timer=window.setTimeout(()=>{
       try{
-        const saved=saveVrReview(manifest,buildState,recoveryDraft,savedSite,independentSlabs,shellStore?.scene===manifest?shellStore.settings:DEFAULT_SHELL);
+        const saved=saveVrReview(manifest,buildState,recoveryDraft,savedSite,independentSlabs,shellStore?.scene===manifest?shellStore.settings:DEFAULT_SHELL,serviceConnections);
         if(new Blob([saved]).size>3*1024*1024)throw Error("Recovery limit exceeded");
         localStorage.setItem(recoveryKey,saved);
       }catch{setVrDraftStatus("Automatic local recovery could not save; export a draft manually.");}
     },750);
     return ()=>window.clearTimeout(timer);
-  },[manifest,recoveryScene,recoveryKey,buildState,recoveryDraft,savedSite,independentSlabs,shellStore]);
+  },[manifest,recoveryScene,recoveryKey,buildState,recoveryDraft,savedSite,independentSlabs,shellStore,serviceConnections]);
   function restoreRecovery(){
     if(!manifest||!recoveryKey)return;
     try{
@@ -352,6 +360,7 @@ export function App() {
       if(new Blob([saved]).size>3*1024*1024)throw Error("Recovery file exceeds the safe limit.");
       const restored=restoreVrReview(manifest,JSON.parse(saved));
       setPlaced({scene:manifest,build:restored.build});
+      setServiceStore({scene:manifest,connections:restored.services??[]});
       setSiteStore(restored.site?{scene:manifest,...restored.site}:null);
       setSlabStore({ scene: manifest, history: freshSlabHistory(restored.slabs) });
       if(restored.shell)setShellStore({scene:manifest,settings:restored.shell});
@@ -429,6 +438,7 @@ export function App() {
       const restored=restoreAlternative(manifest,entry);
       deselectAll();
       setPlaced({scene:manifest,build:restored.build});
+      setServiceStore({scene:manifest,connections:restored.services??[]});
       setSiteStore(restored.site?{scene:manifest,...restored.site}:null);
       setSlabStore({ scene: manifest, history: freshSlabHistory(restored.slabs) });
       setShellStore(restored.shell?{scene:manifest,settings:restored.shell}:null);
@@ -440,7 +450,7 @@ export function App() {
   function exportLocalVrDraft() {
     if(!manifest)return;
     try {
-      const text=saveVrReview(manifest,buildState,catalogue?.draft??null,savedSite,independentSlabs,shellSettings);
+      const text=saveVrReview(manifest,buildState,catalogue?.draft??null,savedSite,independentSlabs,shellSettings,serviceConnections);
       const blob=new Blob([text],{type:"application/json"});
       const url=URL.createObjectURL(blob);
       const anchor=document.createElement("a");
@@ -465,6 +475,7 @@ export function App() {
         throw Error("The open source scene changed. Reopen this draft against its original snapshot.");
       const restored=restoreVrReview(source,data);
       setPlaced({scene:source,build:restored.build});
+      setServiceStore({scene:source,connections:restored.services});
       setSiteStore(restored.site?{scene:source,...restored.site}:null);
       setSlabStore({ scene: source, history: freshSlabHistory(restored.slabs) });
       if(restored.shell)setShellStore({scene:source,settings:restored.shell});
@@ -909,6 +920,8 @@ export function App() {
     if (activeAddedWallSketch) drafts.push(activeAddedWallSketch);
     return currentItemPlacements(catalogue.draft.items, manifest, drafts, isDemo, buildState.ceilings);
   }, [manifest, catalogue?.draft.items, activeBatchSketches, buildState.walls, buildState.ceilings, activeAddedWallSketch, isDemo]);
+  const serviceStudy=useMemo(()=>serviceRouteStudy(placedItems,serviceConnections),[placedItems,serviceConnections]);
+  const serviceEndpoints=placedItems.filter(p=>serviceEndpointKinds(p).includes(serviceKind));
   const reviewCount = manifest?.objects.filter(o => o.unresolvedIssues.length > 0).length ?? 0;
   const movements = undoTarget === "wall-move" ? activeWallMoves :
     undoTarget === "source" ? activeDraftState : null;
@@ -1146,7 +1159,7 @@ export function App() {
 
           <div className="viewport">
             {planPreview?<ArchitecturalPlan key={deselectSerial} draftSelection={draftSelection} scene={manifest} build={buildState} level={level} visible={visibleIds} projection={projection} moves={activeWallMoves?safeWallMoves(activeWallMoves,manifest):[]} extra={[...activeBatchSketches,...(activeAddedWallSketch?[activeAddedWallSketch]:[])]} shell={shell} slabs={independentSlabs} onSlabEdit={editLocalSlab} onEdit={onBuildAction} onSelect={id=>{enterMode("inspect");setDraftSelection(id);}} blocked={mode!=="inspect"||resizeEnabled||!buildLevel}/>:<Suspense fallback={<div className="scene-loading" role="status">Loading 3D viewer…</div>}>
-              <SceneView manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel}
+              <SceneView serviceConnections={serviceConnections} manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
                 outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={siteBounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={fence} onFence={next=>editSite(siteBounds,next)} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
@@ -1241,6 +1254,14 @@ export function App() {
             <button type="button" onClick={discardRecovery}>Discard recovery</button>
           </div>
           <DesignReviewPanel scene={manifest} build={buildState} geometry={pricedStudyGeometry} level={level} buildLevel={buildLevel} items={catalogue?.draft.items.length??0} slabs={independentSlabs.length} alternatives={alternatives} blocked={!!projection||resizeEnabled} onSave={saveAlternative} onRestore={loadAlternative} onRemove={id=>setAlternativeStore({scene:manifest,entries:alternatives.filter(a=>a.id!==id)})} study={assemblyStudy.study} status={vrDraftStatus}/>
+          <details className="section-block"><summary>Service connections · review only</summary>
+            <p>Place rough-in points first, then explicitly link matching endpoints. Lines show coordination lengths only, not engineered cable circuits or pipe falls.</p>
+            <label>Service <select value={serviceKind} onChange={e=>{setServiceKind(e.currentTarget.value as ServiceKind);setServiceFrom("");setServiceTo("");}}><option value="electrical">Electrical</option><option value="water">Water</option><option value="drainage">Drainage</option></select></label>
+            <label>From <select value={serviceFrom} onChange={e=>setServiceFrom(e.currentTarget.value)}><option value="">Select point</option>{serviceEndpoints.map(p=><option key={p.id} value={p.id}>{p.itemId} · {p.id}</option>)}</select></label>
+            <label>To <select value={serviceTo} onChange={e=>setServiceTo(e.currentTarget.value)}><option value="">Select point</option>{serviceEndpoints.filter(p=>p.id!==serviceFrom).map(p=><option key={p.id} value={p.id}>{p.itemId} · {p.id}</option>)}</select></label>
+            <button type="button" disabled={!!projection||resizeEnabled||serviceConnections.length>=500||!serviceEndpoints.some(p=>p.id===serviceFrom)||!serviceEndpoints.some(p=>p.id===serviceTo)||serviceFrom===serviceTo} onClick={()=>{setServiceStore({scene:manifest,connections:[...serviceConnections,{id:newPlacementId("service"),kind:serviceKind,from:serviceFrom,to:serviceTo}]});setServiceTo("");}}>Connect points</button>
+            {serviceConnections.map(c=><div key={c.id}>{c.kind} · {serviceStudy.routes.find(p=>p.id===c.id)?.lengthM.toFixed(2)??"Unresolved"} m <button type="button" onClick={()=>setServiceStore({scene:manifest,connections:serviceConnections.filter(p=>p.id!==c.id)})}>Remove</button></div>)}
+          </details>
           <AssemblyStudyPanel controller={assemblyStudy}/>
           <div className="section-block">
             <h2>Review source objects</h2>
