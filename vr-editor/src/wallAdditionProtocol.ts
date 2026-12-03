@@ -27,6 +27,7 @@ export interface WallAdditionOpening {
   doorMechanism?:DoorMechanism;
   doorHardware?:DoorHardwareFinish;
   frameColor?:number;
+  trimColors?:Partial<Record<"jamb-left"|"jamb-right"|"architrave-left"|"architrave-right",number>>;
   glassFinish?:"clear"|"tinted"|"frosted";
 }
 export interface WallAdditionCommand {
@@ -126,7 +127,7 @@ export function makeWallAdditionCommand(
     sourceSha256:s.sourceSha256,baseModelRevision:s.modelRevision,
     proposalId:sketch.proposalId,levelId:sketch.levelId,
     startPt:[...sketch.start],endPt:[...sketch.end],heightM:sketch.heightM,
-    openings:openings.map(({doorMechanism: _local,doorHardware: _hardware,frameColor:_frame,glassFinish:_glass,...o})=>o),assemblyProfileId,
+    openings:openings.map(({doorMechanism: _local,doorHardware: _hardware,frameColor:_frame,glassFinish:_glass,trimColors:_trim,...o})=>o),assemblyProfileId,
   };
 }
 function obj(raw:unknown):Record<string,unknown>{
