@@ -144,3 +144,19 @@ def test_unreadable_checkpoint_symlink_is_replaced_without_touching_target(tmp_p
         assert protected.read_bytes() == b'untouched'
         assert cached_geometry_stage('wall-graph', (42,), compute) == (1, 2)
         assert len(calls) == 2
+
+
+def test_compact_stage_codec_preserves_exact_types_order_and_reserved_keys():
+    import json
+    from pb_owner_native_page_checkpoint import _stage_pack, _stage_object_hook
+    data = {"z": [(1, 2), [1, 2]], "a": {1: "int", "1": "string"},
+            "$stage_tuple": {"$stage_map": [False, None, 2.5]}}
+    encoded = json.dumps(_stage_pack(data), allow_nan=False)
+    restored = json.loads(encoded, object_hook=_stage_object_hook)
+    assert restored == data and list(restored) == list(data)
+    assert type(restored["z"][0]) is tuple and type(restored["z"][1]) is list
+    assert list(restored["a"]) == [1, "1"]
+    with pytest.raises(ValueError):
+        json.loads('{"$stage_map":[[1,2],[1,3]]}', object_hook=_stage_object_hook)
+    with pytest.raises(ValueError):
+        _stage_pack({False: 1})

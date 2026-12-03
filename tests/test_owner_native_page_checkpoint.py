@@ -136,3 +136,13 @@ def test_prewarm_one_page_then_ingest_skips_only_prepared_page(tmp_path, monkeyp
         with pytest.raises(ValueError, match="digest mismatch"):
             prewarm_native_pages(pdf_path=pdf, source_sha256="0" * 64, page_count=2, page_numbers=(1,))
     assert warm == _ingest(payload)
+
+
+def test_native_tuple_hook_matches_legacy_recursive_decoder():
+    import json
+    from pb_owner_native_page_checkpoint import _pack, _unpack, _native_tuple_object_hook
+    raw = {"paths": [{"items": [(1, [2, (3, 4)])], "label": "m²"}], "none": None}
+    encoded = json.dumps(_pack(raw))
+    assert json.loads(encoded, object_hook=_native_tuple_object_hook) == _unpack(json.loads(encoded)) == raw
+    with pytest.raises(ValueError):
+        json.loads('{"$tuple":[],"unexpected":1}', object_hook=_native_tuple_object_hook)

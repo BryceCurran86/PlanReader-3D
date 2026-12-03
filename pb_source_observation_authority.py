@@ -16,6 +16,7 @@ import dataclasses
 from dataclasses import dataclass, replace
 import gc
 import hashlib
+import json
 import math
 from operator import attrgetter
 from typing import Any, Mapping, Optional, Sequence
@@ -170,6 +171,19 @@ def _finite_tuple(values: Sequence[float]) -> tuple[float, ...]:
 
 def _content_sha256(payload: object) -> str:
     return hashlib.sha256(canonical_contract_json(payload).encode("utf-8")).hexdigest()
+
+
+def _native_payload_sha256(payload: dict) -> str:
+    """Hash the fixed native record schema; callers normalize fields first.
+
+    This is not a replacement for the generic contract encoder. The only
+    caller uses exact strings, finite float tuples, empty parent tuples and
+    None from the producer's native decode path.
+    """
+    return hashlib.sha256(json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -1713,6 +1727,11 @@ class SourceObservationProducer:
             raw_text,
             geometry,
         ) in pending:
+            # These pending fields are normalized by the native decoder, not
+            # supplied by consumers. Validate geometry once, then serialize the
+            # fixed primitive-only schema directly with the same canonical JSON
+            # settings. Avoid a redundant recursive type walk and frozen clone.
+            geometry = _finite_tuple(geometry)
             identity = {
                 "document_id": document_id,
                 "revision_id": revision_id,
@@ -1723,31 +1742,30 @@ class SourceObservationProducer:
                 "raw_text": raw_text,
                 "geometry": geometry,
             }
-            observation_id = stable_contract_id(
-                "source_observation", identity, digest_chars=32
-            )
+            observation_id = "source_observation_" + _native_payload_sha256(identity)[:32]
+            payload = {
+                "observation_id": observation_id,
+                "document_id": document_id,
+                "revision_id": revision_id,
+                "source_sha256": digest,
+                "source_partition_id": str(partition_id),
+                "page_id": str(page_id),
+                "viewport_id": None,
+                "observation_kind": str(kind),
+                "source_primitive_ref": str(primitive_ref),
+                "raw_text": str(raw_text),
+                "geometry": geometry,
+                "origin_kind": "native",
+                "derivation_parent_ids": (),
+                "producer_method": self._producer_method,
+                "producer_version": self._producer_version,
+            }
             record = SourceObservationRecord(
-                observation_id=observation_id,
-                document_id=document_id,
-                revision_id=revision_id,
-                source_sha256=digest,
-                source_partition_id=str(partition_id),
-                page_id=str(page_id),
-                viewport_id=None,
-                observation_kind=str(kind),
-                source_primitive_ref=str(primitive_ref),
-                raw_text=str(raw_text),
-                geometry=_finite_tuple(geometry),
-                origin_kind="native",
-                derivation_parent_ids=(),
-                producer_method=self._producer_method,
-                producer_version=self._producer_version,
+                **payload,
                 producer_generation=generation,
                 snapshot_id=snapshot_id,
-                observation_payload_sha256="",
+                observation_payload_sha256=_native_payload_sha256(payload),
             )
-            fingerprint = _content_sha256(_record_payload(record))
-            record = _clone_observation(record, observation_payload_sha256=fingerprint)
             records.append(record)
 
         observation_ids = tuple(sorted(r.observation_id for r in records))

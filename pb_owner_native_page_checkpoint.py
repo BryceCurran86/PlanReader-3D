@@ -140,6 +140,17 @@ def _unpack(value):
     return value
 
 
+def _native_tuple_object_hook(value):
+    # JSON decodes children before their enclosing object. Reconstruct tuple
+    # markers there, avoiding a second Python traversal of every scalar in
+    # large CAD arrays. Keep the exact marker validation of _unpack.
+    if "$tuple" in value:
+        if set(value) != {"$tuple"} or type(value["$tuple"]) is not list:
+            raise ValueError("invalid raw page tuple")
+        return tuple(value["$tuple"])
+    return value
+
+
 def cached_native_page(page, *, source_sha256: str, page_number: int, extract):
     """Cache only successfully extracted raw primitives; rebuild all authority."""
     root, app = os.environ.get(_ROOT), os.environ.get(_APP)
@@ -160,7 +171,7 @@ def cached_native_page(page, *, source_sha256: str, page_number: int, extract):
             data = _read(target, _LIMIT)
             signature, body = data[:32], data[32:]
             if hmac.compare_digest(signature, hmac.digest(key, context + body, "sha256")):
-                native = _unpack(json.loads(body))
+                native = json.loads(body, object_hook=_native_tuple_object_hook)
                 if type(native) is dict:
                     return native
         except (OSError, ValueError, TypeError, RecursionError):
@@ -224,35 +235,45 @@ _GEOMETRY_STAGES = frozenset({"footprint", "wall-graph", "opening-edge-dedup",
 
 
 def _stage_pack(value):
-    # Preserve insertion order and exact tuple/list/map key types. No classes,
-    # pickle, callable names, sets, or process-local authority tokens.
-    if type(value) is dict:
+    # Preserve insertion order and exact tuple/list/map key types. Native
+    # string-key mappings are by far the common case in source lineage; keep
+    # their JSON shape instead of allocating a list of pairs for every map.
+    # Escape reserved keys and integer-key maps with an explicit tagged map.
+    kind = type(value)
+    if kind is dict:
+        if all(type(k) is str and k not in ("$stage_tuple", "$stage_map") for k in value):
+            return {k: _stage_pack(v) for k, v in value.items()}
         if any(type(k) not in (str, int) for k in value):
             raise ValueError("unsupported stage key")
-        return {"map": [[k, _stage_pack(v)] for k, v in value.items()]}
-    if type(value) is tuple:
-        return {"tuple": [_stage_pack(v) for v in value]}
-    if type(value) is list:
+        return {"$stage_map": [[k, _stage_pack(v)] for k, v in value.items()]}
+    if kind is tuple:
+        return {"$stage_tuple": [_stage_pack(v) for v in value]}
+    if kind is list:
         return [_stage_pack(v) for v in value]
-    if value is None or type(value) in (str, bool, int, float):
+    if value is None or kind in (str, bool, int, float):
         return value
     raise ValueError("unsupported stage value")
 
 
-def _stage_unpack(value):
-    if type(value) is list:
-        return [_stage_unpack(v) for v in value]
-    if type(value) is dict:
-        if set(value) == {"tuple"} and type(value["tuple"]) is list:
-            return tuple(_stage_unpack(v) for v in value["tuple"])
-        if set(value) == {"map"} and type(value["map"]) is list:
-            result = {}
-            for key, item in value["map"]:
-                if type(key) not in (str, int) or key in result:
-                    raise ValueError("invalid stage map key")
-                result[key] = _stage_unpack(item)
-            return result
-        raise ValueError("invalid stage payload")
+def _stage_object_hook(value):
+    # JSON's decoder already reconstructs nested arrays/objects bottom-up.
+    # There is no second recursive walk over millions of primitive values.
+    if "$stage_tuple" in value:
+        if set(value) != {"$stage_tuple"} or type(value["$stage_tuple"]) is not list:
+            raise ValueError("invalid stage tuple")
+        return tuple(value["$stage_tuple"])
+    if "$stage_map" in value:
+        if set(value) != {"$stage_map"} or type(value["$stage_map"]) is not list:
+            raise ValueError("invalid stage map")
+        result = {}
+        for pair in value["$stage_map"]:
+            if type(pair) is not list or len(pair) != 2:
+                raise ValueError("invalid stage map entry")
+            key, item = pair
+            if type(key) not in (str, int) or key in result:
+                raise ValueError("invalid stage map key")
+            result[key] = item
+        return result
     return value
 
 
@@ -285,7 +306,7 @@ def cached_geometry_stage(stage, inputs, compute):
         # Installed dependency versions are stable within the pinned worker;
         # avoid repeated distribution metadata scans for every sweep batch.
         dependencies = list(_geometry_dependency_versions())
-        context = json.dumps(_stage_pack(("geometry-stage-v1", app, stage, sys.version,
+        context = json.dumps(_stage_pack(("geometry-stage-v2", app, stage, sys.version,
                             fitz.VersionBind, dependencies, os.environ.get("GPTMAX_W2_SHORT_SOURCE_AUDIT"), inputs)),
                              allow_nan=False, separators=(",", ":")).encode()
         if len(context) > _LIMIT:
@@ -299,7 +320,7 @@ def cached_geometry_stage(stage, inputs, compute):
             data = _read(target, _LIMIT)
             signature, body = data[:32], data[32:]
             if hmac.compare_digest(signature, hmac.digest(key, context + body, "sha256")):
-                return _stage_unpack(json.loads(body))
+                return json.loads(body, object_hook=_stage_object_hook)
         except (OSError, ValueError, TypeError, RecursionError):
             pass
     except (OSError, ValueError, TypeError, RecursionError, ImportError):
