@@ -1,4 +1,5 @@
 /** Editable closed local wall rings only; never infer an authoritative source footprint. */
+import {profileDetails} from "./wallProfiles.ts";
 import type { PlanPoint, PlacedWall } from "./buildPlacement.ts";
 export type OutlineEdit =
  | {kind:"move-point";index:number;point:PlanPoint}
@@ -89,4 +90,58 @@ export function editLocalOutline(walls:readonly PlacedWall[],edit:OutlineEdit):P
  const result=edges.map((edge,k)=>reshape(edge,points[k],points[(k+1)%points.length]));
  if(result.some(w=>!w))return null;
  return result as PlacedWall[];
+}
+
+/** Explicit exterior assemblies define the editable perimeter. Do not infer
+ * a boundary through internal partitions or silently substitute an open ring. */
+export function outlineBoundary(walls:readonly PlacedWall[]):PlacedWall[]{
+ const exterior=walls.filter(w=>profileDetails(w.assembly).role==="external");
+ return exterior.length?exterior:[...walls];
+}
+export function editConnectedOutline(walls:readonly PlacedWall[],edit:OutlineEdit):PlacedWall[]|null{
+ const boundary=outlineBoundary(walls),ring=localOutline(boundary);
+ if(!ring||walls.some(w=>w.scopeKey!==boundary[0].scopeKey||w.levelId!==boundary[0].levelId))return null;
+ const next=editLocalOutline(boundary,edit);
+ if(!next)return null;
+ const partitions=walls.filter(w=>!boundary.includes(w));
+ if(!partitions.length)return next;
+ // Topology changes with hosted partitions need explicit rehosting, not guesses.
+ if(edit.kind==="insert-point"||edit.kind==="remove-point")return null;
+ const byId=new Map(next.map(w=>[w.proposalId,w]));
+ const map=(p:PlanPoint):PlanPoint|null=>{
+  const candidates:PlanPoint[]=[];
+  for(const w of boundary){
+   if(!on(w.start,w.end,p))continue;
+   const n=byId.get(w.proposalId)!;
+   const dx=w.end[0]-w.start[0],dz=w.end[1]-w.start[1];
+   const t=((p[0]-w.start[0])*dx+(p[1]-w.start[1])*dz)/(dx*dx+dz*dz);
+   candidates.push([n.start[0]+t*(n.end[0]-n.start[0]),n.start[1]+t*(n.end[1]-n.start[1])]);
+  }
+  if(!candidates.length)return p;
+  return candidates.every(q=>same(q,candidates[0]))?candidates[0]:null;
+ };
+ const updated=new Map<string,PlacedWall>(next.map(w=>[w.proposalId,w]));
+ for(const w of partitions){
+  const a=map(w.start),b=map(w.end);
+  if(!a||!b)return null;
+  if(same(a,w.start)&&same(b,w.end)){updated.set(w.proposalId,w);continue;}
+  const replacement=reshape({wall:w,reversed:false},a,b);
+  if(!replacement)return null;
+  updated.set(w.proposalId,replacement);
+ }
+ // Preserve exact old junctions, forbid new intersections and collinear overlap.
+ const relation=(a:PlacedWall,b:PlacedWall)=>{
+  const ends=[on(b.start,b.end,a.start),on(b.start,b.end,a.end),on(a.start,a.end,b.start),on(a.start,a.end,b.end)];
+  const collinear=Math.abs(cross(a.start,a.end,b.start))<=EPS&&Math.abs(cross(a.start,a.end,b.end))<=EPS;
+  const overlap=collinear&&ends.filter(Boolean).length>2;
+  return {ends,overlap,hit:intersects(a.start,a.end,b.start,b.end)};
+ };
+ for(let i=0;i<walls.length;i++)for(let j=i+1;j<walls.length;j++){
+  const a=walls[i],b=walls[j],na=updated.get(a.proposalId)!,nb=updated.get(b.proposalId)!;
+  if(na===a&&nb===b)continue;
+  const old=relation(a,b),fresh=relation(na,nb);
+  if(fresh.overlap||old.hit!==fresh.hit||old.ends.some((v,k)=>v!==fresh.ends[k]))return null;
+  if(fresh.hit&&!fresh.ends.some(Boolean))return null;
+ }
+ return walls.map(w=>updated.get(w.proposalId)!);
 }
