@@ -119,6 +119,22 @@ def explicit_ceiling_finish_descriptor(raw_text: str) -> Optional[str]:
     return _finish_descriptor(raw_text)
 
 
+def iter_explicit_ceiling_finish_occurrences(text: str) -> tuple[tuple[str, int, int], ...]:
+    """Preserve each explicit finish occurrence at its original character span.
+
+    Unlike the page-text summary, source-native geometry must not deduplicate
+    equal material descriptors across distinct physical annotations.
+    """
+    if type(text) is not str:
+        return ()
+    occurrences = []
+    for match in _EXPLICIT_CEILING_FINISH_RE.finditer(text):
+        raw = match.group(0).rstrip()
+        if _finish_descriptor(raw) is not None:
+            occurrences.append((raw, match.start(), match.start() + len(raw)))
+    return tuple(occurrences)
+
+
 def iter_explicit_ceiling_finish_matches(page_text: str) -> tuple[str, ...]:
     """Return raw explicit ceiling-finish / lining match strings from page text."""
     text = " ".join(_clean(page_text).replace("\u00a0", " ").split())
