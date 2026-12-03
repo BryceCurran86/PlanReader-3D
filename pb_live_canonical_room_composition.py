@@ -920,6 +920,7 @@ def compose_live_canonical_rooms(
     layered_finished_face_gate: bool = False,
     layered_dark_painted_wall_source: bool = False,
     layered_wall_end_stroke_closures: bool = False,
+    layered_wall_mounted_symbol_exclusion: bool = False,
     viewport_wall_identity_links: bool = False,
 ) -> LiveCanonicalRoomComposition:
     """Project sealed room-face authority into persistent canonical room objects.
@@ -956,6 +957,10 @@ def compose_live_canonical_rooms(
             "layered_dark_painted_wall_source requires layered_doorway_room_rings"
             " and layered_finished_face_gate"
         )
+    if type(layered_wall_mounted_symbol_exclusion) is not bool:
+        raise ValueError("layered_wall_mounted_symbol_exclusion must be an explicit boolean")
+    if layered_wall_mounted_symbol_exclusion and not layered_dark_painted_wall_source:
+        raise ValueError("layered_wall_mounted_symbol_exclusion requires layered_dark_painted_wall_source")
     if type(layered_wall_end_stroke_closures) is not bool:
         raise ValueError("layered_wall_end_stroke_closures must be an explicit boolean")
     if type(viewport_wall_identity_links) is not bool:
@@ -995,6 +1000,7 @@ def compose_live_canonical_rooms(
             finished_face_gate=layered_finished_face_gate,
             dark_painted_wall_source=layered_dark_painted_wall_source,
             wall_end_stroke_closures=layered_wall_end_stroke_closures,
+            **({"wall_mounted_symbol_exclusion": True} if layered_wall_mounted_symbol_exclusion else {}),
         )
     authority = build_source_room_face_authority(
         wall_opening_composition.physical_wall_candidate_authority,
