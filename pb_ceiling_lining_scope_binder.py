@@ -598,6 +598,18 @@ def resolve_ceiling_finish_scope_proofs(
         if len(owners) != 1:
             continue
         room = owners[0]
+        # A finish annotation belongs to one room only when its entire
+        # source rectangle is inside that room, not merely its midpoint.
+        # Keep the established proof identity for already valid receipts.
+        from shapely.errors import GEOSException
+        from shapely.geometry import Polygon, box
+        try:
+            polygon = Polygon(room.polygon_pdf_pts)
+            if (bbox[0] >= bbox[2] or bbox[1] >= bbox[3]
+                    or not polygon.is_valid or not polygon.contains_properly(box(*bbox))):
+                continue
+        except (GEOSException, TypeError, ValueError, OverflowError):
+            continue
         proofs.append(
             _mint_proof(
                 finish_evidence_id=atom.evidence_id,
