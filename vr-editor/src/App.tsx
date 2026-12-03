@@ -1,5 +1,5 @@
 import {subdivideLocalJunctions} from "./wallJunctionSubdivision";
-import {editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
+import {editCabinet,rehostSplitWallItems,rehostSplitOpeningItems,rehostOutlineItems} from "./itemPlacement";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPreview } from "./CommandPreview";
 import { isSceneManifest } from "./types";
@@ -736,11 +736,21 @@ export function App() {
     if(action.kind==="edit-local-outline"){
       const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
       if(next===buildState){setToolMessage("Outline edit rejected: check connected walls and openings.");return;}
-      const collect=(geometry:BuildState)=>currentItemPlacements(catalogue?.draft.items??[],manifest,[...activeBatchSketches,...geometry.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,geometry.ceilings);
-      const ids=new Set(collect(next).map(p=>p.id));
-      if(collect(buildState).some(p=>!ids.has(p.id))){setToolMessage("Outline edit would invalidate a hosted fitting. Move that fitting first.");return;}
-      if(commitJunctionEdit(next))return;
-      setPlaced({scene:manifest,build:next});setLastEdit("draw");setToolMessage("Outline and 3D model updated.");return;
+      const before=catalogue?.draft??emptyItemDraft(scopeKey(manifest));
+      const rehosted=rehostOutlineItems(before,buildState.walls,next.walls);
+      if(!rehosted){setToolMessage("Outline edit would invalidate a hosted fitting or combine incompatible finishes.");return;}
+      const subdivision=buildLevel?subdivideLocalJunctions(next,rehosted,scopeKey(manifest),buildLevel,buildSizes,()=>newPlacementId("wall")):null;
+      const integrated=subdivision?.count?{...subdivision.build,history:next.history}:next;
+      const after=subdivision?.count?subdivision.items:rehosted;
+      const collect=(draft:ItemDraft,geometry:BuildState)=>currentItemPlacements(draft.items,manifest,[...activeBatchSketches,...geometry.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,geometry.ceilings);
+      const ids=new Set(collect(after,integrated).map(p=>p.id));
+      if(collect(before,buildState).some(p=>!ids.has(p.id))||after.items.some(p=>!before.items.some(q=>q.id===p.id)&&!ids.has(p.id))){setToolMessage("Outline edit would invalidate a hosted fitting. Move that fitting first.");return;}
+      if(after!==before){
+        const forward=resizeJournal.current.get(buildState.walls)??new WeakMap();forward.set(integrated.walls,{items:before,otherItems:after});resizeJournal.current.set(buildState.walls,forward);
+        const reverse=resizeJournal.current.get(integrated.walls)??new WeakMap();reverse.set(buildState.walls,{items:after,otherItems:before});resizeJournal.current.set(integrated.walls,reverse);
+        changeCatalogue(current=>({...current,draft:after}));
+      }
+      setPlaced({scene:manifest,build:integrated});setLastEdit("draw");setToolMessage("Outline, fittings and 3D model updated.");return;
     }
     if(action.kind==="rotate-local-wall"){
       const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
