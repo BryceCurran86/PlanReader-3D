@@ -106,3 +106,20 @@ def test_source_trace_packet_rejects_missing_key_and_malformed_sha():
         )
         assert packet["status"] == "ABSTAINED"
         assert packet["reason"] == reason
+
+
+def test_runtime_integrates_generic_open_plan_section_ownership():
+    from pb_source_room_trace_acceptance_runtime import run_room_trace_acceptance_stage
+    args = dict(room_labels=("FOOD PREP","WASH UP"),
+                polygon_pdf_pts=((0,0),(100,0),(100,100),(0,100)),
+                physical_room_id="shared",
+                native_words=((10,20,20,30,"FOOD",0,0,0),(21,20,35,30,"PREP",0,0,1),
+                              (10,60,20,70,"WASH",1,0,0),(21,60,35,70,"UP",1,0,1)))
+    result = run_room_trace_acceptance_stage(**args)["open_plan"]
+    assert result["physical_room_count"] == 1
+    assert len(result["source_section_ownership"]["sections"]) == 2
+    assert not result["invented_partition"]
+    separated = run_room_trace_acceptance_stage(
+        **args, has_physical_or_marked_boundary=True)["open_plan"]
+    assert separated["physical_room_count"] == 2
+    assert "source_section_ownership" not in separated

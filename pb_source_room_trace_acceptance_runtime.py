@@ -124,32 +124,41 @@ def split_rooms_by_door_thresholds(
     }
 
 
-def combine_open_plan_living_kitchen(
-    room_labels: Sequence[str],
-    *,
-    has_physical_or_marked_boundary: bool,
+def combine_open_plan_sections(
+    room_labels: Sequence[str], *, has_physical_or_marked_boundary: bool,
+    parent_polygon=(), native_words=(), physical_room_id=None,
 ) -> dict[str, object]:
-    """#23 — merge contiguous living/kitchen when no source boundary."""
-    labels = [str(x).upper() for x in room_labels]
-    living = any(x.startswith("LIVING") for x in labels)
-    kitchen = any(x.startswith("KITCHEN") for x in labels)
-    if living and kitchen and not has_physical_or_marked_boundary:
-        return {
-            "status": "CANDIDATE",
-            "reason": "open_plan_living_kitchen_combined",
-            "combined_label": "LIVING_KITCHEN",
-            "invented_partition": False,
-            "measurement_authorized": False,
-            "commercial_publishable": False,
-        }
-    return {
+    """Owner rule: semantic labels never create additional physical rooms."""
+    labels = tuple(dict.fromkeys(str(x).strip().upper() for x in room_labels if str(x).strip()))
+    combined = len(labels) > 1 and not has_physical_or_marked_boundary
+    result = {
         "status": "CANDIDATE" if labels else "ABSTAINED",
-        "reason": "rooms_kept_separate_or_empty",
-        "combined_label": None,
+        "reason": "open_plan_sections_combined" if combined else "rooms_kept_separate_or_empty",
+        "combined_label": "_".join(labels) if combined else None,
+        "section_labels": labels if combined else (),
+        "physical_room_count": 1 if combined else len(labels),
         "invented_partition": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
     }
+    if combined and parent_polygon and native_words and physical_room_id:
+        from pb_source_cross_view_floor_correspondence_shadow import classify_open_plan_room_sections
+        result["source_section_ownership"] = classify_open_plan_room_sections(
+            parent_polygon, native_words, tuple(tuple(x.split()) for x in labels),
+            physical_room_id)
+    return result
+
+
+def combine_open_plan_living_kitchen(
+    room_labels: Sequence[str], *, has_physical_or_marked_boundary: bool,
+) -> dict[str, object]:
+    """Compatibility wrapper for callers of the former named-room rule."""
+    result = combine_open_plan_sections(room_labels,
+        has_physical_or_marked_boundary=has_physical_or_marked_boundary)
+    if result["combined_label"] and set(result["section_labels"]) == {"LIVING", "KITCHEN"}:
+        result["combined_label"] = "LIVING_KITCHEN"
+        result["reason"] = "open_plan_living_kitchen_combined"
+    return result
 
 
 def filter_green_exclusion_graphics(
@@ -381,11 +390,14 @@ def run_room_trace_acceptance_stage(**kwargs) -> dict[str, object]:
             doorway_splits=kwargs.get("doorway_splits") or (),
             furniture_lines=kwargs.get("furniture_lines") or (),
         ),
-        "open_plan": combine_open_plan_living_kitchen(
+        "open_plan": combine_open_plan_sections(
             kwargs.get("room_labels") or (),
             has_physical_or_marked_boundary=bool(
                 kwargs.get("has_physical_or_marked_boundary", False)
             ),
+            parent_polygon=kwargs.get("polygon_pdf_pts") or (),
+            native_words=kwargs.get("native_words") or (),
+            physical_room_id=kwargs.get("physical_room_id"),
         ),
         "green_exclusion": filter_green_exclusion_graphics(
             wall_candidates=int(kwargs.get("wall_candidates") or 0),
