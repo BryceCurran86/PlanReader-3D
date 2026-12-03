@@ -401,3 +401,54 @@ def test_viewport_wall_links_requires_fresh_extraction(mode, tmp_path):
     with pytest.raises(SystemExit) as exc:
         runner.main(["--viewport-wall-identity-links", *args])
     assert exc.value.code == 2
+
+
+def test_project_checkpoint_resume_skips_completed_work_and_rejects_drift(tmp_path, monkeypatch):
+    source, maps = (tmp_path / n for n in ("sources", "maps"))
+    source.mkdir()
+    maps.mkdir()
+    sizes = dict(zip(handoff.PROJECTS, (2, 1, 1, 6), strict=True))
+    monkeypatch.setattr(handoff, "original_roster", lambda project, root: [None] * sizes[project])
+    for project in handoff.PROJECTS:
+        (maps / f"{project}.identity_map.json").write_text("{}")
+    calls = []
+    status = "ALL_ROLES_SEALED_CUSTOMER_VERIFIED_V2_PENDING"
+
+    def produce(**kwargs):
+        project, directory = kwargs["project_id"], kwargs["output_dir"]
+        calls.append(project)
+        directory.mkdir(parents=True)
+        (directory / "ALL_SOURCE_ROLES.sealed.json").write_text("{}")
+        (directory / "ALL_SOURCE_ROLES.customer_rows.json").write_text("[]")
+        return {"status": status, "native_source_input_coverage_verified": True,
+                "source_role_coverage_verified": True, "customer_bijection_verified": True}
+
+    monkeypatch.setattr(handoff, "produce_all_source_roles", produce)
+    scored = []
+    monkeypatch.setattr(runner, "_score_run", lambda *args: scored.append(args) or 0)
+    kwargs = dict(source_dir=source, identity_map_dir=maps, timeout_min=20, app_identity="pinned-app")
+    project = handoff.PROJECTS[1]
+    shard = tmp_path / "shard"
+    assert runner.run_benchmark(**kwargs, output_dir=shard, project=project) == 0
+    assert calls == [project] and scored == []
+    assert not (shard / "frozen120_score.json").exists()
+    assert (shard / "checkpoints" / f"{project}.json").is_file()
+    calls.clear()
+    combined = tmp_path / "combined"
+    assert runner.run_benchmark(**kwargs, output_dir=combined, resume_from=(shard,)) == 0
+    assert calls == [p for p in handoff.PROJECTS if p != project]
+    assert len(scored) == 1
+    assert (combined / "customer" / f"{project}.customer_rows.json").read_bytes() == b"[]"
+    calls.clear()
+    with pytest.raises(ValueError, match="checkpoint identity"):
+        runner.run_benchmark(**dict(kwargs, app_identity="different-app"), output_dir=tmp_path / "wrong", resume_from=(shard,))
+    with pytest.raises(ValueError, match="duplicate project"):
+        runner.run_benchmark(**kwargs, output_dir=tmp_path / "duplicate", resume_from=(shard, shard))
+    (maps / f"{project}.identity_map.json").write_text('{"changed":true}')
+    with pytest.raises(ValueError, match="checkpoint identity"):
+        runner.run_benchmark(**kwargs, output_dir=tmp_path / "maps-changed", resume_from=(shard,))
+    (maps / f"{project}.identity_map.json").write_text("{}")
+    (shard / "customer" / f"{project}.customer_rows.json").write_text("[1]")
+    with pytest.raises(ValueError, match="checkpoint identity"):
+        runner.run_benchmark(**kwargs, output_dir=tmp_path / "tampered", resume_from=(shard,))
+    assert not calls
