@@ -369,6 +369,26 @@ export function verticalHandleY(ray:THREE.Ray,anchor:PlanPoint):number|null{
   const t=((anchor[0]-ray.origin.x)*dx+(anchor[1]-ray.origin.z)*dz)/den;
   return t>=0?ray.origin.y+t*ray.direction.y:null;
 }
+/** Scale existing-object pointer displacement around the original grab point.
+ * Creation gestures retain absolute placement semantics. */
+export function scaledDraftPointer(from:PlanPoint,to:PlanPoint,gain:number):PlanPoint{
+ const g=Number.isFinite(gain)?Math.max(.25,Math.min(5,gain)):1;
+ return [from[0]+(to[0]-from[0])*g,from[1]+(to[1]-from[1])*g];
+}
+function validDraftWallGesture(
+  state: BuildState | undefined, previous: PlacedWall, wall: PlacedWall, connected: boolean,
+): boolean {
+  if (!validEditedWall(wall)) return false;
+  if (!connected) return true;
+  if (!state) return false;
+  const joined = connectedWallEdit(state.walls, previous, wall, true);
+  return joined !== null && joined.every(validEditedWall) &&
+    followDraftCeilingEdges(state.ceilings, previous, wall) !== null;
+}
+
+const CONNECTED_GESTURE_BLOCKED =
+  "Connected edit blocked: junction, wall size or opening conflict. Turn Junctions OFF to edit independently.";
+
 export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ray: THREE.Ray,
   state?: BuildState, controllerPosition?: PlanPoint, options: WallSnapOptions = {}, connected=false, dragGain=1, controllerY?:number) {
   const gain=Number.isFinite(dragGain)?Math.max(.25,Math.min(5,dragGain)):1;
@@ -377,7 +397,8 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
       ? gesture.handleOriginY!+(controllerY-gesture.handleControllerY)*gain
       : verticalHandleY(ray,gesture.anchor);
     if(currentY===null||gesture.handleOriginY===undefined||!Number.isFinite(currentY))return null;
-    const heightM=Math.round((gesture.previous.heightM+currentY-gesture.handleOriginY)*100)/100;
+    const heightDelta=(currentY-gesture.handleOriginY)*(controllerY!==undefined&&gesture.handleControllerY!==undefined?1:gain);
+    const heightM=Math.round((gesture.previous.heightM+heightDelta)*100)/100;
     if(Math.abs(heightM-gesture.previous.heightM)<.009)return null;
     const next={...gesture.previous,heightM};
     const valid=heightM>=.1&&heightM<=20&&(gesture.kind==="wall"?validEditedWall({...gesture.previous,heightM}):validCeiling(next.start,next.end));
@@ -389,7 +410,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
   const handleHit=gesture.handleY===undefined?null:ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-gesture.handleY),new THREE.Vector3());
   if(gesture.handleAxis==="rotate"&&"previous" in gesture&&gesture.kind==="wall"){
     const centre=gesture.anchor;
-    const point=gesture.fromController&&controllerPosition?[gesture.from[0]+(controllerPosition[0]-gesture.fromController[0])*gain,gesture.from[1]+(controllerPosition[1]-gesture.fromController[1])*gain]:handleHit?[handleHit.x,handleHit.z]:null;
+    const point=gesture.fromController&&controllerPosition?[gesture.from[0]+(controllerPosition[0]-gesture.fromController[0])*gain,gesture.from[1]+(controllerPosition[1]-gesture.fromController[1])*gain]:handleHit?scaledDraftPointer(gesture.from,[handleHit.x,handleHit.z],gain):null;
     if(!point)return null;
     const delta=Math.atan2(point[1]-centre[1],point[0]-centre[0])-Math.atan2(gesture.from[1]-centre[1],gesture.from[0]-centre[0]);
     const old=Math.atan2(gesture.previous.end[1]-gesture.previous.start[1],gesture.previous.end[0]-gesture.previous.start[0])*180/Math.PI;
@@ -398,14 +419,18 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
     const wall=rotateDraftWallTo(gesture.previous,angle,"centre");
     if(!wall)return null;
     const action:BuildAction={kind:"adjust",previous:gesture.previous,wall,...(connected?{connected:true,allowTJunctions:true}:{})};
-    return {action,aim:{hit:null,valid:true,line:[new THREE.Vector3(wall.start[0],wall.heightM,wall.start[1]),new THREE.Vector3(wall.end[0],wall.heightM,wall.end[1])],hint:"Rotation · "+angle+"°"} as Aim};
+    const valid=validDraftWallGesture(state,gesture.previous,wall,connected);
+    const line=[new THREE.Vector3(wall.start[0],wall.heightM,wall.start[1]),
+      new THREE.Vector3(wall.end[0],wall.heightM,wall.end[1])];
+    const hint=valid?"Rotation · "+angle+"°":connected?CONNECTED_GESTURE_BLOCKED:"Rotation is invalid.";
+    return {action:valid?action:null,aim:{hit:null,valid,line,hint} as Aim};
   }
   // With Quest controllers, manipulation should follow the hand in X/Z, not
   // require aiming at an imaginary ground plane throughout the drag.
   const current = "previous" in gesture && gesture.fromController && controllerPosition
     ? snappedPoint([gesture.from[0] + (controllerPosition[0] - gesture.fromController[0])*gain,
         gesture.from[1] + (controllerPosition[1] - gesture.fromController[1])*gain])
-    : handleHit ? snappedPoint([handleHit.x,handleHit.z]) : gesture.handleY!==undefined ? null : planPoint(ray);
+    : handleHit ? snappedPoint("previous" in gesture?scaledDraftPointer(gesture.from,[handleHit.x,handleHit.z],gain):[handleHit.x,handleHit.z]) : gesture.handleY!==undefined ? null : (()=>{const p=planPoint(ray);return p&&"previous" in gesture?snappedPoint(scaledDraftPointer(gesture.from,p,gain)):p;})();
   if (!current) return null;
   const floor = ray.intersectPlane(PLAN, new THREE.Vector3());
   const aligned = gesture.mode === "wall" && !("previous" in gesture) && state && floor
@@ -452,8 +477,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
       ? { ...previous, start: target, end: anchor }
       : draftShape(previous, mode, from, mode === "stretch" ? target : to, anchor);
     if (!shape) return null;
-    const connectedWalls=connected&&state?connectedWallEdit(state.walls,previous,shape,true):null;
-    valid = validEditedWall(shape)&&(!connected||(connectedWalls!==null&&connectedWalls.every(validEditedWall)&&state!==undefined&&followDraftCeilingEdges(state.ceilings,previous,shape)!==null));
+    valid = validDraftWallGesture(state,previous,shape,connected);
     line = [new THREE.Vector3(shape.start[0], shape.heightM, shape.start[1]),
       new THREE.Vector3(shape.end[0], shape.heightM, shape.end[1])];
     action = { kind: "adjust", previous, wall: shape, ...(connected ? {connected:true,allowTJunctions:true} : {}) };
@@ -471,7 +495,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
     line.push(line[0]);
     action = { kind: "adjust-ceiling", previous, ceiling: shape };
   }
-  const hint = !valid ? connected&&"previous" in gesture&&gesture.kind==="wall" ? "Connected edit blocked: junction, wall size or opening conflict. Turn Junctions OFF to edit independently." : "Size is invalid or an opening would no longer fit."
+  const hint = !valid ? connected&&"previous" in gesture&&gesture.kind==="wall" ? CONNECTED_GESTURE_BLOCKED : "Size is invalid or an opening would no longer fit."
     : gesture.mode === "opening-move" ?
       "Release to slide draft opening along its host wall."
     : gesture.mode === "wall" && !("previous" in gesture)
@@ -488,7 +512,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
 function openingHost(walls: PlacedWall[], ray: THREE.Ray, floor: THREE.Vector3 | null,options:WallSnapOptions={}) {
   if(options.magnetic===true){
     const targets=walls.map(w=>({key:"draft:"+w.proposalId,id:w.proposalId,kind:"draft" as const,start:w.start,end:w.end,heightM:w.heightM,halfThickness:wallAssembly(w.assembly).thicknessMm/2000}));
-    const aim=chooseWallAim(ray,targets,options.preferredDraftId?"draft:"+options.preferredDraftId:null,true);
+    const aim=chooseWallAim(ray,targets,options.preferredDraftId?"draft:"+options.preferredDraftId:null,true,options.magneticDistanceM);
     const wall=aim&&walls.find(w=>w.proposalId===aim.target.id);
     if(aim&&wall)return {wall,point:aim.point,distance:aim.distance*aim.distance};
   }
@@ -773,30 +797,30 @@ export function createBuildOverlay(scene: THREE.Scene) {
     context.setTransform(scale[0],0,0,scale[1],0,0);
     context.textAlign="left";context.textBaseline="alphabetic";context.globalAlpha=1;
     context.globalCompositeOperation="source-over";
-    context.fillStyle = "#13242c";
+    context.fillStyle = "#171a20";
     if(layout.radial){context.beginPath();context.arc(layout.width/2,layout.height/2,layout.width/2-2,0,Math.PI*2);context.fill();}
     // Transparent gaps expose the building between individual physical keys.
-    else {context.fillStyle="#18232c";context.fillRect(0,0,layout.width,layout.height);}
+    else {context.fillStyle="#20242c";context.fillRect(0,0,layout.width,layout.height);}
     context.font = "bold 33px sans-serif";
-    context.fillStyle = "#f0fbfc";
+    context.fillStyle = "#f5f7fa";
     if(layout.radial){/* title is rendered in the centre below */}
     else context.fillText(layout.title, 20, 45, layout.width - 40);
     if (layout.subtitle) {
-      context.fillStyle = "#ceeceb";
+      context.fillStyle = "#d4deec";
       context.font = "bold 27px sans-serif";
       context.textAlign = "center";
       context.fillText(layout.subtitle, layout.width / 2, 105, 560);
       context.textAlign = "left";
     }
     for (const section of layout.sections ?? []) {
-      context.fillStyle = "#96e6dd";
+      context.fillStyle = "#a6c5eb";
       context.font = "bold 24px sans-serif";
       context.fillText(section.label, 20, section.y, layout.width - 40);
     }
     if (layout.helpLines) {
       context.font = "bold 27px sans-serif";
       layout.helpLines.forEach((line,index) => {
-        context.fillStyle = index%2===0 ? "#f0fbfc" : "#b9d5d8";
+        context.fillStyle = index%2===0 ? "#f5f7fa" : "#b6c1d0";
         context.fillText(line, 28, 95+index*44, layout.width-56);
       });
     }
@@ -807,33 +831,33 @@ export function createBuildOverlay(scene: THREE.Scene) {
         const active=i===hover&&!button.disabled;
         context.beginPath();context.arc(cx,cy,outer,angle-half,angle+half);
         context.arc(cx,cy,inner,angle+half,angle-half,true);context.closePath();
-        context.fillStyle=button.disabled?"#203039":active?"#69dbca":"#355463";context.fill();
-        context.strokeStyle="#13242c";context.lineWidth=3;context.stroke();
-        context.font="bold 32px sans-serif";context.fillStyle=active?"#102421":button.disabled?"#8d9aa0":"#fff";context.textAlign="center";context.textBaseline="middle";
+        context.fillStyle=button.disabled?"#292d35":active?"#9dbce4":"#353f50";context.fill();
+        context.strokeStyle="#171a20";context.lineWidth=3;context.stroke();
+        context.font="bold 32px sans-serif";context.fillStyle=active?"#111924":button.disabled?"#a0a9b6":"#fff";context.textAlign="center";context.textBaseline="middle";
         context.fillText(button.label,cx+Math.cos(angle)*218,cy+Math.sin(angle)*218,162);
       }
-      context.beginPath();context.arc(cx,cy,inner-5,0,Math.PI*2);context.fillStyle=hover===8?"#69dbca":"#142a34";context.fill();
-      context.fillStyle=hover===8?"#102421":"#fff";context.font="bold 27px sans-serif";context.fillText("Close",cx,cy-12,140);
+      context.beginPath();context.arc(cx,cy,inner-5,0,Math.PI*2);context.fillStyle=hover===8?"#9dbce4":"#242b36";context.fill();
+      context.fillStyle=hover===8?"#111924":"#fff";context.font="bold 27px sans-serif";context.fillText("Close",cx,cy-12,140);
       context.font="18px sans-serif";context.fillText("Grip / trigger",cx,cy+22,150);
       context.textAlign="left";context.textBaseline="alphabetic";
       texture.needsUpdate=true;drawn=key;return true;
     }
     for (const [index, button] of layout.buttons.entries()) {
       const highlight = !button.disabled&&(index===hover||button.active);
-      context.fillStyle=button.disabled?"#303943":highlight?"#346e68":"#354651";
+      context.fillStyle=button.disabled?"#30343c":highlight?"#355478":"#343b47";
       context.fillRect(button.x,button.y,button.w,button.h);
-      if(highlight){context.strokeStyle="#b6e2d8";context.lineWidth=3;context.strokeRect(button.x+2,button.y+2,button.w-4,button.h-4);}
+      if(highlight){context.strokeStyle="#abc8ed";context.lineWidth=3;context.strokeRect(button.x+2,button.y+2,button.w-4,button.h-4);}
       if(button.swatch!==undefined){context.fillStyle="#"+button.swatch.toString(16).padStart(6,"0");context.fillRect(button.x+10,button.y+(button.h-30)/2,29,30);}
       const middle = button.y + button.h / 2;
       // Colour samples are physical swatches, separate from the text atlas.
-      context.fillStyle = button.disabled ? "#a1aeb4" : "#fff";
+      context.fillStyle = button.disabled ? "#a7b0bd" : "#fff";
       context.font = "bold 28px sans-serif";
       context.textAlign = "center";
       const inset = button.swatch === undefined ? 0 : 38;
       context.fillText(button.label, button.x + (button.w + inset) * 0.5, middle + 9, button.w - 18 - inset);
       context.textAlign = "left";
     }
-    context.fillStyle = "#edf9fc";
+    context.fillStyle = "#e4eaf2";
     context.font = "27px sans-serif";
     if(layout.radial){context.textAlign="center";context.fillText(layout.note,layout.width/2,layout.height-33,240);context.textAlign="left";}
     else context.fillText(layout.note, 20, layout.height - 23, layout.width - 40);

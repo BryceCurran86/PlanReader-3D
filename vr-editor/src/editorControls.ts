@@ -1,7 +1,7 @@
 import type { FootprintProjection } from "./footprintResize.ts";
 
 export type ControlMode = "inspect" | "draw" | "place" | "resize" | "wall-move" | "teleport";
-export type HistoryTarget = "draw" | "place" | "resize" | "wall-move" | "source";
+export type HistoryTarget = "draw" | "place" | "resize" | "wall-move" | "source" | "slab" | "starter";
 export type HistoryAction = "undo" | "redo";
 
 export function activeControl(enabled: {

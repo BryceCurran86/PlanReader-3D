@@ -1,3 +1,5 @@
+import {SLAB_FINISHES} from "./independentSlabs.ts";
+import type {IndependentSlab,SlabKind,SlabAdjustment,SlabFinish} from "./independentSlabs.ts";
 import type {FenceSettings,FenceStyle} from "./siteFence.ts";
 import { activeStart, BUILD_TOOLS } from "./buildPlacement.ts";
 import {wallAngleDegrees} from "./buildPlacement.ts";
@@ -27,6 +29,9 @@ export type ItemAction =
   | {kind:"edit-cabinet";id:string;patch:Partial<import("./itemPlacement.ts").CabinetOptions>}
   | { kind: "choose"; itemId: string }
   | { kind:"apply-finish";itemId:string;hit:ItemHit;replaceId?:string }
+  | {kind:"batch-wall-paint";itemId:string;hits:ItemHit[]}
+  | {kind:"restore-surface";hit:ItemHit}
+  | {kind:"restore-fixture";id:string}
   | {kind:"edit-fixture";id:string;edit:FixtureEdit;move?:{from:Vector;to:[number,number]};transform?:{size?:import("./itemPlacement.ts").FixtureSize;rotationDeg?:number}}
   | {kind:"remove-context-item";id:string}
   | { kind: "undo" | "redo" | "done" | "rotate" };
@@ -37,7 +42,7 @@ export type MenuAction =
   | {area:"cabinet-page";page:CabinetPage}
   | {area:"opening-component";frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted";hardware?:DoorHardwareFinish}
   | {area:"roof-edit";roof?:ShellSettings["roof"];pitch?:number;field?:"overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM";delta?:number;material?:RoofMaterial;color?:number}
-  | {area:"context-edit";action:"wall"|"opening"|"move"|"stretch"|"slab"|"remove"|"install-door"|"install-window"|"split-wall"}
+  | {area:"context-edit";action:"wall"|"opening"|"move"|"stretch"|"slab"|"remove"|"install-door"|"install-window"|"split-wall"|"restore-surface"}
   | {area:"finish";action:"group"|"page"|"apply"|"back"|"close"|"hardware";group?:CatalogueGroup;step?:number;itemId?:string;hardware?:DoorHardwareFinish}
   | { area: "build"; action: BuildAction }
   | { area: "items"; action: ItemAction }
@@ -46,12 +51,18 @@ export type MenuAction =
   | { area: "footprint"; reset?: boolean }
   | {area:"footprint-size";axis:"x"|"z";delta:number}
   | {area:"slab";mm?:number}
+  | {area:"independent-slab";action:"add";kind:SlabKind}
+  | {area:"independent-slab";action:"adjust";field:SlabAdjustment;delta:number}
+  | {area:"independent-slab";action:"finish";finish:SlabFinish}
+  | {area:"independent-slab";action:"remove"|"handles"}
   | {area:"fence";style?:FenceStyle;heightM?:number;color?:string;close?:boolean}
+  | { area: "starter-object-reset"; id: string }
+  | { area: "starter-reset"; action: "ask" | "cancel" | "confirm" }
   | { area: "history"; action: HistoryAction }
   | { area: "level"; id: string }
   | { area: "done" }
   | { area: "quest"; action: "grid" | "axis" | "nudge-size" | "pin" | "recenter" | "help" | "back" |
-      "drag-gain" | "object-grid" | "compact" | "next-stage" | "next-floor" | "openings" | "next-opening" |
+      "drag-gain" | "object-grid" | "magnet-distance" | "compact" | "next-stage" | "next-floor" | "openings" | "next-opening" |
       "teleport" | "save" | "review" | "overview" | "elevated-view" | "walk-speed" | "multi-select" | "magnetic" | "clear-group" | "budget" | "budget-baseline" | "budget-clear" | "budget-page" | "wall-profiles" | "dimensions" | "layers" | "reset-layers" | "more-tools" | "hide-tools" | "ghost" | "lighting-night" | "lighting-on" | "all-dimensions" | "environment" | "home" | "quality" }
   | {area:"layer";layer:ConstructionLayer}
   | {area:"lining";action:"board"|"inspect"}
@@ -74,10 +85,14 @@ export type MenuLayout = { title: string; width: number; height: number;
 export type NumericDraftField = "angle" | "length" | "height" | "x" | "z" |
   "opening-offset" | "opening-width" | "opening-height" | "opening-sill";
 export type QuestMenuState = {
+  canResetStarter?: boolean;
+  confirmStarterReset?: boolean;
+  restoreStarterObjectId?: string;
+  canRestoreOriginalFixture?: boolean;
   cabinetPage?:CabinetPage;
   shellSettings?:ShellSettings;
   fenceTools?:boolean;fence?:FenceSettings;hasSite?:boolean;
-  simpleHome?:boolean;outdoor?:boolean;quality?:"performance"|"balanced"|"high";finishContext?:FinishContext|null;finishGroup?:CatalogueGroup|null;finishPage?:number;activeFinishId?:string;hoverContext?:boolean;slabMm?:number;slabTools?:boolean;
+  simpleHome?:boolean;outdoor?:boolean;quality?:"performance"|"balanced"|"high";finishContext?:FinishContext|null;finishGroup?:CatalogueGroup|null;finishPage?:number;activeFinishId?:string;hoverContext?:boolean;slabMm?:number;slabTools?:boolean;selectedSlab?:IndependentSlab;canAddSlab?:boolean;
   rotationPivot?:WallRotationPivot; connectedRotation?:boolean; angleTools?:boolean; feedback?:string;
   selectedWall: PlacedWall | null; gridM: 0.05 | 0.1 | 0.25;
   axis: WallAxis; nudgeM: 0.05 | 0.1 | 0.25;
@@ -85,7 +100,7 @@ export type QuestMenuState = {
   compact?: boolean; openingTools?: boolean; openingIndex?: number;
   canTeleport?:boolean; teleport?:boolean; overview?:boolean;
   elevatedView?:boolean; walkSpeed?:number; dragGain?:number; objectGrid?:number; ghost?:boolean; night?:boolean; previewLights?:boolean;
-  multiSelect?:boolean; selectedCount?:number; magnetic?:boolean;
+  multiSelect?:boolean; selectedCount?:number; magnetic?:boolean; magnetDistance?:number;
   wallProfilesOpen?:boolean; nextWallAssembly?:WallAssembly; dimensions?:boolean; allDimensions?:boolean;
   layers?:LayerOverrides; layersOpen?:boolean; radial?:boolean;
   liningBoard?:LiningBoard; liningHidden?:boolean;
@@ -131,6 +146,11 @@ export function buildMenuLayout(
   const items = (action: ItemAction): MenuAction => ({ area: "items", action });
   const questAction = (action: Extract<MenuAction, {area:"quest"}>["action"]): MenuAction =>
     ({ area: "quest", action });
+  if(quest?.confirmStarterReset){
+    add("Cancel",24,100,440,70,{area:"starter-reset",action:"cancel"});
+    add("Restore starter house",484,100,440,70,{area:"starter-reset",action:"confirm"},{disabled:!quest.canResetStarter});
+    return {buttons,title:"Restore the starter house?",width:936,height:245,note:"This resets the local house, finishes and site. Undo brings back your design."};
+  }
   if(quest?.finishContext){
     const c=quest.finishContext,group=quest.finishGroup;
     if(c.component?.id.startsWith("opening-component:")){
@@ -181,18 +201,27 @@ export function buildMenuLayout(
       }else{
         edit("White front",{frontColor:0xeeeae0},0);edit("Oak tone front",{frontColor:0xad8965},1);edit("Black hardware",{handleColor:0x252525},2);edit("Brass hardware",{handleColor:0xb99b63},3);edit("White benchtop",{topColor:0xf0ece2},4);edit("Dark benchtop",{topColor:0x424447},5);y=342;
       }
+      if(page==="home"&&quest.canRestoreOriginalFixture){
+        add("Return fitting to original",24,y,440,68,items({kind:"restore-fixture",id}));
+        y+=76;
+      }
       if(page!=="home")add("Back to cabinet",24,y,440,68,{area:"cabinet-page",page:"home"});
       add("Close",484,y,440,68,{area:"finish",action:"close"});
-      return {buttons,title:contextTitle(c)+" · "+page,width:936,height:444,note:"Edit only this cabinet. Resize is checked against walls and fittings."};
+      return {buttons,title:contextTitle(c)+" · "+page,width:936,height:y+102,note:"Edit only this cabinet. Resize is checked against walls and fittings."};
     }
-    const groups=contextGroups(c);
+    const groups=quest.multiSelect&&c.hit.target==="wall"?contextGroups(c).filter(g=>g==="paint"):contextGroups(c);
     const page=Math.max(0,quest.finishPage??0);
     const target=localContextTarget(c),localWall=target&&build.walls.find(w=>w.proposalId===target.id&&w.levelId===levelId),localCeiling=target&&build.ceilings.find(w=>w.proposalId===target.id&&w.levelId===levelId);
     const editRows:{label:string;action:MenuAction}[]=[];
+    if(!c.entry&&!c.component&&quest.restoreStarterObjectId===target?.id&&quest.restoreStarterObjectId){
+      editRows.push({label:"Return to original geometry",action:{area:"starter-object-reset",id:quest.restoreStarterObjectId}});
+    }
+    if(!c.entry&&!c.component&&(localWall||localCeiling||c.hit.hostId?.startsWith("draft-floor:")||c.hit.hostId?.startsWith("draft-room-floor:")))editRows.push({label:"Return to original finishes",action:{area:"context-edit",action:"restore-surface"}});
     if(target?.kind==="wall"&&localWall)editRows.push({label:"Edit geometry · move / size",action:{area:"context-edit",action:"wall"}},{label:"Install door",action:{area:"context-edit",action:"install-door"}},{label:"Install window",action:{area:"context-edit",action:"install-window"}},{label:"Split at selected point",action:{area:"context-edit",action:"split-wall"}});
     if(target?.kind==="opening"&&localWall?.openings.some(o=>o.openingId===target.openingId))editRows.push({label:"Edit frame / opening",action:{area:"context-edit",action:"opening"}});
     if(target?.kind==="ceiling"&&localCeiling)editRows.push({label:"Move ceiling",action:{area:"context-edit",action:"move"}},{label:"Stretch ceiling",action:{area:"context-edit",action:"stretch"}});
     if(c.hit.hostId?.startsWith("draft-floor:"))editRows.push({label:"Concrete slab",action:{area:"context-edit",action:"slab"}});
+    if(c.entry&&quest.canRestoreOriginalFixture)editRows.push({label:"Return fitting to original",action:items({kind:"restore-fixture",id:c.entry.id})});
     if(c.entry)editRows.push({label:"Remove selection…",action:{area:"context-edit",action:"remove"}});
     function contextRows(y:number){editRows.forEach((e,i)=>add(e.label,24+(i%2)*460,y+Math.floor(i/2)*78,440,68,e.action));return editRows.length?Math.ceil(editRows.length/2)*78:0;}
     if(group){
@@ -205,7 +234,7 @@ export function buildMenuLayout(
       const editing=!!c.entry&&canEditFloorFixture(c.entry);
       if(editing){const actions:[string,FixtureEdit][]=[["Rotate 90°","rotate"],["X −100","left"],["X +100","right"],["Z −100","forward"],["Z +100","back"],["Duplicate","duplicate"]];actions.forEach(([label,edit],i)=>add(label,24+i*150,438,142,64,items({kind:"edit-fixture",id:c.entry!.id,edit})));}
       const height=editing?560:476;const extra=contextRows(height-28);
-      return {buttons,title:contextTitle(c)+" · "+finishGroupLabel(group)+" "+(p+1)+"/"+(max+1),width:936,height:height+extra,note:editing?"Change finish or edit this fitting · movement in mm, local design.":"Choose a finish to apply directly to the selected item or face."};
+      return {buttons,title:(quest.multiSelect&&c.hit.target==="wall"?`Paint ${quest.selectedCount??0} selected walls`:contextTitle(c))+" · "+finishGroupLabel(group)+" "+(p+1)+"/"+(max+1),width:936,height:height+extra,note:editing?"Change finish or edit this fitting · movement in mm, local design.":"Choose a finish to apply directly to the selected item or face."};
     }
     const max=Math.max(0,Math.ceil(groups.length/8)-1),p=Math.min(page,max);
     groups.slice(p*8,p*8+8).forEach((g,i)=>add(finishGroupLabel(g),24+(i%2)*460,86+Math.floor(i/2)*74,440,64,{area:"finish",action:"group",group:g}));
@@ -232,11 +261,26 @@ export function buildMenuLayout(
     return {buttons,title:"PROPERTY FENCE · "+Math.round(f.heightM*1000)+" mm",width:936,height:620,note:quest.hasSite?"Visual boundary only · choose material, height and colour.":"Create a manual site boundary in desktop property settings first."};
   }
   if(quest?.slabTools){
+    const addHistoryButtons = (y: number) => {
+      add("Undo",24,y,440,62,{area:"history",action:"undo"},{disabled:!interaction?.canUndo});
+      add("Redo",484,y,440,62,{area:"history",action:"redo"},{disabled:!interaction?.canRedo});
+    };
+    const selected=quest.selectedSlab;
+    if(selected){
+      const rows:[string,SlabAdjustment,number][]=[["Width −250", "widthM",-.25],["Width +250","widthM",.25],["Depth −250","depthM",-.25],["Depth +250","depthM",.25],["Thickness −25","thicknessMm",-25],["Thickness +25","thicknessMm",25],["X −250","x",-.25],["X +250","x",.25],["Z −250","z",-.25],["Z +250","z",.25]];
+      rows.forEach(([label,field,delta],i)=>add(label,24+i%2*460,88+Math.floor(i/2)*70,440,62,{area:"independent-slab",action:"adjust",field,delta}));
+      add("Drag handles",24,448,440,66,{area:"independent-slab",action:"handles"});add(quest.deleteArmed?"Confirm remove":"Remove slab…",484,448,440,66,{area:"independent-slab",action:"remove"});
+      SLAB_FINISHES.forEach((finish,i)=>add(finish,24+i%2*460,526+Math.floor(i/2)*70,440,62,{area:"independent-slab",action:"finish",finish},{active:(selected.finish??"plain")===finish}));
+      addHistoryButtons(666);
+      return {buttons,title:selected.kind.toUpperCase()+" SLAB · "+selected.widthM.toFixed(2)+" × "+selected.depthM.toFixed(2)+" m · "+selected.thicknessMm+" mm",width:936,height:754,note:"Changes in mm · illustrative finish, local design only."};
+    }
     const mm=quest.slabMm??0;
     add(mm?"Concrete slab · "+mm+" mm":"Add 100 mm concrete slab",24,88,900,74,{area:"slab",mm:mm||100},{active:!!mm});
     add("−25 mm",24,174,440,74,{area:"slab",mm:Math.max(50,mm-25)},{disabled:mm<=50});add("+25 mm",484,174,440,74,{area:"slab",mm:Math.min(600,mm+25)},{disabled:!mm||mm>=600});
     add("Remove slab",24,260,440,74,{area:"slab",mm:0},{disabled:!mm});add("Back",484,260,440,74,{area:"slab"});
-    return {buttons,title:"CONCRETE SLAB",width:936,height:406,note:"Slab follows the closed local perimeter. Nominal thickness only; no engineering specification."};
+    (["house","garage","driveway","alfresco"] as const).forEach((kind,i)=>add("Add "+kind+" slab",24+i%2*460,346+Math.floor(i/2)*74,440,66,{area:"independent-slab",action:"add",kind},{disabled:!quest.canAddSlab}));
+    addHistoryButtons(494);
+    return {buttons,title:"CONCRETE SLABS",width:936,height:582,note:"Shell slab or independent 3 × 3 m slabs. Nominal design only."};
   }
   if(footprint.enabled&&quest){
     add("Width −500 mm",24,88,440,74,{area:"footprint-size",axis:"x",delta:-.5});add("Width +500 mm",484,88,440,74,{area:"footprint-size",axis:"x",delta:.5});
@@ -255,6 +299,8 @@ export function buildMenuLayout(
       {label:"More tools",action:questAction("more-tools")},
       {label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")},
       {label:"Object snap: "+(quest.objectGrid===0?"off":Math.round((quest.objectGrid??.01)*1000)+"mm"),action:questAction("object-grid")},
+      ...(quest.restoreStarterObjectId&&quest.restoreStarterObjectId===quest.selectedWall?.proposalId?[{label:"Return to original geometry",
+        action:{area:"starter-object-reset",id:quest.restoreStarterObjectId} as const}]:[]),
     ]:[
       {label:"Build / edit",action:questAction("more-tools")},
       {label:"Materials & fixtures",action:browse({kind:"groups"})},
@@ -264,6 +310,7 @@ export function buildMenuLayout(
       {label:"Budget",action:questAction("budget")},
       {label:"Resize footprint",action:{area:"footprint"},disabled:!footprint.available},
       {label:quest.slabMm?"Concrete slab · "+quest.slabMm+" mm":"Concrete slabs",action:{area:"slab"}},
+      ...(quest.canResetStarter?[{label:"Reset starter house…",action:{area:"starter-reset",action:"ask"} as const}]:[]),
     ];
     entries.forEach((e,i)=>add(e.label,24+(i%2)*460,88+Math.floor(i/2)*86,440,76,e.action,{disabled:e.disabled}));
     const footer=98+Math.ceil(entries.length/2)*86;
@@ -369,6 +416,7 @@ export function buildMenuLayout(
       ...(quest.budget?[{label:"Live budget",action:questAction("budget")}]:[]),
       {label:"Clear selection",action:questAction("clear-group"),disabled:!count},
       {label:"Magnetic "+(quest.magnetic===false?"off":"on"),action:questAction("magnetic")},
+      {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
       {label:"Step "+Math.round(quest.nudgeM*1000)+"mm",action:questAction("nudge-size")},
       ...(["left","right","forward","back"] as const).map(direction=>({label:"Nudge "+direction,action:edit("nudge",direction),disabled:!count})),
       {label:"Rotate group 90°",action:edit("rotate"),disabled:!count},
@@ -564,6 +612,7 @@ export function buildMenuLayout(
       ...(quest.budget?[{label:"Live budget",action:questAction("budget")}]:[]),
       {label:"Multi-select",action:questAction("multi-select"),disabled:!hasWall||footprint.enabled||footprint.changed},
       {label:"Magnetic "+(quest.magnetic===false?"off":"on"),action:questAction("magnetic")},
+      {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
       {label:"Items",action:browse({kind:"groups"})},
       {label:"Next stage",action:questAction("next-stage")},
       {label:"Next level",action:questAction("next-floor")},

@@ -6,7 +6,7 @@ import { catalogueGroupLabel, getCatalogueItem } from "./itemCatalogue.ts";
 import type { CatalogueItem, ItemTarget, TimberVisual } from "./itemCatalogue.ts";
 import { openingFits, planLength, validWallLength } from "./buildPlacement.ts";
 import { projectOnWall } from "./buildPlacement.ts";
-import type { CeilingDraft, WallVisual } from "./buildPlacement.ts";
+import type { CeilingDraft, PlanPoint, WallVisual } from "./buildPlacement.ts";
 import { roofEdgeFits, roofEdges } from "./roofComponents.ts";
 import type { SceneManifest } from "./types.ts";
 
@@ -177,6 +177,45 @@ export function placeItem(
   }
   if (items.length >= 300) return draft;
   return checkpoint(draft, [...items, entry]);
+}
+
+/** Batch paint is all-or-nothing, with one undo entry and no intermediate
+ * states. Both face identity and existing unrelated finishes are retained. */
+export function applyWallPaintBatch(draft:ItemDraft,sourceKey:string,itemId:string,hits:readonly {id:string;hit:ItemHit}[],accept:(items:PlacedItem[],changedIds:string[])=>boolean):ItemDraft{
+ const item=getCatalogueItem(itemId);
+ if(draft.sourceKey!==sourceKey||item?.group!=="paint"||item.visual.kind!=="surface"||!hits.length)return draft;
+ const seen=new Set<string>(),changedIds:string[]=[];
+ let next=draft;
+ for(const {id,hit} of hits){
+  if(hit.target!=="wall"||!hit.hostId.startsWith("draft-wall:"))return draft;
+  const slot=JSON.stringify([hit.hostId,hit.side]);
+  if(seen.has(slot))return draft;
+  seen.add(slot);
+  const existing=next.items.find(p=>p.hostId===hit.hostId&&p.side===hit.side&&getCatalogueItem(p.itemId)?.group==="paint");
+  if(existing?.itemId===itemId)continue;
+  const applied=placeItem(next,sourceKey,id,itemId,hit,0);
+  if(applied===next)return draft;
+  next=applied;changedIds.push(id);
+ }
+ return changedIds.length&&accept(next.items,changedIds)?checkpoint(draft,next.items):draft;
+}
+
+/** Restore the original surface choices for exactly one host face. This does
+ * not remove fixtures, trim, or other finishes on the opposite wall face. */
+export function restoreSurfaceFinishes(draft:ItemDraft,baseline:ItemDraft,hit:ItemHit,accept:(items:PlacedItem[],restoredIds:string[])=>boolean):ItemDraft{
+ if(draft.sourceKey!==baseline.sourceKey)return draft;
+ const matches=(p:PlacedItem)=>{
+  if(p.hostId!==hit.hostId||p.target!==hit.target)return false;
+  const item=getCatalogueItem(p.itemId);
+  if(!item||item.visual.kind!=="surface")return false;
+  return (hit.target!=="wall"&&hit.target!=="opening")||p.side===hit.side;
+ };
+ const originals=baseline.items.filter(matches);
+ const current=draft.items.filter(matches);
+ if(JSON.stringify(current)===JSON.stringify(originals))return draft;
+ const items=[...draft.items.filter(p=>!matches(p)),...originals];
+ if(new Set(items.map(p=>p.id)).size!==items.length||items.length>300||!accept(items,originals.map(p=>p.id)))return draft;
+ return checkpoint(draft,items);
 }
 
 /** Replace only the selected placed fixture colourway, preserving position,
@@ -402,14 +441,54 @@ function crossesRect(wall:WallVisual,r:FixtureRect){
  }
  return true;
 }
+function localFixtureFloor(entry:PlacedItem,sourceKey:string,walls:readonly WallVisual[]){
+ const level=entry.hostId.slice("draft-floor:".length),peers=walls.filter(w=>w.levelId===level&&w.scopeKey===sourceKey);
+ const external=peers.filter(w=>profileDetails(w.assembly).role==="external");
+ const ring=localOutline((external.length?external:peers) as import("./buildPlacement.ts").PlacedWall[]);
+ return {peers,ring};
+}
+
+function floorFixtureClearance(draft:ItemDraft,next:PlacedItem,peers:readonly WallVisual[],
+ floor:PlanPoint[],ignoreId:string|null):string|null{
+ const r=fixtureRect(next);
+ if(!r)return "Fitting dimensions unavailable.";
+ for(const x of [r.left,r.right])for(const z of [r.front,r.back])if(!pointInsideLocalFloor([x,next.point[1],z],floor))return "Fitting would extend outside the local floor.";
+ if(peers.some(w=>crossesRect(w,r)))return "Fitting would cross a wall.";
+ for(const entry of draft.items){
+  if(entry.id===ignoreId||entry.hostId!==next.hostId)continue;
+  const other=fixtureRect(entry);
+  if(other&&r.left<other.right-.001&&r.right>other.left+.001&&r.front<other.back-.001&&r.back>other.front+.001)return "Fitting would overlap another floor-mounted fitting.";
+ }
+ return null;
+}
+
+export function originalLocalFixture(draft:ItemDraft,baseline:ItemDraft,id:string):PlacedItem|null{
+ if(draft.sourceKey!==baseline.sourceKey)return null;
+ const current=draft.items.find(item=>item.id===id),original=baseline.items.find(item=>item.id===id);
+ return current&&original&&current!==original&&current.hostId===original.hostId&&
+   canEditFloorFixture(current)&&canEditFloorFixture(original)&&
+   JSON.stringify(current)!==JSON.stringify(original)?original:null;
+}
+
+export function restoreLocalFloorFixture(
+ draft:ItemDraft,baseline:ItemDraft,id:string,walls:readonly WallVisual[],
+):{draft:ItemDraft;reason:string}{
+ const original=originalLocalFixture(draft,baseline,id);
+ if(!original)return {draft,reason:"No original fitting is available for this selection."};
+ const {peers,ring}=localFixtureFloor(original,draft.sourceKey,walls);
+ if(!ring)return {draft,reason:"Close the local floor outline first."};
+ const clearance=floorFixtureClearance(draft,original,peers,ring.points,id);
+ if(clearance)return {draft,reason:clearance};
+ return {draft:checkpoint(draft,draft.items.map(item=>item.id===id?original:item)),
+  reason:"Original fitting restored. Undo brings back your edit."};
+}
+
 export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string,action:FixtureEdit,walls:readonly WallVisual[],newId?:string,move?:{from:Vector;to:[number,number]},transform?:{size?:FixtureSize;rotationDeg?:number}):{draft:ItemDraft;reason:string}{
  const reject=(reason:string)=>({draft,reason});
  const old=draft.items.find(p=>p.id===id);
  if(draft.sourceKey!==sourceKey||!old||!canEditFloorFixture(old))return reject("Select a floor-mounted fitting on an editable local floor.");
  if(!["rotate","left","right","forward","back","duplicate","move-to","transform"].includes(action))return reject("Unknown fitting edit.");
- const level=old.hostId.slice("draft-floor:".length),peers=walls.filter(w=>w.levelId===level&&w.scopeKey===sourceKey);
- const external=peers.filter(w=>profileDetails(w.assembly).role==="external");
- const ring=localOutline((external.length?external:peers) as import("./buildPlacement.ts").PlacedWall[]);
+ const {peers,ring}=localFixtureFloor(old,sourceKey,walls);
  if(!ring)return reject("Close the local floor outline first.");
  const rect=fixtureRect(old);if(!rect)return reject("Fitting dimensions unavailable.");
  const duplicate=action==="duplicate";
@@ -433,14 +512,8 @@ export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string
  else if(action==="back")next.point[2]+=.1;
  else next.point[0]+=rect.right-rect.left+.15;
  next.point=[Math.round(next.point[0]*1000)/1000,next.point[1],Math.round(next.point[2]*1000)/1000];
- const r=fixtureRect(next)!;
- for(const x of [r.left,r.right])for(const z of [r.front,r.back])if(!pointInsideLocalFloor([x,next.point[1],z],ring.points))return reject("Fitting would extend outside the local floor.");
- if(peers.some(w=>crossesRect(w,r)))return reject("Fitting would cross a wall.");
- for(const entry of draft.items){
-  if((!duplicate&&entry.id===id)||entry.hostId!==old.hostId)continue;
-  const other=fixtureRect(entry);
-  if(other&&r.left<other.right-.001&&r.right>other.left+.001&&r.front<other.back-.001&&r.back>other.front+.001)return reject("Fitting would overlap another floor-mounted fitting.");
- }
+ const clearance=floorFixtureClearance(draft,next,peers,ring.points,duplicate?null:id);
+ if(clearance)return reject(clearance);
  // Keep the original position in the list so worktop children remain bound
  // to their parent and continue to inherit the parent's transform.
  return {draft:checkpoint(draft,duplicate?[...draft.items,next]:draft.items.map(p=>p.id===id?next:p)),reason:action==="transform"?"Fitting dimensions or angle updated.":duplicate?"Fitting duplicated.":action==="rotate"?"Fitting rotated 90°.":action==="move-to"?"Fitting moved.":"Fitting moved 100 mm."};

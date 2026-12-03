@@ -18,9 +18,12 @@ import {captureAlternative,restoreAlternative} from "./vrDesignReview";
 import type {DesignAlternative} from "./vrDesignReview";
 import { ConstructionView, ConstructionLayerPanel, StandardsPanel } from "./ConstructionView";
 import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
-import {SLAB_KINDS,validSlab,slabArea,slabVolume} from "./independentSlabs";
-import type {IndependentSlab,SlabKind} from "./independentSlabs";
-const NO_SLABS:readonly IndependentSlab[]=[];
+import {SLAB_KINDS,SLAB_FINISHES,slabArea,slabVolume,addIndependentSlab} from "./independentSlabs";
+import type {IndependentSlab,SlabKind,SlabFinish} from "./independentSlabs";
+import { freshSlabHistory, recordSlabEdit, replaceSlab, stepSlabHistory } from "./slabHistory";
+import { restoreStarterGeometry, sameStarterDesign, starterResetDestination } from "./starterReset";
+import type { StarterDesign, StarterReset } from "./starterReset";
+import type { SlabHistory } from "./slabHistory";
 import {DEFAULT_FENCE,FENCE_STYLES,validSiteBounds,validFence,importSiteBoundary,siteArea,sitePerimeter} from "./siteFence";
 import type {FenceSettings,SiteBounds,FenceStyle} from "./siteFence";
 import type {LiningBoard} from "./constructionLiningVisual";
@@ -28,6 +31,8 @@ import type {LayerOverrides} from "./constructionLayers";
 import {itemLayerVisible,itemLayer} from "./constructionLayers";
 import { activeControl, EMPTY_RESIZE_HISTORY, historyShortcut, historyTarget, recordResize, stepResize } from "./editorControls";
 import type { ControlMode, HistoryAction, HistoryTarget, ResizeHistory } from "./editorControls";
+import { DEFAULT_GESTURE_SETTINGS, DRAG_GAINS } from "./editorGestureSettings";
+import { MAGNET_DISTANCES } from "./wallMagnet";
 import { FootprintTools } from "./FootprintTools";
 import {commitLocalFootprint} from "./localFootprintEdit";
 import { footprintBounds, footprintDepth, footprintWidth, originalPlacement, previewFootprint, sameFootprint, projectWall, projectCeiling } from "./footprintResize";
@@ -37,7 +42,7 @@ import { isRoughIn } from "./constructionStages";
 import type { ConstructionStage } from "./constructionStages";
 import { ItemCataloguePanel } from "./ItemCataloguePanel";
 import { getCatalogueItem, itemCanRotate } from "./itemCatalogue";
-import { currentItemPlacements, emptyItemDraft, itemGuide, placeItem, replaceItemFinish, editLocalFloorFixture, redoItem, removeItem, undoItem } from "./itemPlacement";
+import { applyWallPaintBatch, restoreSurfaceFinishes, originalLocalFixture, restoreLocalFloorFixture, currentItemPlacements, emptyItemDraft, itemGuide, placeItem, replaceItemFinish, editLocalFloorFixture, redoItem, removeItem, undoItem } from "./itemPlacement";
 import type { ItemDraft, ItemHit, PlacedItem } from "./itemPlacement";
 import type { ItemAction } from "./catalogueMenu";
 import { activeStart, buildGuide, EMPTY_BUILD, newPlacementId, STARTING_SIZES, updateBuild } from "./buildPlacement";
@@ -72,6 +77,8 @@ const SceneView = lazy(() => import("./Scene").then(m => ({ default: m.SceneView
 type CatalogueSession = { scene: SceneManifest; itemId: string | null; turn: number; draft: ItemDraft };
 const NO_ITEMS: readonly PlacedItem[] = [];
 
+const EMPTY_SLAB_HISTORY = freshSlabHistory();
+
 export function App() {
   const [manifest, setManifest] = useState<SceneManifest | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -80,6 +87,9 @@ export function App() {
   const [addedWallSketch, setAddedWallSketch] = useState<WallVisual | null>(null);
   const [addedWallBatchSketches, setAddedWallBatchSketches] = useState<WallVisual[]>([]);
   const [placed, setPlaced] = useState<{ scene: SceneManifest; build: BuildState } | null>(null);
+  const originalFinishDraft=useRef<ItemDraft|null>(null);
+  const originalStarter=useRef<{scene:SceneManifest;design:StarterDesign}|null>(null);
+  const [starterReset,setStarterReset]=useState<({scene:SceneManifest}&StarterReset)|null>(null);
   const resizeJournal=useRef(new WeakMap<BuildState["walls"],WeakMap<BuildState["walls"],{items:ItemDraft;otherItems:ItemDraft}>>());
   const [buildSizes, setBuildSizes] = useState(STARTING_SIZES);
   const [buildHint, setBuildHint] = useState("");
@@ -100,6 +110,7 @@ export function App() {
   const catalogueOpen = panel === "items";
   const [stage, setStage] = useState<ConstructionStage>("finished");
   const [planPreview,setPlanPreview]=useState(false);
+  const [gestureSettings,setGestureSettings]=useState(DEFAULT_GESTURE_SETTINGS);
   const [liningBoard,setLiningBoard]=useState<LiningBoard>("standard");
   const [layers,setLayers]=useState<LayerOverrides>({});
   const [resize, setResize] = useState<{
@@ -115,7 +126,7 @@ export function App() {
   const [reviewNotes, setReviewNotes] = useState<ReviewNotesState | null>(null);
   const [level, setLevel] = useState("all");
   const [outdoor,setOutdoor]=useState(true);
-  const [slabStore,setSlabStore]=useState<{scene:SceneManifest;slabs:IndependentSlab[]}|null>(null);
+  const [slabStore,setSlabStore]=useState<{ scene: SceneManifest; history: SlabHistory } | null>(null);
   const [siteStore,setSiteStore]=useState<{scene:SceneManifest;bounds:SiteBounds|null;fence:FenceSettings}|null>(null);
   const [lightingMood, setLightingMood] = useState<LightingMood>("daylight");
   const [previewLights,setPreviewLights]=useState(true);
@@ -205,7 +216,13 @@ export function App() {
       return;
     }
     setManifest(result);
-    setSiteStore(result.siteBoundary!==undefined?{scene:result,bounds:importSiteBoundary(result.siteBoundary,result.scope.sourceSha256),fence:DEFAULT_FENCE}:null);
+    setSlabStore(null);
+    const initialSite=result.siteBoundary!==undefined
+      ? {scene:result,bounds:importSiteBoundary(result.siteBoundary,result.scope.sourceSha256),fence:DEFAULT_FENCE}
+      : null;
+    setSiteStore(initialSite);
+    originalStarter.current=null;
+    setStarterReset(null);
     setAuthenticatedSource(origin === "workspace");
     setDemoScene(origin === "demo" ? result : null);
     setStarterScene(origin==="starter"?result:null);
@@ -213,7 +230,25 @@ export function App() {
     setDraftState(freshDrafts(result)); setReviewNotes(freshReviewNotes(result));
     setWallMoveState(freshWallMoves(result)); setMoveMode("inspect"); setMoveError(null);
     setTeleportMode(false); setTeleportMessage(null);
-    if(origin==="starter"){const initial=starterBuild(result),items=starterFurnishings(result);const key=scopeKey(result);let normalized:{build:BuildState;items:ItemDraft}={build:initial,items};for(const level of new Set(initial.walls.map(w=>w.levelId)))normalized=subdivideLocalJunctions(normalized.build,normalized.items,key,level,STARTING_SIZES,()=>newPlacementId("wall"));setPlaced({scene:result,build:{...normalized.build,history:[],future:[]}});setCatalogueSession({scene:result,itemId:null,turn:0,draft:normalized.items});}else{setPlaced(null);setCatalogueSession(null);} setResize(null);
+    originalFinishDraft.current=emptyItemDraft(scopeKey(result));
+    if (origin === "starter") {
+      const initial=starterBuild(result);
+      const key=scopeKey(result);
+      let normalized:{build:BuildState;items:ItemDraft}={build:initial,items:starterFurnishings(result)};
+      for (const level of new Set(initial.walls.map(w=>w.levelId))) {
+        normalized=subdivideLocalJunctions(normalized.build,normalized.items,key,level,STARTING_SIZES,()=>newPlacementId("wall"));
+      }
+      const build={...normalized.build,history:[],future:[]};
+      const items={...normalized.items,history:[],future:[]};
+      originalStarter.current={scene:result,design:{build,items,slabs:EMPTY_SLAB_HISTORY,shell:STARTER_SHELL,site:initialSite}};
+      originalFinishDraft.current=items;
+      setPlaced({scene:result,build});
+      setCatalogueSession({scene:result,itemId:null,turn:0,draft:items});
+    } else {
+      setPlaced(null);
+      setCatalogueSession(null);
+    }
+    setResize(null);
     setShellStore(origin==="starter"?{scene:result,settings:STARTER_SHELL}:null);
     setAddedWallSketch(null); setAddedWallBatchSketches([]); setWallReview(null);
     setSelectedId(null); setClipboardMessage(null); setCaptureStatus(null);
@@ -294,7 +329,8 @@ export function App() {
   const catalogue = catalogueSession?.scene === manifest ? catalogueSession : null;
   const recoveryKey=manifest?"planreader-vr-recovery:"+scopeKey(manifest):null;
   const recoveryDraft=catalogue?.draft??null;
-  const independentSlabs=slabStore?.scene===manifest?slabStore.slabs:NO_SLABS;
+  const slabHistory = slabStore?.scene === manifest ? slabStore.history : EMPTY_SLAB_HISTORY;
+  const independentSlabs = slabHistory.slabs;
   const savedSite=siteStore?.scene===manifest?siteStore:undefined;
   useEffect(()=>{
     if(!manifest||recoveryScene!==manifest||!recoveryKey)return;
@@ -316,7 +352,7 @@ export function App() {
       const restored=restoreVrReview(manifest,JSON.parse(saved));
       setPlaced({scene:manifest,build:restored.build});
       setSiteStore(restored.site?{scene:manifest,...restored.site}:null);
-      setSlabStore({scene:manifest,slabs:restored.slabs});
+      setSlabStore({ scene: manifest, history: freshSlabHistory(restored.slabs) });
       if(restored.shell)setShellStore({scene:manifest,settings:restored.shell});
       setCatalogueSession({scene:manifest,itemId:null,turn:0,draft:restored.itemDraft});
       setLastEdit("draw");setRecoveryScene(manifest);
@@ -353,9 +389,12 @@ export function App() {
   const shellSettings=shellStore&&shellStore.scene===manifest?shellStore.settings:DEFAULT_SHELL;
   const shell=useMemo(()=>manifest&&buildLevel?localBuildingShell(studyGeometry.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest)),studyGeometry.ceilings.filter(c=>c.levelId===buildLevel&&c.scopeKey===scopeKey(manifest)),shellSettings):null,[manifest,buildLevel,studyGeometry,shellSettings]);
   const pricedStudyGeometry=useMemo(()=>{
-    if(!shell||!manifest||!buildLevel||[...studyGeometry.walls,...studyGeometry.ceilings].some(o=>o.scopeKey!==scopeKey(manifest)||o.levelId!==buildLevel))return studyGeometry;
-    return {...studyGeometry,shellMetrics:{floorM2:shell.floorM2,roofM2:shell.roofM2,slabM3:shell.slabM3,ceilingM2:shell.surfaces.some(s=>s.kind==="ceiling")?shell.floorM2:0}};
-  },[shell,manifest,buildLevel,studyGeometry]);
+    const independentSlabM3=independentSlabs.reduce((total,slab)=>
+      level==="all"||slab.levelId===level?total+slabVolume(slab):total,0);
+    const geometry={...studyGeometry,independentSlabM3};
+    if(!shell||!manifest||!buildLevel||[...studyGeometry.walls,...studyGeometry.ceilings].some(o=>o.scopeKey!==scopeKey(manifest)||o.levelId!==buildLevel))return geometry;
+    return {...geometry,shellMetrics:{floorM2:shell.floorM2,roofM2:shell.roofM2,slabM3:shell.slabM3,ceilingM2:shell.ceilingM2}};
+  },[shell,manifest,buildLevel,studyGeometry,independentSlabs,level]);
   const assemblyStudy=useAssemblyStudy(pricedStudyGeometry,manifest?JSON.stringify(manifest.scope):null);
   const resizeEnabled = scopedResize?.enabled ?? false;
   const activeFootprint = projection?.draft ?? baseFootprint;
@@ -363,6 +402,13 @@ export function App() {
   const mode = activeControl({ resize: resizeEnabled, place: !!activeItem, draw: !!buildState.tool,
     wallMove: moveMode === "move", teleport: teleportMode && sourceCommandsEnabled });
   const undoTarget = historyTarget(mode, lastEdit, !!projection);
+  const currentStarter:StarterDesign|null=isStarter&&catalogue
+    ? {build:buildState,items:catalogue.draft,slabs:slabHistory,shell:shellSettings,site}
+    : null;
+  const starterOriginal=originalStarter.current?.scene===manifest?originalStarter.current.design:null;
+  const scopedStarterReset=starterReset?.scene===manifest?starterReset:null;
+  const canResetStarter=mode==="inspect"&&!projection&&!!currentStarter&&!!starterOriginal&&
+    !sameStarterDesign(currentStarter,starterOriginal);
   const canMoveSource = !projection && !resizeEnabled;
 
   function changeCatalogue(update: (previous: CatalogueSession) => CatalogueSession) {
@@ -376,18 +422,24 @@ export function App() {
     if(!manifest||projection||resizeEnabled)return;
     if(alternatives.length>=8){setVrDraftStatus("Maximum eight alternatives per open scene.");return;}
     try{
-      const entry=captureAlternative(manifest,buildState,catalogue?.draft??null,name,newPlacementId("alternative"));
+      const entry=captureAlternative(manifest,buildState,catalogue?.draft??null,name,newPlacementId("alternative"),
+        {site:savedSite,slabs:independentSlabs,shell:shellSettings});
       setAlternativeStore({scene:manifest,entries:[...alternatives,entry]});
-      setVrDraftStatus("Alternative captured. Local geometry and catalogue placements only.");
+      setVrDraftStatus("Alternative captured with site, slab and shell settings.");
     }catch(e){setVrDraftStatus(e instanceof Error?e.message:"Cannot capture alternative.");}
   }
   function loadAlternative(entry:DesignAlternative){
     if(!manifest||projection||resizeEnabled)return;
     try{
       const restored=restoreAlternative(manifest,entry);
-      enterMode("inspect");setPlaced({scene:manifest,build:restored.build});
+      deselectAll();
+      setPlaced({scene:manifest,build:restored.build});
+      setSiteStore(restored.site?{scene:manifest,...restored.site}:null);
+      setSlabStore({ scene: manifest, history: freshSlabHistory(restored.slabs) });
+      setShellStore(restored.shell?{scene:manifest,settings:restored.shell}:null);
       setCatalogueSession({scene:manifest,itemId:null,turn:0,draft:restored.itemDraft});
-      setLastEdit("draw");setVrDraftStatus("Restored "+entry.name+" · original source unchanged.");
+      setLastEdit("draw");
+      setVrDraftStatus("Restored "+entry.name+" · walls, ceilings, items, slabs, site and shell.");
     }catch(e){setVrDraftStatus(e instanceof Error?e.message:"Cannot restore alternative.");}
   }
   function exportLocalVrDraft() {
@@ -419,7 +471,7 @@ export function App() {
       const restored=restoreVrReview(source,data);
       setPlaced({scene:source,build:restored.build});
       setSiteStore(restored.site?{scene:source,...restored.site}:null);
-      setSlabStore({scene:source,slabs:restored.slabs});
+      setSlabStore({ scene: source, history: freshSlabHistory(restored.slabs) });
       if(restored.shell)setShellStore({scene:source,settings:restored.shell});
       setCatalogueSession({scene:source,itemId:null,turn:0,draft:restored.itemDraft});
       setLastEdit("draw");
@@ -467,6 +519,35 @@ export function App() {
     if(resizeEnabled)setResize(null);
     handleSelect(null);setDraftSelection(null);setWallReview(null);setDeselectSerial(n=>n+1);
   }
+  function starterRestoreAction(id: string) {
+    return starterOriginal&&mode==="inspect"&&!projection
+      ? restoreStarterGeometry(buildState,starterOriginal.build,id,buildLevel)
+      : null;
+  }
+
+  function restoreSelectedStarterObject(id: string) {
+    const action=starterRestoreAction(id);
+    if (action) onBuildAction(action);
+  }
+
+  function applyStarterDesign(design: StarterDesign) {
+    if (!manifest) return;
+    deselectAll();
+    setPlaced({scene:manifest,build:design.build});
+    setCatalogueSession({scene:manifest,itemId:null,turn:0,draft:design.items});
+    setSlabStore({scene:manifest,history:design.slabs});
+    setShellStore({scene:manifest,settings:design.shell});
+    setSiteStore(design.site?{scene:manifest,...design.site}:null);
+    setLastEdit("starter");
+  }
+
+  function resetStarterHouse() {
+    if (!manifest || !canResetStarter || !currentStarter || !starterOriginal) return;
+    setStarterReset({scene:manifest,before:currentStarter,original:starterOriginal});
+    applyStarterDesign(starterOriginal);
+    setToolMessage("Starter house restored. Undo brings back your design.");
+  }
+
   function cancelTool() {
     if (mode === "inspect") deselectAll();
     else if(mode==="resize")toggleFootprint();
@@ -478,7 +559,53 @@ export function App() {
     setPanel(next);
   }
 
+  function canRestoreOriginalFixture(id: string) {
+    const baseline=originalFinishDraft.current;
+    return !!(catalogue&&baseline&&isStarter&&mode==="inspect"&&!projection&&
+      originalLocalFixture(catalogue.draft,baseline,id));
+  }
+
   function onItemAction(action: ItemAction) {
+    if(action.kind==="restore-fixture"){
+      const baseline=originalFinishDraft.current;
+      if(!manifest||!catalogue||!baseline||!canRestoreOriginalFixture(action.id))return;
+      const walls=[...activeBatchSketches,...buildState.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])];
+      const restored=restoreLocalFloorFixture(catalogue.draft,baseline,action.id,walls);
+      if(restored.draft!==catalogue.draft){
+        const kept=new Set(currentItemPlacements(restored.draft.items,manifest,walls,isDemo,buildState.ceilings).map(item=>item.id));
+        if(!kept.has(action.id)||placedItems.some(item=>!kept.has(item.id))){
+          setToolMessage("Restoring the original fitting would invalidate a hosted item.");
+          return;
+        }
+        changeCatalogue(current=>current.draft===catalogue.draft?{...current,draft:restored.draft}:current);
+        setLastEdit("place");
+      }
+      setToolMessage(restored.reason);
+      return;
+    }
+    if(action.kind==="batch-wall-paint"||action.kind==="restore-surface"){
+      if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect"){setToolMessage("Finish the active edit first.");return;}
+      const key=scopeKey(manifest), walls=[...activeBatchSketches,...buildState.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])];
+      const baseline=originalFinishDraft.current;
+      const accepts=(items:PlacedItem[],ids:string[])=>{
+        const visible=new Set(currentItemPlacements(items,manifest,walls,isDemo,buildState.ceilings).map(p=>p.id));
+        return ids.every(id=>visible.has(id));
+      };
+      const hits=action.kind==="batch-wall-paint"?action.hits.map(hit=>({id:newPlacementId("item"),hit})):[];
+      const apply=(draft:ItemDraft)=>action.kind==="batch-wall-paint"
+        ?applyWallPaintBatch(draft,key,action.itemId,hits,accepts)
+        :baseline?restoreSurfaceFinishes(draft,baseline,action.hit,accepts):draft;
+      const next=apply(catalogue.draft);
+      if(next===catalogue.draft){setToolMessage("No compatible finish changes applied.");return;}
+      changeCatalogue(current=>({...current,draft:apply(current.draft)}));
+      setLastEdit("place");
+      if(action.kind==="batch-wall-paint"){
+        const item=getCatalogueItem(action.itemId);
+        if(item){if(!itemLayerVisible(stage,item,layers))setStage("finished");if(layers[itemLayer(item)]==="hide")setLayers(current=>({...current,[itemLayer(item)]:"auto"}));}
+      }
+      setToolMessage(action.kind==="batch-wall-paint"?"Selected walls painted · one undo.":"Original surface finishes restored · one undo.");
+      return;
+    }
     if(action.kind==="remove-context-item"){
       if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect"||!catalogue.draft.items.some(p=>p.id===action.id)){setToolMessage("Selected placement is no longer editable.");return;}
       changeCatalogue(current=>({...current,draft:removeItem(current.draft,action.id)}));setLastEdit("place");setToolMessage("Placement removed. Undo restores it and attached items.");return;
@@ -690,6 +817,34 @@ export function App() {
     setResize(previous => previous?.scene === manifest ? { ...recordResize(previous, null), hint: "" } : previous);
   }
 
+  function changeIndependentSlabs(update: (slabs: IndependentSlab[]) => IndependentSlab[]) {
+    if (!manifest || resizeEnabled || projection) return;
+    const next = update(independentSlabs);
+    if (next === independentSlabs) return;
+    setSlabStore(current => {
+      const history = current?.scene === manifest ? current.history : EMPTY_SLAB_HISTORY;
+      const changed = recordSlabEdit(history, history === slabHistory ? next : update(history.slabs));
+      return changed === history ? current : { scene: manifest, history: changed };
+    });
+    setLastEdit("slab");
+  }
+
+  function createLocalSlab(kind: SlabKind) {
+    if (!buildLevel) return;
+    const id = newPlacementId("slab");
+    changeIndependentSlabs(slabs => addIndependentSlab(slabs, id, buildLevel, kind,
+      baseFootprint?.minX ?? 0, (baseFootprint?.minZ ?? 0) - 3));
+  }
+
+  function deleteLocalSlab(id: string, levelId = buildLevel) {
+    changeIndependentSlabs(slabs => slabs.some(s => s.id === id && s.levelId === levelId)
+      ? slabs.filter(s => s.id !== id)
+      : slabs);
+  }
+
+  function editLocalSlab(previous: IndependentSlab, next: IndependentSlab) {
+    changeIndependentSlabs(slabs => replaceSlab(slabs, previous, next));
+  }
   function changeSlab(thickness:number){
     if(!manifest||!Number.isFinite(thickness)||thickness!==0&&(thickness<50||thickness>600))return;
     if(thickness===0&&catalogue?.draft.items.some(p=>p.hostId.startsWith("draft-floor:"))){setToolMessage("Remove or relocate hosted floor items before removing their slab.");return;}
@@ -762,19 +917,32 @@ export function App() {
   const reviewCount = manifest?.objects.filter(o => o.unresolvedIssues.length > 0).length ?? 0;
   const movements = undoTarget === "wall-move" ? activeWallMoves :
     undoTarget === "source" ? activeDraftState : null;
-  const canUndo = undoTarget === "draw" ? !projection && (!!buildState.history.length || !!activeStart(buildState, buildLevel)) :
+  const starterUndo=!projection?starterResetDestination(scopedStarterReset,currentStarter,"undo"):null;
+  const starterRedo=!projection?starterResetDestination(scopedStarterReset,currentStarter,"redo"):null;
+  const canUndo = undoTarget === "starter" ? !!starterUndo : undoTarget === "draw" ? !projection && (!!buildState.history.length || !!activeStart(buildState, buildLevel)) :
     undoTarget === "place" ? !!catalogue?.draft.history.length :
-    undoTarget === "resize" ? !!scopedResize?.past.length : !!movements?.past.length;
-  const canRedo = undoTarget === "draw" ? !projection && !!buildState.future?.length :
+    undoTarget === "resize" ? !!scopedResize?.past.length :
+    undoTarget === "slab" ? !projection && !!slabHistory.past.length : !!movements?.past.length;
+  const canRedo = undoTarget === "starter" ? !!starterRedo : undoTarget === "draw" ? !projection && !!buildState.future?.length :
     undoTarget === "place" ? !!catalogue?.draft.future?.length :
-    undoTarget === "resize" ? !!scopedResize?.future.length : !!movements?.future.length;
+    undoTarget === "resize" ? !!scopedResize?.future.length :
+    undoTarget === "slab" ? !projection && !!slabHistory.future.length : !!movements?.future.length;
 
   function stepHistory(action: HistoryAction) {
     if (!manifest || (action === "undo" ? !canUndo : !canRedo)) return;
     setToolMessage("");
+    if (undoTarget === "starter") {
+      const next=action==="undo"?starterUndo:starterRedo;
+      if(next)applyStarterDesign(next);
+      return;
+    }
     if (undoTarget === "draw") return onBuildAction({ kind: action });
     if (undoTarget === "place") return onItemAction({ kind: action });
-    if (undoTarget === "resize") {
+    if (undoTarget === "slab") {
+      setSlabStore(current => current?.scene === manifest
+        ? { scene: manifest, history: stepSlabHistory(current.history, action) }
+        : current);
+    } else if (undoTarget === "resize") {
       setResize(current => current?.scene === manifest ? { ...stepResize(current, action), hint: "" } : current);
     } else if (undoTarget === "wall-move") {
       setWallMoveState(current => current?.scopeKey === scopeKey(manifest) ?
@@ -838,7 +1006,7 @@ export function App() {
   const unresolved = allForLevel.some(object => object.unresolvedIssues.length > 0);
   const canMoveSelected = !!selected?.geometry && selected.objectType === "wall";
   const historyLabel = { draw: "draft geometry", place: "item placement", resize: "footprint resize",
-    "wall-move": "wall position", source: "source study" }[undoTarget];
+    "wall-move": "wall position", source: "source study", slab: "independent slabs", starter: "starter house reset" }[undoTarget];
   const hint = toolMessage || (mode === "resize" ? "Drag a corner or enter a size." :
     mode === "place" && activeItem ? buildHint || itemGuide(activeItem) :
     mode === "draw" ? buildHint || buildGuide(buildState, buildLevel) :
@@ -904,12 +1072,14 @@ export function App() {
 
           <details className="footprint-tools"><summary>Independent concrete slabs</summary>
             <p>Local design rectangles, independent of the building shell. Volumes are nominal; overlapping slabs are not deducted.</p>
-            <button type="button" disabled={!buildLevel||independentSlabs.length>=100} onClick={()=>{if(buildLevel)setSlabStore({scene:manifest,slabs:[...independentSlabs,{id:crypto.randomUUID(),kind:"driveway",levelId:buildLevel,x:baseFootprint?.minX??0,z:(baseFootprint?.minZ??0)-3,widthM:3,depthM:3,topM:.01,thicknessMm:100}]});}}>Add independent slab</button>
-            {independentSlabs.map(s=>{const edit=(patch:Partial<IndependentSlab>)=>{const next={...s,...patch};if(validSlab(next))setSlabStore({scene:manifest,slabs:independentSlabs.map(v=>v.id===s.id?next:v)});};return <fieldset key={s.id}><legend>{s.kind} · {s.levelId}</legend>
+            <button type="button" disabled={!buildLevel || resizeEnabled || !!projection || independentSlabs.length >= 100}
+              onClick={() => createLocalSlab("driveway")}>Add independent slab</button>
+            {independentSlabs.map(s=>{const edit=(patch:Partial<IndependentSlab>)=>editLocalSlab(s,{...s,...patch});return <fieldset key={s.id} disabled={resizeEnabled||!!projection}><legend>{s.kind} · {s.levelId}</legend>
               <label>Type <select value={s.kind} onChange={e=>edit({kind:e.currentTarget.value as SlabKind})}>{SLAB_KINDS.map(k=><option key={k}>{k}</option>)}</select></label>
               {([["x","X (m)"],["z","Z (m)"],["widthM","Width (m)"],["depthM","Depth (m)"],["topM","Top elevation (m)"],["thicknessMm","Thickness (mm)"]] as const).map(([k,label])=><label key={k}>{label}<input type="number" step={k==="thicknessMm"?10:.05} key={s[k]} defaultValue={s[k]} onBlur={e=>edit({[k]:e.currentTarget.valueAsNumber})}/></label>)}
+              <label>Concrete finish <select value={s.finish??"plain"} onChange={e=>edit({finish:e.currentTarget.value as SlabFinish})}>{SLAB_FINISHES.map(f=><option key={f} value={f}>{f}</option>)}</select></label>
               <p>{slabArea(s).toFixed(2)} m² · {slabVolume(s).toFixed(3)} m³ nominal concrete</p>
-              <button type="button" onClick={()=>setSlabStore({scene:manifest,slabs:independentSlabs.filter(v=>v.id!==s.id)})}>Remove slab</button></fieldset>;})}
+              <button type="button" onClick={()=>deleteLocalSlab(s.id,s.levelId)}>Remove slab</button></fieldset>;})}
           </details>
           <details className="footprint-tools"><summary>Property boundary &amp; visual fence</summary>
             <label>Import registered site boundary JSON <input type="file" accept=".json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";if(file)void importBoundaryFile(file);}}/></label>
@@ -937,18 +1107,40 @@ export function App() {
             {(["overhangM","fasciaM","gutterWidthM","gutterDepthM"] as const).map((field,i)=><label key={field}>{["Roof overhang","Fascia height","Gutter width","Gutter depth"][i]} (mm)<input type="number" min={i===0?50:i===3?50:75} max={[1200,350,300,250][i]} step="10" value={Math.round((shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS)[field]*1000)} onChange={e=>{const options={...(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS),[field]:e.currentTarget.valueAsNumber/1000};if(validRoofOptions(options))setShellStore({scene:manifest,settings:{...shellSettings,roofOptions:options}});}}/></label>)}
             <label>Concrete slab <input type="checkbox" checked={shellSettings.slabEnabled??shellSettings.roof!=="off"} onChange={e=>changeSlab(e.currentTarget.checked?shellSettings.slabMm:0)}/></label>
             <label>Slab thickness (mm) <input type="number" min="50" max="600" step="10" value={shellSettings.slabMm} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=50&&n<=600)changeSlab(n);}}/></label>
-            {shell?<p>{shell.floorM2.toFixed(2)} m² slab/ceiling · {shell.roofM2.toFixed(2)} m² roof · {shell.slabM3.toFixed(2)} m³ nominal slab. Excludes structural design and overhangs.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: resolve the exterior outline and wall heights.</p>:null}
+            {shell?<p>{shell.floorM2.toFixed(2)} m² floor · {shell.ceilingM2.toFixed(2)} m² generated ceiling · {shell.roofM2.toFixed(2)} m² roof · {shell.slabM3.toFixed(2)} m³ nominal slab. Excludes structural design and overhangs.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: resolve the exterior outline and wall heights.</p>:null}
           </details>}
           <PreciseCommandPanel key={scopeKey(manifest)} state={buildState} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
           <div className="tool-group" aria-label="Direct object editing">
             <button type="button" onClick={deselectAll}>Deselect All</button>
+            {isStarter&&<button type="button" disabled={!canResetStarter} onClick={()=>{
+              if(window.confirm("Restore the starter house? Undo will bring back your local design."))resetStarterHouse();
+            }}>Reset starter house…</button>}
             <label>Pick <select aria-label="Pick" value={draftPickKind} onChange={e=>setDraftPickKind(e.currentTarget.value as DraftPickKind)}><option value="auto">Automatic</option><option value="walls">Walls</option><option value="ceilings">Ceilings</option></select></label>
             <label>Selected draft object <select id="selected-draft-object" value={draftSelection??""} onChange={e=>{enterMode("inspect");setDraftSelection(e.currentTarget.value||null);}}><option value="">None</option>{buildState.walls.filter(w=>w.levelId===buildLevel).map((w,i)=><option key={w.proposalId} value={w.proposalId}>Wall {i+1} · {w.proposalId}</option>)}{buildState.ceilings.filter(c=>c.levelId===buildLevel).map((c,i)=><option key={c.proposalId} value={c.proposalId}>Ceiling {i+1} · {c.proposalId}</option>)}</select></label>
+            {draftSelection&&starterRestoreAction(draftSelection)&&<button type="button"
+              onClick={()=>restoreSelectedStarterObject(draftSelection)}>Return to original geometry</button>}
             {draftSelection&&buildState.walls.some(w=>w.proposalId===draftSelection)&&<button type="button" onClick={()=>reviewWall(draftSelection)}>Edit wall details</button>}
             {draftSelection&&buildState.ceilings.filter(c=>c.proposalId===draftSelection).map(c=><label key={c.proposalId}>Selected ceiling height (mm)<input type="number" min={100} max={20000} step={10} key={c.heightM} defaultValue={Math.round(c.heightM*1000)} onBlur={e=>{const h=e.currentTarget.valueAsNumber/1000;if(Number.isFinite(h)&&h>=.1&&h<=20)onBuildAction({kind:"adjust-ceiling",previous:c,ceiling:{...c,heightM:h}});}}/></label>)}
             {draftSelection&&[...buildState.walls,...buildState.ceilings].filter(o=>o.proposalId===draftSelection).map(o=><output key={o.proposalId} aria-label="Selected draft position">Start {o.start.map(v=>Math.round(v*1000)).join(", ")} · End {o.end.map(v=>Math.round(v*1000)).join(", ")} mm</output>)}
             {isStarter&&<span className="muted">Local draft house · not an authenticated plan</span>}
           </div>
+          <details className="scene-edit-settings">
+            <summary>3D drag and snapping</summary>
+            <label><input type="checkbox" checked={gestureSettings.magnetic}
+              onChange={e=>{const magnetic=e.currentTarget.checked;setGestureSettings(s=>({...s,magnetic}));}} />
+              Magnetic snapping
+            </label>
+            <label>Magnetic attraction <select value={gestureSettings.magnetDistance} disabled={!gestureSettings.magnetic}
+              onChange={e=>{const value=Number(e.currentTarget.value),magnetDistance=MAGNET_DISTANCES.find(m=>m===value);
+                if(magnetDistance!==undefined)setGestureSettings(s=>({...s,magnetDistance}));}}>
+              {MAGNET_DISTANCES.map(m=><option key={m} value={m}>{Math.round(m*1000)} mm</option>)}
+            </select></label>
+            <label>Drag sensitivity <select value={gestureSettings.dragGain}
+              onChange={e=>{const value=Number(e.currentTarget.value),dragGain=DRAG_GAINS.find(g=>g===value);
+                if(dragGain!==undefined)setGestureSettings(s=>({...s,dragGain}));}}>
+              {DRAG_GAINS.map(g=><option key={g} value={g}>{g}×</option>)}
+            </select></label>
+          </details>
           <BuildTools state={buildState} sizes={buildSizes} levelId={buildLevel}
             layoutEnabled={!projection && !resizeEnabled} hint={hint} onAction={onBuildAction} onSizes={setBuildSizes}
             onReview={reviewWall} catalogueOpen={catalogueOpen} busy={mode !== "inspect"}
@@ -958,13 +1150,16 @@ export function App() {
           {toolMessage && <span className="sr-only" role="status">{toolMessage}</span>}
 
           <div className="viewport">
-            {planPreview?<ArchitecturalPlan key={deselectSerial} scene={manifest} build={buildState} level={level} visible={visibleIds} projection={projection} moves={activeWallMoves?safeWallMoves(activeWallMoves,manifest):[]} extra={[...activeBatchSketches,...(activeAddedWallSketch?[activeAddedWallSketch]:[])]} shell={shell} slabs={independentSlabs} onSlabEdit={next=>{if(validSlab(next))setSlabStore({scene:manifest,slabs:independentSlabs.map(v=>v.id===next.id?next:v)});}} onEdit={onBuildAction} onSelect={id=>{enterMode("inspect");setDraftSelection(id);}} blocked={mode!=="inspect"||resizeEnabled||!buildLevel}/>:<Suspense fallback={<div className="scene-loading" role="status">Loading 3D viewer…</div>}>
+            {planPreview?<ArchitecturalPlan key={deselectSerial} draftSelection={draftSelection} scene={manifest} build={buildState} level={level} visible={visibleIds} projection={projection} moves={activeWallMoves?safeWallMoves(activeWallMoves,manifest):[]} extra={[...activeBatchSketches,...(activeAddedWallSketch?[activeAddedWallSketch]:[])]} shell={shell} slabs={independentSlabs} onSlabEdit={editLocalSlab} onEdit={onBuildAction} onSelect={id=>{enterMode("inspect");setDraftSelection(id);}} blocked={mode!=="inspect"||resizeEnabled||!buildLevel}/>:<Suspense fallback={<div className="scene-loading" role="status">Loading 3D viewer…</div>}>
               <SceneView manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
-                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={siteBounds} independentSlabs={independentSlabs} onIndependentSlabEdit={next=>{if(validSlab(next)&&independentSlabs.some(s=>s.id===next.id&&s.levelId===next.levelId))setSlabStore({scene:manifest,slabs:independentSlabs.map(s=>s.id===next.id?next:s)});}} fence={fence} onFence={next=>editSite(siteBounds,next)} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
+                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={siteBounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={fence} onFence={next=>editSite(siteBounds,next)} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
                 cameraRequest={cameraRequest} captureSerial={captureSerial} onCapture={setCaptureStatus}
-                mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory} onDone={cancelTool}
+                mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory}
+                canResetStarter={canResetStarter} onResetStarter={resetStarterHouse}
+                canRestoreStarterObject={id=>!!starterRestoreAction(id)} onRestoreStarterObject={restoreSelectedStarterObject}
+                gestureSettings={gestureSettings} onGestureSettings={setGestureSettings} onDone={cancelTool}
                 moveMode={canMoveSource ? moveMode : "inspect"} wallMoveState={activeWallMoves} onMoveDelta={handleMoveDelta}
                 addedWallSketch={activeAddedWallSketch} addedWallSketches={activeBatchSketches}
                 buildState={buildState} buildLevel={buildLevel} buildSizes={buildSizes} stage={stage} onStage={onStage} liningBoard={liningBoard} onLiningBoard={setLiningBoard} layers={layers} onLayers={setLayers} allDimensions={allDimensions} onAllDimensions={setAllDimensions} shell={shell} shellSettings={shellSettings} onShellSettings={next=>{if(next.roofOptions&&!validRoofOptions(next.roofOptions))return;if(manifest)setShellStore({scene:manifest,settings:next});}} slabMm={(shellSettings.slabEnabled??shellSettings.roof!=="off")?shellSettings.slabMm:0} onSlab={changeSlab}
@@ -973,7 +1168,7 @@ export function App() {
                 onBuildAction={onBuildAction} onBuildHint={setBuildHint} onBuildSizes={setBuildSizes} toolFeedback={toolMessage} onToolMessage={setToolMessage}
                 catalogue={{ active: activeItem, items: placedItems, demo: isDemo,
                   canUndo: !!catalogue?.draft.history.length, turn: catalogue?.turn ?? 0,
-                  onAction: onItemAction, onPlace: placeSelectedItem }}
+                  onAction: onItemAction, onPlace: placeSelectedItem, canRestoreOriginal: canRestoreOriginalFixture }}
                 teleportMode={mode === "teleport" && canTeleport}
                 teleportAvailable={canTeleport} onTeleportToggle={toggleTeleport}
                 onTeleportMessage={setTeleportMessage}
@@ -1030,6 +1225,8 @@ export function App() {
               onRotate={() => onItemAction({ kind: "rotate" })}
               onUndo={() => onItemAction({ kind: "undo" })}
               onEdit={(id,edit)=>onItemAction({kind:"edit-fixture",id,edit})}
+              canRestoreOriginal={canRestoreOriginalFixture}
+              onRestoreOriginal={id=>onItemAction({kind:"restore-fixture",id})}
               onRemove={id => { setLastEdit("place"); changeCatalogue(current => ({ ...current, draft: removeItem(current.draft, id) })); }} />
           </div>
           <div className="section-block">
@@ -1048,7 +1245,7 @@ export function App() {
             <button type="button" onClick={restoreRecovery}>Restore saved draft</button>
             <button type="button" onClick={discardRecovery}>Discard recovery</button>
           </div>
-          <DesignReviewPanel scene={manifest} build={buildState} items={catalogue?.draft.items.length??0} alternatives={alternatives} blocked={!!projection||resizeEnabled} onSave={saveAlternative} onRestore={loadAlternative} onRemove={id=>setAlternativeStore({scene:manifest,entries:alternatives.filter(a=>a.id!==id)})} study={assemblyStudy.study} status={vrDraftStatus}/>
+          <DesignReviewPanel scene={manifest} build={buildState} items={catalogue?.draft.items.length??0} slabs={independentSlabs.length} alternatives={alternatives} blocked={!!projection||resizeEnabled} onSave={saveAlternative} onRestore={loadAlternative} onRemove={id=>setAlternativeStore({scene:manifest,entries:alternatives.filter(a=>a.id!==id)})} study={assemblyStudy.study} status={vrDraftStatus}/>
           <AssemblyStudyPanel controller={assemblyStudy}/>
           <div className="section-block">
             <h2>Review source objects</h2>

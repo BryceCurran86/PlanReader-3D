@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as THREE from "three";
+import { createFixtureContactShadows } from "../src/fixtureContactShadows.ts";
+
+test("contact shading follows floor mounts in one bounded soft-shadow batch", () => {
+  const scene = new THREE.Scene();
+  const view = createFixtureContactShadows(scene);
+  const shadow = scene.children[0];
+  assert.ok(shadow instanceof THREE.InstancedMesh);
+  const { data, width, height } = shadow.material.map.image;
+  assert.equal(data[3], 0);
+  assert.equal(data[(width * Math.floor(height / 2) + Math.floor(width / 2)) * 4 + 3], 255);
+  assert.equal(shadow.material.depthWrite, false);
+  assert.equal(shadow.visible, false);
+
+  const host = new THREE.Group(), fixture = new THREE.Group();
+  host.position.set(5, 0.25, -2);
+  fixture.position.set(1, 0.001, 3);
+  fixture.rotation.y = Math.PI / 2;
+  host.add(fixture);
+  scene.add(host);
+  view.add(fixture, 1.8, 0.8);
+  view.add(fixture, 0, 0.8);
+  assert.equal(shadow.count, 1);
+  const matrix = new THREE.Matrix4(), p = new THREE.Vector3(), r = new THREE.Quaternion(), size = new THREE.Vector3();
+  shadow.getMatrixAt(0, matrix);
+  matrix.decompose(p, r, size);
+  assert.ok(p.distanceTo(new THREE.Vector3(6, 0.255, 1)) < 1e-6);
+  assert.ok(size.x > 1.8 && size.z > 0.8);
+  assert.ok(Math.abs(r.dot(fixture.quaternion)) > 0.9999);
+  view.setVisible(true);
+  assert.equal(shadow.visible, true);
+
+  for (let i = 0; i < 305; i++) view.add(fixture, 1, 1);
+  assert.equal(shadow.count, 300);
+  view.clear();
+  assert.equal(shadow.count, 0);
+  let disposed = 0;
+  shadow.material.map.addEventListener("dispose", () => disposed++);
+  view.dispose();
+  assert.equal(shadow.parent, null);
+  assert.equal(disposed, 1);
+});

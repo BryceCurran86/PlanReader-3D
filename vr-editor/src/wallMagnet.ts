@@ -4,6 +4,19 @@ export type WallTarget={key:string;kind:"draft"|"source";id:string;start:PlanPoi
 export type WallAim={target:WallTarget;distance:number;exact:boolean;point:PlanPoint};
 export const MAGNET_ACQUIRE=.22;
 export const MAGNET_RELEASE=.36;
+export const MAGNET_DISTANCES=[.05,.10,.22,.35] as const;
+export type MagnetDistance=typeof MAGNET_DISTANCES[number];
+export function nextMagnetDistance(value:number):MagnetDistance{
+ const index=MAGNET_DISTANCES.findIndex(v=>Math.abs(v-value)<1e-6);
+ return MAGNET_DISTANCES[(index+1)%MAGNET_DISTANCES.length];
+}
+export function magnetRadius(value:number|undefined):number{
+ return typeof value==="number"&&Number.isFinite(value)?Math.max(.025,Math.min(.35,value)):MAGNET_ACQUIRE;
+}
+export function magnetReleaseRadius(value:number|undefined):number{
+ return magnetRadius(value)*MAGNET_RELEASE/MAGNET_ACQUIRE;
+}
+
 // Ray/finite oriented wall box, including the actual thickness and upper edge.
 // Expand only for magnetic acquisition/release, not exact selection.
 function hit(ray:Ray,t:WallTarget,padding:number):WallAim|null{
@@ -29,14 +42,14 @@ function hit(ray:Ray,t:WallTarget,padding:number):WallAim|null{
 export function wallAimWithin(ray:Ray,target:WallTarget,padding=MAGNET_RELEASE){
  return hit(ray,target,0)??hit(ray,target,padding);
 }
-export function chooseWallAim(ray:Ray,targets:readonly WallTarget[],previous:string|null,enabled=true):WallAim|null{
+export function chooseWallAim(ray:Ray,targets:readonly WallTarget[],previous:string|null,enabled=true,radius=MAGNET_ACQUIRE):WallAim|null{
  const exact:WallAim[]=[],near:WallAim[]=[];
  let retained:WallAim|null=null;
  for(const t of targets){
   const direct=hit(ray,t,0);
   if(direct)exact.push(direct);
   if(enabled){
-   const candidate=direct??hit(ray,t,t.key===previous?MAGNET_RELEASE:MAGNET_ACQUIRE);
+   const candidate=direct??hit(ray,t,t.key===previous?magnetReleaseRadius(radius):magnetRadius(radius));
    if(candidate&&t.key===previous)retained=candidate;
    if(candidate&&!direct)near.push(candidate);
   }

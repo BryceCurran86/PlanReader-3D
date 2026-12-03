@@ -15,6 +15,7 @@ import type { CatalogueItem, ItemTarget, ItemVisual } from "./itemCatalogue.ts";
 import { makeItemHostId, openingFitMessage, openingHostId, timberFitsWall, worktopId } from "./itemPlacement.ts";
 import type { ItemHit, OpeningSize, PlacedItem, Vector, WallSection } from "./itemPlacement.ts";
 import { createCatalogueFixture,toggleCabinetFront } from "./catalogueFixtures.ts";
+import {createFixtureContactShadows} from "./fixtureContactShadows.ts";
 import {applyMaterialDetailBudget,ownedDetailTextures} from "./materialQuality.ts";
 import { finishMesh, trimRun } from "./catalogueGeometry.ts";
 import {architraveMitres} from "./architraveMitres.ts";
@@ -168,6 +169,17 @@ function dispose(root: THREE.Object3D) {
   for(const texture of textures)texture.dispose();
 }
 
+/** Keep a room finish above its parent slab finish, regardless of the
+ * direction from which it was selected. No change to the quantity geometry. */
+export function localFloorFinishLift(hostId:string):number {
+  return hostId.startsWith("draft-room-floor:") ? .002 : .0008;
+}
+export function preferRoomFloor<T extends {distance:number;hostId:string}>(hits:readonly T[]):T|undefined {
+  const first=hits[0];
+  if(!first?.hostId.startsWith("draft-floor:"))return first;
+  return hits.find(h=>h.hostId.startsWith("draft-room-floor:")&&Math.abs(h.distance-first.distance)<=.012)??first;
+}
+
 function surfaceKey(entry: PlacedItem) {
   return JSON.stringify([entry.hostId, entry.target === "wall" || entry.target === "opening" ? entry.side : 1]);
 }
@@ -176,6 +188,7 @@ import {MAX_PREVIEW_LIGHTS,nearestPreviewLights,previewLightingRole,previewBeam}
 
 export function createCatalogueScene(scene: THREE.Scene) {
   const mounts: THREE.Object3D[] = [];
+  const contactShadows = createFixtureContactShadows(scene);
   const mountedEntries=new Map<THREE.Object3D,PlacedItem>();
   const previewFixtures: {id:string;node:THREE.Object3D;shape:string}[]=[];
   const previewSwitches: THREE.Object3D[]=[];
@@ -217,6 +230,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     for (const root of mounts) root.removeFromParent();
     for (const root of mounts) dispose(root);
     mounts.length = 0;mountedEntries.clear();previewFixtures.length=0;previewSwitches.length=0;
+    contactShadows.clear();
     for(const light of previewPool)light.intensity=0;
     hosts.clear();hostById.clear();lastAimHost=null;lastAimKey="";
     meshes = [];
@@ -247,6 +261,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
       const face=host.finishFaces&&host.run?((host.run.end[0]-host.run.start[0])*normal.z-(host.run.end[1]-host.run.start[1])*normal.x>0?host.finishFaces.left:host.finishFaces.right):null;
       const node=finishMesh(face??host.mesh,item.visual,host.target,normal,face?1:p.side);
       if(face)node.position.set(0,0,0);
+      if(host.target==="floor"&&host.id.startsWith("draft-"))node.position.set(0,localFloorFinishLift(host.id),0);
       if(host.target==="wall"&&host.halfThickness&&!face)node.position.addScaledVector(normal,host.halfThickness);
       pending.push({placement:p,node,host});
     }
@@ -310,6 +325,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
         actualFinishFace=!!face;
         node = finishMesh(face??host.mesh, visual, host.target, normal, face?1:placement.side);
         if(face)node.position.set(0,0,0);
+        if(host.target==="floor"&&host.id.startsWith("draft-"))node.position.set(0,localFloorFinishLift(host.id),0);
       } else if (visual.kind === "trim") {
         node = trimMount(host, item, normal);
       } else if (visual.kind === "entry" || visual.kind === "opening-style") {
@@ -367,6 +383,10 @@ export function createCatalogueScene(scene: THREE.Scene) {
       parent.add(node);
       node.updateWorldMatrix(true, true);
       mounts.push(node);mountedEntries.set(node,placement);
+      if (host.target === "floor" && visual.kind === "fixture" && normal.y >= 0.999) {
+        const size = placement.cabinet ?? placement.fixtureSize ?? visual;
+        contactShadows.add(node,size.widthM,size.depthM);
+      }
       const lightingRole=previewLightingRole(item);
       if(lightingRole==="light"&&visual.kind==="fixture")previewFixtures.push({id:placement.id,node,shape:visual.shape});
       if(lightingRole==="switch")previewSwitches.push(node);
@@ -375,7 +395,12 @@ export function createCatalogueScene(scene: THREE.Scene) {
   }
 
   function candidate(raycaster: THREE.Raycaster, item: CatalogueItem, turn = 0, selectedHit?:THREE.Intersection): { hit: ItemHit | null; reason?: string } {
-    for (const hit of selectedHit?[selectedHit]:raycaster.intersectObjects(meshes, false)) {
+    let intersections=selectedHit?[selectedHit]:raycaster.intersectObjects(meshes, false);
+    if(!selectedHit&&item.group==="floors"){
+      const preferred=preferRoomFloor(intersections.map(hit=>({hit,distance:hit.distance,hostId:hosts.get(hit.object)?.id??""})));
+      if(preferred&&preferred.hit!==intersections[0])intersections=[preferred.hit,...intersections.filter(hit=>hit!==preferred.hit)];
+    }
+    for (const hit of intersections) {
       const host = hosts.get(hit.object);
       if (!host || !hit.face || host.component?.selectionOnly) continue;
       if(host.id.startsWith("draft-room-floor:")&&item.visual.kind!=="surface")continue;
@@ -444,10 +469,10 @@ export function createCatalogueScene(scene: THREE.Scene) {
     if(picked&&picked.distance<=(hostHits[0]?.distance??Infinity)+.10){
       for(let p:THREE.Object3D|null=picked.object;p;p=p.parent){
         const entry=mountedEntries.get(p);
-        if(entry){const firstHost=hostHits[0]&&hosts.get(hostHits[0].object);if(entry.target==="floor"&&entry.hostId.startsWith("draft-floor:")&&firstHost?.id.startsWith("draft-room-floor:")&&getCatalogueItem(entry.itemId)?.visual.kind==="surface")break;return {hit:entry,entry,worldPoint:picked.point.toArray() as Vector};}
+        if(entry){const preferred=preferRoomFloor(hostHits.map(hit=>({distance:hit.distance,hostId:hosts.get(hit.object)!.id,hit})));const firstHost=preferred&&hosts.get(preferred.hit.object);if(entry.target==="floor"&&entry.hostId.startsWith("draft-floor:")&&firstHost?.id.startsWith("draft-room-floor:")&&getCatalogueItem(entry.itemId)?.visual.kind==="surface")break;return {hit:entry,entry,worldPoint:picked.point.toArray() as Vector};}
       }
     }
-    const first=hostHits[0];
+    const first=preferRoomFloor(hostHits.map(hit=>({distance:hit.distance,hostId:hosts.get(hit.object)!.id,hit})))?.hit;
     if(!first||first.distance>maxDistance)return null;
     const host=hosts.get(first.object)!;
     if(host.component?.selectionOnly&&first.face){const point=host.mesh.worldToLocal(first.point.clone()).toArray() as Vector;const normal=first.face.normal.clone().normalize().toArray() as Vector;return {hit:{hostId:host.id,target:host.target,point,normal,side:1,opening:host.opening?.size},component:host.component,worldPoint:first.point.toArray() as Vector};}
@@ -489,5 +514,8 @@ export function createCatalogueScene(scene: THREE.Scene) {
     return toggleCabinetFront(hit.object)||toggleOpeningPanel(hit.object);
   }
   function setDetailEnabled(enabled:boolean){for(const root of mounts)applyMaterialDetailBudget(root,enabled);}
-  return { sync, clear, candidate, aim, contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled };
+  return { sync, clear, candidate, aim, contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled,
+    setContactShadows: contactShadows.setVisible,
+    dispose() { clear(); contactShadows.dispose(); },
+  };
 }
