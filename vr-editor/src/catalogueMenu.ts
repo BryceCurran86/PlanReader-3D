@@ -158,8 +158,9 @@ export function buildMenuLayout(
     colors.forEach(([label,frameColor],i)=>add(label,24+i*300,88,288,64,{area:"opening-component",frameColor},{swatch:frameColor}));
     (["chrome","matte-black","brushed-brass","brushed-nickel"] as const).forEach((hardware,i)=>add(hardware,24+(i%2)*460,172+Math.floor(i/2)*74,440,64,{area:"opening-component",hardware}));
     (["widthM","heightM"] as const).forEach((field,j)=>[-50,50].forEach((deltaMm,i)=>add((field==="widthM"?"Width ":"Height ")+(deltaMm>0?"+50":"−50")+" mm",24+i*460,340+j*74,440,64,{area:"opening-component",resize:{field,deltaMm}})));
-    add("Clear selection",24,500,440,64,questAction("clear-group"));add("Close toolbox",484,500,440,64,{area:"finish",action:"close"});
-    return {buttons,title:"EDIT "+doors.length+" DOORS",width:936,height:590,note:"Resize or refinish all selected local doors in one validated undo."};
+    add("Open all",24,500,440,64,{area:"opening-component",operation:"open"});add("Close all",484,500,440,64,{area:"opening-component",operation:"close"});
+    add("Clear selection",24,574,440,64,questAction("clear-group"));add("Close toolbox",484,574,440,64,{area:"finish",action:"close"});
+    return {buttons,title:"EDIT "+doors.length+" DOORS",width:936,height:660,note:"Resize, refinish or operate selected local doors."};
   }
   if(quest?.multiSelect&&quest.fixtureGroupIds?.length){
     const ids=quest.fixtureGroupIds;
