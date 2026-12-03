@@ -507,7 +507,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--source-role", type=int, help="Run one original document role (one-based); requires --project")
     parser.add_argument("--native-page-cache", type=Path,
                         help="Private POSIX directory for authenticated raw page extraction checkpoints")
+    parser.add_argument("--prewarm-native-page", type=int, action="append", default=[],
+                        help="Prepare one original page (one-based), repeatable; no scoring")
     args = parser.parse_args(argv)
+    if args.prewarm_native_page and (args.project is None or args.source_role is None
+            or args.native_page_cache is None or args.check_only or args.saved_run_dir is not None
+            or args.resume_from or args.role_resume_from or args.project_workers != 1):
+        parser.error("prewarming requires --project, --source-role, --native-page-cache and fresh serial mode")
     if args.native_page_cache is not None and (args.check_only or args.saved_run_dir is not None):
         parser.error("native page checkpoints require fresh extraction mode")
     if (args.role_checkpoints or args.role_resume_from or args.source_role is not None) and (args.check_only or args.saved_run_dir is not None):
@@ -559,12 +565,26 @@ def main(argv: list[str] | None = None) -> int:
 
         _check_local_inputs(source_dir, identity_map_dir)
         print(f"Local benchmark app {expected_head}", flush=True)
-        from pb_owner_native_page_checkpoint import native_page_checkpoint_scope
+        from pb_owner_native_page_checkpoint import native_page_checkpoint_scope, prewarm_native_pages
         with native_page_checkpoint_scope(
             args.native_page_cache, expected_head,
             protected_roots=(_REPO, source_dir, identity_map_dir, output_dir,
                              *args.resume_from, *args.role_resume_from),
         ):
+            if args.prewarm_native_page:
+                from tools.gpt3_owner_all_source_role_handoff import original_roster
+                roster = original_roster(args.project, source_dir)
+                if not 1 <= args.source_role <= len(roster):
+                    raise ValueError("source role index outside original roster")
+                role = roster[args.source_role - 1]
+                check_execution()
+                receipt = prewarm_native_pages(
+                    pdf_path=role["path"], source_sha256=role["sha256"],
+                    page_count=role["page_count"], page_numbers=tuple(args.prewarm_native_page),
+                )
+                check_execution()
+                print(json.dumps(receipt, sort_keys=True), flush=True)
+                return 0
             return run_benchmark(
                 source_dir=source_dir, identity_map_dir=identity_map_dir,
                 output_dir=output_dir, timeout_min=args.timeout_min,
