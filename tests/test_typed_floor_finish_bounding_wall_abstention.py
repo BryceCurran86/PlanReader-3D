@@ -386,8 +386,9 @@ def _fake_floor_family_run(sha: str, qids: tuple[str, ...] = ("floor-q1", "floor
     )
 
 
+@pytest.mark.parametrize("mapped_candidate", [False, True])
 def test_handoff_publishes_family_only_floor_area_when_floor_finish_abstains(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, mapped_candidate
 ) -> None:
     """Valid floor_area + abstained floor_finish writes ONLY family-only artifact & manifest, never whole-project verified_customer_rows.json."""
     pdf_path = _make_minimal_pdf(tmp_path)
@@ -405,6 +406,18 @@ def test_handoff_publishes_family_only_floor_area_when_floor_finish_abstains(
         room_bounding_ids=("wall_missing_1",),
         unresolved_walls=("wall_missing_1",),
     )
+    if mapped_candidate:
+        candidate = _exact_boundary_member_wall(
+            source_sha256=sha, role=None, whole_wall_role_record_id=None,
+            physical_wall_id=None, physical_identity_resolved=False,
+            identity_status="candidate_physical_equivalence_unresolved",
+        )
+        claim = _make_claim(
+            sha=sha, walls=(candidate,),
+            room_bounding_ids=("raw-1",), canonical_bounding_ids=("canonical-1",),
+            unresolved_walls=("raw-1",),
+        )
+        claim.canonical_rooms[0].wall_relationships_complete = False
     floor_run = _fake_floor_family_run(sha)
     floor_rows = tuple(
         {"quantity_id": q.quantity_id, "quantity_family": "floor_area", "unit": "m2", "value": 12.5}
@@ -446,6 +459,17 @@ def test_handoff_publishes_family_only_floor_area_when_floor_finish_abstains(
     assert summary["benchmark_score_granted"] is False
     assert not (out_dir / "verified_customer_rows.json").exists()
     assert not (out_dir / "proj_synth.json").exists()
+
+    if mapped_candidate:
+        gate = summary["family_abstentions"]["floor_finish_area"]
+        assert gate["missing_bounding_wall_ids"] == []
+        assert gate["unresolved_finished_face_wall_ids"] == ["canonical-1"]
+        inventory = gate["unresolved_boundary_wall_records"]
+        assert len(inventory) == 1
+        assert inventory[0]["canonical_wall_id"] == "canonical-1"
+        assert inventory[0]["role"] is None
+        assert inventory[0]["source_sha256"] == sha
+        assert inventory[0]["members"][0]["source_primitive_ids"] == ["source-line-1"]
 
     # Family-only floor_area artifact & manifest are explicitly verified & labelled incomplete-project
     fam_manifest = summary["family_only_verified_outputs"]["floor_area"]
@@ -800,3 +824,57 @@ def test_partial_boundary_diagnostic_distinguishes_known_candidate_from_missing_
         assert error.missing_bounding_wall_ids == ("raw-2",)
         assert error.known_boundary_candidate_links == (("raw-1", "canonical-1"),)
         assert error.unresolved_finished_face_wall_ids == ("canonical-1",)
+
+
+def _mapped_unassigned_candidate_claim(**wall_overrides):
+    wall = _exact_boundary_member_wall(
+        **dict({
+            "role": None,
+            "physical_wall_id": None,
+            "physical_identity_resolved": False,
+            "whole_wall_role_record_id": None,
+            "identity_status": "candidate_physical_equivalence_unresolved",
+        }, **wall_overrides))
+    claim = _make_claim(
+        sha="a" * 64, walls=(wall,),
+        room_bounding_ids=("raw-1",), canonical_bounding_ids=("canonical-1",),
+        unresolved_walls=("raw-1",),
+    )
+    claim.canonical_rooms[0].wall_relationships_complete = False
+    return claim
+
+
+def test_mapped_unassigned_candidate_faces_abstain_without_publishing_finish():
+    claim = _mapped_unassigned_candidate_claim()
+    with pytest.raises(FloorFinishBoundingWallAuthorityIncompleteError) as exc:
+        build_live_floor_finish_area_source_traces(
+            claim, workspace_id=1, project_id="proj_synth")
+    assert exc.value.missing_bounding_wall_ids == ()
+    assert exc.value.unresolved_finished_face_wall_ids == ("canonical-1",)
+
+
+@pytest.mark.parametrize("override", [
+    {"role": "external_wall"},
+    {"role": "internal_finished_wall_face"},
+    {"whole_wall_role_record_id": "asserted-role"},
+    {"physical_wall_id": "asserted-physical-id"},
+    {"physical_identity_resolved": True, "role": "external_wall"},
+    {"identity_status": "physical_resolved"},
+    {"snapshot_id": "other-snapshot"},
+    {"page_id": "2"},
+])
+def test_mapped_candidate_with_contradictory_evidence_remains_hard_conflict(override):
+    claim = _mapped_unassigned_candidate_claim(**override)
+    with pytest.raises(SourceClosedRunConflictError) as exc:
+        build_live_floor_finish_area_source_traces(
+            claim, workspace_id=1, project_id="proj_synth")
+    assert type(exc.value) is SourceClosedRunConflictError
+
+
+def test_asserted_complete_room_cannot_downgrade_unresolved_wall_conflict():
+    claim = _mapped_unassigned_candidate_claim()
+    claim.canonical_rooms[0].wall_relationships_complete = True
+    with pytest.raises(SourceClosedRunConflictError) as exc:
+        build_live_floor_finish_area_source_traces(
+            claim, workspace_id=1, project_id="proj_synth")
+    assert type(exc.value) is SourceClosedRunConflictError

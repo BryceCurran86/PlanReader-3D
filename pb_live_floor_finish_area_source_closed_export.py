@@ -819,7 +819,34 @@ def build_live_floor_finish_area_source_traces(
                         if unresolved_faces:
                             # Candidate references have not asserted canonical binding.
                             # Keep their diagnostics recoverable, but never seal them.
-                            if not canonical_ids and not floor.canonical_bounding_wall_ids:
+                            # The canonical address is not itself a physical or
+                            # finished-face assertion. Viewport links can bind
+                            # existing candidate walls whose producer has not
+                            # assigned any physical role. Keep that incomplete
+                            # family separate from genuinely conflicting claims.
+                            lineage_fields = ("document_id", "revision_id", "source_sha256", "snapshot_id", "page_id")
+                            lineage = tuple(getattr(r_walls, name, None) for name in lineage_fields)
+                            unassigned_candidate_faces = (
+                                getattr(claim, "canonical_wall_status", None) is EvidenceResolutionStatus.CANDIDATE
+                                and getattr(r_walls, "wall_relationships_complete", None) is False
+                                and bool(canonical_ids)
+                                and tuple(canonical_ids) == tuple(floor.canonical_bounding_wall_ids)
+                                and all(type(value) is str and value for value in lineage)
+                                and lineage == tuple(getattr(floor, name, None) for name in lineage_fields)
+                                and all(
+                                    getattr(wall_by_id[wid], "role", None) is None
+                                    and getattr(wall_by_id[wid], "whole_wall_role_record_id", None) is None
+                                    and getattr(wall_by_id[wid], "physical_identity_resolved", None) is False
+                                    and getattr(wall_by_id[wid], "physical_wall_id", None) is None
+                                    and getattr(wall_by_id[wid], "identity_status", None) in (
+                                        "candidate_physical_equivalence_unresolved",
+                                        "candidate_canonical_id_collision_unresolved",
+                                    )
+                                    and tuple(getattr(wall_by_id[wid], name, None) for name in lineage_fields) == lineage
+                                    for wid in unresolved_faces
+                                )
+                            )
+                            if (not canonical_ids and not floor.canonical_bounding_wall_ids) or unassigned_candidate_faces:
                                 raise FloorFinishBoundingWallAuthorityIncompleteError(
                                     f"floor-finish candidate bounding face authority incomplete: {quantity.quantity_id}",
                                     quantity_id=quantity.quantity_id,
