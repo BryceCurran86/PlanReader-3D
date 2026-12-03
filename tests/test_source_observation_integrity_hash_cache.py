@@ -140,3 +140,25 @@ def test_native_ingestion_uses_exact_canonical_ids_and_fingerprints():
                         raw_text=record.raw_text, geometry=record.geometry)
         assert oid == stable_contract_id('source_observation', identity, digest_chars=32)
         assert record.observation_payload_sha256 == _content_sha256(_record_payload(record))
+
+
+
+def test_native_hash_fragments_preserve_canonical_unicode_and_float_encodings():
+    from pb_source_observation_authority import _NativeRecordHasher, _native_payload_sha256
+    from pb_migration_contracts import stable_contract_id
+    document, revision, digest, method, version = 'doc"\\é', 'revision\n', 'a' * 64, 'method\t', 'version😀'
+    hasher = _NativeRecordHasher(document, revision, digest, method, version)
+    for page in ('1', '2'):
+        for kind in ('native_pdf_word', 'native_pdf_segment', 'native_pdf_rect', 'native_pdf_page'):
+            for text, geometry in (('', ()), ('control\n\t"\\m²', (-0.0, 1e-25, 1e100, 12.345)), ('漢字', (1.0, 2.0))):
+                partition, primitive = 'page:' + page, 'ref"\\😀'
+                oid, fingerprint = hasher.hashes(page, partition, kind, primitive, text, geometry)
+                identity = dict(document_id=document, revision_id=revision, partition_id=partition,
+                                page_id=page, kind=kind, primitive_ref=primitive, raw_text=text, geometry=geometry)
+                assert oid == stable_contract_id('source_observation', identity, digest_chars=32)
+                payload = dict(document_id=document, revision_id=revision, source_sha256=digest,
+                               source_partition_id=partition, page_id=page, observation_kind=kind,
+                               source_primitive_ref=primitive, raw_text=text, geometry=geometry,
+                               observation_id=oid, origin_kind='native', derivation_parent_ids=(),
+                               producer_method=method, producer_version=version, viewport_id=None)
+                assert fingerprint == _native_payload_sha256(payload)

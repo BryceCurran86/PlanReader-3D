@@ -71,3 +71,43 @@ test("opening placement respects ends, overlaps, wall height and source revision
   const saved = act(installed, { kind: "saved", proposalId: "wall-local" });
   assert.equal(act(saved, { kind: "undo" }).walls.length, 0);
 });
+
+test("group door finishes update every selected door atomically and undo restores both",()=>{
+ const first=act(tool(drawWall(),"door"),opening(1,"door-a"));
+ const both=act(first,opening(3,"door-b"));
+ assert.equal(both.walls[0].openings.length,2);
+ const doors=["door-a","door-b"].map(openingId=>({proposalId:"wall-local",openingId}));
+ const action={kind:"group-door-finish",doors,frameColor:0x363a3d,finish:"matte-black"};
+ const next=act(both,action);
+ assert.notStrictEqual(next,both);
+ assert.equal(next.history.length,both.history.length+1);
+ assert.ok(next.walls[0].openings.every(o=>o.frameColor===0x363a3d&&o.doorHardware==="matte-black"));
+ assert.deepEqual(act(next,{kind:"undo"}).walls,both.walls);
+ assert.strictEqual(act(both,{...action,doors:[doors[0],{proposalId:"wall-local",openingId:"missing"}]}),both);
+ assert.strictEqual(act(both,{...action,doors:[doors[0],doors[0]]}),both);
+ assert.strictEqual(act(both,action,"upper"),both);
+ assert.strictEqual(act(both,action,level,"wrong-scope"),both);
+ assert.strictEqual(act(both,{...action,frameColor:-1}),both);
+});
+
+test("opening trim faces retain independent colours and undo",()=>{
+ const state=act(tool(drawWall(),"door"),opening(1,"door-a"));
+ const action={kind:"set-opening-trim",proposalId:"wall-local",openingId:"door-a",part:"jamb-left",color:0x123456};
+ const next=act(state,action),right=act(next,{...action,part:"architrave-right",color:0xabcdef});
+ assert.deepEqual(right.walls[0].openings[0].trimColors,{"jamb-left":0x123456,"architrave-right":0xabcdef});
+ assert.deepEqual(act(right,{kind:"undo"}).walls,next.walls);
+ assert.strictEqual(act(right,{...action,color:-1}),right);
+ assert.strictEqual(act(right,action,level,"other"),right);
+});
+test("group door resize preserves centres and rejects invalid whole transaction",()=>{
+ const first=act(tool(drawWall(),"door"),opening(1,"door-a"));
+ const state=act(first,opening(3,"door-b"));
+ const doors=["door-a","door-b"].map(openingId=>({proposalId:"wall-local",openingId}));
+ const action={kind:"group-door-resize",doors,field:"widthM",deltaMm:50};
+ const next=act(state,action);
+ assert.notStrictEqual(next,state);
+ next.walls[0].openings.forEach((o,i)=>{const old=state.walls[0].openings[i];assert.ok(Math.abs(o.widthM-old.widthM-.05)<1e-8);assert.ok(Math.abs(o.offsetM+o.widthM/2-old.offsetM-old.widthM/2)<.001);});
+ assert.deepEqual(act(next,{kind:"undo"}).walls,state.walls);
+ assert.strictEqual(act(state,{...action,doors:[doors[0],{proposalId:"wall-local",openingId:"missing"}]}),state);
+ assert.strictEqual(act(state,{...action,deltaMm:1000}),state);
+});

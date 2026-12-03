@@ -20,7 +20,7 @@ import {nominalWallConnections,nominalCeilingFraming} from "./constructionFrameV
 import {fineTrimMesh} from "./fineConstructionTrim.ts";
 import type {WallCornerJoins} from "./wallCornerJoin.ts";
 import {MENU_ATLAS_SIZE,menuAtlasScale} from "./menuAtlas.ts";
-import {openingFrameVisual,nominalDoorSlab,windowDetailVisual} from "./openingFinishVisual.ts";
+import {openingFrameVisual,nominalDoorSlab,windowDetailVisual,openingTrimVisual} from "./openingFinishVisual.ts";
 import {doorJunctionDetails} from "./doorJunctionDetails.ts";
 import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
 import {physicalUV} from "./materialDetail.ts";
@@ -148,6 +148,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
     surface(opening.offsetM, right, 0, opening.sillHeightM);
     surface(opening.offsetM, right, opening.sillHeightM + opening.heightM, wall.heightM);
     const frame=openingFrameVisual(wall,opening);if(frame)group.add(frame);
+    group.add(...openingTrimVisual(wall,opening));
     const points = openingOutline(wall, opening);
     const openingGuide=new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),new THREE.LineBasicMaterial({ color: 0xf5d9ad }));openingGuide.userData.draftGuide=true;group.add(openingGuide);
     if(opening.openingKind==="window"){
@@ -255,14 +256,14 @@ function rectangle(start: PlanPoint, end: PlanPoint, height: number) {
 }
 
 export function displayCeilingDraft(draft: CeilingDraft) {
-  const corners = rectangle(draft.start, draft.end, draft.heightM);
-  const geometry = new THREE.BufferGeometry().setFromPoints([corners[0], corners[1], corners[2],
-    corners[0], corners[2], corners[3]]);
+  const corners = draft.polygon?.map(p=>new THREE.Vector3(p[0],draft.heightM,p[1]))??rectangle(draft.start, draft.end, draft.heightM);
+  const triangles=THREE.ShapeUtils.triangulateShape(corners.map(p=>new THREE.Vector2(p.x,p.z)),[]);
+  const geometry = new THREE.BufferGeometry().setFromPoints(triangles.flatMap(t=>t.map(i=>corners[i])));
   geometry.computeVertexNormals();
   const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0xf5f2eb,
     side: THREE.DoubleSide, roughness: 0.88 }));
   const left=Math.min(draft.start[0],draft.end[0]),front=Math.min(draft.start[1],draft.end[1]);
-  const lining=makeLiningVisual(Math.abs(draft.end[0]-draft.start[0]),Math.abs(draft.end[1]-draft.start[1]),[],(x,y,offset)=>new THREE.Vector3(left+x,draft.heightM-offset,front+y));
+  const lining=makeLiningVisual(Math.abs(draft.end[0]-draft.start[0]),Math.abs(draft.end[1]-draft.start[1]),[],(x,y,offset)=>new THREE.Vector3(left+x,draft.heightM-offset,front+y),"standard",draft.polygon?triangles.map(t=>t.map(i=>[corners[i].x-left,corners[i].z-front] as [number,number]) as [[number,number],[number,number],[number,number]]):undefined);
   if(lining)mesh.add(lining);
   const framing=nominalCeilingFraming(draft);if(framing)mesh.add(framing);
   return mesh;
@@ -474,11 +475,15 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
   } else if (gesture.kind === "wall") {
     const { previous, mode, from, anchor, stretchStart } = gesture;
     const moving = stretchStart ? previous.start : previous.end;
-    const target = snappedPoint([moving[0] + to[0] - from[0], moving[1] + to[1] - from[1]]);
+    const rawTarget:PlanPoint=[moving[0]+to[0]-from[0],moving[1]+to[1]-from[1]];
+    const peers=state&&{walls:state.walls.filter(w=>w.proposalId!==previous.proposalId&&w.scopeKey===previous.scopeKey)};
+    const junction=mode==="stretch"&&peers&&options.magnetic!==false
+      ? snapDraftWallPoint(peers,gesture.levelId,rawTarget,anchor,{...options,magnetic:true,verifiedAnchors:[],wallSegments:[]}) : null;
+    const target=junction&&(junction.kind==="corner"||junction.kind==="wall-face")?junction.point:snappedPoint(rawTarget);
     if (!target) return null;
-    const shape = mode === "stretch" && stretchStart
-      ? { ...previous, start: target, end: anchor }
-      : draftShape(previous, mode, from, mode === "stretch" ? target : to, anchor);
+    const shape = mode === "stretch"
+      ? {...previous,start:stretchStart?target:anchor,end:stretchStart?anchor:target}
+      : draftShape(previous, mode, from, to, anchor);
     if (!shape) return null;
     valid = validDraftWallGesture(state,previous,shape,connected);
     line = [new THREE.Vector3(shape.start[0], shape.heightM, shape.start[1]),

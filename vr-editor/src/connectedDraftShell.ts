@@ -2,6 +2,7 @@ import {ShapeUtils,Vector2} from "three";
 import {localOutline} from "./localOutline.ts";
 import {profileDetails} from "./wallProfiles.ts";
 import type {PlacedWall,PlanPoint,CeilingDraft} from "./buildPlacement.ts";
+import {roofFacePitch} from "./roofPresentation.ts";
 import type {RoofOptions} from "./roofPresentation.ts";
 export type ShellSettings={roof:"off"|"flat"|"gable";pitchDeg:number;slabMm:number;ridgeDeg?:number;slabEnabled?:boolean;roofOptions?:RoofOptions};
 export const DEFAULT_SHELL:ShellSettings={roof:"off",pitchDeg:22.5,slabMm:100};
@@ -59,10 +60,14 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
    }
   }
   const nx=-Math.sin(angle),nz=Math.cos(angle),coordinate=(p:PlanPoint)=>p[0]*nx+p[1]*nz;
-  const distances=pts.map(coordinate),min=Math.min(...distances),max=Math.max(...distances),ridge=(min+max)/2;
-  const slope=Math.tan(settings.pitchDeg*Math.PI/180);
-  const top=(p:PlanPoint):Vertex=>at(p,height+Math.max(0,Math.min(coordinate(p)-min,max-coordinate(p)))*slope);
-  roof=[];let covered=0;
+  const distances=pts.map(coordinate),min=Math.min(...distances),max=Math.max(...distances);
+  const side=Math.abs(nx)>=Math.abs(nz)?(nx>0?"west":"east"):(nz>0?"north":"south");
+  const opposite={west:"east",east:"west",north:"south",south:"north"}[side];
+  const lowerPitch=roofFacePitch(settings.roofOptions,"roof@"+side,settings.pitchDeg),upperPitch=roofFacePitch(settings.roofOptions,"roof@"+opposite,settings.pitchDeg);
+  const lowerSlope=Math.tan(lowerPitch*Math.PI/180),upperSlope=Math.tan(upperPitch*Math.PI/180);
+  const ridge=min+(max-min)*upperSlope/(lowerSlope+upperSlope);
+  const top=(p:PlanPoint):Vertex=>at(p,height+Math.max(0,Math.min((coordinate(p)-min)*lowerSlope,(max-coordinate(p))*upperSlope)));
+  roof=[];let covered=0;roofM2=0;
   for(const t of indices){
    const tri=t.map(i=>pts[i]);
    for(const lower of [true,false]){
@@ -70,7 +75,7 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
     for(let i=1;i+1<poly.length;i++){
      const area=projectedTriangleArea(poly[0],poly[i],poly[i+1]);
      if(area<=1e-10)continue;
-     covered+=area;roof.push(top(poly[0]),top(poly[i]),top(poly[i+1]));
+     covered+=area;roofM2+=area/Math.cos((lower?lowerPitch:upperPitch)*Math.PI/180);roof.push(top(poly[0]),top(poly[i]),top(poly[i+1]));
     }
    }
   }
@@ -90,7 +95,7 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
     if(tq[1]>height+EPS)roof.push(at(p,height),tq,at(q,height));
    }
   }
-  roofM2=ring.areaM2/Math.cos(settings.pitchDeg*Math.PI/180);
+
  }
  const slab=settings.slabEnabled??settings.roof!=="off";
  const surfaces:ShellSurface[]=[];
