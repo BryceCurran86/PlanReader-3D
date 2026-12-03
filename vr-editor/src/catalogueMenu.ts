@@ -8,7 +8,7 @@ import { CATALOGUE_GROUPS, ITEM_CATALOGUE, itemCanRotate } from "./itemCatalogue
 import type { CatalogueItem,CatalogueGroup } from "./itemCatalogue.ts";
 import {contextGroups,contextChoices,contextTitle,finishGroupLabel,localContextTarget} from "./contextFinishes.ts";
 import type {FinishContext} from "./contextFinishes.ts";
-import {DEFAULT_ROOF_OPTIONS,roofPartOptions} from "./roofPresentation.ts";
+import {DEFAULT_ROOF_OPTIONS,roofPartOptions,roofComponentMaterial} from "./roofPresentation.ts";
 import type {RoofMaterial} from "./roofPresentation.ts";
 import type {ShellSettings} from "./connectedDraftShell.ts";
 import {canEditFloorFixture,cabinetOptions} from "./itemPlacement.ts";
@@ -165,7 +165,7 @@ export function buildMenuLayout(
     if(part&&settings){
       const options=settings.roofOptions??DEFAULT_ROOF_OPTIONS;
       const materials: [string,RoofMaterial,number][]=part==="roof"||part==="skin"?[["Charcoal steel","steel",0x31363a],["Surfmist steel","steel",0xd9d9cc],["Terracotta tile","tile",0xa34d36],["Slate tile","tile",0x62666a]]:part==="gable"||part==="soffit"?[["White paint","painted",0xf2efe6],["Grey paint","painted",0x90989a],["Natural timber","timber",0x9e724a],["Charcoal","painted",0x383e42]]:[["Charcoal steel","steel",0x31363a],["White aluminium","aluminium",0xe9e7dd],["Grey aluminium","aluminium",0x878f96],["Black steel","steel",0x222527]];
-      materials.forEach(([label,material,color],i)=>add(label,24+(i%2)*460,92+Math.floor(i/2)*74,440,64,{area:"roof-edit",material,color},{swatch:color,active:options.materials[part]?.color===color&&options.materials[part]?.material===material}));
+      materials.forEach(([label,material,color],i)=>add(label,24+(i%2)*460,92+Math.floor(i/2)*74,440,64,{area:"roof-edit",material,color},{swatch:color,active:roofComponentMaterial(options,c.component!.id)?.color===color&&roofComponentMaterial(options,c.component!.id)?.material===material}));
       let y=278;
       const dimension=(label:string,field:"overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM",min:number,max:number)=>{
         add(label+" −25 mm ("+Math.round(options[field]*1000)+")",24,y,440,64,{area:"roof-edit",field,delta:-.025},{disabled:options[field]-.025<min-1e-6});
