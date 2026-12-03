@@ -1,3 +1,5 @@
+import {outlineArea} from "./localOutline.ts";
+import type {ServiceStudy} from "./serviceRouteStudy.ts";
 import type {VerandahQuantities} from "./roofPresentation.ts";
 /** Local opt-in budgeting only; no source or structural authority. */
 import type {BuildState} from "./buildPlacement.ts";
@@ -12,7 +14,7 @@ const round=(n:number)=>Math.round(n*1000)/1000;
 const pack=(n:number,size:number)=>Math.ceil(n/size-1e-9);
 const inRange=(n:number,min:number,max:number)=>Number.isFinite(n)&&n>=min&&n<=max;
 export function draftAssembly(
- state:Pick<BuildState,"walls"|"ceilings">,p:AssemblyProfile,shell?:ShellStudyMetrics,independentSlabM3=0,
+ state:Pick<BuildState,"walls"|"ceilings">,p:AssemblyProfile,shell?:ShellStudyMetrics,independentSlabM3=0,serviceLengths?:ServiceStudy["lengths"],
 ):AssemblyLine[] {
  if(!inRange(independentSlabM3,0,600000))throw Error("Invalid independent slab volume");
  if(!inRange(p.spacingMm,100,1200)||!Number.isInteger(p.nogginRows)||!inRange(p.nogginRows,0,10)||!inRange(p.wastePct,0,100)||!inRange(p.sheetM2,.1,20)||!inRange(p.paintCoverage,.1,100)||!Number.isInteger(p.paintCoats)||!inRange(p.paintCoats,1,10)||!inRange(p.paintPackL,.1,100)||!inRange(p.floorPackM2,.01,100)||!inRange(p.slabMm,20,1000)||!inRange(p.roofPitchDeg,0,75))throw Error("Invalid study assumptions");
@@ -51,7 +53,7 @@ export function draftAssembly(
   if(assembly.profile==="external-timber"||assembly.profile==="external-steel")cladding+=area;
  }
  for(const c of state.ceilings){
-  const a=Math.abs((c.end[0]-c.start[0])*(c.end[1]-c.start[1]));
+  const a=c.polygon?(outlineArea(c.polygon)??NaN):Math.abs((c.end[0]-c.start[0])*(c.end[1]-c.start[1]));
   if(!inRange(a,0,100000))throw Error("Invalid draft ceiling");
   ceiling+=a;
  }
@@ -87,7 +89,7 @@ export function draftAssembly(
  add("architraves","Finishes","Both faces opening trim allowance","lm",trim);
  const paint=(liningArea+ceiling)*p.paintCoats/p.paintCoverage;
  add("paint","Painting","Wall and ceiling paint","L",paint,pack(paint*f,p.paintPackL)*p.paintPackL);
- add("ceiling","Lining",shell&&state.ceilings.length===0?"Generated shell ceiling boards":"Ceiling boards (rectangle sum)","sheet",ceiling/p.sheetM2,pack(ceiling*f,p.sheetM2));
+ add("ceiling","Lining",shell&&state.ceilings.length===0?"Generated shell ceiling boards":"Ceiling boards (draft area sum)","sheet",ceiling/p.sheetM2,pack(ceiling*f,p.sheetM2));
  const floor=shell?shell.floorM2:p.floorM2;
  add("floor","Flooring",shell?"Local draft shell floor coverage":"Entered floor coverage","m²",floor,floor===null?null:pack(floor*f,p.floorPackM2)*p.floorPackM2);
  add("slab","Concrete",shell?"Local draft shell slab volume":"Entered floor area × slab thickness","m³",shell?shell.slabM3:p.floorM2===null?null:p.floorM2*p.slabMm/1000);
@@ -105,6 +107,12 @@ export function draftAssembly(
  add("windows","Openings","Draft window count","each",windows,windows);
  add("electrical","Services","Entered electrical point allowance","each",p.electricalPoints,p.electricalPoints);
  add("plumbing","Services","Entered plumbing point allowance","each",p.plumbingPoints,p.plumbingPoints);
+ if(serviceLengths){
+  for(const [kind,id,label] of [["electrical","electrical-cable","Provisional cable route"],["water","water-pipe","Provisional water pipe route"],["drainage","drainage-pipe","Provisional drain route"]] as const){
+   const length=serviceLengths[kind];if(length!==null&&!inRange(length,0,100000))throw Error("Invalid service length");
+   add(id,"Services",label,"lm",length);
+  }
+ }
  return lines;
 }
 function cents(s:string|undefined):number|null {

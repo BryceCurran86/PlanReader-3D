@@ -1,0 +1,45 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {EMPTY_BUILD,STARTING_SIZES,updateBuild,followCeilingOutline} from "../src/buildPlacement.ts";
+import {outlineArea} from "../src/localOutline.ts";
+import {roomFloorHostId,roomFloorCentre,subdivideFloorRegions} from "../src/roomFloorRegions.ts";
+import {retainRoomFinishes} from "../src/itemPlacement.ts";
+import {ITEM_CATALOGUE} from "../src/itemCatalogue.ts";
+import {displayCeilingDraft} from "../src/buildScene.ts";
+const scope="polygon-test",level="ground";
+const ring=[[0,0],[6,0],[6,4],[0,4]];
+const walls=ring.map((start,i)=>({scopeKey:scope,levelId:level,proposalId:"wall-"+i,start,end:ring[(i+1)%4],heightM:2.4,openings:[]}));
+const ceiling={scopeKey:scope,levelId:level,proposalId:"ceiling",start:[0,0],end:[6,4],heightM:2.4};
+const initial={...EMPTY_BUILD,walls,ceilings:[ceiling]};
+const act=(state,action)=>updateBuild(state,action,scope,level,STARTING_SIZES);
+test("plan perimeter adjustment moves the hosted ceiling and one undo restores both",()=>{
+ const next=act(initial,{kind:"edit-local-outline",expected:JSON.stringify(walls),edit:{kind:"move-edge",index:1,delta:[1,0]}});
+ assert.notStrictEqual(next,initial);
+ assert.equal(outlineArea(next.ceilings[0].polygon),28);
+ assert.deepEqual(act(next,{kind:"undo"}).ceilings,initial.ceilings);
+ assert.deepEqual(act(next,{kind:"undo"}).walls,initial.walls);
+});
+test("irregular ceiling edit feeds real rendered triangle area rather than bounding rectangle",()=>{
+ const polygon=[[0,0],[6,0],[6,2],[3,2],[3,4],[0,4]];
+ const next=act(initial,{kind:"reshape-ceiling",proposalId:"ceiling",polygon});
+ assert.deepEqual(next.ceilings[0].polygon,polygon);
+ const mesh=displayCeilingDraft(next.ceilings[0]),p=mesh.geometry.getAttribute("position");
+ let area=0;
+ for(let i=0;i<p.count;i+=3)area+=Math.abs((p.getX(i+1)-p.getX(i))*(p.getZ(i+2)-p.getZ(i))-(p.getZ(i+1)-p.getZ(i))*(p.getX(i+2)-p.getX(i)))/2;
+ assert.equal(area,18);
+ assert.strictEqual(act(initial,{kind:"reshape-ceiling",proposalId:"ceiling",polygon:[[0,0],[6,4],[6,0],[0,4]]}),initial);
+});
+test("partition removal rehosts a room finish instead of deleting it",()=>{
+ const partition={...walls[0],proposalId:"partition",start:[3,0],end:[3,4]};
+ const split=subdivideFloorRegions([ceiling],[...walls,partition]);
+ assert.equal(split.length,2);
+ const finish=ITEM_CATALOGUE.find(i=>i.targets.includes("floor")&&i.visual.kind==="surface");
+ assert.ok(finish);
+ const centre=roomFloorCentre(split[0]);
+ const entry={id:"finish",itemId:finish.id,target:"floor",hostId:roomFloorHostId(split[0].proposalId),point:[centre[0],.006,centre[1]],normal:[0,1,0],side:1,turn:0};
+ const draft={sourceKey:scope,items:[entry],history:[]};
+ const after=retainRoomFinishes(draft,[ceiling],[...walls,partition],[ceiling],walls);
+ assert.ok(after);
+ assert.equal(after.items[0].id,entry.id);
+ assert.equal(after.items[0].hostId,roomFloorHostId(ceiling.proposalId));
+});
