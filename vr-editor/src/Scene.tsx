@@ -1,3 +1,5 @@
+import {serviceRouteStudy} from "./serviceRouteStudy";
+import type {ServiceConnection} from "./serviceRouteStudy";
 import {chooseVisibleObject} from "./objectPickPriority";
 import {roomFloorHostId,roomFloorVertices,subdivideFloorRegions} from "./roomFloorRegions";
 import {DesktopRenderGovernor,DesktopFrameDemand} from "./visualRealism";
@@ -95,6 +97,7 @@ import type {DraftShell,ShellSettings} from "./connectedDraftShell";
 import {reviewOpeningCorners} from "./sourceOpeningReview";
 
 type Props = {
+  serviceConnections?:readonly ServiceConnection[];
   manifest: SceneManifest;
   isSceneLoading:()=>boolean;
   visibleIds: ReadonlySet<string>;
@@ -298,7 +301,7 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
@@ -333,6 +336,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
   construction.current = { stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab };
   const resize = useRef(footprint);
   resize.current = footprint;
+  const serviceLinks=useRef(serviceConnections);serviceLinks.current=serviceConnections;
   const itemControls = useRef(catalogue);
   itemControls.current = catalogue;
   const moveSettings = useRef({ moveMode, wallMoveState, onMoveDelta });
@@ -1071,6 +1075,23 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     const wallAdditionLayer = new THREE.Group();
     wallAdditionLayer.name = "UnapprovedNewWallStudy";
     scene.add(wallAdditionLayer);
+    const serviceLayer=new THREE.Group();serviceLayer.name="Provisional service routes";scene.add(serviceLayer);
+    let serviceInputs:readonly unknown[]=[];
+    function refreshServiceRoutes(){
+      const inputs=[renderItems,serviceLinks.current,construction.current.stage,construction.current.layers,interaction.current.level,build.current.buildLevel];
+      if(inputs.every((v,i)=>v===serviceInputs[i]))return;serviceInputs=inputs;
+      for(const child of [...serviceLayer.children]){serviceLayer.remove(child);if(child instanceof THREE.Line){child.geometry.dispose();(child.material as THREE.Material).dispose();}}
+      if(interaction.current.level!=="all"&&interaction.current.level!==build.current.buildLevel)return;
+      const stage=construction.current.stage,layers=construction.current.layers;
+      const study=serviceRouteStudy(renderItems,serviceLinks.current??[]);
+      for(const route of study.routes){
+        const electrical=route.kind==="electrical";
+        if(!layerVisible(layers,electrical?"electrical":"plumbing",stage==="rough-in"||stage==="framing"))continue;
+        const geometry=new THREE.BufferGeometry().setFromPoints(route.points.map(p=>new THREE.Vector3(...p)));
+        const material=new THREE.LineBasicMaterial({color:electrical?0xf9c451:route.kind==="water"?0x4fc8ff:0xb67b52,depthTest:false,transparent:true,opacity:.9});
+        const line=new THREE.Line(geometry,material);line.renderOrder=20;serviceLayer.add(line);
+      }
+    }
     const editHandles=createDraftEditHandles(true);scene.add(editHandles.group);
     const objectHandles=createObjectEditHandles(scene);
     const objectOutline=createObjectDragPreview(scene);
@@ -2317,7 +2338,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         if(paused){desktopDemand.reset();desktopGovernor.idle();return;}
         if(!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
         controls.update();
-        const state=[interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
+        const state=[interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
         const pendingLining=sourceLiningCursor<sourceLiningPending.length&&sourceLiningCache.size<120&&sourceLiningVertices<1_000_000;
         if(!desktopDemand.shouldDraw(now,state,!!startPointer||pendingLining)){desktopGovernor.idle();return;}
       }else{desktopGovernor.reset();desktopDemand.reset();}
@@ -2381,7 +2402,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       }
       }
       if (startPointer && !samePointerContext(startPointer.context)) cancelPointer();
-      syncItems();
+      syncItems();refreshServiceRoutes();
       if(overviewOpen&&(planExtraBatch!==addedWallsRef.current||planExtraSingle!==addedWallRef.current)){
         planExtraBatch=addedWallsRef.current;planExtraSingle=addedWallRef.current;
         planExtra=[...planExtraBatch,...(planExtraSingle?[planExtraSingle]:[])];
