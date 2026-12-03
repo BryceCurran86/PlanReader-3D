@@ -532,14 +532,18 @@ export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string
 /** Keep unchanged fittings where they fit; relocate only invalid floor fittings.
  * Search bounded nearby positions inside the updated floor, checking the whole
  * fixture envelope and already retained fittings. Never delete a placement. */
-export function relocateFloorFixtures(draft:ItemDraft,walls:readonly WallVisual[]):ItemDraft|null{
+export function relocateFloorFixtures(draft:ItemDraft,walls:readonly WallVisual[],levelId?:string):ItemDraft|null{
  let items=[...draft.items],changed=false;
- const editable=items.filter(canEditFloorFixture);
- for(const original of editable){
+ const editable=items.filter(p=>canEditFloorFixture(p)&&(!levelId||p.hostId===localFloorHostId(levelId)));
+ const pending=editable.filter(p=>{const {peers,ring}=localFixtureFloor(p,draft.sourceKey,walls);return !ring||!!floorFixtureClearance({...draft,items},p,peers,ring.points,p.id);});
+ const pendingIds=new Set(pending.map(p=>p.id));
+ // Vacate all invalid positions before relocation, keeping unaffected items fixed.
+ items=items.filter(p=>!pendingIds.has(p.id));
+ for(const original of pending){
   const {peers,ring}=localFixtureFloor(original,draft.sourceKey,walls);
   if(!ring)return null;
   const working={...draft,items};
-  if(!floorFixtureClearance(working,original,peers,ring.points,original.id))continue;
+  if(!floorFixtureClearance(working,original,peers,ring.points,original.id)){items.push(original);continue;}
   const x0=Math.min(...ring.points.map(p=>p[0])),x1=Math.max(...ring.points.map(p=>p[0])),z0=Math.min(...ring.points.map(p=>p[1])),z1=Math.max(...ring.points.map(p=>p[1]));
   const candidates:PlanPoint[]=[];
   const step=Math.max(.1,(x1-x0)/40,(z1-z0)/40);
@@ -551,7 +555,8 @@ export function relocateFloorFixtures(draft:ItemDraft,walls:readonly WallVisual[
    if(!floorFixtureClearance(working,next,peers,ring.points,original.id)){found=next;break;}
   }
   if(!found)return null;
-  items=items.map(p=>p.id===original.id?found!:p);changed=true;
+  items.push(found);changed=true;
  }
- return changed?{...draft,items}:draft;
+ const byId=new Map(items.map(p=>[p.id,p]));
+ return changed?{...draft,items:draft.items.map(p=>byId.get(p.id)??p)}:draft;
 }
