@@ -1640,8 +1640,10 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       raycaster.setFromCamera(mouse, camera);
       const resizing = startResize();
       const object=resizing?null:startObject();
-      const target=resizing||object?null:pickObject();
-      const gesture = resizing||object||target ? null : draftGesture();
+      // Explicit wall/ceiling picking must win over unrelated roof, slab or fixture hits.
+      const explicitDraft= !resizing && !object && directSelection.current.kind!=="auto" ? draftGesture() : null;
+      const target=resizing||object||explicitDraft?null:pickObject();
+      const gesture = explicitDraft ?? (resizing||object||target ? null : draftGesture());
       startPointer = { id: e.pointerId, x: e.clientX, y: e.clientY, gesture, resize: resizing, object,target,context: pointerContext() };
       if (gesture || resizing || object || target) {
         // Do not change the DOM selection bar while a pointer is held: its layout
