@@ -1332,6 +1332,16 @@ def _generate_project_handoff_locked(
     summary["unresolved_wall_candidate_count"] = len(tuple(
         getattr(claim, "unresolved_wall_candidate_ids", ()) or ()
     ))
+    # Preserve bounded, source-neutral recovery gate codes in the local
+    # production report. No original drawing text or coordinates are copied.
+    surface_diagnostics = getattr(claim, "surface_pipeline_diagnostics", None)
+    if isinstance(surface_diagnostics, Mapping):
+        for field in (
+            "registered_floor_finish_scope_diagnostics",
+            "recovered_registered_floor_finish_scopes",
+        ):
+            if field in surface_diagnostics:
+                summary[field] = surface_diagnostics[field]
     summary["canonical_counts"] = {
         "walls": len(tuple(getattr(claim, "canonical_walls", ()) or ())),
         "openings": len(tuple(getattr(claim, "canonical_openings", ()) or ())),

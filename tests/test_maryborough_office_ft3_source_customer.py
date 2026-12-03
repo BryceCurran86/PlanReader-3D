@@ -1462,3 +1462,12 @@ def test_registered_source_scope_recovers_actual_office_from_wrong_internal_outl
     assert len(rows)==1 and rows[0]["quantity"]==9.05352
     assert floor_finish_scope_view(live).canonical_floors[0].polygon_pdf_pts!=polygon
     assert live.canonical_floors[0].polygon_pdf_pts==polygon
+    from pb_source_closed_run_export import SourceClosedRunConflictError
+    # A producer-issued scope must not be replayed onto an altered old room.
+    for altered in (
+        replace(live,canonical_rooms=(replace(legacy_room,revision_id="foreign"),)),
+        replace(live,canonical_floors=(replace(legacy_floor,area_page_pts2=1.0),)),
+        replace(live,floor_finish_scope_recoveries=(replace(scope),)),
+    ):
+        with pytest.raises(SourceClosedRunConflictError):
+            floor_finish_scope_view(altered)

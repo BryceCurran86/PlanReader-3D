@@ -26,6 +26,8 @@ class RegisteredFloorFinishScope:
     original_quantity_id: str
     correspondence: object
     claim: object
+    original_floor: object = None
+    original_room: object = None
     _seal: object = None
 
     def __post_init__(self):
@@ -222,13 +224,13 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
                 note("local_source_trace_incomplete")
                 continue
             scope=RegisteredFloorFinishScope(old_floor.canonical_floor_id,
-                old_room.canonical_room_id,q.quantity_id,rebound,local_claim,_SEAL)
+                old_room.canonical_room_id,q.quantity_id,rebound,local_claim,
+                original_floor=old_floor,original_room=old_room,_seal=_SEAL)
             _ISSUED[(rebound.record_id,q.quantity_id)]=scope
             recovered.append(scope)
         except (ValueError,TypeError,RuntimeError,AttributeError,IndexError,KeyError) as exc:
             note(f"recovery_exception:{type(exc).__name__}")
             # No fallback from a failed scope proof to a fabricated association.
-            note("rejected_stage_216")
             continue
     counts=Counter(s.old_floor_id for s in recovered)
     new_counts=Counter(s.correspondence.canonical_floor_id for s in recovered)
@@ -254,8 +256,14 @@ def floor_finish_scope_view(claim):
     if len(old_floors)!=len(scopes) or len(old_rooms)!=len(scopes):
         raise SourceClosedRunConflictError("competing recovered floor source")
     for scope in scopes:
-        if (sum(f.canonical_floor_id==scope.old_floor_id for f in claim.canonical_floors)!=1
-                or sum(r.canonical_room_id==scope.old_room_id for r in claim.canonical_rooms)!=1
+        original_floors=tuple(f for f in claim.canonical_floors
+                              if f.canonical_floor_id==scope.old_floor_id)
+        original_rooms=tuple(r for r in claim.canonical_rooms
+                             if r.canonical_room_id==scope.old_room_id)
+        # Matching IDs alone cannot transfer an authentic recovery to a
+        # changed original polygon, different source revision, or owner.
+        if (original_floors!=(scope.original_floor,)
+                or original_rooms!=(scope.original_room,)
                 or any(q.quantity_id==scope.original_quantity_id for q in claim.floor_finish_quantity_evidence)
                 or any(sum(q==new for q in claim.floor_finish_quantity_evidence)!=1
                        for new in scope.claim.floor_finish_quantity_evidence)):
