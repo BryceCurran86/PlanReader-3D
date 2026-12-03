@@ -2,7 +2,7 @@ import {validLocalDoorMechanisms} from "./localDoorMotion.ts";
 import type { DoorHardwareFinish, DoorMechanism, WallAdditionOpening, WallAdditionSketch } from "./wallAdditionProtocol.ts";
 import { exactDraftOpening, exactDraftWall } from "./vrDraftGeometry.ts";
 import type { ExactWallField, OpeningField } from "./vrDraftGeometry.ts";
-import { editLocalOutline } from "./localOutline.ts";
+import { editConnectedOutline } from "./localOutline.ts";
 import {connectedWallEdit} from "./connectedWallEdit.ts";
 import type { OutlineEdit } from "./localOutline.ts";
 import {isWallAssembly,wallAssembly} from "./wallProfiles.ts";
@@ -485,11 +485,20 @@ export function updateBuild(
     if(!levelId)return state;
     const walls=state.walls.filter(w=>w.levelId===levelId&&w.scopeKey===scopeKey);
     if(JSON.stringify(walls)!==action.expected)return state;
-    const next=editLocalOutline(walls,action.edit);
+    const next=editConnectedOutline(walls,action.edit);
     if(!next||state.walls.length-walls.length+next.length>MAX_DRAFT_WALLS||next.some(w=>!validEditedWall(w)))return state;
     const other=state.walls.filter(w=>!walls.includes(w));
     if(next.some(w=>other.some(o=>o.proposalId===w.proposalId)))return state;
-    return checkpoint(state,{walls:[...other,...next],ceilings:state.ceilings});
+    let ceilings=state.ceilings;
+    for(const before of walls){
+      const after=next.find(w=>w.proposalId===before.proposalId);
+      if(!after)continue;
+      const followed=followDraftCeilingEdges(ceilings,before,after);
+      if(!followed)return state;
+      ceilings=followed;
+    }
+    if(JSON.stringify(next)===JSON.stringify(walls)&&ceilings===state.ceilings)return state;
+    return checkpoint(state,{walls:[...other,...next],ceilings});
   }
   if(action.kind==="group-local-walls"){
     const ids=new Set(action.proposalIds);
