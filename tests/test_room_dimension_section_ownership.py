@@ -159,3 +159,21 @@ def test_recover_labelled_boundary_ignores_single_grid_lines():
     missing = producer.build_lines(ink[:1]+ink[2:4]+ink[4:7]+ink[8:])
     assert producer._recover_labelled_section_boundary(
         words, ("ROOM",), lines, missing, (0,0)) is None
+
+
+def test_nonrectangular_ring_and_registered_doorway_closure():
+    from types import SimpleNamespace as N
+    from dataclasses import replace
+    from pb_layered_wall_doorway_room_ring_shadow import LayeredDoorwayClosure
+    ring = ((0,0),(100,0),(100,40),(60,40),(60,100),(0,100))
+    door = LayeredDoorwayClosure("door","swing",True,(0,5),(20,50),(1,2),(3,4))
+    r = N(status=producer.EvidenceResolutionStatus.CANDIDATE, hole_count=0,
+          polygon_pdf_pts=ring, edge_owner_ids=(("wall",),)*6,
+          bounding_closure_ids=("door",), record_id="ring")
+    result = N(rings=(r,),closures=(door,))
+    words = [(10,20,20,30,"ROOM",0,0,0)]
+    fn = producer.recover_source_polygon_boundary
+    assert fn(result,result,words,words,("ROOM",),(0,0))["plan_ring"] == ring
+    for bad in (replace(door,wall_path_indices=()),replace(door,gap_interval=(30,60))):
+        assert fn(result,N(rings=(r,),closures=(bad,)),words,words,("ROOM",),(0,0)) is None
+    assert fn(result,result,[(70,70,80,80,"ROOM",0,0,0)],words,("ROOM",),(0,0)) is None

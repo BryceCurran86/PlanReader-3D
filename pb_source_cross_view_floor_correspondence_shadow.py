@@ -1416,6 +1416,73 @@ def _box_at_sheet_scale(box, height_mm, *, denominator):
     return box if 0.9 <= ratio * denominator <= 1.1 else None
 
 
+def recover_source_polygon_boundary(plan_result, finish_result, plan_words,
+                                    finish_words, label, translation):
+    """Join source-owned polygon rings, not their rectangular envelopes.
+
+    Every doorway used by either ring must have native opening and host paths.
+    The result is a topology candidate, never commercial measurement authority.
+    """
+    from shapely.geometry import Polygon, box
+    from shapely.affinity import translate
+    def select(result, words):
+        groups = collections.defaultdict(list)
+        for w in words:
+            if len(w) >= 8:
+                groups[w[5], w[6]].append(w)
+        labels = []
+        for group in groups.values():
+            group.sort(key=lambda w: w[7])
+            if tuple(str(w[4]).strip().upper() for w in group) == tuple(label):
+                labels.append(box(min(w[0] for w in group), min(w[1] for w in group),
+                                  max(w[2] for w in group), max(w[3] for w in group)))
+        if len(labels) != 1:
+            return None
+        closures = {c.closure_id: c for c in result.closures}
+        matches = []
+        for ring in result.rings:
+            if (ring.status is not EvidenceResolutionStatus.CANDIDATE or ring.hole_count
+                or len(ring.edge_owner_ids) != len(ring.polygon_pdf_pts)
+                or not all(ring.edge_owner_ids)):
+                continue
+            poly = Polygon(ring.polygon_pdf_pts)
+            if not poly.is_valid or not poly.contains(labels[0]):
+                continue
+            used = [closures.get(cid) for cid in ring.bounding_closure_ids]
+            if any(c is None or not c.native_path_indices or not c.wall_path_indices
+                   for c in used):
+                continue
+            matches.append((ring, poly, used))
+        return matches[0] if len(matches) == 1 else None
+    plan = select(plan_result, plan_words)
+    finish = select(finish_result, finish_words)
+    if plan is None or finish is None:
+        return None
+    pr, pp, pc = plan
+    fr, fp, fc = finish
+    moved = translate(fp, xoff=translation[0], yoff=translation[1])
+    if pp.intersection(moved).area / pp.union(moved).area < 0.98:
+        return None
+    # Match doorway chords by their complete registered host interval.
+    def chord(c, dx, dy):
+        a,b = c.band
+        lo,hi = c.gap_interval
+        return box(lo+dx,a+dy,hi+dx,b+dy) if c.horizontal else box(a+dx,lo+dy,b+dx,hi+dy)
+    if len(pc) != len(fc):
+        return None
+    matched = set()
+    for c in fc:
+        geom = chord(c,*translation)
+        options = [j for j,d in enumerate(pc) if d.horizontal == c.horizontal
+                   and geom.hausdorff_distance(chord(d,0,0)) <= 0.75]
+        if len(options) != 1 or options[0] in matched:
+            return None
+        matched.add(options[0])
+    return {"plan_ring": pr.polygon_pdf_pts, "finish_ring": fr.polygon_pdf_pts,
+            "plan_ring_id": pr.record_id, "finish_ring_id": fr.record_id,
+            "closure_ids": tuple(c.closure_id for c in pc)}
+
+
 def _recover_labelled_section_boundary(words, label, lines_support, lines_target,
                                          translation, *, max_span_pt=500.0):
     """Find the unique smallest independently supported rectangular room around its label.
