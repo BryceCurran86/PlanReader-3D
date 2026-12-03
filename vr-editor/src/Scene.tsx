@@ -36,7 +36,7 @@ import { roofEdges } from "./roofComponents";
 import { CATALOGUE_DRAG_TYPE, OPENING_DRAG_TYPE, CONSTRUCTION_STAGES, isLiningStage } from "./constructionStages";
 import {setLiningAppearance,LINING_BOARDS,makeShellCeilingLining} from "./constructionLiningVisual";
 import {nominalShellFraming} from "./constructionFrameVisual";
-import {roofPresentationParts,roofSkinAndGables,roofFaceComponents,gableComponents,roofComponentMaterial,setRoofComponentMaterial,adjustRoofDimension,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions} from "./roofPresentation";
+import {roofPresentationParts,roofSkinAndGables,roofFaceComponents,gableComponents,roofComponentMaterial,setRoofComponentMaterial,adjustRoofDimension,adjustRoofFacePitch,roofComponentKey,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions} from "./roofPresentation";
 import {junctionBackingMesh} from "./constructionJunctionVisual";
 import {wallCornerJoins} from "./wallCornerJoin";
 import {corniceContactRuns,corniceMesh} from "./fineConstructionTrim";
@@ -637,7 +637,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         const current=construction.current.shellSettings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS;
         const part=finishContext?.component&&roofPartOptions(finishContext.component.id);if(!part)return;
         if(choice.roof){construction.current.onShellSettings({...current,roof:choice.roof});closeTools();return;}
-        if(choice.pitch!==undefined){construction.current.onShellSettings({...current,pitchDeg:Math.max(5,Math.min(60,current.pitchDeg+choice.pitch))});return;}
+        if(choice.pitch!==undefined){const id=finishContext!.component!.id;if(part==="roof"&&roofComponentKey(id)){construction.current.onShellSettings({...current,roofOptions:adjustRoofFacePitch(options,id,current.pitchDeg,choice.pitch)});}else construction.current.onShellSettings({...current,pitchDeg:Math.max(5,Math.min(60,current.pitchDeg+choice.pitch))});return;}
         const next=choice.field&&choice.delta!==undefined?adjustRoofDimension(options,finishContext!.component!.id,choice.field,choice.delta):choice.material&&choice.color!==undefined?setRoofComponentMaterial(options,finishContext!.component!.id,choice.material,choice.color):options;
         if(validRoofOptions(next))construction.current.onShellSettings({...current,roofOptions:next});return;
       }
@@ -1185,7 +1185,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
             const choice=roofComponentMaterial(roofOptions,part.id);if(choice){material.roughness=choice.material==="timber"||choice.material==="tile"?.88:.45;material.metalness=choice.material==="steel"||choice.material==="aluminium"?.45:0;}
             if(part.kind==="skin"){const tiled=(choice??roofOptions.materials.roof)?.material==="tile";physicalUV(g,tiled?.30:.076,tiled?.33:1.4);const maps=details.get(tiled?"roof-tile":"roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=tiled?.008:profiled?.0005:.004;}
             if(part.kind==="soffit"){const maps=details.get("plaster");material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;material.normalScale.set(.12,.12);}
-            const mesh=new THREE.Mesh(g,material);mesh.name="Architectural roof "+part.kind;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);registerShellComponent(mesh,next.levelId+":"+part.id,(part.kind==="skin"?"Roof overhang":part.kind==="soffit"?"Soffit":part.kind==="fascia"?"Fascia":part.kind==="downpipe"?"Downpipe":part.kind==="ridge"?"Ridge capping":"Gutter")+" · "+part.id.split("@")[1]);
+            const mesh=new THREE.Mesh(g,material);mesh.name="Architectural roof "+part.kind;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);registerShellComponent(mesh,next.levelId+":"+part.id,(part.kind==="skin"?"Roof overhang":part.kind==="soffit"?"Soffit":part.kind==="fascia"?"Fascia":part.kind==="downpipe"?"Downpipe":part.kind==="ridge"?"Ridge capping":part.kind==="bargeboard"?"Bargeboard":"Gutter")+" · "+part.id.split("@")[1]);
           }
         }
       }
