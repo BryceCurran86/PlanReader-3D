@@ -24,6 +24,7 @@ class OpenPlanRoomRingAudit:
     invented_partition_count: int
     doorway_threshold_closure_count: int
     topology_only: bool = True
+    source_section_ownership: tuple[dict[str, Any], ...] = ()
     physical_room_authenticated: bool = False
     measurement_authorized: bool = False
 
@@ -35,6 +36,7 @@ class OpenPlanRoomRingAudit:
             "open_section_labels": list(self.open_section_labels),
             "invented_partition_count": self.invented_partition_count,
             "doorway_threshold_closure_count": self.doorway_threshold_closure_count,
+            "source_section_ownership": list(self.source_section_ownership),
             "topology_only": True,
             "physical_room_authenticated": False,
             "measurement_authorized": False,
@@ -49,6 +51,7 @@ def audit_open_plan_room_rings(
     page_index: int,
     open_section_labels: Sequence[str] = ("LIVING", "KITCHEN"),
     ring_result: LayeredRoomRingResult | None = None,
+    native_words: Sequence[Any] = (),
 ) -> OpenPlanRoomRingAudit:
     """Audit that open-plan labels are not split by invented partitions."""
     result = ring_result or build_layered_wall_doorway_room_rings(
@@ -64,6 +67,19 @@ def audit_open_plan_room_rings(
             invented_partition_count=0,
             doorway_threshold_closure_count=0,
         )
+    from pb_source_cross_view_floor_correspondence_shadow import classify_open_plan_room_sections
+    from pb_migration_contracts import EvidenceResolutionStatus
+    ownership = []
+    for ring in result.rings:
+        if (ring.status is not EvidenceResolutionStatus.CANDIDATE or ring.hole_count
+                or len(ring.edge_owner_ids) != len(ring.polygon_pdf_pts)
+                or not all(ring.edge_owner_ids)):
+            continue
+        receipt = classify_open_plan_room_sections(
+            ring.polygon_pdf_pts, native_words, tuple(tuple(x.split()) for x in labels),
+            ring.record_id)
+        if receipt:
+            ownership.append(receipt)
     closures = tuple(result.closures)
     # Invented partitions would be non-doorway closures spanning open labels.
     invented = 0  # layered producer never invents named-section partitions
@@ -74,4 +90,5 @@ def audit_open_plan_room_rings(
         open_section_labels=labels,
         invented_partition_count=invented,
         doorway_threshold_closure_count=len(closures),
+        source_section_ownership=tuple(ownership),
     )
