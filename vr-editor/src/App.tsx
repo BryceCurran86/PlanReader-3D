@@ -50,6 +50,7 @@ import type { ItemDraft, ItemHit, PlacedItem } from "./itemPlacement";
 import type { ItemAction } from "./catalogueMenu";
 import { activeStart, buildGuide, EMPTY_BUILD, newPlacementId, STARTING_SIZES, updateBuild } from "./buildPlacement";
 import type { BuildAction, BuildState, WallVisual } from "./buildPlacement";
+import {CeilingPolygonPanel} from "./CeilingPolygonPanel";
 import { LocalOutlinePanel } from "./LocalOutlinePanel";
 import {PreciseCommandPanel} from "./PreciseCommandPanel";
 import {localBuildingShell,DEFAULT_SHELL} from "./connectedDraftShell";
@@ -1109,6 +1110,7 @@ export function App() {
             walls={buildState.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest))}
             blocked={!!(projection||resizeEnabled)}
             onEdit={(expected,edit)=>{enterMode("inspect");onBuildAction({kind:"edit-local-outline",expected,edit});}} />}
+          {buildState.ceilings.filter(c=>c.levelId===buildLevel&&c.scopeKey===scopeKey(manifest)).map(c=><CeilingPolygonPanel key={c.proposalId} ceiling={c} blocked={!!(projection||resizeEnabled)} onEdit={polygon=>{enterMode("inspect");onBuildAction({kind:"reshape-ceiling",proposalId:c.proposalId,polygon});}}/>)}
           {buildLevel&&<details className="footprint-tools"><summary>Connected draft building shell</summary>
             <p>Preview only. Uses one closed, equal-height local wall ring. Flat and two-plane pitched roofs follow valid irregular rings. Set a fixed ridge angle to keep its direction while editing. Concrete slab can be enabled independently of roof generation. Does not replace source surfaces or save shell settings in draft exports.</p>
             <label>Shell roof <select value={shellSettings.roof} onChange={e=>setShellStore({scene:manifest,settings:{...shellSettings,roof:e.currentTarget.value as ShellSettings["roof"]}})}><option value="off">Off</option><option value="flat">Flat</option><option value="gable">Two-plane pitched roof</option></select></label>
