@@ -1,13 +1,13 @@
 import type {DraftShell} from "./connectedDraftShell.ts";
 type V=[number,number,number];
-type Kind="skin"|"soffit"|"fascia"|"gutter"|"downpipe";
-export type RoofPart="roof"|"gable"|"skin"|"soffit"|"fascia"|"gutter"|"downpipe";
+type Kind="skin"|"soffit"|"fascia"|"gutter"|"downpipe"|"ridge";
+export type RoofPart="roof"|"gable"|"skin"|"soffit"|"fascia"|"gutter"|"downpipe"|"ridge";
 export type RoofMaterial="steel"|"tile"|"painted"|"timber"|"aluminium";
 export type RoofDimension="overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM"|"pipeDiameterM"|"pipePosition";
 export type RoofOptions={componentDimensions?:Record<string,Partial<Record<RoofDimension,number>>>;overhangM:number;fasciaM:number;gutterWidthM:number;gutterDepthM:number;materials:Partial<Record<RoofPart,{color:number;material:RoofMaterial}>>; componentMaterials?:Record<string,{color:number;material:RoofMaterial}>};
 export const DEFAULT_ROOF_OPTIONS:RoofOptions={overhangM:.30,fasciaM:.17,gutterWidthM:.13,gutterDepthM:.14,materials:{}};
-export function validRoofOptions(o:RoofOptions){return validComponentDimensions(o)&& Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter","downpipe"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(skin|soffit|fascia|gutter|gable|downpipe)@(west|east|north|south)$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
-export function roofPartOptions(id:string):RoofPart|null{const part=id.split(":").pop()?.split("@")[0];return ["roof","gable","skin","soffit","fascia","gutter","downpipe"].includes(part??"")?part as RoofPart:null;}
+export function validRoofOptions(o:RoofOptions){return validComponentDimensions(o)&& Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge)@(west|east|north|south)$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
+export function roofPartOptions(id:string):RoofPart|null{const part=id.split(":").pop()?.split("@")[0];return ["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge"].includes(part??"")?part as RoofPart:null;}
 
 type Part={kind:Kind;id:string;vertices:V[]};
 const EPS=1e-6;
@@ -98,12 +98,24 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
    }
   }
  }
+ // Cap only shared high roof edges; no fictitious ridge on flat roofs.
+ if(!flat){
+  side=eaveX?"north":"west";
+  for(const {a,b,n} of edges.values()){
+   if(n!==2||!near(a[1],high)||!near(b[1],high))continue;
+   const span=Math.hypot(b[0]-a[0],b[2]-a[2]);if(span<EPS)continue;
+   const nx=(b[2]-a[2])/span,nz=-(b[0]-a[0])/span;
+   const cap=(p:V,t:number):V=>[p[0]+nx*t,p[1]+.018-Math.abs(t)*slope,p[2]+nz*t];
+   quad("ridge",cap(a,-.13),cap(b,-.13),cap(b,0),cap(a,0));
+   quad("ridge",cap(a,0),cap(b,0),cap(b,.13),cap(a,.13));
+  }
+ }
  return [...result.values()];
 }
 
 export function roofComponentKey(id:string):string|null{
  const key=id.split(":").pop()??"";
- return /^(skin|soffit|fascia|gutter|gable|downpipe)@(west|east|north|south)$/.test(key)?key:null;
+ return /^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge)@(west|east|north|south)$/.test(key)?key:null;
 }
 export function roofComponentMaterial(options:RoofOptions,id:string){
  const key=roofComponentKey(id),part=roofPartOptions(id);
@@ -148,4 +160,22 @@ export function adjustRoofDimension(o:RoofOptions,id:string,field:RoofDimension,
  if(!key)return field==="pipeDiameterM"||field==="pipePosition"?o:{...o,[field]:value};
  const next={...o,componentDimensions:{...o.componentDimensions,[key]:{...o.componentDimensions?.[key],[field]:value}}};
  return validRoofOptions(next)?next:o;
+}
+
+/** Group coplanar roof triangles by their outward slope, not triangle index.
+ * Stable cardinal face keys survive rectangular wall resizing. Oblique
+ * slopes use their dominant horizontal normal; flat roofs retain one face. */
+export function roofFaceComponents(vertices:readonly V[]):{id:string;vertices:V[]}[]{
+ const groups=new Map<string,V[]>();
+ for(let i=0;i+2<vertices.length;i+=3){
+  const t=vertices.slice(i,i+3),[a,b,c]=t;
+  const u=b.map((v,j)=>v-a[j]),v=c.map((n,j)=>n-a[j]);
+  let nx=u[1]*v[2]-u[2]*v[1],ny=u[2]*v[0]-u[0]*v[2],nz=u[0]*v[1]-u[1]*v[0];
+  if(Math.abs(ny)<EPS)continue;
+  if(ny<0){nx=-nx;nz=-nz;ny=-ny;}
+  const side=Math.hypot(nx,nz)<EPS?"":Math.abs(nx)>=Math.abs(nz)?(nx<0?"west":"east"):(nz<0?"north":"south");
+  const id=side?"roof@"+side:"roof";
+  const group=groups.get(id)??[];group.push(...t);groups.set(id,group);
+ }
+ return [...groups].map(([id,vertices])=>({id,vertices}));
 }
