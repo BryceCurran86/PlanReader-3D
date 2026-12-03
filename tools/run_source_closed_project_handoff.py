@@ -1340,6 +1340,36 @@ def _generate_project_handoff_locked(
                 "missing_bounding_wall_ids": list(exc.missing_bounding_wall_ids),
                 "known_boundary_candidate_links": [list(link) for link in exc.known_boundary_candidate_links],
                 "unresolved_finished_face_wall_ids": list(exc.unresolved_finished_face_wall_ids),
+                # Local source-owned recovery evidence only. Keep the original
+                # wall member lineage and exact geometry available for the next
+                # focused boundary replay; never turn this inventory into a seal.
+                "unresolved_boundary_wall_records": [
+                    {
+                        "canonical_wall_id": wall.canonical_wall_id,
+                        "physical_wall_id": getattr(wall, "physical_wall_id", None),
+                        "physical_identity_resolved": getattr(wall, "physical_identity_resolved", None),
+                        "identity_status": getattr(wall, "identity_status", None),
+                        "role": getattr(wall, "role", None),
+                        "whole_wall_role_record_id": getattr(wall, "whole_wall_role_record_id", None),
+                        "source_sha256": getattr(wall, "source_sha256", None),
+                        "document_id": getattr(wall, "document_id", None),
+                        "revision_id": getattr(wall, "revision_id", None),
+                        "snapshot_id": getattr(wall, "snapshot_id", None),
+                        "page_id": getattr(wall, "page_id", None),
+                        "decision_scope_id": getattr(wall, "decision_scope_id", None),
+                        "members": [
+                            {
+                                "candidate_id": getattr(member, "wall_candidate_id", None),
+                                "physical_identity_id": getattr(member, "physical_identity_id", None),
+                                "source_primitive_ids": list(getattr(member, "source_primitive_ids", ()) or ()),
+                                "centerline_pts": list(getattr(member, "centerline_pts", ()) or ()),
+                            }
+                            for member in (getattr(wall, "plan_members", ()) or ())
+                        ],
+                    }
+                    for wall in claim.canonical_walls
+                    if getattr(wall, "canonical_wall_id", None) in exc.unresolved_finished_face_wall_ids
+                ],
                 "canonical_wall_status": (
                     getattr(wall_status_obj, "value", str(wall_status_obj))
                     if wall_status_obj is not None
