@@ -1,4 +1,4 @@
-import {serviceRouteStudy,serviceEndpointKinds} from "./serviceRouteStudy";
+import {serviceRouteStudy,serviceEndpointKinds,sizeServiceConnection} from "./serviceRouteStudy";
 import type {ServiceConnection,ServiceKind,ServiceSpec} from "./serviceRouteStudy";
 import {subdivideLocalJunctions} from "./wallJunctionSubdivision";
 import {editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
@@ -1268,6 +1268,12 @@ export function App() {
               return <fieldset key={c.id}><legend>{c.kind} · {route?route.lengthM.toFixed(2)+" m":"Unresolved"}</legend>
                 {c.kind==="electrical"?<><label>Circuit reference<input maxLength={80} value={c.spec?.circuitId??""} onChange={e=>{const spec={...c.spec};const value=e.currentTarget.value;if(value.trim())spec.circuitId=value;else delete spec.circuitId;update(spec);}}/></label>{numeric("cableMm2",.5,400,"Design cable cross-section (mm²)")}</>:numeric("pipeDiameterMm",10,600,"Design pipe diameter (mm)")}
                 {c.kind==="drainage"&&<>{numeric("minimumFallPct",0,100,"Required design fall (%)")}<p>Observed minimum fall: {route?.fallPct===undefined?"Unresolved":route.fallPct.toFixed(2)+"%"}</p></>}
+                <form onSubmit={e=>{e.preventDefault();const form=new FormData(e.currentTarget);try{const table=JSON.parse(String(form.get("approvedTable")??""));const demand=Number(form.get("demand"));const sized=route?sizeServiceConnection(c,route,{demand,table}):null;if(!sized){setVrDraftStatus("No approved size satisfies the route, demand and fall constraints.");return;}update(sized.spec??{});setVrDraftStatus("Selected from the entered approved capacity table. Designer verification required.");}catch{setVrDraftStatus("Invalid approved capacity table. Enter a JSON array of size, capacity and maxLengthM records.");}}}>
+                  <label>Design demand ({c.kind==="electrical"?"A":"consistent with approved table"})<input name="demand" type="number" min=".001" step="any" required/></label>
+                  <label>Project-approved capacity table (JSON)<textarea name="approvedTable" required maxLength={20000} placeholder={'[{"size":2.5,"capacity":15,"maxLengthM":20}]'}/></label>
+                  <button type="submit" disabled={!route||!!projection||resizeEnabled}>Select approved size</button>
+                  <p>Enter designer-approved, derated limits only. Example format is not a recommended specification. No engineering certification.</p>
+                </form>
                 <button type="button" onClick={()=>setServiceStore({scene:manifest,connections:serviceConnections.filter(p=>p.id!==c.id)})}>Remove connection</button>
               </fieldset>;
             })}
