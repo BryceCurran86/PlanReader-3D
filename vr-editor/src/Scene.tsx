@@ -661,7 +661,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       }
       if(choice.area==="cabinet-page"){cabinetPage=choice.page;return;}
       if(choice.area==="opening-component"){
-        if(multiSelect&&doorGroup.size){const doors=doorIds();if(doors.length!==doorGroup.size)return;build.current.onBuildAction({kind:"group-door-finish",doors,frameColor:choice.frameColor,finish:choice.hardware});return;}
+        if(multiSelect&&doorGroup.size){const doors=doorIds();if(doors.length!==doorGroup.size)return;if(choice.resize){build.current.onBuildAction({kind:"group-door-resize",doors,...choice.resize});return;}build.current.onBuildAction({kind:"group-door-finish",doors,frameColor:choice.frameColor,finish:choice.hardware});return;}
         const id=finishContext?.component?.id;if(!id?.startsWith("opening-component:"))return;
         try{
           const [proposalId,openingId,part]=JSON.parse(id.slice("opening-component:".length));
