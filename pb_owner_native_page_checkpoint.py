@@ -249,7 +249,7 @@ _GEOMETRY_STAGES = frozenset({"footprint", "wall-graph", "opening-edge-dedup",
                               "room-planar-faces", "finished-face-polygon", "figured-area",
                               "intersection-chunk", "wall-fragment-lineage",
                               "wall-snap", "wall-collinear-merge", "raster-opening-primitives", "native-source-visibility",
-                              "native-source-visibility-chunk"})
+                              "native-source-visibility-chunk", "wall-equivalence-pair-batch"})
 
 
 def _stage_pack(value):

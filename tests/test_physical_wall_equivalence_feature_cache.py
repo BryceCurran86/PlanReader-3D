@@ -576,3 +576,40 @@ def test_component_edge_membership_preserves_same_and_ambiguous_chain_semantics(
         f"equivalent_physical_wall_represented_by:{representative}",
     )
     assert set(result.same_wall_ids) == {"d", "e"}
+
+
+def test_owner_pair_batch_checkpoint_survives_interrupt_without_altering_audit(tmp_path, monkeypatch):
+    import os
+    import pytest
+    from dataclasses import replace
+    from pb_owner_native_page_checkpoint import native_page_checkpoint_scope
+    if os.name != 'posix':
+        pytest.skip('private POSIX cache')
+    # Distinct viewports intentionally force the complete pair predicate.
+    identities = tuple(_identity(f'w{i:03d}', path=((0., float(i)), (100., float(i))),
+                                 primitives=(f'p{i}',), viewport=f'v{i % 2}') for i in range(50))
+    cold = resolve_physical_wall_equivalence(identities)
+    original = module._physical_wall_pair_identity_candidacy_with_features
+    calls = []
+    def interrupted(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1025:
+            raise KeyboardInterrupt()
+        return original(*args, **kwargs)
+    with native_page_checkpoint_scope(tmp_path / 'cache', '1' * 40):
+        monkeypatch.setattr(module, '_physical_wall_pair_identity_candidacy_with_features', interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            resolve_physical_wall_equivalence(identities)
+        assert len(list((tmp_path / 'cache').glob('*.stage'))) == 1
+        calls.clear()
+        def resumed(*args, **kwargs):
+            calls.append(1)
+            return original(*args, **kwargs)
+        monkeypatch.setattr(module, '_physical_wall_pair_identity_candidacy_with_features', resumed)
+        warm = resolve_physical_wall_equivalence(identities)
+        assert warm == cold and len(calls) == 201
+        calls.clear()
+        assert resolve_physical_wall_equivalence(identities) == cold and not calls
+        changed = (replace(identities[0], source_primitive_ids=('different',)), *identities[1:])
+        resolve_physical_wall_equivalence(changed)
+        assert len(calls) == 1225

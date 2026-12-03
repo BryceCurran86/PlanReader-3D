@@ -29,6 +29,9 @@ No confidence, nearest, first, or epsilon merge.
 from __future__ import annotations
 
 import heapq
+import hashlib
+import json
+import os
 import math
 from dataclasses import dataclass, field
 from enum import Enum
@@ -1136,8 +1139,7 @@ def resolve_physical_wall_equivalence(
         verified_points_per_mm
     )
 
-    def evaluate_pair(left_index: int, right_index: int) -> None:
-        nonlocal excluded_pairs
+    def classify_pair(left_index: int, right_index: int):
         left = usable[left_index]
         right = usable[right_index]
         left_features = features_by_id[left.wall_candidate_id]
@@ -1145,22 +1147,23 @@ def resolve_physical_wall_equivalence(
         # A pair that could not possibly represent the same physical wall
         # is not an identity competitor and gets no relation at all.
         eligible, exclusion_reason = _physical_wall_pair_identity_candidacy_with_features(
-            left,
-            right,
-            left_features,
-            right_features,
-            points_per_mm=points_per_mm,
+            left, right, left_features, right_features, points_per_mm=points_per_mm,
         )
         if order_invariant_candidacy_shadow and not eligible:
             other_eligible, other_reason = _physical_wall_pair_identity_candidacy_with_features(
-                right,
-                left,
-                right_features,
-                left_features,
-                points_per_mm=points_per_mm,
+                right, left, right_features, left_features, points_per_mm=points_per_mm,
             )
             eligible, exclusion_reason = ((True, None) if other_eligible
                                           else (False, min(str(exclusion_reason), str(other_reason))))
+        if not eligible:
+            return False, exclusion_reason, None
+        return True, None, _classify_physical_wall_pair_with_features(
+            left, right, left_features, right_features,
+        ).value
+
+    def record_pair(left_index: int, right_index: int, result) -> None:
+        nonlocal excluded_pairs
+        eligible, exclusion_reason, classification = result
         if not eligible:
             excluded_pairs += 1
             if exclusion_reason:
@@ -1168,18 +1171,54 @@ def resolve_physical_wall_equivalence(
                     exclusion_reason_counts.get(exclusion_reason, 0) + 1
                 )
             return
-        classification = _classify_physical_wall_pair_with_features(
-            left,
-            right,
-            left_features,
-            right_features,
-        )
-        a, b = sorted((left.wall_candidate_id, right.wall_candidate_id))
-        pair_classifications.append((a, b, classification.value))
-        if classification == PhysicalEquivalenceClass.SAME_PHYSICAL_WALL:
+        a, b = sorted((usable[left_index].wall_candidate_id, usable[right_index].wall_candidate_id))
+        pair_classifications.append((a, b, classification))
+        if classification == PhysicalEquivalenceClass.SAME_PHYSICAL_WALL.value:
             same_links.append((a, b))
-        elif classification == PhysicalEquivalenceClass.AMBIGUOUS_PHYSICAL_EQUIVALENCE:
+        elif classification == PhysicalEquivalenceClass.AMBIGUOUS_PHYSICAL_EQUIVALENCE.value:
             ambiguous_links.append((a, b))
+
+    # Only primitive pair facts are retained; every invocation independently
+    # rebuilds usable identities, broad-phase candidates, audit counts and
+    # final equivalence components. Bind the cache to all exact ordered input
+    # identity fields and options, not merely candidate IDs or a scope label.
+    pair_scope_digest = None
+    if os.environ.get("PB_OWNER_NATIVE_PAGE_CACHE") and all(type(w) is PhysicalWallIdentity for w in usable):
+        from pb_owner_native_page_checkpoint import cached_geometry_stage, _stage_pack
+        try:
+            identity_fields = tuple((w.wall_candidate_id, w.viewport_id, w.candidate_identity_id,
+                                     w.path_fingerprint, w.source_primitive_ids, w.edge_ids,
+                                     w.status.value, w.blocking_reasons, w.comparison_mode,
+                                     w.level_id, w.schema_version) for w in usable)
+            encoded_scope = json.dumps(_stage_pack((identity_fields, points_per_mm,
+                                                    order_invariant_candidacy_shadow)),
+                                       allow_nan=False, separators=(",", ":")).encode()
+            pair_scope_digest = hashlib.sha256(encoded_scope).hexdigest()
+        except (AttributeError, TypeError, ValueError, RecursionError):
+            pass
+    pending_pairs: list[tuple[int, int]] = []
+
+    def flush_pairs() -> None:
+        if not pending_pairs:
+            return
+        pairs = tuple(pending_pairs)
+        results = cached_geometry_stage(
+            "wall-equivalence-pair-batch", (pair_scope_digest, pairs),
+            lambda: tuple(classify_pair(left, right) for left, right in pairs),
+        )
+        if len(results) != len(pairs):
+            raise ValueError("wall equivalence checkpoint pair count mismatch")
+        for (left, right), result in zip(pairs, results, strict=True):
+            record_pair(left, right, result)
+        pending_pairs.clear()
+
+    def evaluate_pair(left_index: int, right_index: int) -> None:
+        if pair_scope_digest is None:
+            record_pair(left_index, right_index, classify_pair(left_index, right_index))
+            return
+        pending_pairs.append((left_index, right_index))
+        if len(pending_pairs) >= 1024:
+            flush_pairs()
 
     # Dense CAD pages can contain thousands of one-segment wall identities.
     # The historical resolver executed every N*(N-1)/2 pair predicate even
@@ -1550,6 +1589,8 @@ def resolve_physical_wall_equivalence(
         for left_index in range(len(usable)):
             for right_index in range(left_index + 1, len(usable)):
                 evaluate_pair(left_index, right_index)
+
+    flush_pairs()
 
     # Components over SAME ∪ AMBIGUOUS edges.
     related_links = same_links + ambiguous_links
