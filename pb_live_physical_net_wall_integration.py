@@ -455,6 +455,8 @@ def _collect_live_physical_net_wall_claim(
     layered_finished_face_statement_pages: Optional[Sequence[int]] = None,
     layered_dark_painted_wall_source: bool = False,
     layered_wall_end_stroke_closures: bool = False,
+    layered_wall_mounted_symbol_exclusion: bool = False,
+    layered_door_jamb_returns: bool = False,
     viewport_wall_identity_links: bool = False,
     cross_sheet_registered_only: bool = False,
     floor_grid_cell_veto_shadow: bool = False,
@@ -510,6 +512,14 @@ def _collect_live_physical_net_wall_claim(
             "layered dark painted wall source needs layered doorway room rings"
             " and the finished face gate"
         )
+    if type(layered_door_jamb_returns) is not bool:
+        raise ValueError("layered_door_jamb_returns must be an explicit boolean")
+    if layered_door_jamb_returns and not layered_dark_painted_wall_source:
+        raise ValueError("layered_door_jamb_returns requires layered_dark_painted_wall_source")
+    if type(layered_wall_mounted_symbol_exclusion) is not bool:
+        raise ValueError("layered_wall_mounted_symbol_exclusion must be an explicit boolean")
+    if layered_wall_mounted_symbol_exclusion and not layered_dark_painted_wall_source:
+        raise ValueError("layered_wall_mounted_symbol_exclusion requires layered_dark_painted_wall_source")
     if type(layered_wall_end_stroke_closures) is not bool:
         raise ValueError("layered wall end stroke closures must be an explicit boolean")
     if type(viewport_wall_identity_links) is not bool:
@@ -705,6 +715,10 @@ def _collect_live_physical_net_wall_claim(
            if layered_dark_painted_wall_source else {}),
         **({"layered_wall_end_stroke_closures": True}
            if layered_wall_end_stroke_closures else {}),
+        **({"layered_wall_mounted_symbol_exclusion": True}
+           if layered_wall_mounted_symbol_exclusion else {}),
+        **({"layered_door_jamb_returns": True}
+           if layered_door_jamb_returns else {}),
         **({"viewport_wall_identity_links": True}
            if viewport_wall_identity_links else {}),
     )
@@ -1710,6 +1724,8 @@ def collect_live_physical_net_wall_claim(
     layered_finished_face_statement_pages: Optional[Sequence[int]] = None,
     layered_dark_painted_wall_source: bool = False,
     layered_wall_end_stroke_closures: bool = False,
+    layered_wall_mounted_symbol_exclusion: bool = False,
+    layered_door_jamb_returns: bool = False,
     viewport_wall_identity_links: bool = False,
     cross_sheet_registered_only: bool = False,
     floor_grid_cell_veto_shadow: bool = False,
@@ -1762,6 +1778,14 @@ def collect_live_physical_net_wall_claim(
             "layered dark painted wall source needs layered doorway room rings"
             " and the finished face gate"
         )
+    if type(layered_door_jamb_returns) is not bool:
+        raise ValueError("layered_door_jamb_returns must be an explicit boolean")
+    if layered_door_jamb_returns and not layered_dark_painted_wall_source:
+        raise ValueError("layered_door_jamb_returns requires layered_dark_painted_wall_source")
+    if type(layered_wall_mounted_symbol_exclusion) is not bool:
+        raise ValueError("layered_wall_mounted_symbol_exclusion must be an explicit boolean")
+    if layered_wall_mounted_symbol_exclusion and not layered_dark_painted_wall_source:
+        raise ValueError("layered_wall_mounted_symbol_exclusion requires layered_dark_painted_wall_source")
     if type(layered_wall_end_stroke_closures) is not bool:
         raise ValueError("layered wall end stroke closures must be an explicit boolean")
     if type(viewport_wall_identity_links) is not bool:
@@ -1815,6 +1839,10 @@ def collect_live_physical_net_wall_claim(
            if layered_dark_painted_wall_source else {}),
         **({"layered_wall_end_stroke_closures": True}
            if layered_wall_end_stroke_closures else {}),
+        **({"layered_wall_mounted_symbol_exclusion": True}
+           if layered_wall_mounted_symbol_exclusion else {}),
+        **({"layered_door_jamb_returns": True}
+           if layered_door_jamb_returns else {}),
         **({"viewport_wall_identity_links": True}
            if viewport_wall_identity_links else {}),
         **({"cross_sheet_registered_only": True}

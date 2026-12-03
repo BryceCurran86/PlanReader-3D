@@ -96,3 +96,56 @@ def test_neither_source_parent_nor_derived_internal_metric_is_firm():
     assert result.diagnostic_only is True
     assert result.status is Status.CANDIDATE
     assert not hasattr(result,"quantity_id")
+
+
+def test_open_plan_runtime_measures_floor_and_ceiling_independently():
+    from pb_source_room_trace_acceptance_runtime import measure_open_plan_section_finishes
+    parent = _parent()
+    ownership = {"physical_room_id": parent.physical_room_id,
+                 "sections": ({"section_id":"left", "label_bounds_pdf_pts":(1,1,2,2)}, {"section_id":"right", "label_bounds_pdf_pts":(7,1,8,2)})}
+    left = _section("left", ((0,0),(5,0),(5,5),(0,5)))
+    right = _section("right", ((5,0),(10,0),(10,5),(5,5)))
+    result = measure_open_plan_section_finishes(ownership, floor_parent=parent,
+                                               floor_sections=(left,right))
+    assert result["floor"] == (("left",5.0),("right",5.0))
+    assert result["ceiling"] == ()
+    result = measure_open_plan_section_finishes(ownership, floor_parent=parent,
+        floor_sections=(left,right), ceiling_parent=parent, ceiling_sections=(left,), ceiling_ownership=ownership)
+    assert result["ceiling"] == (("left",5.0),)
+    assert result["ceiling_unallocated_m2"] == 5.0
+    assert not result["commercial_publishable"]
+
+
+def test_section_boundary_cannot_borrow_neighbour_label_or_floor_labels_for_ceiling():
+    from pb_source_room_trace_acceptance_runtime import measure_open_plan_section_finishes
+    parent = _parent()
+    ownership = {"physical_room_id": parent.physical_room_id,
+                 "sections": ({"section_id":"left", "label_bounds_pdf_pts":(1,1,2,2)},
+                              {"section_id":"right", "label_bounds_pdf_pts":(7,1,8,2)})}
+    wrong = _section("left", ((5,0),(10,0),(10,5),(5,5)))
+    whole = _section("left", ((0,0),(10,0),(10,5),(0,5)))
+    left = _section("left", ((0,0),(5,0),(5,5),(0,5)))
+    for candidate in (wrong, whole):
+        assert measure_open_plan_section_finishes(ownership, floor_parent=parent,
+            floor_sections=(candidate,))["floor"] == ()
+    result = measure_open_plan_section_finishes(ownership, floor_parent=parent,
+        floor_sections=(left,), ceiling_parent=parent, ceiling_sections=(left,))
+    assert result["floor"] == (("left",5.0),)
+    assert result["ceiling"] == ()
+
+def test_three_open_sections_measure_parent_once_per_independent_sheet():
+    from pb_source_room_trace_acceptance_runtime import measure_open_plan_section_finishes
+    parent = _parent()
+    ownership = {"physical_room_id":parent.physical_room_id,
+        "sections":tuple({"section_id":name,"label":name,"label_bounds_pdf_pts":bounds}
+        for name,bounds in (("FOOD PREP",(1,1,2,2)),("DRY STORE",(4,1,5,2)),("WASH UP",(7,1,8,2))))}
+    result=measure_open_plan_section_finishes(ownership,floor_parent=parent,
+        ceiling_parent=parent,ceiling_ownership=ownership)
+    assert result["floor"]==result["ceiling"]==()
+    areas=result["shared_room_areas"]
+    assert len(areas)==2
+    assert {a["family"] for a in areas}=={"floor","ceiling"}
+    assert all(a["candidate_room_area_m2"]==10 and len(a["section_labels"])==3 for a in areas)
+    assert not result["commercial_publishable"]
+    assert len(measure_open_plan_section_finishes(ownership,floor_parent=parent,
+        ceiling_parent=parent)["shared_room_areas"])==1

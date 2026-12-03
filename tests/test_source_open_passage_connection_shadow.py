@@ -370,3 +370,27 @@ def test_passage_obstructed_by_intruding_wall_endpoint():
     assert result.status is EvidenceResolutionStatus.ABSTAINED
     assert OPEN_PASSAGE_OBSTRUCTED_BY_WALL in result.reason_codes
     assert result.record is None
+
+def test_connected_sections_are_transitive_even_with_unresolved_finishes():
+    from pb_source_open_passage_connection_shadow import group_open_passage_sections
+    from pb_source_room_trace_acceptance_runtime import run_room_trace_acceptance_stage
+    p,c,span=_make_adjoining_walls()
+    def passage(a,b,finish1=None,finish2=None,**kw):
+        return evaluate_source_open_passage_connection_shadow(
+            _make_selector(primary_room_id=a,connected_room_id=b,**kw),
+            passage_endpoints=span,primary_wall_edges=p,connected_wall_edges=c,
+            primary_finish_code=finish1,connected_finish_code=finish2)
+    a=passage("food-service","pos","FT3","FT3")
+    b=passage("pos","sales","FT3","VINYL")
+    foreign=passage("sales","office","FT3","FT3",revision_id="foreign")
+    scope=dict(source_sha256=SAMPLE_SHA,document_id="doc_test_mary",
+        revision_id="rev_test_mary",snapshot_id="snap_test_mary",page_id="7")
+    ids=("food-service","pos","sales","office")
+    rows=group_open_passage_sections(ids,(a,b,foreign),**scope)
+    assert len(rows)==2
+    shared=next(row for row in rows if len(row["section_ids"])==3)
+    assert shared["section_ids"]==("food-service","pos","sales")
+    assert shared["quantity_owner_count"]==1 and shared["finish_review_required"]
+    assert not shared["invented_partition"]
+    assert run_room_trace_acceptance_stage(source_section_ids=ids,
+        open_passage_results=(a,b,foreign),**scope)["open_plan"]["connected_physical_rooms"]==rows

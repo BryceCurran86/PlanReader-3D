@@ -13,7 +13,7 @@ from pb_source_interior_face_open_plan_runtime import (
 
 
 def _words(*pairs: tuple[str, tuple[float, float, float, float]]):
-    return tuple((b[0], b[1], b[2], b[3], text, 0, 0, 0) for text, b in pairs)
+    return tuple((b[0], b[1], b[2], b[3], text, i, 0, 0) for i, (text, b) in enumerate(pairs))
 
 
 def test_discover_labels_unique_only_no_boq_hardcode():
@@ -115,3 +115,23 @@ def test_footprint_runtime_includes_07_10_stage():
     assert stage["commercial_publishable"] is False
     assert "Cursor-07" in stage["tasks_covered"]
     assert receipt["measurement_authorized"] is False
+
+def test_generic_native_section_discovery_and_physical_ring_ownership():
+    from types import SimpleNamespace as N
+    from pb_source_interior_face_open_plan_runtime import _open_section_labels_present
+    from pb_source_open_plan_room_ring_shadow import audit_open_plan_room_rings
+    from pb_migration_contracts import EvidenceResolutionStatus as S
+    words = ((10,10,20,15,"FOOD",0,0,0),(21,10,35,15,"PREP",0,0,1),
+             (10,60,20,65,"WASH",1,0,0),(21,60,35,65,"UP",1,0,1))
+    labels = _open_section_labels_present(words)
+    assert labels == ("FOOD PREP","WASH UP")
+    ring = N(status=S.CANDIDATE, hole_count=0, record_id="ring",
+             polygon_pdf_pts=((0,0),(100,0),(100,100),(0,100)),
+             edge_owner_ids=(("wall",),)*4)
+    result = N(status=S.CANDIDATE, rings=(ring,), closures=())
+    audit = audit_open_plan_room_rings((),source_sha256="a"*64,page_index=0,
+        open_section_labels=labels,native_words=words,ring_result=result)
+    assert len(audit.source_section_ownership) == 1
+    assert {s["label"] for s in audit.source_section_ownership[0]["sections"]} == set(labels)
+    assert audit.invented_partition_count == 0
+    assert not audit.measurement_authorized
