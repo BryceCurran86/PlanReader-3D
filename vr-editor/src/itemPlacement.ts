@@ -528,3 +528,30 @@ export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string
  // to their parent and continue to inherit the parent's transform.
  return {draft:checkpoint(draft,duplicate?[...draft.items,next]:draft.items.map(p=>p.id===id?next:p)),reason:action==="transform"?"Fitting dimensions or angle updated.":duplicate?"Fitting duplicated.":action==="rotate"?"Fitting rotated 90°.":action==="move-to"?"Fitting moved.":"Fitting moved 100 mm."};
 }
+
+/** Keep unchanged fittings where they fit; relocate only invalid floor fittings.
+ * Search bounded nearby positions inside the updated floor, checking the whole
+ * fixture envelope and already retained fittings. Never delete a placement. */
+export function relocateFloorFixtures(draft:ItemDraft,walls:readonly WallVisual[]):ItemDraft|null{
+ let items=[...draft.items],changed=false;
+ const editable=items.filter(canEditFloorFixture);
+ for(const original of editable){
+  const {peers,ring}=localFixtureFloor(original,draft.sourceKey,walls);
+  if(!ring)return null;
+  const working={...draft,items};
+  if(!floorFixtureClearance(working,original,peers,ring.points,original.id))continue;
+  const x0=Math.min(...ring.points.map(p=>p[0])),x1=Math.max(...ring.points.map(p=>p[0])),z0=Math.min(...ring.points.map(p=>p[1])),z1=Math.max(...ring.points.map(p=>p[1]));
+  const candidates:PlanPoint[]=[];
+  const step=Math.max(.1,(x1-x0)/40,(z1-z0)/40);
+  for(let x=x0+step/2;x<x1;x+=step)for(let z=z0+step/2;z<z1;z+=step)candidates.push([x,z]);
+  candidates.sort((a,b)=>Math.hypot(a[0]-original.point[0],a[1]-original.point[2])-Math.hypot(b[0]-original.point[0],b[1]-original.point[2]));
+  let found:PlacedItem|undefined;
+  for(const [x,z] of candidates){
+   const next:PlacedItem={...original,point:[Math.round(x*1000)/1000,original.point[1],Math.round(z*1000)/1000]};
+   if(!floorFixtureClearance(working,next,peers,ring.points,original.id)){found=next;break;}
+  }
+  if(!found)return null;
+  items=items.map(p=>p.id===original.id?found!:p);changed=true;
+ }
+ return changed?{...draft,items}:draft;
+}
