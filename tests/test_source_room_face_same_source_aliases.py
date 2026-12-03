@@ -234,3 +234,36 @@ def test_room_containment_reuse_is_local_and_preserves_alias_authority(monkeypat
     # The geometrically identical alias from a foreign source must still
     # abstain: no containment memo can grant or borrow source ownership.
     assert not R._derive_scope_outcome(scope(foreign=True)).records
+
+
+def test_exact_endpoint_index_matches_pairwise_component_partition():
+    import random
+    rng = random.Random(77)
+    endpoints = {f'w{i:04d}': {(rng.randrange(15), rng.randrange(15)),
+                               (rng.randrange(15), rng.randrange(15))}
+                 for i in range(220)}
+    endpoints.update({'isolated': {(101, 101), (102, 102)},
+                      'nearly-touching': {(102.000001, 102), (103, 103)},
+                      'bridge': {(102, 102), (103, 103)},
+                      'empty': set()})
+    for omit in (set(), {'bridge'}, {'bridge', 'isolated'}):
+        active = tuple(sorted(set(endpoints) - omit))
+        groups = {wall: {wall} for wall in active}
+        for i, left in enumerate(active):
+            for right in active[i + 1:]:
+                if endpoints[left] & endpoints[right]:
+                    combined = groups[left] | groups[right]
+                    for member in combined:
+                        groups[member] = combined
+        expected = {min(group): group for group in groups.values()}
+        assert R._exact_endpoint_components(active, endpoints) == expected
+
+
+def test_exact_endpoint_index_handles_large_disconnected_wall_scope():
+    class NoPairwiseIntersection(set):
+        def __and__(self, other):
+            raise AssertionError('wall-pair scans must not execute')
+    endpoints = {f'w{i:05d}': NoPairwiseIntersection({(0, i * 2), (1, i * 2)})
+                 for i in range(4000)}
+    active = tuple(sorted(endpoints))
+    assert R._exact_endpoint_components(active, endpoints) == {wall: {wall} for wall in active}

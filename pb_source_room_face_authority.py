@@ -929,6 +929,38 @@ def _source_interval_owner_check(scope: object, records: tuple[object, ...]):
     return prove
 
 
+def _exact_endpoint_components(
+    wall_ids: tuple[str, ...], endpoints_by_wall: Mapping[str, set[Point]],
+) -> dict[str, set[str]]:
+    """Group live wall IDs by exact shared endpoints, without pairwise scans."""
+    parent = {wall_id: wall_id for wall_id in wall_ids}
+
+    def find(wall_id: str) -> str:
+        while parent[wall_id] != wall_id:
+            parent[wall_id] = parent[parent[wall_id]]
+            wall_id = parent[wall_id]
+        return wall_id
+
+    def union(left: str, right: str) -> None:
+        a, b = find(left), find(right)
+        if a != b:
+            parent[max(a, b)] = min(a, b)
+
+    # One representative per exact endpoint suffices to connect the same
+    # component as all pairs. Only active (untainted) walls participate.
+    first_owner: dict[Point, str] = {}
+    for wall_id in wall_ids:
+        for endpoint in endpoints_by_wall[wall_id]:
+            owner = first_owner.setdefault(endpoint, wall_id)
+            if owner != wall_id:
+                union(owner, wall_id)
+
+    component_walls: dict[str, set[str]] = defaultdict(set)
+    for wall_id in wall_ids:
+        component_walls[find(wall_id)].add(wall_id)
+    return component_walls
+
+
 def _derive_scope_outcome(scope: object) -> SourceRoomFaceScopeResult:
     records = tuple(getattr(scope, "records", ()) or ())
     if (
@@ -1237,27 +1269,7 @@ def _derive_scope_outcome(scope: object) -> SourceRoomFaceScopeResult:
         for wall_id in wall_ids
         if not boundary_local_recovery or wall_id not in boundary_tainted_wall_ids
     )
-    parent = {wall_id: wall_id for wall_id in active_wall_ids}
-
-    def find(wall_id: str) -> str:
-        while parent[wall_id] != wall_id:
-            parent[wall_id] = parent[parent[wall_id]]
-            wall_id = parent[wall_id]
-        return wall_id
-
-    def union(left: str, right: str) -> None:
-        a, b = find(left), find(right)
-        if a != b:
-            parent[max(a, b)] = min(a, b)
-
-    for index, left in enumerate(active_wall_ids):
-        for right in active_wall_ids[index + 1 :]:
-            if endpoints_by_wall[left] & endpoints_by_wall[right]:
-                union(left, right)
-
-    component_walls: dict[str, set[str]] = defaultdict(set)
-    for wall_id in active_wall_ids:
-        component_walls[find(wall_id)].add(wall_id)
+    component_walls = _exact_endpoint_components(active_wall_ids, endpoints_by_wall)
 
     resolved_faces: set[str] = set()
     for component in component_walls.values():
