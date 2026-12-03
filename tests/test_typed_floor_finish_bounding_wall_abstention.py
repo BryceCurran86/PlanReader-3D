@@ -800,3 +800,57 @@ def test_partial_boundary_diagnostic_distinguishes_known_candidate_from_missing_
         assert error.missing_bounding_wall_ids == ("raw-2",)
         assert error.known_boundary_candidate_links == (("raw-1", "canonical-1"),)
         assert error.unresolved_finished_face_wall_ids == ("canonical-1",)
+
+
+def _mapped_unassigned_candidate_claim(**wall_overrides):
+    wall = _exact_boundary_member_wall(
+        **dict({
+            "role": None,
+            "physical_wall_id": None,
+            "physical_identity_resolved": False,
+            "whole_wall_role_record_id": None,
+            "identity_status": "candidate_physical_equivalence_unresolved",
+        }, **wall_overrides))
+    claim = _make_claim(
+        sha="a" * 64, walls=(wall,),
+        room_bounding_ids=("raw-1",), canonical_bounding_ids=("canonical-1",),
+        unresolved_walls=("raw-1",),
+    )
+    claim.canonical_rooms[0].wall_relationships_complete = False
+    return claim
+
+
+def test_mapped_unassigned_candidate_faces_abstain_without_publishing_finish():
+    claim = _mapped_unassigned_candidate_claim()
+    with pytest.raises(FloorFinishBoundingWallAuthorityIncompleteError) as exc:
+        build_live_floor_finish_area_source_traces(
+            claim, workspace_id=1, project_id="proj_synth")
+    assert exc.value.missing_bounding_wall_ids == ()
+    assert exc.value.unresolved_finished_face_wall_ids == ("canonical-1",)
+
+
+@pytest.mark.parametrize("override", [
+    {"role": "external_wall"},
+    {"role": "internal_finished_wall_face"},
+    {"whole_wall_role_record_id": "asserted-role"},
+    {"physical_wall_id": "asserted-physical-id"},
+    {"physical_identity_resolved": True, "role": "external_wall"},
+    {"identity_status": "physical_resolved"},
+    {"snapshot_id": "other-snapshot"},
+    {"page_id": "2"},
+])
+def test_mapped_candidate_with_contradictory_evidence_remains_hard_conflict(override):
+    claim = _mapped_unassigned_candidate_claim(**override)
+    with pytest.raises(SourceClosedRunConflictError) as exc:
+        build_live_floor_finish_area_source_traces(
+            claim, workspace_id=1, project_id="proj_synth")
+    assert type(exc.value) is SourceClosedRunConflictError
+
+
+def test_asserted_complete_room_cannot_downgrade_unresolved_wall_conflict():
+    claim = _mapped_unassigned_candidate_claim()
+    claim.canonical_rooms[0].wall_relationships_complete = True
+    with pytest.raises(SourceClosedRunConflictError) as exc:
+        build_live_floor_finish_area_source_traces(
+            claim, workspace_id=1, project_id="proj_synth")
+    assert type(exc.value) is SourceClosedRunConflictError
