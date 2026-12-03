@@ -1,7 +1,7 @@
 import {fixtureServiceObstacles,serviceRouteStudy,serviceEndpointKinds,sizeServiceConnection} from "./serviceRouteStudy";
 import type {ServiceConnection,ServiceKind,ServiceSpec} from "./serviceRouteStudy";
 import {subdivideLocalJunctions} from "./wallJunctionSubdivision";
-import {retainRoomFinishes,relocateFloorFixtures,editFixtureGroup,editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
+import {retainRoomFinishes,relocateFloorFixtures,editFixtureGroup,editCabinet,rehostSplitWallItems,rehostSplitOpeningItems,rehostOutlineItems} from "./itemPlacement";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPreview } from "./CommandPreview";
 import { isSceneManifest } from "./types";
@@ -748,7 +748,9 @@ export function App() {
       const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
       if(next===buildState){setToolMessage("Edit rejected: check connected walls, openings and ceiling geometry.");return;}
       const before=catalogue?.draft??emptyItemDraft(scopeKey(manifest));
-      const after=next.walls!==buildState.walls?relocateFloorFixtures(before,next.walls,buildLevel??undefined):before;
+      const rehosted=action.kind==="edit-local-outline"?rehostOutlineItems(before,buildState.walls,next.walls):before;
+      if(!rehosted){setToolMessage("Outline edit would invalidate a hosted fitting or combine incompatible finishes.");return;}
+      const after=next.walls!==buildState.walls?relocateFloorFixtures(rehosted,next.walls,buildLevel??undefined):rehosted;
       if(!after){setToolMessage("Edit rejected: no collision-free position for an affected fitting.");return;}
       const integrated=next.walls!==buildState.walls&&buildLevel?subdivideLocalJunctions(next,after,scopeKey(manifest),buildLevel,buildSizes,()=>newPlacementId("wall")):null;
       const geometry=integrated?.count?{...integrated.build,history:next.history}:next;
@@ -756,7 +758,7 @@ export function App() {
       if(!items){setToolMessage("Edit rejected: room finishes cannot be reconciled without losing a material choice.");return;}
       const collect=(draft:ItemDraft,g:BuildState)=>currentItemPlacements(draft.items,manifest,[...activeBatchSketches,...g.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,g.ceilings);
       const retained=new Set(collect(items,geometry).map(p=>p.id));
-      if(collect(before,buildState).some(p=>!retained.has(p.id))){setToolMessage("Edit rejected: a hosted finish or fitting cannot be retained.");return;}
+      if(collect(before,buildState).some(p=>!retained.has(p.id))||items.items.some(p=>!before.items.some(q=>q.id===p.id)&&!retained.has(p.id))){setToolMessage("Edit rejected: a hosted finish or fitting cannot be retained.");return;}
       if(items!==before&&geometry.walls!==buildState.walls){
         const forward=resizeJournal.current.get(buildState.walls)??new WeakMap();forward.set(geometry.walls,{items:before,otherItems:items});resizeJournal.current.set(buildState.walls,forward);
         const reverse=resizeJournal.current.get(geometry.walls)??new WeakMap();reverse.set(buildState.walls,{items,otherItems:before});resizeJournal.current.set(geometry.walls,reverse);

@@ -1741,7 +1741,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     function pointerDown(e: PointerEvent) {
       if (renderer.xr.isPresenting || e.button !== 0 || !e.isPrimary ||
           e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !trackPointer(e)) return;
-      reportTool("");
+      // Keep the canvas layout stable while acquiring the grab ray.
       camera.updateMatrixWorld(true);
       raycaster.setFromCamera(mouse, camera);
       const resizing = startResize();
@@ -1786,6 +1786,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       startPointer = null;
       if (start.gesture || start.resize || start.object || start.target) controls.enabled = true;
       if (renderer.xr.isPresenting || !samePointerContext(start.context) || !trackPointer(e)) return;
+      reportTool("");
       camera.updateMatrixWorld(true);
       raycaster.setFromCamera(mouse, camera);
       if(start.object){finishObject(start.object);return;}
