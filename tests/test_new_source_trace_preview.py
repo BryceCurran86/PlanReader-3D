@@ -602,6 +602,12 @@ def test_new_modality_router_routes_tiled_raster_original_and_ignores_single_log
     assert len(candidate["polygon_pdf_pts"]) >= 4
     assert candidate["physical_exterior_authenticated"] is False
     assert candidate["commercial_publishable"] is False
+    evidence = candidate["boundary_source_evidence"]
+    assert evidence["source_sha256"] == result["source_sha256"]
+    assert evidence["source_page_index"] == 0
+    assert evidence["contour_edge_count"] == len(candidate["polygon_pdf_pts"])
+    assert evidence["lattice_step_count"] == evidence["source_paint_outside_witnessed_steps"] + evidence["unresolved_steps"]
+    assert evidence["physical_exterior_authenticated"] is False
     assert result["wall_strip_count"]==0
     assert result["external_wall_trace_status"]=="ABSTAINED"
     assert not result["quantity_authorized"]
