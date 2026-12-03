@@ -26,6 +26,7 @@ import type {ConstructionLayer,LayerOverrides} from "./constructionLayers.ts";
 import type {LiningBoard} from "./constructionLiningVisual.ts";
 
 export type ItemAction =
+  | {kind:"edit-fixture-group";ids:string[];edit:import("./itemPlacement.ts").FixtureGroupEdit}
   | {kind:"edit-cabinet";id:string;patch:Partial<import("./itemPlacement.ts").CabinetOptions>}
   | { kind: "choose"; itemId: string }
   | { kind:"apply-finish";itemId:string;hit:ItemHit;replaceId?:string }
@@ -100,7 +101,7 @@ export type QuestMenuState = {
   compact?: boolean; openingTools?: boolean; openingIndex?: number;
   canTeleport?:boolean; teleport?:boolean; overview?:boolean;
   elevatedView?:boolean; walkSpeed?:number; dragGain?:number; objectGrid?:number; ghost?:boolean; night?:boolean; previewLights?:boolean;
-  multiSelect?:boolean; selectedCount?:number; roofSelectedCount?:number; magnetic?:boolean; magnetDistance?:number;
+  multiSelect?:boolean; selectedCount?:number; roofSelectedCount?:number; fixtureGroupIds?:string[]; magnetic?:boolean; magnetDistance?:number;
   wallProfilesOpen?:boolean; nextWallAssembly?:WallAssembly; dimensions?:boolean; allDimensions?:boolean;
   layers?:LayerOverrides; layersOpen?:boolean; radial?:boolean;
   liningBoard?:LiningBoard; liningHidden?:boolean;
@@ -150,6 +151,19 @@ export function buildMenuLayout(
     add("Cancel",24,100,440,70,{area:"starter-reset",action:"cancel"});
     add("Restore starter house",484,100,440,70,{area:"starter-reset",action:"confirm"},{disabled:!quest.canResetStarter});
     return {buttons,title:"Restore the starter house?",width:936,height:245,note:"This resets the local house, finishes and site. Undo brings back your design."};
+  }
+  if(quest?.multiSelect&&quest.fixtureGroupIds?.length){
+    const ids=quest.fixtureGroupIds;
+    const actions:[string,import("./itemPlacement.ts").FixtureGroupEdit][]=[
+      ["Left 100 mm",{kind:"move",dx:-.1,dz:0}],["Right 100 mm",{kind:"move",dx:.1,dz:0}],
+      ["Forward 100 mm",{kind:"move",dx:0,dz:-.1}],["Back 100 mm",{kind:"move",dx:0,dz:.1}],
+      ["Rotate 15°",{kind:"rotate",degrees:15}],["Rotate −15°",{kind:"rotate",degrees:-15}],
+      ...(["widthM","heightM","depthM"] as const).flatMap(field=>[-.05,.05].map(delta=>[field.slice(0,-1)+(delta<0?" −50 mm":" +50 mm"),{kind:"resize",field,delta}] as [string,import("./itemPlacement.ts").FixtureGroupEdit]))
+    ];
+    actions.forEach(([label,edit],i)=>add(label,24+(i%3)*300,88+Math.floor(i/3)*74,288,64,items({kind:"edit-fixture-group",ids,edit})));
+    add("Clear selection",24,390,440,64,questAction("clear-group"));
+    add("Close toolbox",484,390,440,64,{area:"finish",action:"close"});
+    return {buttons,title:"EDIT "+ids.length+" FITTINGS",width:936,height:490,note:"One validated group change and one undo. Close toolbox to select additional fittings."};
   }
   if(quest?.finishContext){
     const c=quest.finishContext,group=quest.finishGroup;
