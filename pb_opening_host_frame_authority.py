@@ -935,7 +935,14 @@ class OpeningHostFrameProducer:
             return ()
         visibility = self._opening.source_visibility_authority()
         observations = []
+        store = source._producer._store
+        expected_ref = "visible:segment:" + str(ids[0])
         for oid in wall_scope.source_observation_ids:
+            # Raw records are addressing hints only. Authenticate the named
+            # candidate below; never infer an exclusion from a lookup miss.
+            hint = store.observations.get((opening.snapshot_id, oid))
+            if hint is None or hint.source_primitive_ref != expected_ref:
+                continue
             selector = ObservationSelector(opening.document_id, opening.revision_id,
                 opening.source_sha256, opening.snapshot_id, oid)
             result = visibility.resolve_visible(selector)
