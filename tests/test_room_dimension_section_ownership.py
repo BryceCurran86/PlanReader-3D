@@ -71,6 +71,12 @@ def test_original_office_and_food_prep_witnesses_and_room_ownership():
     assert producer._box_contains_native_label(shared, words, ("FOOD", "PREP"))
     assert producer._box_contains_native_label(shared, words, ("WASH", "UP"))
     assert not producer._box_contains_native_label(food, words, ("WASH", "UP"))
+    owned = producer.recover_label_owned_figured_extent(finish, words, ("FOOD","PREP"), food, None)
+    assert owned is not None
+    assert owned["figured_extent_area_m2"] == 16.1
+    assert {"FOOD PREP","WASH UP"} <= set(owned["native_labels_in_extent"])
+    assert not owned["commercial_publishable"]
+
 
     for box, expected in [(office, True), (food, False)]:
         corr = producer.box_correspondence(

@@ -1688,6 +1688,86 @@ def _crossed_dimension_box(segments, words, width_mm, height_mm):
     return boxes[0] if len(boxes) == 1 else None
 
 
+def recover_label_owned_figured_extent(segments, words, label, rejected_box,
+                                      vertical_mm):
+    """Locate alternate source figure spans containing the native label.
+
+    Adjacent equal-depth dimension chains are distinct. This is an extent
+    diagnostic, not proof of a physical room or a finish-zone boundary.
+    """
+    if rejected_box is None:
+        return None
+    from shapely.geometry import box
+    from collections import defaultdict
+    groups = defaultdict(list)
+    for w in words:
+        if len(w) >= 8:
+            groups[w[5], w[6]].append(w)
+    glyphs = []
+    for group in groups.values():
+        group.sort(key=lambda w:w[7])
+        if tuple(str(w[4]).strip().upper() for w in group) == tuple(label):
+            glyphs.append(box(min(w[0] for w in group), min(w[1] for w in group),
+                              max(w[2] for w in group), max(w[3] for w in group)))
+    if len(glyphs) != 1:
+        return None
+    glyph = glyphs[0]
+    depth = rejected_box[3]-rejected_box[1]
+    if depth <= 0 or not rejected_box[1] < glyph.bounds[1] < glyph.bounds[3] < rejected_box[3]:
+        return None
+    if vertical_mm is None:
+        index = LineIndex(build_lines(segments,min_len=1.0))
+        values = {int(w[4]) for w in words if str(w[4]).isdigit()
+                  and len(str(w[4]))<=6 and int(w[4])>0
+                  and w[3]-w[1]>w[2]-w[0]
+                  and rejected_box[1]<(w[1]+w[3])/2<rejected_box[3]
+                  and abs((w[0]+w[2])/2-glyph.centroid.x)<=2*depth}
+        if len(values)>32:
+            return None
+        witnessed = [v for v in values if any(
+            abs(lo-rejected_box[1])<=0.05 and abs(hi-rejected_box[3])<=0.05
+            for lo,hi in _crossed_dimension_spans(segments,index,words,v,False))]
+        if len(witnessed)!=1:
+            return None
+        vertical_mm=witnessed[0]
+    if vertical_mm<=0:
+        return None
+    # Examine figures in the neighbouring horizontal dimension chain only.
+    local = set()
+    for w in words:
+        token = str(w[4]).strip()
+        if (token.isdigit() and len(token)<=6 and int(token)>0
+                and w[2]-w[0] >= w[3]-w[1]
+                and abs((w[0]+w[2])/2-glyph.centroid.x)<=2*depth
+                and abs((w[1]+w[3])/2-rejected_box[1])<=depth/3):
+            local.add(int(token))
+    if len(local)>32:
+        return None
+    candidates = []
+    for width in sorted(local):
+        extent = _crossed_dimension_box(segments, words, width, vertical_mm)
+        if extent is None or not box(*extent).contains(glyph):
+            continue
+        if abs(extent[1]-rejected_box[1])>0.05 or abs(extent[3]-rejected_box[3])>0.05:
+            continue
+        candidates.append((extent,width))
+    if len(candidates)!=1:
+        return None
+    extent,width = candidates[0]
+    owner_labels = []
+    for group in groups.values():
+        name = tuple(str(w[4]).strip().upper() for w in group)
+        if not name or not all(x.isalpha() for x in name):
+            continue
+        if _box_contains_native_label(extent, words, name):
+            owner_labels.append(" ".join(name))
+    return {"extent_pdf_pts": extent, "width_mm": width,
+            "depth_mm": vertical_mm, "figured_extent_area_m2": width*vertical_mm/1e6,
+            "native_labels_in_extent": tuple(sorted(set(owner_labels))),
+            "physical_boundary_authenticated": False,
+            "commercial_publishable": False}
+
+
 def _authenticate_d28_physical_doorway_boundary(
     *,
     support_segments: Sequence[Mapping[str, float]],
