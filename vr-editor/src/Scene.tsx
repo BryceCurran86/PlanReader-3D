@@ -667,6 +667,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           const [proposalId,openingId,part]=JSON.parse(id.slice("opening-component:".length));
           if(typeof proposalId!=="string"||typeof openingId!=="string")return;
           if(part==="hardware"&&choice.hardware)build.current.onBuildAction({kind:"set-door-hardware",proposalId,openingId,finish:choice.hardware});
+          else if((part==="jamb-left"||part==="jamb-right"||part==="architrave-left"||part==="architrave-right")&&choice.frameColor!==undefined)build.current.onBuildAction({kind:"set-opening-trim",proposalId,openingId,part,color:choice.frameColor});
           else if(part==="frame"&&choice.frameColor!==undefined)build.current.onBuildAction({kind:"set-opening-finish",proposalId,openingId,frameColor:choice.frameColor});
           else if(part==="glass"&&choice.glassFinish)build.current.onBuildAction({kind:"set-opening-finish",proposalId,openingId,glassFinish:choice.glassFinish});
         }catch{/* ignore invalid component identity */}
