@@ -31,7 +31,7 @@ test("opening dimensions preserved, destructive splits rejected and stale edits 
  const original=[{...ring[0],openings:[door]},...ring.slice(1)];
  const changed=editLocalOutline(original,{kind:"move-point",index:1,point:[10,0]});
  assert.equal(changed[0].openings[0].widthM,1);
- assert.equal(editLocalOutline(original,{kind:"insert-point",index:0,point:[4,0],newId:"e"}),null);
+ assert.equal(editLocalOutline(original,{kind:"insert-point",index:0,point:[2.5,0],newId:"e"}),null);
  const state={...EMPTY_BUILD,walls:original};
  const action={kind:"edit-local-outline",expected:JSON.stringify(original),edit:{kind:"move-point",index:1,point:[10,0]}};
  const next=updateBuild(state,action,"s","g",STARTING_SIZES);
@@ -71,4 +71,30 @@ test("partitioned outline retains safe topology changes and rejects incomplete e
  assert.equal(editConnectedOutline(walls,{kind:"insert-point",index:0,point:[4,4],newId:"cross"}),null);
  assert.equal(editConnectedOutline(walls.filter(w=>w.proposalId!=="a"),{kind:"move-edge",index:0,delta:[1,0]}),null);
  assert.equal(editConnectedOutline([...walls,{...partition,proposalId:"other",levelId:"upper"}],{kind:"move-edge",index:1,delta:[2,0]}),null);
+});
+
+test("straight exterior split and join retain opening identity and dimensions",()=>{
+ const door={openingId:"door",openingKind:"door",offsetM:2,widthM:1,heightM:2.1,sillHeightM:0};
+ const window={openingId:"window",openingKind:"window",offsetM:5,widthM:1.2,heightM:1.1,sillHeightM:.9};
+ const walls=[{...exterior[0],openings:[door,window]},...exterior.slice(1),partition];
+ const split=editConnectedOutline(walls,{kind:"insert-point",index:0,point:[4,0],newId:"split"});
+ assert.ok(split);
+ assert.deepEqual(split.find(w=>w.proposalId==="a").openings,[door]);
+ assert.deepEqual(split.find(w=>w.proposalId==="split").openings,[{...window,offsetM:1}]);
+ assert.equal(split.find(w=>w.proposalId==="partition"),partition);
+ const joined=editConnectedOutline(split,{kind:"remove-point",index:1});
+ assert.ok(joined);
+ assert.deepEqual(joined.find(w=>w.proposalId==="a").openings,[door,window]);
+ assert.equal(editConnectedOutline(walls,{kind:"insert-point",index:0,point:[2.5,0],newId:"cut"}),null);
+ assert.equal(editConnectedOutline(walls,{kind:"insert-point",index:0,point:[4,1],newId:"bend"}),null);
+});
+test("reverse-oriented perimeter split retains physical opening location",()=>{
+ const door={openingId:"reverse",openingKind:"door",offsetM:1,widthM:1,heightM:2.1,sillHeightM:0};
+ const walls=[exterior[0],{...exterior[1],openings:[door]},...exterior.slice(2)];
+ const split=editConnectedOutline(walls,{kind:"insert-point",index:1,point:[8,3],newId:"reverse-split"});
+ assert.ok(split);
+ assert.deepEqual(split.find(w=>w.proposalId==="reverse-split").openings,[door]);
+ const joined=editConnectedOutline(split,{kind:"remove-point",index:2});
+ assert.ok(joined);
+ assert.deepEqual(joined.find(w=>w.proposalId==="b").openings,[door]);
 });
