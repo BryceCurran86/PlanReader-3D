@@ -56,14 +56,29 @@ function texture(bytes:Uint8Array,colorSpace:THREE.ColorSpace){
  t.wrapS=t.wrapT=THREE.RepeatWrapping;t.magFilter=THREE.LinearFilter;
  t.minFilter=THREE.LinearMipmapLinearFilter;t.generateMipmaps=true;t.anisotropy=8;t.needsUpdate=true;return t;
 }
-export function materialDetailMaps(pattern:DetailPattern){const p=detailPixels(pattern);return {map:texture(p.albedo,THREE.SRGBColorSpace),bumpMap:texture(p.relief,THREE.NoColorSpace)};}
+/** Tileable tangent-space normal and roughness maps from the same relief field.
+ * Central differences wrap at tile boundaries; alpha remains opaque. */
+export function microSurfacePixels(pattern:DetailPattern,size=SIZE){
+ const {relief}=detailPixels(pattern,size),normal=new Uint8Array(relief.length),roughness=new Uint8Array(relief.length);
+ const base:Record<DetailPattern,number>={plaster:.83,plank:.57,grain:.48,tile:.34,woven:.91,fleck:.78,stone:.42,roof:.48,"roof-tile":.82,concrete:.86};
+ const strength=pattern==="plaster"?.35:pattern==="roof"||pattern==="roof-tile"?2.1:1.15;
+ const at=(x:number,y:number)=>relief[((y+size)%size*size+(x+size)%size)*4]/255;
+ for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+  const dx=(at(x-1,y)-at(x+1,y))*strength,dy=(at(x,y-1)-at(x,y+1))*strength,len=Math.hypot(dx,dy,1),i=(y*size+x)*4;
+  normal[i]=clamp(127.5*(1+dx/len));normal[i+1]=clamp(127.5*(1+dy/len));normal[i+2]=clamp(127.5*(1+1/len));normal[i+3]=255;
+  const r=clamp(255*Math.max(.12,Math.min(.98,base[pattern]+(at(x,y)-.5)*.14+Math.hypot(dx,dy)*.10)));
+  roughness[i]=roughness[i+1]=roughness[i+2]=r;roughness[i+3]=255;
+ }
+ return {normal,roughness};
+}
+export function materialDetailMaps(pattern:DetailPattern){const p=detailPixels(pattern),m=microSurfacePixels(pattern);return {map:texture(p.albedo,THREE.SRGBColorSpace),bumpMap:texture(p.relief,THREE.NoColorSpace),normalMap:texture(m.normal,THREE.NoColorSpace) as THREE.Texture,roughnessMap:texture(m.roughness,THREE.NoColorSpace) as THREE.Texture};}
 export function createMaterialDetailLibrary(){
  const cache=new Map<DetailPattern,ReturnType<typeof materialDetailMaps>&{normalMap?:THREE.Texture;roughnessMap?:THREE.Texture}>();
  function get(pattern:DetailPattern){
-  let pair=cache.get(pattern);if(!pair){pair=materialDetailMaps(pattern);const photoName=pattern==="tile"?"tile-colour.jpg":pattern==="woven"?"fabric-colour.jpg":pattern==="concrete"?"concrete-colour.jpg":null;
+  let pair=cache.get(pattern);if(!pair){pair=materialDetailMaps(pattern);const photoName=pattern==="grain"?"wood-colour.jpg":pattern==="tile"?"tile-colour.jpg":pattern==="woven"?"fabric-colour.jpg":pattern==="concrete"?"concrete-colour.jpg":null;
   if(photoName){const photo=photoTexture(photoName);if(photo){pair.map.dispose();pair.map=photo as typeof pair.map;}}
-  if(pattern==="tile"||pattern==="woven")pair.normalMap=photoTexture(pattern==="tile"?"tile-normal.jpg":"fabric-normal.jpg")??undefined;
-  if(pattern==="plaster"){pair.normalMap=photoTexture("plaster-normal.jpg")??undefined;pair.roughnessMap=photoTexture("plaster-rough.jpg")??undefined;}cache.set(pattern,pair);}return pair;
+  if(pattern==="tile"||pattern==="woven"||pattern==="grain"){const photo=photoTexture(pattern==="tile"?"tile-normal.jpg":pattern==="woven"?"fabric-normal.jpg":"wood-normal.jpg");if(photo){pair.normalMap.dispose();pair.normalMap=photo;}}
+  if(pattern==="plaster"||pattern==="grain"){const normal=pattern==="plaster"?photoTexture("plaster-normal.jpg"):null,rough=photoTexture(pattern==="plaster"?"plaster-rough.jpg":"wood-rough.jpg");if(normal){pair.normalMap.dispose();pair.normalMap=normal;}if(rough){pair.roughnessMap.dispose();pair.roughnessMap=rough;}}cache.set(pattern,pair);}return pair;
  }
  return {get,dispose(){for(const t of cache.values()){t.map.dispose();t.bumpMap.dispose();t.normalMap?.dispose();t.roughnessMap?.dispose();}cache.clear();}};
 }
