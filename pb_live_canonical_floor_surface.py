@@ -225,8 +225,14 @@ def ambiguous_canonical_wall_owner_ids(
                 for left, right in zip(prior, witness)
             ):
                 conflicts.add(wall_id)
-            if prior is None:
-                seen[wall_id] = witness
+            # Accumulate every independently supplied nonempty witness.
+            # If the first producer omitted an identity, comparing all later
+            # producers only with that first empty witness hides conflicts.
+            # Retain the first nonempty value per field; a later disagreement
+            # is still a conflict, regardless of producer order.
+            seen[wall_id] = witness if prior is None else tuple(
+                left or right for left, right in zip(prior, witness)
+            )
     return frozenset(conflicts)
 
 
