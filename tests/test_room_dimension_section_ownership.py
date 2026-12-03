@@ -144,3 +144,18 @@ def test_original_ceiling_cannot_borrow_adjacent_room_rectangle():
     )
     assert result.reason_codes == (producer.ROOM_LABEL_UNAVAILABLE,)
     assert not result.takeoff_eligible and not result.commercial_projection_allowed
+
+
+def test_recover_labelled_boundary_ignores_single_grid_lines():
+    ink = [segment(0,0,100,0), segment(0,100,100,100),
+           segment(0,0,0,100), segment(100,0,100,100),
+           segment(-5,-5,105,-5), segment(-5,105,105,105),
+           segment(-5,-5,-5,105), segment(105,-5,105,105),
+           segment(50,0,50,100)]
+    words = [(20,30,40,40,"ROOM",0,0,0)]
+    lines = producer.build_lines(ink)
+    assert producer._recover_labelled_section_boundary(
+        words, ("ROOM",), lines, lines, (0,0)) == (0,0,100,100)
+    missing = producer.build_lines(ink[:1]+ink[2:4]+ink[4:7]+ink[8:])
+    assert producer._recover_labelled_section_boundary(
+        words, ("ROOM",), lines, missing, (0,0)) is None

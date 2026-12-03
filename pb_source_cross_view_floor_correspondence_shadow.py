@@ -1416,6 +1416,73 @@ def _box_at_sheet_scale(box, height_mm, *, denominator):
     return box if 0.9 <= ratio * denominator <= 1.1 else None
 
 
+def _recover_labelled_section_boundary(words, label, lines_support, lines_target,
+                                         translation, *, max_span_pt=500.0):
+    """Find the unique smallest independently supported rectangular room around its label.
+
+    Single lines (tile grids) cannot establish a side. Do not infer missing
+    doorway spans or extend a figured rectangle to reach a label.
+    Returns a geometry candidate only; metric and doorway authority stay separate.
+    """
+    grouped = collections.defaultdict(list)
+    for word in words:
+        if len(word) >= 8:
+            grouped[word[5], word[6]].append(word)
+    matches = []
+    for line in grouped.values():
+        ordered = sorted(line, key=lambda w: w[7])
+        if tuple(str(w[4]).strip().upper() for w in ordered) == tuple(label):
+            matches.append((min(w[0] for w in ordered), min(w[1] for w in ordered),
+                            max(w[2] for w in ordered), max(w[3] for w in ordered)))
+    if len(matches) != 1:
+        return None
+    bounds = matches[0]
+    # Limit candidate stations by actual paired strokes in both registered views.
+    def stations(axis, low, high, shift):
+        source, target = LineIndex(lines_support), LineIndex(lines_target)
+        vals = []
+        for k in source.keys[axis]:
+            if not low <= k <= high:
+                continue
+            if not target.near(axis, k + shift, 0.6):
+                continue
+            if not any(3.0 <= abs(n-k) <= 36.0
+                       for n in source.near(axis, k, 36.0)):
+                continue
+            vals.append(k)
+        return vals
+    xs = stations("V", bounds[0]-max_span_pt, bounds[2]+max_span_pt, translation[0])
+    ys = stations("H", bounds[1]-max_span_pt, bounds[3]+max_span_pt, translation[1])
+    # Bound work; ambiguity is not grounds for selecting a truncated winner.
+    left = [x for x in xs if x < bounds[0]]
+    right = [x for x in xs if x > bounds[2]]
+    top = [y for y in ys if y < bounds[1]]
+    bottom = [y for y in ys if y > bounds[3]]
+    if len(left)*len(right)*len(top)*len(bottom) > 100000:
+        return None
+    candidates = []
+    for x0 in left:
+        for x1 in right:
+            if x1-x0 > max_span_pt:
+                continue
+            for y0 in top:
+                for y1 in bottom:
+                    if y1-y0 > max_span_pt:
+                        continue
+                    box = (x0,y0,x1,y1)
+                    corr = box_correspondence(box, lines_support=lines_support,
+                        lines_target=lines_target, orientation="identity",
+                        translation=translation)
+                    if (corr["wall_evidence_identical_on_both_sheets"]
+                            and all(v == "full" for v in corr["side_kinds"].values())):
+                        candidates.append(box)
+    # A larger enclosing frame does not compete with a strict inner frame.
+    minimal = [b for b in candidates if not any(
+        a != b and b[0] <= a[0] and b[1] <= a[1]
+        and a[2] <= b[2] and a[3] <= b[3] for a in candidates)]
+    return minimal[0] if len(minimal) == 1 else None
+
+
 def _box_contains_native_label(box, words, label):
     """Require one complete native line of text inside the witness spans."""
     lines = collections.defaultdict(list)
@@ -2353,6 +2420,16 @@ def authenticate_maryborough_food_prep_cross_sheet_correspondence(
                 box_tgt = translate_box(box_sup, "identity", registration_translation)
 
                 if not _box_contains_native_label(box_sup, w_sup, ("FOOD", "PREP")):
+                    candidate = _recover_labelled_section_boundary(
+                        w_sup, ("FOOD", "PREP"), build_lines(support_segments),
+                        build_lines(target_segments), registration_translation)
+                    if candidate is not None and _box_contains_native_label(
+                        translate_box(candidate, "identity", registration_translation),
+                        w_tgt, ("FOOD", "PREP")
+                    ):
+                        box_sup = candidate
+                        box_tgt = translate_box(candidate, "identity", registration_translation)
+                        return _abstained(reason_codes=(DIMENSION_WITNESS_UNAVAILABLE,))
                     return _abstained(reason_codes=(ROOM_LABEL_UNAVAILABLE,))
 
                 parsed_door = _authenticate_d28_physical_doorway_boundary(
