@@ -138,6 +138,8 @@ class SourceOpenPassageResult:
     record: SourceOpenPassageRecord | None = None
     selector: SourceOpenPassageSelector | None = None
     schema_version: str = SCHEMA_VERSION
+    # Physical connectivity is independent of finish classification.
+    open_topology_verified: bool = False
 
 
 def _point_matches_wall_endpoints(
@@ -306,6 +308,7 @@ def evaluate_source_open_passage_connection_shadow(
             EvidenceResolutionStatus.ABSTAINED,
             (FINISH_EVIDENCE_UNAVAILABLE,),
             selector=selector,
+            open_topology_verified=True,
         )
     elif norm_primary == norm_conn:
         transition_type = TRANSITION_CONTIGUOUS_FLOW
@@ -315,6 +318,7 @@ def evaluate_source_open_passage_connection_shadow(
             EvidenceResolutionStatus.CONFLICT,
             (UNPARTITIONED_FINISH_CONFLICT,),
             selector=selector,
+            open_topology_verified=True,
         )
 
     sorted_endpoints = tuple(sorted((p1, p2)))
@@ -363,4 +367,53 @@ def evaluate_source_open_passage_connection_shadow(
         reason_codes=(SOURCE_OPEN_PASSAGE_RESOLVED,),
         record=record,
         selector=selector,
+        open_topology_verified=True,
     )
+
+def group_open_passage_sections(section_ids, passages, *, source_sha256,
+                                document_id, revision_id, snapshot_id, page_id):
+    """Transitive physical connectivity; finish transitions do not create walls.
+
+    Consume source-evaluated open passages only, never door closure receipts.
+    Retain isolated IDs and never add edges from adjacency or room names.
+    """
+    nodes = tuple(sorted(set(section_ids)))
+    graph = {key:set() for key in nodes}
+    finish_pending = set()
+    for result in passages:
+        if type(result) is not SourceOpenPassageResult or not result.open_topology_verified:
+            continue
+        selector = result.selector
+        if type(selector) is not SourceOpenPassageSelector or (
+            selector.source_sha256,selector.document_id,selector.revision_id,
+            selector.snapshot_id,selector.page_id
+        ) != (source_sha256,document_id,revision_id,snapshot_id,page_id):
+            continue
+        a,b=selector.primary_room_id,selector.connected_room_id
+        if a not in graph or b not in graph:
+            continue
+        graph[a].add(b)
+        graph[b].add(a)
+        if result.status is not EvidenceResolutionStatus.CANDIDATE:
+            finish_pending.update((a,b))
+    seen=set()
+    groups=[]
+    for key in nodes:
+        if key in seen:
+            continue
+        pending=[key]; component=set()
+        while pending:
+            n=pending.pop()
+            if n in component:
+                continue
+            component.add(n); pending.extend(graph[n]-component)
+        seen.update(component)
+        members=tuple(sorted(component))
+        groups.append({
+            "physical_room_id":stable_contract_id("open_connected_room",{
+                "source":source_sha256,"revision":revision_id,"snapshot":snapshot_id,
+                "document":document_id,"page":page_id,"sections":members}),
+            "section_ids":members,"physical_room_count":1,"quantity_owner_count":1,
+            "finish_review_required":bool(component & finish_pending),
+            "invented_partition":False,"commercial_publishable":False})
+    return tuple(groups)

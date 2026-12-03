@@ -777,6 +777,13 @@ def run_room_trace_acceptance_stage(**kwargs) -> dict[str, object]:
         native_words=kwargs.get("native_words") or (),
         physical_room_id=kwargs.get("physical_room_id"),
     )
+    if kwargs.get("open_passage_results") and kwargs.get("source_section_ids"):
+        from pb_source_open_passage_connection_shadow import group_open_passage_sections
+        open_plan["connected_physical_rooms"] = group_open_passage_sections(
+            kwargs["source_section_ids"], kwargs["open_passage_results"],
+            source_sha256=kwargs.get("source_sha256"),
+            document_id=kwargs.get("document_id"),revision_id=kwargs.get("revision_id"),
+            snapshot_id=kwargs.get("snapshot_id"),page_id=kwargs.get("page_id"))
     open_plan["section_finish_quantities"] = measure_open_plan_section_finishes(
         open_plan.get("source_section_ownership"),
         floor_parent=kwargs.get("floor_parent"), floor_sections=kwargs.get("floor_sections") or (),
