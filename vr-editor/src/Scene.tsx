@@ -661,7 +661,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       }
       if(choice.area==="cabinet-page"){cabinetPage=choice.page;return;}
       if(choice.area==="opening-component"){
-        if(multiSelect&&doorGroup.size){const doors=doorIds();if(doors.length!==doorGroup.size)return;if(choice.resize){build.current.onBuildAction({kind:"group-door-resize",doors,...choice.resize});return;}build.current.onBuildAction({kind:"group-door-finish",doors,frameColor:choice.frameColor,finish:choice.hardware});return;}
+        if(multiSelect&&doorGroup.size){const doors=doorIds();if(doors.length!==doorGroup.size)return;if(choice.operation){operateDoorGroup(doors,choice.operation==="open");return;}if(choice.resize){build.current.onBuildAction({kind:"group-door-resize",doors,...choice.resize});return;}build.current.onBuildAction({kind:"group-door-finish",doors,frameColor:choice.frameColor,finish:choice.hardware});return;}
         const id=finishContext?.component?.id;if(!id?.startsWith("opening-component:"))return;
         try{
           const [proposalId,openingId,part]=JSON.parse(id.slice("opening-component:".length));
@@ -1551,10 +1551,21 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       if(blocked&&blocked.distance<hit.distance-.015)return false;
       return toggleLocalDoorLeaf(hit.object as THREE.Mesh);
     }
+    function operateDoorGroup(doors:readonly {proposalId:string;openingId:string}[],opening:boolean){
+      if(resize.current.projection||elevatedReturn)return;
+      const targets=doors.map(d=>{const group=wallAdditionLayer.children.find(g=>g.visible&&g.userData.proposalId===d.proposalId);return group?.children.find((p):p is THREE.Mesh=>p instanceof THREE.Mesh&&p.visible&&p.userData.catalogueDoorLeaf===d.openingId&&!!p.userData.localDoorMotion);});
+      if(targets.some(p=>!p)){reportTool("Group operation rejected: a selected door is not visible or operable.");return;}
+      for(const leaf of targets)setLocalDoorLeaf(leaf!,opening);
+      reportTool(doors.length+(opening?" doors opened.":" doors closed."));
+    }
     function toggleLocalDoorLeaf(leaf:THREE.Mesh){
       if(multiSelect||resize.current.projection||elevatedReturn||!leaf.parent||!leaf.userData.localDoorMotion)return false;
+      const opening=!openDoors.has(doorKey(leaf.parent.userData.proposalId,leaf.userData.catalogueDoorLeaf));
+      return setLocalDoorLeaf(leaf,opening);
+    }
+    function setLocalDoorLeaf(leaf:THREE.Mesh,opening:boolean){
+      if(!leaf.parent||!leaf.userData.localDoorMotion)return false;
       const key=doorKey(leaf.parent.userData.proposalId,leaf.userData.catalogueDoorLeaf);
-      const opening=!openDoors.has(key);
       for(const panel of leaf.parent.children){if(!(panel instanceof THREE.Mesh)||panel.userData.catalogueDoorLeaf!==leaf.userData.catalogueDoorLeaf||!panel.userData.localDoorMotion)continue;
       const motion=panel.userData.localDoorMotion as LocalDoorMotion;
       const pivot=new THREE.Vector3(...motion.pivot);
