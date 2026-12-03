@@ -176,6 +176,9 @@ class LivePhysicalNetWallClaim:
     source_owned_floor_scale_receipts: tuple[LiveFloorScaleSourceReceipt, ...] = ()
     # Preserve competing source owners before the canonical-ID map collapses them.
     floor_finish_boundary_owner_conflicts: frozenset[str] = frozenset()
+    # Producer-issued, family-local source geometry recovery. Plain floor
+    # evidence remains independent; never alias the old internal-pocket walls.
+    floor_finish_scope_recoveries: tuple[Any, ...] = ()
 
 
 def _selected_page_indices(
@@ -734,6 +737,7 @@ def _collect_live_physical_net_wall_claim(
 
     room_area_quantity_evidence: list[QuantityEvidence] = []
     floor_finish_quantity_evidence: list[QuantityEvidence] = []
+    floor_finish_scope_recoveries = ()
     ceiling_lining_quantity_evidence: list[QuantityEvidence] = []
     canonical_ceiling_objects: list[LiveCanonicalCeilingSurfaceObject] = []
     room_area_bridges = []
@@ -1333,6 +1337,19 @@ def _collect_live_physical_net_wall_claim(
                 floor_finishes,
             )
             floor_finish_quantity_evidence.extend(floor_finishes.quantities)
+            if correspondence_records and cross_view_area is not None:
+                from pb_registered_floor_finish_scope import recover_registered_floor_finish_scopes
+                floor_finish_scope_recoveries = recover_registered_floor_finish_scopes(
+                    source=source,rooms=canonical_rooms,floors=canonical_floors,
+                    room_areas=cross_view_area,correspondences=correspondence_records,
+                    quantities=floor_finishes.quantities)
+                if floor_finish_scope_recoveries:
+                    superseded={scope.original_quantity_id for scope in floor_finish_scope_recoveries}
+                    floor_finish_quantity_evidence=[
+                        q for q in floor_finish_quantity_evidence if q.quantity_id not in superseded]
+                    floor_finish_quantity_evidence.extend(
+                        q for scope in floor_finish_scope_recoveries
+                        for q in scope.claim.floor_finish_quantity_evidence)
 
     if include_surface_finishes and room_area_bridges:
         ceiling_finishes = CrossViewCeilingFinishProducer.from_source(
@@ -1411,6 +1428,12 @@ def _collect_live_physical_net_wall_claim(
         "room_area_bridges_count": len(room_area_bridges),
         "correspondence_status": correspondence_status,
         "correspondence_records_count": len(correspondence_records),
+        "recovered_registered_floor_finish_scopes": tuple({
+            "previous_floor_id":scope.old_floor_id,
+            "source_floor_id":scope.correspondence.canonical_floor_id,
+            "source_boundary_receipt":scope.correspondence.record_id,
+            "plain_floor_trace_requires_independent_reissue":True,
+        } for scope in floor_finish_scope_recoveries),
         "floor_finish_records_count": (
             len(getattr(floor_finishes, "records", ()))
             if floor_finishes is not None
@@ -1555,6 +1578,7 @@ def _collect_live_physical_net_wall_claim(
             room_area_quantity_evidence=tuple(room_area_quantity_evidence),
             floor_finish_quantity_evidence=tuple(floor_finish_quantity_evidence),
             floor_finish_boundary_owner_conflicts=floor_finish_boundary_owner_conflicts,
+            floor_finish_scope_recoveries=floor_finish_scope_recoveries,
             ceiling_lining_quantity_evidence=tuple(
                 ceiling_lining_quantity_evidence
             ),
@@ -1616,7 +1640,8 @@ def _collect_live_physical_net_wall_claim(
         opening_dimension_quantity_evidence=opening_dimension_quantity_evidence,
         room_area_quantity_evidence=tuple(room_area_quantity_evidence),
         floor_finish_quantity_evidence=tuple(floor_finish_quantity_evidence),
-            floor_finish_boundary_owner_conflicts=floor_finish_boundary_owner_conflicts,
+        floor_finish_boundary_owner_conflicts=floor_finish_boundary_owner_conflicts,
+        floor_finish_scope_recoveries=floor_finish_scope_recoveries,
         ceiling_lining_quantity_evidence=tuple(
             ceiling_lining_quantity_evidence
         ),

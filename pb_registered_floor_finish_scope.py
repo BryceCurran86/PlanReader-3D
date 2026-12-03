@@ -1,0 +1,258 @@
+"""Recover room-local finished-face authority from original registered cross-sheet proof.
+
+The general page graph may have named a small internal drawing pocket instead
+of the actual measured room. Never alias its raw edges to a different wall.
+Reissue a separately scoped physical room from the producer's authenticated
+target rectangle, then re-run the original area and finish producers.
+"""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass, replace
+import hashlib
+from types import SimpleNamespace
+from weakref import WeakValueDictionary
+
+from pb_migration_contracts import EvidenceResolutionStatus as Status, stable_contract_id
+
+_SEAL = object()
+_ISSUED = WeakValueDictionary()
+
+
+@dataclass(frozen=True)
+class RegisteredFloorFinishScope:
+    old_floor_id: str
+    old_room_id: str
+    original_quantity_id: str
+    correspondence: object
+    claim: object
+    _seal: object = None
+
+    def __post_init__(self):
+        if self._seal is not _SEAL:
+            raise TypeError("source-issued recovery scope required")
+
+
+def _target_polygon(receipt, room, payload):
+    import fitz
+    from shapely.geometry import Polygon, box
+    old = Polygon(room.polygon_pdf_pts)
+    target = box(*receipt.target_box_pdf_pts)
+    if not old.is_valid or old.area <= 0 or not target.is_valid or target.area <= 0:
+        return None
+    if not target.covers(old):
+        return None
+    if not room.room_label or not room.viewport_id:
+        return None
+    name = tuple(room.room_label.upper().split())
+    with fitz.open(stream=payload, filetype="pdf") as doc:
+        lines = defaultdict(list)
+        for w in doc[int(receipt.target_page_id)-1].get_text("words"):
+            lines[w[5], w[6]].append(w)
+    hits = []
+    for words in lines.values():
+        words.sort(key=lambda w:w[7])
+        if tuple(str(w[4]).upper() for w in words) != name:
+            continue
+        glyph = box(min(w[0] for w in words),min(w[1] for w in words),
+                    max(w[2] for w in words),max(w[3] for w in words))
+        if target.contains(glyph):
+            hits.append(glyph)
+    # The source label must independently own the target and intersect the
+    # previously selected pocket. A neighbouring room cannot inherit its area.
+    if len(hits) != 1 or not old.intersects(hits[0]):
+        return None
+    x0,y0,x1,y1=target.bounds
+    return ((x0,y0),(x1,y0),(x1,y1),(x0,y1))
+
+
+def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
+                                             correspondences,quantities):
+    from shapely.geometry import Polygon
+    from pb_live_canonical_room_composition import _physical_room_id
+    from pb_source_cross_view_floor_correspondence_shadow import (
+        resolve_registered_cross_sheet_floor_correspondences,
+        compose_authenticated_cross_sheet_room_and_floor,
+        compose_authenticated_cross_sheet_physical_claim,
+        enrich_cross_sheet_floor_with_documented_area,
+        _REGISTERED_FLOOR_CORRESPONDENCES_BY_SNAPSHOT,
+    )
+    from pb_cross_view_room_area_authority import CrossViewRoomAreaProducer
+    from pb_cross_view_floor_finish_authority import (
+        CrossViewFloorFinishProducer,enrich_live_canonical_floor_finishes,
+    )
+    from pb_source_green_hatch_room_exclusion import (
+        collect_native_green_hatch_exclusions,quarantine_ordinary_hatched_floor_quantities,
+    )
+    accepted=resolve_registered_cross_sheet_floor_correspondences(
+        source=source,cross_view_area=room_areas,canonical_floors=floors,
+        issued_records=tuple(correspondences))
+    by_floor=defaultdict(list)
+    for q in quantities:
+        if (not q.abstained and q.value is not None and not q.blocking_reasons
+                and len(q.input_entity_ids)==1):
+            by_floor[q.input_entity_ids[0]].append(q)
+    measured={r.physical_room_id for r in room_areas.records}
+    recovered=[]
+    for receipt in accepted:
+        old_floors=[f for f in floors.floors if f.canonical_floor_id==receipt.canonical_floor_id]
+        old_rooms=[r for r in rooms.rooms if r.canonical_room_id==receipt.physical_room_id]
+        qs=by_floor[receipt.canonical_floor_id]
+        if len(old_floors)!=1 or len(old_rooms)!=1 or len(qs)!=1:
+            continue
+        old_floor,old_room,q=old_floors[0],old_rooms[0],qs[0]
+        if (old_room.wall_relationships_complete or old_floor.canonical_bounding_wall_ids
+                or old_room.source_room_face_record_id!=receipt.source_room_face_record_id
+                or old_floor.source_room_face_record_id!=receipt.source_room_face_record_id
+                or old_floor.room_entity_id!=old_room.canonical_room_id
+                or old_floor.polygon_pdf_pts!=old_room.polygon_pdf_pts
+                or tuple(getattr(old_room,k) for k in ("document_id","revision_id","source_sha256","snapshot_id","page_id"))
+                   != (receipt.document_id,receipt.revision_id,receipt.source_sha256,receipt.snapshot_id,receipt.target_page_id)
+                or old_floor.metric_area_m2!=q.value):
+            continue
+        published=source.published_snapshot_for_revision(receipt.revision_id)
+        if published is None or published.snapshot.snapshot_id!=receipt.snapshot_id:
+            continue
+        store=getattr(source, "_store", None) or getattr(getattr(source, "_producer", None), "_store", None)
+        if store is None:
+            continue
+        payload=store.source_bytes_by_revision.get(receipt.revision_id)
+        if type(payload) is not bytes or hashlib.sha256(payload).hexdigest()!=receipt.source_sha256:
+            continue
+        try:
+            polygon=_target_polygon(receipt,old_room,payload)
+            if polygon is None:
+                continue
+            target=Polygon(polygon)
+            # Reject a proposed recovery that engulfs any other measured room.
+            if any(r.canonical_room_id!=old_room.canonical_room_id
+                   and r.canonical_room_id in measured and r.page_id==old_room.page_id
+                   and r.snapshot_id==old_room.snapshot_id
+                   and target.intersection(Polygon(r.polygon_pdf_pts)).area>0
+                   for r in rooms.rooms):
+                continue
+            new_room_id=_physical_room_id(SimpleNamespace(document_id=receipt.document_id,
+                page_id=receipt.target_page_id,polygon_pdf_pts=polygon),viewport_id=old_room.viewport_id)
+            new_floor_id=stable_contract_id("physical_room_floor_surface",{
+                "document_id":receipt.document_id,"physical_room_id":new_room_id,"surface_role":"floor"},digest_chars=32)
+            face_id=stable_contract_id("cross_sheet_recovered_room_face",{
+                "original_proof":receipt.record_id,"source_sha256":receipt.source_sha256,
+                "snapshot_id":receipt.snapshot_id,"polygon":polygon},digest_chars=32)
+            rebound_id=stable_contract_id("cross_sheet_recovered_floor_correspondence",{
+                "source_proof":receipt.record_id,"floor":new_floor_id,"room":new_room_id,
+                "face":face_id},digest_chars=32)
+            rebound=replace(receipt,record_id=rebound_id,canonical_floor_id=new_floor_id,
+                physical_room_id=new_room_id,source_room_face_record_id=face_id)
+            # This is a derived address for the same immutable registered source
+            # proof. All geometric, doorway and original-material evidence is
+            # retained unchanged; the room address is derived from the true ring.
+            rebound=_REGISTERED_FLOOR_CORRESPONDENCES_BY_SNAPSHOT.register_issued(
+                ((rebound.snapshot_id,rebound.record_id),(rebound.revision_id,rebound.record_id)),rebound)
+            local_rooms,local_floors,local_walls=compose_authenticated_cross_sheet_room_and_floor(
+                published=published,correspondence=rebound,room_label=old_room.room_label,
+                viewport_id=old_room.viewport_id)
+            # A local finished face is not the global wall body. Use its own
+            # source-proof scoped address, including the side/extent.
+            mapping={w.canonical_wall_id:stable_contract_id("registered_finished_face",
+                {"proof":rebound.record_id,"side":w.canonical_wall_id,
+                 "members":tuple(m.centerline_pts for m in w.plan_members)},digest_chars=32)
+                for w in local_walls.walls}
+            local_walls=replace(local_walls,walls=tuple(replace(w,
+                canonical_wall_id=mapping[w.canonical_wall_id],
+                physical_wall_id=mapping[w.canonical_wall_id],
+                plan_members=tuple(replace(m,physical_identity_id=mapping[w.canonical_wall_id])
+                                   for m in w.plan_members)) for w in local_walls.walls),
+                candidate_to_canonical_wall_id={k:mapping[v] for k,v in local_walls.candidate_to_canonical_wall_id.items()})
+            local_rooms=replace(local_rooms,rooms=tuple(replace(r,
+                bounding_wall_ids=tuple(mapping[v] for v in r.bounding_wall_ids),
+                canonical_bounding_wall_ids=tuple(mapping[v] for v in r.canonical_bounding_wall_ids))
+                for r in local_rooms.rooms))
+            from pb_live_canonical_floor_surface import compose_live_canonical_floor_surfaces
+            local_floors=compose_live_canonical_floor_surfaces(local_rooms)
+            areas=CrossViewRoomAreaProducer.from_source(source=source,rooms=local_rooms).publish()
+            if (areas.status is not Status.CORROBORATED or len(areas.records)!=1
+                    or areas.records[0].area_evidence.normalized_value!=q.value):
+                continue
+            validated=resolve_registered_cross_sheet_floor_correspondences(
+                source=source,cross_view_area=areas,canonical_floors=local_floors,
+                issued_records=(rebound,))
+            if validated!=(rebound,):
+                continue
+            local_floors=enrich_cross_sheet_floor_with_documented_area(
+                floors=local_floors,room_areas=areas,correspondence_records=validated)
+            finish=CrossViewFloorFinishProducer.for_source_owned_plan_view_shadow(
+                source=source,room_areas=areas,floors=local_floors,
+                page_ids=(rebound.support_page_id,),correspondence_records=validated).publish()
+            if finish.status is not Status.CORROBORATED or len(finish.quantities)!=1:
+                continue
+            new_q=finish.quantities[0]
+            if new_q.abstained or new_q.blocking_reasons or new_q.value!=q.value:
+                continue
+            local_floors=enrich_live_canonical_floor_finishes(local_floors,finish)
+            hatch=collect_native_green_hatch_exclusions(payload,local_floors.floors)
+            checked=quarantine_ordinary_hatched_floor_quantities(finish.quantities,hatch)
+            if checked!=finish.quantities:
+                continue
+            local_claim=compose_authenticated_cross_sheet_physical_claim(
+                published=published,correspondence=rebound,rooms=local_rooms,
+                floors=local_floors,walls=local_walls,finish_result=finish)
+            if local_claim.status is not Status.CORROBORATED:
+                continue
+            # Exercise the same source trace gate used by the live exporter.
+            from pb_live_floor_finish_area_source_closed_export import build_live_floor_finish_area_source_traces
+            if len(build_live_floor_finish_area_source_traces(local_claim,workspace_id=1,
+                                                               project_id="source_scope_validation"))!=1:
+                continue
+            scope=RegisteredFloorFinishScope(old_floor.canonical_floor_id,
+                old_room.canonical_room_id,q.quantity_id,rebound,local_claim,_SEAL)
+            _ISSUED[(rebound.record_id,q.quantity_id)]=scope
+            recovered.append(scope)
+        except (ValueError,TypeError,RuntimeError,AttributeError,IndexError,KeyError):
+            # No fallback from a failed scope proof to a fabricated association.
+            continue
+    counts=Counter(s.old_floor_id for s in recovered)
+    new_counts=Counter(s.correspondence.canonical_floor_id for s in recovered)
+    return tuple(s for s in recovered if counts[s.old_floor_id]==1
+                 and new_counts[s.correspondence.canonical_floor_id]==1)
+
+
+def floor_finish_scope_view(claim):
+    """Projection-only local scope; do not change independent plain-area receipts."""
+    scopes=claim.floor_finish_scope_recoveries
+    if not scopes:
+        return claim
+    from pb_source_cross_view_floor_correspondence_shadow import get_authenticated_floor_correspondence
+    from pb_live_canonical_floor_surface import ambiguous_canonical_wall_owner_ids
+    from pb_source_closed_run_export import SourceClosedRunConflictError
+    if any(type(s) is not RegisteredFloorFinishScope or s._seal is not _SEAL
+           or _ISSUED.get((s.correspondence.record_id,s.original_quantity_id)) is not s
+           or get_authenticated_floor_correspondence(s.correspondence.snapshot_id,
+               s.correspondence.record_id) is not s.correspondence
+           for s in scopes):
+        raise SourceClosedRunConflictError("unissued floor-finish recovery scope")
+    old_floors={s.old_floor_id for s in scopes};old_rooms={s.old_room_id for s in scopes}
+    if len(old_floors)!=len(scopes) or len(old_rooms)!=len(scopes):
+        raise SourceClosedRunConflictError("competing recovered floor source")
+    for scope in scopes:
+        if (sum(f.canonical_floor_id==scope.old_floor_id for f in claim.canonical_floors)!=1
+                or sum(r.canonical_room_id==scope.old_room_id for r in claim.canonical_rooms)!=1
+                or any(q.quantity_id==scope.original_quantity_id for q in claim.floor_finish_quantity_evidence)
+                or any(sum(q==new for q in claim.floor_finish_quantity_evidence)!=1
+                       for new in scope.claim.floor_finish_quantity_evidence)):
+            raise SourceClosedRunConflictError("recovered floor scope source inventory mismatch")
+    new_floors=tuple(f for s in scopes for f in s.claim.canonical_floors)
+    new_rooms=tuple(r for s in scopes for r in s.claim.canonical_rooms)
+    new_walls=tuple(w for s in scopes for w in s.claim.canonical_walls)
+    base_floors=tuple(f for f in claim.canonical_floors if f.canonical_floor_id not in old_floors)
+    base_rooms=tuple(r for r in claim.canonical_rooms if r.canonical_room_id not in old_rooms)
+    all_floors=base_floors+new_floors
+    all_rooms=base_rooms+new_rooms
+    all_walls=claim.canonical_walls+new_walls
+    if (len({f.canonical_floor_id for f in all_floors})!=len(all_floors)
+            or len({r.canonical_room_id for r in all_rooms})!=len(all_rooms)
+            or len({w.canonical_wall_id for w in all_walls})!=len(all_walls)):
+        raise SourceClosedRunConflictError("competing recovered floor finish owner")
+    return replace(claim,canonical_rooms=all_rooms,canonical_floors=all_floors,
+        canonical_walls=all_walls,floor_finish_scope_recoveries=(),
+        floor_finish_boundary_owner_conflicts=claim.floor_finish_boundary_owner_conflicts |
+           ambiguous_canonical_wall_owner_ids((claim.canonical_walls,new_walls)))

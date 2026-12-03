@@ -321,3 +321,12 @@ def test_degenerate_exact_paths_do_not_link(path):
 def test_repeated_native_primitive_ids_do_not_link():
     assert _links([_record("p1", lines=("obs-1", "obs-1"))],
                   [_record("v1", lines=("obs-1", "obs-1"))]) == {}
+
+def test_scope_subdivision_same_native_path_and_ancestry_links_without_approximation():
+    page = [_record("p1", path=((0.,0.),(4.,0.),(10.,0.)))]
+    assert _links(page, [_record("v1")]) == {"v1":"p1"}
+    assert _links(page, [_record("v1", path=((10.,0.),(6.,0.),(0.,0.)))]) == {"v1":"p1"}
+    assert _links(page, [_record("v1", path=((0.,0.),(4.,.000001),(10.,0.)))]) == {}
+    assert _links(page, [_record("v1", path=((0.,0.),(12.,0.),(10.,0.)))]) == {}
+    assert _links(page, [_record("v1",lines=("other",))]) == {}
+    assert _links(page+[_record("p2")], [_record("v1")]) == {}

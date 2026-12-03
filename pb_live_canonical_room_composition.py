@@ -296,6 +296,29 @@ def _viewport_to_page_wall_candidate_ids(page_scope, viewport_scope) -> dict[str
     ):
         return {}
 
+    def canonical_source_path(path):
+        # A scope boundary can split an unchanged native straight segment into
+        # multiple graph edges. Remove only exactly collinear forward vertices;
+        # no tolerance, extension, backtracking or geometric approximation.
+        from fractions import Fraction
+        reduced = []
+        for point in path:
+            if reduced and reduced[-1] == point:
+                continue
+            while len(reduced) >= 2:
+                a, b = reduced[-2:]
+                ax, ay = map(lambda v: Fraction(str(v)), a)
+                bx, by = map(lambda v: Fraction(str(v)), b)
+                cx, cy = map(lambda v: Fraction(str(v)), point)
+                dx, dy = bx-ax, by-ay
+                ex, ey = cx-bx, cy-by
+                if dx*ey != dy*ex or dx*ex+dy*ey <= 0:
+                    break
+                reduced.pop()
+            reduced.append(point)
+        result = tuple(reduced)
+        return min(result, tuple(reversed(result)))
+
     def unique_by_signature(records) -> dict:
         by_signature: dict = {}
         candidate_counts = Counter(record.wall_candidate_id for record in records)
@@ -320,7 +343,7 @@ def _viewport_to_page_wall_candidate_ids(page_scope, viewport_scope) -> dict[str
             # Identical native ancestry and a direction-invariant exact path
             # can be traversed in a different order by the viewport producer.
             # Do not extend, snap, or approximate any path.
-            signature = (min(path, tuple(reversed(path))), tuple(sorted(primitives)))
+            signature = (canonical_source_path(path), tuple(sorted(primitives)))
             usable = (
                 candidate_counts[record.wall_candidate_id] == 1
                 and identity.usable

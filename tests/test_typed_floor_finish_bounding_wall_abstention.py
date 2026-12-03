@@ -913,3 +913,9 @@ def test_source_wall_owner_conflicts_survive_canonical_map_merge():
     assert ambiguous_canonical_wall_owner_ids(((a,), (b,))) == frozenset({"canonical-1"})
     assert ambiguous_canonical_wall_owner_ids(((a,), (a,))) == frozenset()
     assert ambiguous_canonical_wall_owner_ids(((a, a),)) == frozenset({"canonical-1"})
+
+def test_boundary_clean_partial_wall_is_a_typed_abstention_not_a_hard_conflict():
+    claim = _mapped_unassigned_candidate_claim(identity_status="candidate_boundary_clean_scope_incomplete")
+    with pytest.raises(FloorFinishBoundingWallAuthorityIncompleteError) as exc:
+        build_live_floor_finish_area_source_traces(claim, workspace_id=1, project_id="proj_synth")
+    assert exc.value.unresolved_finished_face_wall_ids == ("canonical-1",)

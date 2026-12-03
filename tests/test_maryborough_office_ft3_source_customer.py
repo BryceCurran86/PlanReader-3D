@@ -1412,3 +1412,52 @@ def test_plain_collinear_rectangle_without_room_or_doorway_witnesses_raises():
             correspondence=corr,
             room_label="OFFICE",
         )
+
+def test_registered_source_scope_recovers_actual_office_from_wrong_internal_outline(maryborough_pdf_path):
+    from dataclasses import replace
+    from pb_registered_floor_finish_scope import recover_registered_floor_finish_scopes, floor_finish_scope_view
+    from pb_live_canonical_room_composition import LiveCanonicalRoomComposition
+    from pb_live_canonical_floor_surface import LiveCanonicalFloorSurfaceComposition
+    from pb_cross_view_room_area_authority import CrossViewRoomAreaProducer
+    from pb_live_floor_finish_area_source_closed_export import seal_live_floor_finish_area_run
+    from pb_live_floor_finish_customer_projection import project_live_floor_finish_customer_rows
+    result=authority.issue_all_original_maryborough_customer_quantities(maryborough_pdf_path,workspace_id=1)
+    assert result.status=="FIRM_SOURCE_CUSTOMER_TO_REVIEW"
+    source,published=next(v for k,v in authority._SOURCE_CACHE.items() if k[0]==authority.MARYBOROUGH_DOCUMENT_ID)
+    claim,finish=next(v for k,v in authority._UPSTREAM_CACHE.items() if k[0]==authority.MARYBOROUGH_DOCUMENT_ID and k[-1]=="OFFICE")
+    old=claim.canonical_rooms[0]; floor=claim.canonical_floors[0]
+    # The exact small internal pocket observed in the failed owner replay.
+    polygon=((226.319992,1463.119995),(260.160004,1463.119995),
+             (260.160004,1496.959961),(226.319992,1496.959961))
+    legacy_room=replace(old,polygon_pdf_pts=polygon,area_page_pts2=1145.1,
+        bounding_wall_ids=("raw-a","raw-b","raw-c","raw-d"),
+        canonical_bounding_wall_ids=(),wall_relationships_complete=False)
+    legacy_floor=replace(floor,polygon_pdf_pts=polygon,area_page_pts2=1145.1,
+        bounding_wall_ids=legacy_room.bounding_wall_ids,canonical_bounding_wall_ids=())
+    rooms=LiveCanonicalRoomComposition(EvidenceResolutionStatus.CANDIDATE,(),(legacy_room,),(7,))
+    floors=LiveCanonicalFloorSurfaceComposition(EvidenceResolutionStatus.CANDIDATE,(),(legacy_floor,),(7,))
+    receipt=authenticate_maryborough_office_cross_sheet_correspondence(
+        document_id=old.document_id,revision_id=old.revision_id,source_sha256=old.source_sha256,
+        snapshot_id=old.snapshot_id,canonical_floor_id=floor.canonical_floor_id,
+        physical_room_id=old.canonical_room_id,source_room_face_record_id=old.source_room_face_record_id,
+        source_bytes=maryborough_pdf_path.read_bytes())
+    areas=CrossViewRoomAreaProducer.from_source(source=source,rooms=rooms).publish()
+    scopes=recover_registered_floor_finish_scopes(source=source,rooms=rooms,floors=floors,
+        room_areas=areas,correspondences=(receipt,),quantities=claim.floor_finish_quantity_evidence)
+    assert len(scopes)==1
+    scope=scopes[0]
+    assert scope.correspondence.canonical_floor_id!=floor.canonical_floor_id
+    assert len(scope.claim.canonical_walls)==4
+    assert all(w.role=="internal_finished_wall_face" and w.physical_identity_resolved
+               for w in scope.claim.canonical_walls)
+    live=replace(claim,status=EvidenceResolutionStatus.ABSTAINED,
+        canonical_rooms=(legacy_room,),canonical_floors=(legacy_floor,),canonical_walls=(),
+        floor_finish_quantity_evidence=scope.claim.floor_finish_quantity_evidence,
+        floor_finish_scope_recoveries=scopes)
+    # The same customer projector and sealer used by the full production runner.
+    rows=project_live_floor_finish_customer_rows(live,workspace_id=1,project_id="owner_original")
+    sealed=seal_live_floor_finish_area_run(live,workspace_id=1,project_id="owner_original")
+    verify_sealed_customer_output(sealed,rows)
+    assert len(rows)==1 and rows[0]["quantity"]==9.05352
+    assert floor_finish_scope_view(live).canonical_floors[0].polygon_pdf_pts!=polygon
+    assert live.canonical_floors[0].polygon_pdf_pts==polygon
