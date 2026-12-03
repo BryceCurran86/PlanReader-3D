@@ -368,6 +368,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       initialPreset.ambientSky, initialPreset.ambientGround, initialPreset.ambientIntensity,
     );
     scene.add(ambient);
+    // Broad, soft secondary bounce approximates light reflected by the sky and surrounding ground.
+    // No shadow pass or extra geometry: suitable for the headset budget.
+    const architecturalBounce=new THREE.DirectionalLight(0xe7efff,.22);
+    architecturalBounce.position.set(-7,5,-9);scene.add(architecturalBounce);
     const sunlight = new THREE.DirectionalLight(initialPreset.sunColor, initialPreset.sunIntensity);
     sunlight.position.set(...initialPreset.sunPosition);
     const lightCenter = new THREE.Vector3();
@@ -2422,7 +2426,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const { mood: activeMood, quality: requestedQuality, detail: activeDetail,
         inspection: activeInspection, cameraRequest: requestedCamera } = visualSettings.current;
       if(!presenting||qualityPreference!==requestedQuality){adaptiveCap=xrQualityLimit(requestedQuality);qualityPreference=requestedQuality;slowWindows=fastWindows=0;frameStart=previousFrame=frameCount=worstFrame=0;}
-      const activeQuality=adaptiveRenderQuality(requestedQuality,presenting?adaptiveCap:desktopGovernor.cap);
+      // During an active desktop grab, defer resolution/shadow changes until release.
+      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:adaptiveRenderQuality(requestedQuality,presenting?adaptiveCap:desktopGovernor.cap);
       // Fallback xr-standard grips when SteamVR omits native squeeze events.
       // Native grip events always take precedence. Neither path changes source.
       const { buildState, buildLevel } = build.current;
@@ -2796,6 +2801,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         ambient.color.setHex(preset.ambientSky);
         ambient.groundColor.setHex(preset.ambientGround);
         ambient.intensity = preset.ambientIntensity;
+        architecturalBounce.color.setHex(preset.ambientSky);
+        architecturalBounce.intensity=activeMood==="night"?.025:activeMood==="dusk"?.12:activeMood==="studio"?.28:.22;
+        architecturalBounce.position.set(-7,5,-9).add(lightCenter);
         sunlight.color.setHex(preset.sunColor);
         sunlight.intensity = preset.sunIntensity;
         sunlight.position.set(...preset.sunPosition).add(lightCenter);
