@@ -162,3 +162,38 @@ def cached_native_page(page, *, source_sha256: str, page_number: int, extract):
     except (OSError, ValueError, TypeError, RecursionError):
         pass  # cache availability never controls source evidence
     return native
+
+
+def prewarm_native_pages(*, pdf_path: Path, source_sha256: str, page_count: int,
+                         page_numbers: tuple[int, ...]) -> dict:
+    """Prepare bounded raw page shards; no source seal or benchmark credit."""
+    import fitz
+    from pb_vector_geometry_v130 import extract_native_page
+    from tools.gpt3_native_source_execution_coverage import _original_bytes
+    from tools.gpt3_original_source_preflight import _stable_original_digest
+
+    if not os.environ.get(_ROOT) or not os.environ.get(_APP):
+        raise ValueError("prewarming requires an enabled native page checkpoint scope")
+    if (not page_numbers or len(set(page_numbers)) != len(page_numbers)
+            or any(type(p) is not int or not 1 <= p <= page_count for p in page_numbers)):
+        raise ValueError("prewarming requires unique original page numbers")
+    payload, identity = _original_bytes(pdf_path, source_sha256)
+    prepared = []
+    with fitz.open(stream=payload, filetype="pdf") as doc:
+        if doc.page_count != page_count:
+            raise ValueError("prewarming original page count mismatch")
+        for number in page_numbers:
+            page = doc[number - 1]
+            native = cached_native_page(page, source_sha256=source_sha256, page_number=number,
+                                        extract=extract_native_page)
+            def unavailable(_page):
+                raise ValueError("native page checkpoint could not be persisted")
+            retained = cached_native_page(page, source_sha256=source_sha256, page_number=number,
+                                          extract=unavailable)
+            if retained != native:
+                raise ValueError("native page checkpoint round trip differs")
+            prepared.append(number)
+    if _stable_original_digest(pdf_path) != (source_sha256, identity):
+        raise ValueError("original changed during native page preparation")
+    return {"source_sha256": source_sha256, "prepared_pages": prepared,
+            "measurement_authority_granted": False, "benchmark_score_granted": False}
