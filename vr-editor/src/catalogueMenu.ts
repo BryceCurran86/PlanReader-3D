@@ -179,7 +179,7 @@ export function buildMenuLayout(
     const c=quest.finishContext,group=quest.finishGroup;
     if(c.component?.id.startsWith("opening-component:")){
       const label=c.component.label;
-      if(label.includes("frame"))([["White",0xeeeae0],["Charcoal",0x363a3d],["Silver",0xaeb5bb],["Black",0x202224],["Timber tone",0xa67d52]] as const).forEach(([name,color],i)=>add(name,24+(i%2)*460,88+Math.floor(i/2)*74,440,64,{area:"opening-component",frameColor:color},{swatch:color}));
+      if(label.toLowerCase().includes("frame")||label.toLowerCase().includes("jamb")||label.toLowerCase().includes("architrave"))([["White",0xeeeae0],["Charcoal",0x363a3d],["Silver",0xaeb5bb],["Black",0x202224],["Timber tone",0xa67d52]] as const).forEach(([name,color],i)=>add(name,24+(i%2)*460,88+Math.floor(i/2)*74,440,64,{area:"opening-component",frameColor:color},{swatch:color}));
       else if(label==="Window glass")(["clear","tinted","frosted"] as const).forEach((glassFinish,i)=>add(glassFinish,24+(i%2)*460,88+Math.floor(i/2)*74,440,64,{area:"opening-component",glassFinish}));
       else if(label==="Door hardware")(["chrome","matte-black","brushed-brass","brushed-nickel"] as const).forEach((hardware,i)=>add(hardware,24+(i%2)*460,88+Math.floor(i/2)*74,440,64,{area:"opening-component",hardware}));
       add("Close",24,330,900,64,{area:"finish",action:"close"});
