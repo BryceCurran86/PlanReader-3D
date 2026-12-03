@@ -780,3 +780,23 @@ def test_boundary_member_recovery_does_not_fill_missing_edges():
     with pytest.raises(FloorFinishBoundingWallAuthorityIncompleteError) as exc:
         build_live_floor_finish_area_source_traces(claim, workspace_id=1, project_id="proj_synth")
     assert exc.value.missing_bounding_wall_ids == ("raw-2",)
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_partial_boundary_diagnostic_distinguishes_known_candidate_from_missing_edge(foreign):
+    wall = _exact_boundary_member_wall(
+        physical_identity_resolved=False, role=None,
+        snapshot_id="different-snapshot" if foreign else "snap-1")
+    claim = _exact_boundary_member_claim((wall,), raw=("raw-1", "raw-2"))
+    claim.canonical_rooms[0].partial_boundary_wall_links = (("raw-1", "canonical-1"),)
+    with pytest.raises(FloorFinishBoundingWallAuthorityIncompleteError) as caught:
+        build_live_floor_finish_area_source_traces(
+            claim, workspace_id=1, project_id="proj_synth")
+    error = caught.value
+    if foreign:
+        assert error.missing_bounding_wall_ids == ("raw-1", "raw-2")
+        assert not error.known_boundary_candidate_links
+    else:
+        assert error.missing_bounding_wall_ids == ("raw-2",)
+        assert error.known_boundary_candidate_links == (("raw-1", "canonical-1"),)
+        assert error.unresolved_finished_face_wall_ids == ("canonical-1",)

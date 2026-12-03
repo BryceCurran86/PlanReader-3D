@@ -196,6 +196,17 @@ def test_a_page_wall_missing_from_the_canonical_map_leaves_its_rooms_unmapped(fa
     mapping = {k: v for k, v in walls.candidate_to_canonical_wall_id.items() if k != gone}
     partial = _compose(fallback, viewport_wall_identity_links=True, canonical_wall_ids_by_candidate=mapping)
     assert partial.rooms[0].canonical_bounding_wall_ids == () and partial.rooms[1].canonical_bounding_wall_ids
+    expected_partial = tuple(dict.fromkeys(
+        (wall_id, mapping[links[wall_id]]) for wall_id in first.bounding_wall_ids
+        if links[wall_id] in mapping
+    ))
+    assert expected_partial
+    assert partial.rooms[0].partial_boundary_wall_links == expected_partial
+    assert not partial.rooms[0].wall_relationships_complete
+    assert not partial.rooms[1].partial_boundary_wall_links
+    assert partial.rooms[0].to_dict()["partial_boundary_wall_links"] == [
+        list(link) for link in expected_partial
+    ]
     assert all(link.page_wall_candidate_id != gone for link in partial.viewport_wall_identity_links)
     assert {link.viewport_wall_candidate_id for link in partial.viewport_wall_identity_links} == set(partial.rooms[1].bounding_wall_ids)
 

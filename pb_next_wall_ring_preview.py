@@ -1497,9 +1497,13 @@ def _swing_arcs(
     return arcs, rejected
 
 
-def _place_swings(arcs: Sequence[dict], gaps: Sequence[_Gap]) -> tuple[dict[int, dict], int, int]:
-    """Map gap index -> swing; count swings with no gap and swings with several."""
+def _place_swings(
+    arcs: Sequence[dict], gaps: Sequence[_Gap], *,
+    conflicted_gap_indices: Optional[set[int]] = None,
+) -> tuple[dict[int, dict], int, int]:
+    """Map only uncontested swings; retain all competing host gap addresses."""
     placed: dict[int, list[dict]] = {}
+    conflicts: set[int] = set()
     unplaced = 0
     ambiguous = 0
     for arc in arcs:
@@ -1521,12 +1525,16 @@ def _place_swings(arcs: Sequence[dict], gaps: Sequence[_Gap]) -> tuple[dict[int,
             unplaced += 1
         else:
             ambiguous += 1
+            conflicts.update(candidates)
     unique = {}
     for gap_index, items in placed.items():
-        if len(items) == 1:
+        if len(items) == 1 and gap_index not in conflicts:
             unique[gap_index] = items[0]
         else:
             ambiguous += len(items)
+            conflicts.add(gap_index)
+    if conflicted_gap_indices is not None:
+        conflicted_gap_indices.update(conflicts)
     return unique, unplaced, ambiguous
 
 
@@ -2666,7 +2674,10 @@ def _layered_passes(
                     (receipt.first_host_path_id,), (receipt.second_host_path_id,), True,
                 ))
             native_swing_by_gap[selected] = receipt
-    swing_by_gap, unplaced, ambiguous = _place_swings(arcs, gaps)
+    conflicted_swing_gaps: set[int] = set()
+    swing_by_gap, unplaced, ambiguous = _place_swings(
+        arcs, gaps, conflicted_gap_indices=conflicted_swing_gaps,
+    )
 
     closures: list[LayeredDoorwayClosure] = []
     unresolved: list[_Gap] = []
@@ -2698,6 +2709,11 @@ def _layered_passes(
             and all(cs_leaf_uses[index] == 1 for index in evidence[0])
         }
     for gap_index, gap in enumerate(gaps):
+        if gap_index in conflicted_swing_gaps:
+            # A competing host is evidence against closure, not an absent swing.
+            # Do not let an alternative local detector silently resolve the tie.
+            unresolved.append(gap)
+            continue
         if gap_index in native_cs_duplicate_gaps:
             continue  # the same original door aperture is not two closures
         swing = swing_by_gap.get(gap_index)
