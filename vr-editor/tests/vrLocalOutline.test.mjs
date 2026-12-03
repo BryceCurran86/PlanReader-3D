@@ -58,9 +58,17 @@ test("exterior edge enlargement retains the internal partition and moves hosted 
  assert.deepEqual(undo.walls,walls);assert.deepEqual(undo.ceilings,[ceiling]);
  assert.deepEqual(updateBuild(undo,{kind:"redo"},"s","g",STARTING_SIZES).walls,next.walls);
 });
-test("partitioned outline rejects topology changes and incomplete external ring",()=>{
+test("partitioned outline retains safe topology changes and rejects incomplete external ring",()=>{
  const walls=[...exterior,partition];
- assert.equal(editConnectedOutline(walls,{kind:"insert-point",index:0,point:[4,0],newId:"new"}),null);
+ const inserted=editConnectedOutline(walls,{kind:"insert-point",index:0,point:[4,0],newId:"new"});
+ assert.ok(inserted);
+ assert.equal(localOutline(outlineBoundary(inserted)).points.length,5);
+ assert.equal(inserted.find(w=>w.proposalId==="partition"),partition);
+ const removed=editConnectedOutline(inserted,{kind:"remove-point",index:1});
+ assert.ok(removed);assert.equal(localOutline(outlineBoundary(removed)).areaM2,48);
+ assert.equal(removed.find(w=>w.proposalId==="partition"),partition);
+ assert.equal(editConnectedOutline(walls,{kind:"insert-point",index:1,point:[7,3],newId:"cut"}),null);
+ assert.equal(editConnectedOutline(walls,{kind:"insert-point",index:0,point:[4,4],newId:"cross"}),null);
  assert.equal(editConnectedOutline(walls.filter(w=>w.proposalId!=="a"),{kind:"move-edge",index:0,delta:[1,0]}),null);
  assert.equal(editConnectedOutline([...walls,{...partition,proposalId:"other",levelId:"upper"}],{kind:"move-edge",index:1,delta:[2,0]}),null);
 });
