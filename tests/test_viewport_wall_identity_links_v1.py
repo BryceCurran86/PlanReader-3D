@@ -37,7 +37,7 @@ def _record(candidate_id, *, path=PATH, lines=("obs-1",), status=OK, identity_id
 
 
 def _scope(records, **overrides):
-    fields = {"status": OK, "document_id": "doc", "revision_id": "rev", "source_sha256": "a" * 64, "page_id": "1",
+    fields = {"status": OK, "document_id": "doc", "revision_id": "rev", "source_sha256": "a" * 64, "snapshot_id": "snapshot-1", "page_id": "1",
               "records": tuple(records)}
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -283,3 +283,30 @@ def test_duplicate_candidate_address_across_distinct_signatures_is_not_linked(du
         view[1] = _record("v1", lines=("obs-2",))
     assert _links(page, view) == {"v3": "p3"}
     assert _links(list(reversed(page)), list(reversed(view))) == {"v3": "p3"}
+
+
+def test_same_native_ancestry_and_exact_reversed_path_links():
+    page = [_record("p1", lines=("obs-1", "obs-2"))]
+    view = [_record("v1", path=tuple(reversed(PATH)), lines=("obs-2", "obs-1"))]
+    assert _links(page, view) == {"v1": "p1"}
+
+
+@pytest.mark.parametrize("snapshot", ["other", "", None])
+def test_cross_snapshot_or_missing_snapshot_does_not_link(snapshot):
+    assert _links([_record("p1")], [_record("v1")],
+                  view={"snapshot_id": snapshot}) == {}
+
+
+def test_blocked_competitor_with_identical_signature_prevents_link():
+    assert _links([_record("p1"), _record("p2", blocking=("blocked",))],
+                  [_record("v1")]) == {}
+
+
+@pytest.mark.parametrize("path", [(), ((0.0, 0.0),), ((0.0, 0.0), (0.0, 0.0))])
+def test_degenerate_exact_paths_do_not_link(path):
+    assert _links([_record("p1", path=path)], [_record("v1", path=path)]) == {}
+
+
+def test_repeated_native_primitive_ids_do_not_link():
+    assert _links([_record("p1", lines=("obs-1", "obs-1"))],
+                  [_record("v1", lines=("obs-1", "obs-1"))]) == {}
