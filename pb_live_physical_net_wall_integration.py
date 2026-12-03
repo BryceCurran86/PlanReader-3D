@@ -738,6 +738,7 @@ def _collect_live_physical_net_wall_claim(
     room_area_quantity_evidence: list[QuantityEvidence] = []
     floor_finish_quantity_evidence: list[QuantityEvidence] = []
     floor_finish_scope_recoveries = ()
+    floor_finish_scope_diagnostics = []
     ceiling_lining_quantity_evidence: list[QuantityEvidence] = []
     canonical_ceiling_objects: list[LiveCanonicalCeilingSurfaceObject] = []
     room_area_bridges = []
@@ -1342,7 +1343,7 @@ def _collect_live_physical_net_wall_claim(
                 floor_finish_scope_recoveries = recover_registered_floor_finish_scopes(
                     source=source,rooms=canonical_rooms,floors=canonical_floors,
                     room_areas=cross_view_area,correspondences=correspondence_records,
-                    quantities=floor_finishes.quantities)
+                    quantities=floor_finishes.quantities,diagnostics=floor_finish_scope_diagnostics)
                 if floor_finish_scope_recoveries:
                     superseded={scope.original_quantity_id for scope in floor_finish_scope_recoveries}
                     floor_finish_quantity_evidence=[
@@ -1428,6 +1429,7 @@ def _collect_live_physical_net_wall_claim(
         "room_area_bridges_count": len(room_area_bridges),
         "correspondence_status": correspondence_status,
         "correspondence_records_count": len(correspondence_records),
+        "registered_floor_finish_scope_diagnostics": tuple(floor_finish_scope_diagnostics),
         "recovered_registered_floor_finish_scopes": tuple({
             "previous_floor_id":scope.old_floor_id,
             "source_floor_id":scope.correspondence.canonical_floor_id,

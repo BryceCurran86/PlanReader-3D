@@ -67,7 +67,10 @@ def _target_polygon(receipt, room, payload):
 
 
 def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
-                                             correspondences,quantities):
+                                             correspondences,quantities,diagnostics=None):
+    def note(reason):
+        if diagnostics is not None:
+            diagnostics.append(reason)
     from shapely.geometry import Polygon
     from pb_live_canonical_room_composition import _physical_room_id
     from pb_source_cross_view_floor_correspondence_shadow import (
@@ -87,6 +90,7 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
     accepted=resolve_registered_cross_sheet_floor_correspondences(
         source=source,cross_view_area=room_areas,canonical_floors=floors,
         issued_records=tuple(correspondences))
+    note(f"registered_receipts:{len(accepted)}")
     by_floor=defaultdict(list)
     for q in quantities:
         if (not q.abstained and q.value is not None and not q.blocking_reasons
@@ -99,6 +103,7 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
         old_rooms=[r for r in rooms.rooms if r.canonical_room_id==receipt.physical_room_id]
         qs=by_floor[receipt.canonical_floor_id]
         if len(old_floors)!=1 or len(old_rooms)!=1 or len(qs)!=1:
+            note("nonunique_room_floor_or_quantity")
             continue
         old_floor,old_room,q=old_floors[0],old_rooms[0],qs[0]
         if (old_room.wall_relationships_complete or old_floor.canonical_bounding_wall_ids
@@ -109,19 +114,24 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
                 or tuple(getattr(old_room,k) for k in ("document_id","revision_id","source_sha256","snapshot_id","page_id"))
                    != (receipt.document_id,receipt.revision_id,receipt.source_sha256,receipt.snapshot_id,receipt.target_page_id)
                 or old_floor.metric_area_m2!=q.value):
+            note("original_scope_lineage_or_area_mismatch")
             continue
         published=source.published_snapshot_for_revision(receipt.revision_id)
         if published is None or published.snapshot.snapshot_id!=receipt.snapshot_id:
+            note("source_snapshot_mismatch")
             continue
         store=getattr(source, "_store", None) or getattr(getattr(source, "_producer", None), "_store", None)
         if store is None:
+            note("source_store_unavailable")
             continue
         payload=store.source_bytes_by_revision.get(receipt.revision_id)
         if type(payload) is not bytes or hashlib.sha256(payload).hexdigest()!=receipt.source_sha256:
+            note("source_bytes_mismatch")
             continue
         try:
             polygon=_target_polygon(receipt,old_room,payload)
             if polygon is None:
+                note("target_room_label_or_containment_unproven")
                 continue
             target=Polygon(polygon)
             # Reject a proposed recovery that engulfs any other measured room.
@@ -130,6 +140,7 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
                    and r.snapshot_id==old_room.snapshot_id
                    and target.intersection(Polygon(r.polygon_pdf_pts)).area>0
                    for r in rooms.rooms):
+                note("competing_measured_room")
                 continue
             new_room_id=_physical_room_id(SimpleNamespace(document_id=receipt.document_id,
                 page_id=receipt.target_page_id,polygon_pdf_pts=polygon),viewport_id=old_room.viewport_id)
@@ -172,11 +183,13 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
             areas=CrossViewRoomAreaProducer.from_source(source=source,rooms=local_rooms).publish()
             if (areas.status is not Status.CORROBORATED or len(areas.records)!=1
                     or areas.records[0].area_evidence.normalized_value!=q.value):
+                note("reissued_documented_area_mismatch")
                 continue
             validated=resolve_registered_cross_sheet_floor_correspondences(
                 source=source,cross_view_area=areas,canonical_floors=local_floors,
                 issued_records=(rebound,))
             if validated!=(rebound,):
+                note("reissued_correspondence_rejected")
                 continue
             local_floors=enrich_cross_sheet_floor_with_documented_area(
                 floors=local_floors,room_areas=areas,correspondence_records=validated)
@@ -184,31 +197,38 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
                 source=source,room_areas=areas,floors=local_floors,
                 page_ids=(rebound.support_page_id,),correspondence_records=validated).publish()
             if finish.status is not Status.CORROBORATED or len(finish.quantities)!=1:
+                note("reissued_finish_unavailable")
                 continue
             new_q=finish.quantities[0]
             if new_q.abstained or new_q.blocking_reasons or new_q.value!=q.value:
+                note("reissued_finish_value_or_authority_mismatch")
                 continue
             local_floors=enrich_live_canonical_floor_finishes(local_floors,finish)
             hatch=collect_native_green_hatch_exclusions(payload,local_floors.floors)
             checked=quarantine_ordinary_hatched_floor_quantities(finish.quantities,hatch)
             if checked!=finish.quantities:
+                note("green_hatch_exclusion")
                 continue
             local_claim=compose_authenticated_cross_sheet_physical_claim(
                 published=published,correspondence=rebound,rooms=local_rooms,
                 floors=local_floors,walls=local_walls,finish_result=finish)
             if local_claim.status is not Status.CORROBORATED:
+                note("local_physical_claim_rejected")
                 continue
             # Exercise the same source trace gate used by the live exporter.
             from pb_live_floor_finish_area_source_closed_export import build_live_floor_finish_area_source_traces
             if len(build_live_floor_finish_area_source_traces(local_claim,workspace_id=1,
                                                                project_id="source_scope_validation"))!=1:
+                note("local_source_trace_incomplete")
                 continue
             scope=RegisteredFloorFinishScope(old_floor.canonical_floor_id,
                 old_room.canonical_room_id,q.quantity_id,rebound,local_claim,_SEAL)
             _ISSUED[(rebound.record_id,q.quantity_id)]=scope
             recovered.append(scope)
-        except (ValueError,TypeError,RuntimeError,AttributeError,IndexError,KeyError):
+        except (ValueError,TypeError,RuntimeError,AttributeError,IndexError,KeyError) as exc:
+            note(f"recovery_exception:{type(exc).__name__}")
             # No fallback from a failed scope proof to a fabricated association.
+            note("rejected_stage_216")
             continue
     counts=Counter(s.old_floor_id for s in recovered)
     new_counts=Counter(s.correspondence.canonical_floor_id for s in recovered)

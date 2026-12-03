@@ -1442,9 +1442,10 @@ def test_registered_source_scope_recovers_actual_office_from_wrong_internal_outl
         physical_room_id=old.canonical_room_id,source_room_face_record_id=old.source_room_face_record_id,
         source_bytes=maryborough_pdf_path.read_bytes())
     areas=CrossViewRoomAreaProducer.from_source(source=source,rooms=rooms).publish()
+    diagnostics=[]
     scopes=recover_registered_floor_finish_scopes(source=source,rooms=rooms,floors=floors,
-        room_areas=areas,correspondences=(receipt,),quantities=claim.floor_finish_quantity_evidence)
-    assert len(scopes)==1
+        room_areas=areas,correspondences=(receipt,),quantities=claim.floor_finish_quantity_evidence,diagnostics=diagnostics)
+    assert len(scopes)==1, (diagnostics, areas.status, len(areas.records), receipt.status)
     scope=scopes[0]
     assert scope.correspondence.canonical_floor_id!=floor.canonical_floor_id
     assert len(scope.claim.canonical_walls)==4

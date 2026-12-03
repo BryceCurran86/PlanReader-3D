@@ -68,7 +68,10 @@ def _source_polygon_is_simple(points: Sequence[tuple[float, float]]) -> bool:
     return True
 
 
-def _diagonals(page: fitz.Page) -> list[tuple[float, float, float, int, int]]:
+_HatchStroke = tuple[float, float, float, int, int, float, float, float, float]
+
+
+def _diagonals(page: fitz.Page) -> list[_HatchStroke]:
     strokes = []
     for idx, row in enumerate(page.get_drawings()):
         # Only actual green LINE paint can author a crossed region.
@@ -89,7 +92,8 @@ def _diagonals(page: fitz.Page) -> list[tuple[float, float, float, int, int]]:
                     or not .45 <= abs(dy / dx) <= 2.2):
                 continue
             strokes.append(((x0 + x1) / 2, (y0 + y1) / 2,
-                            math.hypot(dx, dy), idx, 1 if dx * dy > 0 else -1))
+                            math.hypot(dx, dy), idx, 1 if dx * dy > 0 else -1,
+                            x0, y0, x1, y1))
     return sorted(strokes, key=lambda s: (s[0], s[3]))
 
 
@@ -97,13 +101,13 @@ from collections import OrderedDict
 import threading
 
 _GREEN_DIAGONALS_CACHE_MAX = 8
-_GREEN_DIAGONALS_CACHE: "OrderedDict[tuple[str, int], tuple[tuple[float, float, float, int, int], ...]]" = OrderedDict()
+_GREEN_DIAGONALS_CACHE: "OrderedDict[tuple[str, int], tuple[_HatchStroke, ...]]" = OrderedDict()
 _GREEN_DIAGONALS_CACHE_LOCK = threading.Lock()
 
 
 def _diagonals_cached(
     source_sha256: str, page_index: int, page: fitz.Page
-) -> tuple[tuple[float, float, float, int, int], ...]:
+) -> tuple[_HatchStroke, ...]:
     """Return immutable green-ink diagonal hatch strokes with bounded SHA-256+page LRU reuse."""
     key = (source_sha256, int(page_index))
     with _GREEN_DIAGONALS_CACHE_LOCK:
@@ -189,6 +193,26 @@ def collect_native_green_hatch_exclusions(
                         or len(parallel) < .7 * len(local)
                         or max(s[0] for s in parallel) - min(s[0] for s in parallel) < .25 * width
                         or max(s[1] for s in parallel) - min(s[1] for s in parallel) < .25 * height):
+                    continue
+                # A cluster along a cabinet/fixture or other local marked
+                # region is not evidence of an excluded ENTIRE floor. Require
+                # the actual clipped linework to extend across at least half
+                # the room in BOTH axes, in addition to the midpoint census.
+                # This is a necessary extent test, not a proof of full coverage.
+                # Do not use unbounded line ends outside a nonrectangular room.
+                from shapely.geometry import LineString, Polygon
+                from shapely.ops import unary_union
+                room_polygon = Polygon(polygon)
+                if not room_polygon.is_valid:
+                    continue
+                clipped = unary_union([
+                    LineString(((s[5], s[6]), (s[7], s[8]))).intersection(room_polygon)
+                    for s in parallel
+                ])
+                if clipped.is_empty:
+                    continue
+                hx0, hy0, hx1, hy1 = clipped.bounds
+                if hx1 - hx0 < .5 * width or hy1 - hy0 < .5 * height:
                     continue
                 evidence_id = stable_contract_id("source_native_green_hatch", {
                     "source_sha256": digest, "page_id": floor.page_id,
