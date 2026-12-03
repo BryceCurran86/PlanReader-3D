@@ -1675,9 +1675,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       camera.updateMatrixWorld(true);
       raycaster.setFromCamera(mouse, camera);
       const resizing = startResize();
-      const object=resizing?null:startObject();
-      // Explicit wall/ceiling picking must win over unrelated roof, slab or fixture hits.
-      const explicitDraft= !resizing && !object && directSelection.current.kind!=="auto" ? draftGesture() : null;
+      // An explicit draft pick takes precedence over stale object handles.
+      const explicitDraft=!resizing&&directSelection.current.kind!=="auto"?draftGesture():null;
+      const object=resizing||explicitDraft?null:startObject();
       const target=resizing||object||explicitDraft?null:pickObject();
       const gesture = explicitDraft ?? (resizing||object||target ? null : draftGesture());
       startPointer = { id: e.pointerId, x: e.clientX, y: e.clientY, gesture, resize: resizing, object,target,context: pointerContext() };
@@ -1726,8 +1726,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         return;
       }
       if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6) {
-        if(start.gesture?.direct&&"previous" in start.gesture){updateDraftSelection(start.gesture.previous.proposalId);select(null);}
-        if (start.gesture) completeDrag(start.gesture);
+        if(start.gesture){
+          // Commit against the captured geometry and ray before selection callbacks can change state.
+          completeDrag(start.gesture);
+          if(start.gesture.direct&&"previous" in start.gesture){updateDraftSelection(start.gesture.previous.proposalId);select(null);}
+        }
         return;
       }
       if(start.gesture?.direct&&"previous" in start.gesture){updateDraftSelection(start.gesture.previous.proposalId);select(null);reportTool("Selected draft "+start.gesture.kind+" · drag to move or use object details.");return;}
