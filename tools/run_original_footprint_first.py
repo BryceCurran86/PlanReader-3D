@@ -532,6 +532,10 @@ def run(pdf: Path, page_index: int, out_dir: Path, *,
             result["overlay"]["png_byte_count"] = len(png_bytes)
             result["overlay"]["png_filename"] = png_file.name
             json_bytes = json.dumps(result, indent=2).encode("utf8")
+            # Return precisely the same JSON-native receipt that is published.
+            # Internal geometry tuples remain untouched; JSON arrays, nested
+            # section labels and evidence IDs retain their serialized values.
+            result = json.loads(json_bytes)
             if json_file.exists() or png_file.exists():
                 raise FileExistsError(
                     "original_footprint_evidence_pair_already_exists"

@@ -174,11 +174,13 @@ def project_live_floor_finish_customer_rows(
     """Project every final sealable floor-finish quantity to one AI-review row."""
     if type(claim) is not LivePhysicalNetWallClaim:
         raise TypeError("claim must be LivePhysicalNetWallClaim")
-    if claim.floor_finish_scope_recoveries:
-        from pb_registered_floor_finish_scope import floor_finish_scope_view
-        claim = floor_finish_scope_view(claim)
     if type(workspace_id) is not int or workspace_id <= 0:
         raise ValueError("workspace_id must be an authenticated positive integer")
+    # Authenticate the caller before consulting optional registered recovery
+    # evidence. An absent recovery inventory does not grant any authority.
+    if getattr(claim, "floor_finish_scope_recoveries", ()):
+        from pb_registered_floor_finish_scope import floor_finish_scope_view
+        claim = floor_finish_scope_view(claim)
 
     if getattr(claim, "status", None) is EvidenceResolutionStatus.CORROBORATED:
         if getattr(claim, "canonical_wall_status", None) is not EvidenceResolutionStatus.CORROBORATED:
