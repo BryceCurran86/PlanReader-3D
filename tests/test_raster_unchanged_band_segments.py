@@ -317,3 +317,22 @@ def test_original_jamb_core_strip_recovers_only_continuous_unchanged_paint(rever
     full=image.copy()
     assert capture.detect_original_jamb_anchored_ink_segments(_png(image),_png(full),**kwargs)
     assert capture.detect_original_jamb_anchored_ink_segments(_png(image),_png(full),core_strip_recovery_only=True,**kwargs)==()
+
+
+
+def test_cross_render_shared_paint_requires_entire_original_span_and_unchanged_ink():
+    image=np.full((160,240,3),255,dtype=np.uint8)
+    image[70:80,30:210]=0
+    # Fine original at 144dpi; coarse at 72dpi. Both centre lines must
+    # have the same full extent to within their combined half-cell error.
+    fine=(15.,37.5,104.5,37.5)
+    coarse=(15.,37.,104.,37.)
+    assert capture.cross_render_lines_share_exact_painted_span(fine,coarse,_png(image),_png(image),dpi=144,ordinary_dpi=72)
+    assert capture.cross_render_lines_share_exact_painted_span(fine,coarse[2:]+coarse[:2],_png(image),_png(image),dpi=144,ordinary_dpi=72)
+    assert not capture.cross_render_lines_share_exact_painted_span(fine,(17.,37.,104.,37.),_png(image),_png(image),dpi=144,ordinary_dpi=72)
+    altered=image.copy();altered[74,100]=255
+    assert not capture.cross_render_lines_share_exact_painted_span(fine,coarse,_png(image),_png(altered),dpi=144,ordinary_dpi=72)
+    altered=image.copy();altered[74,100]=(0,100,0)
+    assert not capture.cross_render_lines_share_exact_painted_span(fine,coarse,_png(altered),_png(altered),dpi=144,ordinary_dpi=72)
+    rotated=np.rot90(image).copy()
+    assert capture.cross_render_lines_share_exact_painted_span((37.5,15.,37.5,104.5),(37.,15.,37.,104.),_png(image.transpose(1,0,2).copy()),_png(image.transpose(1,0,2).copy()),dpi=144,ordinary_dpi=72)
