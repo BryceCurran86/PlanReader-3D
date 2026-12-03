@@ -35,6 +35,7 @@ from pb_new_raster_source_wall_trace import (
     RasterSourceSegmentTrace,
     trace_source_raster_wall_lines,
 )
+from pb_raster_perimeter_candidate import trace_source_raster_inside_face_candidate
 from pb_new_source_dark_ink_scope import include_source_neutral_dark_strokes
 from pb_new_source_modality_router import classify_source_page_modality
 from pb_new_typed_vector_ink_scope import scope_outlined_vector_lettering
@@ -272,6 +273,8 @@ def source_native_trace_preview(
         raster_trace = RasterSourceSegmentTrace(
             "ABSTAINED", "not_raster_source_page", page_index, 0.,
         )
+        raster_inside_face = ()
+        raster_inside_face_reason = "not_raster_source_page"
         _report("classifying_page_ink", .12)
         # Preflight source hygiene is not a physical tracing stage:
         # remove only source-proven non-wall vector glyphs and green ink,
@@ -294,6 +297,12 @@ def source_native_trace_preview(
                 page,source_page_index=page_index,
                 source_raster_xrefs=source_modality.raster_unique_xrefs,
             )
+            if viewport_pdf_pts is None:
+                raster_inside_face, raster_inside_face_reason = trace_source_raster_inside_face_candidate(
+                    page, source_raster_xrefs=source_modality.raster_unique_xrefs,
+                )
+            else:
+                raster_inside_face_reason = "raster_perimeter_explicit_viewport_not_supported"
             # Preserve every native path offset, but mask ALL native-vector
             # wall candidates for this image-backed plan page.
             blank = {"layer":"","fill":None,"color":None,"items":()}
@@ -508,6 +517,9 @@ def source_native_trace_preview(
                 fitz.Point(x0,y0),fitz.Point(x1,y1),
                 color=(.88,.07,.55),width=.75,stroke_opacity=.68,
             )
+        if raster_inside_face:
+            points = [fitz.Point(*point) for point in raster_inside_face]
+            canvas.draw_polyline(points + [points[0]], color=(.95,.40,.05), width=2.4, dashes="[5 2] 0")
         # Show an outer boundary ONLY if the source actually traces a joined
         # wall-band perimeter. A boxed drawing/landscape hull is never shown.
         if outer_wall.polygon_pdf_pts:
@@ -651,7 +663,16 @@ def source_native_trace_preview(
             "legacy_envelope_used": False,
             "legacy_fallback_allowed": False,
             "source_modality": source_modality.to_dict(),
-            "raster_source_trace": raster_trace.to_dict(),
+            "raster_source_trace": {
+                **raster_trace.to_dict(),
+                **({"inside_face_candidate": {
+                    "status": "CANDIDATE" if raster_inside_face else "ABSTAINED",
+                    "reason": raster_inside_face_reason,
+                    "polygon_pdf_pts": [list(point) for point in raster_inside_face],
+                    "physical_exterior_authenticated": False,
+                    "commercial_publishable": False,
+                }} if source_modality.route == "tiled_raster_underlay" else {}),
+            },
             "source_internal_door_completeness": (
                 internal_door_review.to_dict() if internal_door_review else {
                     "status": "ABSTAINED",
