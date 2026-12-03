@@ -209,6 +209,23 @@ def _strict_point_in_polygon(
     return inside
 
 
+def _callout_box_strictly_in_room(bbox, polygon) -> bool:
+    """A center inside a room cannot authenticate a callout straddling a wall."""
+    import math
+    from shapely.errors import GEOSException
+    from shapely.geometry import Polygon, box
+    try:
+        if len(bbox) != 4 or any(type(v) not in (int, float) or not math.isfinite(v) for v in bbox):
+            return False
+        x0, y0, x1, y1 = bbox
+        if x0 >= x1 or y0 >= y1:
+            return False
+        room = Polygon(polygon)
+        return bool(room.is_valid and room.area > 0 and room.contains_properly(box(*bbox)))
+    except (GEOSException, TypeError, ValueError, OverflowError):
+        return False
+
+
 def _bbox_center(bbox: Sequence[float]) -> tuple[float, float]:
     return (
         (float(bbox[0]) + float(bbox[2])) / 2.0,
@@ -571,7 +588,6 @@ class InternalElevationWallFaceProducer:
                     ),
                 )
             callout = matching_callouts[0]
-            callout_center = _bbox_center(callout.callout_bbox)
 
             adjacent_room_faces = [
                 room
@@ -594,8 +610,8 @@ class InternalElevationWallFaceProducer:
             room_matches = [
                 room
                 for room in adjacent_room_faces
-                if _strict_point_in_polygon(
-                    callout_center,
+                if _callout_box_strictly_in_room(
+                    callout.callout_bbox,
                     room.polygon_pdf_pts,
                 )
             ]
