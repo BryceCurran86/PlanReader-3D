@@ -47,6 +47,7 @@ from pb_raster_unchanged_band_segments import (
     ORIGINAL_G17_JAMB_PARTIAL_DETECTOR_VERSION,
     ORIGINAL_G17_EXACT_ONE_END_IDENTITY_VERSION,
     ORIGINAL_G17_EXACT_PARTIAL_IDENTITY_VERSION,
+    ORIGINAL_G17_CORE_STRIP_IDENTITY_VERSION,
     OPENING_LOCAL_SOURCE_IDENTITY_VERSIONS,
     band_segment_exactly_observed,
     detect_original_jamb_anchored_ink_segments,
@@ -3180,6 +3181,24 @@ class SourceVisibilityProducer:
                                     ORIGINAL_G17_JAMB_PARTIAL_DETECTOR_VERSION,
                                     full_png_sha,
                                 ))
+                            if self._exact_g17_nomination_shadow:
+                                core_strips = detect_original_jamb_anchored_ink_segments(
+                                    image_png, full_png, dpi=RASTER_OPENING_PRIMITIVE_RENDER_DPI,
+                                    original_source_jambs=partial_source_jambs,
+                                    core_strip_recovery_only=True,
+                                )
+                                core_strips = tuple(seg for seg in core_strips
+                                    if _axis_aligned_geometry_fully_covered_by_rect_union(
+                                        seg.geometry_pt, image_regions)
+                                    and not any(band_segment_exactly_observed(
+                                        seg, family, dpi=RASTER_OPENING_PRIMITIVE_RENDER_DPI,
+                                        ordinary_dpi=family_dpi)
+                                        for family, _, family_dpi, *_ in families))
+                                if core_strips:
+                                    families.append((core_strips, image_png_sha,
+                                        RASTER_OPENING_PRIMITIVE_RENDER_DPI,
+                                        ORIGINAL_G17_CORE_STRIP_IDENTITY_VERSION,
+                                        ORIGINAL_G17_CORE_STRIP_IDENTITY_VERSION, full_png_sha))
 
             segment_specs: list[dict[str, object]] = []
             visible_specs: list[dict[str, object]] = []
