@@ -262,7 +262,17 @@ def build_floor_to_physical_wall_candidate_receipt(
     # A smaller finish outline is not necessarily a separate physical section.
     # Distinct native outlines or repeated printed labels must remain ambiguous
     # rather than assigning the nearest/smallest candidate to a named room.
-    if len(candidates) != 1 or len(centers) != 1:
+    # Exact duplicate paint in the same scope describes one diagnostic
+    # boundary, not an additional room. Keep the first native path only as
+    # a representative; neither outline becomes physical wall authority.
+    first = candidates[0]
+    same_boundary = all(
+        candidate[4] == first[4]
+        and candidate[3] == first[3]
+        and candidate[2].equals_exact(first[2], tolerance=0.0)
+        for candidate in candidates[1:]
+    )
+    if len(centers) != 1 or not same_boundary:
         return FloorWallCandidateReceipt(
             label, None, None, None, (), (), 0, 0,
             page_index=page_index,
