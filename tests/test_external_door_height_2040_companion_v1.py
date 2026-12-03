@@ -52,7 +52,8 @@ def _wall_roles(*pairs: tuple[str, WallRoleClassification]) -> LiveWholeWallRole
     traces = tuple(
         LiveWholeWallRoleTrace(
             physical_wall_id=wall_id,
-            page_id="2",
+            # Match the source page owned by the synthetic opening fixture.
+            page_id="3",
             decision_scope_id="scope-companion",
             status=EvidenceResolutionStatus.CORROBORATED,
             reason_codes=("live_whole_wall_role_composition_resolved",),
@@ -278,3 +279,14 @@ def test_live_mixed_batch_isolates_2040_provisional_only_to_qualifying_door() ->
     assert by_id["door-int"].area_m2 is None
     assert by_id["win-ext"].area_m2 is None
     assert by_id[already_figured.canonical_opening_id] == already_figured
+
+
+@pytest.mark.parametrize("foreign_page", ["2", "4"])
+def test_companion_mixed_door_cannot_borrow_role_from_another_page(foreign_page):
+    opening = _width_only_door()
+    roles = _wall_roles(("wall-ext-1", WallRoleClassification.EXTERNAL))
+    roles = replace(roles, traces=tuple(replace(trace, page_id=foreign_page) for trace in roles.traces))
+    result = apply_live_external_door_height_estimates(
+        composition=_composition(opening), whole_wall_role_composition=roles,
+    )
+    assert result.canonical_openings == (opening,)
