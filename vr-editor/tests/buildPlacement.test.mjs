@@ -89,3 +89,25 @@ test("group door finishes update every selected door atomically and undo restore
  assert.strictEqual(act(both,action,level,"wrong-scope"),both);
  assert.strictEqual(act(both,{...action,frameColor:-1}),both);
 });
+
+test("opening trim faces retain independent colours and undo",()=>{
+ const state=act(tool(drawWall(),"door"),opening(1,"door-a"));
+ const action={kind:"set-opening-trim",proposalId:"wall-local",openingId:"door-a",part:"jamb-left",color:0x123456};
+ const next=act(state,action),right=act(next,{...action,part:"architrave-right",color:0xabcdef});
+ assert.deepEqual(right.walls[0].openings[0].trimColors,{"jamb-left":0x123456,"architrave-right":0xabcdef});
+ assert.deepEqual(act(right,{kind:"undo"}).walls,next.walls);
+ assert.strictEqual(act(right,{...action,color:-1}),right);
+ assert.strictEqual(act(right,action,level,"other"),right);
+});
+test("group door resize preserves centres and rejects invalid whole transaction",()=>{
+ const first=act(tool(drawWall(),"door"),opening(1,"door-a"));
+ const state=act(first,opening(3,"door-b"));
+ const doors=["door-a","door-b"].map(openingId=>({proposalId:"wall-local",openingId}));
+ const action={kind:"group-door-resize",doors,field:"widthM",deltaMm:50};
+ const next=act(state,action);
+ assert.notStrictEqual(next,state);
+ next.walls[0].openings.forEach((o,i)=>{const old=state.walls[0].openings[i];assert.ok(Math.abs(o.widthM-old.widthM-.05)<1e-8);assert.ok(Math.abs(o.offsetM+o.widthM/2-old.offsetM-old.widthM/2)<.001);});
+ assert.deepEqual(act(next,{kind:"undo"}).walls,state.walls);
+ assert.strictEqual(act(state,{...action,doors:[doors[0],{proposalId:"wall-local",openingId:"missing"}]}),state);
+ assert.strictEqual(act(state,{...action,deltaMm:1000}),state);
+});
