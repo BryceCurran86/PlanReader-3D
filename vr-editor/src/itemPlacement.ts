@@ -518,3 +518,65 @@ export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string
  // to their parent and continue to inherit the parent's transform.
  return {draft:checkpoint(draft,duplicate?[...draft.items,next]:draft.items.map(p=>p.id===id?next:p)),reason:action==="transform"?"Fitting dimensions or angle updated.":duplicate?"Fitting duplicated.":action==="rotate"?"Fitting rotated 90°.":action==="move-to"?"Fitting moved.":"Fitting moved 100 mm."};
 }
+
+/** Rehost catalogue items for exact straight perimeter topology changes.
+ * Geometry changes which cannot preserve a unique physical host fail closed.
+ * The caller journals geometry and catalogue together. */
+export function rehostOutlineItems(draft:ItemDraft,before:readonly WallVisual[],after:readonly WallVisual[]):ItemDraft|null{
+ const oldById=new Map(before.map(w=>[w.proposalId,w]));
+ const newById=new Map(after.map(w=>[w.proposalId,w]));
+ const added=after.filter(w=>!oldById.has(w.proposalId));
+ const removed=before.filter(w=>!newById.has(w.proposalId));
+ if(!added.length&&!removed.length)return draft;
+ const eps=1e-6;
+ const contains=(w:WallVisual,p:PlanPoint)=>{
+  const q=projectOnWall(w,p);
+  return q.distance<=eps&&q.offset>=-eps&&q.offset<=q.length+eps;
+ };
+ const sameScope=(a:WallVisual,b:WallVisual)=>a.scopeKey===b.scopeKey&&a.levelId===b.levelId;
+ const collinear=(a:WallVisual,b:WallVisual)=>{
+  const dx=a.end[0]-a.start[0],dz=a.end[1]-a.start[1],len=planLength(a.start,a.end);
+  return len>eps&&[b.start,b.end].every(p=>Math.abs((p[0]-a.start[0])*dz-(p[1]-a.start[1])*dx)/len<=eps);
+ };
+ const items:PlacedItem[]=[];
+ for(const p of draft.items){
+  const old=before.find(w=>p.hostId===makeItemHostId("draft-wall",w.proposalId));
+  const aperture=before.flatMap(w=>(w.openings??[]).map(o=>({w,o}))).find(x=>p.hostId===openingHostId(x.w.proposalId,x.o.openingId));
+  if(aperture){
+   const hosts=after.filter(w=>sameScope(w,aperture.w)&&w.openings?.some(o=>o.openingId===aperture.o.openingId));
+   if(hosts.length!==1)return null;
+   const hostId=openingHostId(hosts[0].proposalId,aperture.o.openingId);
+   items.push(hostId===p.hostId?p:{...p,hostId});continue;
+  }
+  if(!old){items.push(p);continue;}
+  const retained=newById.get(old.proposalId);
+  const candidates=after.filter(w=>sameScope(old,w)&&collinear(old,w)&&
+   (contains(old,w.start)&&contains(old,w.end)||contains(w,old.start)&&contains(w,old.end)));
+  const split=added.some(w=>candidates.includes(w)),joined=removed.some(w=>sameScope(w,old)&&retained&&collinear(w,retained)&&contains(retained,w.start)&&contains(retained,w.end));
+  if(retained&&!split&&!joined){items.push(p);continue;}
+  if(!candidates.length||!p.anchor||p.anchor.kind!=="wall")return null;
+  const visual=getCatalogueItem(p.itemId)?.visual;if(!visual)return null;
+  const len=planLength(old.start,old.end),t=p.anchor.offsetM/len;
+  const world:PlanPoint=[old.start[0]+t*(old.end[0]-old.start[0]),old.start[1]+t*(old.end[1]-old.start[1])];
+  const continuous=visual.kind==="surface"||visual.kind==="trim";
+  const hosts=continuous?candidates:candidates.filter(w=>contains(w,world));
+  if(!hosts.length||!continuous&&hosts.length!==1)return null;
+  for(let i=0;i<hosts.length;i++){
+   const host=hosts[i],q=projectOnWall(host,world);
+   const reverse=(old.end[0]-old.start[0])*(host.end[0]-host.start[0])+(old.end[1]-old.start[1])*(host.end[1]-host.start[1])<0;
+   const offsetM=continuous?Math.max(0,Math.min(q.length,q.offset)):q.offset;
+   items.push({...p,id:i===0?p.id:p.id+"-outline-"+host.proposalId,hostId:makeItemHostId("draft-wall",host.proposalId),side:reverse?(p.side===1?-1:1):p.side,anchor:{kind:"wall",offsetM}});
+  }
+ }
+ if(items.length>250||new Set(items.map(p=>p.id)).size!==items.length)return null;
+ // Joining independently finished sections may erase a distinct finish. Reject
+ // conflicting finishes rather than silently choosing one.
+ const continuous=items.filter(p=>{const v=getCatalogueItem(p.itemId)?.visual;return v?.kind==="surface"||v?.kind==="trim";});
+ for(let i=0;i<continuous.length;i++)for(let j=i+1;j<continuous.length;j++){
+  const a=continuous[i],b=continuous[j];
+  if(a.hostId!==b.hostId||a.side!==b.side)continue;
+  const av=getCatalogueItem(a.itemId),bv=getCatalogueItem(b.itemId);
+  if(av?.group===bv?.group&&a.itemId!==b.itemId)return null;
+ }
+ return {...draft,items};
+}
