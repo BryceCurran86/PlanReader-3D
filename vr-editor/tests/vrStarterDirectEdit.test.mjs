@@ -66,3 +66,11 @@ test("desktop explicit draft pick is attempted before generic object selection",
  assert.match(down,/const target=resizing\|\|object\|\|explicitDraft\?null:pickObject\(\)/);
  assert.match(down,/const gesture = explicitDraft \?\?/);
 });
+
+
+test("a delayed renderer reset does not erase a newer parent selection",()=>{
+ const source=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
+ assert.match(source,/lastDeselect!==directSelection\.current\.reset\)\{lastDeselect=directSelection\.current\.reset;deselectScene\(false\);\}/);
+ assert.match(source,/if\(notifyParent\)\{updateDraftSelection\(null\);select\(null\);\}/);
+ assert.match(source,/else \{selectedDraftId=directSelection\.current\.id;lastExternalDraft=selectedDraftId;\}/);
+});
