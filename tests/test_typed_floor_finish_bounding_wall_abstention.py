@@ -460,6 +460,17 @@ def test_handoff_publishes_family_only_floor_area_when_floor_finish_abstains(
     assert not (out_dir / "verified_customer_rows.json").exists()
     assert not (out_dir / "proj_synth.json").exists()
 
+    if mapped_candidate:
+        gate = summary["family_abstentions"]["floor_finish_area"]
+        assert gate["missing_bounding_wall_ids"] == []
+        assert gate["unresolved_finished_face_wall_ids"] == ["canonical-1"]
+        inventory = gate["unresolved_boundary_wall_records"]
+        assert len(inventory) == 1
+        assert inventory[0]["canonical_wall_id"] == "canonical-1"
+        assert inventory[0]["role"] is None
+        assert inventory[0]["source_sha256"] == sha
+        assert inventory[0]["members"][0]["source_primitive_ids"] == ["source-line-1"]
+
     # Family-only floor_area artifact & manifest are explicitly verified & labelled incomplete-project
     fam_manifest = summary["family_only_verified_outputs"]["floor_area"]
     assert fam_manifest["verified"] is True
