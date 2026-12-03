@@ -1,5 +1,4 @@
 import * as THREE from "three";
-import {createEditTag} from "./draftEditHandles.ts";
 import {cabinetOptions} from "./itemPlacement.ts";
 import type {PlacedItem} from "./itemPlacement.ts";
 import type {IndependentSlab} from "./independentSlabs.ts";
@@ -14,7 +13,7 @@ import {exactDraftOpening} from "./vrDraftGeometry.ts";
 export type ObjectTarget={kind:"roof";shell:DraftShell;settings:ShellSettings}|{kind:"item";entry:PlacedItem}|{kind:"slab";slab:IndependentSlab}|{kind:"opening";wall:PlacedWall;id:string};
 type Axis="MOVE"|"WIDTH"|"DEPTH"|"HEIGHT"|"ROTATE"|"THICKNESS"|"SILL"|"PITCH"|"OVERHANG"|"FASCIA"|"GUTTER WIDTH"|"GUTTER DEPTH";
 type Tag={axis:Axis;point:THREE.Vector3;direction:THREE.Vector3};
-const colors:Record<Axis,number>={MOVE:0xe58b29,WIDTH:0x3b82f6,DEPTH:0x3b82f6,HEIGHT:0x16ad83,ROTATE:0x9363c5,THICKNESS:0x16ad83,SILL:0x16ad83,PITCH:0x16ad83,OVERHANG:0x3b82f6,FASCIA:0x16ad83,"GUTTER WIDTH":0x3b82f6,"GUTTER DEPTH":0x16ad83};
+const colors:Record<Axis,number>={MOVE:0x16ad83,WIDTH:0x3b82f6,DEPTH:0x3b82f6,HEIGHT:0x3b82f6,ROTATE:0xe58b29,THICKNESS:0x16ad83,SILL:0x16ad83,PITCH:0x16ad83,OVERHANG:0x3b82f6,FASCIA:0x16ad83,"GUTTER WIDTH":0x3b82f6,"GUTTER DEPTH":0x16ad83};
 export function objectTags(target:ObjectTarget):Tag[]{
  const X=new THREE.Vector3(1,0,0),Y=new THREE.Vector3(0,1,0),Z=new THREE.Vector3(0,0,1);
  const tag=(axis:Axis,p:THREE.Vector3,d:THREE.Vector3)=>({axis,point:p,direction:d});
@@ -75,9 +74,15 @@ export function openingHandleEdit(d:ObjectDrag,delta:THREE.Vector3){
  return exactDraftOpening(wall,id,field,Math.round((base+delta.dot(d.tag.direction))*1000));
 }
 export function createObjectEditHandles(scene:THREE.Scene){
- const root=new THREE.Group();scene.add(root);const tags=Object.keys(colors).map(axis=>({axis:axis as Axis,...createEditTag(axis,colors[axis as Axis])}));
- for(const t of tags){root.add(t.sprite);t.sprite.visible=false;}
- return {update(target:ObjectTarget|null){const points=target?objectTags(target):[];for(const t of tags){const p=points.find(p=>p.axis===t.axis);t.sprite.visible=!!p;if(p)t.sprite.position.copy(p.point);}},dispose(){scene.remove(root);tags.forEach(t=>t.dispose());}};
+ const root=new THREE.Group();root.name="ObjectEditHandles";scene.add(root);
+ const diamond=new THREE.OctahedronGeometry(.17,0);
+ const ring=new THREE.TorusGeometry(.15,.035,8,32);ring.rotateX(Math.PI/2);
+ const tags=Object.keys(colors).map(key=>{const axis=key as Axis;
+  const material=new THREE.MeshBasicMaterial({color:colors[axis],depthTest:false,depthWrite:false});
+  const mesh=new THREE.Mesh(axis==="ROTATE"?ring:diamond,material);
+  mesh.name="Edit "+axis;mesh.renderOrder=22;mesh.visible=false;root.add(mesh);return {axis,mesh,material};
+ });
+ return {update(target:ObjectTarget|null){const points=target?objectTags(target):[];for(const t of tags){const p=points.find(p=>p.axis===t.axis);t.mesh.visible=!!p;if(p)t.mesh.position.copy(p.point);}},dispose(){scene.remove(root);diamond.dispose();ring.dispose();tags.forEach(t=>t.material.dispose());root.clear();}};
 }
 
 /** Geometry-only preview, never changes the saved design. Host collision

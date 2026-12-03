@@ -452,3 +452,60 @@ def test_project_checkpoint_resume_skips_completed_work_and_rejects_drift(tmp_pa
     with pytest.raises(ValueError, match="checkpoint identity"):
         runner.run_benchmark(**kwargs, output_dir=tmp_path / "tampered", resume_from=(shard,))
     assert not calls
+
+
+def test_worker_reports_first_failed_role_and_resource_peaks_without_private_payload(tmp_path, monkeypatch, capsys):
+    from datetime import datetime
+
+    def produce(**kwargs):
+        return {
+            "status": "SOURCE_ROLES_INCOMPLETE",
+            "native_source_input_coverage_verified": True,
+            "source_role_coverage_verified": False,
+            "customer_bijection_verified": False,
+            "roles": [
+                {"customer_bijection_verified": True, "resource_usage": {
+                    "peak_private_kb": 120, "peak_working_set_kb": 200,
+                    "min_system_free_commit_kb": 900}},
+                {"customer_bijection_verified": False,
+                 "first_failure": "role_producer_did_not_complete",
+                 "customer_first_failure": "/private/source.pdf",
+                 "process_exit_code": 7, "resource_usage": {
+                    "peak_private_kb": 350, "peak_working_set_kb": 100,
+                    "min_system_free_commit_kb": 600}},
+                {"customer_bijection_verified": False,
+                 "first_failure": "role_producer_summary_missing",
+                 "resource_usage": {"peak_private_kb": True,
+                                    "peak_working_set_kb": -1}},
+            ],
+        }
+
+    monkeypatch.setattr(handoff, "produce_all_source_roles", produce)
+    outcome, flags = runner._produce_project("synthetic", tmp_path, tmp_path / "out", 20)
+    assert outcome["status"] == "SOURCE_ROLES_INCOMPLETE"
+    assert outcome["reported_role_count"] == 3
+    assert outcome["first_failed_role"] == {
+        "role_index": 2, "first_failure": "role_producer_did_not_complete",
+        "process_exit_code": 7,
+    }
+    assert outcome["role_process_resource_usage"] == {
+        "peak_private_kb": 350, "peak_working_set_kb": 200,
+        "min_system_free_commit_kb": 600,
+    }
+    assert "/private/" not in json.dumps(outcome)
+    assert flags == {"native_source_input_coverage_verified": True,
+                     "source_role_coverage_verified": False,
+                     "customer_bijection_verified": False}
+    assert datetime.fromisoformat(outcome["started_utc"]) <= datetime.fromisoformat(outcome["finished_utc"])
+    assert outcome["worker_pid"] > 0
+    assert outcome["started_utc"] in capsys.readouterr().out
+
+
+def test_missing_role_telemetry_is_unknown_not_zero():
+    assert runner._project_role_diagnostics({}) == {
+        "reported_role_count": 0, "first_failed_role": None,
+        "role_process_resource_usage": {
+            "peak_working_set_kb": None, "peak_private_kb": None,
+            "min_system_free_commit_kb": None,
+        },
+    }

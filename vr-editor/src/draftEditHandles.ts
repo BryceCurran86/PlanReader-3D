@@ -51,23 +51,24 @@ export function createEditTag(label:string,color:number){
 }
 export function createDraftEditHandles(advanced=false){
  const group=new THREE.Group();group.name="DraftEditHandles";group.visible=false;
- const geometry=new THREE.SphereGeometry(RADIUS,12,8);
- const materials=[0xe58b29,0x3b82f6,0x16ad83,0x9363c5].map(color=>new THREE.MeshBasicMaterial({color,depthTest:false,depthWrite:false}));
+ const geometry=new THREE.OctahedronGeometry(RADIUS,0);
+ const rotationGeometry=new THREE.TorusGeometry(RADIUS*.72,RADIUS*.18,8,32);rotationGeometry.rotateX(Math.PI/2);
+ const materials=[0x16ad83,0x3b82f6,0x3b82f6,0xe58b29].map(color=>new THREE.MeshBasicMaterial({color,depthTest:false,depthWrite:false}));
  const meshes=Array.from({length:advanced?8:5},(_,i)=>{
-  const mesh=new THREE.Mesh(geometry,materials[i===0?0:1]);
+  const mesh=new THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>(geometry,materials[i===0?0:1]);
   mesh.renderOrder=20;mesh.visible=false;group.add(mesh);return mesh;
  });
  const tags=advanced&&typeof document!=="undefined"?["MOVE","STRETCH","HEIGHT","ROTATE","WIDTH","DEPTH"].map((label,i)=>createEditTag(label,[0xe58b29,0x3b82f6,0x16ad83,0x9363c5,0x3b82f6,0x3b82f6][i])):[];
  const labels=advanced?Array.from({length:8},()=>{const sprite=new THREE.Sprite();sprite.visible=false;sprite.renderOrder=22;group.add(sprite);return sprite;}):[];
  labels.forEach(l=>l.material.dispose());
  let previous:HandleShape|null=null;
- return {group,dispose(){group.clear();geometry.dispose();materials.forEach(m=>m.dispose());tags.forEach(t=>t.dispose());},update(shape:HandleShape|null){
+ return {group,dispose(){group.clear();geometry.dispose();rotationGeometry.dispose();materials.forEach(m=>m.dispose());tags.forEach(t=>t.dispose());},update(shape:HandleShape|null){
   group.visible=shape!==null;
   if(!shape){previous=null;return;}
   if(previous?.object===shape.object&&previous.kind===shape.kind)return;
   previous=shape;
   const points=draftHandlePoints(shape,advanced);
-  meshes.forEach((m,i)=>{m.visible=!!points[i];if(points[i]){const h=points[i];m.position.set(...h.position);m.material=materials[h.axis==="height"?2:h.axis==="rotate"?3:h.mode==="move"?0:1];}});
-  labels.forEach((l,i)=>{const h=points[i];l.visible=!!h&&tags.length>0;if(h&&tags.length){const j=h.axis==="height"?2:h.axis==="rotate"?3:h.axis==="width"?4:h.axis==="depth"?5:h.mode==="move"?0:1;l.material=tags[j].sprite.material;l.position.set(h.position[0],h.position[1]+.22,h.position[2]);l.scale.set(.64,.2,1);}});
+  meshes.forEach((m,i)=>{m.visible=!!points[i];if(points[i]){const h=points[i];m.position.set(...h.position);m.geometry=h.axis==="rotate"?rotationGeometry:geometry;m.material=materials[h.axis==="height"?2:h.axis==="rotate"?3:h.mode==="move"?0:1];}});
+  labels.forEach((l,i)=>{const h=points[i];l.visible=false;if(h&&tags.length){const j=h.axis==="height"?2:h.axis==="rotate"?3:h.axis==="width"?4:h.axis==="depth"?5:h.mode==="move"?0:1;l.material=tags[j].sprite.material;l.position.set(h.position[0],h.position[1]+.22,h.position[2]);l.scale.set(.64,.2,1);}});
  }};
 }
