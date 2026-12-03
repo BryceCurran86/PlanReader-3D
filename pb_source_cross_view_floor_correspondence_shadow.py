@@ -5606,7 +5606,10 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
             "canonical_room_id": room.canonical_room_id,
             "physical_room_id": room.physical_room_id,
             "source_room_face_record_id": room.source_room_face_record_id,
-            "source_room_index_id": "",
+            # This cross-sheet producer has a registered physical room face
+            # and documented area receipt, not a topology room index.
+            # Omit the optional index claim rather than declaring a blank ID
+            # (which is correctly rejected by the universal owner guard).
             "upstream_room_area_quantity_id": room_area_qty_id,
             "room_area_quantity_id": room_area_qty_id,
             "finish_code": correspondence.finish_code,
