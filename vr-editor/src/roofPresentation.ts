@@ -1,13 +1,13 @@
 import type {DraftShell} from "./connectedDraftShell.ts";
 type V=[number,number,number];
-type Kind="skin"|"soffit"|"fascia"|"gutter"|"downpipe"|"ridge";
-export type RoofPart="roof"|"gable"|"skin"|"soffit"|"fascia"|"gutter"|"downpipe"|"ridge";
+type Kind="skin"|"soffit"|"fascia"|"gutter"|"downpipe"|"ridge"|"bargeboard";
+export type RoofPart="roof"|"gable"|"skin"|"soffit"|"fascia"|"gutter"|"downpipe"|"ridge"|"bargeboard";
 export type RoofMaterial="steel"|"tile"|"painted"|"timber"|"aluminium";
-export type RoofDimension="overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM"|"pipeDiameterM"|"pipePosition";
+export type RoofDimension="overhangM"|"fasciaM"|"gutterWidthM"|"gutterDepthM"|"pipeDiameterM"|"pipePosition"|"ridgeWidthM"|"bargeHeightM"|"facePitchDeg";
 export type RoofOptions={componentDimensions?:Record<string,Partial<Record<RoofDimension,number>>>;overhangM:number;fasciaM:number;gutterWidthM:number;gutterDepthM:number;materials:Partial<Record<RoofPart,{color:number;material:RoofMaterial}>>; componentMaterials?:Record<string,{color:number;material:RoofMaterial}>};
 export const DEFAULT_ROOF_OPTIONS:RoofOptions={overhangM:.30,fasciaM:.17,gutterWidthM:.13,gutterDepthM:.14,materials:{}};
-export function validRoofOptions(o:RoofOptions){return validComponentDimensions(o)&& Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge)@(west|east|north|south)$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
-export function roofPartOptions(id:string):RoofPart|null{const part=id.split(":").pop()?.split("@")[0];return ["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge"].includes(part??"")?part as RoofPart:null;}
+export function validRoofOptions(o:RoofOptions){return validComponentDimensions(o)&& Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge","bargeboard"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge|bargeboard)@(west|east|north|south)$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
+export function roofPartOptions(id:string):RoofPart|null{const part=id.split(":").pop()?.split("@")[0];return ["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge","bargeboard"].includes(part??"")?part as RoofPart:null;}
 
 type Part={kind:Kind;id:string;vertices:V[]};
 const EPS=1e-6;
@@ -47,11 +47,14 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
  const eaveX=boundary.filter(({a,b})=>near(a[0],b[0])&&near(a[1],low)&&near(b[1],low)).length;
  const eaveZ=boundary.filter(({a,b})=>near(a[2],b[2])&&near(a[1],low)&&near(b[1],low)).length;
  if(!flat&&((eaveX>0)===(eaveZ>0)))return [];
- const slope=flat?0:rise/((eaveX?w:d)/2);
+ const ridgeCoordinate=skin.find(p=>near(p[1],high))!;
+ const lowerSpan=eaveX?ridgeCoordinate[0]-minX:ridgeCoordinate[2]-minZ,upperSpan=eaveX?maxX-ridgeCoordinate[0]:maxZ-ridgeCoordinate[2];
+ const lowerSlope=flat?0:rise/Math.max(EPS,lowerSpan),upperSlope=flat?0:rise/Math.max(EPS,upperSpan);
+ const slopeAt=(p:V)=> (eaveX?p[0]:p[2])<=(eaveX?ridgeCoordinate[0]:ridgeCoordinate[2])?lowerSlope:upperSlope;
  const overhang=options.overhangM;
  const outer=(p:V):V=>{
   const dx=near(p[0],minX)?-overhang:near(p[0],maxX)?overhang:0,dz=near(p[2],minZ)?-overhang:near(p[2],maxZ)?overhang:0;
-  return [p[0]+dx,p[1]-slope*(eaveX?Math.abs(dx):Math.abs(dz)),p[2]+dz];
+  return [p[0]+dx,p[1]-slopeAt(p)*(eaveX?Math.abs(dx):Math.abs(dz)),p[2]+dz];
  };
  const result=new Map<string,Part>();
  let side="";
@@ -63,7 +66,9 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
   const A=outer(a),B=outer(b);
   quad("skin",a,b,B,A);
   quad("soffit",down(a,.08),down(A,.14),down(B,.14),down(b,.08));
-  quad("fascia",A,B,down(B,roofDimension(options,"fascia@"+side,"fasciaM")),down(A,roofDimension(options,"fascia@"+side,"fasciaM")));
+  const trim=!flat&&(!near(a[1],low)||!near(b[1],low))?"bargeboard":"fascia";
+  const trimHeight=roofDimension(options,trim+"@"+side,trim==="bargeboard"?"bargeHeightM":"fasciaM");
+  quad(trim,A,B,down(B,trimHeight),down(A,trimHeight));
   if(!flat&&(!near(a[1],low)||!near(b[1],low)))continue;
   const nx=near(a[0],b[0])?(near(a[0],minX)?-1:1):0,nz=near(a[2],b[2])?(near(a[2],minZ)?-1:1):0;
   const offset=(p:V,t:number,y:number):V=>[p[0]+nx*t,p[1]-y,p[2]+nz*t];
@@ -105,9 +110,10 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
    if(n!==2||!near(a[1],high)||!near(b[1],high))continue;
    const span=Math.hypot(b[0]-a[0],b[2]-a[2]);if(span<EPS)continue;
    const nx=(b[2]-a[2])/span,nz=-(b[0]-a[0])/span;
-   const cap=(p:V,t:number):V=>[p[0]+nx*t,p[1]+.018-Math.abs(t)*slope,p[2]+nz*t];
-   quad("ridge",cap(a,-.13),cap(b,-.13),cap(b,0),cap(a,0));
-   quad("ridge",cap(a,0),cap(b,0),cap(b,.13),cap(a,.13));
+   const cap=(p:V,t:number):V=>{const q:V=[p[0]+nx*t,p[1]+.018,p[2]+nz*t];q[1]-=Math.abs(t)*slopeAt(q);return q;};
+   const half=roofDimension(options,"ridge@"+side,"ridgeWidthM")/2;
+   quad("ridge",cap(a,-half),cap(b,-half),cap(b,0),cap(a,0));
+   quad("ridge",cap(a,0),cap(b,0),cap(b,half),cap(a,half));
   }
  }
  return [...result.values()];
@@ -115,7 +121,7 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
 
 export function roofComponentKey(id:string):string|null{
  const key=id.split(":").pop()??"";
- return /^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge)@(west|east|north|south)$/.test(key)?key:null;
+ return /^(roof|skin|soffit|fascia|gutter|gable|downpipe|ridge|bargeboard)@(west|east|north|south)$/.test(key)?key:null;
 }
 export function roofComponentMaterial(options:RoofOptions,id:string){
  const key=roofComponentKey(id),part=roofPartOptions(id);
@@ -140,24 +146,24 @@ export function gableComponents(vertices:readonly V[]):{id:string;vertices:V[]}[
  return [...groups].map(([id,vertices])=>({id,vertices}));
 }
 
-const DIMENSIONS:Record<RoofDimension,[number,number,number]>={overhangM:[.05,1.2,.30],fasciaM:[.075,.35,.17],gutterWidthM:[.075,.30,.13],gutterDepthM:[.05,.25,.14],pipeDiameterM:[.05,.20,.09],pipePosition:[.05,.95,.5]};
+const DIMENSIONS:Record<RoofDimension,[number,number,number]>={overhangM:[.05,1.2,.30],fasciaM:[.075,.35,.17],gutterWidthM:[.075,.30,.13],gutterDepthM:[.05,.25,.14],pipeDiameterM:[.05,.20,.09],pipePosition:[.05,.95,.5],ridgeWidthM:[.10,.60,.26],bargeHeightM:[.075,.35,.17],facePitchDeg:[5,60,22.5]};
 function validComponentDimensions(o:RoofOptions){
  return o.componentDimensions===undefined||Object.keys(o.componentDimensions).length<=64&&Object.entries(o.componentDimensions).every(([id,fields])=>roofComponentKey(id)===id&&fields&&typeof fields==="object"&&Object.entries(fields).every(([field,v])=>{const bounds=DIMENSIONS[field as RoofDimension];return !!bounds&&typeof v==="number"&&Number.isFinite(v)&&v>=bounds[0]-EPS&&v<=bounds[1]+EPS;}));
 }
 export function roofDimension(o:RoofOptions,id:string,field:RoofDimension):number{
  const key=roofComponentKey(id);
- return (key?o.componentDimensions?.[key]?.[field]:undefined)??(field==="pipeDiameterM"||field==="pipePosition"?DIMENSIONS[field][2]:o[field]);
+ return (key?o.componentDimensions?.[key]?.[field]:undefined)??(field==="pipeDiameterM"||field==="pipePosition"||field==="ridgeWidthM"||field==="bargeHeightM"||field==="facePitchDeg"?DIMENSIONS[field][2]:o[field]);
 }
 export function adjustRoofDimension(o:RoofOptions,id:string,field:RoofDimension,delta:number):RoofOptions{
  const key=roofComponentKey(id),part=roofPartOptions(id);
  if(!part||!Number.isFinite(delta))return o;
- const allowed=field==="fasciaM"?part==="fascia":field==="gutterWidthM"||field==="gutterDepthM"?part==="gutter":field==="pipeDiameterM"||field==="pipePosition"?part==="downpipe":part==="roof"||part==="skin"||part==="soffit";
+ const allowed=field==="ridgeWidthM"?part==="ridge":field==="bargeHeightM"?part==="bargeboard":field==="facePitchDeg"?part==="roof":field==="fasciaM"?part==="fascia":field==="gutterWidthM"||field==="gutterDepthM"?part==="gutter":field==="pipeDiameterM"||field==="pipePosition"?part==="downpipe":part==="roof"||part==="skin"||part==="soffit";
  if(!allowed)return o;
  // Overhang remains shared to keep the mitred roof shell closed.
  const value=Math.round((roofDimension(o,id,field)+delta)*1000)/1000;
  if(value<DIMENSIONS[field][0]-EPS||value>DIMENSIONS[field][1]+EPS)return o;
  if(field==="overhangM")return {...o,overhangM:value};
- if(!key)return field==="pipeDiameterM"||field==="pipePosition"?o:{...o,[field]:value};
+ if(!key)return field==="fasciaM"||field==="gutterWidthM"||field==="gutterDepthM"?{...o,[field]:value}:o;
  const next={...o,componentDimensions:{...o.componentDimensions,[key]:{...o.componentDimensions?.[key],[field]:value}}};
  return validRoofOptions(next)?next:o;
 }
@@ -178,4 +184,16 @@ export function roofFaceComponents(vertices:readonly V[]):{id:string;vertices:V[
   const group=groups.get(id)??[];group.push(...t);groups.set(id,group);
  }
  return [...groups].map(([id,vertices])=>({id,vertices}));
+}
+
+export function roofFacePitch(options:RoofOptions|undefined,id:string,fallback:number):number{
+ const key=roofComponentKey(id),value=key?options?.componentDimensions?.[key]?.facePitchDeg:undefined;
+ return typeof value==="number"&&Number.isFinite(value)&&value>=5&&value<=60?value:fallback;
+}
+export function adjustRoofFacePitch(options:RoofOptions,id:string,fallback:number,delta:number):RoofOptions{
+ const key=roofComponentKey(id);
+ if(!key||roofPartOptions(id)!=="roof"||!Number.isFinite(delta))return options;
+ const value=Math.max(5,Math.min(60,roofFacePitch(options,id,fallback)+delta));
+ const next={...options,componentDimensions:{...options.componentDimensions,[key]:{...options.componentDimensions?.[key],facePitchDeg:value}}};
+ return validRoofOptions(next)?next:options;
 }
