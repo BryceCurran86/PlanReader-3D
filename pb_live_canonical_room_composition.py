@@ -280,32 +280,57 @@ def _viewport_to_page_wall_candidate_ids(page_scope, viewport_scope) -> dict[str
     and the identical source primitive IDs on the same source page. Anything not exactly one-to-one in both scopes stays
     unlinked: no proximity, no string rewriting, no tie-break.
     """
-    if any(scope.status is not EvidenceResolutionStatus.CORROBORATED for scope in (page_scope, viewport_scope)) or any(
-        getattr(page_scope, name) != getattr(viewport_scope, name)
-        for name in ("document_id", "revision_id", "source_sha256", "page_id")
+    lineage_fields = ("document_id", "revision_id", "source_sha256", "snapshot_id", "page_id")
+    page_lineage = tuple(getattr(page_scope, name, None) for name in lineage_fields)
+    if (
+        any(scope.status is not EvidenceResolutionStatus.CORROBORATED
+            for scope in (page_scope, viewport_scope))
+        or any(type(value) is not str or not value or value.strip() != value
+               for value in page_lineage)
+        or page_lineage != tuple(getattr(viewport_scope, name, None) for name in lineage_fields)
     ):
         return {}
 
     def unique_by_signature(records) -> dict:
         by_signature: dict = {}
-        # A candidate address must be unique across the entire scope, not
-        # merely within one path signature. Otherwise a conflicting record
-        # can overwrite its link even when each signature is unique.
         candidate_counts = Counter(record.wall_candidate_id for record in records)
         for record in records:
-            if candidate_counts[record.wall_candidate_id] != 1:
-                continue
             identity = record.physical_identity
+            if identity is None:
+                continue
+            path = identity.path_fingerprint
+            primitives = identity.source_primitive_ids
             if (
-                identity is None
-                or not identity.usable
-                or identity.wall_candidate_id != record.wall_candidate_id
-                or not identity.source_primitive_ids
+                not isinstance(path, tuple) or len(path) < 2
+                or any(not isinstance(point, tuple) or len(point) != 2
+                       or any(type(value) not in (int, float) or not math.isfinite(value)
+                              for value in point) for point in path)
+                or len(set(path)) < 2
+                or not isinstance(primitives, tuple) or not primitives
+                or any(type(value) is not str or not value or value.strip() != value
+                       for value in primitives)
+                or len(set(primitives)) != len(primitives)
             ):
                 continue
-            signature = (identity.path_fingerprint, identity.source_primitive_ids)
-            by_signature.setdefault(signature, []).append(str(record.wall_candidate_id))
-        return {signature: ids[0] for signature, ids in by_signature.items() if len(ids) == 1}
+            # Identical native ancestry and a direction-invariant exact path
+            # can be traversed in a different order by the viewport producer.
+            # Do not extend, snap, or approximate any path.
+            signature = (min(path, tuple(reversed(path))), tuple(sorted(primitives)))
+            usable = (
+                candidate_counts[record.wall_candidate_id] == 1
+                and identity.usable
+                and identity.wall_candidate_id == record.wall_candidate_id
+                and type(record.wall_candidate_id) is str
+                and bool(record.wall_candidate_id.strip())
+                and record.wall_candidate_id.strip() == record.wall_candidate_id
+            )
+            # Even a blocked or duplicate candidate competes for a signature.
+            # Dropping it before counting would manufacture apparent uniqueness.
+            by_signature.setdefault(signature, []).append(
+                record.wall_candidate_id if usable else None
+            )
+        return {signature: ids[0] for signature, ids in by_signature.items()
+                if len(ids) == 1 and ids[0] is not None}
 
     page = unique_by_signature(page_scope.records)
     return {
