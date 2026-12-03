@@ -30,3 +30,54 @@ def test_remote_overlay_requires_no_continuous_neutral_raster_run():
     assert not remote_overlay_without_aligned_paint((20.,50.,20.,100.),png(a),**kwargs)
     a[60:64,19:22]=(0,100,0)
     assert remote_overlay_without_aligned_paint((20.,50.,20.,100.),png(a),**kwargs)
+
+
+def test_native_overlay_lookup_only_resolves_named_original_stroke(monkeypatch):
+    from test_gptmax_source_face_frame import _fixture, contexts
+    from test_raster_connected_host_frame import _scope
+    source, _, producer, bound = _fixture(remote=True)
+    scope = _scope(producer, bound)
+    context = contexts(producer, bound)[0]
+    record, = (r for r in scope.records if r.physical_identity.source_primitive_ids == ('d0i0',))
+    visibility = producer._opening.source_visibility_authority()
+    resolve = visibility.resolve_visible
+    calls=[]
+    def counted(selector):
+        calls.append(selector.observation_id)
+        return resolve(selector)
+    monkeypatch.setattr(visibility, 'resolve_visible', counted)
+    expected_ref = 'visible:segment:d0i0'
+    published = source.published_snapshot_for_revision(context.opening.revision_id)
+    # The bulk source proof includes lazy native visible aliases.
+    oid, = (oid for oid,obs in visibility.authenticated_visible_observations(published,bind_page_id=context.opening.page_id)
+            if oid in scope.source_observation_ids and obs.source_primitive_ref == expected_ref)
+    calls.clear()
+    # The actual original stroke is black. It must not be excluded. The
+    # addressing scan must not resolve any unrelated observation IDs.
+    proof=producer._remote_native_overlay_opposition(record=record,opening=context.opening,
+        geometry=context.geometry,wall_scope=scope,host_interval=(100.,250.),half_band=3.)
+    assert proof == ()
+    assert calls and set(calls) == {oid}
+
+
+def test_producer_profiles_preserve_individual_source_flanks_without_frame_promotion(monkeypatch):
+    from test_gptmax_source_face_frame import _fixture, contexts
+    import pb_opening_host_binding_authority as host
+    _, _, producer, bound = _fixture()
+    ctx = contexts(producer, bound)
+    normal = ctx[0].geometry.normal
+    profiles = producer._raster_component_source_face_profiles(ctx, normal)
+    assert len(profiles) == 4
+    assert len({p[4] for p in profiles}) == 1
+    assert {p[0] for p in profiles} == {c.opening.record_id for c in ctx}
+    original=host._raster_source_band_flanks
+    def stepped(support,geometry):
+        result=original(support,geometry)
+        if result is None:
+            return None
+        lo,hi,a,b,edge=result['right']
+        return {**result, 'right':(lo,hi,a,b+.2,edge)}
+    monkeypatch.setattr(host,'_raster_source_band_flanks',stepped)
+    profiles=producer._raster_component_source_face_profiles(ctx,normal)
+    assert len(profiles)==4 and len({p[4] for p in profiles})==2
+    assert producer._raster_component_source_faces(ctx,normal) is None
