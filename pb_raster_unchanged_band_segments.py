@@ -256,18 +256,21 @@ ORIGINAL_G17_JAMB_PARTIAL_DETECTOR_VERSION = "original_g17_jamb_partial_paint_v1
 # original nomination must not reindex the historical family.
 ORIGINAL_G17_EXACT_ONE_END_IDENTITY_VERSION = "original_g17_exact_one_end_paint_v1"
 ORIGINAL_G17_EXACT_PARTIAL_IDENTITY_VERSION = "original_g17_exact_jamb_partial_paint_v1"
+ORIGINAL_G17_CORE_STRIP_IDENTITY_VERSION = "original_g17_exact_jamb_core_strip_v1"
 OPENING_LOCAL_SOURCE_IDENTITY_VERSIONS = frozenset((
     UNCHANGED_BAND_IDENTITY_VERSION,
     ORIGINAL_G17_ONE_END_SOURCE_IDENTITY_VERSION,
     ORIGINAL_G17_JAMB_PARTIAL_IDENTITY_VERSION,
     ORIGINAL_G17_EXACT_ONE_END_IDENTITY_VERSION,
     ORIGINAL_G17_EXACT_PARTIAL_IDENTITY_VERSION,
+    ORIGINAL_G17_CORE_STRIP_IDENTITY_VERSION,
 ))
 
 
 def detect_original_jamb_anchored_ink_segments(
     image_png: bytes, full_png: bytes, *, dpi: int,
     original_source_jambs,
+    core_strip_recovery_only: bool = False,
 ) -> tuple[UnchangedRasterBandSegment, ...]:
     """Observe only an uninterrupted painted run touching a SOURCE-OWNED jamb.
 
@@ -279,6 +282,8 @@ def detect_original_jamb_anchored_ink_segments(
     """
     if type(dpi) is not int or dpi <= 0:
         raise ValueError("positive integer original source DPI required")
+    if type(core_strip_recovery_only) is not bool:
+        raise TypeError("core strip recovery must be explicit bool")
     if not isinstance(original_source_jambs, (tuple, list)):
         raise ValueError("source-issued jamb inventory required")
     source, full = _decode_png_bgr_cached(image_png), _decode_png_bgr_cached(full_png)
@@ -347,7 +352,48 @@ def detect_original_jamb_anchored_ink_segments(
             if not bool(eligible[i]):
                 break
             painted+=1
-        if painted*72.0/dpi<_MIN_LINE_LENGTH_PT:
+        if core_strip_recovery_only:
+            # An existing full-core run always retains its original identity.
+            # A separate source-only strip may rescue a damaged edge, but
+            # cannot bridge missing/changed centre paint or assert full width.
+            if painted*72.0/dpi >= _MIN_LINE_LENGTH_PT:
+                continue
+            from pb_raster_opening_source_primitives import POCHE_MIN_PT
+            stations = a.transpose(1,0,2) if axis=="horizontal" else a
+            rendered = b.transpose(1,0,2) if axis=="horizontal" else b
+            high_rgb, low_rgb = stations.max(axis=2), stations.min(axis=2)
+            intact = ((high_rgb <= 150) & ((high_rgb-low_rgb) <= 22)
+                      & np.all(stations==rendered,axis=2))
+            # Never use the antialiased outside edge. Retain the unique
+            # continuous strip containing BOTH original centre cells, common
+            # to every station since the authenticated jamb cap.
+            cross_count = stations.shape[1]
+            centre_lo, centre_hi = (cross_count-1)//2, cross_count//2
+            left, right = 1, cross_count-2
+            min_width = max(2, math.ceil(POCHE_MIN_PT*dpi/72.0))
+            painted = 0
+            for station in order:
+                row = intact[station]
+                if not bool(np.all(row[centre_lo:centre_hi+1])):
+                    break
+                l,r=centre_lo,centre_hi
+                while l>left and row[l-1]:
+                    l-=1
+                while r<right and row[r+1]:
+                    r+=1
+                if r-l+1 < min_width:
+                    break
+                left,right=l,r
+                painted+=1
+            # Use actual centre-to-centre span (the downstream W2 minimum).
+            # No half-cell extension, gap fill or width interpolation.
+            if (painted-1)*72.0/dpi < _MIN_LINE_LENGTH_PT:
+                continue
+            if axis=="horizontal":
+                y0,y1=y0+left,y0+right
+            else:
+                x0,x1=x0+left,x0+right
+        elif painted*72.0/dpi<_MIN_LINE_LENGTH_PT:
             continue
         first = count-painted if at_high else 0
         last = count-1 if at_high else painted-1
