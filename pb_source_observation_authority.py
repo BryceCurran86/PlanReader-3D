@@ -80,7 +80,7 @@ class _NativePageDecodeCacheEntry:
 
 
 def _decode_native_page_for_cache(
-    pdf: fitz.Document, page_number: int
+    pdf: fitz.Document, page_number: int, *, checkpoint_source_sha256: str | None = None
 ) -> _NativePageDecodeCacheEntry:
     page_index = int(page_number) - 1
     page_id = str(page_number)
@@ -88,7 +88,12 @@ def _decode_native_page_for_cache(
     items: list[tuple[str, str, str, str, str, tuple[float, ...]]] = []
     try:
         page = pdf.load_page(page_index)
-        native = extract_native_page(page)
+        if checkpoint_source_sha256 is None:
+            native = extract_native_page(page)
+        else:
+            from pb_owner_native_page_checkpoint import cached_native_page
+            native = cached_native_page(page, source_sha256=checkpoint_source_sha256,
+                                        page_number=page_number, extract=extract_native_page)
         items.append(
             (
                 page_id,
@@ -915,6 +920,13 @@ class SourceObservationProducer:
         while len(self._native_page_decode_cache) > _NATIVE_PAGE_DECODE_CACHE_MAX_PAGES:
             self._native_page_decode_cache.popitem(last=False)
 
+    def _decode_producer_page(self, pdf: fitz.Document, page_number: int, digest: str) -> _NativePageDecodeCacheEntry:
+        # Only the original live physical producer may consume the opt-in
+        # local raw page cache. Independent source coverage still decodes PDFs.
+        if self._producer_method == "live-physical-net-wall":
+            return _decode_native_page_for_cache(pdf, page_number, checkpoint_source_sha256=digest)
+        return _decode_native_page_for_cache(pdf, page_number)
+
     def _native_page_for_read(
         self, revision_id: str, source_sha256: str, page_number: int
     ) -> Optional[_NativePageDecodeCacheEntry]:
@@ -943,7 +955,7 @@ class SourceObservationProducer:
         try:
             if not 1 <= int(page_number) <= int(pdf.page_count):
                 return None
-            return _decode_native_page_for_cache(pdf, int(page_number))
+            return self._decode_producer_page(pdf, int(page_number), source_sha256)
         finally:
             pdf.close()
 
@@ -1635,7 +1647,7 @@ class SourceObservationProducer:
                             raise ValueError(
                                 f"{SOURCE_UNAVAILABLE}: PDF decode failed"
                             ) from exc
-                    cached_page = _decode_native_page_for_cache(pdf, page_number)
+                    cached_page = self._decode_producer_page(pdf, page_number, digest)
                     self._remember_native_page(digest, page_number, cached_page)
                 pending.extend(cached_page.pending_items)
                 if cached_page.failed:
