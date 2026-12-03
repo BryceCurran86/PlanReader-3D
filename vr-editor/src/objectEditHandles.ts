@@ -51,21 +51,25 @@ export function beginObjectDrag(target:ObjectTarget,ray:THREE.Ray,hand?:THREE.Ve
 export function adjustedObjectDelta(delta:THREE.Vector3,gain=1,gridM=0,axis?:THREE.Vector3){
  const factor=Number.isFinite(gain)?Math.max(.25,Math.min(5,gain)):1;
  const v=delta.clone().multiplyScalar(factor);
+ if(axis){
+  const amount=v.dot(axis);
+  return axis.clone().multiplyScalar(Number.isFinite(gridM)&&gridM>0&&gridM<=.25?Math.round(amount/gridM)*gridM:amount);
+ }
  if(Number.isFinite(gridM)&&gridM>0&&gridM<=.25){
   const snap=(n:number)=>Math.round(n/gridM)*gridM;
-  if(axis)return axis.clone().multiplyScalar(snap(v.dot(axis)));
   v.set(snap(v.x),snap(v.y),snap(v.z));
  }
  return v;
 }
 export function objectDelta(d:ObjectDrag,ray:THREE.Ray,hand?:THREE.Vector3,gain=1,gridM=0){
  const raw=hand&&d.hand?hand.clone().sub(d.hand):ray.intersectPlane(d.plane,new THREE.Vector3())?.sub(d.origin)??null;
- if(!raw)return null;
+ if(!raw||![raw.x,raw.y,raw.z].every(Number.isFinite))return null;
  const axis=d.tag.axis==="ROTATE"||d.tag.axis==="MOVE"&&d.target.kind!=="opening"?undefined:d.tag.direction;
  return adjustedObjectDelta(raw,gain,d.tag.axis==="ROTATE"?0:gridM,axis);
 }
 export function openingHandleEdit(d:ObjectDrag,delta:THREE.Vector3){
  if(d.target.kind!=="opening")return null;const {wall,id}=d.target,o=wall.openings.find(o=>o.openingId===id);if(!o)return null;
+ if(!["MOVE","WIDTH","HEIGHT","SILL"].includes(d.tag.axis)||d.tag.axis==="SILL"&&o.openingKind!=="window")return null;
  const field=d.tag.axis==="MOVE"?"offset":d.tag.axis==="WIDTH"?"width":d.tag.axis==="HEIGHT"?"height":"sill";
  const base=field==="offset"?o.offsetM:field==="width"?o.widthM:field==="height"?o.heightM:o.sillHeightM;
  return exactDraftOpening(wall,id,field,Math.round((base+delta.dot(d.tag.direction))*1000));
@@ -80,6 +84,7 @@ export function createObjectEditHandles(scene:THREE.Scene){
  * and retention checks still run on release in the existing edit reducers. */
 export function objectPreview(d:ObjectDrag,delta:THREE.Vector3):{target:ObjectTarget;valid:boolean;label:string}{
  const o=d.target,axis=d.tag.axis,amount=delta.dot(d.tag.direction),mm=(v:number)=>Math.round(v*1000),round=(v:number)=>mm(v)/1000;
+ if(![delta.x,delta.y,delta.z,amount].every(Number.isFinite))return {target:o,valid:false,label:"Invalid movement"};
  if(o.kind==="opening"){
   const wall=openingHandleEdit(d,delta);
   const opening=wall?.openings.find(x=>x.openingId===o.id);
