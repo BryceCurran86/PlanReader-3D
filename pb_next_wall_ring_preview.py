@@ -1149,6 +1149,7 @@ def _source_wall_stroke_layer_name(name: str) -> bool:
 
 def _collect_source_heavy_stroke_strips(
     drawings: Sequence[Mapping[str, Any] | None],
+    *, existing_supports: Sequence[_Strip] = (),
 ) -> list[_Strip]:
     """Opaque BLACK heavy native line paint as candidate wall bands.
 
@@ -1159,6 +1160,7 @@ def _collect_source_heavy_stroke_strips(
     physical wall solely from a layer name.
     """
     result: list[_Strip] = []
+    short: list[tuple[_Strip, Point, Point]] = []
     seen: set[tuple[int, float, float, float, float]] = set()
     for index, row in enumerate(drawings):
         if row is None or row.get("fill") is not None:
@@ -1166,13 +1168,14 @@ def _collect_source_heavy_stroke_strips(
         if row.get("color") is None or not is_source_neutral_dark(row.get("color")):
             continue
         opacity = row.get("stroke_opacity", 1.0)
-        if type(opacity) not in (int, float) or opacity < .95:
+        if type(opacity) not in (int, float) or not math.isfinite(opacity) or opacity < .95:
             continue
         width = row.get("width", 0)
         native_layer = str(row.get("layer") or "")
         # Retain conservative untyped heavy strokes; permit thin ones only
         # when the current drawing's CAD layer explicitly names physical walls.
-        min_width = 0.65 if _source_wall_stroke_layer_name(native_layer) else 1.2
+        explicit_wall = _source_wall_stroke_layer_name(native_layer)
+        min_width = 0.65 if explicit_wall else 1.2
         if type(width) not in (int, float) or not math.isfinite(width) or not (min_width <= width <= 6.0):
             continue
         half = width / 2.
@@ -1182,10 +1185,12 @@ def _collect_source_heavy_stroke_strips(
             (ax, ay), (bx, by) = _xy(item[1]), _xy(item[2])
             if not all(math.isfinite(v) for v in (ax,ay,bx,by)):
                 continue
-            if abs(ay - by) < .08 and abs(ax-bx) >= 12.0:
+            if abs(ay - by) < .08 and (abs(ax-bx) >= 12.0 or abs(ax-bx) > 2 * width):
+                span = abs(ax-bx)
                 x0,x1 = sorted((ax,bx))
                 y0,y1 = (ay+by)/2-half,(ay+by)/2+half
-            elif abs(ax - bx) < .08 and abs(ay-by) >= 12.0:
+            elif abs(ax - bx) < .08 and (abs(ay-by) >= 12.0 or abs(ay-by) > 2 * width):
+                span = abs(ay-by)
                 y0,y1 = sorted((ay,by))
                 x0,x1 = (ax+bx)/2-half,(ax+bx)/2+half
             else:
@@ -1194,7 +1199,37 @@ def _collect_source_heavy_stroke_strips(
             if key in seen:
                 continue
             seen.add(key)
-            result.append(_Strip(index,x0,y0,x1,y1,box(x0,y0,x1,y1)))
+            strip = _Strip(index,x0,y0,x1,y1,box(x0,y0,x1,y1))
+            if span >= 12.0:
+                result.append(strip)
+            elif explicit_wall:
+                short.append((strip, Point(ax, ay), Point(bx, by)))
+    # A short return is accepted only against the original, immutable support
+    # inventory. Newly recovered returns cannot bootstrap one another.
+    supports = tuple(existing_supports) + tuple(result)
+    for strip, start, end in short:
+        midpoint = Point((start.x + end.x) / 2, (start.y + end.y) / 2)
+        perpendicular = [
+            support for support in supports
+            if (support.vertical if strip.horizontal else support.horizontal)
+            and not set(strip.native_path_indices()).intersection(support.native_path_indices())
+        ]
+        if any(support.polygon.distance(midpoint) <= NOISE_PT for support in perpendicular):
+            continue
+        # Repeated representations of exactly the same support and ancestry
+        # are idempotent; different supports at either end remain ambiguous.
+        def owners(point):
+            return {
+                (tuple(support.polygon.bounds), support.native_path_indices())
+                for support in perpendicular
+                if support.polygon.distance(point) <= NOISE_PT
+            }
+        left, right = owners(start), owners(end)
+        if len(left) != 1 or len(right) != 1:
+            continue
+        if set(next(iter(left))[1]).intersection(next(iter(right))[1]):
+            continue
+        result.append(strip)
     return result
 
 
@@ -2549,13 +2584,15 @@ def _layered_passes(
             + _collect_monotonic_source_stroke_pairs(indexed, strict_indexed)
             + _collect_dark_fill_strips(indexed)
             + recovered_dark
-            + _collect_source_heavy_stroke_strips(indexed)
             # Cavity and >8pt wide-face candidates are SOURCE diagnostic
             # overlays and exterior-graph evidence only. They do NOT join
             # or split room barriers until their actual physical role and
             # endpoint ownership is independently authenticated. The
             # original 3Laurel suite regressed from 16 to 9 rings when
             # these unverified bands were forced into room topology.
+        )
+        candidate_strips += _collect_source_heavy_stroke_strips(
+            indexed, existing_supports=candidate_strips,
         )
         keys: set[tuple] = set()
         unique = []
