@@ -377,3 +377,47 @@ def test_constructor_rejects_caller_shaped_authorities() -> None:
             _finish_authority((_binding("b1", "face-1", "wall-1"),)),
             {},
         )
+
+
+def test_finish_callout_resolves_net_wall_in_its_own_physical_scope():
+    from dataclasses import replace
+    binding = replace(_binding("b1", "face-1", "wall-1"),
+                      physical_wall_decision_scope_id="physical-plan-scope")
+    selector = NetWallBooleanUnionSelector(
+        document_id=DOC, revision_id=REV, source_sha256=SHA, snapshot_id=SNAP,
+        page_id=PAGE, decision_scope_id="physical-plan-scope",
+        physical_wall_id="wall-1", trade_scope_id=TRADE,
+    )
+    record = replace(_net_record("wall-1", 8.0), decision_scope_id="physical-plan-scope")
+    authority = NetWallBooleanUnionAuthority({selector.key: NetWallBooleanUnionResult(
+        status=EvidenceResolutionStatus.CORROBORATED,
+        reason_codes=(NET_WALL_BOOLEAN_UNION_RESOLVED,), record=record,
+    )}, _seal=netmod._AUTHORITY_SEAL)
+    result = _producer(_finish_authority((binding,)), authority).publish(_selector())
+    assert result.status is EvidenceResolutionStatus.CORROBORATED
+    assert result.record.quantity_m2 == 8.0
+    # The finish selector scope itself cannot replace the physical address.
+    blocked = _producer(_finish_authority((binding,)), _net_authority({"wall-1": 8.0})).publish(_selector())
+    assert blocked.record is None
+    assert FINISH_QUANTITY_NET_WALL_UNRESOLVED in blocked.reason_codes
+
+
+@pytest.mark.parametrize("same_id", [False, True])
+def test_contested_physical_scope_never_selects_first_or_last_receipt(same_id):
+    from dataclasses import replace
+    b1 = replace(_binding("b1", "face-1", "wall-1"),
+                 physical_wall_decision_scope_id="physical-plan-scope")
+    b2 = replace(b1, binding_id="b1" if same_id else "b2",
+                 physical_wall_decision_scope_id="other-scope")
+    for bindings in ((b1, b2), (b2, b1)):
+        result = _producer(_finish_authority(bindings), _net_authority({"wall-1": 8.0})).publish(_selector())
+        assert result.status is EvidenceResolutionStatus.CONFLICT
+        assert result.record is None
+
+
+def test_malformed_physical_scope_cannot_fall_back_to_finish_scope():
+    from dataclasses import replace
+    b = replace(_binding("b1", "face-1", "wall-1"), physical_wall_decision_scope_id=" ")
+    result = _producer(_finish_authority((b,)), _net_authority({"wall-1": 8.0})).publish(_selector())
+    assert result.status is EvidenceResolutionStatus.CONFLICT
+    assert result.record is None
