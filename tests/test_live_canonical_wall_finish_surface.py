@@ -266,3 +266,17 @@ def test_unresolved_physical_wall_identity_is_not_a_surface_host():
         LIVE_CANONICAL_WALL_FINISH_SURFACE_HOST_UNAVAILABLE,
     )
     assert result.surfaces == ()
+
+
+
+def test_same_wall_address_with_contested_host_metrics_never_selects_one():
+    first, second = _wall(), _wall(net_area_m2=15.0)
+    for walls in ((first, second), (second, first)):
+        result = project_wall_finish_bindings(canonical_walls=walls, bindings=(_binding(),))
+        assert result.status is EvidenceResolutionStatus.CONFLICT
+        assert not result.surfaces
+
+
+def test_identical_host_replay_preserves_surface():
+    first = _wall()
+    assert project_wall_finish_bindings(canonical_walls=(first, first), bindings=(_binding(),)) == project_wall_finish_bindings(canonical_walls=(first,), bindings=(_binding(),))

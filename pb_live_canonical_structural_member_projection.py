@@ -7,6 +7,7 @@ incomplete until a producer-owned position/section geometry authority exists.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Mapping, Optional
 
 from pb_migration_contracts import EvidenceResolutionStatus
@@ -95,10 +96,26 @@ def _plan_geometry(
     Optional[str],
     bool,
 ]:
-    geometry_by_id = {
-        str(primitive_id): tuple(float(value) for value in bbox)
-        for primitive_id, bbox in source_primitive_bboxes
-    }
+    geometry_by_id = {}
+    contested = set()
+    for primitive_id, bbox in source_primitive_bboxes:
+        if type(primitive_id) is not str or not primitive_id or primitive_id.strip() != primitive_id:
+            return (), None, None, False
+        if (not isinstance(bbox, (tuple, list)) or len(bbox) != 4
+                or any(type(value) not in (int, float) or not math.isfinite(value) for value in bbox)
+                or bbox[0] > bbox[2] or bbox[1] > bbox[3]):
+            contested.add(primitive_id)
+            continue
+        points = tuple(float(value) for value in bbox)
+        if primitive_id in geometry_by_id and geometry_by_id[primitive_id] != points:
+            contested.add(primitive_id)
+        else:
+            geometry_by_id[primitive_id] = points
+    if contested:
+        # Never let input order choose the physical geometry of a member.
+        for primitive_id in contested:
+            geometry_by_id.pop(primitive_id, None)
+        return tuple(sorted(geometry_by_id.items())), None, None, False
     primitive_ids = tuple(
         dict.fromkeys(
             str(value)

@@ -175,9 +175,11 @@ def opening_quantity_addition_review(original_voids, alternate_voids, *,
 
 def recover_source_preserving_openings_shadow(source, *, revision_id, page_ids,
         exact_nomination_shadow=False, source_fragment_roles_shadow=False,
-        include_revision_ancestry_shadow=False):
+        include_revision_ancestry_shadow=False, flank_snap_end_tolerance_shadow=False,
+        flank_source_straight_shadow=False):
     _validate_recovery_request(source, revision_id, page_ids, exact_nomination_shadow,
-        source_fragment_roles_shadow, include_revision_ancestry_shadow)
+        source_fragment_roles_shadow, include_revision_ancestry_shadow,
+        flank_snap_end_tolerance_shadow, flank_source_straight_shadow)
     if len(page_ids)!=1:
         raise ValueError("one positive original topology page required; use page-isolated batch for multiple pages")
     page_ids=tuple(sorted(page_ids,key=int))
@@ -196,7 +198,9 @@ def recover_source_preserving_openings_shadow(source, *, revision_id, page_ids,
         source_visibility_producer=fork, revision_id=published.revision.revision_id,
         page_ids=page_ids, include_unmeasured_ink_closed_flanks_shadow=True,
         source_revision_scope_shadow=True,
-        **({"source_fragment_roles_shadow": True} if source_fragment_roles_shadow else {}))
+        **({"source_fragment_roles_shadow": True} if source_fragment_roles_shadow else {}),
+        **({"flank_snap_end_tolerance_shadow": True} if flank_snap_end_tolerance_shadow else {}),
+        **({"flank_source_straight_shadow": True} if flank_source_straight_shadow else {}))
     candidate_voids = compose_live_physical_opening_voids(
         source_visibility_producer=fork, wall_opening_composition=candidate)
     candidate_receipt = _freeze(_retention(candidate, candidate_voids, verify_customer_rows=True))
@@ -230,7 +234,9 @@ def recover_source_preserving_openings_shadow(source, *, revision_id, page_ids,
             published.revision.revision_id).snapshot.snapshot_id,
         "policies": {"exact_nomination_shadow": exact_nomination_shadow,
                      "source_fragment_roles_shadow": source_fragment_roles_shadow,
-                     "include_revision_ancestry_shadow":include_revision_ancestry_shadow},
+                     "include_revision_ancestry_shadow":include_revision_ancestry_shadow,
+                     "flank_snap_end_tolerance_shadow":flank_snap_end_tolerance_shadow,
+                     "flank_source_straight_shadow":flank_source_straight_shadow},
         "page_ids":page_ids,
         "original_issuer_body_unchanged_during_fork": True,
         "historical_archive_authenticated": False,
@@ -253,14 +259,16 @@ def recover_source_preserving_openings_shadow(source, *, revision_id, page_ids,
 
 def recover_source_preserving_openings_pages_shadow(source,*,revision_id,page_ids,
         exact_nomination_shadow=False,source_fragment_roles_shadow=False,
-        include_revision_ancestry_shadow=False):
+        include_revision_ancestry_shadow=False, flank_snap_end_tolerance_shadow=False,
+        flank_source_straight_shadow=False):
     """Preserve the multi-page original; isolate each new page hypothesis.
 
     Page reports deliberately retain separate snapshots/seals. They are not a
     new cross-page opening universe or an aggregate signed customer output.
     """
     _validate_recovery_request(source, revision_id, page_ids, exact_nomination_shadow,
-        source_fragment_roles_shadow, include_revision_ancestry_shadow)
+        source_fragment_roles_shadow, include_revision_ancestry_shadow,
+        flank_snap_end_tolerance_shadow, flank_source_straight_shadow)
     page_ids=tuple(sorted(page_ids,key=int))
     original=compose_live_wall_opening_authority(source_visibility_producer=source,
         revision_id=revision_id,page_ids=page_ids,source_revision_scope_shadow=True)
@@ -276,7 +284,9 @@ def recover_source_preserving_openings_pages_shadow(source,*,revision_id,page_id
             revision_id=replay.revision.revision_id,page_ids=(page,),
             exact_nomination_shadow=exact_nomination_shadow,
             source_fragment_roles_shadow=source_fragment_roles_shadow,
-            include_revision_ancestry_shadow=include_revision_ancestry_shadow))
+            include_revision_ancestry_shadow=include_revision_ancestry_shadow,
+            flank_snap_end_tolerance_shadow=flank_snap_end_tolerance_shadow,
+            flank_source_straight_shadow=flank_source_straight_shadow))
     if (_freeze(_retention(original,voids,verify_customer_rows=True))!=receipt
             or source.published_snapshot_for_revision(revision_id) is not published):
         raise RuntimeError("page-isolated hypotheses rewrote multi-page original issuer")
@@ -296,6 +306,10 @@ def main():
     parser.add_argument("--page", required=True, type=int, action="append")
     parser.add_argument("--exact-nomination", action="store_true")
     parser.add_argument("--source-fragment-roles", action="store_true")
+    parser.add_argument("--flank-snap-end-tolerance", action="store_true",
+        help="Use existing source flank endpoint tolerance only in isolated alternate capture")
+    parser.add_argument("--flank-source-straight", action="store_true",
+        help="Use independently authenticated straight primitive ancestry only in alternate capture")
     parser.add_argument("--include-revision-ancestry", action="store_true",
         help="Replay original revision ancestry when present; missing derivation parents remain unresolved")
     parser.add_argument("--output", required=True, type=Path)
@@ -316,7 +330,9 @@ def main():
         revision_id=published.revision.revision_id, page_ids=tuple(str(p) for p in args.page),
         exact_nomination_shadow=args.exact_nomination,
         source_fragment_roles_shadow=args.source_fragment_roles,
-        include_revision_ancestry_shadow=args.include_revision_ancestry)
+        include_revision_ancestry_shadow=args.include_revision_ancestry,
+        flank_snap_end_tolerance_shadow=args.flank_snap_end_tolerance,
+        flank_source_straight_shadow=args.flank_source_straight)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, sort_keys=True, indent=2, allow_nan=False)+"\n")
     print(json.dumps({"original_issuer_preserved":True,"page_count":len(args.page),

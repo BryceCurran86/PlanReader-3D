@@ -201,6 +201,7 @@ def test_registered_one_ended_g17_source_parent_reauthenticates_and_routes_only_
         capture.ORIGINAL_G17_JAMB_PARTIAL_IDENTITY_VERSION,
         capture.ORIGINAL_G17_EXACT_ONE_END_IDENTITY_VERSION,
         capture.ORIGINAL_G17_EXACT_PARTIAL_IDENTITY_VERSION,
+        capture.ORIGINAL_G17_CORE_STRIP_IDENTITY_VERSION,
     ))
     source = SourceVisibilityProducer(producer_method="original-one-ended-parent-test", producer_version="1")
     selected = source.ingest_native_pdf_bytes(document_id="one-ended-parent",
@@ -253,3 +254,85 @@ def test_registered_one_ended_g17_source_parent_reauthenticates_and_routes_only_
         replace(reissued, source_primitive_ref=new_ref.replace(new_version, "foreign_g17_v1")))
     assert not _raster_segment_receipt_matches_parent(
         replace(receipt, dpi=144), reissued)
+
+
+def test_finished_face_pairs_keep_original_sides_without_inventing_end_caps():
+    source, full = _images()
+    source[45:70, 110:120] = 0  # T junction, no light boundary on one side here
+    full = source.copy()
+    pairs = capture.detect_unchanged_raster_finished_face_pairs(_png(source), _png(full), dpi=144)
+    horizontal = [p for p in pairs if p.orientation == "horizontal"]
+    assert [p.pixel_cell_bounds for p in horizontal] == [(30, 70, 110, 80), (120, 70, 210, 80)]
+    assert horizontal[0].face_segments_pdf_pts == ((15.0, 35.0, 55.0, 35.0), (15.0, 40.0, 55.0, 40.0))
+    assert all(not p.commercial_quantity_authority and len(p.face_segments_pdf_pts) == 2 for p in pairs)
+
+
+def test_finished_face_pairs_split_at_changed_core_or_adjacent_clear_pixel():
+    source, full = _images()
+    full[74, 100] = (0, 0, 255)
+    full[69, 140] = 0
+    pairs = capture.detect_unchanged_raster_finished_face_pairs(_png(source), _png(full), dpi=144)
+    assert [p.pixel_cell_bounds for p in pairs if p.orientation == "horizontal"] == [
+        (30, 70, 100, 80), (101, 70, 140, 80), (141, 70, 210, 80),
+    ]
+
+
+def test_finished_face_pairs_ignore_green_paint_and_thin_lines():
+    source = np.full((160, 240, 3), 255, dtype=np.uint8)
+    source[40:50, 30:210] = (0, 100, 0)
+    source[70:71, 30:210] = 0
+    assert capture.detect_unchanged_raster_finished_face_pairs(_png(source), _png(source), dpi=144) == ()
+
+
+def test_finished_face_pairs_rotate_without_geometric_extension():
+    source, full = _images()
+    rotated = np.rot90(source).copy()
+    pairs = capture.detect_unchanged_raster_finished_face_pairs(_png(rotated), _png(rotated), dpi=144)
+    assert [p.pixel_cell_bounds for p in pairs] == [(70, 30, 80, 210)]
+    assert pairs[0].orientation == "vertical"
+
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_original_jamb_core_strip_recovers_only_continuous_unchanged_paint(reverse):
+    image = np.full((100, 100, 3), 255, dtype=np.uint8)
+    image[20:45, 40:52] = 0
+    # Edge pixel fails the full-core scan near the cap; the centre strip
+    # remains continuous. Width and length are measured from real cells.
+    bad_row = 22 if reverse else 42
+    image[bad_row, 50] = 255
+    full = image.copy()
+    jambs = (('vertical', (40*0.24,20*0.24,51*0.24,44*0.24), (20 if reverse else 44)*0.24),)
+    kwargs=dict(dpi=300, original_source_jambs=jambs)
+    assert capture.detect_original_jamb_anchored_ink_segments(_png(image),_png(full),**kwargs)==()
+    segment,=capture.detect_original_jamb_anchored_ink_segments(_png(image),_png(full),core_strip_recovery_only=True,**kwargs)
+    assert segment.pixel_support_bounds==(41,20,49,44)
+    assert segment.geometry_pt==(10.8,4.8,10.8,10.56)
+    full[bad_row,45]=(0,0,100)
+    assert capture.detect_original_jamb_anchored_ink_segments(_png(image),_png(full),core_strip_recovery_only=True,**kwargs)==()
+    full=image.copy()
+    image[bad_row,41]=full[bad_row,41]=255
+    assert capture.detect_original_jamb_anchored_ink_segments(_png(image),_png(full),core_strip_recovery_only=True,**kwargs)==()
+    image[bad_row,41:51]=0
+    full=image.copy()
+    assert capture.detect_original_jamb_anchored_ink_segments(_png(image),_png(full),**kwargs)
+    assert capture.detect_original_jamb_anchored_ink_segments(_png(image),_png(full),core_strip_recovery_only=True,**kwargs)==()
+
+
+
+def test_cross_render_shared_paint_requires_entire_original_span_and_unchanged_ink():
+    image=np.full((160,240,3),255,dtype=np.uint8)
+    image[70:80,30:210]=0
+    # Fine original at 144dpi; coarse at 72dpi. Both centre lines must
+    # have the same full extent to within their combined half-cell error.
+    fine=(15.,37.5,104.5,37.5)
+    coarse=(15.,37.,104.,37.)
+    assert capture.cross_render_lines_share_exact_painted_span(fine,coarse,_png(image),_png(image),dpi=144,ordinary_dpi=72)
+    assert capture.cross_render_lines_share_exact_painted_span(fine,coarse[2:]+coarse[:2],_png(image),_png(image),dpi=144,ordinary_dpi=72)
+    assert not capture.cross_render_lines_share_exact_painted_span(fine,(17.,37.,104.,37.),_png(image),_png(image),dpi=144,ordinary_dpi=72)
+    altered=image.copy();altered[74,100]=255
+    assert not capture.cross_render_lines_share_exact_painted_span(fine,coarse,_png(image),_png(altered),dpi=144,ordinary_dpi=72)
+    altered=image.copy();altered[74,100]=(0,100,0)
+    assert not capture.cross_render_lines_share_exact_painted_span(fine,coarse,_png(altered),_png(altered),dpi=144,ordinary_dpi=72)
+    rotated=np.rot90(image).copy()
+    assert capture.cross_render_lines_share_exact_painted_span((37.5,15.,37.5,104.5),(37.,15.,37.,104.),_png(image.transpose(1,0,2).copy()),_png(image.transpose(1,0,2).copy()),dpi=144,ordinary_dpi=72)

@@ -305,6 +305,7 @@ class _WholeWallFrame:
     candidate_ids: tuple[str, ...]
     source_observation_ids: tuple[str, ...]
     skipped_motif_wall_ids: tuple[str, ...] = ()
+    skipped_native_overlay_wall_ids: tuple[str, ...] = ()
 
 
 def _blocked(
@@ -358,6 +359,8 @@ class OpeningHostFrameProducer:
         ] = None,
         raster_split_frame_shadow: bool = False,
         source_fragment_roles_shadow: bool = False,
+        flank_snap_end_tolerance_shadow: bool = False,
+        flank_source_straight_shadow: bool = False,
         raster_structural_rival_shadow: bool = False,
         _seal: object = None,
     ) -> None:
@@ -382,6 +385,14 @@ class OpeningHostFrameProducer:
             raise TypeError("source_fragment_roles_shadow must be a bool")
         if type(raster_structural_rival_shadow) is not bool:
             raise TypeError("raster_structural_rival_shadow must be a bool")
+        for policy_name, policy_value in (
+            ("flank_snap_end_tolerance_shadow", flank_snap_end_tolerance_shadow),
+            ("flank_source_straight_shadow", flank_source_straight_shadow),
+        ):
+            if type(policy_value) is not bool:
+                raise TypeError(f"{policy_name} must be a bool")
+        if (flank_snap_end_tolerance_shadow or flank_source_straight_shadow) and supplemental_wall_candidate_authority is None:
+            raise ValueError("flank recovery requires a supplemental source authority")
         if source_fragment_roles_shadow and supplemental_wall_candidate_authority is None:
             raise ValueError("source fragment roles require a supplemental source authority")
         self._opening = physical_opening_authority
@@ -391,6 +402,8 @@ class OpeningHostFrameProducer:
         # Opt-in diagnostic ONLY: never enabled in the default composition.
         self._raster_split_frame_shadow = raster_split_frame_shadow
         self._source_fragment_roles_shadow = source_fragment_roles_shadow
+        self._flank_snap_end_tolerance_shadow = flank_snap_end_tolerance_shadow
+        self._flank_source_straight_shadow = flank_source_straight_shadow
         # Report only: off-centre fragments proven to be solid wall ink. No decision ever reads this.
         self._raster_structural_rival_shadow = raster_structural_rival_shadow
         self._structural_rival_records: dict[tuple[str, str, str], dict] = {}
@@ -412,6 +425,8 @@ class OpeningHostFrameProducer:
         ] = None,
         raster_split_frame_shadow: bool = False,
         source_fragment_roles_shadow: bool = False,
+        flank_snap_end_tolerance_shadow: bool = False,
+        flank_source_straight_shadow: bool = False,
         raster_structural_rival_shadow: bool = False,
     ) -> "OpeningHostFrameProducer":
         return cls(
@@ -421,6 +436,8 @@ class OpeningHostFrameProducer:
             supplemental_wall_candidate_authority=supplemental_wall_candidate_authority,
             raster_split_frame_shadow=raster_split_frame_shadow,
             source_fragment_roles_shadow=source_fragment_roles_shadow,
+            flank_snap_end_tolerance_shadow=flank_snap_end_tolerance_shadow,
+            flank_source_straight_shadow=flank_source_straight_shadow,
             raster_structural_rival_shadow=raster_structural_rival_shadow,
             _seal=_PRODUCER_SEAL,
         )
@@ -675,6 +692,8 @@ class OpeningHostFrameProducer:
                     wall_scope.source_observation_ids,
                     supplemental.source_observation_ids,
                     source_fragment_roles_shadow=self._source_fragment_roles_shadow,
+                    flank_snap_end_tolerance_shadow=self._flank_snap_end_tolerance_shadow,
+                    flank_source_straight_shadow=self._flank_source_straight_shadow,
                 )
                 if (
                     mixed.status is EvidenceResolutionStatus.CORROBORATED
@@ -851,14 +870,10 @@ class OpeningHostFrameProducer:
             return fail("opening_host_frame_selected_opening_not_discovered")
         return tuple(contexts)
 
-    def _raster_component_source_faces(self, contexts, normal):
-        """Re-prove one constant solid-wall band from every connected edge.
-
-        The aperture bbox is not a whole-wall thickness witness. Only exact
-        agreement of all independently owned flank faces may replace it.
-        A thickness step, competing endcap or missing receipt stays unknown.
-        """
-        offsets = []
+    def _raster_component_source_face_profiles(self, contexts, normal):
+        """Independently authenticate each solid flank in the selected frame basis."""
+        from pb_raster_frame_flank_evidence import flank_profiles
+        profiles = []
         visibility = self._opening.source_visibility_authority()
         for context in contexts:
             opening = context.opening
@@ -875,19 +890,135 @@ class OpeningHostFrameProducer:
                 if (result.status is not EvidenceResolutionStatus.CORROBORATED
                         or observation is None
                         or observation.page_id != opening.page_id):
-                    return None
+                    return ()
                 support.append(observation)
             flanks = host_geometry._raster_source_band_flanks(support, context.geometry)
-            if flanks is None:
-                return None
-            center = _dot(context.geometry.origin, normal)
-            # Use the frame payload's existing coordinate precision. Distinct
-            # pairs must not be elected by discovery order within a tolerance.
-            offsets.extend((round(center + flank[2], 9), round(center + flank[3], 9))
-                for flank in flanks.values())
-        if not offsets or len(set(offsets)) != 1:
-            return None
-        return offsets[0]
+            local = flank_profiles(flanks, context.geometry, normal) if flanks is not None else ()
+            if not local:
+                return ()
+            profiles.extend((opening.record_id, *item) for item in local)
+        return tuple(sorted(profiles))
+
+    def _raster_component_source_faces(self, contexts, normal):
+        """A rectangular whole-wall frame requires one exact constant band."""
+        profiles = self._raster_component_source_face_profiles(contexts, normal)
+        faces = {profile[4] for profile in profiles}
+        return next(iter(faces)) if len(faces) == 1 else None
+
+    def _remote_native_overlay_opposition(self, *, record, opening, geometry,
+            wall_scope, host_interval, half_band):
+        """Prove an unrecorded remote rival is a native-only chromatic overlay.
+
+        This opt-in raster-frame test never declares a physical wall DISTINCT.
+        Require a single completely owned native stroke, an authenticated tiled
+        raster source, and no continuous neutral structural run in its original
+        image strip. A mixed/vector source or ambiguous paint remains a rival.
+        """
+        from pb_raster_frame_flank_evidence import remote_overlay_without_aligned_paint
+        from pb_source_visibility_authority import SourceVisibilityProducer
+        from pb_new_source_modality_router import classify_source_page_modality
+        from shapely.geometry import box
+        from shapely.ops import unary_union
+        import fitz
+        source = getattr(self._opening, "_source_visibility_producer", None)
+        if type(source) is not SourceVisibilityProducer or not source._exact_g17_nomination_shadow:
+            return ()
+        identity = record.physical_identity
+        ids = tuple(identity.source_primitive_ids)
+        if (not identity.usable or record.wall_candidate.is_curved or len(ids) != 1
+                or str(ids[0]).startswith("raster_segment:")):
+            return ()
+        fragments = record.source_edge_fragments
+        if not fragments or set(f.edge_id for f in fragments) != set(identity.edge_ids):
+            return ()
+        if any(tuple(f.source_primitive_ids) != ids for f in fragments):
+            return ()
+        visibility = self._opening.source_visibility_authority()
+        observations = []
+        store = source._producer._store
+        expected_ref = "visible:segment:" + str(ids[0])
+        for oid in wall_scope.source_observation_ids:
+            # Raw records are addressing hints only. Authenticate the named
+            # candidate below; never infer an exclusion from a lookup miss.
+            key = (opening.snapshot_id, oid)
+            hint = store.observations.get(key)
+            if hint is None:
+                # Native visibility can be a lazy alias of a stored segment.
+                # Follow the producer's receipt for addressing, not proof.
+                parent_id = visibility._visibility_receipts.get(key)
+                parent = store.observations.get((opening.snapshot_id, parent_id)) if parent_id else None
+                if parent is None or "visible:" + str(parent.source_primitive_ref) != expected_ref:
+                    continue
+            elif hint.source_primitive_ref != expected_ref:
+                continue
+            selector = ObservationSelector(opening.document_id, opening.revision_id,
+                opening.source_sha256, opening.snapshot_id, oid)
+            result = visibility.resolve_visible(selector)
+            obs = result.observation
+            if (result.status is EvidenceResolutionStatus.CORROBORATED and obs is not None
+                    and obs.page_id == opening.page_id
+                    and obs.source_primitive_ref == "visible:segment:" + str(ids[0])):
+                observations.append(selector)
+        if len(observations) != 1:
+            return ()
+        selector = observations[0]
+        facts = source.native_paint_facts(selector, observation_ids=(selector.observation_id,))
+        if len(facts) != 1:
+            return ()
+        fact = facts[0]
+        color = fact.stroke_color
+        if (fact.source_primitive_id != ids[0] or fact.paint_type != "s"
+                or fact.fill is not None or fact.stroke_opacity != 1.0
+                or color is None or len(color) != 3 or max(color)-min(color) < .5):
+            return ()
+        line = fact.geometry
+        data = host_geometry._source_line_axis_data(line, geometry)
+        if data is None:
+            return ()
+        offset = data[2]
+        intervals = []
+        for fragment in fragments:
+            piece = host_geometry._source_line_axis_data(fragment.geometry, geometry)
+            if (piece is None or abs(piece[2]-offset) > _COORD_TOL
+                    or piece[0] < data[0]-_COORD_TOL or piece[1] > data[1]+_COORD_TOL):
+                return ()
+            intervals.append(piece[:2])
+        cursor=data[0]
+        for lo,hi in sorted(intervals):
+            if lo > cursor+_COORD_TOL:
+                return ()
+            cursor=max(cursor,hi)
+        if abs(cursor-data[1]) > _COORD_TOL:
+            return ()
+        payload=source._producer._store.source_bytes_by_revision.get(opening.revision_id)
+        if not payload or not source._producer._store.source_bytes_match_revision(
+                opening.revision_id,payload,opening.source_sha256):
+            return ()
+        with fitz.open(stream=payload,filetype="pdf") as pdf:
+            page=pdf[int(opening.page_id)-1]
+            modality=classify_source_page_modality(page)
+            if modality.route != "tiled_raster_underlay" or page.rotation != 0:
+                return ()
+            tiles=[box(*row["bbox"]) for row in page.get_image_info(xrefs=True)
+                   if row.get("xref") in modality.raster_unique_xrefs]
+            if not tiles:
+                return ()
+            x0,y0,x1,y1=line
+            margin=half_band+72.0/RASTER_OPENING_PRIMITIVE_RENDER_DPI
+            if not unary_union(tiles).covers(box(min(x0,x1)-margin,min(y0,y1)-margin,
+                                               max(x0,x1)+margin,max(y0,y1)+margin)):
+                return ()
+        image,full=source._original_g17_render_pair_shadow(
+            document_id=opening.document_id,revision_id=opening.revision_id,
+            source_sha256=opening.source_sha256,snapshot_id=opening.snapshot_id,
+            page_id=str(opening.page_id),dpi=RASTER_OPENING_PRIMITIVE_RENDER_DPI)
+        if image[1]!=full[1] or image[2]!=full[2] or image[2].rotation!=0:
+            return ()
+        if not remote_overlay_without_aligned_paint(line,image[0],
+                dpi=RASTER_OPENING_PRIMITIVE_RENDER_DPI,host_interval=host_interval,
+                axis=geometry.axis,normal=geometry.normal,half_band=half_band):
+            return ()
+        return (selector.observation_id,)
 
     @staticmethod
     def _selected_component(contexts: tuple[_ScopeBinding, ...], selected_binding):
@@ -1283,6 +1414,12 @@ class OpeningHostFrameProducer:
             if self._source_fragment_roles_shadow:
                 face_offsets = self._raster_component_source_faces(component_contexts, normal)
                 if face_offsets is None:
+                    # Preserve independent local flank faces for a piecewise
+                    # wall consumer. A scalar whole-wall frame must abstain.
+                    if failure_reasons is not None:
+                        for oid,role,lo,hi,faces,edge in self._raster_component_source_face_profiles(component_contexts,normal):
+                            failure_reasons.append(
+                                f"opening_host_frame_source_flank_band:{oid}:{role}:{lo:.9f}:{hi:.9f}:{faces[0]:.9f}:{faces[1]:.9f}:{edge:.9f}")
                     return fail("opening_host_frame_raster_source_faces_inconsistent")
                 wall_thickness = face_offsets[1] - face_offsets[0]
             elif any(
@@ -1313,6 +1450,7 @@ class OpeningHostFrameProducer:
         if self._raster_split_frame_shadow and raster_component:
             motif_ids = repeated_raster_drafting_motif_wall_ids(wall_scope.records)
         skipped_motif_wall_ids: list[str] = []
+        skipped_native_overlay_wall_ids: list[str] = []
         unproven_pairs: set[tuple[str, str]] = set()
         structural_bands = None  # read only when the report-only structural rival proof is on
         for record in wall_scope.records:
@@ -1351,6 +1489,21 @@ class OpeningHostFrameProducer:
                             "shadow_error": type(exc).__name__,
                         }
                 continue
+            # In an explicitly enabled raster recovery scope, an unrecorded
+            # remote native-only overlay can be opposed by original source
+            # evidence. Never override a recorded SAME or AMBIGUOUS relation.
+            if (raster_component and self._source_fragment_roles_shadow
+                    and all(pair_lookup.get(tuple(sorted((wall_id,member_id)))) in
+                        (None,PhysicalEquivalenceClass.DISTINCT_PHYSICAL_WALLS)
+                        for member_id in component_ids)
+                    and not any(wall_id in group for group in wall_scope.equivalence.equivalence_groups)):
+                proof=self._remote_native_overlay_opposition(record=record,opening=opening,
+                    geometry=geometry,wall_scope=wall_scope,
+                    host_interval=(min(axis_values),max(axis_values)),half_band=wall_thickness/2)
+                if proof:
+                    projection_observation_ids.update(proof)
+                    skipped_native_overlay_wall_ids.append(wall_id)
+                    continue
             # This is an aligned candidate on one of the selected wall faces.
             # It may be excluded only by positive DISTINCT proof against every
             # authenticated component member.  Missing/SAME/AMBIGUOUS evidence
@@ -1462,6 +1615,7 @@ class OpeningHostFrameProducer:
             candidate_ids=component_ids,
             source_observation_ids=source_observation_ids,
             skipped_motif_wall_ids=tuple(sorted(dict.fromkeys(skipped_motif_wall_ids))),
+            skipped_native_overlay_wall_ids=tuple(sorted(set(skipped_native_overlay_wall_ids))),
         )
 
     def publish(
@@ -1639,6 +1793,9 @@ class OpeningHostFrameProducer:
                     for wall_id in frame.skipped_motif_wall_ids
                 ),
             )
+        if frame.skipped_native_overlay_wall_ids:
+            reason_codes=(*reason_codes,*(f"opening_host_frame_original_native_overlay_opposed:{wid}"
+                for wid in frame.skipped_native_overlay_wall_ids))
         result = OpeningHostFrameResult(
             status=EvidenceResolutionStatus.CORROBORATED,
             reason_codes=reason_codes,
@@ -1724,7 +1881,9 @@ class OpeningHostFrameProducer:
                 proof = host_geometry._resolve_opening_local_mixed_scope_source_band(
                     self._opening, opening, geometry, ordinary.records, supplemental.records,
                     ordinary.source_observation_ids, supplemental.source_observation_ids,
-                    source_fragment_roles_shadow=source_fragment_roles_shadow)
+                    source_fragment_roles_shadow=source_fragment_roles_shadow,
+                    flank_snap_end_tolerance_shadow=self._flank_snap_end_tolerance_shadow,
+                    flank_source_straight_shadow=self._flank_source_straight_shadow)
         if (proof.status is not EvidenceResolutionStatus.CORROBORATED or len(proof.bands) != 1
                 or proof.bands[0].member_ids != tuple(sorted(binding.member_wall_candidate_ids))):
             return _blocked(EvidenceResolutionStatus.ABSTAINED,

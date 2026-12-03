@@ -4090,6 +4090,134 @@ def _resolve_raster_source_band_host_from_records(
 
 
 
+def _cross_render_flank_equivalence(
+    authority, opening_record, opening, records, equivalence, source_ids, source_lines,
+):
+    """Resolve only exact, common-source painted flank aliases in a local scope.
+
+    This producer-only alternate policy never edits ordinary W4 equivalence.
+    Distinct relations, group contradictions, different source spans, missing
+    receipts, partial chains and a single changed pixel remain blockers.
+    """
+    from collections import Counter
+    import hashlib
+    from pb_source_visibility_authority import (
+        SourceVisibilityProducer, RASTER_VISIBLE_SEGMENT_IDENTITY_VERSION,
+    )
+    from pb_raster_unchanged_band_segments import (
+        ORIGINAL_G17_EXACT_ONE_END_IDENTITY_VERSION,
+        cross_render_lines_share_exact_painted_span,
+    )
+    from pb_physical_wall_candidate_authority import _apply_trusted_relation_overrides
+    producer = getattr(authority, '_source_visibility_producer', None)
+    if type(producer) is not SourceVisibilityProducer or not producer._exact_g17_nomination_shadow:
+        return equivalence
+    visibility=authority.source_visibility_authority()
+    if type(visibility) is not SourceVisibilityAuthority:
+        return equivalence
+    by_id={r.wall_candidate_id:r for r in records}
+    if len(by_id)!=len(records):
+        return equivalence
+    unsafe=_unsafe_original_lineage_group_members(equivalence)
+    grouped={wid for group in equivalence.equivalence_groups for wid in group}
+    counts=Counter(str(p) for r in records for p in r.physical_identity.source_primitive_ids)
+    pair_counts=Counter(tuple(sorted((a,b))) for a,b,_ in equivalence.pair_classifications)
+    candidates=[]
+    for left,right,relation in equivalence.pair_classifications:
+        if (relation!=PhysicalEquivalenceClass.AMBIGUOUS_PHYSICAL_EQUIVALENCE.value
+                or pair_counts[tuple(sorted((left,right)))]!=1
+                or {left,right}&(unsafe|grouped)):
+            continue
+        pair=[by_id.get(left),by_id.get(right)]
+        if any(r is None or not r.physical_identity.usable or r.wall_candidate.is_curved
+               or len(r.physical_identity.source_primitive_ids)!=1 for r in pair):
+            continue
+        if (pair[0].physical_identity.viewport_id!=pair[1].physical_identity.viewport_id
+                or pair[0].physical_identity.level_id!=pair[1].physical_identity.level_id):
+            continue
+        ids=[str(r.physical_identity.source_primitive_ids[0]) for r in pair]
+        if any(counts[p]!=1 or p not in source_lines for p in ids):
+            continue
+        parts=[p.split(':') for p in ids]
+        if any(len(p)<4 or p[0]!='raster_segment' for p in parts):
+            continue
+        kinds=[p[2] for p in parts]
+        if set(kinds)!={RASTER_VISIBLE_SEGMENT_IDENTITY_VERSION,ORIGINAL_G17_EXACT_ONE_END_IDENTITY_VERSION}:
+            continue
+        fine=kinds.index(ORIGINAL_G17_EXACT_ONE_END_IDENTITY_VERSION)
+        # Complete unsnapped fragment coverage of the single original line.
+        # A subfragment or snapped chain extending beyond its parent is not
+        # an equivalent full-source span.
+        good=True
+        for r,p in zip(pair,ids):
+            raw=_source_line_axis_data(source_lines[p],opening)
+            path=_source_straight_axis_data(r,opening,source_lines)
+            if raw is None or path is None or any(abs(a-b)>_COORD_TOL for a,b in zip(raw[:2],path[:2])):
+                good=False;break
+            fragments=[]
+            for fragment in r.source_edge_fragments:
+                data=_source_line_axis_data(fragment.geometry,opening)
+                if tuple(fragment.source_primitive_ids)!=(p,) or data is None or abs(data[2]-raw[2])>_COORD_TOL:
+                    good=False;break
+                fragments.append(data[:2])
+            cursor=raw[0]
+            for lo,hi in sorted(fragments):
+                if lo<raw[0]-_COORD_TOL or hi>raw[1]+_COORD_TOL or lo>cursor+_COORD_TOL:
+                    good=False;break
+                cursor=max(cursor,hi)
+            if not fragments or abs(cursor-raw[1])>_COORD_TOL:
+                good=False
+            if not good:break
+        if good:
+            candidates.append((tuple(sorted((left,right))),ids[fine],ids[1-fine]))
+    if not candidates:
+        return equivalence
+    # Authenticate the actual G17 face/end receipts before considering a
+    # shared strip. The high-resolution line must span its entire solid flank.
+    support=[]
+    for oid in opening_record.source_observation_ids:
+        result=visibility.resolve_raster_opening_primitive(ObservationSelector(
+            document_id=opening_record.document_id,revision_id=opening_record.revision_id,
+            source_sha256=opening_record.source_sha256,snapshot_id=opening_record.snapshot_id,
+            observation_id=oid))
+        if result.status is not EvidenceResolutionStatus.CORROBORATED or result.observation is None:
+            return equivalence
+        support.append(result.observation)
+    flanks=_raster_source_band_flanks(support,opening)
+    if flanks is None:
+        return equivalence
+    try:
+        image,full=producer._original_g17_render_pair_shadow(
+            document_id=opening_record.document_id,revision_id=opening_record.revision_id,
+            source_sha256=opening_record.source_sha256,snapshot_id=opening_record.snapshot_id,
+            page_id=str(opening_record.page_id),dpi=RASTER_OPENING_PRIMITIVE_RENDER_DPI)
+    except (ValueError,RuntimeError):
+        return equivalence
+    if image[1]!=full[1] or image[2]!=full[2] or image[2].rotation!=0:
+        return equivalence
+    image_sha=hashlib.sha256(image[0]).hexdigest();full_sha=hashlib.sha256(full[0]).hexdigest()
+    # The high-DPI source ID encodes the original image and full render
+    # hashes. Authenticated raw source IDs, not caller coordinates, own spans.
+    overrides={}
+    for pair,fine,coarse in candidates:
+        parts=fine.split(':')
+        if len(parts)!=5 or parts[1]!=image_sha or parts[3]!=full_sha:
+            continue
+        a=_source_line_axis_data(source_lines[fine],opening)
+        b=_source_line_axis_data(source_lines[coarse],opening)
+        if a is None or b is None:
+            continue
+        if not any(abs(a[0]-lo)<=_COORD_TOL and abs(a[1]-hi)<=_COORD_TOL
+                   and cross_lo<a[2]<cross_hi and cross_lo<b[2]<cross_hi
+                   for lo,hi,cross_lo,cross_hi,_ in flanks.values()):
+            continue
+        if cross_render_lines_share_exact_painted_span(source_lines[fine],source_lines[coarse],
+                image[0],full[0],dpi=RASTER_OPENING_PRIMITIVE_RENDER_DPI,ordinary_dpi=RASTER_RENDER_DPI):
+            overrides[pair]=PhysicalEquivalenceClass.SAME_PHYSICAL_WALL
+    return _apply_trusted_relation_overrides(tuple(r.physical_identity for r in records),
+        equivalence,overrides)
+
+
 def _resolve_opening_local_mixed_scope_source_band(
     authority: PhysicalOpeningAuthority,
     opening_record: PhysicalOpeningExistenceRecord,
@@ -4183,6 +4311,12 @@ def _resolve_opening_local_mixed_scope_source_band(
     equivalence = resolve_physical_wall_equivalence(
         tuple(record.physical_identity for record in local),
     )
+    if flank_source_straight_shadow:
+        equivalence = _cross_render_flank_equivalence(
+            authority, opening_record, opening, local, equivalence,
+            tuple(sorted(set(ordinary_source_observation_ids)|set(supplemental_source_observation_ids))),
+            source_lines,
+        )
     resolution = _resolve_raster_source_band_host(
         authority, opening_record, local, opening, equivalence,
         tuple(sorted(set(ordinary_source_observation_ids)

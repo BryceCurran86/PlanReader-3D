@@ -167,3 +167,18 @@ def test_finish_line_outside_owned_viewport_is_ignored() -> None:
         page_no=1,
     )
     assert atoms == ()
+
+
+def test_equal_finishes_on_one_native_line_keep_distinct_source_receipts():
+    producer, published = _ingest(
+        _pdf_bytes(first="CEILING FINISH: PB; CEILING FINISH: PB")
+    )
+    atoms = collect_source_owned_ceiling_finish_candidates(
+        source_visibility_producer=producer,
+        context=_context(published), viewport=_viewport(published), page_no=1,
+    )
+    assert len(atoms) == 2
+    left, right = sorted(atoms, key=lambda atom: atom.bbox[0])
+    assert left.bbox[2] < right.bbox[0]
+    assert left.metadata["finish_descriptor"] == right.metadata["finish_descriptor"] == "pb"
+    assert set(left.metadata["source_text_observation_ids"]).isdisjoint(right.metadata["source_text_observation_ids"])

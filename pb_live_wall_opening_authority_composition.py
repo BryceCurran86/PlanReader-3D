@@ -570,6 +570,8 @@ def compose_live_wall_opening_authority(
         **({"supplemental_wall_candidate_authority": supplemental_wall_authority}
            if include_unmeasured_ink_closed_flanks_shadow else {}),
         **({"source_fragment_roles_shadow": True, "raster_split_frame_shadow": True} if source_fragment_roles_shadow else {}),
+        **({"flank_snap_end_tolerance_shadow": True} if flank_snap_end_tolerance_shadow else {}),
+        **({"flank_source_straight_shadow": True} if flank_source_straight_shadow else {}),
     )
     host_frame_traces: list[LiveOpeningHostFrameTrace] = []
     host_frame_selectors: dict[str, OpeningHostFrameSelector] = {}
