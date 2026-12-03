@@ -55,7 +55,7 @@ export function createDraftEditHandles(advanced=false){
  const rotationGeometry=new THREE.TorusGeometry(RADIUS*.72,RADIUS*.18,8,32);rotationGeometry.rotateX(Math.PI/2);
  const materials=[0x16ad83,0x3b82f6,0x3b82f6,0xe58b29].map(color=>new THREE.MeshBasicMaterial({color,depthTest:false,depthWrite:false}));
  const meshes=Array.from({length:advanced?8:5},(_,i)=>{
-  const mesh=new THREE.Mesh(geometry,materials[i===0?0:1]);
+  const mesh=new THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>(geometry,materials[i===0?0:1]);
   mesh.renderOrder=20;mesh.visible=false;group.add(mesh);return mesh;
  });
  const tags=advanced&&typeof document!=="undefined"?["MOVE","STRETCH","HEIGHT","ROTATE","WIDTH","DEPTH"].map((label,i)=>createEditTag(label,[0xe58b29,0x3b82f6,0x16ad83,0x9363c5,0x3b82f6,0x3b82f6][i])):[];
