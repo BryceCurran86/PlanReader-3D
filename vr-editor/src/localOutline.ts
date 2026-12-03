@@ -1,4 +1,5 @@
 /** Editable closed local wall rings only; never infer an authoritative source footprint. */
+import {profileDetails,wallAssembly} from "./wallProfiles.ts";
 import type { PlanPoint, PlacedWall } from "./buildPlacement.ts";
 export type OutlineEdit =
  | {kind:"move-point";index:number;point:PlanPoint}
@@ -76,17 +77,133 @@ export function editLocalOutline(walls:readonly PlacedWall[],edit:OutlineEdit):P
   const b=point([points[j][0]+edit.delta[0],points[j][1]+edit.delta[1]]);
   if(!a||!b)return null;points[i]=a;points[j]=b;
  }else if(edit.kind==="insert-point"){
-  if(n>=25||edges[i].wall.openings.length||!edit.newId||walls.some(w=>w.proposalId===edit.newId))return null;
+  if(n>=25||!edit.newId||walls.some(w=>w.proposalId===edit.newId))return null;
   const p=point(edit.point);if(!p)return null;
-  points.splice(i+1,0,p);edges.splice(i+1,0,{wall:{...edges[i].wall,proposalId:edit.newId,openings:[]},reversed:edges[i].reversed});
+  const edge=edges[i],w=edge.wall;
+  // Use the new corner's projection on the old run to assign each intact
+  // aperture to a segment, then transport its centre along that segment.
+  if(w.openings.length){
+   const len=distance(w.start,w.end);
+   const split=((p[0]-w.start[0])*(w.end[0]-w.start[0])+(p[1]-w.start[1])*(w.end[1]-w.start[1]))/len;
+   if(split<=EPS||split>=len-EPS)return null;
+   const joint:PlanPoint=[w.start[0]+(w.end[0]-w.start[0])*split/len,w.start[1]+(w.end[1]-w.start[1])*split/len];
+   if(w.openings.some(o=>o.offsetM<split-EPS&&o.offsetM+o.widthM>split+EPS))return null;
+   const left=w.openings.filter(o=>o.offsetM+o.widthM<=split+EPS);
+   const right=w.openings.filter(o=>o.offsetM>=split-EPS).map(o=>({...o,offsetM:Math.max(0,o.offsetM-split)}));
+   if(left.length+right.length!==w.openings.length)return null;
+   const first={...w,end:joint,openings:left},second={...w,start:joint,openings:right};
+   edges[i]={wall:edge.reversed?{...second,proposalId:w.proposalId}:first,reversed:edge.reversed};
+   edges.splice(i+1,0,{wall:{...(edge.reversed?first:second),proposalId:edit.newId},reversed:edge.reversed});
+  }else edges.splice(i+1,0,{wall:{...w,proposalId:edit.newId,openings:[]},reversed:edge.reversed});
+  points.splice(i+1,0,p);
  }else{
   if(n<=3)return null;
   const prev=(i+n-1)%n;
-  if(edges[prev].wall.openings.length||edges[i].wall.openings.length||edges[prev].wall.heightM!==edges[i].wall.heightM)return null;
+  const first=edges[prev],second=edges[i],a=first.wall,b=second.wall;
+  if(a.heightM!==b.heightM)return null;
+  const physicalAssembly=(edge:Edge)=>{
+   const assembly=wallAssembly(edge.wall.assembly);
+   return {...assembly,exteriorSide:edge.reversed?(assembly.exteriorSide==="left"?"right":"left"):assembly.exteriorSide};
+  };
+  if(JSON.stringify(physicalAssembly(first))!==JSON.stringify(physicalAssembly(second)))return null;
+  if(a.openings.length||b.openings.length){
+   const start=points[prev],joint=points[i],end=points[j];
+   const len=distance(start,end),firstLen=distance(start,joint),secondLen=distance(joint,end);
+   const oldRun=firstLen+secondLen;
+   if(len<.05||oldRun<.05)return null;
+   const directed=(edge:Edge,shift:number)=>edge.wall.openings.map(o=>({...o,offsetM:shift+(edge.reversed?distance(edge.wall.start,edge.wall.end)-o.offsetM-o.widthM:o.offsetM)}));
+   const openings=[...directed(first,0),...directed(second,firstLen)].map(o=>{
+    const offsetM=(o.offsetM+o.widthM/2)*len/oldRun-o.widthM/2;
+    return {...o,offsetM:first.reversed?len-offsetM-o.widthM:offsetM};
+   });
+   if(openings.some(o=>o.offsetM<-EPS||o.offsetM+o.widthM>len+EPS))return null;
+   if(new Set(openings.map(o=>o.openingId)).size!==openings.length)return null;
+   edges[prev]={...first,wall:{...a,start:first.reversed?end:start,end:first.reversed?start:end,openings}};
+  }
   points.splice(i,1);edges.splice(i,1);
  }
  if(outlineArea(points)===null)return null;
  const result=edges.map((edge,k)=>reshape(edge,points[k],points[(k+1)%points.length]));
  if(result.some(w=>!w))return null;
  return result as PlacedWall[];
+}
+
+/** Explicit exterior assemblies define the editable perimeter. Do not infer
+ * a boundary through internal partitions or silently substitute an open ring. */
+export function outlineBoundary(walls:readonly PlacedWall[]):PlacedWall[]{
+ const exterior=walls.filter(w=>profileDetails(w.assembly).role==="external");
+ return exterior.length?exterior:[...walls];
+}
+export function editConnectedOutline(walls:readonly PlacedWall[],edit:OutlineEdit):PlacedWall[]|null{
+ const boundary=outlineBoundary(walls),ring=localOutline(boundary);
+ if(!ring||walls.some(w=>w.scopeKey!==boundary[0].scopeKey||w.levelId!==boundary[0].levelId))return null;
+ const next=editLocalOutline(boundary,edit);
+ if(!next)return null;
+ const partitions=walls.filter(w=>!boundary.includes(w));
+ if(!partitions.length)return next;
+ // For topology changes, retain the existing partition endpoints only if
+ // their exact boundary attachment survives. A new corner may not cut across
+ // a partition or strand a junction. No inferred rehosting.
+ if(edit.kind==="insert-point"||edit.kind==="remove-point"){
+  const attached=(p:PlanPoint,edges:readonly PlacedWall[])=>edges.some(w=>on(w.start,w.end,p));
+  for(const w of partitions){
+   for(const p of [w.start,w.end])if(attached(p,boundary)!==attached(p,next))return null;
+   for(const e of next){
+    if(!intersects(w.start,w.end,e.start,e.end))continue;
+    const collinear=Math.abs(cross(e.start,e.end,w.start))<=EPS&&Math.abs(cross(e.start,e.end,w.end))<=EPS;
+    if(collinear||(!on(e.start,e.end,w.start)&&!on(e.start,e.end,w.end)))return null;
+   }
+  }
+  // A concave cut must not leave a freestanding partition outside the ring.
+  const polygon=localOutline(next);
+  if(!polygon)return null;
+  const inside=(p:PlanPoint)=>{
+   if(attached(p,next))return true;
+   let hit=false;
+   for(let i=0,j=polygon.points.length-1;i<polygon.points.length;j=i++){
+    const a=polygon.points[i],b=polygon.points[j];
+    if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])hit=!hit;
+   }
+   return hit;
+  };
+  if(partitions.some(w=>!inside(w.start)||!inside(w.end)||!inside([(w.start[0]+w.end[0])/2,(w.start[1]+w.end[1])/2])))return null;
+  return [...next,...partitions];
+ }
+ const byId=new Map(next.map(w=>[w.proposalId,w]));
+ const map=(p:PlanPoint):PlanPoint|null=>{
+  const candidates:PlanPoint[]=[];
+  for(const w of boundary){
+   if(!on(w.start,w.end,p))continue;
+   const n=byId.get(w.proposalId)!;
+   const dx=w.end[0]-w.start[0],dz=w.end[1]-w.start[1];
+   const t=((p[0]-w.start[0])*dx+(p[1]-w.start[1])*dz)/(dx*dx+dz*dz);
+   candidates.push([n.start[0]+t*(n.end[0]-n.start[0]),n.start[1]+t*(n.end[1]-n.start[1])]);
+  }
+  if(!candidates.length)return p;
+  return candidates.every(q=>same(q,candidates[0]))?candidates[0]:null;
+ };
+ const updated=new Map<string,PlacedWall>(next.map(w=>[w.proposalId,w]));
+ for(const w of partitions){
+  const a=map(w.start),b=map(w.end);
+  if(!a||!b)return null;
+  if(same(a,w.start)&&same(b,w.end)){updated.set(w.proposalId,w);continue;}
+  const replacement=reshape({wall:w,reversed:false},a,b);
+  if(!replacement)return null;
+  updated.set(w.proposalId,replacement);
+ }
+ // Preserve exact old junctions, forbid new intersections and collinear overlap.
+ const relation=(a:PlacedWall,b:PlacedWall)=>{
+  const ends=[on(b.start,b.end,a.start),on(b.start,b.end,a.end),on(a.start,a.end,b.start),on(a.start,a.end,b.end)];
+  const collinear=Math.abs(cross(a.start,a.end,b.start))<=EPS&&Math.abs(cross(a.start,a.end,b.end))<=EPS;
+  const overlap=collinear&&ends.filter(Boolean).length>2;
+  return {ends,overlap,hit:intersects(a.start,a.end,b.start,b.end)};
+ };
+ for(let i=0;i<walls.length;i++)for(let j=i+1;j<walls.length;j++){
+  const a=walls[i],b=walls[j],na=updated.get(a.proposalId)!,nb=updated.get(b.proposalId)!;
+  if(na===a&&nb===b)continue;
+  const old=relation(a,b),fresh=relation(na,nb);
+  if(fresh.overlap||old.hit!==fresh.hit||old.ends.some((v,k)=>v!==fresh.ends[k]))return null;
+  if(fresh.hit&&!fresh.ends.some(Boolean))return null;
+ }
+ return walls.map(w=>updated.get(w.proposalId)!);
 }

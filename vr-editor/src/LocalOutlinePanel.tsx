@@ -1,15 +1,13 @@
 import {useState} from "react";
 import type {PlacedWall,PlanPoint} from "./buildPlacement.ts";
-import {profileDetails} from "./wallProfiles";
-import {localOutline,editLocalOutline} from "./localOutline.ts";
+import {localOutline,outlineBoundary,editConnectedOutline} from "./localOutline.ts";
 import type {OutlineEdit} from "./localOutline.ts";
 import {newPlacementId} from "./buildPlacement.ts";
 type Props={walls:PlacedWall[];blocked:boolean;onEdit:(expected:string,edit:OutlineEdit)=>void};
 export function LocalOutlinePanel({walls,blocked,onEdit}:Props){
  const [index,setIndex]=useState(0);
  const [message,setMessage]=useState("");
- const external=walls.filter(w=>profileDetails(w.assembly).role==="external");
- const ring=localOutline(external.length?external:walls);
+ const ring=localOutline(outlineBoundary(walls));
  if(!ring)return <details className="footprint-tools"><summary>Irregular local footprint</summary><p>Draw a single closed ring of connected local draft walls on this level to edit its individual vertices. Original source walls are not converted or replaced.</p></details>;
  const n=ring.points.length,i=Math.min(index,n-1),p=ring.points[i],q=ring.points[(i+1)%n];
  const xs=ring.points.map(p=>p[0]),zs=ring.points.map(p=>p[1]);
@@ -17,7 +15,7 @@ export function LocalOutlinePanel({walls,blocked,onEdit}:Props){
  const scale=Math.min(270/dx,150/dz),xy=(p:PlanPoint)=>[15+(p[0]-x0)*scale,15+(p[1]-z0)*scale];
  const commit=(edit:OutlineEdit)=>{
   if(blocked){setMessage("Finish the footprint preview before topology editing.");return;}
-  if(!editLocalOutline(walls,edit)){setMessage("Invalid outline, crossing edges, or an opening cannot be retained. No change applied.");return;}
+  if(!editConnectedOutline(walls,edit)){setMessage("Invalid outline, crossing edges, or an opening cannot be retained. No change applied.");return;}
   onEdit(JSON.stringify(walls),edit);setMessage("Draft perimeter edit submitted; undo restores the previous ring.");
  };
  return <details className="footprint-tools"><summary>Irregular local footprint · {n} points</summary>
@@ -45,6 +43,6 @@ export function LocalOutlinePanel({walls,blocked,onEdit}:Props){
   <label>Edge Z shift (mm) <input name="dz" type="number" step="1" defaultValue="0" required/></label>
   <button type="submit" disabled={blocked}>Move entire edge</button>
  </form>
- <p role="status">{blocked?"Unavailable while footprint preview is active.":message||"Opening widths stay fixed; invalid or intersecting changes are rejected."}</p>
+ <p role="status">{blocked?"Unavailable while footprint preview is active.":message||"Opening widths stay fixed; invalid or intersecting changes are rejected. Existing partition junctions must be retained."}</p>
  </details>;
 }
