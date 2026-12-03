@@ -29,6 +29,8 @@ def edge_fixture(monkeypatch, *, policy):
     f._supplemental_walls = Obj(resolve_scope=lambda _: supplemental)
     f._raster_split_frame_shadow = False
     f._source_fragment_roles_shadow = policy
+    f._flank_snap_end_tolerance_shadow = False
+    f._flank_source_straight_shadow = False
     monkeypatch.setattr(host, '_resolve_raster_source_band_host',
         lambda *_: host._HostBandResolution(Status.CORROBORATED, ()))
     return f, binding, ordinary, supplemental
@@ -38,7 +40,7 @@ def edge_fixture(monkeypatch, *, policy):
 def test_exact_fragment_policy_is_replayed_instead_of_trusting_old_host(monkeypatch, policy):
     f, binding, ordinary, _ = edge_fixture(monkeypatch, policy=policy)
     calls = []
-    def reprove(*args, source_fragment_roles_shadow=False):
+    def reprove(*args, source_fragment_roles_shadow=False, flank_snap_end_tolerance_shadow=False, flank_source_straight_shadow=False):
         calls.append((args[-2:], source_fragment_roles_shadow))
         return host._HostBandResolution(Status.CORROBORATED,
             (Obj(member_ids=('left','right')),))
@@ -108,3 +110,30 @@ def test_wrong_supplemental_proposition_cannot_reprove_a_host(monkeypatch):
         lambda *args,**kwargs: pytest.fail('unrelated proposition reached reproof'))
     assert f._raster_binding_nodes(opening=_opening(),binding=binding,
         geometry=GEOMETRY,wall_scope=ordinary) is None
+
+
+@pytest.mark.parametrize("snap,straight", [(False,False),(True,False),(False,True),(True,True)])
+def test_frame_reproof_reuses_exact_host_flank_policy(monkeypatch, snap, straight):
+    f,binding,ordinary,_ = edge_fixture(monkeypatch, policy=True)
+    f._flank_snap_end_tolerance_shadow = snap
+    f._flank_source_straight_shadow = straight
+    calls=[]
+    def reprove(*args, **kwargs):
+        calls.append(kwargs)
+        return host._HostBandResolution(Status.CORROBORATED, (Obj(member_ids=('left','right')),))
+    monkeypatch.setattr(host, '_resolve_opening_local_mixed_scope_source_band', reprove)
+    assert f._raster_binding_nodes(opening=_opening(),binding=binding,geometry=GEOMETRY,wall_scope=ordinary) is not None
+    assert calls==[dict(source_fragment_roles_shadow=True,flank_snap_end_tolerance_shadow=snap,flank_source_straight_shadow=straight)]
+
+
+@pytest.mark.parametrize("flag", ["flank_snap_end_tolerance_shadow", "flank_source_straight_shadow"])
+def test_new_frame_recovery_policies_require_boolean_and_source_authority(flag):
+    from test_raster_connected_host_frame import _fixture
+    _,c,_,_=_fixture()
+    kwargs=dict(physical_opening_authority=c.physical_opening_authority,
+                host_binding_authority=c.opening_host_binding_authority,
+                physical_wall_candidate_authority=c.physical_wall_candidate_authority)
+    with pytest.raises(TypeError,match=flag):
+        OpeningHostFrameProducer.from_authorities(**kwargs,**{flag:1})
+    with pytest.raises(ValueError,match="supplemental source authority"):
+        OpeningHostFrameProducer.from_authorities(**kwargs,**{flag:True})
