@@ -214,7 +214,9 @@ def _publish_receipt_pair(copies: tuple[tuple[Path, Path], ...]) -> None:
             stage.unlink(missing_ok=True)
 
 
-def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min: int, *, viewport_wall_identity_links: bool = False) -> tuple[dict, dict]:
+def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min: int, *,
+                     viewport_wall_identity_links: bool = False, checkpoint_app_identity: str | None = None,
+                     role_resume_from: tuple[Path, ...] = (), source_role_index: int | None = None) -> tuple[dict, dict]:
     """Run one isolated project; never publish benchmark evidence from a worker."""
     from tools.gpt3_owner_all_source_role_handoff import produce_all_source_roles
 
@@ -226,6 +228,10 @@ def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min
             project_id=project, source_dir=source_dir, output_dir=role_dir,
             timeout_min=timeout_min, record_native_source_input_coverage=True,
             source_native_finish_text_shadow=True, source_role_abstention_receipts=True,
+            **({"checkpoint_app_identity": checkpoint_app_identity,
+                "role_resume_from": tuple(root / "production" / project for root in role_resume_from
+                                          if (root / "production" / project).exists()),
+                "source_role_index": source_role_index} if checkpoint_app_identity is not None else {}),
             **({"viewport_wall_identity_links": True} if viewport_wall_identity_links else {}),
         )
         outcome = {"project_id": project, "status": status["status"]}
@@ -318,6 +324,9 @@ def run_benchmark(
     viewport_wall_identity_links: bool = False,
     project: str | None = None,
     resume_from: tuple[Path, ...] = (),
+    role_checkpoints: bool = False,
+    role_resume_from: tuple[Path, ...] = (),
+    source_role_index: int | None = None,
 ) -> int:
     """Run independent projects in a bounded worker pool, or re-score existing evidence."""
     if type(viewport_wall_identity_links) is not bool:
@@ -325,6 +334,18 @@ def run_benchmark(
     if viewport_wall_identity_links and saved_run_dir is not None:
         raise ValueError("viewport wall identity links require fresh extraction")
     worker_options = {"viewport_wall_identity_links": True} if viewport_wall_identity_links else {}
+    if type(role_checkpoints) is not bool:
+        raise ValueError("role checkpoints require explicit boolean")
+    if role_checkpoints or role_resume_from or source_role_index is not None:
+        if not app_identity or saved_run_dir is not None:
+            raise ValueError("role checkpoints require a pinned fresh app identity")
+        if source_role_index is not None and (project is None or type(source_role_index) is not int or source_role_index < 1):
+            raise ValueError("source role selection requires one project and a positive index")
+        worker_options.update(checkpoint_app_identity=app_identity, role_resume_from=role_resume_from,
+                              source_role_index=source_role_index)
+        for root in role_resume_from:
+            if not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
+                raise ValueError("role checkpoint root unavailable")
     if type(project_workers) is not int or project_workers not in (1, 2):
         raise ValueError("project_workers must be 1 or 2")
     if saved_run_dir is not None and project_workers != 1:
@@ -336,7 +357,7 @@ def run_benchmark(
     source_dir = source_dir.resolve()
     identity_map_dir = identity_map_dir.resolve()
     preflight_new_diagnostic(
-        output_dir, protected_roots=(source_dir, identity_map_dir, _REPO, saved_run_dir, *resume_from),
+        output_dir, protected_roots=(source_dir, identity_map_dir, _REPO, saved_run_dir, *resume_from, *role_resume_from),
     )
     if saved_run_dir is not None:
         saved_run_dir = saved_run_dir.resolve()
@@ -445,6 +466,10 @@ def run_benchmark(
 
     if check_execution is not None:
         check_execution()
+    if source_role_index is not None:
+        # Even a successful role shard cannot publish an official score.
+        role_receipt = output_dir / "production" / selected[0] / ("source_role_%02d" % source_role_index) / "ROLE_CHECKPOINT.json"
+        return 0 if role_receipt.is_file() else 2
     if len(selected) != len(PROJECTS):
         # A project shard is retention evidence only, not a frozen120 score.
         return 0 if (output_dir / "checkpoints" / f"{selected[0]}.json").is_file() else 2
@@ -476,7 +501,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project", choices=PROJECTS, help="Run one project and save verified receipts without scoring")
     parser.add_argument("--resume-from", type=Path, action="append", default=[],
                         help="Reuse verified project checkpoints from the same pinned app and identity maps")
+    parser.add_argument("--role-checkpoints", action="store_true", help="Save verified source document checkpoints within projects")
+    parser.add_argument("--role-resume-from", type=Path, action="append", default=[],
+                        help="Reuse completed role checkpoints from earlier pinned runs")
+    parser.add_argument("--source-role", type=int, help="Run one original document role (one-based); requires --project")
     args = parser.parse_args(argv)
+    if (args.role_checkpoints or args.role_resume_from or args.source_role is not None) and (args.check_only or args.saved_run_dir is not None):
+        parser.error("role checkpoints require fresh extraction mode")
     if (args.project or args.resume_from) and (args.check_only or args.saved_run_dir is not None):
         parser.error("project checkpoints require fresh extraction mode")
     if args.viewport_wall_identity_links and (args.check_only or args.saved_run_dir is not None):
@@ -530,6 +561,8 @@ def main(argv: list[str] | None = None) -> int:
             check_execution=check_execution, app_identity=expected_head,
             project_workers=args.project_workers,
             project=args.project, resume_from=tuple(args.resume_from),
+            role_checkpoints=args.role_checkpoints, role_resume_from=tuple(args.role_resume_from),
+            source_role_index=args.source_role,
             **({"viewport_wall_identity_links": True} if args.viewport_wall_identity_links else {}),
         )
     except (OSError, subprocess.SubprocessError) as exc:
