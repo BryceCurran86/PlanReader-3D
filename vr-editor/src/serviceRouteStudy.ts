@@ -122,3 +122,23 @@ export function avoidServiceObstacles(a:Vector,b:Vector,obstacles:readonly Servi
  }
  return best;
 }
+
+/** Select from a project-specific, explicitly approved capacity table.
+ * No assumed installation method, current capacity, hydraulic capacity or
+ * regulatory compliance. The designer must supply already derated limits. */
+export type ApprovedSize={size:number;capacity:number;maxLengthM:number};
+export function selectApprovedServiceSize(demand:number,lengthM:number,table:readonly ApprovedSize[]):number|null{
+ if(!Number.isFinite(demand)||demand<=0||!Number.isFinite(lengthM)||lengthM<=0||!Array.isArray(table)||table.length===0||table.length>100)return null;
+ if(table.some(r=>!r||![r.size,r.capacity,r.maxLengthM].every(n=>Number.isFinite(n)&&n>0)))return null;
+ const eligible=table.filter(r=>r.capacity>=demand&&r.maxLengthM>=lengthM).sort((a,b)=>a.size-b.size);
+ return eligible[0]?.size??null;
+}
+export type ApprovedServiceSizing={demand:number;table:ApprovedSize[]};
+export function sizeServiceConnection(connection:ServiceConnection,route:ServiceRoute,input:ApprovedServiceSizing):ServiceConnection|null{
+ if(connection.id!==route.id||connection.kind!==route.kind)return null;
+ const size=selectApprovedServiceSize(input.demand,route.lengthM,input.table);
+ if(size===null)return null;
+ const spec:ServiceSpec={...connection.spec,...(connection.kind==="electrical"?{cableMm2:size}:{pipeDiameterMm:size})};
+ if(connection.kind==="drainage"&&(spec.minimumFallPct===undefined||route.fallPct===undefined||route.fallPct<spec.minimumFallPct))return null;
+ return validServiceSpec(connection.kind,spec)?{...connection,spec}:null;
+}
