@@ -900,6 +900,14 @@ def _validate_source_handoff_inputs(
     return clean_family_group
 
 
+def _record_registered_source_family_failure(summary: dict, family: str) -> None:
+    """Record a failed required source-issuer handoff, not a zero quantity."""
+    failures = summary.setdefault("registered_source_family_failures", [])
+    if family not in failures:
+        failures.append(family)
+    summary["full_project_customer_first_gate"] = "REGISTERED_SOURCE_FAMILY_UNVERIFIED"
+
+
 def _publish_source_measurement_artifacts(
     *, summary, output_dir, family_runs, combined, project_id, clean_family_group,
     floor_finish_family_abstained, verified_floor_area_family_only, workspace_id,
@@ -924,7 +932,7 @@ def _publish_source_measurement_artifacts(
         summary["combined_run_id"] = combined.run_id
         summary["combined_quantity_count"] = len(combined.quantities)
         summary["status"] = "sealed"
-    elif floor_finish_family_abstained:
+    elif floor_finish_family_abstained or summary.get("registered_source_family_failures"):
         summary["combined_quantity_count"] = 0
         summary["combined_run_file"] = None
         summary["combined_run_id"] = None
@@ -1016,6 +1024,7 @@ def _publish_source_measurement_artifacts(
     unemitted_families = sorted(set(expected_families) - set(emitted_families))
     all_expected_emitted = (
         len(unemitted_families) == 0 and not floor_finish_family_abstained
+        and not summary.get("registered_source_family_failures")
     )
     summary["emitted_families"] = emitted_families
     summary["unemitted_families"] = unemitted_families
@@ -1402,6 +1411,10 @@ def _generate_project_handoff_locked(
                 )
             )
 
+    registered_figure_source = (
+        _clean(project_id) == _THREE_LAUREL_PROJECT_ID
+        and source_sha256 == _THREE_LAUREL_SOURCE_SHA256
+    )
     verified_floor_finish_customer_rows_from_original = None
     verified_wall_finish_customer_rows_from_original = None
     verified_ceiling_customer_rows_from_original = None
@@ -1429,7 +1442,7 @@ def _generate_project_handoff_locked(
         if (
             not floor_finish_quantities
             and not disputed_numeric_floor_finish
-            and _clean(project_id) == _THREE_LAUREL_PROJECT_ID
+            and registered_figure_source
         ):
             original_finish = _original_three_laurel_floor_finish_handoff(
                 pdf_path,
@@ -1446,9 +1459,11 @@ def _generate_project_handoff_locked(
                     *summary["claim_reason_codes"],
                     "original_three_laurel_figured_floor_finish_issuer_handoff",
                 ]
+            else:
+                _record_registered_source_family_failure(summary, "floor_finish_area")
         # Same SHA-locked path for wall-tile finishes (8 FIRM rows). Live claim
         # currently has no wall-finish publisher in this handoff.
-        if _clean(project_id) == _THREE_LAUREL_PROJECT_ID:
+        if registered_figure_source:
             original_wall = _original_three_laurel_wall_finish_handoff(
                 pdf_path,
                 workspace_id=int(workspace_id),
@@ -1462,6 +1477,8 @@ def _generate_project_handoff_locked(
                     *summary["claim_reason_codes"],
                     "original_three_laurel_figured_wall_finish_issuer_handoff",
                 ]
+            else:
+                _record_registered_source_family_failure(summary, "wall_finish_area")
     else:
         floor_finish_quantities = ()
         disputed_numeric_floor_finish = False
@@ -1740,7 +1757,7 @@ def _generate_project_handoff_locked(
     if (
         not ceiling_quantities
         and clean_family_group in {"all", "surfaces"}
-        and _clean(project_id) == _THREE_LAUREL_PROJECT_ID
+        and registered_figure_source
     ):
         original_ceiling = _original_three_laurel_ceiling_handoff(
             pdf_path,
@@ -1758,6 +1775,8 @@ def _generate_project_handoff_locked(
                 *summary["claim_reason_codes"],
                 "original_three_laurel_figured_ceiling_issuer_handoff",
             ]
+        else:
+            _record_registered_source_family_failure(summary, "ceiling_area")
     summary["family_counts"]["ceiling_area"] = len(ceiling_quantities)
     if verified_ceiling_customer_rows_from_original is None:
         if new_ceiling_quantities and legacy_ceiling_quantities:
@@ -1893,7 +1912,8 @@ def _generate_project_handoff_locked(
     # A typed family-level abstention (e.g. floor-finish bounding wall authority
     # incomplete) must NEVER publish a partial combined seal or customer approval.
     combined = None
-    if family_runs and not floor_finish_family_abstained:
+    if (family_runs and not floor_finish_family_abstained
+            and not summary.get("registered_source_family_failures")):
         try:
             combined = combine_source_closed_runs(
                 tuple(run for _, run in family_runs),
@@ -1967,7 +1987,8 @@ def _generate_project_handoff_locked(
         tuple[tuple[dict[str, Any], ...], SealedSourceClosedRun, tuple[str, ...]]
     ] = None
     floor_area_family_only_error: Optional[str] = None
-    if combined is None and floor_finish_family_abstained and floor_quantities:
+    if (combined is None and floor_quantities
+            and (floor_finish_family_abstained or summary.get("registered_source_family_failures"))):
         try:
             verified_floor_area_family_only = (
                 _verify_independent_floor_area_family_customer_projection(

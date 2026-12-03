@@ -1731,3 +1731,48 @@ def test_project_handoff_records_explicit_unemitted_families_and_completeness_st
     assert "floor_finish_area" in summary["unemitted_families"]
     assert summary["all_expected_families_emitted"] is False
     assert summary["completeness_status"] == "incomplete_unemitted_or_abstained_families"
+
+
+def test_missing_registered_source_family_withholds_combined_seal(tmp_path, monkeypatch):
+    """A registered source family failure is not an empty successful source."""
+    pdf = tmp_path / "source.pdf"
+    _three_page_pdf(pdf)
+    digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
+    project = handoff._THREE_LAUREL_PROJECT_ID
+    monkeypatch.setattr(handoff, "_THREE_LAUREL_SOURCE_SHA256", digest)
+    monkeypatch.setattr(handoff, "_preflight_registered_original_figure_issuers", lambda *a: None)
+    monkeypatch.setattr(handoff, "_source_page_scopes", lambda path: ((0,), (), 3))
+    opening = _quantity("q-opening", "opening_area")
+    claim = SimpleNamespace(
+        status=SimpleNamespace(value="corroborated"), reason_codes=("resolved",),
+        canonical_walls=(), canonical_openings=(), canonical_rooms=(),
+        canonical_floors=(), canonical_spaces=(), room_area_quantity_evidence=(),
+        floor_finish_quantity_evidence=(), opening_quantity_evidence=(opening,),
+        opening_count_quantity_evidence=(),
+    )
+    monkeypatch.setattr(handoff, "collect_live_physical_net_wall_claim", lambda *a, **k: claim)
+    monkeypatch.setattr(handoff, "collect_live_ceiling_lining_claims", lambda *a, **k: SimpleNamespace())
+    monkeypatch.setattr(handoff, "publish_live_ceiling_area_quantities", lambda *a: ())
+    monkeypatch.setattr(handoff, "publish_live_floor_area_quantities", lambda *a: ())
+    monkeypatch.setattr(handoff, "seal_live_opening_area_claim_run", lambda *a, **k: _run(
+        project_id=project, source_sha256=digest, family="opening_area", quantity_id="q-opening"))
+    for name in ("floor_finish", "wall_finish", "ceiling"):
+        monkeypatch.setattr(handoff, f"_original_three_laurel_{name}_handoff", lambda *a, **k: None)
+    out = tmp_path / "out"
+    summary = handoff.generate_project_handoff(pdf_path=pdf, project_id=project, workspace_id=1, output_dir=out)
+    assert summary["registered_source_family_failures"] == ["floor_finish_area", "wall_finish_area", "ceiling_area"]
+    assert summary["status"] == "source_attempt_recorded_unsealed"
+    assert summary["full_project_customer_first_gate"] == "REGISTERED_SOURCE_FAMILY_UNVERIFIED"
+    assert summary["customer_rows_verified"] is False
+    assert summary["combined_run_file"] is None
+    assert (out / "family_runs" / "opening_area.sealed.json").is_file()
+    assert not (out / f"{project}.json").exists()
+    assert not (out / "verified_customer_rows.json").exists()
+
+    # A different original source, even under the same project name, does not
+    # acquire the registered source's family obligations.
+    monkeypatch.setattr(handoff, "_THREE_LAUREL_SOURCE_SHA256", "0" * 64)
+    unrelated = handoff.generate_project_handoff(pdf_path=pdf, project_id=project, workspace_id=1,
+                                                 output_dir=tmp_path / "unrelated")
+    assert not unrelated.get("registered_source_family_failures")
+    assert unrelated["status"] == "sealed"
