@@ -597,6 +597,11 @@ def test_new_modality_router_routes_tiled_raster_original_and_ignores_single_log
     result,png=source_native_trace_preview(pdf,0)
     assert result["source_modality"]["route"]=="tiled_raster_underlay"
     assert result["raster_source_trace"]["status"]=="CANDIDATE"
+    candidate = result["raster_source_trace"]["inside_face_candidate"]
+    assert candidate["status"] == "CANDIDATE"
+    assert len(candidate["polygon_pdf_pts"]) >= 4
+    assert candidate["physical_exterior_authenticated"] is False
+    assert candidate["commercial_publishable"] is False
     assert result["wall_strip_count"]==0
     assert result["external_wall_trace_status"]=="ABSTAINED"
     assert not result["quantity_authorized"]
