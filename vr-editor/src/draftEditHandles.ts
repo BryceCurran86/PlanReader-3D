@@ -22,7 +22,7 @@ export function draftHandlePoints(shape:HandleShape,advanced=false):DraftHandle[
  const x0=Math.min(a[0],b[0]),x1=Math.max(a[0],b[0]),z0=Math.min(a[1],b[1]),z1=Math.max(a[1],b[1]);
  if(x1-x0<.6||z1-z0<.6)return advanced?[move,height]:[move];
  const corners:PlanPoint[]=[[x0,z0],[x1,z0],[x1,z1],[x0,z1]];
- return [move,...corners.map((p,i):DraftHandle=>({position:at(p),mode:"stretch",anchor:corners[(i+2)%4]})),...(advanced?[height,{position:at([x1,centre[1]]),mode:"stretch" as const,anchor:[x0,z0] as PlanPoint,axis:"width" as const},{position:at([centre[0],z1]),mode:"stretch" as const,anchor:[x0,z0] as PlanPoint,axis:"depth" as const}]:[])];
+ return [move,...corners.map((p,i):DraftHandle=>({position:at(p),mode:"stretch",anchor:corners[(i+2)%4]})),...(advanced?[height,{position:at([x1,centre[1]]),mode:"stretch" as const,anchor:[x0,z0] as PlanPoint,axis:"width" as const},{position:at([x0,centre[1]]),mode:"stretch" as const,anchor:[x1,z0] as PlanPoint,axis:"width" as const},{position:at([centre[0],z1]),mode:"stretch" as const,anchor:[x0,z0] as PlanPoint,axis:"depth" as const},{position:at([centre[0],z0]),mode:"stretch" as const,anchor:[x0,z1] as PlanPoint,axis:"depth" as const}]:[])];
 }
 export function pickDraftEditHandle(shape:HandleShape,ray:THREE.Ray,advanced=false,overhead=false):DraftGesture|null{
  const points=draftHandlePoints(shape,advanced);
@@ -54,7 +54,7 @@ export function createDraftEditHandles(advanced=false){
  const geometry=new THREE.OctahedronGeometry(RADIUS,0);
  const rotationGeometry=new THREE.TorusGeometry(RADIUS*.72,RADIUS*.18,8,32);rotationGeometry.rotateX(Math.PI/2);
  const materials=[0x16ad83,0x3b82f6,0x3b82f6,0xe58b29].map(color=>new THREE.MeshBasicMaterial({color,depthTest:false,depthWrite:false}));
- const meshes=Array.from({length:advanced?8:5},(_,i)=>{
+ const meshes=Array.from({length:advanced?10:5},(_,i)=>{
   const mesh=new THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>(geometry,materials[i===0?0:1]);
   mesh.renderOrder=20;mesh.visible=false;group.add(mesh);return mesh;
  });
