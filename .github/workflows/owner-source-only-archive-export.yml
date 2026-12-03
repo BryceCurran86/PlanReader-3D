@@ -11,21 +11,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 701440dbef039cad695a34405aaef730ff8025c3
+          ref: 96bc0107adfc68022a384978ec3dcb84183025f6
           persist-credentials: false
       - name: Export immutable tracked app tree only
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "701440dbef039cad695a34405aaef730ff8025c3"
-          test "$(git rev-parse HEAD^{tree})" = "eef55f463503bcc4d547bdd7600c0bb099c149a4"
-          git archive --format=zip --prefix=PlanReader-3D-701440dbef039cad695a34405aaef730ff8025c3/ --output="$RUNNER_TEMP/app.zip" HEAD
+          test "$(git rev-parse HEAD)" = "96bc0107adfc68022a384978ec3dcb84183025f6"
+          test "$(git rev-parse HEAD^{tree})" = "53ae9f66437fc8cab084cc0ab368eb0fbccee8e6"
+          git archive --format=zip --prefix=PlanReader-3D-96bc0107adfc68022a384978ec3dcb84183025f6/ --output="$RUNNER_TEMP/app.zip" HEAD
           cd "$RUNNER_TEMP"
           sha256sum app.zip > app.zip.sha256
-          printf '%s\n' "701440dbef039cad695a34405aaef730ff8025c3" > app.commit
+          printf '%s\n' "96bc0107adfc68022a384978ec3dcb84183025f6" > app.commit
       - uses: actions/upload-artifact@v4
         with:
-          name: planreader-source-701440dbef039cad695a34405aaef730ff8025c3
+          name: planreader-source-96bc0107adfc68022a384978ec3dcb84183025f6
           path: |
             ${{ runner.temp }}/app.zip
             ${{ runner.temp }}/app.zip.sha256
