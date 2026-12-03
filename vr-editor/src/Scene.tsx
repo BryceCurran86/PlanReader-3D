@@ -457,6 +457,25 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     let multiSelect=false;
     let wallLock:WallAim|null=null;let hoveredSourceId:string|null=null;
     const selectedGroup=new Set<string>();
+    const roofGroup=new Map<string,FinishContext>();
+    function roofGroupContext():FinishContext|null{
+      for(const [id,context] of roofGroup){
+        if(shellFloorHosts.some(h=>h.id===id&&h.mesh.visible))return context;
+        roofGroup.delete(id);
+      }
+      return null;
+    }
+    function toggleRoofGroup(context:FinishContext):boolean{
+      const id=context.component?.id;
+      if(!id||!roofPartOptions(id)||!shellFloorHosts.some(h=>h.id===id&&h.mesh.visible))return false;
+      selectedGroup.clear();
+      const existing=roofGroupContext();
+      if(existing&&roofPartOptions(existing.component!.id)!==roofPartOptions(id)){
+        reportTool("Select matching component types, or clear selection first.");return true;
+      }
+      if(roofGroup.has(id))roofGroup.delete(id);else roofGroup.set(id,context);
+      cachedMenu=null;lastMenuLayoutTime=-Infinity;reportTool(roofGroup.size+" roof components selected.");return true;
+    }
     function groupIds(){return build.current.buildState.walls.filter(w=>w.scopeKey===sceneScope&&w.levelId===build.current.buildLevel&&selectedGroup.has(w.proposalId)).map(w=>w.proposalId);}
     function groupPaintContext():FinishContext|null{
       const ids=new Set(groupIds());
@@ -496,7 +515,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         const right=inputSources.findIndex(source=>source?.handedness==="right"&&source.targetRayMode==="tracked-pointer");
         if(contextual&&right>=0&&interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled){
           syncItems();aimController(controllers[right]);finishContext=itemView.contextAt(raycaster,topEditing()?60:4);
-          if(multiSelect)finishContext=groupPaintContext();
+          if(multiSelect)finishContext=roofGroupContext()??groupPaintContext();
           if(finishContext)finishGroup=multiSelect&&groupIds().length?"paint":initialFinishGroup(finishContext);
           else{closeTools();reportTool("Aim at a wall, floor, door or fitting, then squeeze right grip.");return;}
         }
@@ -591,7 +610,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           compact: compactMenu, openingTools, openingIndex, numeric: numberPad,
           canTeleport:teleportSettings.current.teleportAvailable,
           teleport:teleportSettings.current.teleportMode,overview:overviewOpen,
-          elevatedView:!!elevatedReturn,walkSpeed,objectGrid,ghost:ghostMode,night:visualSettings.current.mood==="night",previewLights:visualSettings.current.previewLights,...gestures.current.settings,multiSelect,selectedCount:groupIds().length,
+          elevatedView:!!elevatedReturn,walkSpeed,objectGrid,ghost:ghostMode,night:visualSettings.current.mood==="night",previewLights:visualSettings.current.previewLights,...gestures.current.settings,multiSelect,selectedCount:groupIds().length,roofSelectedCount:roofGroup.size,
           budget:liveBudget.current.summary,budgetOpen,budgetPage,
           wallProfilesOpen,nextWallAssembly:build.current.buildSizes.wallAssembly,dimensions,allDimensions:construction.current.allDimensions,
           radial,layersOpen,layers:construction.current.layers,liningBoard:construction.current.liningBoard,liningHidden:!!selectedDraftId&&inspectedWall===selectedDraftId,
@@ -637,9 +656,16 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         const current=construction.current.shellSettings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS;
         const part=finishContext?.component&&roofPartOptions(finishContext.component.id);if(!part)return;
         if(choice.roof){construction.current.onShellSettings({...current,roof:choice.roof});closeTools();return;}
-        if(choice.pitch!==undefined){const id=finishContext!.component!.id;if(part==="roof"&&roofComponentKey(id)){construction.current.onShellSettings({...current,roofOptions:adjustRoofFacePitch(options,id,current.pitchDeg,choice.pitch)});}else construction.current.onShellSettings({...current,pitchDeg:Math.max(5,Math.min(60,current.pitchDeg+choice.pitch))});return;}
-        if(choice.postMove!==undefined&&construction.current.shell){construction.current.onShellSettings({...current,roofOptions:moveVerandahPost(construction.current.shell,options,finishContext!.component!.id,choice.postMove)});return;}
-        const next=choice.field&&choice.delta!==undefined?adjustRoofDimension(options,finishContext!.component!.id,choice.field,choice.delta):choice.material&&choice.color!==undefined?setRoofComponentMaterial(options,finishContext!.component!.id,choice.material,choice.color):options;
+        if(choice.pitch!==undefined){if(multiSelect&&roofGroup.size){reportTool("Select one roof face for pitch changes.");return;}const id=finishContext!.component!.id;if(part==="roof"&&roofComponentKey(id)){construction.current.onShellSettings({...current,roofOptions:adjustRoofFacePitch(options,id,current.pitchDeg,choice.pitch)});}else construction.current.onShellSettings({...current,pitchDeg:Math.max(5,Math.min(60,current.pitchDeg+choice.pitch))});return;}
+        if(choice.postMove!==undefined&&construction.current.shell){if(multiSelect&&roofGroup.size){reportTool("Select one post for movement.");return;}construction.current.onShellSettings({...current,roofOptions:moveVerandahPost(construction.current.shell,options,finishContext!.component!.id,choice.postMove)});return;}
+        const ids=multiSelect&&roofGroup.size?[...roofGroup.keys()].filter(id=>shellFloorHosts.some(h=>h.id===id&&h.mesh.visible)&&roofPartOptions(id)===part):[finishContext!.component!.id];
+        if(!ids.length)return;
+        let next=options;
+        for(const id of ids){
+          const changed=choice.field&&choice.delta!==undefined?adjustRoofDimension(next,id,choice.field,choice.delta):choice.material&&choice.color!==undefined?setRoofComponentMaterial(next,id,choice.material,choice.color):next;
+          if(changed===next&&choice.field){reportTool("Group adjustment rejected: component limit reached.");return;}
+          next=changed;
+        }
         if(validRoofOptions(next))construction.current.onShellSettings({...current,roofOptions:next});return;
       }
       if(choice.area==="context-edit"){
@@ -842,7 +868,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         }
         if(choice.action==="multi-select"){
           if(resize.current.enabled||resize.current.projection)return;
-          multiSelect=!multiSelect;selectedGroup.clear();
+          multiSelect=!multiSelect;selectedGroup.clear();roofGroup.clear();
           if(multiSelect&&selectedDraftId)selectedGroup.add(selectedDraftId);
           selectedDraftId=null;openingTools=false;numberPad=null;deleteArmed=false;
           if(multiSelect){build.current.onBuildAction({kind:"done"});select(null);}
@@ -850,8 +876,8 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         }
         if(choice.action==="group-paint"){
           if(!multiSelect||resize.current.enabled||resize.current.projection)return;
-          const context=groupPaintContext();if(!context){reportTool("Select at least one current wall.");return;}
-          finishContext=context;finishGroup="paint";finishPage=0;cabinetPage="home";return;
+          const context=roofGroupContext()??groupPaintContext();if(!context){reportTool("Select at least one current component.");return;}
+          finishContext=context;finishGroup=roofGroup.size?null:"paint";finishPage=0;cabinetPage="home";return;
         }
         if(choice.action==="clear-group"){deselectScene();interaction.current.onDone();return;}
         if (choice.action === "grid") snapGrid = nextStep(snapGrid);
@@ -900,7 +926,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           const levels=["all",...interaction.current.levels];
           const index=levels.indexOf(interaction.current.level);
           interaction.current.onLevel(levels[(index+1)%levels.length]);
-          selectedDraftId=null;selectedGroup.clear();multiSelect=false;openingTools=false;numberPad=null;
+          selectedDraftId=null;selectedGroup.clear();roofGroup.clear();multiSelect=false;openingTools=false;numberPad=null;
         }
         if (choice.action === "openings") {
           openingTools=!openingTools;angleTools=false;openingIndex=0;numberPad=null;radial=!openingTools;
@@ -1523,6 +1549,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       return true;
     }
     function selectAtRay(pressedKey?:string|null) {
+      if(multiSelect){syncItems();const context=itemView.contextAt(raycaster,topEditing()?60:4);if(context&&toggleRoofGroup(context))return;if(roofGroup.size){reportTool("Clear roof selection before selecting walls.");return;}}
       const {magnetic,magnetDistance} = gestures.current.settings;
       if(renderer.xr.isPresenting&&magnetic&&!resize.current.enabled){
         const target=pressedKey?visibleWallTargets().find(t=>t.key===pressedKey):null;
@@ -1688,7 +1715,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
     function leaveCanvas() { hoveringCanvas = false; }
     function deselectScene(notifyParent=true){
       cancelPointer();for(let i=0;i<xrPress.length;i++){menuConsumed[i]=true;selectEnd(i);}
-      selectedGroup.clear();multiSelect=false;wallLock=null;hoveredDraftId=null;hoveredSourceId=null;activeGrip=null;
+      selectedGroup.clear();roofGroup.clear();multiSelect=false;wallLock=null;hoveredDraftId=null;hoveredSourceId=null;activeGrip=null;
       objectSelection=null;objectHandles.update(null);objectOutline.update(null);clearObjectDimension();
       if(notifyParent){updateDraftSelection(null);select(null);}
       else {selectedDraftId=directSelection.current.id;lastExternalDraft=selectedDraftId;}
@@ -1958,7 +1985,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           const hit=raycaster.intersectObjects(pickables.filter(o=>o.visible&&o instanceof THREE.Mesh&&sourceVisible(o)&&displaySurface(construction.current.stage,o.userData.surfaceKind)),false)[0];
           if(!hit||hit.distance>=switchDistance-.02){visualSettings.current.onPreviewLights(!visualSettings.current.previewLights);reportTool("Local preview lights toggled (not electrical circuit wiring).");return;}
         }
-        syncItems();const component=itemView.contextAt(raycaster,topEditing()?60:4);if(component?.component&&!multiSelect){openSelectedContext(component);reportTool("Selected "+component.component.label+" · choose an editing option.");return;}
+        syncItems();const component=itemView.contextAt(raycaster,topEditing()?60:4);if(multiSelect&&component&&toggleRoofGroup(component))return;if(component?.component&&!multiSelect){openSelectedContext(component);reportTool("Selected "+component.component.label+" · choose an editing option.");return;}
         if(!itemView.operateCabinet(raycaster,topEditing()?60:4)&&!toggleAimedDoor()&&!inspectAimedSourceOpening())selectAtRay(press?.wallKey);return;
       }
       if(!renderer.xr.isPresenting){
