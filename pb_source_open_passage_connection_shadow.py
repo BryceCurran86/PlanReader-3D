@@ -417,3 +417,51 @@ def group_open_passage_sections(section_ids, passages, *, source_sha256,
             "finish_review_required":bool(component & finish_pending),
             "invented_partition":False,"commercial_publishable":False})
     return tuple(groups)
+
+def group_native_connected_space_sections(ring_result, native_words, labels, *,
+                                          source_sha256, page_index):
+    """Consume actual connected free-space polygons from the native wall producer.
+
+    Open circulation is represented by the same connected polygon even when
+    wall stubs make the outline nonrectangular. Door closures already exist
+    in the barrier; no extra chord is drawn. Preserve holes and provenance.
+    """
+    from pb_source_cross_view_floor_correspondence_shadow import classify_open_plan_room_sections
+    from collections import Counter
+    accepted=[]; unresolved=[]
+    for ring in ring_result.rings:
+        if (getattr(ring,"source_sha256",source_sha256)!=source_sha256 or
+                getattr(ring,"page_index",page_index)!=page_index):
+            continue
+        holes=getattr(ring,"interior_hole_rings_pdf_pts",())
+        if len(holes)!=ring.hole_count:
+            continue
+        owner=classify_open_plan_room_sections(
+            ring.polygon_pdf_pts,native_words,tuple(tuple(x.split()) for x in labels),
+            ring.record_id,interior_holes=holes)
+        if owner is None:
+            continue
+        row={**owner,"section_labels":tuple(s["label"] for s in owner["sections"]),
+             "source_ring_id":ring.record_id,"source_page_index":page_index,
+             "physical_room_count":1,"quantity_owner_count":1,
+             "parent_polygon_pdf_pts":ring.polygon_pdf_pts,
+             "interior_holes_pdf_pts":holes,"invented_partition":False,
+             "commercial_publishable":False}
+        if (ring.status is EvidenceResolutionStatus.CANDIDATE
+                and len(ring.edge_owner_ids)==len(ring.polygon_pdf_pts)
+                and all(ring.edge_owner_ids)):
+            accepted.append(row)
+        else:
+            unresolved.append({**row,"physical_room_count":None,
+                "quantity_owner_count":None,
+                "perimeter_status":"unresolved",
+                "reason_codes":getattr(ring,"reason_codes",())})
+    counts=Counter(label for row in accepted for label in row["section_labels"])
+    unique=[]
+    for row in accepted:
+        if any(counts[label]>1 for label in row["section_labels"]):
+            unresolved.append({**row,"physical_room_count":None,
+                "quantity_owner_count":None,"perimeter_status":"ambiguous_label_ownership"})
+        else:
+            unique.append({**row,"perimeter_status":"source_candidate"})
+    return tuple(unique),tuple(unresolved)

@@ -1417,14 +1417,14 @@ def _box_at_sheet_scale(box, height_mm, *, denominator):
 
 
 def classify_open_plan_room_sections(parent_polygon, native_words, room_labels,
-                                     physical_room_id):
+                                     physical_room_id, *, interior_holes=()):
     """Multiple semantic labels in one source enclosure are sections, not walls.
 
     No semantic divider is inferred. Section quantities require independent
     finish boundaries; the parent geometry is counted exactly once.
     """
     from shapely.geometry import Polygon, box
-    parent = Polygon(parent_polygon)
+    parent = Polygon(parent_polygon, holes=interior_holes)
     if not physical_room_id or not parent.is_valid or parent.area <= 0:
         return None
     groups = collections.defaultdict(list)

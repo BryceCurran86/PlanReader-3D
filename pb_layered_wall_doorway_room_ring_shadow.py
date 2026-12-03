@@ -425,6 +425,9 @@ class LayeredRoomRingRecord:
     physical_room_identity_issued: bool = False
     metric_area_issued: bool = False
     floor_finish_issued: bool = False
+    # Preserve the native free-space topology; interior wall islands are
+    # exclusions, not partitions or additional room owners.
+    interior_hole_rings_pdf_pts: tuple[tuple[tuple[float, float], ...], ...] = ()
     _seal: object = None
 
     def __post_init__(self) -> None:
@@ -2948,7 +2951,10 @@ def build_layered_wall_doorway_room_rings(
             bbox_pdf_pts=(round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)),
             wall_edge_count=wall_edges, closure_edge_count=closure_edges,
             bounding_closure_ids=tuple(sorted(bounding_closures)), bounding_wall_path_indices=wall_paths,
-            status=status, reason_codes=tuple(reasons), edge_owner_ids=tuple(edge_owners), _seal=_RECORD_SEAL,
+            status=status, reason_codes=tuple(reasons), edge_owner_ids=tuple(edge_owners),
+            interior_hole_rings_pdf_pts=tuple(
+                tuple((float(x),float(y)) for x,y in list(hole.coords)[:-1])
+                for hole in part.interiors), _seal=_RECORD_SEAL,
         ))
     rings.sort(key=lambda r: r.record_id)
     closures.sort(key=lambda c: c.closure_id)
