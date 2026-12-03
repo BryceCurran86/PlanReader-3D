@@ -222,6 +222,17 @@ _ROLE_BLANK = "blank"
 _STRUCTURAL_ROLES = frozenset({_ROLE_WALL_SUPPORT, _ROLE_OPAQUE_FILL})
 
 
+def _explicit_equipment_layer(row: Mapping[str, Any]) -> bool:
+    """Exclude explicitly named furniture/equipment artwork, not anonymous ink."""
+    import re
+
+    layer = row.get("layer")
+    if not isinstance(layer, str) or is_explicit_wall_layer_name(layer):
+        return False
+    tokens = set(re.findall(r"[a-z0-9]+", layer.lower()))
+    return bool(tokens & {"equipment", "furniture", "furnishings", "furn", "eqpm"})
+
+
 def _source_wall_ink_role(row: Any) -> str:
     """The one decision of how a source row is used by the wall-ink selector.
 
@@ -236,6 +247,8 @@ def _source_wall_ink_role(row: Any) -> str:
     fill, stroke = row.get("fill"), row.get("color")
     if _owner_excluded_green_ink(fill) or _owner_excluded_green_ink(stroke):
         return _ROLE_GREEN
+    if _explicit_equipment_layer(row):
+        return _ROLE_BLANK
     if _is_source_wall_support_row(row):
         return _ROLE_WALL_SUPPORT
     if row.get("fill") is not None and _opaque(row):
