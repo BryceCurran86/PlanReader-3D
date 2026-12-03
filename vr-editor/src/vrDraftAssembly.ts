@@ -1,3 +1,4 @@
+import {outlineArea} from "./localOutline.ts";
 import type {ServiceStudy} from "./serviceRouteStudy.ts";
 /** Local opt-in budgeting only; no source or structural authority. */
 import type {BuildState} from "./buildPlacement.ts";
@@ -51,7 +52,7 @@ export function draftAssembly(
   if(assembly.profile==="external-timber"||assembly.profile==="external-steel")cladding+=area;
  }
  for(const c of state.ceilings){
-  const a=Math.abs((c.end[0]-c.start[0])*(c.end[1]-c.start[1]));
+  const a=c.polygon?(outlineArea(c.polygon)??NaN):Math.abs((c.end[0]-c.start[0])*(c.end[1]-c.start[1]));
   if(!inRange(a,0,100000))throw Error("Invalid draft ceiling");
   ceiling+=a;
  }
@@ -87,7 +88,7 @@ export function draftAssembly(
  add("architraves","Finishes","Both faces opening trim allowance","lm",trim);
  const paint=(liningArea+ceiling)*p.paintCoats/p.paintCoverage;
  add("paint","Painting","Wall and ceiling paint","L",paint,pack(paint*f,p.paintPackL)*p.paintPackL);
- add("ceiling","Lining",shell&&state.ceilings.length===0?"Generated shell ceiling boards":"Ceiling boards (rectangle sum)","sheet",ceiling/p.sheetM2,pack(ceiling*f,p.sheetM2));
+ add("ceiling","Lining",shell&&state.ceilings.length===0?"Generated shell ceiling boards":"Ceiling boards (draft area sum)","sheet",ceiling/p.sheetM2,pack(ceiling*f,p.sheetM2));
  const floor=shell?shell.floorM2:p.floorM2;
  add("floor","Flooring",shell?"Local draft shell floor coverage":"Entered floor coverage","m²",floor,floor===null?null:pack(floor*f,p.floorPackM2)*p.floorPackM2);
  add("slab","Concrete",shell?"Local draft shell slab volume":"Entered floor area × slab thickness","m³",shell?shell.slabM3:p.floorM2===null?null:p.floorM2*p.slabMm/1000);
