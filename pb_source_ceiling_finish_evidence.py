@@ -23,7 +23,7 @@ from typing import Optional
 from pb_ceiling_lining_finish_evidence import (
     collect_unscoped_ceiling_finish_candidates,
 )
-from pb_ceiling_lining_quantity import iter_explicit_ceiling_finish_matches
+from pb_ceiling_lining_quantity import iter_explicit_ceiling_finish_occurrences
 from pb_migration_contracts import (
     EvidenceAtom,
     EvidenceResolutionStatus,
@@ -172,7 +172,7 @@ def collect_source_owned_ceiling_finish_candidates(
 
         texts = [_clean(result.trusted_text) for _, result, _ in ordered]
         line_text = " ".join(texts)
-        matches = iter_explicit_ceiling_finish_matches(line_text)
+        matches = iter_explicit_ceiling_finish_occurrences(line_text)
         if not matches:
             continue
 
@@ -186,12 +186,7 @@ def collect_source_owned_ceiling_finish_candidates(
             spans.append((start, end))
             cursor = end + 1
 
-        lower_line = line_text.casefold()
-        for raw_match in matches:
-            match_start = lower_line.find(raw_match.casefold())
-            if match_start < 0:
-                continue
-            match_end = match_start + len(raw_match)
+        for raw_match, match_start, match_end in matches:
             selected_indexes = [
                 index
                 for index, (start, end) in enumerate(spans)
