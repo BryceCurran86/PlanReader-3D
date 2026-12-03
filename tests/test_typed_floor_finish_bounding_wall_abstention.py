@@ -386,8 +386,9 @@ def _fake_floor_family_run(sha: str, qids: tuple[str, ...] = ("floor-q1", "floor
     )
 
 
+@pytest.mark.parametrize("mapped_candidate", [False, True])
 def test_handoff_publishes_family_only_floor_area_when_floor_finish_abstains(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, mapped_candidate
 ) -> None:
     """Valid floor_area + abstained floor_finish writes ONLY family-only artifact & manifest, never whole-project verified_customer_rows.json."""
     pdf_path = _make_minimal_pdf(tmp_path)
@@ -405,6 +406,18 @@ def test_handoff_publishes_family_only_floor_area_when_floor_finish_abstains(
         room_bounding_ids=("wall_missing_1",),
         unresolved_walls=("wall_missing_1",),
     )
+    if mapped_candidate:
+        candidate = _exact_boundary_member_wall(
+            source_sha256=sha, role=None, whole_wall_role_record_id=None,
+            physical_wall_id=None, physical_identity_resolved=False,
+            identity_status="candidate_physical_equivalence_unresolved",
+        )
+        claim = _make_claim(
+            sha=sha, walls=(candidate,),
+            room_bounding_ids=("raw-1",), canonical_bounding_ids=("canonical-1",),
+            unresolved_walls=("raw-1",),
+        )
+        claim.canonical_rooms[0].wall_relationships_complete = False
     floor_run = _fake_floor_family_run(sha)
     floor_rows = tuple(
         {"quantity_id": q.quantity_id, "quantity_family": "floor_area", "unit": "m2", "value": 12.5}
