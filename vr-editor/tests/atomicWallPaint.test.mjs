@@ -33,3 +33,14 @@ test("restore only selected face to baseline and preserve opposite face",()=>{
  assert.equal(restoreSurfaceFinishes(changed,base,hit("w1"),()=>false),changed);
  assert.equal(restoreSurfaceFinishes(changed,emptyItemDraft("other"),hit("w1"),allow),changed);
 });
+
+
+import {readFileSync} from "node:fs";
+test("multi-select exposes group paint and cannot fall through to individual finish or geometry",()=>{
+ const menu=readFileSync(new URL("../src/catalogueMenu.ts",import.meta.url),"utf8");
+ const scene=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
+ assert.match(menu,/label:"Paint selected walls",action:questAction\("group-paint"\),disabled:!count/);
+ assert.match(menu,/function contextRows\(y:number\)\{if\(quest\?\.multiSelect\)return 0/);
+ assert.match(scene,/if\(multiSelect\)finishContext=groupPaintContext\(\)/);
+ assert.match(scene,/if\(!groupIds\(\).length\|\|finishGroup!=="paint"\|\|finishContext.hit.target!=="wall"\)/);
+});

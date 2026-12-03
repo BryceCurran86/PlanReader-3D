@@ -37,13 +37,13 @@ export function planEditDimensions(target: PlanEditTarget): string {
  }
 }
 
-type PlanLine={a:PlanPoint;b:PlanPoint;kind:"wall"|"source"|"review"|"opening"|"window"|"door"|"dimension"|"floor";weight:number};
+type PlanLine={a:PlanPoint;b:PlanPoint;kind:"wall"|"source"|"review"|"opening"|"window"|"door"|"dimension"|"floor"|"ceiling";weight:number};
 type PlanText={at:PlanPoint;text:string};
 export type PlanDrawing={lines:PlanLine[];labels:PlanText[];bounds:[number,number,number,number];level:string;unlocated:number};
 type Move={objectId:string;dx:number;dz:number};
 /** All geometry in model metres. Only editable draft walls have known physical thickness.
  * Source lines and positioned openings remain review evidence, never invented assemblies. */
-export function architecturalPlan(scene:SceneManifest,build:Pick<BuildState,"walls">,level:string,visible?:ReadonlySet<string>,projection:FootprintProjection|null=null,moves:readonly Move[]=[],extra:readonly WallVisual[]=[],shell:DraftShell|null=null,slabs:readonly IndependentSlab[]=[]):PlanDrawing{
+export function architecturalPlan(scene:SceneManifest,build:Pick<BuildState,"walls">&Partial<Pick<BuildState,"ceilings">>,level:string,visible?:ReadonlySet<string>,projection:FootprintProjection|null=null,moves:readonly Move[]=[],extra:readonly WallVisual[]=[],shell:DraftShell|null=null,slabs:readonly IndependentSlab[]=[],showCeilings=false):PlanDrawing{
  const lines:PlanLine[]=[],labels:PlanText[]=[];let unlocated=0;
  const moveMap=new Map(moves.map(m=>[m.objectId,m]));
  function line(a:PlanPoint,b:PlanPoint,kind:PlanLine["kind"],weight=1){
@@ -134,6 +134,14 @@ export function architecturalPlan(scene:SceneManifest,build:Pick<BuildState,"wal
   }
  }
  for(const slab of slabs){if(level!=="all"&&slab.levelId!==level)continue;const corners=slabCorners(slab);for(let i=0;i<4;i++)line(corners[i],corners[(i+1)%4],"floor",2);labels.push({at:[slab.x+slab.widthM/2,slab.z+slab.depthM/2],text:slab.kind+" slab"});}
+ if(showCeilings)for(const ceiling of build.ceilings??[]){
+  if(level!=="all"&&ceiling.levelId!==level)continue;
+  const a=projection?projectPlan(ceiling.start,projection):ceiling.start,b=projection?projectPlan(ceiling.end,projection):ceiling.end;
+  if(![...a,...b,ceiling.heightM].every(Number.isFinite)||ceiling.heightM<=0||Math.abs(a[0]-b[0])<1e-7||Math.abs(a[1]-b[1])<1e-7)continue;
+  const corners:PlanPoint[]=[a,[b[0],a[1]],b,[a[0],b[1]]];
+  for(let i=0;i<4;i++)line(corners[i],corners[(i+1)%4],"ceiling",1);
+  if(labels.length<120)labels.push({at:[(a[0]+b[0])/2,(a[1]+b[1])/2],text:"Ceiling "+Math.round(ceiling.heightM*1000)+" mm"});
+ }
  let minX=Infinity,minZ=Infinity,maxX=-Infinity,maxZ=-Infinity;
  for(const l of lines)for(const p of [l.a,l.b]){minX=Math.min(minX,p[0]);minZ=Math.min(minZ,p[1]);maxX=Math.max(maxX,p[0]);maxZ=Math.max(maxZ,p[1]);}
  if(!Number.isFinite(minX)){minX=0;minZ=0;maxX=1;maxZ=1;}
@@ -147,12 +155,12 @@ export function paintArchitecturalPlan(ctx:CanvasRenderingContext2D,plan:PlanDra
  const scale=Math.min((width-2*pad)/Math.max(x1-x0,.1),(height-top-bottom)/Math.max(z1-z0,.1));
  const ox=(width-(x1-x0)*scale)/2,oz=top+(height-top-bottom-(z1-z0)*scale)/2;
  const pos=(p:PlanPoint):PlanPoint=>[ox+(p[0]-x0)*scale,oz+(p[1]-z0)*scale];
- const colors={wall:"#25313a",source:"#505a64",review:"#99703f",opening:"#99703f",window:"#397b99",door:"#496272",dimension:"#78818a",floor:"#b1aaa0"};
+ const colors={wall:"#25313a",source:"#505a64",review:"#99703f",opening:"#99703f",window:"#397b99",door:"#496272",dimension:"#78818a",floor:"#b1aaa0",ceiling:"#087f8c"};
  ctx.lineCap="butt";
  for(const l of [...plan.lines.filter(l=>l.kind==="floor"),...plan.lines.filter(l=>l.kind!=="floor")]){
   const a=pos(l.a),b=pos(l.b);
   ctx.strokeStyle=colors[l.kind];ctx.lineWidth=Math.max(1,width/1000*l.weight*1.6);
-  ctx.setLineDash(l.kind==="review"||l.kind==="opening"?[5,4]:[]);
+  ctx.setLineDash(l.kind==="review"||l.kind==="opening"||l.kind==="ceiling"?[5,4]:[]);
   ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);ctx.stroke();
  }
  ctx.setLineDash([]);ctx.textAlign="center";ctx.font=Math.max(11,width*.014)+"px sans-serif";ctx.fillStyle="#4c5560";

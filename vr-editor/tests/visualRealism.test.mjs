@@ -45,3 +45,43 @@ test("no missing, unknown or nonfinite height may be photorealistically extruded
   assert.equal(mayRenderWallFace("wallLine",2.7),false);
   assert.equal(mayRenderWallFace("room",2.7),false);
 });
+
+
+import {xrQualityWindow,xrQualityLimit} from "../src/visualRealism.ts";
+test("XR adaptation respects selected preset and recovers only after sustained healthy cadence",()=>{
+ assert.equal(xrQualityLimit("performance"),0);
+ assert.equal(xrQualityLimit("balanced"),1);
+ assert.deepEqual(xrQualityWindow("balanced",{cap:2,slow:0,fast:4},72,72,.8),{cap:1,slow:0,fast:0,nextFoveation:.7000000000000001});
+ const slow=xrQualityWindow("high",{cap:2,slow:1,fast:0},55,72,undefined);
+ assert.deepEqual(slow,{cap:1,slow:0,fast:0});
+ assert.equal(xrQualityWindow("high",{cap:1,slow:0,fast:3},72,72,undefined).cap,1);
+ assert.equal(xrQualityWindow("high",{cap:1,slow:0,fast:4},72,72,undefined).cap,2);
+});
+test("severe XR stalls reduce detail promptly and unsupported foveation is never written",()=>{
+ assert.deepEqual(xrQualityWindow("high",{cap:2,slow:0,fast:0},25,72,.4),{cap:1,slow:0,fast:0,nextFoveation:1});
+ assert.deepEqual(xrQualityWindow("high",{cap:2,slow:0,fast:0},25,72,undefined),{cap:1,slow:0,fast:0});
+ assert.deepEqual(xrQualityWindow("performance",{cap:2,slow:2,fast:4},NaN,72,NaN),{cap:0,slow:0,fast:0});
+});
+
+
+import {indirectEnvironmentIntensity} from "../src/visualRealism.ts";
+import {readFileSync} from "node:fs";
+test("indirect lighting follows the mood and actual environment instead of HDR availability",()=>{
+ for(const quality of ["performance","balanced","high"]){
+  const day=indirectEnvironmentIntensity("daylight",quality,false);
+  const hdr=indirectEnvironmentIntensity("daylight",quality,true);
+  const dusk=indirectEnvironmentIntensity("dusk",quality,false);
+  const night=indirectEnvironmentIntensity("night",quality,false);
+  assert.ok(day>hdr&&hdr>dusk&&dusk>night&&night>0);
+  assert.equal(indirectEnvironmentIntensity("studio",quality,false),day);
+  assert.equal(indirectEnvironmentIntensity("night",quality,true),night);
+ }
+ assert.equal(indirectEnvironmentIntensity("daylight","performance",false),.45);
+ assert.ok(indirectEnvironmentIntensity("night","high",false)<indirectEnvironmentIntensity("daylight","performance",false));
+});
+test("live shadow invalidation follows draft wall, ceiling and slab edits",()=>{
+ const source=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
+ const key=source.split("\n").find(line=>line.includes("const nextShadowKey="));
+ for(const field of ["buildState.walls","buildState.ceilings","visualSettings.current.independentSlabs"])assert.ok(key?.includes(field));
+ assert.match(source,/indirectEnvironmentIntensity\(activeMood,activeQuality,outdoorHdr!==null&&desiredEnvironment===outdoorHdr\)/);
+});

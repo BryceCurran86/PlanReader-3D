@@ -38,3 +38,18 @@ test("live plan measurements display moved or resized geometry in millimetres",(
  assert.equal(planEditDimensions({kind:"opening",object:{...wall.openings[0],offsetM:1.275}}),"Opening 900 × 2100 mm · 1275 mm from wall start");
  assert.equal(planEditDimensions({kind:"slab",object:{widthM:3.2,depthM:4,thicknessMm:125}}),"Slab 3200 × 4000 mm · 125 mm thick");
 });
+
+
+test("ceiling editing view draws every current ceiling, including ceilings outside wall bounds",()=>{
+ const ceiling={proposalId:"c",scopeKey:"scope",levelId:"ground",start:[2,3],end:[8,9],heightM:2.7};
+ const scene={objects:[]};
+ const plan=architecturalPlan(scene,{walls:[],ceilings:[ceiling]},"ground",undefined,null,[],[],null,[],true);
+ assert.equal(plan.lines.filter(l=>l.kind==="ceiling").length,4);
+ assert.deepEqual(plan.bounds,[2,3,8,9]);
+ assert.ok(plan.labels.some(l=>l.text==="Ceiling 2700 mm"));
+ const moved=architecturalPlan(scene,{walls:[],ceilings:[{...ceiling,start:[4,5],end:[10,11],heightM:3}]},"ground",undefined,null,[],[],null,[],true);
+ assert.deepEqual(moved.bounds,[4,5,10,11]);
+ assert.ok(moved.labels.some(l=>l.text==="Ceiling 3000 mm"));
+ assert.equal(architecturalPlan(scene,{walls:[],ceilings:[ceiling]},"upper",undefined,null,[],[],null,[],true).lines.length,0);
+ assert.equal(architecturalPlan(scene,{walls:[],ceilings:[ceiling]},"ground").lines.length,0);
+});
