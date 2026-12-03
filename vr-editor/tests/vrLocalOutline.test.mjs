@@ -86,7 +86,27 @@ test("straight exterior split and join retain opening identity and dimensions",(
  assert.ok(joined);
  assert.deepEqual(joined.find(w=>w.proposalId==="a").openings,[door,window]);
  assert.equal(editConnectedOutline(walls,{kind:"insert-point",index:0,point:[2.5,0],newId:"cut"}),null);
- assert.equal(editConnectedOutline(walls,{kind:"insert-point",index:0,point:[4,1],newId:"bend"}),null);
+ const bent=editConnectedOutline(walls,{kind:"insert-point",index:0,point:[4,1],newId:"bend"});
+ assert.ok(bent);
+ const left=bent.find(w=>w.proposalId==="a"),right=bent.find(w=>w.proposalId==="bend");
+ assert.deepEqual(left.end,[4,1]);assert.deepEqual(right.start,[4,1]);
+ const run=Math.hypot(4,1);
+ assert.equal(left.openings.length,1);assert.equal(right.openings.length,1);
+ assert.ok(Math.abs(left.openings[0].offsetM-(2.5*run/4-.5))<1e-9);
+ assert.ok(Math.abs(right.openings[0].offsetM-(1.6*run/4-.6))<1e-9);
+ assert.deepEqual({...left.openings[0],offsetM:door.offsetM},door);
+ assert.deepEqual({...right.openings[0],offsetM:window.offsetM},window);
+ assert.equal(bent.find(w=>w.proposalId==="partition"),partition);
+ assert.equal(localOutline(outlineBoundary(bent)).areaM2,44);
+ const unbent=editConnectedOutline(bent,{kind:"remove-point",index:1});
+ assert.ok(unbent);
+ const apertures=unbent.find(w=>w.proposalId==="a").openings;
+ assert.equal(apertures.length,2);
+ for(const [actual,expected] of apertures.map((o,i)=>[o,[door,window][i]])){
+  assert.ok(Math.abs(actual.offsetM-expected.offsetM)<1e-9);
+  assert.deepEqual({...actual,offsetM:expected.offsetM},expected);
+ }
+ assert.equal(editConnectedOutline(walls,{kind:"insert-point",index:0,point:[2.5,1],newId:"bend-cut"}),null);
 });
 test("reverse-oriented perimeter split retains physical opening location",()=>{
  const door={openingId:"reverse",openingKind:"door",offsetM:1,widthM:1,heightM:2.1,sillHeightM:0};
