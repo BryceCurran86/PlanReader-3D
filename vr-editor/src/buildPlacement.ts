@@ -61,6 +61,7 @@ export type BuildAction =
   | { kind: "duplicate-local-wall"; proposalId: string; id: string }
   | { kind: "exact-local-wall"; proposalId: string; field: ExactWallField; valueMm: number }
   | {kind:"set-opening-finish";proposalId:string;openingId:string;frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted"}
+  | {kind:"group-door-resize";doors:{proposalId:string;openingId:string}[];field:"widthM"|"heightM";deltaMm:number}
   | {kind:"group-door-finish";doors:{proposalId:string;openingId:string}[];frameColor?:number;finish?:DoorHardwareFinish}
   | {kind:"set-door-hardware";proposalId:string;openingId:string;finish:DoorHardwareFinish}
   | { kind: "set-door-mechanism"; proposalId:string; openingId:string; mechanism:DoorMechanism }
@@ -439,6 +440,23 @@ export function updateBuild(
         !validCeiling(ceiling.start, ceiling.end) || !validHeight(ceiling.heightM)) return state;
     return checkpoint(state, { walls: state.walls,
       ceilings: state.ceilings.map(item => item === previous ? ceiling : item) });
+  }
+  if(action.kind==="group-door-resize"){
+    const keys=new Set(action.doors.map(d=>JSON.stringify([d.proposalId,d.openingId])));
+    if(!keys.size||keys.size!==action.doors.length||keys.size>100||!["widthM","heightM"].includes(action.field)||!Number.isFinite(action.deltaMm)||Math.abs(action.deltaMm)>500||action.deltaMm===0)return state;
+    let found=0;
+    const walls=state.walls.map(w=>{
+      if(w.scopeKey!==scopeKey||w.levelId!==levelId)return w;
+      const openings=w.openings.map(o=>{
+        if(o.openingKind!=="door"||!keys.has(JSON.stringify([w.proposalId,o.openingId])))return o;
+        found++;
+        const value=Math.round((o[action.field]+action.deltaMm/1000)*1000)/1000;
+        return {...o,[action.field]:value,...(action.field==="widthM"?{offsetM:Math.round((o.offsetM+(o.widthM-value)/2)*1000)/1000}:{})};
+      });
+      return openings.some((o,i)=>o!==w.openings[i])?{...w,openings}:w;
+    });
+    if(found!==keys.size||walls.some((w,i)=>w!==state.walls[i]&&!validEditedWall(w)))return state;
+    return checkpoint(state,{walls,ceilings:state.ceilings});
   }
   if(action.kind==="group-door-finish"){
     const keys=new Set(action.doors.map(d=>JSON.stringify([d.proposalId,d.openingId])));
