@@ -41,6 +41,7 @@ export function createFixtureContactShadows(scene: THREE.Scene) {
   const position = new THREE.Vector3();
   const rotation = new THREE.Quaternion();
   const scale = new THREE.Vector3();
+  const forward = new THREE.Vector3(), up = new THREE.Vector3(0,1,0);
   const transform = new THREE.Matrix4();
 
   return {
@@ -50,6 +51,11 @@ export function createFixtureContactShadows(scene: THREE.Scene) {
           ![widthM, depthM].every(size => Number.isFinite(size) && size > 0 && size <= 20)) return;
       node.getWorldPosition(position);
       node.getWorldQuaternion(rotation);
+      if(![position.x,position.y,position.z,rotation.x,rotation.y,rotation.z,rotation.w].every(Number.isFinite))return;
+      // Contact occlusion lies on the floor, not on a tilted fixture mesh.
+      // Retain world yaw but discard pitch and roll so the patch cannot float.
+      forward.set(0,0,1).applyQuaternion(rotation);
+      rotation.setFromAxisAngle(up,Math.hypot(forward.x,forward.z)>1e-6?Math.atan2(forward.x,forward.z):0);
       position.y += 0.004;
       const spread = Math.min(0.18, Math.min(widthM, depthM) * 0.25);
       scale.set(widthM + spread * 2, 1, depthM + spread * 2);

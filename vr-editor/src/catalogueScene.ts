@@ -154,14 +154,16 @@ function trimMount(host: CatalogueHost, item: CatalogueItem, normal: THREE.Vecto
 }
 
 function dispose(root: THREE.Object3D) {
+  const geometries = new Set<THREE.BufferGeometry>();
   const materials = new Set<THREE.Material>();
   const textures = new Set<THREE.Texture>();
   root.traverse(object => {
     if (!(object instanceof THREE.Mesh)) return;
-    object.geometry.dispose();
+    geometries.add(object.geometry);
     const faces = Array.isArray(object.material) ? object.material : [object.material];
     for (const material of faces) materials.add(material);
   });
+  for(const geometry of geometries)geometry.dispose();
   for (const material of materials) {
     if (material instanceof THREE.MeshStandardMaterial) for(const texture of ownedDetailTextures(material))if(texture)textures.add(texture);
     material.dispose();
@@ -233,6 +235,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     contactShadows.clear();
     for(const light of previewPool)light.intensity=0;
     hosts.clear();hostById.clear();lastAimHost=null;lastAimKey="";
+    marker.visible=false;delete marker.userData.host;componentOutline.visible=false;componentOutline.setFromObject(emptyOutlineTarget);
     meshes = [];
     sourceKey = draftKey = itemKey = null;
   }
@@ -488,7 +491,8 @@ export function createCatalogueScene(scene: THREE.Scene) {
     }finally{ray.far=previousFar;}
   }
 
-  const componentOutline=new THREE.BoxHelper(new THREE.Mesh(),0x16ad83);componentOutline.visible=false;scene.add(componentOutline);
+  const emptyOutlineTarget=new THREE.Object3D();
+  const componentOutline=new THREE.BoxHelper(emptyOutlineTarget,0x16ad83);componentOutline.visible=false;scene.add(componentOutline);
   function aim(hit: ItemHit | null) {
     componentOutline.visible=false;
     marker.visible = false;
@@ -516,6 +520,6 @@ export function createCatalogueScene(scene: THREE.Scene) {
   function setDetailEnabled(enabled:boolean){for(const root of mounts)applyMaterialDetailBudget(root,enabled);}
   return { sync, clear, candidate, aim, contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled,
     setContactShadows: contactShadows.setVisible,
-    dispose() { clear(); contactShadows.dispose(); },
+    dispose() { clear(); contactShadows.dispose();scene.remove(marker,componentOutline);marker.geometry.dispose();marker.material.dispose();componentOutline.dispose();for(const light of previewPool){scene.remove(light,light.target);light.dispose();} },
   };
 }

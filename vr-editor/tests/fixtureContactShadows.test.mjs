@@ -42,3 +42,23 @@ test("contact shading follows floor mounts in one bounded soft-shadow batch", ()
   assert.equal(shadow.parent, null);
   assert.equal(disposed, 1);
 });
+
+
+test("ambient contact patches remain horizontal even for tilted fixtures and reject nonfinite transforms",()=>{
+ const scene=new THREE.Scene(),view=createFixtureContactShadows(scene),mesh=scene.children[0];
+ const item=new THREE.Group();item.rotation.set(.4,.5,.3);item.position.set(1,2,3);scene.add(item);
+ view.add(item,1,2);assert.equal(mesh.count,1);
+ const matrix=new THREE.Matrix4(),p=new THREE.Vector3(),q=new THREE.Quaternion(),size=new THREE.Vector3();
+ mesh.getMatrixAt(0,matrix);matrix.decompose(p,q,size);
+ assert.ok(new THREE.Vector3(0,1,0).applyQuaternion(q).distanceTo(new THREE.Vector3(0,1,0))<1e-6);
+ item.position.x=NaN;view.add(item,1,2);assert.equal(mesh.count,1);
+ view.dispose();
+});
+
+import {createCatalogueScene} from "../src/catalogueScene.ts";
+test("catalogue teardown removes owned preview lights, contact shadows and selection helpers",()=>{
+ const scene=new THREE.Scene(),unrelated=new THREE.Group();scene.add(unrelated);
+ const view=createCatalogueScene(scene);
+ assert.ok(scene.children.length>1);
+ view.dispose();assert.deepEqual(scene.children,[unrelated]);
+});
