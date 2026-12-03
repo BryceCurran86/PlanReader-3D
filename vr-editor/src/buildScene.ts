@@ -474,11 +474,15 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
   } else if (gesture.kind === "wall") {
     const { previous, mode, from, anchor, stretchStart } = gesture;
     const moving = stretchStart ? previous.start : previous.end;
-    const target = snappedPoint([moving[0] + to[0] - from[0], moving[1] + to[1] - from[1]]);
+    const rawTarget:PlanPoint=[moving[0]+to[0]-from[0],moving[1]+to[1]-from[1]];
+    const peers=state&&{walls:state.walls.filter(w=>w.proposalId!==previous.proposalId&&w.scopeKey===previous.scopeKey)};
+    const junction=mode==="stretch"&&peers&&options.magnetic!==false
+      ? snapDraftWallPoint(peers,gesture.levelId,rawTarget,anchor,{...options,magnetic:true,verifiedAnchors:[],wallSegments:[]}) : null;
+    const target=junction&&(junction.kind==="corner"||junction.kind==="wall-face")?junction.point:snappedPoint(rawTarget);
     if (!target) return null;
-    const shape = mode === "stretch" && stretchStart
-      ? { ...previous, start: target, end: anchor }
-      : draftShape(previous, mode, from, mode === "stretch" ? target : to, anchor);
+    const shape = mode === "stretch"
+      ? {...previous,start:stretchStart?target:anchor,end:stretchStart?anchor:target}
+      : draftShape(previous, mode, from, to, anchor);
     if (!shape) return null;
     valid = validDraftWallGesture(state,previous,shape,connected);
     line = [new THREE.Vector3(shape.start[0], shape.heightM, shape.start[1]),
