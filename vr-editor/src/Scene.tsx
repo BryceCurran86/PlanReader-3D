@@ -36,7 +36,7 @@ import { roofEdges } from "./roofComponents";
 import { CATALOGUE_DRAG_TYPE, OPENING_DRAG_TYPE, CONSTRUCTION_STAGES, isLiningStage } from "./constructionStages";
 import {setLiningAppearance,LINING_BOARDS,makeShellCeilingLining} from "./constructionLiningVisual";
 import {nominalShellFraming} from "./constructionFrameVisual";
-import {roofPresentationParts,roofSkinAndGables,gableComponents,roofComponentMaterial,setRoofComponentMaterial,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions} from "./roofPresentation";
+import {roofPresentationParts,roofSkinAndGables,gableComponents,roofComponentMaterial,setRoofComponentMaterial,adjustRoofDimension,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions} from "./roofPresentation";
 import {junctionBackingMesh} from "./constructionJunctionVisual";
 import {wallCornerJoins} from "./wallCornerJoin";
 import {corniceContactRuns,corniceMesh} from "./fineConstructionTrim";
@@ -638,7 +638,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         const part=finishContext?.component&&roofPartOptions(finishContext.component.id);if(!part)return;
         if(choice.roof){construction.current.onShellSettings({...current,roof:choice.roof});closeTools();return;}
         if(choice.pitch!==undefined){construction.current.onShellSettings({...current,pitchDeg:Math.max(5,Math.min(60,current.pitchDeg+choice.pitch))});return;}
-        const next=choice.field&&choice.delta!==undefined?{...options,[choice.field]:Math.round((options[choice.field]+choice.delta)*1000)/1000}:choice.material&&choice.color!==undefined?setRoofComponentMaterial(options,finishContext!.component!.id,choice.material,choice.color):options;
+        const next=choice.field&&choice.delta!==undefined?adjustRoofDimension(options,finishContext!.component!.id,choice.field,choice.delta):choice.material&&choice.color!==undefined?setRoofComponentMaterial(options,finishContext!.component!.id,choice.material,choice.color):options;
         if(validRoofOptions(next))construction.current.onShellSettings({...current,roofOptions:next});return;
       }
       if(choice.area==="context-edit"){
