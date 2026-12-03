@@ -201,6 +201,7 @@ def test_registered_one_ended_g17_source_parent_reauthenticates_and_routes_only_
         capture.ORIGINAL_G17_JAMB_PARTIAL_IDENTITY_VERSION,
         capture.ORIGINAL_G17_EXACT_ONE_END_IDENTITY_VERSION,
         capture.ORIGINAL_G17_EXACT_PARTIAL_IDENTITY_VERSION,
+        capture.ORIGINAL_G17_CORE_STRIP_IDENTITY_VERSION,
     ))
     source = SourceVisibilityProducer(producer_method="original-one-ended-parent-test", producer_version="1")
     selected = source.ingest_native_pdf_bytes(document_id="one-ended-parent",
@@ -289,3 +290,30 @@ def test_finished_face_pairs_rotate_without_geometric_extension():
     pairs = capture.detect_unchanged_raster_finished_face_pairs(_png(rotated), _png(rotated), dpi=144)
     assert [p.pixel_cell_bounds for p in pairs] == [(70, 30, 80, 210)]
     assert pairs[0].orientation == "vertical"
+
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_original_jamb_core_strip_recovers_only_continuous_unchanged_paint(reverse):
+    image = np.full((100, 100, 3), 255, dtype=np.uint8)
+    image[20:45, 40:52] = 0
+    # Edge pixel fails the full-core scan near the cap; the centre strip
+    # remains continuous. Width and length are measured from real cells.
+    bad_row = 22 if reverse else 42
+    image[bad_row, 50] = 255
+    full = image.copy()
+    jambs = (('vertical', (40*0.24,20*0.24,51*0.24,44*0.24), (20 if reverse else 44)*0.24),)
+    kwargs=dict(dpi=300, original_source_jambs=jambs)
+    assert capture.detect_original_jamb_anchored_ink_segments(_png(image),_png(full),**kwargs)==()
+    segment,=capture.detect_original_jamb_anchored_ink_segments(_png(image),_png(full),core_strip_recovery_only=True,**kwargs)
+    assert segment.pixel_support_bounds==(41,20,49,44)
+    assert segment.geometry_pt==(10.8,4.8,10.8,10.56)
+    full[bad_row,45]=(0,0,100)
+    assert capture.detect_original_jamb_anchored_ink_segments(_png(image),_png(full),core_strip_recovery_only=True,**kwargs)==()
+    full=image.copy()
+    image[bad_row,41]=full[bad_row,41]=255
+    assert capture.detect_original_jamb_anchored_ink_segments(_png(image),_png(full),core_strip_recovery_only=True,**kwargs)==()
+    image[bad_row,41:51]=0
+    full=image.copy()
+    assert capture.detect_original_jamb_anchored_ink_segments(_png(image),_png(full),**kwargs)
+    assert capture.detect_original_jamb_anchored_ink_segments(_png(image),_png(full),core_strip_recovery_only=True,**kwargs)==()
