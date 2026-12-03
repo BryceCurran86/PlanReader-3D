@@ -41,13 +41,18 @@ def test_exact_side_coverage_survives_every_orientation(orientation):
         orientation=orientation, translation=shift,
     )
     assert result["wall_bounded_on_both_sheets"]
-    assert result["wall_evidence_identical_on_both_sheets"]
+    # Geometric parity is diagnostic for nonidentity registrations, not
+    # authorization to publish a physically identical wall receipt.
+    assert result["wall_evidence_identical_on_both_sheets"] is (orientation == "identity")
     assert result["side_kinds"] == {
         "x0": "with_openings", "x1": "full",
         "y0": "with_openings", "y1": "full",
     }
-    assert all(side["covered_interval_iou"] == pytest.approx(1.0)
+    key = "covered_interval_iou" if orientation == "identity" else "oriented_covered_interval_iou"
+    assert all(side[key] == pytest.approx(1.0)
                for side in result["sides"].values())
+    if orientation != "identity":
+        assert all(side["covered_interval_iou"] is None for side in result["sides"].values())
 
 
 @pytest.mark.parametrize("orientation", tuple(D4))
@@ -61,7 +66,10 @@ def test_missing_target_span_cannot_be_hidden_by_orientation(orientation):
         orientation=orientation, translation=shift,
     )
     assert not result["wall_evidence_identical_on_both_sheets"]
-    assert result["sides"]["x0"]["covered_interval_iou"] < 0.98
+    key = "covered_interval_iou" if orientation == "identity" else "oriented_covered_interval_iou"
+    assert result["sides"]["x0"][key] < 0.98
+    if orientation != "identity":
+        assert result["sides"]["x0"]["covered_interval_iou"] is None
 
 
 @pytest.mark.parametrize("orientation", tuple(D4))
@@ -75,6 +83,8 @@ def test_missing_side_on_both_sheets_is_not_identical(orientation):
         lines_target=_lines(raw, orientation, shift),
         orientation=orientation, translation=shift,
     )
+    key = "covered_interval_iou" if orientation == "identity" else "oriented_covered_interval_iou"
+    assert result["sides"]["x0"][key] is None
     assert result["sides"]["x0"]["covered_interval_iou"] is None
     assert not result["wall_bounded_on_both_sheets"]
     assert not result["wall_evidence_identical_on_both_sheets"]
