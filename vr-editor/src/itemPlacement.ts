@@ -341,8 +341,14 @@ export function currentItemPlacements(
     // Saved drafts cannot bypass surface compatibility or source-host binding.
     if (hosts.get(entry.hostId) !== entry.target) return [];
     const localFloor=localFloors.get(entry.hostId);
-    if(localFloor&&!pointInsideLocalFloor(entry.point,localFloor.points))return [];
     const item = getCatalogueItem(entry.itemId);
+    if(localFloor&&!pointInsideLocalFloor(entry.point,localFloor.points)){
+      if(item?.visual.kind!=="surface")return [];
+      const p=localFloor.points,region={proposalId:"floor",scopeKey:"",levelId:"",heightM:0,start:p[0],end:p[1],polygon:p};
+      const centre=roomFloorCentre(region);
+      if(!pointInsideLocalFloor([centre[0],.002,centre[1]],p))return [];
+      placement={...entry,point:[centre[0],.002,centre[1]]};
+    }
     const room=roomFloors.get(entry.hostId);
     if(room){
       if(!item||item.visual.kind!=="surface")return [];
@@ -387,6 +393,11 @@ export function currentItemPlacements(
         Math.min(start[0], end[0]) + Math.abs(end[0] - start[0]) * xFraction,
         ceiling.heightM, Math.min(start[1], end[1]) + Math.abs(end[1] - start[1]) * zFraction,
       ] };
+      if(ceiling.polygon&&!roomFloorContains(ceiling,placement.point[0],placement.point[2])){
+        const centre=roomFloorCentre(ceiling);
+        if(!roomFloorContains(ceiling,...centre))return [];
+        placement={...placement,point:[centre[0],ceiling.heightM,centre[1]]};
+      }
     }
     if (item.visual.kind === "timber" && !timberFitsWall(item.visual, placement.point, entry.turn, wallSections.get(entry.hostId)))
       return [];
