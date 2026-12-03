@@ -96,3 +96,21 @@ def test_neither_source_parent_nor_derived_internal_metric_is_firm():
     assert result.diagnostic_only is True
     assert result.status is Status.CANDIDATE
     assert not hasattr(result,"quantity_id")
+
+
+def test_open_plan_runtime_measures_floor_and_ceiling_independently():
+    from pb_source_room_trace_acceptance_runtime import measure_open_plan_section_finishes
+    parent = _parent()
+    ownership = {"physical_room_id": parent.physical_room_id,
+                 "sections": ({"section_id":"left"}, {"section_id":"right"})}
+    left = _section("left", ((0,0),(5,0),(5,5),(0,5)))
+    right = _section("right", ((5,0),(10,0),(10,5),(5,5)))
+    result = measure_open_plan_section_finishes(ownership, floor_parent=parent,
+                                               floor_sections=(left,right))
+    assert result["floor"] == (("left",5.0),("right",5.0))
+    assert result["ceiling"] == ()
+    result = measure_open_plan_section_finishes(ownership, floor_parent=parent,
+        floor_sections=(left,right), ceiling_parent=parent, ceiling_sections=(left,))
+    assert result["ceiling"] == (("left",5.0),)
+    assert result["ceiling_unallocated_m2"] == 5.0
+    assert not result["commercial_publishable"]

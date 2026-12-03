@@ -379,8 +379,53 @@ def build_source_trace_regression_packet(
     }
 
 
+def measure_open_plan_section_finishes(ownership, *, floor_parent=None,
+                                      floor_sections=(), ceiling_parent=None,
+                                      ceiling_sections=()):
+    """Map independently witnessed floor and RCP sections on their own metric planes."""
+    from pb_gpt1_figured_metric_plane_shadow import (
+        resolve_source_figured_metric_plane_shadow,
+        measure_source_internal_sections_on_metric_plane_shadow,
+    )
+    from pb_migration_contracts import EvidenceResolutionStatus
+    result = {"floor": (), "ceiling": (), "measurement_authorized": False,
+              "commercial_publishable": False}
+    if not ownership:
+        return result
+    allowed = {x["section_id"] for x in ownership["sections"]}
+    for family, parent, sections in (
+        ("floor", floor_parent, floor_sections),
+        ("ceiling", ceiling_parent, ceiling_sections),
+    ):
+        if parent is None or not sections:
+            continue
+        if parent.physical_room_id != ownership["physical_room_id"]:
+            continue
+        if any(x.source_section_id not in allowed for x in sections):
+            continue
+        plane = resolve_source_figured_metric_plane_shadow(parent)
+        measured = measure_source_internal_sections_on_metric_plane_shadow(
+            parent, plane, sections)
+        if measured.status is EvidenceResolutionStatus.CANDIDATE:
+            result[family] = measured.measured_section_areas_m2
+            result[family+"_unallocated_m2"] = measured.remaining_unallocated_room_area_m2
+    return result
+
+
 def run_room_trace_acceptance_stage(**kwargs) -> dict[str, object]:
     """Bundle #21..31 for the original-app runtime path."""
+    open_plan = combine_open_plan_sections(
+        kwargs.get("room_labels") or (),
+        has_physical_or_marked_boundary=bool(kwargs.get("has_physical_or_marked_boundary", False)),
+        parent_polygon=kwargs.get("polygon_pdf_pts") or (),
+        native_words=kwargs.get("native_words") or (),
+        physical_room_id=kwargs.get("physical_room_id"),
+    )
+    open_plan["section_finish_quantities"] = measure_open_plan_section_finishes(
+        open_plan.get("source_section_ownership"),
+        floor_parent=kwargs.get("floor_parent"), floor_sections=kwargs.get("floor_sections") or (),
+        ceiling_parent=kwargs.get("ceiling_parent"), ceiling_sections=kwargs.get("ceiling_sections") or (),
+    )
     return {
         "watertight": validate_watertight_polygon(
             kwargs.get("polygon_pdf_pts") or ()
@@ -390,15 +435,7 @@ def run_room_trace_acceptance_stage(**kwargs) -> dict[str, object]:
             doorway_splits=kwargs.get("doorway_splits") or (),
             furniture_lines=kwargs.get("furniture_lines") or (),
         ),
-        "open_plan": combine_open_plan_sections(
-            kwargs.get("room_labels") or (),
-            has_physical_or_marked_boundary=bool(
-                kwargs.get("has_physical_or_marked_boundary", False)
-            ),
-            parent_polygon=kwargs.get("polygon_pdf_pts") or (),
-            native_words=kwargs.get("native_words") or (),
-            physical_room_id=kwargs.get("physical_room_id"),
-        ),
+        "open_plan": open_plan,
         "green_exclusion": filter_green_exclusion_graphics(
             wall_candidates=int(kwargs.get("wall_candidates") or 0),
             green_mask_pixels=int(kwargs.get("green_mask_pixels") or 0),
