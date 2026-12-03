@@ -223,7 +223,7 @@ export function buildMenuLayout(
     if(c.hit.hostId?.startsWith("draft-floor:"))editRows.push({label:"Concrete slab",action:{area:"context-edit",action:"slab"}});
     if(c.entry&&quest.canRestoreOriginalFixture)editRows.push({label:"Return fitting to original",action:items({kind:"restore-fixture",id:c.entry.id})});
     if(c.entry)editRows.push({label:"Remove selection…",action:{area:"context-edit",action:"remove"}});
-    function contextRows(y:number){if(quest.multiSelect)return 0;editRows.forEach((e,i)=>add(e.label,24+(i%2)*460,y+Math.floor(i/2)*78,440,68,e.action));return editRows.length?Math.ceil(editRows.length/2)*78:0;}
+    function contextRows(y:number){if(quest?.multiSelect)return 0;editRows.forEach((e,i)=>add(e.label,24+(i%2)*460,y+Math.floor(i/2)*78,440,68,e.action));return editRows.length?Math.ceil(editRows.length/2)*78:0;}
     if(group){
       const choices=contextChoices(c,group),max=Math.max(0,Math.ceil(choices.length/6)-1),p=Math.min(page,max);
       choices.slice(p*6,p*6+6).forEach((item,i)=>add(item.label,24+(i%2)*460,88+Math.floor(i/2)*84,440,74,{area:"finish",action:"apply",itemId:item.id},{active:(quest.activeFinishId??c.entry?.itemId)===item.id,swatch:item.visual.color}));
