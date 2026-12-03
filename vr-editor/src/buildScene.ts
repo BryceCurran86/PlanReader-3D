@@ -255,16 +255,16 @@ function rectangle(start: PlanPoint, end: PlanPoint, height: number) {
 }
 
 export function displayCeilingDraft(draft: CeilingDraft) {
-  const corners = rectangle(draft.start, draft.end, draft.heightM);
-  const geometry = new THREE.BufferGeometry().setFromPoints([corners[0], corners[1], corners[2],
-    corners[0], corners[2], corners[3]]);
+  const corners = draft.polygon?.map(p=>new THREE.Vector3(p[0],draft.heightM,p[1]))??rectangle(draft.start, draft.end, draft.heightM);
+  const triangles=THREE.ShapeUtils.triangulateShape(corners.map(p=>new THREE.Vector2(p.x,p.z)),[]);
+  const geometry = new THREE.BufferGeometry().setFromPoints(triangles.flatMap(t=>t.map(i=>corners[i])));
   geometry.computeVertexNormals();
   const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0xf5f2eb,
     side: THREE.DoubleSide, roughness: 0.88 }));
   const left=Math.min(draft.start[0],draft.end[0]),front=Math.min(draft.start[1],draft.end[1]);
-  const lining=makeLiningVisual(Math.abs(draft.end[0]-draft.start[0]),Math.abs(draft.end[1]-draft.start[1]),[],(x,y,offset)=>new THREE.Vector3(left+x,draft.heightM-offset,front+y));
+  const lining=draft.polygon?null:makeLiningVisual(Math.abs(draft.end[0]-draft.start[0]),Math.abs(draft.end[1]-draft.start[1]),[],(x,y,offset)=>new THREE.Vector3(left+x,draft.heightM-offset,front+y));
   if(lining)mesh.add(lining);
-  const framing=nominalCeilingFraming(draft);if(framing)mesh.add(framing);
+  const framing=draft.polygon?null:nominalCeilingFraming(draft);if(framing)mesh.add(framing);
   return mesh;
 }
 
