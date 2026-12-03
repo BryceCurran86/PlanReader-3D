@@ -571,3 +571,43 @@ export function relocateFloorFixtures(draft:ItemDraft,walls:readonly WallVisual[
  const byId=new Map(items.map(p=>[p.id,p]));
  return changed?{...draft,items:draft.items.map(p=>byId.get(p.id)??p)}:draft;
 }
+
+/** Reconcile explicit room finishes after topology changes. Preserve existing
+ * host IDs when possible; otherwise use the old region and its sample point.
+ * Reject ambiguous merges of different finishes rather than discard a choice. */
+export function retainRoomFinishes(draft:ItemDraft,beforeCeilings:readonly CeilingDraft[],beforeWalls:readonly WallVisual[],afterCeilings:readonly CeilingDraft[],afterWalls:readonly WallVisual[]):ItemDraft|null{
+ const old=subdivideFloorRegions(beforeCeilings,beforeWalls),next=subdivideFloorRegions(afterCeilings,afterWalls);
+ const oldById=new Map([...beforeCeilings,...old].map(c=>[roomFloorHostId(c.proposalId),c]));
+ const nextById=new Map(next.map(c=>[roomFloorHostId(c.proposalId),c]));
+ const occupied=new Map<string,string>();
+ const items:PlacedItem[]=[];
+ let changed=false;
+ for(const p of draft.items){
+  if(!p.hostId.startsWith("draft-room-floor:")){items.push(p);continue;}
+  const material=getCatalogueItem(p.itemId);
+  if(material?.visual.kind!=="surface")return null;
+  const source=oldById.get(p.hostId);
+  if(!source)return null;
+  let candidates=next.filter(c=>c.scopeKey===source.scopeKey&&c.levelId===source.levelId&&
+   (c.proposalId===source.proposalId||c.proposalId.startsWith(source.proposalId+"|")));
+  if(!candidates.length){
+   const root=beforeCeilings.find(c=>source.proposalId===c.proposalId||source.proposalId.startsWith(c.proposalId+"|"));
+   candidates=next.filter(c=>root&&(c.proposalId===root.proposalId||c.proposalId.startsWith(root.proposalId+"|"))&&roomFloorContains(c,p.point[0],p.point[2]));
+  }
+  if(!candidates.length)return null;
+  candidates.sort((a,b)=>Number(roomFloorContains(b,p.point[0],p.point[2]))-Number(roomFloorContains(a,p.point[0],p.point[2]))||a.proposalId.localeCompare(b.proposalId));
+  // A parent finish continues to inherit into all descendants. Explicit child
+  // overrides remain authoritative; unrelated conflicting merges are refused.
+  const exact=nextById.get(p.hostId);
+  const target=exact??candidates[0],host=roomFloorHostId(target.proposalId);
+  if(occupied.has(host)&&occupied.get(host)!==p.itemId)return null;
+  occupied.set(host,p.itemId);
+  if(candidates.length>1&&!exact&&candidates.every(c=>c.proposalId.startsWith(source.proposalId+"|"))){
+   items.push(p);continue;
+  }
+  if(host===p.hostId){items.push(p);continue;}
+  const centre=roomFloorCentre(target);
+  items.push({...p,hostId:host,point:[centre[0],.006,centre[1]]});changed=true;
+ }
+ return changed?{...draft,items}:draft;
+}
