@@ -2,7 +2,22 @@ import type {PlacedItem,Vector} from "./itemPlacement.ts";
 export type ServiceKind="electrical"|"water"|"drainage";
 export type ServiceSpec={circuitId?:string;cableMm2?:number;pipeDiameterMm?:number;minimumFallPct?:number};
 export type ServiceConnection={spec?:ServiceSpec;id:string;kind:ServiceKind;from:string;to:string;waypoints?:Vector[]};
-export type ServiceObstacle={min:Vector;max:Vector};
+export type ServiceObstacle={min:Vector;max:Vector;ownerId?:string};
+import {getCatalogueItem} from "./itemCatalogue.ts";
+/** Conservative exclusion volumes from actual local floor fixture sizes. */
+export function fixtureServiceObstacles(items:readonly PlacedItem[]):ServiceObstacle[]{
+ return items.flatMap(p=>{
+  if(p.target!=="floor"||serviceEndpointKinds(p).length)return [];
+  const v=getCatalogueItem(p.itemId)?.visual;if(v?.kind!=="fixture")return [];
+  const {widthM,heightM,depthM}=p.cabinet??p.fixtureSize??v;
+  if(![widthM,heightM,depthM,...p.point].every(Number.isFinite)||Math.min(widthM,heightM,depthM)<=0)return [];
+  const theta=(p.rotationDeg??p.turn*90)*Math.PI/180;
+  const xHalf=(Math.abs(Math.cos(theta))*widthM+Math.abs(Math.sin(theta))*depthM)/2;
+  const zHalf=(Math.abs(Math.sin(theta))*widthM+Math.abs(Math.cos(theta))*depthM)/2;
+  const [x,y,z]=p.point;
+  return [{ownerId:p.id,min:[x-xHalf,y,z-zHalf],max:[x+xHalf,y+heightM,z+zHalf]} as ServiceObstacle];
+ });
+}
 export type ServiceRoute={spec?:ServiceSpec;fallPct?:number;id:string;kind:ServiceKind;points:Vector[];lengthM:number};
 export type ServiceStudy={routes:ServiceRoute[];unresolved:string[];lengths:Record<ServiceKind,number|null>};
 /** Explicit endpoint links only. Never infer circuit membership, water source,
@@ -18,18 +33,19 @@ export function serviceRouteStudy(items:readonly PlacedItem[],connections:readon
   seen.add(c.id);
   let points=[a.point,...(c.waypoints??[]),b.point];
   if(!points.every(finite)){unresolved.push(c.id);invalid.add(c.kind);continue;}
-  if(obstacles.length){
+  const exclusions=obstacles.filter(o=>o.ownerId!==a.id&&o.ownerId!==b.id);
+  if(exclusions.length){
    const routed:Vector[]=[points[0]];
    let failed=false;
    for(let i=1;i<points.length;i++){
-    const leg=avoidServiceObstacles(points[i-1],points[i],obstacles,c.kind==="drainage");
+    const leg=avoidServiceObstacles(points[i-1],points[i],exclusions,c.kind==="drainage");
     if(!leg){failed=true;break;}routed.push(...leg.slice(1));
    }
    if(failed){unresolved.push(c.id);invalid.add(c.kind);continue;}points=routed;
   }
   if(c.spec&&!validServiceSpec(c.kind,c.spec)){unresolved.push(c.id);invalid.add(c.kind);continue;}
   const fall=drainageFall(points);
-  if(c.kind==="drainage"&&c.spec?.minimumFallPct!==undefined&&(fall===null||fall<c.spec.minimumFallPct-1e-8)){unresolved.push(c.id);invalid.add(c.kind);continue;}
+  if(c.kind==="drainage"&&(fall===null||fall<(c.spec?.minimumFallPct??0)-1e-8)){unresolved.push(c.id);invalid.add(c.kind);continue;}
   const lengthM=points.slice(1).reduce((n,p,i)=>n+Math.hypot(p[0]-points[i][0],p[1]-points[i][1],p[2]-points[i][2]),0);
   if(lengthM<=0){unresolved.push(c.id);invalid.add(c.kind);continue;}
   routes.push({id:c.id,kind:c.kind,points,lengthM,...(c.spec?{spec:{...c.spec}}:{}),...(c.kind==="drainage"&&fall!==null?{fallPct:fall}:{})});
