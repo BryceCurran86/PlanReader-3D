@@ -100,7 +100,7 @@ export type QuestMenuState = {
   compact?: boolean; openingTools?: boolean; openingIndex?: number;
   canTeleport?:boolean; teleport?:boolean; overview?:boolean;
   elevatedView?:boolean; walkSpeed?:number; dragGain?:number; objectGrid?:number; ghost?:boolean; night?:boolean; previewLights?:boolean;
-  multiSelect?:boolean; selectedCount?:number; magnetic?:boolean; magnetDistance?:number;
+  multiSelect?:boolean; selectedCount?:number; roofSelectedCount?:number; magnetic?:boolean; magnetDistance?:number;
   wallProfilesOpen?:boolean; nextWallAssembly?:WallAssembly; dimensions?:boolean; allDimensions?:boolean;
   layers?:LayerOverrides; layersOpen?:boolean; radial?:boolean;
   liningBoard?:LiningBoard; liningHidden?:boolean;
@@ -415,13 +415,13 @@ export function buildMenuLayout(
       ] };
   }
   if (quest?.multiSelect && !viewsOpen && !browser.open && !footprint.enabled && !footprint.changed) {
-    const count=quest.selectedCount??0;
+    const roofCount=quest.roofSelectedCount??0,count=quest.selectedCount??0;
     const edit=(action:Extract<MenuAction,{area:"draft"}>["action"],direction?:Extract<MenuAction,{area:"draft"}>["direction"]):MenuAction=>({area:"draft",action,direction});
     const controls:{label:string;action:MenuAction;disabled?:boolean}[]=[
       {label:"Single select",action:questAction("multi-select")},
       ...(quest.budget?[{label:"Live budget",action:questAction("budget")}]:[]),
-      {label:"Paint selected walls",action:questAction("group-paint"),disabled:!count},
-      {label:"Clear selection",action:questAction("clear-group"),disabled:!count},
+      {label:roofCount?"Edit selected components":"Paint selected walls",action:questAction("group-paint"),disabled:!(count||roofCount)},
+      {label:"Clear selection",action:questAction("clear-group"),disabled:!(count||roofCount)},
       {label:"Magnetic "+(quest.magnetic===false?"off":"on"),action:questAction("magnetic")},
       {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
       {label:"Step "+Math.round(quest.nudgeM*1000)+"mm",action:questAction("nudge-size")},
@@ -433,7 +433,7 @@ export function buildMenuLayout(
       {label:"Redo",action:{area:"history",action:"redo"},disabled:!interaction?.canRedo},
     ];
     for(const [i,e] of controls.entries())add(e.label,20+(i%4)*235,105+Math.floor(i/4)*82,221,69,e.action,{disabled:e.disabled});
-    return {buttons,title:"MULTI-SELECT · "+count+" WALLS",width:WIDTH,height:105+Math.ceil(controls.length/4)*82+68,note:"Point at a local draft wall and trigger to add or remove it. Green walls are selected."};
+    return {buttons,title:"MULTI-SELECT · "+(roofCount?roofCount+" COMPONENTS":count+" WALLS"),width:WIDTH,height:105+Math.ceil(controls.length/4)*82+68,note:"Trigger on matching roof components or draft walls to add/remove. Edit selected components together."};
   }
   if(quest?.angleTools&&quest.selectedWall&&!viewsOpen&&!browser.open&&!footprint.enabled&&!footprint.changed){
     const wall=quest.selectedWall;
