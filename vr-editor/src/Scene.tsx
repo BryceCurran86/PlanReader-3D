@@ -1656,7 +1656,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       raycaster.setFromCamera(mouse, camera);
       const resizing = startResize();
       // An explicit draft pick takes precedence over stale object handles.
-      const explicitDraft=!resizing&&directSelection.current.kind!=="auto"?draftGesture():null;
+      const explicitDraft=!resizing&&directSelection.current.kind!=="auto" ? draftGesture() : null;
       const object=resizing||explicitDraft?null:startObject();
       const target=resizing||object||explicitDraft?null:pickObject();
       const gesture = explicitDraft ?? (resizing||object||target ? null : draftGesture());
