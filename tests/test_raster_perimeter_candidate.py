@@ -44,7 +44,7 @@ def test_boundary_receipts_account_for_every_contour_step_without_claiming_wall_
     evidence = {}
     ring, _ = trace_closed_inside_face_pixels(image, pixels_per_pt=1., boundary_evidence=evidence)
     assert evidence['contour_edge_count'] == len(ring)
-    assert evidence['lattice_step_count'] == evidence['source_paint_outside_witnessed_steps'] + evidence['source_paint_junction_witnessed_steps'] + evidence['source_paint_partition_junction_witnessed_steps'] + evidence['unresolved_steps']
+    assert evidence['lattice_step_count'] == evidence['source_paint_outside_witnessed_steps'] + evidence['source_paint_junction_witnessed_steps'] + evidence['source_paint_partition_junction_witnessed_steps'] + evidence['source_paint_boundary_contact_steps'] + evidence['unresolved_steps']
     assert evidence['source_paint_outside_witnessed_steps'] > 0
     assert evidence['physical_exterior_authenticated'] is False
     assert evidence['opening_identity_authenticated'] is False
@@ -132,8 +132,9 @@ def test_partition_junction_requires_two_identical_straight_wall_cross_sections(
     run,=evidence['edges'][0]['partition_junction_runs']
     assert run==dict(first_sample_index=6,last_sample_index=8,before_sample_index=5,after_sample_index=9,outward_normal=[0,-1],outside_depth=5)
     assert not evidence['physical_exterior_authenticated']
-    # A missing source pixel anywhere in the proposed band, or a different
-    # wall thickness at an anchor, must withhold this junction continuation.
+    # Missing original paint must withhold the continuation. An independently
+    # observed variation in band depth is allowed only if every intermediate
+    # cross-section is fully painted within the measured anchor depth interval.
     rgb[5,11]=255
     assert _audit_boundary_pixels(ring,selected,barrier,outside,rgb,max_band=6)['source_paint_partition_junction_witnessed_steps']==0
     rgb[5,11]=0
@@ -141,4 +142,42 @@ def test_partition_junction_requires_two_identical_straight_wall_cross_sections(
     rgb[3,13]=0
     outside[3,13]=False
     outside[2,13]=True
+    tapered=_audit_boundary_pixels(ring,selected,barrier,outside,rgb,max_band=6)
+    assert tapered['source_paint_partition_junction_witnessed_steps']==4
+    assert tapered['edges'][0]['partition_junction_runs'][0]['anchor_outside_depths']==[5,6]
+    barrier[3,11]=1
+    barrier[2,11]=1
+    rgb[2:4,11]=0
+    outside[3,11]=False
+    outside[1,11]=True
     assert _audit_boundary_pixels(ring,selected,barrier,outside,rgb,max_band=6)['source_paint_partition_junction_witnessed_steps']==0
+
+
+def test_painted_contour_contact_is_not_finished_face_or_opening_authority():
+    from pb_raster_perimeter_candidate import _audit_boundary_pixels
+    selected=np.zeros((14,14),dtype=bool)
+    selected[5:10,5:10]=True
+    barrier=np.zeros_like(selected,dtype=np.uint8)
+    barrier[3:6,5:10]=1
+    outside=np.zeros_like(selected)
+    outside[2,5:10]=True
+    rgb=np.full((14,14,3),255,dtype=np.uint8)
+    rgb[barrier!=0]=0
+    ring=((5,5),(9,5),(9,9),(5,9))
+    evidence=_audit_boundary_pixels(ring,selected,barrier,outside,rgb,max_band=4)
+    assert evidence['edges'][0]['paint_boundary_contact_steps']==4
+    assert evidence['source_paint_boundary_contact_steps']==4
+    assert evidence['source_paint_outside_witnessed_steps']==0
+    assert evidence['source_paint_partition_junction_witnessed_steps']==0
+    assert not evidence['physical_exterior_authenticated']
+    assert not evidence['opening_identity_authenticated']
+    assert not evidence['commercial_publishable']
+    for receipt in evidence['edges'][0]['paint_boundary_contact_paths']:
+        path=receipt['pixel_path']
+        assert selected[path[0][1],path[0][0]] and barrier[path[0][1],path[0][0]]
+        assert outside[path[-1][1],path[-1][0]] and not barrier[path[-1][1],path[-1][0]]
+        assert all(barrier[y,x] and not selected[y,x] and not rgb[y,x].any() for x,y in path[1:-1])
+    rgb[5,7]=(0,100,0)
+    assert _audit_boundary_pixels(ring,selected,barrier,outside,rgb,max_band=4)['edges'][0]['paint_boundary_contact_steps']==2
+    outside[:]=False
+    assert _audit_boundary_pixels(ring,selected,barrier,outside,rgb,max_band=4)['source_paint_boundary_contact_steps']==0
