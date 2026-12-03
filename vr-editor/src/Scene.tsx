@@ -8,7 +8,7 @@ import type { EditorObject, SceneManifest } from "./types";
 import { studyColor } from "./finishStudy";
 import { safeDrafts } from "./reviewDraft";
 import type { DraftHistory, WallDraft } from "./reviewDraft";
-import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,adaptiveRenderQuality,architecturalShadowExtent,xrFramebufferScale } from "./visualRealism";
+import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,adaptiveRenderQuality,architecturalShadowExtent,xrFramebufferScale,xrQualityLimit,xrQualityWindow } from "./visualRealism";
 import {createMaterialDetailLibrary,physicalUV} from "./materialDetail";
 import {createIndependentSlabs,validSlab,adjustIndependentSlab} from "./independentSlabs";
 import {createObjectEditHandles,beginObjectDrag,objectDelta,adjustedObjectDelta,objectPreview,createObjectDragPreview} from "./objectEditHandles";
@@ -2305,7 +2305,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       stationaryNavigation(now);
       const { mood: activeMood, quality: requestedQuality, detail: activeDetail,
         inspection: activeInspection, cameraRequest: requestedCamera } = visualSettings.current;
-      if(!renderer.xr.isPresenting||qualityPreference!==requestedQuality){adaptiveCap=2;qualityPreference=requestedQuality;slowWindows=fastWindows=0;}
+      if(!presenting||qualityPreference!==requestedQuality){adaptiveCap=xrQualityLimit(requestedQuality);qualityPreference=requestedQuality;slowWindows=fastWindows=0;frameStart=previousFrame=frameCount=worstFrame=0;}
       const activeQuality=adaptiveRenderQuality(requestedQuality,presenting?adaptiveCap:desktopGovernor.cap);
       // Fallback xr-standard grips when SteamVR omits native squeeze events.
       // Native grip events always take precedence. Neither path changes source.
@@ -2829,7 +2829,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       renderer.render(scene, camera);
       if(!presenting)desktopGovernor.complete(now,performance.now()-renderStarted);
       // Frame callback cadence is diagnostic, not a compositor/GPU time measurement.
-      // Adjust only WebXR foveation (when supported), never geometry or source authority.
+      // Adapt foveation and render detail only, never geometry or source authority.
       if(renderer.xr.isPresenting){
         if(!frameStart){frameStart=now;previousFrame=now;}
         else{
@@ -2838,18 +2838,9 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
           if(elapsed>=2000&&frameCount>0){
             const fps=frameCount*1000/elapsed;
             const target=(renderer.xr.getSession() as (XRSession & {frameRate?:number})|null)?.frameRate||72;
-            slowWindows=fps<target*.85?slowWindows+1:0;
-            fastWindows=fps>=target*.97?fastWindows+1:0;
-            const foveation=renderer.xr.getFoveation();
-            if(slowWindows>=2){
-              if(typeof foveation==="number"&&Number.isFinite(foveation)&&foveation<.95)renderer.xr.setFoveation(Math.min(1,foveation+.15));
-              else adaptiveCap=Math.max(0,Math.min(adaptiveCap,["performance","balanced","high"].indexOf(activeQuality))-1);
-              slowWindows=0;
-            }else if(fastWindows>=5){
-              if(adaptiveCap<2)adaptiveCap++;
-              else if(typeof foveation==="number"&&Number.isFinite(foveation))renderer.xr.setFoveation(Math.max(.25,foveation-.1));
-              fastWindows=0;
-            }
+            const tuning=xrQualityWindow(requestedQuality,{cap:adaptiveCap,slow:slowWindows,fast:fastWindows},fps,target,renderer.xr.getFoveation());
+            adaptiveCap=tuning.cap;slowWindows=tuning.slow;fastWindows=tuning.fast;
+            if(tuning.nextFoveation!==undefined)renderer.xr.setFoveation(tuning.nextFoveation);
             report(true,{fps:Math.round(fps),frameMs:elapsed/frameCount,worstMs:worstFrame,
               drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,
               geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures,
