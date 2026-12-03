@@ -63,3 +63,24 @@ export function windowDetailVisual(wall:WallVisual,o:WallAdditionOpening):THREE.
  }
  return [batch(seals,0x252a2b,0,.93,"Window glazing seals"),batch(aluminium,o.frameColor??0x4a5357,.52,.38,"Window sash and sill")];
 }
+
+/** Independently selectable face finishes. Dimensions are illustrative only. */
+export function openingTrimVisual(wall:WallVisual,o:WallAdditionOpening):THREE.InstancedMesh[]{
+ if(!openingFits(wall,o)||o.openingKind==="passage")return [];
+ const l=planLength(wall.start,wall.end),w=o.widthM,h=o.heightM;
+ if(l<.05||w<.25||h<.25)return [];
+ const dx=(wall.end[0]-wall.start[0])/l,dz=(wall.end[1]-wall.start[1])/l;
+ const depth=wallAssembly(wall.assembly).thicknessMm/1000,t=Math.min(.035,w/8,h/8),a=.045;
+ const result:THREE.InstancedMesh[]=[];
+ for(const side of ["left","right"] as const)for(const kind of ["jamb","architrave"] as const){
+  const part=`${kind}-${side}` as keyof NonNullable<WallAdditionOpening["trimColors"]>;
+  const sign=side==="left"?1:-1,offset=sign*(depth/2+(kind==="jamb"?.002:.009));
+  const boxes=kind==="jamb"?[[t/2,h/2,t,h],[w-t/2,h/2,t,h],[w/2,h-t/2,w-2*t,t]]:[[-a/2,h/2,a,h],[w+a/2,h/2,a,h],[w/2,h+a/2,w+2*a,a]];
+  if(o.openingKind==="window")boxes.push([w/2,kind==="jamb"?t/2:-a/2,kind==="jamb"?w-2*t:w+2*a,kind==="jamb"?t:a]);
+  const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:o.trimColors?.[part]??o.frameColor??0xe8e6df,roughness:.58}),boxes.length);
+  const obj=new THREE.Object3D();obj.rotation.y=-Math.atan2(dz,dx);
+  boxes.forEach(([x,y,sx,sy],i)=>{obj.position.set(wall.start[0]+dx*(o.offsetM+x)-dz*offset,o.sillHeightM+y,wall.start[1]+dz*(o.offsetM+x)+dx*offset);obj.scale.set(sx,sy,kind==="jamb"?.004:.016);obj.updateMatrix();mesh.setMatrixAt(i,obj.matrix);});
+  mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingBox();mesh.computeBoundingSphere();mesh.userData.openingComponent={openingId:o.openingId,part};mesh.userData.nominalOpeningFrame=true;mesh.receiveShadow=true;mesh.name=part;result.push(mesh);
+ }
+ return result;
+}

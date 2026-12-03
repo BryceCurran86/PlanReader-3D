@@ -341,10 +341,20 @@ export function currentItemPlacements(
     // Saved drafts cannot bypass surface compatibility or source-host binding.
     if (hosts.get(entry.hostId) !== entry.target) return [];
     const localFloor=localFloors.get(entry.hostId);
-    if(localFloor&&!pointInsideLocalFloor(entry.point,localFloor.points))return [];
     const item = getCatalogueItem(entry.itemId);
+    if(localFloor&&!pointInsideLocalFloor(entry.point,localFloor.points))return [];
     const room=roomFloors.get(entry.hostId);
-    if(room&&(!item||item.visual.kind!=="surface"||!roomFloorContains(room,entry.point[0],entry.point[2])||!pointInsideLocalFloor([entry.point[0],.002,entry.point[2]],localFloors.get(localFloorHostId(room.levelId))!.points)))return [];
+    if(room){
+      if(!item||item.visual.kind!=="surface")return [];
+      const ring=localFloors.get(localFloorHostId(room.levelId))!;
+      // A room finish belongs to its stable region host, not a stale world
+      // coordinate. Re-anchor only when the old sample no longer fits.
+      if(!roomFloorContains(room,entry.point[0],entry.point[2])||!pointInsideLocalFloor([entry.point[0],.002,entry.point[2]],ring.points)){
+        const centre=roomFloorCentre(room);
+        if(!roomFloorContains(room,...centre)||!pointInsideLocalFloor([centre[0],.002,centre[1]],ring.points))return [];
+        placement={...entry,point:[centre[0],.006,centre[1]]};
+      }
+    }
     if (!item || !item.targets.includes(entry.target) ||
         (entry.target === "opening" && openingFitMessage(item, openingSizes.get(entry.hostId)))) return [];
     if (entry.target === "roof" && (!Array.isArray(entry.normal) || entry.normal.length !== 3 ||
@@ -377,6 +387,11 @@ export function currentItemPlacements(
         Math.min(start[0], end[0]) + Math.abs(end[0] - start[0]) * xFraction,
         ceiling.heightM, Math.min(start[1], end[1]) + Math.abs(end[1] - start[1]) * zFraction,
       ] };
+      if(ceiling.polygon&&!roomFloorContains(ceiling,placement.point[0],placement.point[2])){
+        const centre=roomFloorCentre(ceiling);
+        if(!roomFloorContains(ceiling,...centre))return [];
+        placement={...placement,point:[centre[0],ceiling.heightM,centre[1]]};
+      }
     }
     if (item.visual.kind === "timber" && !timberFitsWall(item.visual, placement.point, entry.turn, wallSections.get(entry.hostId)))
       return [];
@@ -517,6 +532,129 @@ export function editLocalFloorFixture(draft:ItemDraft,sourceKey:string,id:string
  // Keep the original position in the list so worktop children remain bound
  // to their parent and continue to inherit the parent's transform.
  return {draft:checkpoint(draft,duplicate?[...draft.items,next]:draft.items.map(p=>p.id===id?next:p)),reason:action==="transform"?"Fitting dimensions or angle updated.":duplicate?"Fitting duplicated.":action==="rotate"?"Fitting rotated 90°.":action==="move-to"?"Fitting moved.":"Fitting moved 100 mm."};
+}
+
+/** Keep unchanged fittings where they fit; relocate only invalid floor fittings.
+ * Search bounded nearby positions inside the updated floor, checking the whole
+ * fixture envelope and already retained fittings. Never delete a placement. */
+export function relocateFloorFixtures(draft:ItemDraft,walls:readonly WallVisual[],levelId?:string):ItemDraft|null{
+ let items=[...draft.items],changed=false;
+ const editable=items.filter(p=>canEditFloorFixture(p)&&(!levelId||p.hostId===localFloorHostId(levelId)));
+ const pending=editable.filter(p=>{const {peers,ring}=localFixtureFloor(p,draft.sourceKey,walls);return !ring||!!floorFixtureClearance({...draft,items},p,peers,ring.points,p.id);});
+ const pendingIds=new Set(pending.map(p=>p.id));
+ // Vacate all invalid positions before relocation, keeping unaffected items fixed.
+ items=items.filter(p=>!pendingIds.has(p.id));
+ for(const original of pending){
+  const {peers,ring}=localFixtureFloor(original,draft.sourceKey,walls);
+  if(!ring)return null;
+  const working={...draft,items};
+  if(!floorFixtureClearance(working,original,peers,ring.points,original.id)){items.push(original);continue;}
+  const x0=Math.min(...ring.points.map(p=>p[0])),x1=Math.max(...ring.points.map(p=>p[0])),z0=Math.min(...ring.points.map(p=>p[1])),z1=Math.max(...ring.points.map(p=>p[1]));
+  const candidates:PlanPoint[]=[];
+  const step=Math.max(.1,(x1-x0)/40,(z1-z0)/40);
+  for(let x=x0+step/2;x<x1;x+=step)for(let z=z0+step/2;z<z1;z+=step)candidates.push([x,z]);
+  candidates.sort((a,b)=>Math.hypot(a[0]-original.point[0],a[1]-original.point[2])-Math.hypot(b[0]-original.point[0],b[1]-original.point[2]));
+  let found:PlacedItem|undefined;
+  for(const [x,z] of candidates){
+   const next:PlacedItem={...original,point:[Math.round(x*1000)/1000,original.point[1],Math.round(z*1000)/1000]};
+   if(!floorFixtureClearance(working,next,peers,ring.points,original.id)){found=next;break;}
+  }
+  if(!found)return null;
+  items.push(found);changed=true;
+ }
+ const byId=new Map(items.map(p=>[p.id,p]));
+ return changed?{...draft,items:draft.items.map(p=>byId.get(p.id)??p)}:draft;
+}
+
+/** Reconcile explicit room finishes after topology changes. Preserve existing
+ * host IDs when possible; otherwise use the old region and its sample point.
+ * Reject ambiguous merges of different finishes rather than discard a choice. */
+export function retainRoomFinishes(draft:ItemDraft,beforeCeilings:readonly CeilingDraft[],beforeWalls:readonly WallVisual[],afterCeilings:readonly CeilingDraft[],afterWalls:readonly WallVisual[]):ItemDraft|null{
+ const old=subdivideFloorRegions(beforeCeilings,beforeWalls),next=subdivideFloorRegions(afterCeilings,afterWalls);
+ const oldById=new Map([...beforeCeilings,...old].map(c=>[roomFloorHostId(c.proposalId),c]));
+ const nextById=new Map(next.map(c=>[roomFloorHostId(c.proposalId),c]));
+ const occupied=new Map<string,string>();
+ const items:PlacedItem[]=[];
+ let changed=false;
+ for(const p of draft.items){
+  if(p.hostId.startsWith("draft-floor:")&&getCatalogueItem(p.itemId)?.visual.kind==="surface"){
+   const levelId=p.hostId.slice("draft-floor:".length);
+   const ringFor=(walls:readonly WallVisual[])=>{const local=walls.filter(w=>w.levelId===levelId&&w.scopeKey===draft.sourceKey);const exterior=local.filter(w=>profileDetails(w.assembly).role==="external");return localOutline((exterior.length?exterior:local) as import("./buildPlacement.ts").PlacedWall[]);};
+   const prev=ringFor(beforeWalls),next=ringFor(afterWalls);
+   if(!prev||!pointInsideLocalFloor(p.point,prev.points)){items.push(p);continue;}
+   if(!next)return null;
+   if(pointInsideLocalFloor(p.point,next.points)){items.push(p);continue;}
+   const centre=roomFloorCentre({proposalId:"floor",scopeKey:draft.sourceKey,levelId,heightM:0,start:next.points[0],end:next.points[1],polygon:next.points});
+   if(!pointInsideLocalFloor([centre[0],.002,centre[1]],next.points))return null;
+   items.push({...p,point:[centre[0],.002,centre[1]]});changed=true;continue;
+  }
+  if(!p.hostId.startsWith("draft-room-floor:")){items.push(p);continue;}
+  const material=getCatalogueItem(p.itemId);
+  if(material?.visual.kind!=="surface")return null;
+  const source=oldById.get(p.hostId);
+  if(!source)return null;
+  let candidates=next.filter(c=>c.scopeKey===source.scopeKey&&c.levelId===source.levelId&&
+   (c.proposalId===source.proposalId||c.proposalId.startsWith(source.proposalId+"|")));
+  if(!candidates.length){
+   const root=beforeCeilings.find(c=>source.proposalId===c.proposalId||source.proposalId.startsWith(c.proposalId+"|"));
+   candidates=next.filter(c=>root&&(c.proposalId===root.proposalId||c.proposalId.startsWith(root.proposalId+"|"))&&roomFloorContains(c,p.point[0],p.point[2]));
+  }
+  if(!candidates.length)return null;
+  candidates.sort((a,b)=>Number(roomFloorContains(b,p.point[0],p.point[2]))-Number(roomFloorContains(a,p.point[0],p.point[2]))||a.proposalId.localeCompare(b.proposalId));
+  // A parent finish continues to inherit into all descendants. Explicit child
+  // overrides remain authoritative; unrelated conflicting merges are refused.
+  const exact=nextById.get(p.hostId);
+  const target=exact??candidates[0],host=roomFloorHostId(target.proposalId);
+  if(occupied.has(host)&&occupied.get(host)!==p.itemId)return null;
+  occupied.set(host,p.itemId);
+  if(candidates.length>1&&!exact&&candidates.every(c=>c.proposalId.startsWith(source.proposalId+"|"))){
+   items.push(p);continue;
+  }
+  if(host===p.hostId){items.push(p);continue;}
+  const centre=roomFloorCentre(target);
+  items.push({...p,hostId:host,point:[centre[0],.006,centre[1]]});changed=true;
+ }
+ return changed?{...draft,items}:draft;
+}
+
+export type FixtureGroupEdit={kind:"move";dx:number;dz:number}|{kind:"rotate";degrees:number}|{kind:"resize";field:keyof FixtureSize;delta:number};
+/** Evaluate all proposed transforms together before committing one undo entry.
+ * Reject if even one fitting loses its local host or collides. */
+export function editFixtureGroup(draft:ItemDraft,sourceKey:string,ids:readonly string[],edit:FixtureGroupEdit,walls:readonly WallVisual[]):{draft:ItemDraft;reason:string}{
+ const reject=(reason:string)=>({draft,reason});
+ const unique=new Set(ids);
+ if(draft.sourceKey!==sourceKey||!ids.length||ids.length>100||unique.size!==ids.length)return reject("Invalid fitting group.");
+ const selected=draft.items.filter(p=>unique.has(p.id));
+ if(selected.length!==ids.length||selected.some(p=>!canEditFloorFixture(p)||p.hostId!==selected[0].hostId))return reject("Select editable fittings on one local floor.");
+ const replacements=new Map<string,PlacedItem>();
+ for(const p of selected){
+  const next:PlacedItem={...p,point:[...p.point]};
+  const attached=draft.items.some(item=>item.hostId===worktopId(p.id));
+  if(edit.kind==="move"){
+   if(![edit.dx,edit.dz].every(n=>Number.isFinite(n)&&Math.abs(n)<=2))return reject("Invalid group movement.");
+   next.point=[Math.round((p.point[0]+edit.dx)*1000)/1000,p.point[1],Math.round((p.point[2]+edit.dz)*1000)/1000];
+  }else if(edit.kind==="rotate"){
+   if(!Number.isFinite(edit.degrees)||attached)return reject("Group rotation unavailable for attached worktop items.");
+   next.rotationDeg=((p.rotationDeg??p.turn*90)+edit.degrees+3600)%360;
+  }else{
+   if(!["widthM","heightM","depthM"].includes(edit.field)||!Number.isFinite(edit.delta)||attached)return reject("Invalid group resize or attached worktop items.");
+   const cabinet=cabinetOptions(p),v=getCatalogueItem(p.itemId)?.visual;
+   if(v?.kind!=="fixture")return reject("Fitting dimensions unavailable.");
+   const old=cabinet??p.fixtureSize??{widthM:v.widthM,heightM:v.heightM,depthM:v.depthM};
+   const size={...old,[edit.field]:Math.round((old[edit.field]+edit.delta)*1000)/1000};
+   if(cabinet){const options={...cabinet,...size};if(!validCabinetOptions(options))return reject("Cabinet dimension outside design limits.");next.cabinet=options;}
+   else{if(!validFixtureSize(size))return reject("Fitting dimension outside design limits.");next.fixtureSize=size;}
+  }
+  replacements.set(p.id,next);
+ }
+ const items=draft.items.map(p=>replacements.get(p.id)??p),candidate={...draft,items};
+ for(const next of replacements.values()){
+  const {peers,ring}=localFixtureFloor(next,sourceKey,walls);
+  if(!ring)return reject("Close the local floor outline first.");
+  const reason=floorFixtureClearance(candidate,next,peers,ring.points,next.id);
+  if(reason)return reject("Group edit rejected: "+reason);
+ }
+ return {draft:checkpoint(draft,items),reason:ids.length+" fittings updated · one undo."};
 }
 
 /** Rehost catalogue items for exact straight perimeter topology changes.

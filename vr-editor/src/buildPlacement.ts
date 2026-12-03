@@ -2,7 +2,7 @@ import {validLocalDoorMechanisms} from "./localDoorMotion.ts";
 import type { DoorHardwareFinish, DoorMechanism, WallAdditionOpening, WallAdditionSketch } from "./wallAdditionProtocol.ts";
 import { exactDraftOpening, exactDraftWall } from "./vrDraftGeometry.ts";
 import type { ExactWallField, OpeningField } from "./vrDraftGeometry.ts";
-import { editConnectedOutline } from "./localOutline.ts";
+import { editConnectedOutline,outlineArea } from "./localOutline.ts";
 import {connectedWallEdit} from "./connectedWallEdit.ts";
 import type { OutlineEdit } from "./localOutline.ts";
 import {isWallAssembly,wallAssembly} from "./wallProfiles.ts";
@@ -29,7 +29,7 @@ export type PlacedWall = WallAdditionSketch & { openings: WallAdditionOpening[];
 export type WallVisual = WallAdditionSketch & { openings?: WallAdditionOpening[]; assembly?:WallAssembly };
 export type CeilingDraft = {
   proposalId: string; scopeKey: string; levelId: string;
-  start: PlanPoint; end: PlanPoint; heightM: number;
+  start: PlanPoint; end: PlanPoint; heightM: number; polygon?:PlanPoint[];
 };
 type DraftGeometry = { walls: PlacedWall[]; ceilings: CeilingDraft[] };
 type StartPoint = { levelId: string; point: PlanPoint };
@@ -50,6 +50,7 @@ export type BuildAction =
   | { kind: "saved"; proposalId: string }
   | { kind: "adjust"; previous: PlacedWall; wall: PlacedWall; connected?: boolean; allowTJunctions?: boolean }
   | { kind: "rotate-local-wall"; previous: PlacedWall; angleDeg:number; pivot:WallRotationPivot; relative?:boolean; connected?:boolean }
+  | {kind:"reshape-ceiling";proposalId:string;polygon:PlanPoint[]}
   | { kind: "adjust-ceiling"; previous: CeilingDraft; ceiling: CeilingDraft }
   | { kind: "drag"; from: PlanPoint; to: PlanPoint; id: string; levelId: string;
       precisionSource?:boolean }
@@ -60,7 +61,10 @@ export type BuildAction =
   | { kind: "delete-local-wall"; proposalId: string }
   | { kind: "duplicate-local-wall"; proposalId: string; id: string }
   | { kind: "exact-local-wall"; proposalId: string; field: ExactWallField; valueMm: number }
+  | {kind:"set-opening-trim";proposalId:string;openingId:string;part:"jamb-left"|"jamb-right"|"architrave-left"|"architrave-right";color:number}
   | {kind:"set-opening-finish";proposalId:string;openingId:string;frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted"}
+  | {kind:"group-door-resize";doors:{proposalId:string;openingId:string}[];field:"widthM"|"heightM";deltaMm:number}
+  | {kind:"group-door-finish";doors:{proposalId:string;openingId:string}[];frameColor?:number;finish?:DoorHardwareFinish}
   | {kind:"set-door-hardware";proposalId:string;openingId:string;finish:DoorHardwareFinish}
   | { kind: "set-door-mechanism"; proposalId:string; openingId:string; mechanism:DoorMechanism }
   | { kind: "exact-local-opening"; proposalId: string; openingId: string;
@@ -375,6 +379,38 @@ export function followDraftCeilingEdges(ceilings:CeilingDraft[],before:PlacedWal
  return changed?result:ceilings;
 }
 
+/** Move points attached to changed wall segments using the original segment
+ * fraction. Unattached vertices stay fixed; ambiguous junctions reject. */
+export function followCeilingOutline(ceilings:CeilingDraft[],before:readonly PlacedWall[],after:readonly PlacedWall[]):CeilingDraft[]|null{
+ const result:CeilingDraft[]=[];
+ for(const c of ceilings){
+  const x0=Math.min(c.start[0],c.end[0]),x1=Math.max(c.start[0],c.end[0]),z0=Math.min(c.start[1],c.end[1]),z1=Math.max(c.start[1],c.end[1]);
+  const original=c.polygon??[[x0,z0],[x1,z0],[x1,z1],[x0,z1]] as PlanPoint[];
+  let changed=false;
+  const polygon:PlanPoint[]=[];
+  for(const p of original){
+   const candidates:PlanPoint[]=[];
+   for(const w of before){
+    if(w.scopeKey!==c.scopeKey||w.levelId!==c.levelId)continue;
+    const next=after.find(q=>q.proposalId===w.proposalId&&q.scopeKey===w.scopeKey&&q.levelId===w.levelId);
+    if(!next)continue;
+    const dx=w.end[0]-w.start[0],dz=w.end[1]-w.start[1],l=dx*dx+dz*dz;
+    if(l<1e-8)continue;
+    const t=((p[0]-w.start[0])*dx+(p[1]-w.start[1])*dz)/l;
+    if(t< -1e-7||t>1+1e-7||Math.hypot(p[0]-w.start[0]-t*dx,p[1]-w.start[1]-t*dz)>1e-6)continue;
+    candidates.push([next.start[0]+t*(next.end[0]-next.start[0]),next.start[1]+t*(next.end[1]-next.start[1])]);
+   }
+   const q=candidates[0]??p;
+   if(candidates.some(v=>Math.hypot(v[0]-q[0],v[1]-q[1])>1e-5))return null;
+   if(Math.hypot(q[0]-p[0],q[1]-p[1])>1e-7)changed=true;
+   polygon.push(q);
+  }
+  if(!changed){result.push(c);continue;}
+  if(outlineArea(polygon)===null)return null;
+  result.push({...c,polygon,start:[Math.min(...polygon.map(p=>p[0])),Math.min(...polygon.map(p=>p[1]))],end:[Math.max(...polygon.map(p=>p[0])),Math.max(...polygon.map(p=>p[1]))]});
+ }
+ return result;
+}
 export function updateBuild(
   state: BuildState, action: BuildAction, scopeKey: string,
   levelId: string | null, sizes: BuildSizes,
@@ -425,10 +461,24 @@ export function updateBuild(
       ? connectedWallEdit(state.walls,previous,wall,action.allowTJunctions)
       : state.walls.map(item => item === previous ? wall : item);
     if (!walls || walls.some(w => !validEditedWall(w))) return state;
-    const ceilings = action.connected && action.allowTJunctions
-      ? followDraftCeilingEdges(state.ceilings,previous,wall) : state.ceilings;
-    if (!ceilings) return state;
+    let ceilings=state.ceilings;
+    if(action.connected&&action.allowTJunctions){
+      for(const before of state.walls){
+        const after=walls.find(w=>w.proposalId===before.proposalId&&w.scopeKey===before.scopeKey&&w.levelId===before.levelId);
+        if(!after||after===before)continue;
+        const followed=followDraftCeilingEdges(ceilings,before,after);
+        if(!followed)return state;
+        ceilings=followed;
+      }
+    }
     return checkpoint(state, { walls, ceilings });
+  }
+  if(action.kind==="reshape-ceiling"){
+    const old=state.ceilings.find(c=>c.proposalId===action.proposalId&&c.scopeKey===scopeKey&&c.levelId===levelId);
+    if(!old||outlineArea(action.polygon)===null)return state;
+    const polygon=action.polygon.map(p=>[...p] as PlanPoint);
+    const next={...old,polygon,start:[Math.min(...polygon.map(p=>p[0])),Math.min(...polygon.map(p=>p[1]))] as PlanPoint,end:[Math.max(...polygon.map(p=>p[0])),Math.max(...polygon.map(p=>p[1]))] as PlanPoint};
+    return checkpoint(state,{walls:state.walls,ceilings:state.ceilings.map(c=>c===old?next:c)});
   }
   if (action.kind === "adjust-ceiling") {
     const { previous, ceiling } = action;
@@ -438,6 +488,50 @@ export function updateBuild(
         !validCeiling(ceiling.start, ceiling.end) || !validHeight(ceiling.heightM)) return state;
     return checkpoint(state, { walls: state.walls,
       ceilings: state.ceilings.map(item => item === previous ? ceiling : item) });
+  }
+  if(action.kind==="group-door-resize"){
+    const keys=new Set(action.doors.map(d=>JSON.stringify([d.proposalId,d.openingId])));
+    if(!keys.size||keys.size!==action.doors.length||keys.size>100||!["widthM","heightM"].includes(action.field)||!Number.isFinite(action.deltaMm)||Math.abs(action.deltaMm)>500||action.deltaMm===0)return state;
+    let found=0;
+    const walls=state.walls.map(w=>{
+      if(w.scopeKey!==scopeKey||w.levelId!==levelId)return w;
+      const openings=w.openings.map(o=>{
+        if(o.openingKind!=="door"||!keys.has(JSON.stringify([w.proposalId,o.openingId])))return o;
+        found++;
+        const value=Math.round((o[action.field]+action.deltaMm/1000)*1000)/1000;
+        return {...o,[action.field]:value,...(action.field==="widthM"?{offsetM:Math.round((o.offsetM+(o.widthM-value)/2)*1000)/1000}:{})};
+      });
+      return openings.some((o,i)=>o!==w.openings[i])?{...w,openings}:w;
+    });
+    if(found!==keys.size||walls.some((w,i)=>w!==state.walls[i]&&!validEditedWall(w)))return state;
+    return checkpoint(state,{walls,ceilings:state.ceilings});
+  }
+  if(action.kind==="group-door-finish"){
+    const keys=new Set(action.doors.map(d=>JSON.stringify([d.proposalId,d.openingId])));
+    if(!keys.size||keys.size!==action.doors.length||keys.size>100)return state;
+    if(action.frameColor!==undefined&&(!Number.isInteger(action.frameColor)||action.frameColor<0||action.frameColor>0xffffff))return state;
+    if(action.finish!==undefined&&!["chrome","matte-black","brushed-brass","brushed-nickel"].includes(action.finish))return state;
+    if(action.frameColor===undefined&&action.finish===undefined)return state;
+    let found=0,changed=false;
+    const walls=state.walls.map(w=>{
+      if(w.scopeKey!==scopeKey||w.levelId!==levelId)return w;
+      const openings=w.openings.map(o=>{
+        if(o.openingKind!=="door"||!keys.has(JSON.stringify([w.proposalId,o.openingId])))return o;
+        found++;
+        if((action.frameColor===undefined||o.frameColor===action.frameColor)&&(action.finish===undefined||o.doorHardware===action.finish))return o;
+        changed=true;return {...o,...(action.frameColor!==undefined?{frameColor:action.frameColor}:{}),...(action.finish!==undefined?{doorHardware:action.finish}:{})};
+      });
+      return openings.some((o,i)=>o!==w.openings[i])?{...w,openings}:w;
+    });
+    return found===keys.size&&changed?checkpoint(state,{walls,ceilings:state.ceilings}):state;
+  }
+  if(action.kind==="set-opening-trim"){
+    if(!["jamb-left","jamb-right","architrave-left","architrave-right"].includes(action.part)||!Number.isInteger(action.color)||action.color<0||action.color>0xffffff)return state;
+    const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
+    const opening=wall?.openings.find(o=>o.openingId===action.openingId);
+    if(!wall||!opening||opening.openingKind==="passage"||opening.trimColors?.[action.part]===action.color)return state;
+    const next={...wall,openings:wall.openings.map(o=>o===opening?{...o,trimColors:{...o.trimColors,[action.part]:action.color}}:o)};
+    return checkpoint(state,{walls:state.walls.map(w=>w===wall?next:w),ceilings:state.ceilings});
   }
   if(action.kind==="set-opening-finish"){
     const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
@@ -489,15 +583,8 @@ export function updateBuild(
     if(!next||state.walls.length-walls.length+next.length>MAX_DRAFT_WALLS||next.some(w=>!validEditedWall(w)))return state;
     const other=state.walls.filter(w=>!walls.includes(w));
     if(next.some(w=>other.some(o=>o.proposalId===w.proposalId)))return state;
-    let ceilings=state.ceilings;
-    for(const before of walls){
-      const after=next.find(w=>w.proposalId===before.proposalId);
-      if(!after)continue;
-      const followed=followDraftCeilingEdges(ceilings,before,after);
-      if(!followed)return state;
-      ceilings=followed;
-    }
-    if(JSON.stringify(next)===JSON.stringify(walls)&&ceilings===state.ceilings)return state;
+    const ceilings=followCeilingOutline(state.ceilings,walls,next);if(!ceilings)return state;
+    if(JSON.stringify(next)===JSON.stringify(walls)&&JSON.stringify(ceilings)===JSON.stringify(state.ceilings))return state;
     return checkpoint(state,{walls:[...other,...next],ceilings});
   }
   if(action.kind==="group-local-walls"){

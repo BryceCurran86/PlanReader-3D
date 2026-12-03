@@ -77,11 +77,19 @@ export function connectedWallEdit(walls:readonly PlacedWall[],previous:PlacedWal
  for(let i=0;i<walls.length;i++)for(let j=i+1;j<walls.length;j++){
   if(!peers.includes(walls[i])||!peers.includes(walls[j])||
      !changed.has(walls[i])&&!changed.has(walls[j]))continue;
-  // Retain the exact branch endpoint and host identity; never accept a new
-  // T, detached T, crossing, overlap, or switched branch/host.
+  // Admit an exact new endpoint-to-interior attachment only in T mode;
+  // reject detached existing contacts, crossing, overlap and switched hosts.
   const before=conflict(walls[i],walls[j]),after=conflict(next[i],next[j]);
   if(before||after){
-   if(!allowT||!before||!after||!sameAttachment(attachment(walls[i],walls[j]),attachment(next[i],next[j])))return null;
+   if(!allowT||!after)return null;
+   const prior=attachment(walls[i],walls[j]),contact=attachment(next[i],next[j]);
+   if(!contact||(before&&!sameAttachment(prior,contact)))return null;
+   if(!before){
+    const host=contact.branch==="a"?next[j]:next[i];
+    const branch=contact.branch==="a"?next[i]:next[j];
+    const offset=distance(host.start,branch[contact.end]);
+    if(host.openings.some(o=>offset>=o.offsetM-.001&&offset<=o.offsetM+o.widthM+.001))return null;
+   }
   }
  }
  if(oldRing&&!localOutline(next.filter(w=>w.scopeKey===previous.scopeKey&&w.levelId===previous.levelId)))return null;
