@@ -105,8 +105,34 @@ export function editConnectedOutline(walls:readonly PlacedWall[],edit:OutlineEdi
  if(!next)return null;
  const partitions=walls.filter(w=>!boundary.includes(w));
  if(!partitions.length)return next;
- // Topology changes with hosted partitions need explicit rehosting, not guesses.
- if(edit.kind==="insert-point"||edit.kind==="remove-point")return null;
+ // For topology changes, retain the existing partition endpoints only if
+ // their exact boundary attachment survives. A new corner may not cut across
+ // a partition or strand a junction. No inferred rehosting.
+ if(edit.kind==="insert-point"||edit.kind==="remove-point"){
+  const attached=(p:PlanPoint,edges:readonly PlacedWall[])=>edges.some(w=>on(w.start,w.end,p));
+  for(const w of partitions){
+   for(const p of [w.start,w.end])if(attached(p,boundary)!==attached(p,next))return null;
+   for(const e of next){
+    if(!intersects(w.start,w.end,e.start,e.end))continue;
+    const collinear=Math.abs(cross(e.start,e.end,w.start))<=EPS&&Math.abs(cross(e.start,e.end,w.end))<=EPS;
+    if(collinear||(!on(e.start,e.end,w.start)&&!on(e.start,e.end,w.end)))return null;
+   }
+  }
+  // A concave cut must not leave a freestanding partition outside the ring.
+  const polygon=localOutline(next);
+  if(!polygon)return null;
+  const inside=(p:PlanPoint)=>{
+   if(attached(p,next))return true;
+   let hit=false;
+   for(let i=0,j=polygon.points.length-1;i<polygon.points.length;j=i++){
+    const a=polygon.points[i],b=polygon.points[j];
+    if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])hit=!hit;
+   }
+   return hit;
+  };
+  if(partitions.some(w=>!inside(w.start)||!inside(w.end)||!inside([(w.start[0]+w.end[0])/2,(w.start[1]+w.end[1])/2])))return null;
+  return [...next,...partitions];
+ }
  const byId=new Map(next.map(w=>[w.proposalId,w]));
  const map=(p:PlanPoint):PlanPoint|null=>{
   const candidates:PlanPoint[]=[];
