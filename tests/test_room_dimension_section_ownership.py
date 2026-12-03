@@ -66,6 +66,12 @@ def test_original_office_and_food_prep_witnesses_and_room_ownership():
     assert food[3] - food[1] == pytest.approx(228.24, abs=0.01)
     assert producer._box_contains_native_label(office, words, ("OFFICE",))
     assert not producer._box_contains_native_label(food, words, ("FOOD", "PREP"))
+    shared = producer._crossed_dimension_box(finish, words, 4000, 4025)
+    assert shared is not None
+    assert producer._box_contains_native_label(shared, words, ("FOOD", "PREP"))
+    assert producer._box_contains_native_label(shared, words, ("WASH", "UP"))
+    assert not producer._box_contains_native_label(food, words, ("WASH", "UP"))
+
     for box, expected in [(office, True), (food, False)]:
         corr = producer.box_correspondence(
             box, lines_support=producer.build_lines(finish), lines_target=producer.build_lines(plan),
@@ -194,3 +200,15 @@ def test_open_plan_labels_share_parent_without_inventing_walls():
     assert producer.classify_open_plan_room_sections(
         outer, words + [(40,20,50,30,"FOOD",3,0,0),(51,20,55,30,"PREP",3,0,1)],
         (("FOOD","PREP"),("WASH","UP")), "parent") is None
+
+def test_split_dimension_witnesses_with_opposing_native_ticks():
+    ink, words = section()
+    replacement = [segment(10,0,110,0), segment(10,0,10,-5),
+                   segment(10,0,10,5), segment(110,0,110,-5),
+                   segment(110,0,110,5),
+                   segment(10,0,7,3), segment(10,0,13,-3),
+                   segment(110,0,107,3), segment(110,0,113,-3)]
+    # Nearby wall line must not take the place of an actual dimension tick.
+    nearby = segment(11,-5,11,5)
+    assert producer._crossed_dimension_box(replacement+ink[3:]+[nearby],words,1000,2000)==(10,20,110,220)
+    assert producer._crossed_dimension_box(replacement[:6]+replacement[7:]+ink[3:]+[nearby],words,1000,2000) is None

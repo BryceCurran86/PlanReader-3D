@@ -1640,6 +1640,30 @@ def _crossed_dimension_spans(segments, index, words, value_mm, horizontal):
                      if lo - 0.01 <= pos <= hi + 0.01
                      and any(a <= station - 2 and b >= station + 2
                              for a, b in index.lines[cross][pos])]
+            if len(marks) != 1:
+                # CAD witness extensions may be two separate half-lines.
+                # A pair of opposing original diagonal dimension ticks
+                # disambiguates an exact shaft endpoint from nearby wall faces.
+                def ticked_endpoint(pos):
+                    halves = set()
+                    diagonal = set()
+                    for raw in segments:
+                        u = (raw[axis+"1"], raw[perp+"1"])
+                        v = (raw[axis+"2"], raw[perp+"2"])
+                        for start, end in ((u,v),(v,u)):
+                            if abs(start[0]-pos)>AXIS_TOL or abs(start[1]-station)>AXIS_TOL:
+                                continue
+                            dx,dy=end[0]-start[0],end[1]-start[1]
+                            if abs(dx)<AXIS_TOL and abs(dy)>=2:
+                                halves.add(1 if dy>0 else -1)
+                            if 1<=abs(dx)<=8 and 1<=abs(dy)<=8 and abs(abs(dx)-abs(dy))<=0.6:
+                                diagonal.add((1 if dx>0 else -1,1 if dy>0 else -1))
+                    return (halves=={-1,1} and
+                            any((-dx,-dy) in diagonal for dx,dy in diagonal))
+                # Only use this alternative at the actual native shaft tip,
+                # never at the nearest wall, or a guessed tick location.
+                if ticked_endpoint(tip):
+                    marks = [tip]
             if len(marks) == 1:
                 ends.append(marks[0])
         if len(ends) == 2 and ends[0] < mid < ends[1]:
