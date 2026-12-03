@@ -1,12 +1,12 @@
 import type {DraftShell} from "./connectedDraftShell.ts";
 type V=[number,number,number];
-type Kind="skin"|"soffit"|"fascia"|"gutter";
-export type RoofPart="roof"|"gable"|"skin"|"soffit"|"fascia"|"gutter";
+type Kind="skin"|"soffit"|"fascia"|"gutter"|"downpipe";
+export type RoofPart="roof"|"gable"|"skin"|"soffit"|"fascia"|"gutter"|"downpipe";
 export type RoofMaterial="steel"|"tile"|"painted"|"timber"|"aluminium";
 export type RoofOptions={overhangM:number;fasciaM:number;gutterWidthM:number;gutterDepthM:number;materials:Partial<Record<RoofPart,{color:number;material:RoofMaterial}>>; componentMaterials?:Record<string,{color:number;material:RoofMaterial}>};
 export const DEFAULT_ROOF_OPTIONS:RoofOptions={overhangM:.30,fasciaM:.17,gutterWidthM:.13,gutterDepthM:.14,materials:{}};
-export function validRoofOptions(o:RoofOptions){return Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(skin|soffit|fascia|gutter|gable)@(west|east|north|south)$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
-export function roofPartOptions(id:string):RoofPart|null{const part=id.split(":").pop()?.split("@")[0];return ["roof","gable","skin","soffit","fascia","gutter"].includes(part??"")?part as RoofPart:null;}
+export function validRoofOptions(o:RoofOptions){return Number.isFinite(o.overhangM)&&o.overhangM>=.05&&o.overhangM<=1.2&&Number.isFinite(o.fasciaM)&&o.fasciaM>=.075&&o.fasciaM<=.35&&Number.isFinite(o.gutterWidthM)&&o.gutterWidthM>=.075&&o.gutterWidthM<=.30&&Number.isFinite(o.gutterDepthM)&&o.gutterDepthM>=.05&&o.gutterDepthM<=.25&&Object.entries(o.materials).every(([part,m])=>["roof","gable","skin","soffit","fascia","gutter","downpipe"].includes(part)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material))&&(!o.componentMaterials||Object.keys(o.componentMaterials).length<=64&&Object.entries(o.componentMaterials).every(([id,m])=>/^(skin|soffit|fascia|gutter|gable|downpipe)@(west|east|north|south)$/.test(id)&&m&&Number.isInteger(m.color)&&m.color>=0&&m.color<=0xffffff&&["steel","tile","painted","timber","aluminium"].includes(m.material)));}
+export function roofPartOptions(id:string):RoofPart|null{const part=id.split(":").pop()?.split("@")[0];return ["roof","gable","skin","soffit","fascia","gutter","downpipe"].includes(part??"")?part as RoofPart:null;}
 
 type Part={kind:Kind;id:string;vertices:V[]};
 const EPS=1e-6;
@@ -74,4 +74,31 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
   quad("gutter",offset(A,.015,top),offset(B,.015,top),j,i);
  }
  return [...result.values()];
+}
+
+export function roofComponentKey(id:string):string|null{
+ const key=id.split(":").pop()??"";
+ return /^(skin|soffit|fascia|gutter|gable|downpipe)@(west|east|north|south)$/.test(key)?key:null;
+}
+export function roofComponentMaterial(options:RoofOptions,id:string){
+ const key=roofComponentKey(id),part=roofPartOptions(id);
+ return (key?options.componentMaterials?.[key]:undefined)??(part?options.materials[part]:undefined);
+}
+export function setRoofComponentMaterial(options:RoofOptions,id:string,material:RoofMaterial,color:number):RoofOptions{
+ const key=roofComponentKey(id),part=roofPartOptions(id);
+ if(!part)return options;
+ const next=key?{...options,componentMaterials:{...options.componentMaterials,[key]:{material,color}}}:{...options,materials:{...options.materials,[part]:{material,color}}};
+ return validRoofOptions(next)?next:options;
+}
+/** Cardinal gable ends are independent; non-cardinal infill retains the legacy group. */
+export function gableComponents(vertices:readonly V[]):{id:string;vertices:V[]}[]{
+ const groups=new Map<string,V[]>();
+ const minX=Math.min(...vertices.map(p=>p[0])),minZ=Math.min(...vertices.map(p=>p[2]));
+ for(let i=0;i+2<vertices.length;i+=3){
+  const t=vertices.slice(i,i+3),[a,b,c]=t;
+  const id=t.every(p=>Math.abs(p[0]-a[0])<EPS)?"gable@"+(Math.abs(a[0]-minX)<EPS?"west":"east"):t.every(p=>Math.abs(p[2]-a[2])<EPS)?"gable@"+(Math.abs(a[2]-minZ)<EPS?"north":"south"):"gable";
+  if(Math.hypot(...[b[0]-a[0],b[1]-a[1],b[2]-a[2]])<EPS||!c)continue;
+  groups.set(id,[...(groups.get(id)??[]),...t]);
+ }
+ return [...groups].map(([id,vertices])=>({id,vertices}));
 }
