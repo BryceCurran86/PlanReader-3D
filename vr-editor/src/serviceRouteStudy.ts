@@ -12,7 +12,7 @@ export function serviceRouteStudy(items:readonly PlacedItem[],connections:readon
  const finite=(p:Vector)=>p.length===3&&p.every(v=>Number.isFinite(v)&&Math.abs(v)<=10000);
  for(const c of connections){
   const a=byId.get(c.from),b=byId.get(c.to);
-  if(!a||!b||a===b||seen.has(c.id)||!c.id){unresolved.push(c.id);invalid.add(c.kind);continue;}
+  if(!a||!b||a===b||seen.has(c.id)||!c.id||!serviceEndpointKinds(a).includes(c.kind)||!serviceEndpointKinds(b).includes(c.kind)){unresolved.push(c.id);invalid.add(c.kind);continue;}
   seen.add(c.id);
   const points=[a.point,...(c.waypoints??[]),b.point];
   if(!points.every(finite)){unresolved.push(c.id);invalid.add(c.kind);continue;}
@@ -23,4 +23,25 @@ export function serviceRouteStudy(items:readonly PlacedItem[],connections:readon
  }
  for(const k of invalid)lengths[k]=null;
  return {routes,unresolved,lengths};
+}
+
+export function serviceEndpointKinds(item:Pick<PlacedItem,"itemId">):ServiceKind[]{
+ const id=item.itemId;
+ if(id.startsWith("electrical-rough-in-"))return ["electrical"];
+ if(/^plumbing-rough-in-(cold-hot|supply)-/.test(id))return ["water"];
+ if(/^plumbing-rough-in-(waste|floor-waste|vent)-/.test(id))return ["drainage"];
+ return [];
+}
+/** Persist only bounded explicit links. Missing endpoints remain unresolved,
+ * so undo/reopen may recover them without silently inventing new links. */
+export function readServiceConnections(value:unknown):ServiceConnection[]{
+ if(value===undefined)return [];
+ if(!Array.isArray(value)||value.length>500)throw Error("Invalid service connection list");
+ const seen=new Set<string>(),validId=(v:unknown):v is string=>typeof v==="string"&&v.length>0&&v.length<250;
+ return value.map(raw=>{
+  if(!raw||typeof raw!=="object"||!validId(raw.id)||seen.has(raw.id)||!validId(raw.from)||!validId(raw.to)||raw.from===raw.to||!["electrical","water","drainage"].includes(raw.kind))throw Error("Invalid service connection");
+  if(raw.waypoints!==undefined&&(!Array.isArray(raw.waypoints)||raw.waypoints.length>100||raw.waypoints.some((p:unknown)=>!Array.isArray(p)||p.length!==3||p.some(v=>typeof v!=="number"||!Number.isFinite(v)||Math.abs(v)>10000))))throw Error("Invalid service waypoints");
+  seen.add(raw.id);
+  return {id:raw.id,kind:raw.kind,from:raw.from,to:raw.to,...(raw.waypoints?{waypoints:raw.waypoints.map((p:Vector)=>[...p] as Vector)}:{})};
+ });
 }
