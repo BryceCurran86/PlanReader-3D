@@ -80,17 +80,47 @@ def split_segments_at_intersections(
     ]
     ordered = sorted(bounds, key=lambda item: (item[0], item[2], item[1], item[3], item[4]))
     count = len(ordered)
-    for pos, left in enumerate(ordered):
-        left_x0, left_y0, left_x1, left_y1, i = left
-        # By position: slicing the rest of the list copied it once per segment.
-        for position in range(pos + 1, count):
-            right_x0, right_y0, right_x1, right_y1, j = ordered[position]
-            if right_x0 > left_x1 + tol:
-                break
-            if right_y0 > left_y1 + tol or right_y1 < left_y0 - tol:
-                continue
-            p=_segment_intersection(segments[i],segments[j])
-            if p is not None:
+    def intersections(start: int, stop: int):
+        for pos in range(start, stop):
+            left_x0, left_y0, left_x1, left_y1, i = ordered[pos]
+            # By position: slicing the rest of the list copied it once per segment.
+            for position in range(pos + 1, count):
+                right_x0, right_y0, right_x1, right_y1, j = ordered[position]
+                if right_x0 > left_x1 + tol:
+                    break
+                if right_y0 > left_y1 + tol or right_y1 < left_y0 - tol:
+                    continue
+                p = _segment_intersection(segments[i], segments[j])
+                if p is not None:
+                    yield i, j, p
+
+    # Persist small completed sweep batches, not partially assembled walls.
+    # The full ordered input binds every batch; replay appends in the exact
+    # original sweep order, preserving emitted source-parent indexes.
+    import os
+    if os.environ.get("PB_OWNER_NATIVE_PAGE_CACHE"):
+        from pb_owner_native_page_checkpoint import cached_geometry_stage, _stage_pack
+        import hashlib
+        import json
+        try:
+            geometry = json.dumps(_stage_pack(segments), allow_nan=False,
+                                  separators=(",", ":")).encode()
+            digest = hashlib.sha256(geometry).hexdigest()
+        except (TypeError, ValueError, RecursionError):
+            digest = None
+    else:
+        digest = None
+    if digest is None:
+        for i, j, p in intersections(0, count):
+            pts[i].append(p); pts[j].append(p)
+    else:
+        for start in range(0, count, 32):
+            stop = min(start + 32, count)
+            additions = cached_geometry_stage(
+                "intersection-chunk", (digest, count, start, stop, tol),
+                lambda: list(intersections(start, stop)),
+            )
+            for i, j, p in additions:
                 pts[i].append(p); pts[j].append(p)
 
     out: List[Segment]=[]

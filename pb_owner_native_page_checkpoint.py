@@ -202,7 +202,9 @@ def prewarm_native_pages(*, pdf_path: Path, source_sha256: str, page_count: int,
 # Geometry-only kernels: the surrounding producers must rebuild and validate
 # all source ownership, host/frame, measurement and customer authority.
 _GEOMETRY_STAGES = frozenset({"footprint", "wall-graph", "opening-edge-dedup",
-                              "room-planar-faces", "finished-face-polygon", "figured-area"})
+                              "room-planar-faces", "finished-face-polygon", "figured-area",
+                              "intersection-chunk", "wall-fragment-lineage",
+                              "wall-snap", "wall-collinear-merge"})
 
 
 def _stage_pack(value):

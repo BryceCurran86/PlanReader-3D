@@ -43,6 +43,7 @@ import re
 from typing import Any, Dict, List, Sequence, Tuple
 
 from pb_accuracy_v13_engines_v145 import split_segments_at_intersections
+from pb_owner_native_page_checkpoint import checkpoint_geometry
 from pb_vector_geometry_v130 import snap_geometry
 from pb_wall_room_topology_short_fragment_audit import audit_short_source_fragments
 from pb_wall_room_topology_primitive_lineage import (
@@ -178,6 +179,7 @@ def _segments_to_point_pairs(
     return pairs
 
 
+@checkpoint_geometry("wall-fragment-lineage")
 def _point_pairs_to_segment_dicts(
     pairs: Sequence[Tuple[Tuple[float, float], Tuple[float, float]]],
     *,
@@ -215,6 +217,7 @@ def _point_pairs_to_segment_dicts(
     )
 
 
+@checkpoint_geometry("wall-snap")
 def _snap_geometry_indexed(
     segments: Sequence[Dict[str, Any]],
     tolerance_pt: float = DEFAULT_GAP_SNAP_TOLERANCE_PT,
@@ -565,6 +568,7 @@ def merge_collinear_degree_two_nodes(
     return {"nodes": nodes, "edges": final_edges, "adjacency": adjacency}
 
 
+@checkpoint_geometry("wall-collinear-merge")
 def _merge_collinear_degree_two_nodes_indexed(
     graph: Dict[str, Any],
     angle_tolerance_deg: float = DEFAULT_COLLINEAR_ANGLE_TOLERANCE_DEG,
@@ -708,9 +712,6 @@ def _merge_collinear_degree_two_nodes_indexed(
         node["merged_into_edge"] = target
 
     return {"nodes": nodes, "edges": final_edges, "adjacency": adjacency}
-
-
-from pb_owner_native_page_checkpoint import checkpoint_geometry
 
 
 @checkpoint_geometry("wall-graph")

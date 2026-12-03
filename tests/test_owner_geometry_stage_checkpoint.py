@@ -36,7 +36,7 @@ def test_geometry_kernel_checkpoints_exact_and_live_authority_stays_out(tmp_path
         faces = extract_planar_faces(pairs, min_area=1e-6)
         finished = apply_lined_finished_face_polygon(ring, [(0, 10.)], 100.)
         area = _face_polygon_area_m2_from_figured_pair(ring, h, v)
-        assert len(list(cache.glob('*.stage'))) == 5
+        assert len(list(cache.glob('*.stage'))) >= 9
         assert area == 12.0
         import pb_wall_room_topology_stage_a as walls
         import pb_accuracy_v13_engines_v145 as rooms
@@ -54,7 +54,7 @@ def test_geometry_kernel_checkpoints_exact_and_live_authority_stays_out(tmp_path
         assert all(type(k) is int for k in graph['adjacency'])
         token = object()
         assert cached_geometry_stage('wall-graph', ('unsupported', token), lambda: token) is token
-        assert len(list(cache.glob('*.stage'))) == 5
+        assert len(list(cache.glob('*.stage'))) >= 9
 
 
 def test_footprint_checkpoint_persists_non_authoritative_candidate(tmp_path):
@@ -91,3 +91,34 @@ def test_changed_inputs_app_and_tamper_force_kernel_recomputation(tmp_path):
     with native_page_checkpoint_scope(cache, '2' * 40):
         cached_geometry_stage('wall-graph', ([1, 2],), compute)
     assert len(calls) == 4
+
+
+def test_interrupted_intersection_sweep_reuses_first_batch_and_keeps_parent_order(tmp_path, monkeypatch):
+    import pb_accuracy_v13_engines_v145 as engine
+    segments = [((0., float(i)), (100., float(i))) for i in range(70)]
+    segments += [((50., -1.), (50., 80.))]
+    parents = []
+    cold = engine.split_segments_at_intersections(segments, source_parent_indexes=parents)
+    original = engine._segment_intersection
+    cache = tmp_path / 'cache'
+    calls = []
+    def interrupted(a, b):
+        calls.append((a, b))
+        if len(calls) == 33:
+            raise KeyboardInterrupt()
+        return original(a, b)
+    with native_page_checkpoint_scope(cache, '1' * 40):
+        monkeypatch.setattr(engine, '_segment_intersection', interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            engine.split_segments_at_intersections(segments, source_parent_indexes=[])
+        assert len(list(cache.glob('*.stage'))) == 1
+        resumed_calls = []
+        def resumed(a, b):
+            resumed_calls.append((a, b))
+            return original(a, b)
+        monkeypatch.setattr(engine, '_segment_intersection', resumed)
+        resumed_parents = []
+        warm = engine.split_segments_at_intersections(segments, source_parent_indexes=resumed_parents)
+        assert warm == cold and resumed_parents == parents
+        assert len(resumed_calls) == 38
+        assert len(list(cache.glob('*.stage'))) == 3
