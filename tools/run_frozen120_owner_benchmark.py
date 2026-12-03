@@ -180,6 +180,10 @@ def _publish_project_evidence(role_dir: Path, sealed_path: Path, customer_path: 
         (role_dir / "ALL_SOURCE_ROLES.sealed.json", sealed_path),
         (role_dir / "ALL_SOURCE_ROLES.customer_rows.json", customer_path),
     )
+    _publish_receipt_pair(copies)
+
+
+def _publish_receipt_pair(copies: tuple[tuple[Path, Path], ...]) -> None:
     staged: list[tuple[Path, Path]] = []
     published: list[tuple[Path, os.stat_result]] = []
     try:
@@ -239,6 +243,72 @@ def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min
     return outcome, status
 
 
+def _checkpoint_context(app_identity: str, identity_map_dir: Path, projects: tuple[str, ...], viewport_links: bool) -> dict:
+    return {
+        "app_identity": app_identity,
+        "identity_maps": {p: _receipt_digest(identity_map_dir / f"{p}.identity_map.json") for p in projects},
+        "viewport_wall_identity_links": viewport_links,
+    }
+
+
+def _receipt_digest(path: Path) -> str:
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("checkpoint evidence missing or symbolic link")
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def _checkpoint_paths(root: Path, project: str) -> tuple[Path, Path]:
+    return root / "sealed" / f"{project}.json", root / "customer" / f"{project}.customer_rows.json"
+
+
+def _write_checkpoint(root: Path, project: str, context: dict, outcome: dict) -> None:
+    paths = _checkpoint_paths(root, project)
+    receipt = {"context": context, "project_id": project, "outcome": outcome,
+               "sha256": [_receipt_digest(p) for p in paths]}
+    target = root / "checkpoints" / f"{project}.json"
+    with NamedTemporaryFile("w", encoding="utf-8", dir=target.parent, delete=False) as stream:
+        staged = Path(stream.name)
+        try:
+            json.dump(receipt, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
+    try:
+        publish_staged_file(staged, target)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _load_checkpoints(roots: tuple[Path, ...], projects: tuple[str, ...], context: dict) -> dict:
+    result = {}
+    for root in roots:
+        if not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
+            raise ValueError("checkpoint run directory unavailable")
+        for project in projects:
+            manifest = root / "checkpoints" / f"{project}.json"
+            if not manifest.exists():
+                continue
+            if manifest.is_symlink() or manifest.parent.is_symlink():
+                raise ValueError("checkpoint manifest is a symbolic link")
+            receipt = json.loads(manifest.read_text(encoding="utf-8"))
+            paths = _checkpoint_paths(root, project)
+            if (receipt.get("context") != context or receipt.get("project_id") != project
+                    or receipt.get("outcome", {}).get("project_id") != project
+                    or receipt.get("outcome", {}).get("status") not in (
+                        "ALL_ROLES_CLOSED_WITH_SOURCE_ABSTENTION_CUSTOMER_VERIFIED_V2_PENDING",
+                        "ALL_ROLES_SEALED_CUSTOMER_VERIFIED_V2_PENDING",
+                    )
+                    or any(p.parent.is_symlink() for p in paths)
+                    or receipt.get("sha256") != [_receipt_digest(p) for p in paths]):
+                raise ValueError("checkpoint identity or receipt digest mismatch")
+            if project in result:
+                raise ValueError("duplicate project checkpoints")
+            result[project] = (paths, receipt)
+    return result
+
+
 def run_benchmark(
     *, source_dir: Path, identity_map_dir: Path, output_dir: Path, timeout_min: int,
     saved_run_dir: Path | None = None,
@@ -246,6 +316,8 @@ def run_benchmark(
     project_workers: int = 1,
     app_identity: str | None = None,
     viewport_wall_identity_links: bool = False,
+    project: str | None = None,
+    resume_from: tuple[Path, ...] = (),
 ) -> int:
     """Run independent projects in a bounded worker pool, or re-score existing evidence."""
     if type(viewport_wall_identity_links) is not bool:
@@ -257,10 +329,14 @@ def run_benchmark(
         raise ValueError("project_workers must be 1 or 2")
     if saved_run_dir is not None and project_workers != 1:
         raise ValueError("parallel workers require a fresh extraction")
+    if (project is not None or resume_from) and (saved_run_dir is not None or not app_identity):
+        raise ValueError("project checkpoints require a pinned fresh app identity")
+    if project is not None and project_workers != 1:
+        raise ValueError("single-project mode requires one worker")
     source_dir = source_dir.resolve()
     identity_map_dir = identity_map_dir.resolve()
     preflight_new_diagnostic(
-        output_dir, protected_roots=(source_dir, identity_map_dir, _REPO, saved_run_dir),
+        output_dir, protected_roots=(source_dir, identity_map_dir, _REPO, saved_run_dir, *resume_from),
     )
     if saved_run_dir is not None:
         saved_run_dir = saved_run_dir.resolve()
@@ -275,6 +351,12 @@ def run_benchmark(
     rosters = [original_roster(project, source_dir) for project in PROJECTS]
     if sum(map(len, rosters)) != 10:
         raise ValueError("expected ten authentic frozen benchmark sources")
+    if project is not None and project not in PROJECTS:
+        raise ValueError("unknown benchmark project")
+    selected = (project,) if project is not None else PROJECTS
+    context = (_checkpoint_context(app_identity, identity_map_dir, PROJECTS, viewport_wall_identity_links)
+               if app_identity is not None else None)
+    resumed = _load_checkpoints(resume_from, selected, context) if resume_from else {}
     output_dir.mkdir(parents=True, exist_ok=False)
     output_dir = output_dir.resolve()
     if app_identity is not None:
@@ -283,6 +365,8 @@ def run_benchmark(
     customer_dir = output_dir / "customer"
     sealed_dir.mkdir()
     customer_dir.mkdir()
+    if context is not None:
+        (output_dir / "checkpoints").mkdir()
 
     total_started = perf_counter()
     outcomes = []
@@ -297,7 +381,9 @@ def run_benchmark(
         # Only the parent publishes, in the unchanged frozen project order.
         jobs = {}
         if executor is not None:
-            for project in PROJECTS:
+            for project in selected:
+                if project in resumed:
+                    continue
                 if check_execution is not None:
                     check_execution()
                 jobs[project] = executor.submit(
@@ -305,18 +391,34 @@ def run_benchmark(
                     output_dir / "production" / project, timeout_min,
                     **worker_options,
                 )
-        for project in PROJECTS:
+        for project in selected:
             if check_execution is not None:
                 check_execution()
             role_dir = output_dir / "production" / project
-            outcome, status = (
-                jobs[project].result() if executor is not None
-                else _produce_project(project, source_dir, role_dir, timeout_min, **worker_options)
-            )
+            if project in resumed:
+                paths, checkpoint = resumed[project]
+                outcome = dict(checkpoint["outcome"])
+                status = {}
+            else:
+                outcome, status = (
+                    jobs[project].result() if executor is not None
+                    else _produce_project(project, source_dir, role_dir, timeout_min, **worker_options)
+                )
             if check_execution is not None:
                 check_execution()
             try:
-                if (
+                if context is not None and _checkpoint_context(
+                    app_identity, identity_map_dir, PROJECTS, viewport_wall_identity_links,
+                ) != context:
+                    raise ValueError("identity maps changed during benchmark")
+                if project in resumed:
+                    if checkpoint["sha256"] != [_receipt_digest(p) for p in paths]:
+                        raise ValueError("checkpoint receipt changed before reuse")
+                    _publish_receipt_pair(tuple(zip(paths, _checkpoint_paths(output_dir, project), strict=True)))
+                    if checkpoint["sha256"] != [_receipt_digest(p) for p in _checkpoint_paths(output_dir, project)]:
+                        raise ValueError("checkpoint receipt changed during reuse")
+                    _write_checkpoint(output_dir, project, context, outcome)
+                elif (
                     status.get("native_source_input_coverage_verified") is True
                     and status.get("source_role_coverage_verified") is True
                     and status.get("customer_bijection_verified") is True
@@ -325,7 +427,11 @@ def run_benchmark(
                         role_dir, sealed_dir / f"{project}.json",
                         customer_dir / f"{project}.customer_rows.json",
                     )
+                    if context is not None:
+                        _write_checkpoint(output_dir, project, context, outcome)
             except (OSError, TypeError, ValueError, RuntimeError) as exc:
+                if project in resumed or context is not None:
+                    raise
                 outcome.update(status="ROLE_REPLAY_FAILED", failure_type=type(exc).__name__)
             outcomes.append(outcome)
             print(json.dumps(outcome, sort_keys=True), flush=True)
@@ -339,6 +445,9 @@ def run_benchmark(
 
     if check_execution is not None:
         check_execution()
+    if len(selected) != len(PROJECTS):
+        # A project shard is retention evidence only, not a frozen120 score.
+        return 0 if (output_dir / "checkpoints" / f"{selected[0]}.json").is_file() else 2
     return _score_run(source_dir, identity_map_dir, output_dir, output_dir)
 
 
@@ -363,7 +472,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="Verify and re-score an existing sealed/customer run without extracting PDFs")
     parser.add_argument("--viewport-wall-identity-links", action="store_true",
                         help="Test exact source-owned viewport-to-page wall links")
+    from tools.gpt3_owner_all_source_role_handoff import PROJECTS
+    parser.add_argument("--project", choices=PROJECTS, help="Run one project and save verified receipts without scoring")
+    parser.add_argument("--resume-from", type=Path, action="append", default=[],
+                        help="Reuse verified project checkpoints from the same pinned app and identity maps")
     args = parser.parse_args(argv)
+    if (args.project or args.resume_from) and (args.check_only or args.saved_run_dir is not None):
+        parser.error("project checkpoints require fresh extraction mode")
     if args.viewport_wall_identity_links and (args.check_only or args.saved_run_dir is not None):
         parser.error("--viewport-wall-identity-links requires fresh extraction")
     if args.timeout_min < 1:
@@ -414,6 +529,7 @@ def main(argv: list[str] | None = None) -> int:
             output_dir=output_dir, timeout_min=args.timeout_min,
             check_execution=check_execution, app_identity=expected_head,
             project_workers=args.project_workers,
+            project=args.project, resume_from=tuple(args.resume_from),
             **({"viewport_wall_identity_links": True} if args.viewport_wall_identity_links else {}),
         )
     except (OSError, subprocess.SubprocessError) as exc:
