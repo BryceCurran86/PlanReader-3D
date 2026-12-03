@@ -274,6 +274,7 @@ def source_native_trace_preview(
             "ABSTAINED", "not_raster_source_page", page_index, 0.,
         )
         raster_inside_face = ()
+        raster_boundary_evidence = {}
         raster_inside_face_reason = "not_raster_source_page"
         _report("classifying_page_ink", .12)
         # Preflight source hygiene is not a physical tracing stage:
@@ -300,6 +301,7 @@ def source_native_trace_preview(
             if viewport_pdf_pts is None:
                 raster_inside_face, raster_inside_face_reason = trace_source_raster_inside_face_candidate(
                     page, source_raster_xrefs=source_modality.raster_unique_xrefs,
+                    boundary_evidence=raster_boundary_evidence,
                 )
             else:
                 raster_inside_face_reason = "raster_perimeter_explicit_viewport_not_supported"
@@ -669,6 +671,10 @@ def source_native_trace_preview(
                     "status": "CANDIDATE" if raster_inside_face else "ABSTAINED",
                     "reason": raster_inside_face_reason,
                     "polygon_pdf_pts": [list(point) for point in raster_inside_face],
+                    "boundary_source_evidence": ({
+                        **raster_boundary_evidence, "source_sha256": sha,
+                        "source_page_index": page_index,
+                    } if raster_boundary_evidence else None),
                     "physical_exterior_authenticated": False,
                     "commercial_publishable": False,
                 }} if source_modality.route == "tiled_raster_underlay" else {}),
