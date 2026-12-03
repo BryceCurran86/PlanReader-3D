@@ -115,6 +115,10 @@ def _status_for(junction_type: JunctionType) -> EvidenceResolutionStatus:
     return EvidenceResolutionStatus.CANDIDATE
 
 
+from pb_owner_native_page_checkpoint import checkpoint_geometry
+
+
+@checkpoint_geometry("opening-edge-dedup")
 def deduplicate_coincident_edges(graph: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     """Collapse two-or-more edges that connect the exact same node pair.
 

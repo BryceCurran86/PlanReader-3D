@@ -710,6 +710,10 @@ def _merge_collinear_degree_two_nodes_indexed(
     return {"nodes": nodes, "edges": final_edges, "adjacency": adjacency}
 
 
+from pb_owner_native_page_checkpoint import checkpoint_geometry
+
+
+@checkpoint_geometry("wall-graph")
 def build_wall_graph_for_viewport(
     segments: Sequence[Dict[str, Any]],
     *,

@@ -127,6 +127,10 @@ def _point_in_polygon(p: Point, poly: Sequence[Point]) -> bool:
     return inside
 
 
+from pb_owner_native_page_checkpoint import checkpoint_geometry
+
+
+@checkpoint_geometry("room-planar-faces")
 def extract_planar_faces(segments: Sequence[Segment], min_area: float = 0.05) -> List[List[Point]]:
     """Extract bounded faces from split planar linework using directed half-edge traversal."""
     segs=split_segments_at_intersections(segments)

@@ -685,6 +685,10 @@ def _classify_edges(
     )
 
 
+from pb_owner_native_page_checkpoint import checkpoint_geometry
+
+
+@checkpoint_geometry("finished-face-polygon")
 def apply_lined_finished_face_polygon(
     polygon_pdf_pts: Sequence[Sequence[float]],
     lined_edge_offsets_mm: Sequence[tuple[int, float]],

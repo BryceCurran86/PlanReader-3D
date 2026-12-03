@@ -574,12 +574,29 @@ def _collect_live_physical_net_wall_claim(
     # AFTER this source-hashed preview may any inner wall/opening/room producer
     # ingest and compose the same PDF. Unknown exterior identity stays
     # CANDIDATE/ABSTAINED and never grants metric/quantity authority.
-    footprint_first_traces = (
-        trace_external_footprint_first(
-            payload,
-            source_sha256=source_sha,
-            page_indices=topology_selected,
+    from pb_owner_native_page_checkpoint import cached_geometry_stage
+    from dataclasses import asdict
+    from pb_external_footprint_first_trace import ExternalFootprintTrace
+
+    def footprint_for_page(index):
+        data = cached_geometry_stage(
+            "footprint", (source_sha, index, False),
+            lambda: asdict(trace_external_footprint_first(
+                payload, source_sha256=source_sha, page_indices=(index,),
+            )[0]),
         )
+        if (data["source_sha256"] != source_sha or data["page_index"] != index
+                or data["measurement_authorized"] is not False
+                or data["commercial_publishable"] is not False):
+            raise ValueError("invalid footprint checkpoint candidate")
+        return ExternalFootprintTrace(**data)
+
+    # Preserve the original batched path when checkpointing is not requested.
+    import os
+    footprint_first_traces = (
+        tuple(footprint_for_page(index) for index in topology_selected)
+        if topology_selected and os.environ.get("PB_OWNER_NATIVE_PAGE_CACHE") else
+        trace_external_footprint_first(payload, source_sha256=source_sha, page_indices=topology_selected)
         if topology_selected else ()
     )
 
