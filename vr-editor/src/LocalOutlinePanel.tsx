@@ -35,15 +35,15 @@ export function LocalOutlinePanel({walls,blocked,onEdit}:Props){
  <label>X (mm) <input name="x" type="number" step="1" defaultValue={Math.round(p[0]*1000)} required/></label>
  <label>Z (mm) <input name="z" type="number" step="1" defaultValue={Math.round(p[1]*1000)} required/></label>
  <button disabled={blocked} type="submit" value="move">Move point</button>
- <button disabled={blocked||walls.length!==boundary.length||n>=25} type="submit" value="insert">Insert point on outgoing edge</button>
+ <button disabled={blocked||n>=25} type="submit" value="insert">Insert point on outgoing edge</button>
  <button disabled={blocked||n>=25} type="button" onClick={()=>commit({kind:"insert-point",index:i,point:[(p[0]+q[0])/2,(p[1]+q[1])/2],newId:newPlacementId("outline-wall")})}>Split edge at midpoint</button>
- <button disabled={blocked||walls.length!==boundary.length||n<=3} type="button" onClick={()=>commit({kind:"remove-point",index:i})}>Remove point</button>
+ <button disabled={blocked||n<=3} type="button" onClick={()=>commit({kind:"remove-point",index:i})}>Remove point</button>
  </form>
  <form onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget);commit({kind:"move-edge",index:i,delta:[Number(data.get("dx"))/1000,Number(data.get("dz"))/1000]});}}>
   <label>Edge X shift (mm) <input name="dx" type="number" step="1" defaultValue="0" required/></label>
   <label>Edge Z shift (mm) <input name="dz" type="number" step="1" defaultValue="0" required/></label>
   <button type="submit" disabled={blocked}>Move entire edge</button>
  </form>
- <p role="status">{blocked?"Unavailable while resizing.":message||"Opening widths stay fixed; invalid or intersecting changes are rejected. Adding or removing corners with internal partitions is not supported yet."}</p>
+ <p role="status">{blocked?"Unavailable while resizing.":message||"Opening widths stay fixed; invalid or intersecting changes are rejected. Corner changes retain existing partition junctions or are rejected."}</p>
  </details>;
 }
