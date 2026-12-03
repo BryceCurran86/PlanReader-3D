@@ -26,6 +26,7 @@ class RegisteredFloorFinishScope:
     original_quantity_id: str
     correspondence: object
     claim: object
+    area_record: object = None
     original_floor: object = None
     original_room: object = None
     _seal: object = None
@@ -225,7 +226,7 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
                 continue
             scope=RegisteredFloorFinishScope(old_floor.canonical_floor_id,
                 old_room.canonical_room_id,q.quantity_id,rebound,local_claim,
-                original_floor=old_floor,original_room=old_room,_seal=_SEAL)
+                area_record=areas.records[0],original_floor=old_floor,original_room=old_room,_seal=_SEAL)
             # Exact replays reuse the first live receipt. A second caller
             # cannot invalidate an already issued scope by replacing its
             # registry entry, or give changed content the same source key.
@@ -295,3 +296,102 @@ def floor_finish_scope_view(claim):
         canonical_walls=all_walls,floor_finish_scope_recoveries=(),
         floor_finish_boundary_owner_conflicts=claim.floor_finish_boundary_owner_conflicts |
            ambiguous_canonical_wall_owner_ids((claim.canonical_walls,new_walls)))
+
+def recover_registered_scope_ceilings(*, scopes, source, existing_ceilings,
+                                      existing_quantities, diagnostics=None):
+    """Consume original RCP proof for an already reissued physical room.
+
+    The existing original-byte compatibility producer remains SHA-locked.
+    This adapter never infers a ceiling from a floor value or copies a
+    historical benchmark identity. It requires a separately proven RCP.
+    """
+    from shapely.geometry import Polygon, box
+    from pb_source_cross_view_floor_correspondence_shadow import (
+        authenticate_maryborough_office_rcp_ceiling_correspondence,
+        compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
+        get_authenticated_floor_correspondence,
+        MARYBOROUGH_SOURCE_SHA256,
+    )
+    from pb_live_ceiling_lining_source_closed_export import build_live_ceiling_lining_source_traces
+    from pb_cross_view_ceiling_quantity_authority import _ceiling_id
+    from pb_source_green_hatch_room_exclusion import collect_native_green_hatch_exclusions
+    def note(code):
+        if diagnostics is not None:
+            diagnostics.append(code)
+    ceilings=[]; quantities=[]
+    store=getattr(source,"_store",None) or getattr(getattr(source,"_producer",None),"_store",None)
+    if store is None:
+        return (),()
+    for scope in scopes:
+        if (type(scope) is not RegisteredFloorFinishScope
+                or _ISSUED.get((scope.correspondence.record_id,scope.original_quantity_id)) is not scope
+                or get_authenticated_floor_correspondence(scope.correspondence.snapshot_id,
+                    scope.correspondence.record_id) is not scope.correspondence):
+            note("ceiling_unissued_recovery_scope")
+            continue
+        room=scope.claim.canonical_rooms[0]
+        if any(c.room_entity_id in (room.canonical_room_id,scope.old_room_id)
+               for c in (*existing_ceilings,*ceilings)):
+            note("ceiling_existing_owner_preserved")
+            continue
+        # Existing original-source compatibility route, not generic RCP
+        # authority. Other sources remain with the ordinary ceiling producer.
+        if room.source_sha256!=MARYBOROUGH_SOURCE_SHA256 or room.room_label.strip().casefold()!="office":
+            continue
+        payload=store.source_bytes_by_revision.get(room.revision_id)
+        if type(payload) is not bytes or hashlib.sha256(payload).hexdigest()!=room.source_sha256:
+            note("ceiling_source_bytes_mismatch")
+            continue
+        try:
+            receipt=authenticate_maryborough_office_rcp_ceiling_correspondence(
+                document_id=room.document_id,revision_id=room.revision_id,
+                source_sha256=room.source_sha256,snapshot_id=room.snapshot_id,
+                canonical_ceiling_id=_ceiling_id(room),physical_room_id=room.physical_room_id,
+                canonical_room_id=room.canonical_room_id,
+                source_room_face_record_id=room.source_room_face_record_id,source_bytes=payload)
+            if (receipt.status is not Status.CORROBORATED
+                    or receipt.commercial_projection_allowed is not True
+                    or receipt.authority_blockers
+                    or not Polygon(room.polygon_pdf_pts).equals(box(*receipt.target_box_pdf_pts))
+                    or collect_native_green_hatch_exclusions(payload,scope.claim.canonical_floors)):
+                note("ceiling_independent_rcp_boundary_or_material_unproven")
+                continue
+            area=scope.area_record.area_evidence
+            ceiling,q=compose_authenticated_maryborough_office_ceiling_surface_and_quantity(
+                correspondence=receipt,room=room,room_area_qty_id=area.evidence_id,area_evidence=area)
+            # Never compete with an existing ceiling or source mark, even an
+            # abstained source claim. Keep earlier production rows untouched.
+            if any(q.quantity_id==prior.quantity_id or
+                   any(q.metadata.get(k) and q.metadata.get(k)==prior.metadata.get(k)
+                       for k in ("finish_occurrence_record_id","finish_occurrence_evidence_id"))
+                   for prior in (*existing_quantities,*quantities)):
+                note("ceiling_competing_source_mark")
+                continue
+            local=replace(scope.claim,canonical_ceilings=(ceiling,),
+                          ceiling_lining_quantity_evidence=(q,))
+            if len(build_live_ceiling_lining_source_traces(local,workspace_id=1,
+                                                         project_id="scope_validation"))!=1:
+                note("ceiling_trace_unavailable")
+                continue
+            ceilings.append(ceiling); quantities.append(q)
+            note("ceiling_independent_rcp_recovered")
+        except (ValueError,TypeError,RuntimeError,AttributeError,KeyError,IndexError) as exc:
+            note(f"ceiling_recovery_exception:{type(exc).__name__}")
+    return tuple(ceilings),tuple(quantities)
+
+
+def ceiling_recovery_scope_view(claim):
+    """Only add recovered room owners actually referenced by ceiling evidence."""
+    if not claim.floor_finish_scope_recoveries:
+        return claim
+    target_ids={c.room_entity_id for c in claim.canonical_ceilings}
+    if not any(s.correspondence.physical_room_id in target_ids
+               for s in claim.floor_finish_scope_recoveries):
+        return claim
+    validated=floor_finish_scope_view(claim)
+    # Keep original room owners for any unrelated ceiling quantity.
+    existing={r.canonical_room_id for r in claim.canonical_rooms}
+    additions=tuple(r for r in validated.canonical_rooms
+                    if r.canonical_room_id in target_ids and r.canonical_room_id not in existing)
+    return replace(claim,canonical_rooms=claim.canonical_rooms+additions,
+                   floor_finish_scope_recoveries=())

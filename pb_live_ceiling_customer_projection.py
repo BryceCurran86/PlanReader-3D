@@ -136,6 +136,9 @@ def project_live_ceiling_customer_rows(
     """Project every final sealable canonical ceiling quantity to one AI-review row."""
     if type(claim) is not LivePhysicalNetWallClaim:
         raise TypeError("claim must be LivePhysicalNetWallClaim")
+    if claim.floor_finish_scope_recoveries:
+        from pb_registered_floor_finish_scope import ceiling_recovery_scope_view
+        claim=ceiling_recovery_scope_view(claim)
     if type(workspace_id) is not int or workspace_id <= 0:
         raise ValueError("workspace_id must be an authenticated positive integer")
 

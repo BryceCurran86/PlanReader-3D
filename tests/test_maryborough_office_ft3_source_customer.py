@@ -1462,6 +1462,21 @@ def test_registered_source_scope_recovers_actual_office_from_wrong_internal_outl
     assert len(rows)==1 and rows[0]["quantity"]==9.05352
     assert floor_finish_scope_view(live).canonical_floors[0].polygon_pdf_pts!=polygon
     assert live.canonical_floors[0].polygon_pdf_pts==polygon
+    from pb_registered_floor_finish_scope import recover_registered_scope_ceilings
+    from pb_live_ceiling_customer_projection import project_live_ceiling_customer_rows
+    from pb_live_ceiling_lining_source_closed_export import seal_live_ceiling_lining_run
+    ceiling_diagnostics=[]
+    ceilings,quantities=recover_registered_scope_ceilings(scopes=scopes,source=source,
+        existing_ceilings=(),existing_quantities=(),diagnostics=ceiling_diagnostics)
+    assert len(ceilings)==len(quantities)==1, ceiling_diagnostics
+    ceiling_live=replace(live,canonical_ceilings=ceilings,
+                         ceiling_lining_quantity_evidence=quantities)
+    ceiling_rows=project_live_ceiling_customer_rows(ceiling_live,workspace_id=1,project_id="owner_original")
+    ceiling_sealed=seal_live_ceiling_lining_run(ceiling_live,workspace_id=1,project_id="owner_original")
+    verify_sealed_customer_output(ceiling_sealed,ceiling_rows)
+    assert len(ceiling_rows)==1 and ceiling_rows[0]["quantity"]==9.05352
+    assert recover_registered_scope_ceilings(scopes=scopes,source=source,
+        existing_ceilings=ceilings,existing_quantities=quantities)==((),())
     from pb_source_closed_run_export import SourceClosedRunConflictError
     # A producer-issued scope must not be replayed onto an altered old room.
     for altered in (
