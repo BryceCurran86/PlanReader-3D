@@ -1661,10 +1661,13 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
       return hoveringCanvas;
     }
     function leaveCanvas() { hoveringCanvas = false; }
-    function deselectScene(){
+    function deselectScene(notifyParent=true){
       cancelPointer();for(let i=0;i<xrPress.length;i++){menuConsumed[i]=true;selectEnd(i);}
       selectedGroup.clear();multiSelect=false;wallLock=null;hoveredDraftId=null;hoveredSourceId=null;activeGrip=null;
-      objectSelection=null;objectHandles.update(null);objectOutline.update(null);clearObjectDimension();updateDraftSelection(null);select(null);closeTools();editHandles.update(null);
+      objectSelection=null;objectHandles.update(null);objectOutline.update(null);clearObjectDimension();
+      if(notifyParent){updateDraftSelection(null);select(null);}
+      else {selectedDraftId=directSelection.current.id;lastExternalDraft=selectedDraftId;}
+      closeTools();editHandles.update(null);
     }
     function cancelPointer() {
       if (startPointer?.gesture || startPointer?.resize || startPointer?.object || startPointer?.target) controls.enabled = true;
@@ -2375,7 +2378,7 @@ export function SceneView({ manifest, isSceneLoading, visibleIds, level, levels,
         resizeDrag(startPointer.resize);
       }
       const currentStage = construction.current.stage;
-      if(lastDeselect!==directSelection.current.reset){lastDeselect=directSelection.current.reset;deselectScene();}
+      if(lastDeselect!==directSelection.current.reset){lastDeselect=directSelection.current.reset;deselectScene(false);}
       if(lastExternalDraft!==directSelection.current.id){lastExternalDraft=directSelection.current.id;selectedDraftId=lastExternalDraft;}
       refreshDimensions();refreshShell();
       if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);lastPreviewLighting=now;}
