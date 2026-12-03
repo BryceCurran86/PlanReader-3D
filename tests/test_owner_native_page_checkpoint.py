@@ -105,3 +105,31 @@ def test_checkpoint_path_cannot_overlap_protected_input(tmp_path):
     with pytest.raises(ValueError, match="owner-private"):
         with native_page_checkpoint_scope(open_cache, "1" * 40):
             pytest.fail("non-private path accepted")
+
+
+def test_prewarm_one_page_then_ingest_skips_only_prepared_page(tmp_path, monkeypatch):
+    from pb_owner_native_page_checkpoint import prewarm_native_pages
+    payload = _pdf()
+    pdf = tmp_path / "original.pdf"
+    pdf.write_bytes(payload)
+    digest = sha256(payload).hexdigest()
+    cache = tmp_path / "cache"
+    with native_page_checkpoint_scope(cache, "1" * 40):
+        receipt = prewarm_native_pages(pdf_path=pdf, source_sha256=digest,
+                                      page_count=2, page_numbers=(2,))
+        assert receipt["prepared_pages"] == [2]
+        assert receipt["measurement_authority_granted"] is False
+        assert receipt["benchmark_score_granted"] is False
+        original = authority.extract_native_page
+        calls = []
+        def count(page):
+            calls.append(page.number)
+            return original(page)
+        monkeypatch.setattr(authority, "extract_native_page", count)
+        warm = _ingest(payload)
+        assert calls == [0]
+        with pytest.raises(ValueError, match="unique"):
+            prewarm_native_pages(pdf_path=pdf, source_sha256=digest, page_count=2, page_numbers=(1, 1))
+        with pytest.raises(ValueError, match="digest mismatch"):
+            prewarm_native_pages(pdf_path=pdf, source_sha256="0" * 64, page_count=2, page_numbers=(1,))
+    assert warm == _ingest(payload)
