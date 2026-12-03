@@ -102,6 +102,9 @@ class LiveCanonicalRoomObject:
     room_label_reason_codes: tuple[str, ...] = ()
     coordinate_unit: str = "pdf_pt"
     schema_version: str = LIVE_CANONICAL_ROOM_SCHEMA_VERSION
+    # Recovery inventory only: never replaces the all-or-nothing canonical
+    # boundary set or grants finished-face/metric/quantity authority.
+    partial_boundary_wall_links: tuple[tuple[str, str], ...] = ()
 
     def to_dict(self) -> dict:
         return {
@@ -117,6 +120,8 @@ class LiveCanonicalRoomObject:
             "polygon_pdf_pts": [list(point) for point in self.polygon_pdf_pts],
             "bounding_wall_ids": list(self.bounding_wall_ids),
             "canonical_bounding_wall_ids": list(self.canonical_bounding_wall_ids),
+            **({"partial_boundary_wall_links": [list(link) for link in self.partial_boundary_wall_links]}
+               if self.partial_boundary_wall_links else {}),
             "wall_relationships_complete": self.wall_relationships_complete,
             "area_page_pts2": self.area_page_pts2,
             "source_room_face_record_id": self.source_room_face_record_id,
@@ -666,11 +671,18 @@ def _room_object_from_record(
 ) -> LiveCanonicalRoomObject:
     canonical_boundary_ids: tuple[str, ...] = ()
     wall_relationships_complete = False
+    partial_boundary_wall_links: tuple[tuple[str, str], ...] = ()
     if canonical_wall_ids_by_candidate is not None:
         mapped = [
             str(canonical_wall_ids_by_candidate.get(wall_id) or "")
             for wall_id in record.bounding_wall_ids
         ]
+        if mapped and not all(mapped):
+            partial_boundary_wall_links = tuple(dict.fromkeys(
+                (str(wall_id), canonical_id)
+                for wall_id, canonical_id in zip(record.bounding_wall_ids, mapped)
+                if canonical_id
+            ))
         if mapped and all(mapped):
             canonical_boundary_ids = tuple(dict.fromkeys(mapped))
             unresolved_ids = {
@@ -712,6 +724,7 @@ def _room_object_from_record(
         bounding_wall_ids=record.bounding_wall_ids,
         canonical_bounding_wall_ids=canonical_boundary_ids,
         wall_relationships_complete=wall_relationships_complete,
+        partial_boundary_wall_links=partial_boundary_wall_links,
         area_page_pts2=float(record.area_page_pts2),
         source_room_face_record_id=record.record_id,
         evidence_ids=(record.record_id,),
@@ -843,11 +856,18 @@ def _room_object_from_composite_record(
 ) -> LiveCanonicalRoomObject:
     canonical_boundary_ids: tuple[str, ...] = ()
     wall_relationships_complete = False
+    partial_boundary_wall_links: tuple[tuple[str, str], ...] = ()
     if canonical_wall_ids_by_candidate is not None:
         mapped = [
             str(canonical_wall_ids_by_candidate.get(wall_id) or "")
             for wall_id in record.bounding_wall_ids
         ]
+        if mapped and not all(mapped):
+            partial_boundary_wall_links = tuple(dict.fromkeys(
+                (str(wall_id), canonical_id)
+                for wall_id, canonical_id in zip(record.bounding_wall_ids, mapped)
+                if canonical_id
+            ))
         if mapped and all(mapped):
             canonical_boundary_ids = tuple(dict.fromkeys(mapped))
             unresolved_ids = {
@@ -875,6 +895,7 @@ def _room_object_from_composite_record(
         bounding_wall_ids=record.bounding_wall_ids,
         canonical_bounding_wall_ids=canonical_boundary_ids,
         wall_relationships_complete=wall_relationships_complete,
+        partial_boundary_wall_links=partial_boundary_wall_links,
         area_page_pts2=float(record.area_page_pts2),
         source_room_face_record_id=record.record_id,
         evidence_ids=tuple(record.evidence_ids),
