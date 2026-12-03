@@ -1351,6 +1351,7 @@ def layered_ring_scope_overrides(
     dark_painted_wall_source: bool = False,
     wall_end_stroke_closures: bool = False,
     wall_mounted_symbol_exclusion: bool = False,
+    door_jamb_returns: bool = False,
     aperture_complete_closures: bool = False,
 ) -> Mapping[tuple[str, str, str, str, str, str], SourceRoomFaceScopeOverride]:
     """Issued ring scopes keyed like the room-face authority, read from the SHA-pinned native bytes.
@@ -1373,6 +1374,10 @@ def layered_ring_scope_overrides(
         raise ValueError("dark_painted_wall_source must be an explicit boolean")
     if dark_painted_wall_source and not finished_face_gate:
         raise ValueError("dark_painted_wall_source requires finished_face_gate")
+    if type(door_jamb_returns) is not bool:
+        raise ValueError("door_jamb_returns must be an explicit boolean")
+    if door_jamb_returns and not dark_painted_wall_source:
+        raise ValueError("door_jamb_returns requires dark_painted_wall_source")
     if type(wall_mounted_symbol_exclusion) is not bool:
         raise ValueError("wall_mounted_symbol_exclusion must be an explicit boolean")
     if wall_mounted_symbol_exclusion and not dark_painted_wall_source:
@@ -1402,6 +1407,7 @@ def layered_ring_scope_overrides(
             dark_painted_wall_source=dark_painted_wall_source,
             wall_end_stroke_closures=wall_end_stroke_closures,
             **({"wall_mounted_symbol_exclusion": True} if wall_mounted_symbol_exclusion else {}),
+            **({"door_jamb_returns": True} if door_jamb_returns else {}),
             **({"aperture_complete_closures": True} if aperture_complete_closures else {}),
         )
         decision_scope_id = _PAGE_DECISION_SCOPE.format(page_id=page)
