@@ -86,3 +86,70 @@ def test_source_wall_named_annotations_and_finishes_do_not_promote_thin_strokes(
                   "WALL-DIM", "WallInternal_Annotation", "Wall-Demolition",
                   "WallExternal_Legend", "Floor_WallExternal", "A-WALL-PAINT"):
         assert _collect_source_heavy_stroke_strips((_stroke(layer=layer),)) == [], layer
+
+
+def _short_return_rows(*, reverse=False, vertical=False):
+    def xy(p):
+        return p[::-1] if vertical else p
+
+    def line(a, b, **kw):
+        if reverse:
+            a, b = b, a
+        return _stroke(start=xy(a), end=xy(b), **kw)
+
+    return [
+        line((100., 20.), (100., 80.), width=2.),
+        line((110., 20.), (110., 80.), width=2.),
+        line((101., 50.), (109., 50.)),
+    ]
+
+
+def test_supported_short_source_wall_return_preserves_native_geometry():
+    for vertical in (False, True):
+        for reverse in (False, True):
+            source = _short_return_rows(reverse=reverse, vertical=vertical)
+            strips = _collect_source_heavy_stroke_strips(source)
+            short = [s for s in strips if s.path_index == 2]
+            assert len(short) == 1
+            assert short[0].span() == (101., 109.)
+            assert short[0].native_path_indices() == (2,)
+            assert short[0].horizontal is not vertical
+            assert round(short[0].band()[1] - short[0].band()[0], 3) == .71
+
+
+def test_short_return_needs_two_distinct_unambiguous_existing_wall_supports():
+    source = _short_return_rows()
+    assert len(_collect_source_heavy_stroke_strips([source[0], source[2]])) == 1
+    assert len(_collect_source_heavy_stroke_strips([source[2]])) == 0
+    # A different native path at the same endpoint is competing evidence.
+    assert len(_collect_source_heavy_stroke_strips([*source, source[0]])) == 3
+
+
+def test_short_return_does_not_extend_to_nearby_wall_or_bridge_a_solid_wall():
+    source = _short_return_rows()
+    source[2] = _stroke(start=(101.2, 50.), end=(109., 50.))
+    assert len(_collect_source_heavy_stroke_strips(source)) == 2
+    source = _short_return_rows()
+    source.append(_stroke(start=(105., 20.), end=(105., 80.), width=2.))
+    assert len(_collect_source_heavy_stroke_strips(source)) == 3
+
+
+def test_short_return_rejects_unlabelled_finish_translucent_and_invalid_paint():
+    for overrides in (
+        {"layer": "", "width": 2.},
+        {"layer": "A-WALL-HATCH", "width": 2.},
+        {"layer": "A-WALL-FINISH", "width": 2.},
+        {"opacity": .5},
+        {"opacity": float("nan")},
+        {"color": (.9, .9, .9)},
+    ):
+        source = _short_return_rows()
+        source[2] = _stroke(start=(101., 50.), end=(109., 50.), **overrides)
+        assert len(_collect_source_heavy_stroke_strips(source)) == 2
+
+
+def test_existing_filled_wall_supports_can_anchor_a_short_native_return():
+    source = _short_return_rows()
+    supports = _collect_source_heavy_stroke_strips([None, *source[:2]])
+    short = _collect_source_heavy_stroke_strips([source[2]], existing_supports=supports)
+    assert len(short) == 1 and short[0].span() == (101., 109.)
