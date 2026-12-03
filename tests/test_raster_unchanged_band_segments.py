@@ -253,3 +253,39 @@ def test_registered_one_ended_g17_source_parent_reauthenticates_and_routes_only_
         replace(reissued, source_primitive_ref=new_ref.replace(new_version, "foreign_g17_v1")))
     assert not _raster_segment_receipt_matches_parent(
         replace(receipt, dpi=144), reissued)
+
+
+def test_finished_face_pairs_keep_original_sides_without_inventing_end_caps():
+    source, full = _images()
+    source[45:70, 110:120] = 0  # T junction, no light boundary on one side here
+    full = source.copy()
+    pairs = capture.detect_unchanged_raster_finished_face_pairs(_png(source), _png(full), dpi=144)
+    horizontal = [p for p in pairs if p.orientation == "horizontal"]
+    assert [p.pixel_cell_bounds for p in horizontal] == [(30, 70, 110, 80), (120, 70, 210, 80)]
+    assert horizontal[0].face_segments_pdf_pts == ((15.0, 35.0, 55.0, 35.0), (15.0, 40.0, 55.0, 40.0))
+    assert all(not p.commercial_quantity_authority and len(p.face_segments_pdf_pts) == 2 for p in pairs)
+
+
+def test_finished_face_pairs_split_at_changed_core_or_adjacent_clear_pixel():
+    source, full = _images()
+    full[74, 100] = (0, 0, 255)
+    full[69, 140] = 0
+    pairs = capture.detect_unchanged_raster_finished_face_pairs(_png(source), _png(full), dpi=144)
+    assert [p.pixel_cell_bounds for p in pairs if p.orientation == "horizontal"] == [
+        (30, 70, 100, 80), (101, 70, 140, 80), (141, 70, 210, 80),
+    ]
+
+
+def test_finished_face_pairs_ignore_green_paint_and_thin_lines():
+    source = np.full((160, 240, 3), 255, dtype=np.uint8)
+    source[40:50, 30:210] = (0, 100, 0)
+    source[70:71, 30:210] = 0
+    assert capture.detect_unchanged_raster_finished_face_pairs(_png(source), _png(source), dpi=144) == ()
+
+
+def test_finished_face_pairs_rotate_without_geometric_extension():
+    source, full = _images()
+    rotated = np.rot90(source).copy()
+    pairs = capture.detect_unchanged_raster_finished_face_pairs(_png(rotated), _png(rotated), dpi=144)
+    assert [p.pixel_cell_bounds for p in pairs] == [(70, 30, 80, 210)]
+    assert pairs[0].orientation == "vertical"
