@@ -78,3 +78,30 @@ def test_original_pdf_route_requires_explicit_source_policy_and_hash():
         build_from_pdf_bytes(payload,source_sha256=sha,page_index=0,wall_mounted_symbol_exclusion=True)
     with pytest.raises(ValueError,match='explicit boolean'):
         build_from_pdf_bytes(payload,source_sha256=sha,page_index=0,dark_painted_wall_source=True,wall_mounted_symbol_exclusion=1)
+
+
+def test_room_scope_forwards_explicit_symbol_and_jamb_policies(monkeypatch):
+    import pb_layered_wall_doorway_room_face_scope_shadow as scope
+    from pb_source_visibility_authority import SourceVisibilityProducer
+    with fitz.open() as doc:
+        page=doc.new_page(width=200,height=200)
+        for row in fixture():
+            _,a,b=row['items'][0]
+            page.draw_line(a,b,color=(0,0,0),width=.48)
+        payload=doc.tobytes()
+    producer=SourceVisibilityProducer(producer_method='test',producer_version='1')
+    published=producer.ingest_native_pdf_bytes(document_id='motif',source_bytes=payload,source_locator='memory://motif.pdf',page_ids=('1',))
+    calls=[]
+    actual=scope.build_from_pdf_bytes
+    def capture(*args,**kwargs):
+        calls.append(kwargs.copy())
+        return actual(*args,**kwargs)
+    monkeypatch.setattr(scope,'build_from_pdf_bytes',capture)
+    kwargs=dict(revision_id=published.revision.revision_id,page_ids=('1',),require_figured_box=False,finished_face_gate=True,dark_painted_wall_source=True)
+    scope.layered_ring_scope_overrides(producer,**kwargs)
+    assert 'wall_mounted_symbol_exclusion' not in calls[0] and 'door_jamb_returns' not in calls[0]
+    scope.layered_ring_scope_overrides(producer,**kwargs,wall_mounted_symbol_exclusion=True,door_jamb_returns=True)
+    assert calls[1]['wall_mounted_symbol_exclusion'] is True and calls[1]['door_jamb_returns'] is True
+    for flag in ('wall_mounted_symbol_exclusion','door_jamb_returns'):
+        with pytest.raises(ValueError,match='explicit boolean'):
+            scope.layered_ring_scope_overrides(producer,**kwargs,**{flag:1})
