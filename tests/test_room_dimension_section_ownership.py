@@ -1,0 +1,130 @@
+"""A figured section requires its own dimensions and room ownership."""
+import hashlib
+import os
+from pathlib import Path
+
+import fitz
+import pytest
+
+import pb_source_cross_view_floor_correspondence_shadow as producer
+
+
+def segment(x0, y0, x1, y1):
+    return dict(x1=x0, y1=y0, x2=x1, y2=y1)
+
+
+def section():
+    # Each shaft extends three points past both of its perpendicular witnesses.
+    ink = [
+        segment(7, 0, 113, 0), segment(10, -5, 10, 5), segment(110, -5, 110, 5),
+        segment(0, 17, 0, 223), segment(-5, 20, 5, 20), segment(-5, 220, 5, 220),
+    ]
+    words = [
+        (50, 1, 70, 9, "1000", 0, 0, 0), (1, 110, 9, 130, "2000", 1, 0, 0),
+        (40, 50, 52, 56, "WORK", 2, 0, 0), (54, 50, 65, 56, "ROOM", 2, 0, 1),
+    ]
+    return ink, words
+
+
+def test_extended_shafts_stop_at_witnesses_and_require_label_on_one_line():
+    ink, words = section()
+    box = producer._crossed_dimension_box(ink, words, 1000, 2000)
+    assert box == (10, 20, 110, 220)
+    assert producer._box_contains_native_label(box, words, ("WORK", "ROOM"))
+    split = [*words[:-1], (*words[-1][:6], 1, 1)]
+    assert not producer._box_contains_native_label(box, split, ("WORK", "ROOM"))
+    outside = [*words[:-2], (0, 50, 8, 56, *words[-2][4:]), words[-1]]
+    assert not producer._box_contains_native_label(box, outside, ("WORK", "ROOM"))
+
+
+def test_ambiguous_or_missing_witnesses_cannot_define_a_section():
+    ink, words = section()
+    assert producer._crossed_dimension_box(ink[:-1], words, 1000, 2000) is None
+    assert producer._crossed_dimension_box(ink + [ink[0]], words, 1000, 2000) is None
+    assert producer._crossed_dimension_box(ink + [segment(11, -5, 11, 5)], words, 1000, 2000) is None
+    assert producer._crossed_dimension_box(ink, words + [words[0]], 1000, 2000) is None
+
+
+def test_original_office_and_food_prep_witnesses_and_room_ownership():
+    path = Path(os.getenv("PLANREADER_ORIGINAL_MARYBOROUGH",
+                          "documents/sources/Arch_Combined_Maryborough_Service_Station.pdf"))
+    if not path.is_file():
+        pytest.skip("private original unavailable")
+    payload = path.read_bytes()
+    assert hashlib.sha256(payload).hexdigest() == producer.MARYBOROUGH_SOURCE_SHA256
+    with fitz.open(stream=payload, filetype="pdf") as doc:
+        plan = producer._extract_segments_from_drawings(doc[6].get_drawings())
+        finish = producer._extract_segments_from_drawings(doc[10].get_drawings())
+        words = doc[10].get_text("words")
+
+    office = producer._authenticate_p11_office_dimension_witness_box(finish, words)
+    food = producer._authenticate_p11_food_prep_dimension_witness_box(finish, words)
+    assert office and food
+    assert office[2] - office[0] == pytest.approx(143.76, abs=0.01)
+    assert office[3] - office[1] == pytest.approx(202.32, abs=0.01)
+    assert food[2] - food[0] == pytest.approx(186.96, abs=0.01)
+    assert food[3] - food[1] == pytest.approx(228.24, abs=0.01)
+    assert producer._box_contains_native_label(office, words, ("OFFICE",))
+    assert not producer._box_contains_native_label(food, words, ("FOOD", "PREP"))
+    for box, expected in [(office, True), (food, False)]:
+        corr = producer.box_correspondence(
+            box, lines_support=producer.build_lines(finish), lines_target=producer.build_lines(plan),
+            orientation="identity", translation=(-78.0, 0.0),
+        )
+        assert corr["wall_bounded_on_both_sheets"] is expected
+
+    dx, dy = 10000, -20000
+    moved = [segment(s["x1"] + dx, s["y1"] + dy, s["x2"] + dx, s["y2"] + dy)
+             for s in finish]
+    moved_words = [(w[0] + dx, w[1] + dy, w[2] + dx, w[3] + dy, *w[4:]) for w in words]
+    for resolve, original in [(producer._authenticate_p11_office_dimension_witness_box, office),
+                              (producer._authenticate_p11_food_prep_dimension_witness_box, food)]:
+        assert resolve(moved, moved_words) == pytest.approx(
+            (original[0] + dx, original[1] + dy, original[2] + dx, original[3] + dy))
+
+    result = producer.authenticate_maryborough_food_prep_cross_sheet_correspondence(
+        document_id="test", revision_id="test", snapshot_id="test",
+        source_sha256=producer.MARYBOROUGH_SOURCE_SHA256, source_bytes=payload,
+        canonical_floor_id="floor", physical_room_id="room", source_room_face_record_id="face",
+    )
+    assert result.support_dimension_box_pdf_pts == food
+    assert result.reason_codes == (producer.ROOM_LABEL_UNAVAILABLE,)
+    assert not result.takeoff_eligible and not result.commercial_projection_allowed
+
+
+@pytest.mark.parametrize("side_name", ("x0", "y1"))
+def test_doorway_wall_coverage_retains_both_flanks_and_uses_registered_jambs(side_name):
+    from dataclasses import replace
+
+    door = producer.DoorwayTransitionEvidence(
+        door_callout="D7", page_id="1", wall_side=side_name,
+        schedule_page_id="3", door_width_mm=900,
+        jamb_gap_support_pdf_pts=(25.0, 65.0), jamb_gap_target_pdf_pts=(35.0, 75.0),
+    )
+    box = (0, 0, 100, 100)
+    translation = (10, 10)
+    side = {"wall_side": "with_openings",
+            "support_sheet": {"covered_intervals": [(0, 25), (65, 100)]},
+            "target_sheet": {"covered_intervals": [(10, 110)]}}
+    assert producer._doorway_wall_coverage(box, side, door, translation) == 1.0
+    assert producer._doorway_wall_coverage(
+        box, side, replace(door, jamb_gap_target_pdf_pts=(40, 80)), translation) is None
+    side["target_sheet"]["covered_intervals"] = [(35, 110)]  # left wall absent
+    assert producer._doorway_wall_coverage(box, side, door, translation) is None
+    side["target_sheet"]["covered_intervals"] = [(15, 110)]  # unrelated gap survives scoring
+    assert producer._doorway_wall_coverage(box, side, door, translation) < producer.SIDE_FULL
+
+
+def test_wall_coverage_must_belong_to_the_same_registered_door():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    door = producer.DoorwayTransitionEvidence("D4", "2", "x1", "4", 820)
+    record = SimpleNamespace(side_kinds={"x1": "with_openings"}, doorway_transitions=(door,))
+    wall = producer.CrossSheetWallEquivalenceRecord("1", "2", "x1", 32, 42, 0.61,
+                                                    doorway_transition=door, doorway_wall_coverage=.99)
+    assert producer._wall_corresponds_at_door(wall, record)
+    for changed in [dict(doorway_transition=None), dict(doorway_transition=replace(door)),
+                    dict(side_name="x0"), dict(doorway_wall_coverage=.90),
+                    dict(covered_interval_iou=float("nan")), dict(doorway_wall_coverage=1.1)]:
+        assert not producer._wall_corresponds_at_door(replace(wall, **changed), record)

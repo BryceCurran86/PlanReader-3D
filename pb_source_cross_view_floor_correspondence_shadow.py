@@ -369,6 +369,34 @@ def interval_iou(a: Sequence[Sequence[float]], b: Sequence[Sequence[float]]) -> 
     return None if union <= 0 else inter / union
 
 
+def _doorway_wall_coverage(box, side, door, translation):
+    """Compare the two wall flanks, excluding only the opening shared by both jamb pairs."""
+    if side["wall_side"] != "with_openings" or door.wall_side not in {"x0", "x1", "y0", "y1"}:
+        return None
+    along = 1 if door.wall_side.startswith("x") else 0
+    start, end = box[along], box[along + 2]
+    shift = translation[along]
+    support_gap = door.jamb_gap_support_pdf_pts
+    target_gap = tuple(v - shift for v in door.jamb_gap_target_pdf_pts)
+    if not all(start < a < b < end for a, b in (support_gap, target_gap)):
+        return None
+    if (interval_iou([support_gap], [target_gap]) or 0) < 0.98:
+        return None
+    left = max(support_gap[0], target_gap[0])
+    right = min(support_gap[1], target_gap[1])
+    support = side["support_sheet"]["covered_intervals"]
+    target = [(a - shift, b - shift) for a, b in side["target_sheet"]["covered_intervals"]]
+    total = 0.0
+    for lo, hi in ((start, left), (right, end)):
+        src = [(max(lo, a), min(hi, b)) for a, b in support if min(hi, b) > max(lo, a)]
+        dst = [(max(lo, a), min(hi, b)) for a, b in target if min(hi, b) > max(lo, a)]
+        shared = _overlap(src, dst)
+        if shared < SIDE_PARTIAL * (hi - lo):
+            return None
+        total += shared
+    return total / ((left - start) + (end - right))
+
+
 def translate_box(
     box: Sequence[float],
     orientation: str,
@@ -633,6 +661,7 @@ class CrossSheetWallEquivalenceRecord:
     covered_interval_iou: float
     status: EvidenceResolutionStatus = EvidenceResolutionStatus.CORROBORATED
     doorway_transition: Optional[DoorwayTransitionEvidence] = None
+    doorway_wall_coverage: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -1362,129 +1391,11 @@ def _authenticate_p11_office_dimension_witness_box(
     dim_h_val_mm: float = 2536.0,
     dim_v_val_mm: float = 3570.0,
 ) -> Optional[tuple[float, float, float, float]]:
-    """Derive and authenticate the Page 11 Office internal-face box from figured-dimension witness lines."""
-    if not support_segments or not words_sup:
-        return None
-
-    w_office = [
-        w for w in words_sup
-        if len(w) >= 5
-        and str(w[4]).strip().upper() == "OFFICE"
-        and 250.0 <= float(w[0]) <= 400.0
-        and 1380.0 <= float(w[1]) <= 1590.0
-    ]
-    w_v_dim = [
-        w for w in words_sup
-        if len(w) >= 5
-        and str(w[4]).strip() == str(int(round(dim_v_val_mm)))
-        and 130.0 <= float(w[0]) <= 165.0
-        and 1460.0 <= float(w[1]) <= 1515.0
-    ]
-    w_h_dim = [
-        w for w in words_sup
-        if len(w) >= 5
-        and str(w[4]).strip() == str(int(round(dim_h_val_mm)))
-        and 300.0 <= float(w[0]) <= 345.0
-        and 2000.0 <= float(w[1]) <= 2040.0
-    ]
-    if len(w_office) != 1 or len(w_v_dim) != 1 or len(w_h_dim) != 1:
-        return None
-
-    lines_sup = build_lines(support_segments, min_len=1.0)
-    index_sup = LineIndex(lines_sup)
-
-    # 1. Authenticate vertical dimension shaft (3570) on x_dim ~= 156.96 and its witness lines
-    v_shafts: list[tuple[float, float, float]] = []
-    v_all_on_x: list[tuple[float, float, float]] = []
-    for s in support_segments:
-        sx1, sy1, sx2, sy2 = float(s["x1"]), float(s["y1"]), float(s["x2"]), float(s["y2"])
-        if abs(sx2 - sx1) < AXIS_TOL and 155.0 <= sx1 <= 159.0:
-            ylo, yhi = min(sy1, sy2), max(sy1, sy2)
-            v_all_on_x.append((sx1, ylo, yhi))
-            if 1370.0 <= ylo < yhi <= 1600.0 and (yhi - ylo) >= 150.0:
-                has_ylo = any(
-                    lo <= sx1 - 5.0 and hi >= sx1 + 5.0
-                    for ky in index_sup.near("H", ylo, 0.15)
-                    for lo, hi in lines_sup["H"][ky]
-                )
-                has_yhi = any(
-                    lo <= sx1 - 5.0 and hi >= sx1 + 5.0
-                    for ky in index_sup.near("H", yhi, 0.15)
-                    for lo, hi in lines_sup["H"][ky]
-                )
-                if has_ylo and has_yhi:
-                    v_shafts.append((sx1, ylo, yhi))
-
-    # Reject missing or ambiguous (> 1) vertical dimension shafts
-    if len(v_shafts) != 1:
-        return None
-    x_dim, box_y0, box_y1 = v_shafts[0]
-
-    # Require exterior wall-thickness dimension segments flanking [box_y0, box_y1] on x_dim
-    has_top_wall_tick = any(
-        abs(vx - x_dim) <= 0.1 and abs(vhi - box_y0) <= 0.08 and 3.0 <= (vhi - vlo) <= 10.0
-        for vx, vlo, vhi in v_all_on_x
+    box = _room_box_from_chained_dimensions(
+        support_segments, words_sup, room_label="OFFICE",
+        dim_h_val_mm=dim_h_val_mm, dim_v_val_mm=dim_v_val_mm,
     )
-    has_bot_wall_tick = any(
-        abs(vx - x_dim) <= 0.1 and abs(vlo - box_y1) <= 0.08 and 3.0 <= (vhi - vlo) <= 10.0
-        for vx, vlo, vhi in v_all_on_x
-    )
-    if not (has_top_wall_tick and has_bot_wall_tick):
-        return None
-
-    # 2. Authenticate horizontal dimension shaft (2536) on y_dim ~= 2009.60 and its witness lines
-    h_shafts: list[tuple[float, float, float]] = []
-    h_all_on_y: list[tuple[float, float, float]] = []
-    for s in support_segments:
-        sx1, sy1, sx2, sy2 = float(s["x1"]), float(s["y1"]), float(s["x2"]), float(s["y2"])
-        if abs(sy2 - sy1) < AXIS_TOL and 2007.5 <= sy1 <= 2011.5:
-            xlo, xhi = min(sx1, sx2), max(sx1, sx2)
-            h_all_on_y.append((sy1, xlo, xhi))
-            if 245.0 <= xlo < xhi <= 405.0 and (xhi - xlo) >= 100.0:
-                has_xlo = any(
-                    lo <= sy1 - 5.0 and hi >= sy1 + 5.0
-                    for kx in index_sup.near("V", xlo, 0.15)
-                    for lo, hi in lines_sup["V"][kx]
-                )
-                has_xhi = any(
-                    lo <= sy1 - 5.0 and hi >= sy1 + 5.0
-                    for kx in index_sup.near("V", xhi, 0.15)
-                    for lo, hi in lines_sup["V"][kx]
-                )
-                if has_xlo and has_xhi:
-                    h_shafts.append((sy1, xlo, xhi))
-
-    # Reject missing or ambiguous (> 1) horizontal dimension shafts
-    if len(h_shafts) != 1:
-        return None
-    y_dim, box_x0, box_x1 = h_shafts[0]
-
-    # Require exterior wall-thickness dimension segments flanking [box_x0, box_x1] on y_dim
-    has_left_wall_tick = any(
-        abs(hy - y_dim) <= 0.1 and abs(hhi - box_x0) <= 0.08 and 3.0 <= (hhi - hlo) <= 12.0
-        for hy, hlo, hhi in h_all_on_y
-    )
-    has_right_wall_tick = any(
-        abs(hy - y_dim) <= 0.1 and abs(hlo - box_x1) <= 0.08 and 3.0 <= (hhi - hlo) <= 12.0
-        for hy, hlo, hhi in h_all_on_y
-    )
-    if not (has_left_wall_tick and has_right_wall_tick):
-        return None
-
-    # Derive scale from both shafts and verify pair consistency (matching _figured_pair_scale_consistent)
-    scale_v = (box_y1 - box_y0) / dim_v_val_mm
-    scale_h = (box_x1 - box_x0) / dim_h_val_mm
-    if max(scale_v, scale_h) <= 0.0:
-        return None
-    if abs(scale_v - scale_h) / max(scale_v, scale_h) > 0.005:
-        return None
-
-    nominal_scale_ratio = (scale_v * 25.4) / 72.0
-    if not (0.018 <= nominal_scale_ratio <= 0.022):
-        return None
-
-    return (round(box_x0, 2), round(box_y0, 2), round(box_x1, 2), round(box_y1, 2))
-
+    return _box_at_sheet_scale(box, dim_v_val_mm, denominator=50)
 
 
 def _authenticate_p11_food_prep_dimension_witness_box(
@@ -1494,110 +1405,88 @@ def _authenticate_p11_food_prep_dimension_witness_box(
     dim_h_val_mm: float = 3297.0,
     dim_v_val_mm: float = 4025.0,
 ) -> Optional[tuple[float, float, float, float]]:
-    """Derive and authenticate the Page 11 Food Prep internal-face box from figured-dimension witness lines."""
-    if not support_segments or not words_sup:
+    box = _crossed_dimension_box(support_segments, words_sup, dim_h_val_mm, dim_v_val_mm)
+    return _box_at_sheet_scale(box, dim_v_val_mm, denominator=50)
+
+
+def _box_at_sheet_scale(box, height_mm, *, denominator):
+    if box is None or height_mm <= 0:
         return None
+    ratio = (box[3] - box[1]) / height_mm * 25.4 / 72
+    return box if 0.9 <= ratio * denominator <= 1.1 else None
 
-    w_fp = [
-        w for w in words_sup
-        if len(w) >= 5
-        and str(w[4]).strip().upper() in ("FOOD", "PREP")
-        and 440.0 <= float(w[0]) <= 465.0
-        and 630.0 <= float(w[1]) <= 700.0
-    ]
-    w_v_dim = [
-        w for w in words_sup
-        if len(w) >= 5
-        and str(w[4]).strip() == str(int(round(dim_v_val_mm)))
-        and 400.0 <= float(w[0]) <= 420.0
-        and 675.0 <= float(w[1]) <= 710.0
-    ]
-    w_h_dim = [
-        w for w in words_sup
-        if len(w) >= 5
-        and str(w[4]).strip() == str(int(round(dim_h_val_mm)))
-        and 560.0 <= float(w[0]) <= 590.0
-        and 555.0 <= float(w[1]) <= 580.0
-    ]
-    if len(w_fp) < 2 or len(w_v_dim) != 1 or len(w_h_dim) != 1:
+
+def _box_contains_native_label(box, words, label):
+    """Require one complete native line of text inside the witness spans."""
+    lines = collections.defaultdict(list)
+    for word in words:
+        if len(word) >= 8:
+            lines[word[5], word[6]].append(word)
+    matches = 0
+    for line in lines.values():
+        ordered = sorted(line, key=lambda w: w[7])
+        if tuple(str(w[4]).upper() for w in ordered) != label:
+            continue
+        if all(box[0] < w[0] <= w[2] < box[2] and box[1] < w[1] <= w[3] < box[3]
+               for w in ordered):
+            matches += 1
+    return matches == 1
+
+
+def _crossed_dimension_spans(segments, index, words, value_mm, horizontal):
+    """Find the two cross marks near a figured shaft's ends, inside its overrun."""
+    figures = [w for w in words if len(w) >= 5 and str(w[4]) == str(int(value_mm))]
+    if len(figures) != 1:
+        return ()
+    word = figures[0]
+    along, normal = (0, 1) if horizontal else (1, 0)
+    mid = (word[along] + word[along + 2]) / 2
+    thickness = word[normal + 2] - word[normal]
+    if thickness <= 0:
+        return ()
+    axis, perp = ("x", "y") if horizontal else ("y", "x")
+    cross = "V" if horizontal else "H"
+    candidates = []
+    for segment in segments:
+        station = segment[perp + "1"]
+        if (abs(station - segment[perp + "2"]) >= AXIS_TOL
+                or not word[normal] - thickness <= station <= word[normal + 2] + thickness):
+            continue
+        lo, hi = sorted((segment[axis + "1"], segment[axis + "2"]))
+        if not lo < word[along] <= mid <= word[along + 2] < hi:
+            continue
+        if abs(mid - (lo + hi) / 2) > thickness:
+            continue
+        # A dimension may end at the witness or extend beyond it. Pick
+        # an actual perpendicular crossing at each end, never a shaft tip.
+        ends = []
+        for tip in (lo, hi):
+            marks = [pos for pos in index.near(cross, tip, thickness / 2)
+                     if lo - 0.01 <= pos <= hi + 0.01
+                     and any(a <= station - 2 and b >= station + 2
+                             for a, b in index.lines[cross][pos])]
+            if len(marks) == 1:
+                ends.append(marks[0])
+        if len(ends) == 2 and ends[0] < mid < ends[1]:
+            candidates.append(tuple(ends))
+    return candidates
+
+
+def _crossed_dimension_box(segments, words, width_mm, height_mm):
+    """A figured rectangle only. Its owner and wall bounds require separate evidence."""
+    if not all(math.isfinite(v) and v > 0 and int(v) == v for v in (width_mm, height_mm)):
         return None
-
-    lines_sup = build_lines(support_segments, min_len=1.0)
-    index_sup = LineIndex(lines_sup)
-
-    # 1. Authenticate vertical dimension shaft (4025) on x_dim ~= 418.56 and witness lines at 578.48 and 806.72
-    v_shafts: list[tuple[float, float, float]] = []
-    v_all_on_x: list[tuple[float, float, float]] = []
-    for s in support_segments:
-        sx1, sy1, sx2, sy2 = float(s["x1"]), float(s["y1"]), float(s["x2"]), float(s["y2"])
-        if abs(sx2 - sx1) < AXIS_TOL and 416.0 <= sx1 <= 421.0:
-            ylo, yhi = min(sy1, sy2), max(sy1, sy2)
-            v_all_on_x.append((sx1, ylo, yhi))
-            if 560.0 <= ylo < yhi <= 820.0 and (yhi - ylo) >= 200.0:
-                has_ylo = any(
-                    lo <= sx1 - 2.0 and hi >= sx1 + 2.0
-                    for ky in index_sup.near("H", 578.48, 0.2)
-                    for lo, hi in lines_sup["H"][ky]
-                )
-                has_yhi = any(
-                    lo <= sx1 - 2.0 and hi >= sx1 + 2.0
-                    for ky in index_sup.near("H", 806.72, 0.2)
-                    for lo, hi in lines_sup["H"][ky]
-                )
-                if has_ylo and has_yhi:
-                    v_shafts.append((sx1, 578.48, 806.72))
-
-    if len(v_shafts) != 1:
-        return None
-    x_dim, box_y0, box_y1 = v_shafts[0]
-
-    # Require shaft extensions past [box_y0, box_y1] on x_dim
-    has_shaft_extension = any(
-        abs(vx - x_dim) <= 0.1 and vlo <= 575.0 and vhi >= 810.0
-        for vx, vlo, vhi in v_all_on_x
-    )
-    if not has_shaft_extension:
-        return None
-
-    # 2. Authenticate horizontal dimension shaft (3297) on y_dim ~= 560.72 and witness lines at 483.12 and 670.08
-    h_shafts: list[tuple[float, float, float]] = []
-    h_all_on_y: list[tuple[float, float, float]] = []
-    for s in support_segments:
-        sx1, sy1, sx2, sy2 = float(s["x1"]), float(s["y1"]), float(s["x2"]), float(s["y2"])
-        if abs(sy2 - sy1) < AXIS_TOL and 558.0 <= sy1 <= 563.0:
-            xlo, xhi = min(sx1, sx2), max(sx1, sx2)
-            h_all_on_y.append((sy1, xlo, xhi))
-            if 470.0 <= xlo < xhi <= 685.0 and (xhi - xlo) >= 170.0:
-                has_xlo = any(
-                    lo <= sy1 - 2.0 and hi >= sy1 + 2.0
-                    for kx in index_sup.near("V", 483.12, 0.6)
-                    for lo, hi in lines_sup["V"][kx]
-                )
-                has_xhi = any(
-                    lo <= sy1 - 2.0 and hi >= sy1 + 2.0
-                    for kx in index_sup.near("V", 670.08, 0.6)
-                    for lo, hi in lines_sup["V"][kx]
-                )
-                if has_xlo and has_xhi:
-                    h_shafts.append((sy1, 483.12, 678.48))
-
-    if len(h_shafts) != 1:
-        return None
-    y_dim, box_x0, box_x1 = h_shafts[0]
-
-    # Derive scale from witness distance and verify 1:50 consistency
-    scale_v = (806.72 - 578.48) / dim_v_val_mm
-    scale_h = (670.08 - 483.12) / dim_h_val_mm
-    if max(scale_v, scale_h) <= 0.0:
-        return None
-    if abs(scale_v - scale_h) / max(scale_v, scale_h) > 0.005:
-        return None
-
-    nominal_scale_ratio = (scale_v * 25.4) / 72.0
-    if not (0.018 <= nominal_scale_ratio <= 0.022):
-        return None
-
-    return (483.12, 578.48, 678.48, 811.04)
+    index = LineIndex(build_lines(segments, min_len=1.0))
+    horizontal = _crossed_dimension_spans(segments, index, words, width_mm, True)
+    vertical = _crossed_dimension_spans(segments, index, words, height_mm, False)
+    boxes = []
+    for x0, x1 in horizontal:
+        for y0, y1 in vertical:
+            sx = (x1 - x0) / width_mm
+            sy = (y1 - y0) / height_mm
+            if abs(sx - sy) <= 0.005 * max(sx, sy):
+                boxes.append((x0, y0, x1, y1))
+    return boxes[0] if len(boxes) == 1 else None
 
 
 def _authenticate_d28_physical_doorway_boundary(
@@ -2190,9 +2079,12 @@ def authenticate_maryborough_office_cross_sheet_correspondence(
             side_name="y0",
             support_face_coord=sides["y0"]["support_sheet"]["coordinate"],
             target_face_coord=sides["y0"]["target_sheet"]["coordinate"],
-            covered_interval_iou=sides["y0"]["covered_interval_iou"] or 0.98,
+            covered_interval_iou=y0_iou,
             status=EvidenceResolutionStatus.CORROBORATED,
             doorway_transition=d15_evidence,
+            doorway_wall_coverage=_doorway_wall_coverage(
+                box_sup, sides["y0"], d15_evidence, (top["dx"], top["dy"]),
+            ),
         ),
         CrossSheetWallEquivalenceRecord(
             support_page_id=support_page_id,
@@ -2460,6 +2352,9 @@ def authenticate_maryborough_food_prep_cross_sheet_correspondence(
                 box_sup = derived_box_sup
                 box_tgt = translate_box(box_sup, "identity", registration_translation)
 
+                if not _box_contains_native_label(box_sup, w_sup, ("FOOD", "PREP")):
+                    return _abstained(reason_codes=(ROOM_LABEL_UNAVAILABLE,))
+
                 parsed_door = _authenticate_d28_physical_doorway_boundary(
                     support_segments=support_segments,
                     target_segments=target_segments,
@@ -2661,16 +2556,27 @@ def _authenticate_p11_pwd_dimension_witness_box(
     dim_h_val_mm: float = 2200.0,
     dim_v_val_mm: float = 3570.0,
 ) -> Optional[tuple[float, float, float, float]]:
-    """Derive and authenticate the Page 11 PWD internal-face box from figured-dimension witness lines."""
-    if not support_segments or not words_sup:
+    return _room_box_from_chained_dimensions(
+        support_segments, words_sup, room_label="PWD",
+        dim_h_val_mm=dim_h_val_mm, dim_v_val_mm=dim_v_val_mm,
+    )
+
+
+def _room_box_from_chained_dimensions(
+    support_segments, words_sup, *, room_label, dim_h_val_mm, dim_v_val_mm,
+):
+    """Require two figured shafts with end witnesses and one enclosed room label."""
+    if (not support_segments or not words_sup
+            or not all(math.isfinite(v) and v > 0 and int(v) == v
+                       for v in (dim_h_val_mm, dim_v_val_mm))):
         return None
 
     # Native word identities select figure candidates; no PDF-page x/y crop
     # can assert which word is in this room. The finished witness box below
     # must bind exactly one room label after BOTH painted figure axes agree.
-    w_pwd = [
+    label_words = [
         w for w in words_sup
-        if len(w) >= 5 and str(w[4]).strip().upper() == "PWD"
+        if len(w) >= 5 and str(w[4]).strip().upper() == room_label
     ]
     w_v_dim = [
         w for w in words_sup
@@ -2682,7 +2588,7 @@ def _authenticate_p11_pwd_dimension_witness_box(
         if len(w) >= 5
         and str(w[4]).strip() == str(int(round(dim_h_val_mm)))
     ]
-    if not w_pwd or len(w_v_dim) != 1 or len(w_h_dim) != 1:
+    if not label_words or len(w_v_dim) != 1 or len(w_h_dim) != 1:
         return None
     v_word, h_word = w_v_dim[0], w_h_dim[0]
     v_mid_y = (float(v_word[1]) + float(v_word[3])) / 2
@@ -2781,10 +2687,10 @@ def _authenticate_p11_pwd_dimension_witness_box(
         return None
 
     # The two independently witnessed dimension spans must enclose
-    # exactly one matching room name. The second PWD text outside this
+    # exactly one matching room name. A second label outside this
     # physical enclosure cannot be mistaken for its room ownership.
     owning_labels = [
-        word for word in w_pwd
+        word for word in label_words
         if box_x0 < (float(word[0]) + float(word[2])) / 2 < box_x1
         and box_y0 < (float(word[1]) + float(word[3])) / 2 < box_y1
     ]
@@ -3989,6 +3895,22 @@ def enrich_cross_sheet_floor_with_documented_area(
         source_pages=floors.source_pages,
     )
 
+def _wall_corresponds_at_door(wall, record):
+    raw = wall.covered_interval_iou
+    if type(raw) not in (float, int) or not 0 <= raw <= 1:
+        return False
+    if raw >= SIDE_FULL:
+        return True
+    door = wall.doorway_transition
+    coverage = wall.doorway_wall_coverage
+    return (
+        door is not None and door.wall_side == wall.side_name
+        and record.side_kinds.get(wall.side_name) == "with_openings"
+        and sum(d is door for d in record.doorway_transitions) == 1
+        and type(coverage) in (float, int) and SIDE_FULL <= coverage <= 1
+    )
+
+
 def resolve_registered_cross_sheet_floor_correspondences(
     *,
     source: Any,
@@ -4087,9 +4009,7 @@ def resolve_registered_cross_sheet_floor_correspondences(
             or any(w.status is not EvidenceResolutionStatus.CORROBORATED
                    or w.support_page_id != record.support_page_id
                    or w.target_page_id != record.target_page_id
-                   or type(w.covered_interval_iou) not in (int, float)
-                   or not math.isfinite(float(w.covered_interval_iou))
-                   or float(w.covered_interval_iou) < SIDE_FULL for w in walls)
+                   or not _wall_corresponds_at_door(w, record) for w in walls)
             or not doors
             or set(record.side_kinds) != {"x0", "x1", "y0", "y1"}
             # The existing source wall producer uses "with_openings" for a
