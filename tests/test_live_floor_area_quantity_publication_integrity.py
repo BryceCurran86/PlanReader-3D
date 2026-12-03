@@ -744,3 +744,41 @@ def test_recovered_explicit_commercial_veto_survives_both_canonical_reissuers():
         claim = _claim_with_canonical_room(source)
         assert len(publish_live_floor_area_quantities(claim)) == 1
         assert len(publish_live_canonical_room_area_quantities(claim)) == 1
+
+
+
+def test_plain_floor_area_trace_does_not_reissue_for_independent_finish_enrichment():
+    from pb_live_floor_area_source_closed_export import build_live_floor_area_source_traces, seal_live_floor_area_run
+    from tests.test_live_floor_finish_area_source_closed_export import _quantity
+    source = _source_area()
+    base_floor = replace(_floor(), evidence_ids=("ev-room", "ev-area", "face-1"))
+    base = replace(_claim_with(source), canonical_floors=(base_floor,), floor_finish_quantity_evidence=())
+    definition = "source_material_definition_evidence_" + "1" * 32
+    occurrence = "source_material_occurrence_evidence_" + "2" * 32
+    finish = replace(_quantity(), evidence_ids=("ev-area", definition, occurrence))
+    enriched_floor = replace(base_floor, evidence_ids=(*base_floor.evidence_ids, definition, occurrence))
+    enriched = replace(base, canonical_floors=(enriched_floor,), floor_finish_quantity_evidence=(finish,))
+    kw = dict(workspace_id=1, project_id="original-source")
+    assert build_live_floor_area_source_traces(enriched, **kw) == build_live_floor_area_source_traces(base, **kw)
+    assert seal_live_floor_area_run(enriched, **kw) == seal_live_floor_area_run(base, **kw)
+    assert enriched.canonical_floors[0].evidence_ids == (*base_floor.evidence_ids, definition, occurrence)
+    assert enriched.floor_finish_quantity_evidence == (finish,)
+
+
+def test_plain_floor_trace_retains_unproven_or_shared_material_receipts():
+    from pb_live_floor_area_source_closed_export import build_live_floor_area_source_traces
+    from tests.test_live_floor_finish_area_source_closed_export import _quantity
+    definition = "source_material_definition_evidence_" + "1" * 32
+    occurrence = "source_material_occurrence_evidence_" + "2" * 32
+    unrelated = "unrelated-geometry-receipt"
+    source = replace(_source_area(), evidence_ids=("ev-room", "ev-area", definition))
+    floor = replace(_floor(), evidence_ids=("ev-room", "ev-area", "face-1", definition, occurrence, unrelated))
+    finish = replace(_quantity(), evidence_ids=("ev-area", definition, occurrence))
+    claim = replace(_claim_with(source), canonical_floors=(floor,), floor_finish_quantity_evidence=(finish,))
+    kw = dict(workspace_id=1, project_id="original-source")
+    trace, = build_live_floor_area_source_traces(claim, **kw).values()
+    assert trace.evidence_ids == tuple(sorted(("ev-room", "ev-area", "face-1", definition, unrelated)))
+    foreign = replace(finish, metadata={**finish.metadata, "revision_id": "foreign-revision"})
+    for finishes in ((), (foreign,), (finish, foreign), (finish, finish)):
+        trace, = build_live_floor_area_source_traces(replace(claim, floor_finish_quantity_evidence=finishes), **kw).values()
+        assert trace.evidence_ids == tuple(sorted(floor.evidence_ids))
