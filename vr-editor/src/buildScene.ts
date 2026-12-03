@@ -262,9 +262,9 @@ export function displayCeilingDraft(draft: CeilingDraft) {
   const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0xf5f2eb,
     side: THREE.DoubleSide, roughness: 0.88 }));
   const left=Math.min(draft.start[0],draft.end[0]),front=Math.min(draft.start[1],draft.end[1]);
-  const lining=draft.polygon?null:makeLiningVisual(Math.abs(draft.end[0]-draft.start[0]),Math.abs(draft.end[1]-draft.start[1]),[],(x,y,offset)=>new THREE.Vector3(left+x,draft.heightM-offset,front+y));
+  const lining=makeLiningVisual(Math.abs(draft.end[0]-draft.start[0]),Math.abs(draft.end[1]-draft.start[1]),[],(x,y,offset)=>new THREE.Vector3(left+x,draft.heightM-offset,front+y),"standard",draft.polygon?triangles.map(t=>t.map(i=>[corners[i].x-left,corners[i].z-front] as [number,number]) as [[number,number],[number,number],[number,number]]):undefined);
   if(lining)mesh.add(lining);
-  const framing=draft.polygon?null:nominalCeilingFraming(draft);if(framing)mesh.add(framing);
+  const framing=nominalCeilingFraming(draft);if(framing)mesh.add(framing);
   return mesh;
 }
 
