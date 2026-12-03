@@ -68,7 +68,7 @@ def genuine_ceiling_source():
                 source_sha256=SHA, snapshot_id=published.snapshot.snapshot_id,
                 canonical_ceiling_id=ceiling_id, physical_room_id=room_id,
                 canonical_room_id=room_id, source_room_face_record_id=face_id,
-                doc=doc,
+                source_bytes=source_bytes,
             )
             assert rec.status is EvidenceResolutionStatus.CORROBORATED
             assert rec.commercial_projection_allowed and rec.takeoff_eligible
@@ -139,3 +139,23 @@ def test_original_source_mismatch_or_unavailable_page_fails_closed(genuine_ceili
     assert result.status == "ABSTAIN"
     assert result.reason_codes == ("original_rcp_ceiling_source_snapshot_mismatch",)
     assert result.height_mm is None
+
+
+def test_unauthenticated_ceiling_observations_cannot_register_commercial_authority():
+    # A claimed digest and plausible loose observations are not original bytes.
+    record = authenticate_maryborough_food_prep_rcp_ceiling_correspondence(
+        document_id=MARYBOROUGH_DOCUMENT_ID, revision_id="unverified",
+        source_sha256=SHA, snapshot_id="unverified-loose-ceiling",
+        canonical_ceiling_id=FOOD_PREP_PHYSICAL_CEILING_ID,
+        physical_room_id=FOOD_PREP_PHYSICAL_ROOM_ID,
+        canonical_room_id=FOOD_PREP_PHYSICAL_ROOM_ID,
+        source_room_face_record_id=FOOD_PREP_SOURCE_ROOM_FACE_ID,
+        marks=[{"code": "FPB"}],
+        legend_observations=[{"code": "FPB", "description": "PLASTERBOARD"}],
+    )
+    assert record.status is EvidenceResolutionStatus.ABSTAINED
+    assert "authenticated_original_pdf_required" in record.authority_blockers
+    assert not record.commercial_projection_allowed
+    assert not record.takeoff_eligible
+    assert get_authenticated_ceiling_correspondence(
+        record.snapshot_id, record.record_id) is None

@@ -4432,6 +4432,12 @@ def authenticate_maryborough_office_rcp_ceiling_correspondence(
     elif doc is not None:
         doc_obj = doc
 
+    if owns_doc:
+        # Re-extract observations from verified bytes; caller-provided records
+        # must never substitute for the original source evidence.
+        rcp_segments = marks = room_label_observations = None
+        legend_observations = dimension_witness_observations = None
+
     try:
         if doc_obj is not None:
             if len(doc_obj) < 30:
@@ -4575,6 +4581,14 @@ def authenticate_maryborough_office_rcp_ceiling_correspondence(
         return _abstained(
             reason_codes=(BOX_NOT_WALL_BOUNDED,),
             authority_blockers=("rcp_enclosure_unclosed",),
+        )
+
+    # Review-only observations may explain a failure, but cannot mint a
+    # commercial receipt without the original SHA-verified PDF bytes.
+    if not owns_doc:
+        return _abstained(
+            reason_codes=("original_source_bytes_unavailable",),
+            authority_blockers=("authenticated_original_pdf_required",),
         )
 
     # 11. Fully corroborated!
@@ -4852,6 +4866,12 @@ def authenticate_maryborough_food_prep_rcp_ceiling_correspondence(
             ]
             if not matching_legend or not matching_marks:
                 return _abstained(reason_codes=(NO_FINISH_MARK_IN_BOX,))
+
+        if not has_authentic_doc:
+            return _abstained(
+                reason_codes=("original_source_bytes_unavailable",),
+                authority_blockers=("authenticated_original_pdf_required",),
+            )
 
         def_id = stable_contract_id(
             "ceiling_finish_definition",
