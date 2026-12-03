@@ -1,5 +1,5 @@
 /** Editable closed local wall rings only; never infer an authoritative source footprint. */
-import {profileDetails} from "./wallProfiles.ts";
+import {profileDetails,wallAssembly} from "./wallProfiles.ts";
 import type { PlanPoint, PlacedWall } from "./buildPlacement.ts";
 export type OutlineEdit =
  | {kind:"move-point";index:number;point:PlanPoint}
@@ -77,13 +77,42 @@ export function editLocalOutline(walls:readonly PlacedWall[],edit:OutlineEdit):P
   const b=point([points[j][0]+edit.delta[0],points[j][1]+edit.delta[1]]);
   if(!a||!b)return null;points[i]=a;points[j]=b;
  }else if(edit.kind==="insert-point"){
-  if(n>=25||edges[i].wall.openings.length||!edit.newId||walls.some(w=>w.proposalId===edit.newId))return null;
+  if(n>=25||!edit.newId||walls.some(w=>w.proposalId===edit.newId))return null;
   const p=point(edit.point);if(!p)return null;
-  points.splice(i+1,0,p);edges.splice(i+1,0,{wall:{...edges[i].wall,proposalId:edit.newId,openings:[]},reversed:edges[i].reversed});
+  const edge=edges[i],w=edge.wall;
+  // Preserve hosted apertures on a straight split. A bent split of a wall
+  // containing apertures requires a separate explicit aperture relocation.
+  if(w.openings.length){
+   if(!on(w.start,w.end,p)||same(p,w.start)||same(p,w.end))return null;
+   const split=distance(w.start,p);
+   if(w.openings.some(o=>o.offsetM<split-EPS&&o.offsetM+o.widthM>split+EPS))return null;
+   const left=w.openings.filter(o=>o.offsetM+o.widthM<=split+EPS);
+   const right=w.openings.filter(o=>o.offsetM>=split-EPS).map(o=>({...o,offsetM:Math.max(0,o.offsetM-split)}));
+   if(left.length+right.length!==w.openings.length)return null;
+   const first={...w,end:p,openings:left},second={...w,start:p,openings:right};
+   edges[i]={wall:edge.reversed?{...second,proposalId:w.proposalId}:first,reversed:edge.reversed};
+   edges.splice(i+1,0,{wall:{...(edge.reversed?first:second),proposalId:edit.newId},reversed:edge.reversed});
+  }else edges.splice(i+1,0,{wall:{...w,proposalId:edit.newId,openings:[]},reversed:edge.reversed});
+  points.splice(i+1,0,p);
  }else{
   if(n<=3)return null;
   const prev=(i+n-1)%n;
-  if(edges[prev].wall.openings.length||edges[i].wall.openings.length||edges[prev].wall.heightM!==edges[i].wall.heightM)return null;
+  const first=edges[prev],second=edges[i],a=first.wall,b=second.wall;
+  if(a.heightM!==b.heightM)return null;
+  const physicalAssembly=(edge:Edge)=>{
+   const assembly=wallAssembly(edge.wall.assembly);
+   return {...assembly,exteriorSide:edge.reversed?(assembly.exteriorSide==="left"?"right":"left"):assembly.exteriorSide};
+  };
+  if(JSON.stringify(physicalAssembly(first))!==JSON.stringify(physicalAssembly(second)))return null;
+  if(a.openings.length||b.openings.length){
+   const start=points[prev],joint=points[i],end=points[j];
+   if(!on(start,end,joint))return null;
+   const len=distance(start,end),firstLen=distance(start,joint);
+   const directed=(edge:Edge,shift:number)=>edge.wall.openings.map(o=>({...o,offsetM:shift+(edge.reversed?distance(edge.wall.start,edge.wall.end)-o.offsetM-o.widthM:o.offsetM)}));
+   const openings=[...directed(first,0),...directed(second,firstLen)].map(o=>({...o,offsetM:first.reversed?len-o.offsetM-o.widthM:o.offsetM}));
+   if(new Set(openings.map(o=>o.openingId)).size!==openings.length)return null;
+   edges[prev]={...first,wall:{...a,start:first.reversed?end:start,end:first.reversed?start:end,openings}};
+  }
   points.splice(i,1);edges.splice(i,1);
  }
  if(outlineArea(points)===null)return null;
