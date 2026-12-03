@@ -1,3 +1,4 @@
+import {verandahQuantities,DEFAULT_ROOF_OPTIONS} from "./roofPresentation.ts";
 /** Shared local budget study for desktop and immersive display. No commercial authority. */
 import {localBuildingShell,DEFAULT_SHELL} from "./connectedDraftShell.ts";
 import type {ShellSettings} from "./connectedDraftShell.ts";
@@ -13,7 +14,7 @@ export function pricedDesignGeometry(build:StudyGeometry,sourceKey:string|null,b
  const geometry={walls:build.walls,ceilings:build.ceilings,independentSlabM3:slabs.reduce((total,slab)=>level==="all"||slab.levelId===level?total+slabVolume(slab):total,0)};
  if(!sourceKey||!buildLevel||[...build.walls,...build.ceilings].some(o=>o.scopeKey!==sourceKey||o.levelId!==buildLevel))return geometry;
  const shell=localBuildingShell(build.walls,build.ceilings,settings);
- return shell?{...geometry,shellMetrics:{floorM2:shell.floorM2,roofM2:shell.roofM2,slabM3:shell.slabM3,ceilingM2:shell.ceilingM2}}:geometry;
+ return shell?{...geometry,shellMetrics:{floorM2:shell.floorM2,roofM2:shell.roofM2,slabM3:shell.slabM3,ceilingM2:shell.ceilingM2,verandah:verandahQuantities(shell,settings.roofOptions??DEFAULT_ROOF_OPTIONS)}}:geometry;
 }
 export const assemblyFields:readonly [keyof AssemblyProfile,string,number][]=[
  ["spacingMm","Stud spacing (mm)",1],["nogginRows","Noggin rows",1],
