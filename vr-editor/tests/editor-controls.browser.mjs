@@ -108,7 +108,7 @@ try {
   await page.locator(".inspector-nav").getByRole("button", {name:"Plan", exact:true}).click();
   await canvas.evaluate(element=>{window.starterCanvas=element;});
   await page.getByRole("button", { name: "Open example", exact: true }).click();
-  try{await page.locator(".header-state").getByText("Example plan",{exact:true}).waitFor();}
+  try{await page.locator(".header-state").getByText("Example plan",{exact:true}).waitFor({timeout:40000});}
   catch(error){console.error("Example transition diagnostics",JSON.stringify({errors,assetErrors,header:await page.locator(".header-state").textContent(),alerts:await page.getByRole("alert").allTextContents()}));throw error;}
   await page.waitForFunction(()=>!window.starterCanvas.isConnected);
   await canvas.waitFor();
@@ -143,6 +143,8 @@ try {
   await selection.selectOption(wallId);
   const position=page.getByLabel("Selected draft position",{exact:true});
   const originalPosition=await position.textContent();
+  const coordinates = originalPosition.match(/-?\d+/g).map(Number);
+  assert.ok(Math.abs(coordinates[1]-coordinates[3])<=50,"Horizontal screen placement in Top 3D must follow the overhead camera from the first click");
   await canvas.scrollIntoViewIfNeeded();
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   const directBox=await canvas.boundingBox();

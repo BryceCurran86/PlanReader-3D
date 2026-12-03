@@ -1694,6 +1694,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     }
     let startPointer: { id: number; x: number; y: number;
       gesture: DraftGesture | null; resize: ResizeDrag | null; object:ObjectDrag|null; target:ObjectTarget|null; context: PointerContext } | null = null;
+    function syncInputSelection(){
+      if(lastDeselect!==directSelection.current.reset){lastDeselect=directSelection.current.reset;deselectScene(false);}
+      if(lastExternalDraft!==directSelection.current.id){lastExternalDraft=directSelection.current.id;selectedDraftId=lastExternalDraft;}
+    }
     function selectedHandleShape():HandleShape|null{
       if(interaction.current.mode!=="inspect"||!selectedDraftId||toolsOpen||multiSelect||
         resize.current.enabled||resize.current.projection||itemControls.current.active||teleportSettings.current.teleportMode)return null;
@@ -1744,10 +1748,51 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       else reportTool(preview.aim.hint);
       return true;
     }
+    function applyRequestedCamera(){
+      const requestedCamera=visualSettings.current.cameraRequest;
+      if(renderer.xr.isPresenting||requestedCamera.serial===lastCameraSerial)return;
+      const currentStage=construction.current.stage;
+      const focus = requestedCamera.focus === "selected" ?
+        pickables.find(obj => sourceVisible(obj) && obj.userData.objectId === picked.current) : null;
+      const bounds = new THREE.Box3();
+      const displayed = pickables.filter(object => sourceVisible(object) &&
+        displaySurface(currentStage, object.userData.surfaceKind));
+      for (const object of focus ? [focus] : [...displayed, ...wallAdditionLayer.children.filter(object => object.visible)])
+        bounds.expandByObject(object);
+      if(bounds.isEmpty()){
+        const radius=Math.max(2,camera.position.distanceTo(controls.target)/2);
+        bounds.setFromCenterAndSize(controls.target,new THREE.Vector3(radius,0,radius));
+      }
+      const center = bounds.getCenter(new THREE.Vector3());
+      const diagonal = Math.max(3, bounds.getSize(new THREE.Vector3()).length());
+      const distance = Math.max(4, diagonal * 1.15);
+      const offset = new THREE.Vector3();
+      switch (requestedCamera.mode) {
+        case "plan": offset.set(0, distance, 0.0001); break;
+        case "north": offset.set(0, diagonal * 0.3, distance); break;
+        case "east": offset.set(distance, diagonal * 0.3, 0); break;
+        default: offset.set(distance * 0.75, distance * 0.6, distance * 0.75);
+      }
+      controls.enableRotate=requestedCamera.mode!=="plan";
+      controls.mouseButtons.LEFT=requestedCamera.mode==="plan"?THREE.MOUSE.PAN:THREE.MOUSE.ROTATE;
+      controls.target.copy(center);
+      camera.position.copy(center).add(offset);
+      // OrbitControls uses the camera up axis captured at construction.
+      // Preserve that axis when switching to plan mode.
+      camera.up.set(0,1,0);
+      camera.lookAt(center);
+      controls.update();
+      camera.updateMatrixWorld(true);
+      lastCameraSerial = requestedCamera.serial;
+    }
     function pointerDown(e: PointerEvent) {
       if (renderer.xr.isPresenting || e.button !== 0 || !e.isPrimary ||
           e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !trackPointer(e)) return;
-      // Keep the canvas layout stable while acquiring the grab ray.
+      // A throttled frame can still be displaying the previous view or selection.
+      // Apply pending input state before taking the ray for a new gesture.
+      applyRequestedCamera();
+      syncInputSelection();
+      editHandles.update(objectSelection?null:selectedHandleShape(),topEditing());
       camera.updateMatrixWorld(true);
       raycaster.setFromCamera(mouse, camera);
       const resizing = startResize();
@@ -1962,9 +2007,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if (toolsOpen && (itemBrowser.open || stageMenuOpen || budgetOpen || layersOpen || wallProfilesOpen || helpOpen || menu !== null)) return;
       xrResize[index] = startResize(index);
       if (!xrResize[index]) {
-        objectGrabs[index]=startObject(index);if(objectGrabs[index])return;
+        syncInputSelection();
         // Match desktop priority: explicit wall/ceiling intent must not be stolen by a fixture or roof.
         const explicitDraft=directSelection.current.kind!=="auto"?draftGesture():null;
+        objectGrabs[index]=explicitDraft?null:startObject(index);if(objectGrabs[index])return;
         const object=explicitDraft?null:pickObject();if(object){chooseObject(object);menuConsumed[index]=true;return;}
         if(!explicitDraft&&interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled&&!multiSelect&&!itemControls.current.active&&!teleportSettings.current.teleportMode){
           syncItems();const context=itemView.contextAt(raycaster,topEditing()?60:4),entry=context?.entry;
@@ -2426,7 +2472,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const renderStarted=performance.now();
       stationaryNavigation(now);
       const { mood: activeMood, quality: requestedQuality, detail: activeDetail,
-        inspection: activeInspection, cameraRequest: requestedCamera } = visualSettings.current;
+        inspection: activeInspection } = visualSettings.current;
       if(!presenting||qualityPreference!==requestedQuality){adaptiveCap=xrQualityLimit(requestedQuality);qualityPreference=requestedQuality;slowWindows=fastWindows=0;frameStart=previousFrame=frameCount=worstFrame=0;}
       // During an active desktop grab, defer resolution/shadow changes until release.
       const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:adaptiveRenderQuality(requestedQuality,presenting?adaptiveCap:desktopGovernor.cap);
@@ -2498,8 +2544,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         resizeDrag(startPointer.resize);
       }
       const currentStage = construction.current.stage;
-      if(lastDeselect!==directSelection.current.reset){lastDeselect=directSelection.current.reset;deselectScene(false);}
-      if(lastExternalDraft!==directSelection.current.id){lastExternalDraft=directSelection.current.id;selectedDraftId=lastExternalDraft;}
+      syncInputSelection();
       refreshDimensions();refreshShell();
       if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);lastPreviewLighting=now;}
       const framing = currentStage === "framing" || currentStage === "rough-in" || currentStage==="insulation";
@@ -2851,37 +2896,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         lastQuality = activeQuality;
         lastPresenting=renderer.xr.isPresenting;
       }
-      if (requestedCamera.serial !== lastCameraSerial && !renderer.xr.isPresenting) {
-        const focus = requestedCamera.focus === "selected" ?
-          pickables.find(obj => sourceVisible(obj) && obj.userData.objectId === picked.current) : null;
-        const bounds = new THREE.Box3();
-        const displayed = pickables.filter(object => sourceVisible(object) &&
-          displaySurface(currentStage, object.userData.surfaceKind));
-        for (const object of focus ? [focus] : [...displayed, ...wallAdditionLayer.children.filter(object => object.visible)])
-          bounds.expandByObject(object);
-        if (!bounds.isEmpty()) {
-          const center = bounds.getCenter(new THREE.Vector3());
-          const diagonal = Math.max(3, bounds.getSize(new THREE.Vector3()).length());
-          const distance = Math.max(4, diagonal * 1.15);
-          const offset = new THREE.Vector3();
-          switch (requestedCamera.mode) {
-            case "plan": offset.set(0, distance, 0.0001); break;
-            case "north": offset.set(0, diagonal * 0.3, distance); break;
-            case "east": offset.set(distance, diagonal * 0.3, 0); break;
-            default: offset.set(distance * 0.75, distance * 0.6, distance * 0.75);
-          }
-          controls.enableRotate=requestedCamera.mode!=="plan";
-          controls.mouseButtons.LEFT=requestedCamera.mode==="plan"?THREE.MOUSE.PAN:THREE.MOUSE.ROTATE;
-          controls.target.copy(center);
-          camera.position.copy(center).add(offset);
-          // OrbitControls uses the camera up axis captured at construction.
-          // Preserve that axis when switching to plan mode.
-          camera.up.set(0,1,0);
-          camera.lookAt(center);
-          controls.update();
-        }
-        lastCameraSerial = requestedCamera.serial;
-      }
+      applyRequestedCamera();
       // Render-only proposals; underlying source geometry and manifest are untouched.
       // Ghost heights may only modify an EXISTING display wall-face mesh.
       const appearanceKey=[draftMap.current,moveState,activeGrip?.objectId,picked.current,
