@@ -88,6 +88,8 @@ def test_changed_inputs_app_and_tamper_force_kernel_recomputation(tmp_path):
             file.write_bytes(b'bad')
         assert cached_geometry_stage('wall-graph', ([1, 2],), compute) == original
         assert len(calls) == 3
+        assert cached_geometry_stage('wall-graph', ([1, 2],), compute) == original
+        assert len(calls) == 3  # repaired receipt is now reusable
     with native_page_checkpoint_scope(cache, '2' * 40):
         cached_geometry_stage('wall-graph', ([1, 2],), compute)
     assert len(calls) == 4
@@ -122,3 +124,23 @@ def test_interrupted_intersection_sweep_reuses_first_batch_and_keeps_parent_orde
         assert warm == cold and resumed_parents == parents
         assert len(resumed_calls) == 38
         assert len(list(cache.glob('*.stage'))) == 3
+
+
+def test_unreadable_checkpoint_symlink_is_replaced_without_touching_target(tmp_path):
+    cache = tmp_path / 'cache'
+    calls = []
+    def compute():
+        calls.append(1)
+        return (1, 2)
+    with native_page_checkpoint_scope(cache, '1' * 40):
+        assert cached_geometry_stage('wall-graph', (42,), compute) == (1, 2)
+        receipt, = cache.glob('*.stage')
+        protected = tmp_path / 'protected.txt'
+        protected.write_bytes(b'untouched')
+        receipt.unlink()
+        receipt.symlink_to(protected)
+        assert cached_geometry_stage('wall-graph', (42,), compute) == (1, 2)
+        assert not receipt.is_symlink()
+        assert protected.read_bytes() == b'untouched'
+        assert cached_geometry_stage('wall-graph', (42,), compute) == (1, 2)
+        assert len(calls) == 2

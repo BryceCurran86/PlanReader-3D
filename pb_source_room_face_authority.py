@@ -999,21 +999,29 @@ def _derive_scope_outcome(scope: object) -> SourceRoomFaceScopeResult:
     }
     competing_span_wall_ids: dict[Edge, set[str]] = defaultdict(set)
     for edge in duplicate_edges:
-        competing_span_wall_ids[edge].update(
-            wall_id for wall_id, edges in wall_edges.items() if edge in edges
-        )
+        competing_span_wall_ids[edge].update(exact_owners[edge])
     missing_owner_seen = False
     ownership_grid, ownership_oversized = _ownership_edge_index(wall_edges)
+
+    # Reuse exact containment searches only within this authenticated wall
+    # universe. Every alias, source interval and competing-owner gate below
+    # still runs normally; no authority result is cached across scopes.
+    containment_by_edge: dict[Edge, tuple[str, ...]] = {}
+
+    def containing_wall_ids(edge: Edge) -> tuple[str, ...]:
+        if edge not in containment_by_edge:
+            containment_by_edge[edge] = _containing_wall_ids(
+                edge, grid=ownership_grid, oversized=ownership_oversized,
+                wall_edges=wall_edges,
+            )
+        return containment_by_edge[edge]
 
     # A source owner must not become unique merely because a competitor was
     # rechunked into shorter collinear edges. Retain containment competition
     # before the planarizer chooses the boundary's subdivision.
     for edges in wall_edges.values():
         for edge in edges:
-            containing = _containing_wall_ids(
-                edge, grid=ownership_grid, oversized=ownership_oversized,
-                wall_edges=wall_edges,
-            )
+            containing = containing_wall_ids(edge)
             if (len(containing) > 1 and frozenset(containing) not in same_source_owner_groups
                     and not source_interval_owner_check(edge, containing)):
                 competing_spans.add(edge)
@@ -1039,12 +1047,7 @@ def _derive_scope_outcome(scope: object) -> SourceRoomFaceScopeResult:
                 owned_edges.append((owner, face_edge))
                 continue
 
-            containing = _containing_wall_ids(
-                face_edge,
-                grid=ownership_grid,
-                oversized=ownership_oversized,
-                wall_edges=wall_edges,
-            )
+            containing = containing_wall_ids(face_edge)
             if len(containing) == 1:
                 owners.append(containing[0])
                 owned_edges.append((containing[0], face_edge))

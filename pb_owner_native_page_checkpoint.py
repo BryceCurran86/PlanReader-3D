@@ -7,6 +7,7 @@ independent native coverage verification do not use it.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from functools import lru_cache
 import hashlib
 import hmac
 import json
@@ -48,7 +49,7 @@ def _read(path: Path, limit: int) -> bytes:
     return data
 
 
-def _publish(path: Path, data: bytes) -> None:
+def _publish(path: Path, data: bytes, *, replace_invalid: bool = False) -> None:
     staged = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
@@ -56,10 +57,21 @@ def _publish(path: Path, data: bytes) -> None:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
+        if replace_invalid:
+            # Recomputed deterministic raw/geometry entries can replace a bad
+            # receipt. Rename never follows a destination symlink. A racing
+            # reader sees only a complete old or complete new entry.
+            os.replace(staged, path)
+        else:
+            try:
+                os.link(staged, path)
+            except FileExistsError:
+                pass  # another worker published a create-only receipt first
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            os.link(staged, path)
-        except FileExistsError:
-            pass  # another worker finished this identical page first
+            os.fsync(fd)
+        finally:
+            os.close(fd)
     finally:
         if staged is not None:
             staged.unlink(missing_ok=True)
@@ -144,13 +156,17 @@ def cached_native_page(page, *, source_sha256: str, page_number: int, extract):
         context = json.dumps(["native-raw-v1", app, source_sha256, page_number,
                               sys.version, fitz.VersionBind], separators=(",", ":")).encode()
         target = directory / (hashlib.sha256(context).hexdigest() + ".page")
-        if target.exists():
+        try:
             data = _read(target, _LIMIT)
             signature, body = data[:32], data[32:]
             if hmac.compare_digest(signature, hmac.digest(key, context + body, "sha256")):
                 native = _unpack(json.loads(body))
                 if type(native) is dict:
                     return native
+        except (OSError, ValueError, TypeError, RecursionError):
+            # Recover only by extracting the original again, never by
+            # accepting an invalid or unreadable receipt.
+            pass
     except (OSError, ValueError, TypeError, RecursionError):
         return extract(page)
     native = extract(page)
@@ -158,7 +174,7 @@ def cached_native_page(page, *, source_sha256: str, page_number: int, extract):
         body = json.dumps(_pack(native), ensure_ascii=True, allow_nan=False,
                           separators=(",", ":")).encode()
         if len(body) + 32 <= _LIMIT:
-            _publish(target, hmac.digest(key, context + body, "sha256") + body)
+            _publish(target, hmac.digest(key, context + body, "sha256") + body, replace_invalid=True)
     except (OSError, ValueError, TypeError, RecursionError):
         pass  # cache availability never controls source evidence
     return native
@@ -240,6 +256,18 @@ def _stage_unpack(value):
     return value
 
 
+@lru_cache(maxsize=1)
+def _geometry_dependency_versions():
+    import importlib.metadata as metadata
+    dependencies = []
+    for name in ("numpy", "opencv-python", "opencv-python-headless", "shapely"):
+        try:
+            dependencies.append((name, metadata.version(name)))
+        except metadata.PackageNotFoundError:
+            dependencies.append((name, None))
+    return tuple(dependencies)
+
+
 def cached_geometry_stage(stage, inputs, compute):
     """Reuse a pure kernel for exact typed inputs in the pinned private cache.
 
@@ -254,15 +282,9 @@ def cached_geometry_stage(stage, inputs, compute):
         return compute()
     try:
         import fitz
-        import importlib.metadata as metadata
-        # Dependency versions are part of the kernel identity, as are the
-        # relevant opt-in graph audit policy and exact ordered typed inputs.
-        dependencies = []
-        for name in ("numpy", "opencv-python", "opencv-python-headless", "shapely"):
-            try:
-                dependencies.append((name, metadata.version(name)))
-            except metadata.PackageNotFoundError:
-                dependencies.append((name, None))
+        # Installed dependency versions are stable within the pinned worker;
+        # avoid repeated distribution metadata scans for every sweep batch.
+        dependencies = list(_geometry_dependency_versions())
         context = json.dumps(_stage_pack(("geometry-stage-v1", app, stage, sys.version,
                             fitz.VersionBind, dependencies, os.environ.get("GPTMAX_W2_SHORT_SOURCE_AUDIT"), inputs)),
                              allow_nan=False, separators=(",", ":")).encode()
@@ -273,18 +295,20 @@ def cached_geometry_stage(stage, inputs, compute):
         if len(key) != 32:
             raise ValueError("invalid stage key")
         target = directory / (hashlib.sha256(context).hexdigest() + ".stage")
-        if target.exists():
+        try:
             data = _read(target, _LIMIT)
             signature, body = data[:32], data[32:]
             if hmac.compare_digest(signature, hmac.digest(key, context + body, "sha256")):
                 return _stage_unpack(json.loads(body))
+        except (OSError, ValueError, TypeError, RecursionError):
+            pass
     except (OSError, ValueError, TypeError, RecursionError, ImportError):
         return compute()
     result = compute()
     try:
         body = json.dumps(_stage_pack(result), allow_nan=False, separators=(",", ":")).encode()
         if len(body) + 32 <= _LIMIT:
-            _publish(target, hmac.digest(key, context + body, "sha256") + body)
+            _publish(target, hmac.digest(key, context + body, "sha256") + body, replace_invalid=True)
     except (OSError, ValueError, TypeError, RecursionError):
         pass
     return result

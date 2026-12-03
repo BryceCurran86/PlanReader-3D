@@ -211,3 +211,26 @@ def test_source_interval_cannot_override_distinct_or_conflicting_source_facts():
     s.equivalence = replace(s.equivalence, pair_classifications=(
         ("partition", "partition-alias", "distinct_physical_walls"),))
     assert not R._derive_scope(s).records
+
+
+def test_room_containment_reuse_is_local_and_preserves_alias_authority(monkeypatch):
+    original = scope()
+    expected = R._derive_scope_outcome(original)
+    assert len(expected.records) == 2
+    from collections import Counter
+    calls = Counter()
+    real = R._containing_wall_ids
+
+    def count(edge, **kwargs):
+        calls[edge] += 1
+        return real(edge, **kwargs)
+
+    monkeypatch.setattr(R, '_containing_wall_ids', count)
+    assert R._derive_scope_outcome(original) == expected
+    assert calls
+    first = calls.copy()
+    assert R._derive_scope_outcome(original) == expected
+    assert calls == Counter({edge: count * 2 for edge, count in first.items()})
+    # The geometrically identical alias from a foreign source must still
+    # abstain: no containment memo can grant or borrow source ownership.
+    assert not R._derive_scope_outcome(scope(foreign=True)).records
