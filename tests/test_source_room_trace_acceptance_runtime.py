@@ -209,3 +209,11 @@ def test_bounded_parent_recovery_preserves_source_indices_and_rejects_competing_
         labels=("FOOD PREP","WASH UP"),source_sha256="a"*64,page_index=0,builder=build)
     assert result and result[1]["physical_room_id"]=="r"
     assert len(calls)==3
+
+def test_three_named_sections_have_one_quantity_owner():
+    from pb_source_room_trace_acceptance_runtime import combine_open_plan_sections
+    result=combine_open_plan_sections(("FOOD PREP","DRY STORE","WASH UP"),
+        has_physical_or_marked_boundary=False)
+    assert result["physical_room_count"]==result["quantity_owner_count"]==1
+    assert result["quantity_scope"]=="shared_physical_room"
+    assert not result["independent_section_quantities_required"]

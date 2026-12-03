@@ -1452,8 +1452,10 @@ def classify_open_plan_room_sections(parent_polygon, native_words, room_labels,
                                    {"parent": physical_room_id, "label": name}),
                                "area_m2": None,
                                "label_bounds_pdf_pts": tuple(owners[name][0].bounds),
-                               "boundary_status": "independent_section_boundary_required"}
+                               "boundary_status": "semantic_section_no_independent_area"}
                               for name in sorted(owners)),
+            "quantity_scope": "shared_physical_room",
+            "independent_section_quantities_required": False,
             "additional_physical_wall_count": 0}
 
 

@@ -137,6 +137,9 @@ def combine_open_plan_sections(
         "combined_label": "_".join(labels) if combined else None,
         "section_labels": labels if combined else (),
         "physical_room_count": 1 if combined else len(labels),
+        "quantity_owner_count": 1 if combined else len(labels),
+        "quantity_scope": "shared_physical_room" if combined else "individual_room",
+        "independent_section_quantities_required": False if combined else bool(labels),
         "invented_partition": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -388,8 +391,8 @@ def measure_open_plan_section_finishes(ownership, *, floor_parent=None,
         measure_source_internal_sections_on_metric_plane_shadow,
     )
     from pb_migration_contracts import EvidenceResolutionStatus
-    result = {"floor": (), "ceiling": (), "measurement_authorized": False,
-              "commercial_publishable": False}
+    result = {"floor": (), "ceiling": (), "shared_room_areas": (),
+              "measurement_authorized": False, "commercial_publishable": False}
     if not ownership:
         return result
     from shapely.geometry import Polygon, box
@@ -397,12 +400,34 @@ def measure_open_plan_section_finishes(ownership, *, floor_parent=None,
         ("floor", floor_parent, floor_sections, ownership),
         ("ceiling", ceiling_parent, ceiling_sections, ceiling_ownership),
     ):
-        if parent is None or not sections or not local_owner:
+        if parent is None or not local_owner:
             continue
         if parent.physical_room_id != ownership["physical_room_id"] or parent.physical_room_id != local_owner["physical_room_id"]:
             continue
         allowed = {x["section_id"]: x for x in local_owner["sections"]}
         if set(allowed) != {x["section_id"] for x in ownership["sections"]}:
+            continue
+        if not sections:
+            # Measure the complete physical parent once. Semantic labels are
+            # aliases, not artificial polygons or repeated takeoff quantities.
+            plane = resolve_source_figured_metric_plane_shadow(parent)
+            if plane.status is EvidenceResolutionStatus.CANDIDATE:
+                try:
+                    poly = Polygon(parent.source_vertices_pdf_pts)
+                    area = float(parent.candidate_area_m2)
+                    if (math.isfinite(area) and area > 0 and poly.is_valid
+                            and len(allowed) > 1 and all(poly.contains(box(*row["label_bounds_pdf_pts"]))
+                                                        for row in allowed.values())):
+                        result["shared_room_areas"] += ({
+                            "family": family, "physical_room_id": parent.physical_room_id,
+                            "section_ids": tuple(sorted(allowed)),
+                            "section_labels": tuple(sorted(row.get("label",key) for key,row in allowed.items())),
+                            "candidate_room_area_m2": area,
+                            "quantity_scope": "shared_physical_room",
+                            "material_continuity_required": True,
+                            "commercial_publishable": False},)
+                except (ValueError, TypeError, KeyError):
+                    pass
             continue
         try:
             labels = {key: box(*value["label_bounds_pdf_pts"]) for key, value in allowed.items()}
@@ -728,6 +753,11 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             "boundary_receipt_ids": section.source_section_boundary_ids,
         } for section in sections)
         result["status"] = "CANDIDATE"
+        if not sections:
+            result["reason"] = "shared_physical_room_measure_once"
+            result["quantity_scope"] = "shared_physical_room"
+            result["independent_section_quantities_required"] = False
+            result["section_labels"] = tuple(sorted(row["label"] for row in matches[0]["sections"]))
         if any(row["section_id"] == section.source_section_id
                and row["label"] == label for row in matches[0]["sections"]
                for section in sections):
