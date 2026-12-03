@@ -118,3 +118,32 @@ test("reverse-oriented perimeter split retains physical opening location",()=>{
  assert.ok(joined);
  assert.deepEqual(joined.find(w=>w.proposalId==="b").openings,[door]);
 });
+
+test("straight perimeter split and join preserve the entire ceiling and undo history",()=>{
+ const ceiling={proposalId:"ceiling",scopeKey:"s",levelId:"g",start:[0,0],end:[8,6],heightM:2.7};
+ const initial={...EMPTY_BUILD,walls:exterior,ceilings:[ceiling]};
+ const edit=(state,edit)=>updateBuild(state,{kind:"edit-local-outline",expected:JSON.stringify(state.walls),edit},"s","g",STARTING_SIZES);
+ const split=edit(initial,{kind:"insert-point",index:0,point:[4,0],newId:"split-ceiling"});
+ assert.notEqual(split,initial);
+ assert.strictEqual(split.ceilings,initial.ceilings);
+ const joined=edit(split,{kind:"remove-point",index:1});
+ assert.notEqual(joined,split);
+ assert.strictEqual(joined.ceilings,initial.ceilings);
+ assert.deepEqual(updateBuild(joined,{kind:"undo"},"s","g",STARTING_SIZES).walls,split.walls);
+});
+test("bent perimeter updates a matching full ceiling and refuses ambiguous partial ceilings",()=>{
+ const ceiling={proposalId:"ceiling",scopeKey:"s",levelId:"g",start:[0,0],end:[8,6],heightM:2.7};
+ const upper={...ceiling,proposalId:"upper",levelId:"upper"};
+ const initial={...EMPTY_BUILD,walls:exterior,ceilings:[ceiling,upper]};
+ const edit=(state,edit)=>updateBuild(state,{kind:"edit-local-outline",expected:JSON.stringify(state.walls),edit},"s","g",STARTING_SIZES);
+ const bend={kind:"insert-point",index:0,point:[4,1],newId:"bend-ceiling"};
+ const next=edit(initial,bend);
+ assert.notEqual(next,initial);
+ assert.equal(outlineArea(next.ceilings[0].polygon),44);
+ assert.strictEqual(next.ceilings[1],upper);
+ const joined=edit(next,{kind:"remove-point",index:1});
+ assert.equal(outlineArea(joined.ceilings[0].polygon),48);
+ assert.deepEqual(updateBuild(next,{kind:"undo"},"s","g",STARTING_SIZES).ceilings,initial.ceilings);
+ const partial={...initial,ceilings:[{...ceiling,end:[8,3]}]};
+ assert.strictEqual(edit(partial,bend),partial);
+});

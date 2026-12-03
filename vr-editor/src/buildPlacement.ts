@@ -2,7 +2,7 @@ import {validLocalDoorMechanisms} from "./localDoorMotion.ts";
 import type { DoorHardwareFinish, DoorMechanism, WallAdditionOpening, WallAdditionSketch } from "./wallAdditionProtocol.ts";
 import { exactDraftOpening, exactDraftWall } from "./vrDraftGeometry.ts";
 import type { ExactWallField, OpeningField } from "./vrDraftGeometry.ts";
-import { editConnectedOutline,outlineArea } from "./localOutline.ts";
+import { editConnectedOutline,outlineArea,localOutline,outlineBoundary } from "./localOutline.ts";
 import {connectedWallEdit} from "./connectedWallEdit.ts";
 import type { OutlineEdit } from "./localOutline.ts";
 import {isWallAssembly,wallAssembly} from "./wallProfiles.ts";
@@ -411,6 +411,39 @@ export function followCeilingOutline(ceilings:CeilingDraft[],before:readonly Pla
  }
  return result;
 }
+/** A wall ID is not a stable ceiling attachment when the perimeter is split or joined.
+ * Preserve the original ceiling on a collinear edit. A changed footprint may
+ * reshape an exactly matching full-perimeter ceiling, but never guess a partial
+ * room ceiling's new boundary. */
+function followCeilingTopology(ceilings:CeilingDraft[],before:readonly PlacedWall[],after:readonly PlacedWall[]):CeilingDraft[]|null{
+ const oldRing=localOutline(outlineBoundary(before)),newRing=localOutline(outlineBoundary(after));
+ if(!oldRing||!newRing)return null;
+ const equal=(a:PlanPoint,b:PlanPoint)=>Math.hypot(a[0]-b[0],a[1]-b[1])<=1e-7;
+ const simplify=(points:readonly PlanPoint[])=>points.filter((p,i)=>{
+  const a=points[(i+points.length-1)%points.length],b=points[(i+1)%points.length];
+  const dx=b[0]-a[0],dz=b[1]-a[1],len=Math.hypot(dx,dz);
+  if(len<=1e-7)return true;
+  const t=((p[0]-a[0])*dx+(p[1]-a[1])*dz)/(len*len);
+  return t<=0||t>=1||Math.abs((p[0]-a[0])*dz-(p[1]-a[1])*dx)/len>1e-7;
+ });
+ const sameRing=(a:readonly PlanPoint[],b:readonly PlanPoint[])=>{
+  const x=simplify(a),y=simplify(b),n=x.length;
+  return n>=3&&n===y.length&&y.some((p,k)=>equal(x[0],p)&&
+    ([1,-1].some(dir=>x.every((q,i)=>equal(q,y[(k+dir*i+n)%n])))));
+ };
+ if(sameRing(oldRing.points,newRing.points))return ceilings;
+ const result:CeilingDraft[]=[];
+ for(const c of ceilings){
+  if(c.scopeKey!==before[0].scopeKey||c.levelId!==before[0].levelId){result.push(c);continue;}
+  const x0=Math.min(c.start[0],c.end[0]),x1=Math.max(c.start[0],c.end[0]),z0=Math.min(c.start[1],c.end[1]),z1=Math.max(c.start[1],c.end[1]);
+  const original=c.polygon??[[x0,z0],[x1,z0],[x1,z1],[x0,z1]] as PlanPoint[];
+  if(!sameRing(original,oldRing.points))return null;
+  const polygon=newRing.points.map(p=>[...p] as PlanPoint);
+  if(outlineArea(polygon)===null)return null;
+  result.push({...c,polygon,start:[Math.min(...polygon.map(p=>p[0])),Math.min(...polygon.map(p=>p[1]))],end:[Math.max(...polygon.map(p=>p[0])),Math.max(...polygon.map(p=>p[1]))]});
+ }
+ return result;
+}
 export function updateBuild(
   state: BuildState, action: BuildAction, scopeKey: string,
   levelId: string | null, sizes: BuildSizes,
@@ -583,7 +616,9 @@ export function updateBuild(
     if(!next||state.walls.length-walls.length+next.length>MAX_DRAFT_WALLS||next.some(w=>!validEditedWall(w)))return state;
     const other=state.walls.filter(w=>!walls.includes(w));
     if(next.some(w=>other.some(o=>o.proposalId===w.proposalId)))return state;
-    const ceilings=followCeilingOutline(state.ceilings,walls,next);if(!ceilings)return state;
+    const topology=action.edit.kind==="insert-point"||action.edit.kind==="remove-point";
+    const ceilings=topology?followCeilingTopology(state.ceilings,walls,next):followCeilingOutline(state.ceilings,walls,next);
+    if(!ceilings)return state;
     if(JSON.stringify(next)===JSON.stringify(walls)&&JSON.stringify(ceilings)===JSON.stringify(state.ceilings))return state;
     return checkpoint(state,{walls:[...other,...next],ceilings});
   }
