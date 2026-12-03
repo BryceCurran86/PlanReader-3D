@@ -177,3 +177,20 @@ def test_nonrectangular_ring_and_registered_doorway_closure():
     for bad in (replace(door,wall_path_indices=()),replace(door,gap_interval=(30,60))):
         assert fn(result,N(rings=(r,),closures=(bad,)),words,words,("ROOM",),(0,0)) is None
     assert fn(result,result,[(70,70,80,80,"ROOM",0,0,0)],words,("ROOM",),(0,0)) is None
+
+
+def test_open_plan_labels_share_parent_without_inventing_walls():
+    outer = ((0,0),(100,0),(100,80),(60,80),(60,100),(0,100))
+    words = [(10,20,20,30,"FOOD",0,0,0),(21,20,35,30,"PREP",0,0,1),
+             (10,60,20,70,"WASH",1,0,0),(21,60,35,70,"UP",1,0,1),
+             (120,20,130,30,"OFFICE",2,0,0)]
+    result = producer.classify_open_plan_room_sections(
+        outer, words, (("FOOD","PREP"),("WASH","UP"),("OFFICE",)), "parent")
+    assert result["parent_area_pdf_pt2"] == 9200
+    assert result["additional_physical_wall_count"] == 0
+    assert {x["label"] for x in result["sections"]} == {"FOOD PREP","WASH UP"}
+    assert all(x["physical_room_id"] == "parent" and x["area_m2"] is None
+               for x in result["sections"])
+    assert producer.classify_open_plan_room_sections(
+        outer, words + [(40,20,50,30,"FOOD",3,0,0),(51,20,55,30,"PREP",3,0,1)],
+        (("FOOD","PREP"),("WASH","UP")), "parent") is None

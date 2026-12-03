@@ -1416,6 +1416,46 @@ def _box_at_sheet_scale(box, height_mm, *, denominator):
     return box if 0.9 <= ratio * denominator <= 1.1 else None
 
 
+def classify_open_plan_room_sections(parent_polygon, native_words, room_labels,
+                                     physical_room_id):
+    """Multiple semantic labels in one source enclosure are sections, not walls.
+
+    No semantic divider is inferred. Section quantities require independent
+    finish boundaries; the parent geometry is counted exactly once.
+    """
+    from shapely.geometry import Polygon, box
+    parent = Polygon(parent_polygon)
+    if not physical_room_id or not parent.is_valid or parent.area <= 0:
+        return None
+    groups = collections.defaultdict(list)
+    for w in native_words:
+        if len(w) >= 8:
+            groups[w[5], w[6]].append(w)
+    requested = {tuple(str(v).strip().upper() for v in label) for label in room_labels}
+    owners = collections.defaultdict(list)
+    for group in groups.values():
+        group.sort(key=lambda w: w[7])
+        name = tuple(str(w[4]).strip().upper() for w in group)
+        if name not in requested:
+            continue
+        glyph = box(min(w[0] for w in group), min(w[1] for w in group),
+                    max(w[2] for w in group), max(w[3] for w in group))
+        if parent.contains(glyph):
+            owners[name].append(glyph)
+    if any(len(v) != 1 for v in owners.values()) or len(owners) < 2:
+        return None
+    return {"physical_room_id": physical_room_id,
+            "parent_area_pdf_pt2": parent.area,
+            "sections": tuple({"label": " ".join(name),
+                               "physical_room_id": physical_room_id,
+                               "section_id": stable_contract_id("open_plan_section",
+                                   {"parent": physical_room_id, "label": name}),
+                               "area_m2": None,
+                               "boundary_status": "independent_section_boundary_required"}
+                              for name in sorted(owners)),
+            "additional_physical_wall_count": 0}
+
+
 def recover_source_polygon_boundary(plan_result, finish_result, plan_words,
                                     finish_words, label, translation):
     """Join source-owned polygon rings, not their rectangular envelopes.
