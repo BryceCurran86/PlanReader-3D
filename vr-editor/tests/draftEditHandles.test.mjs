@@ -84,3 +84,32 @@ test("rotation ignores the undefined pivot direction and supports fine nonmagnet
  const snapped=draftGesturePreview(g,STARTING_SIZES,aim(4),state,undefined,{magnetic:true});
  assert.ok(snapped?.action);assert.match(snapped.aim.hint,/Rotation · 5°/);
 });
+
+test("advanced ceiling edge grips hold the opposite edge and ignore perpendicular drag",()=>{
+ const shape={kind:"ceiling",object:c};
+ const grips=draftHandlePoints(shape,true);
+ assert.equal(grips.length,10);
+ const state={...EMPTY_BUILD,ceilings:[c]};
+ for(const axis of ["width","depth"]){
+  const pair=grips.filter(g=>g.axis===axis);
+  assert.equal(pair.length,2);
+  for(const grip of pair){
+   const [x,,z]=grip.position;
+   const g=pickDraftEditHandle(shape,ray(x,z),true,true);
+   assert.equal(g?.handleAxis,axis);
+   const positive=axis==="width"?x>2:z>1.5;
+   const step=positive?.4:-.4;
+   const preview=draftGesturePreview(g,STARTING_SIZES,ray(x+(axis==="width"?step:.2),z+(axis==="depth"?step:.2)),state);
+   assert.equal(preview?.aim.valid,true);
+   const changed=preview.action.ceiling;
+   const bounds=[Math.min(changed.start[0],changed.end[0]),Math.max(changed.start[0],changed.end[0]),Math.min(changed.start[1],changed.end[1]),Math.max(changed.start[1],changed.end[1])];
+   assert.deepEqual(bounds,axis==="width"?(positive?[0,4.4,0,3]:[-.4,4,0,3]):(positive?[0,4,0,3.4]:[0,4,-.4,3]));
+   assert.equal(changed.heightM,c.heightM);
+   assert.equal(changed.proposalId,c.proposalId);
+  }
+ }
+ const view=createDraftEditHandles(true);view.update(shape,true);
+ assert.equal(view.group.children.filter(x=>x.visible).length,9);
+ view.dispose();
+ assert.deepEqual(c.start,[0,0]);assert.deepEqual(c.end,[4,3]);
+});
