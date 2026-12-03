@@ -93,7 +93,7 @@ def _audit_boundary_pixels(ring, selected, barrier, outside, rgb, *, max_band):
     directions = ((0, -1), (1, 0), (0, 1), (-1, 0))
     def witness(x, y, normals):
         if not (0 <= x < width and 0 <= y < height and selected[y,x] and not barrier[y,x]):
-            return False
+            return None
         for dx, dy in normals:
             a,b = x+dx,y+dy
             if not (0 <= a < width and 0 <= b < height) or selected[b,a]:
@@ -104,11 +104,55 @@ def _audit_boundary_pixels(ring, selected, barrier, outside, rgb, *, max_band):
                     break
                 if not barrier[b,a]:
                     if step > 1 and outside[b,a]:
-                        return True
+                        return dx,dy,step
                     break
                 if selected[b,a]:
                     break
-        return False
+        return None
+    # A junction can lack a straight normal through paint even when the
+    # original paint is connected to outside. Recover only bounded four-
+    # connected paint paths, not inferred wall faces or opening closures.
+    # Keep these receipts separate from the established straight witnesses.
+    from collections import deque
+    hi, lo = rgb.max(axis=2), rgb.min(axis=2)
+    actual_paint = (barrier != 0) & ~selected & (hi <= 150) & (hi-lo <= 22)
+    junction_receipts = {}
+    def junction_path(x, y, normals):
+        if not (0 <= x < width and 0 <= y < height and selected[y,x] and not barrier[y,x]):
+            return ()
+        key = (x,y,normals)
+        if key in junction_receipts:
+            return junction_receipts[key]
+        parents = {}
+        queue = deque()
+        for dx,dy in normals:
+            a,b=x+dx,y+dy
+            if 0 <= a < width and 0 <= b < height and actual_paint[b,a]:
+                parents[(a,b)] = (None,1)
+                queue.append((a,b))
+        result = ()
+        while queue:
+            a,b = queue.popleft()
+            parent,depth = parents[(a,b)]
+            for dx,dy in directions:
+                u,v=a+dx,b+dy
+                if not (0 <= u < width and 0 <= v < height) or selected[v,u]:
+                    continue
+                if outside[v,u] and not barrier[v,u]:
+                    path=[(u,v),(a,b)]
+                    while parent is not None:
+                        path.append(parent)
+                        parent=parents[parent][0]
+                    result=tuple(reversed(path+[(x,y)]))
+                    break
+                if depth < max_band+1 and actual_paint[v,u] and (u,v) not in parents:
+                    parents[(u,v)] = ((a,b),depth+1)
+                    queue.append((u,v))
+            if result:
+                break
+        junction_receipts[key] = result
+        return result
+
     # CHAIN_APPROX_SIMPLE compresses only horizontal, vertical and diagonal
     # lattice steps. Re-expand each exact edge; do not use rounded sampling.
     edges = []
@@ -121,30 +165,101 @@ def _audit_boundary_pixels(ring, selected, barrier, outside, rgb, *, max_band):
         normals = tuple((a,b) for a,b in directions if a*sx+b*sy == 0)
         # A diagonal corner is a pixel stair step, not a straight certified
         # wall face. Leave it unresolved rather than select a normal for it.
-        flags=[bool(normals) and witness(x0+i*sx,y0+i*sy,normals) for i in range(n+1)]
-        # Each step is supported only if both endpoints have witnesses.
-        # Preserve partial edges with exact subspan coordinates.
+        straight_receipts=[witness(x0+i*sx,y0+i*sy,normals) if normals else None for i in range(n+1)]
+        flags=[bool(receipt) for receipt in straight_receipts]
+        # Recover corner/junction evidence separately. For a diagonal step
+        # both adjacent outward axial directions are eligible, but the path
+        # must leave the selected component and stay in actual paint.
+        junction_normals = normals or directions
+        paths = {}
+        partition_paths = {}
+        partition_runs = []
         steps=[a and b for a,b in zip(flags,flags[1:])]
+        # At a T-junction, the selected union contains the internal partition
+        # paint itself. The inner face is locally hidden, not a missing wall.
+        # Accept a bounded continuation only between two observed collinear
+        # normals of identical thickness and with the same original painted
+        # cross-section throughout. Preserve the actual inferred span type.
+        i = 0
+        while i <= n:
+            if flags[i]:
+                i += 1
+                continue
+            first = i
+            while i <= n and not flags[i]:
+                i += 1
+            if first == 0 or i > n or i-first > max_band:
+                continue
+            before, after = straight_receipts[first-1], straight_receipts[i]
+            if before is None or before != after:
+                continue
+            dx,dy,depth = before
+            candidate = {}
+            for j in range(first,i):
+                x,y=x0+j*sx,y0+j*sy
+                path=tuple((x+dx*k,y+dy*k) for k in range(depth+1))
+                if not all(0 <= a < width and 0 <= b < height for a,b in path):
+                    break
+                if not (selected[y,x] and barrier[y,x] and hi[y,x] <= 150 and hi[y,x]-lo[y,x] <= 22):
+                    break
+                if not all(actual_paint[b,a] for a,b in path[1:-1]):
+                    break
+                a,b=path[-1]
+                if not (outside[b,a] and not barrier[b,a] and not selected[b,a]):
+                    break
+                candidate[j]=path
+            if len(candidate)==i-first:
+                partition_paths.update(candidate)
+                partition_runs.append({"first_sample_index":first, "last_sample_index":i-1,
+                                       "before_sample_index":first-1, "after_sample_index":i,
+                                       "outward_normal": [dx,dy], "outside_depth":depth})
+        for i in range(n+1):
+            if flags[i] or i in partition_paths:
+                continue
+            path=junction_path(x0+i*sx,y0+i*sy,junction_normals)
+            if path:
+                paths[i]=path
+        kinds=[]
+        for i,straight in enumerate(steps):
+            if straight:
+                kinds.append("SOURCE_PAINT_OUTSIDE_WITNESSED")
+            elif (flags[i] or i in paths or i in partition_paths) and (flags[i+1] or i+1 in paths or i+1 in partition_paths):
+                kinds.append("SOURCE_PAINT_PARTITION_JUNCTION_WITNESSED" if i in partition_paths or i+1 in partition_paths else "SOURCE_PAINT_JUNCTION_WITNESSED")
+            else:
+                kinds.append("UNRESOLVED")
         spans=[]
         start=0
         for stop in range(1,n+1):
-            if stop==n or steps[stop]!=steps[start]:
+            if stop==n or kinds[stop]!=kinds[start]:
                 spans.append({"pixel_start": [x0+start*sx,y0+start*sy],
                               "pixel_end": [x0+stop*sx,y0+stop*sy],
                               "steps": stop-start,
-                              "status": "SOURCE_PAINT_OUTSIDE_WITNESSED" if steps[start] else "UNRESOLVED"})
+                              "status": kinds[start]})
                 start=stop
         edges.append({"pixel_start": [x0,y0], "pixel_end": [x1,y1],
-                      "steps":n,"witnessed_steps":sum(steps),"spans":spans})
+                      "steps":n,"witnessed_steps":sum(steps),
+                      "junction_witnessed_steps":kinds.count("SOURCE_PAINT_JUNCTION_WITNESSED"),
+                      "partition_junction_witnessed_steps":kinds.count("SOURCE_PAINT_PARTITION_JUNCTION_WITNESSED"),
+                      "partition_junction_runs":partition_runs,
+                      "partition_junction_paths": [{"sample_index":i,"pixel_path":[list(p) for p in path]} for i,path in sorted(partition_paths.items())],
+                      "junction_paths": [{"sample_index":i,"pixel_path":[list(p) for p in path]}
+                                         for i,path in sorted(paths.items())
+                                         if (i > 0 and kinds[i-1] == "SOURCE_PAINT_JUNCTION_WITNESSED")
+                                         or (i < n and kinds[i] == "SOURCE_PAINT_JUNCTION_WITNESSED")],
+                      "spans":spans})
     total=sum(e["steps"] for e in edges)
     supported=sum(e["witnessed_steps"] for e in edges)
-    return {"schema":"raster_boundary_pixel_witness_v1",
+    junction_supported=sum(e["junction_witnessed_steps"] for e in edges)
+    partition_supported=sum(e["partition_junction_witnessed_steps"] for e in edges)
+    return {"schema":"raster_boundary_pixel_witness_v2",
             "frame_shape": [height,width],
             "frame_rgb_sha256": hashlib.sha256(np.ascontiguousarray(rgb).tobytes()).hexdigest(),
             "contour_edge_count":len(edges),"lattice_step_count":total,
             "source_paint_outside_witnessed_steps":supported,
-            "unresolved_steps":total-supported,
-            "all_steps_paint_witnessed":bool(total and total==supported),
+            "source_paint_junction_witnessed_steps":junction_supported,
+            "source_paint_partition_junction_witnessed_steps":partition_supported,
+            "unresolved_steps":total-supported-junction_supported-partition_supported,
+            "all_steps_paint_witnessed":bool(total and total==supported+junction_supported+partition_supported),
             "edges":edges,"physical_exterior_authenticated":False,
             "opening_identity_authenticated":False,"commercial_publishable":False}
 
