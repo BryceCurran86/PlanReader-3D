@@ -546,3 +546,51 @@ def detect_unchanged_raster_finished_face_pairs(
         for bounds, first in active.items():
             emit(bounds, first, len(mask))
     return tuple(sorted(result))
+
+
+
+def cross_render_lines_share_exact_painted_span(
+    fine_line, coarse_line, image_png, full_png, *, dpi, ordinary_dpi,
+) -> bool:
+    """Both complete source centre spans must occupy one uninterrupted paint strip.
+
+    This is a pixel witness, not a wall equivalence decision. Endpoints must
+    agree within the combined half-cell sampling uncertainty; no snap,
+    extension, missing pixel, coloured ink or native overlay is accepted.
+    """
+    if (type(dpi) is not int or type(ordinary_dpi) is not int
+            or dpi <= ordinary_dpi or ordinary_dpi <= 0):
+        return False
+    def axis_line(values):
+        if (not isinstance(values,(tuple,list)) or len(values)!=4
+                or any(type(v) not in (int,float) or not math.isfinite(v) for v in values)):
+            return None
+        x0,y0,x1,y1=values
+        if y0==y1 and x0!=x1:
+            return (0,min(x0,x1),max(x0,x1),y0)
+        if x0==x1 and y0!=y1:
+            return (1,min(y0,y1),max(y0,y1),x0)
+        return None
+    a,b=axis_line(fine_line),axis_line(coarse_line)
+    if a is None or b is None or a[0]!=b[0]:
+        return False
+    # The transverse offset is authenticated by common paint, not distance.
+    # Longitudinal extent is strictly limited to sampling roundoff.
+    tolerance=36.0/dpi+36.0/ordinary_dpi+1e-6
+    if abs(a[1]-b[1])>tolerance or abs(a[2]-b[2])>tolerance:
+        return False
+    if abs(a[3]-b[3])>72.0/dpi+72.0/ordinary_dpi+1e-6:
+        return False
+    if min(a[2],b[2])-max(a[1],b[1])<_MIN_LINE_LENGTH_PT:
+        return False
+    image,full=_decode_png_bgr_cached(image_png),_decode_png_bgr_cached(full_png)
+    if image is None or full is None or image.shape!=full.shape:
+        return False
+    l,h=round(min(a[1],b[1])*dpi/72.0),round(max(a[2],b[2])*dpi/72.0)
+    c,d=round(min(a[3],b[3])*dpi/72.0),round(max(a[3],b[3])*dpi/72.0)
+    x0,y0,x1,y1=(l,c,h,d) if a[0]==0 else (c,l,d,h)
+    if not (0<=x0<=x1<image.shape[1] and 0<=y0<=y1<image.shape[0]):
+        return False
+    pixels=image[y0:y1+1,x0:x1+1]
+    hi,lo=pixels.max(axis=2),pixels.min(axis=2)
+    return bool(np.all((hi<=150)&((hi-lo)<=22)) and np.array_equal(pixels,full[y0:y1+1,x0:x1+1]))
