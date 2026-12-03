@@ -368,6 +368,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       initialPreset.ambientSky, initialPreset.ambientGround, initialPreset.ambientIntensity,
     );
     scene.add(ambient);
+    // Broad, soft secondary bounce approximates light reflected by the sky and surrounding ground.
+    // No shadow pass or extra geometry: suitable for the headset budget.
+    const architecturalBounce=new THREE.DirectionalLight(0xe7efff,.22);
+    architecturalBounce.position.set(-7,5,-9);scene.add(architecturalBounce);
     const sunlight = new THREE.DirectionalLight(initialPreset.sunColor, initialPreset.sunIntensity);
     sunlight.position.set(...initialPreset.sunPosition);
     const lightCenter = new THREE.Vector3();
@@ -1171,8 +1175,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(slab&&hit)candidates.push({distance:hit.distance,target:{kind:"slab",slab},priority:1});
       return chooseVisibleObject(candidates,distance,maxDistance);
     }
-    function chooseObject(o:ObjectTarget){objectSelection=o;updateDraftSelection(null);select(null);closeTools();if(renderer.xr.isPresenting&&!topEditing()){if(o.kind==="slab"){toolsOpen=true;slabTools=true;}else if(o.kind==="opening"){const i=o.wall.openings.findIndex(a=>a.openingId===o.id);if(i>=0){updateDraftSelection(o.wall.proposalId);toolsOpen=true;simpleHome=false;openingTools=true;openingIndex=i;}}cachedMenu=null;lastMenuLayoutTime=-Infinity;menuPose=null;}reportTool("Object selected · edit in toolbox or drag labelled handles.");}
-    function startObject(index?:number){const o=currentObject();return o&&interaction.current.mode==="inspect"&&!resize.current.enabled&&!resize.current.projection?beginObjectDrag(o,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3())):null;}
+    function chooseObject(o:ObjectTarget){objectSelection=o;updateDraftSelection(null);select(null);closeTools();if(renderer.xr.isPresenting&&!topEditing()){if(o.kind==="slab"){toolsOpen=true;slabTools=true;}else if(o.kind==="opening"){const i=o.wall.openings.findIndex(a=>a.openingId===o.id);if(i>=0){updateDraftSelection(o.wall.proposalId);toolsOpen=true;simpleHome=false;openingTools=true;openingIndex=i;}}cachedMenu=null;lastMenuLayoutTime=-Infinity;menuPose=null;}reportTool("Object selected · edit in toolbox or drag the outline grips.");}
+    function startObject(index?:number){const o=currentObject();return o&&interaction.current.mode==="inspect"&&!resize.current.enabled&&!resize.current.projection?beginObjectDrag(o,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3()),topEditing()):null;}
     function objectMovement(d:ObjectDrag,index?:number){
       const {dragGain,magnetic} = gestures.current.settings;
       return objectDelta(d,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3()),dragGain,magnetic?objectGrid:0);
@@ -1255,7 +1259,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
             const g=profiled??new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(part.vertices.flat(),3));if(!profiled)g.computeVertexNormals();
             physicalUV(g,.3,1.4);const material=new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,part.id)?.color??(part.kind==="skin"?0x687783:part.kind==="soffit"?0xe5e1d7:0x4c575c),roughness:part.kind==="soffit"?.88:.62,metalness:part.kind==="gutter"?.35:.05,side:THREE.DoubleSide});
             const choice=roofComponentMaterial(roofOptions,part.id);if(choice){material.roughness=choice.material==="timber"||choice.material==="tile"?.88:.45;material.metalness=choice.material==="steel"||choice.material==="aluminium"?.45:0;}
-            if(part.kind==="skin"){const tiled=(choice??roofOptions.materials.roof)?.material==="tile";physicalUV(g,tiled?.30:.076,tiled?.33:1.4);const maps=details.get(tiled?"roof-tile":"roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=tiled?.008:profiled?.0005:.004;}
+            if(part.kind==="skin"){const tiled=(choice??roofOptions.materials.roof)?.material==="tile";physicalUV(g,tiled?.30:.076,tiled?.33:1.4);const maps=details.get(tiled?"roof-tile":"roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=tiled?.008:profiled?.0005:.004;material.normalMap=maps.normalMap;material.roughnessMap=maps.roughnessMap;material.normalScale.set(profiled?.15:.5,profiled?.15:.5);material.bumpMap=null;}
             if(part.kind==="soffit"){const maps=details.get("plaster");material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;material.normalScale.set(.12,.12);}
             const mesh=new THREE.Mesh(g,material);mesh.name="Architectural roof "+part.kind;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);registerShellComponent(mesh,next.levelId+":"+part.id,(part.kind==="skin"?"Roof overhang":part.kind==="soffit"?"Soffit":part.kind==="fascia"?"Fascia":part.kind==="downpipe"?"Downpipe":part.kind==="ridge"?"Ridge capping":part.kind==="bargeboard"?"Bargeboard":part.kind==="flashing"?"Flashing":part.kind==="verandah-post"?"Verandah post":part.kind==="verandah-beam"?"Verandah beam":part.kind==="verandah-roof"?"Verandah roof":part.kind==="verandah-base"?"Post base plate":part.kind==="verandah-cap"?"Post cap plate":"Gutter")+" · "+part.id.split("@")[1]);
           }
@@ -1690,6 +1694,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     }
     let startPointer: { id: number; x: number; y: number;
       gesture: DraftGesture | null; resize: ResizeDrag | null; object:ObjectDrag|null; target:ObjectTarget|null; context: PointerContext } | null = null;
+    function syncInputSelection(){
+      if(lastDeselect!==directSelection.current.reset){lastDeselect=directSelection.current.reset;deselectScene(false);}
+      if(lastExternalDraft!==directSelection.current.id){lastExternalDraft=directSelection.current.id;selectedDraftId=lastExternalDraft;}
+    }
     function selectedHandleShape():HandleShape|null{
       if(interaction.current.mode!=="inspect"||!selectedDraftId||toolsOpen||multiSelect||
         resize.current.enabled||resize.current.projection||itemControls.current.active||teleportSettings.current.teleportMode)return null;
@@ -1705,7 +1713,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if (resize.current.projection||resize.current.enabled||itemControls.current.active) return null;
       if(interaction.current.mode==="inspect"&&!multiSelect&&!teleportSettings.current.teleportMode){
         const shape=selectedHandleShape();
-        const handle=shape&&editHandles.group.visible?pickDraftEditHandle(shape,raycaster.ray,true):null;
+        const handle=shape&&editHandles.group.visible?pickDraftEditHandle(shape,raycaster.ray,true,topEditing()):null;
         if(handle)return handle;
         const kind=directSelection.current.kind;
         const stage=construction.current.stage;
@@ -1740,10 +1748,51 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       else reportTool(preview.aim.hint);
       return true;
     }
+    function applyRequestedCamera(){
+      const requestedCamera=visualSettings.current.cameraRequest;
+      if(renderer.xr.isPresenting||requestedCamera.serial===lastCameraSerial)return;
+      const currentStage=construction.current.stage;
+      const focus = requestedCamera.focus === "selected" ?
+        pickables.find(obj => sourceVisible(obj) && obj.userData.objectId === picked.current) : null;
+      const bounds = new THREE.Box3();
+      const displayed = pickables.filter(object => sourceVisible(object) &&
+        displaySurface(currentStage, object.userData.surfaceKind));
+      for (const object of focus ? [focus] : [...displayed, ...wallAdditionLayer.children.filter(object => object.visible)])
+        bounds.expandByObject(object);
+      if(bounds.isEmpty()){
+        const radius=Math.max(2,camera.position.distanceTo(controls.target)/2);
+        bounds.setFromCenterAndSize(controls.target,new THREE.Vector3(radius,0,radius));
+      }
+      const center = bounds.getCenter(new THREE.Vector3());
+      const diagonal = Math.max(3, bounds.getSize(new THREE.Vector3()).length());
+      const distance = Math.max(4, diagonal * 1.15);
+      const offset = new THREE.Vector3();
+      switch (requestedCamera.mode) {
+        case "plan": offset.set(0, distance, 0.0001); break;
+        case "north": offset.set(0, diagonal * 0.3, distance); break;
+        case "east": offset.set(distance, diagonal * 0.3, 0); break;
+        default: offset.set(distance * 0.75, distance * 0.6, distance * 0.75);
+      }
+      controls.enableRotate=requestedCamera.mode!=="plan";
+      controls.mouseButtons.LEFT=requestedCamera.mode==="plan"?THREE.MOUSE.PAN:THREE.MOUSE.ROTATE;
+      controls.target.copy(center);
+      camera.position.copy(center).add(offset);
+      // OrbitControls uses the camera up axis captured at construction.
+      // Preserve that axis when switching to plan mode.
+      camera.up.set(0,1,0);
+      camera.lookAt(center);
+      controls.update();
+      camera.updateMatrixWorld(true);
+      lastCameraSerial = requestedCamera.serial;
+    }
     function pointerDown(e: PointerEvent) {
       if (renderer.xr.isPresenting || e.button !== 0 || !e.isPrimary ||
           e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !trackPointer(e)) return;
-      // Keep the canvas layout stable while acquiring the grab ray.
+      // A throttled frame can still be displaying the previous view or selection.
+      // Apply pending input state before taking the ray for a new gesture.
+      applyRequestedCamera();
+      syncInputSelection();
+      editHandles.update(objectSelection?null:selectedHandleShape(),topEditing());
       camera.updateMatrixWorld(true);
       raycaster.setFromCamera(mouse, camera);
       const resizing = startResize();
@@ -1958,9 +2007,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if (toolsOpen && (itemBrowser.open || stageMenuOpen || budgetOpen || layersOpen || wallProfilesOpen || helpOpen || menu !== null)) return;
       xrResize[index] = startResize(index);
       if (!xrResize[index]) {
-        objectGrabs[index]=startObject(index);if(objectGrabs[index])return;
+        syncInputSelection();
         // Match desktop priority: explicit wall/ceiling intent must not be stolen by a fixture or roof.
         const explicitDraft=directSelection.current.kind!=="auto"?draftGesture():null;
+        objectGrabs[index]=explicitDraft?null:startObject(index);if(objectGrabs[index])return;
         const object=explicitDraft?null:pickObject();if(object){chooseObject(object);menuConsumed[index]=true;return;}
         if(!explicitDraft&&interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled&&!multiSelect&&!itemControls.current.active&&!teleportSettings.current.teleportMode){
           syncItems();const context=itemView.contextAt(raycaster,topEditing()?60:4),entry=context?.entry;
@@ -2422,9 +2472,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const renderStarted=performance.now();
       stationaryNavigation(now);
       const { mood: activeMood, quality: requestedQuality, detail: activeDetail,
-        inspection: activeInspection, cameraRequest: requestedCamera } = visualSettings.current;
+        inspection: activeInspection } = visualSettings.current;
       if(!presenting||qualityPreference!==requestedQuality){adaptiveCap=xrQualityLimit(requestedQuality);qualityPreference=requestedQuality;slowWindows=fastWindows=0;frameStart=previousFrame=frameCount=worstFrame=0;}
-      const activeQuality=adaptiveRenderQuality(requestedQuality,presenting?adaptiveCap:desktopGovernor.cap);
+      // During an active desktop grab, defer resolution/shadow changes until release.
+      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:adaptiveRenderQuality(requestedQuality,presenting?adaptiveCap:desktopGovernor.cap);
       // Fallback xr-standard grips when SteamVR omits native squeeze events.
       // Native grip events always take precedence. Neither path changes source.
       const { buildState, buildLevel } = build.current;
@@ -2493,8 +2544,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         resizeDrag(startPointer.resize);
       }
       const currentStage = construction.current.stage;
-      if(lastDeselect!==directSelection.current.reset){lastDeselect=directSelection.current.reset;deselectScene(false);}
-      if(lastExternalDraft!==directSelection.current.id){lastExternalDraft=directSelection.current.id;selectedDraftId=lastExternalDraft;}
+      syncInputSelection();
       refreshDimensions();refreshShell();
       if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);lastPreviewLighting=now;}
       const framing = currentStage === "framing" || currentStage === "rough-in" || currentStage==="insulation";
@@ -2728,8 +2778,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         else clearObjectDimension();
       }else clearObjectDimension();
       objectOutline.update(previewObject,previewValid,!!activeObjectDrag);
-      objectHandles.update(previewObject);
-      editHandles.update(objectSelection?null:selectedHandleShape());
+      objectHandles.update(previewObject,topEditing());
+      editHandles.update(objectSelection?null:selectedHandleShape(),topEditing());
       // One reusable on-model dimension sprite; no per-frame texture allocation.
       let target:THREE.Object3D|undefined;
       if(dimensions&&renderer.xr.isPresenting&&!toolsOpen){
@@ -2799,6 +2849,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         ambient.color.setHex(preset.ambientSky);
         ambient.groundColor.setHex(preset.ambientGround);
         ambient.intensity = preset.ambientIntensity;
+        architecturalBounce.color.setHex(preset.ambientSky);
+        architecturalBounce.intensity=activeMood==="night"?.025:activeMood==="dusk"?.12:activeMood==="studio"?.28:.22;
+        architecturalBounce.position.set(-7,5,-9).add(lightCenter);
         sunlight.color.setHex(preset.sunColor);
         sunlight.intensity = preset.sunIntensity;
         sunlight.position.set(...preset.sunPosition).add(lightCenter);
@@ -2843,37 +2896,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         lastQuality = activeQuality;
         lastPresenting=renderer.xr.isPresenting;
       }
-      if (requestedCamera.serial !== lastCameraSerial && !renderer.xr.isPresenting) {
-        const focus = requestedCamera.focus === "selected" ?
-          pickables.find(obj => sourceVisible(obj) && obj.userData.objectId === picked.current) : null;
-        const bounds = new THREE.Box3();
-        const displayed = pickables.filter(object => sourceVisible(object) &&
-          displaySurface(currentStage, object.userData.surfaceKind));
-        for (const object of focus ? [focus] : [...displayed, ...wallAdditionLayer.children.filter(object => object.visible)])
-          bounds.expandByObject(object);
-        if (!bounds.isEmpty()) {
-          const center = bounds.getCenter(new THREE.Vector3());
-          const diagonal = Math.max(3, bounds.getSize(new THREE.Vector3()).length());
-          const distance = Math.max(4, diagonal * 1.15);
-          const offset = new THREE.Vector3();
-          switch (requestedCamera.mode) {
-            case "plan": offset.set(0, distance, 0.0001); break;
-            case "north": offset.set(0, diagonal * 0.3, distance); break;
-            case "east": offset.set(distance, diagonal * 0.3, 0); break;
-            default: offset.set(distance * 0.75, distance * 0.6, distance * 0.75);
-          }
-          controls.enableRotate=requestedCamera.mode!=="plan";
-          controls.mouseButtons.LEFT=requestedCamera.mode==="plan"?THREE.MOUSE.PAN:THREE.MOUSE.ROTATE;
-          controls.target.copy(center);
-          camera.position.copy(center).add(offset);
-          // OrbitControls uses the camera up axis captured at construction.
-          // Preserve that axis when switching to plan mode.
-          camera.up.set(0,1,0);
-          camera.lookAt(center);
-          controls.update();
-        }
-        lastCameraSerial = requestedCamera.serial;
-      }
+      applyRequestedCamera();
       // Render-only proposals; underlying source geometry and manifest are untouched.
       // Ghost heights may only modify an EXISTING display wall-face mesh.
       const appearanceKey=[draftMap.current,moveState,activeGrip?.objectId,picked.current,

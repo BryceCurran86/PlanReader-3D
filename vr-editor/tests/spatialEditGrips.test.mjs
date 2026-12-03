@@ -3,14 +3,15 @@ import assert from "node:assert/strict";
 import * as THREE from "three";
 import {readFileSync} from "node:fs";
 import {createDraftEditHandles} from "../src/draftEditHandles.ts";
-import {createObjectEditHandles} from "../src/objectEditHandles.ts";
+import {ITEM_CATALOGUE} from "../src/itemCatalogue.ts";
+import {createObjectEditHandles,objectTags,objectPreview,beginObjectDrag} from "../src/objectEditHandles.ts";
 
 test("draft wall grips render diamonds and an amber rotation ring",()=>{
  const view=createDraftEditHandles(true);
  view.update({kind:"wall",object:{start:[0,0],end:[3,0],heightM:2.4}});
  const visible=view.group.children.filter(o=>o.isMesh&&o.visible);
- assert.equal(visible.length,5);
- assert.equal(visible.filter(o=>o.geometry.type==="OctahedronGeometry").length,4);
+ assert.equal(visible.length,6);
+ assert.equal(visible.filter(o=>o.geometry.type==="OctahedronGeometry").length,5);
  const ring=visible.find(o=>o.geometry.type==="TorusGeometry");
  assert.ok(ring);
  assert.equal(ring.material.color.getHex(),0xe58b29);
@@ -35,4 +36,34 @@ test("overhead automatic toolbox routes stay disabled in the live scene",()=>{
  assert.match(scene,/const hoverAllowed=!topEditing\(\)&&rightPointer>=0/);
  assert.match(scene,/if\(topEditing\(\)&&automaticContext\)closeTools\(\)/);
  assert.match(scene,/function chooseObject\(o:ObjectTarget\)[^\n]*if\(renderer.xr.isPresenting&&!topEditing\(\)\)/);
+});
+
+test("opposite fitting grips resize along the rotated outline and preserve the floor host",()=>{
+ const item=ITEM_CATALOGUE.find(i=>i.label.startsWith("Three-seat sofa"));
+ assert.ok(item);
+ const entry={id:"test-sofa",itemId:item.id,turn:1,point:[2,0,3]};
+ const target={kind:"item",entry}, grips=objectTags(target);
+ const centre=grips.find(t=>t.axis==="MOVE").point;
+ assert.deepEqual(centre.toArray(),[2,item.visual.heightM/2,3]);
+ for(const axis of ["WIDTH","HEIGHT"]){
+  const pair=grips.filter(t=>t.axis===axis);
+  assert.equal(pair.length,2);
+  assert.ok(pair[0].direction.dot(pair[1].direction)<-.999);
+  for(const tag of pair){
+   const drag=objectPreview({target,tag},tag.direction.clone().multiplyScalar(.1));
+   assert.equal(drag.valid,true);
+   assert.deepEqual(drag.target.entry.point,entry.point);
+   const key=axis==="WIDTH"?"widthM":"heightM";
+   assert.ok(Math.abs(drag.target.entry.fixtureSize[key]-item.visual[key]-(axis==="WIDTH"?.2:.1))<.001);
+  }
+ }
+ const scene=new THREE.Scene(),handles=createObjectEditHandles(scene);
+ handles.update(target,true);
+ const shown=scene.getObjectByName("ObjectEditHandles").children.filter(m=>m.visible);
+ assert.equal(shown.filter(m=>m.name==="Edit WIDTH").length,2);
+ assert.equal(shown.filter(m=>m.name==="Edit HEIGHT").length,0);
+ assert.equal(shown.filter(m=>m.name==="Edit ROTATE").length,1);
+ const ray=new THREE.Ray(centre.clone().add(new THREE.Vector3(0,5,0)),new THREE.Vector3(0,-1,0));
+ assert.equal(beginObjectDrag(target,ray,undefined,true)?.tag.axis,"MOVE");
+ handles.dispose();
 });

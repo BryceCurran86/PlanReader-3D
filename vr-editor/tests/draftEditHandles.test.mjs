@@ -38,7 +38,7 @@ test("advanced top-down grips select translation rather than the overlapping hei
   const [x,z]=shape.kind==="wall"?[2,0]:[2,1.5];
   const gesture=pickDraftEditHandle(shape,ray(x,z),true);
   assert.ok(gesture);assert.equal(gesture.mode,"move");assert.equal(gesture.handleAxis,undefined);
-  assert.equal(gesture.handleY,shape.object.heightM+.16);
+  assert.equal(gesture.handleY,shape.kind==="wall"?w.heightM/2:c.heightM+.16);
  }
 });
 
