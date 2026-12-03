@@ -399,7 +399,6 @@ export function App() {
   const shellSettings=shellStore&&shellStore.scene===manifest?shellStore.settings:DEFAULT_SHELL;
   const shell=useMemo(()=>manifest&&buildLevel?localBuildingShell(studyGeometry.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest)),studyGeometry.ceilings.filter(c=>c.levelId===buildLevel&&c.scopeKey===scopeKey(manifest)),shellSettings):null,[manifest,buildLevel,studyGeometry,shellSettings]);
   const pricedStudyGeometry=useMemo(()=>pricedDesignGeometry(studyGeometry,manifest?scopeKey(manifest):null,buildLevel,level,independentSlabs,shellSettings),[manifest,buildLevel,level,studyGeometry,independentSlabs,shellSettings]);
-  const assemblyStudy=useAssemblyStudy(pricedStudyGeometry,manifest?JSON.stringify(manifest.scope):null);
   const resizeEnabled = scopedResize?.enabled ?? false;
   const activeFootprint = projection?.draft ?? baseFootprint;
   const sourceCommandsEnabled = authenticatedSource && !projection && !resizeEnabled;
@@ -921,6 +920,8 @@ export function App() {
     return currentItemPlacements(catalogue.draft.items, manifest, drafts, isDemo, buildState.ceilings);
   }, [manifest, catalogue?.draft.items, activeBatchSketches, buildState.walls, buildState.ceilings, activeAddedWallSketch, isDemo]);
   const serviceStudy=useMemo(()=>serviceRouteStudy(placedItems,serviceConnections),[placedItems,serviceConnections]);
+  const routedStudyGeometry=useMemo(()=>serviceConnections.length?{...pricedStudyGeometry,serviceLengths:serviceStudy.lengths}:pricedStudyGeometry,[pricedStudyGeometry,serviceStudy,serviceConnections.length]);
+  const assemblyStudy=useAssemblyStudy(routedStudyGeometry,manifest?JSON.stringify(manifest.scope):null);
   const serviceEndpoints=placedItems.filter(p=>serviceEndpointKinds(p).includes(serviceKind));
   const reviewCount = manifest?.objects.filter(o => o.unresolvedIssues.length > 0).length ?? 0;
   const movements = undoTarget === "wall-move" ? activeWallMoves :
@@ -1253,7 +1254,7 @@ export function App() {
             <button type="button" onClick={restoreRecovery}>Restore saved draft</button>
             <button type="button" onClick={discardRecovery}>Discard recovery</button>
           </div>
-          <DesignReviewPanel scene={manifest} build={buildState} geometry={pricedStudyGeometry} level={level} buildLevel={buildLevel} items={catalogue?.draft.items.length??0} slabs={independentSlabs.length} alternatives={alternatives} blocked={!!projection||resizeEnabled} onSave={saveAlternative} onRestore={loadAlternative} onRemove={id=>setAlternativeStore({scene:manifest,entries:alternatives.filter(a=>a.id!==id)})} study={assemblyStudy.study} status={vrDraftStatus}/>
+          <DesignReviewPanel scene={manifest} build={buildState} geometry={routedStudyGeometry} level={level} buildLevel={buildLevel} items={catalogue?.draft.items.length??0} slabs={independentSlabs.length} alternatives={alternatives} blocked={!!projection||resizeEnabled} onSave={saveAlternative} onRestore={loadAlternative} onRemove={id=>setAlternativeStore({scene:manifest,entries:alternatives.filter(a=>a.id!==id)})} study={assemblyStudy.study} status={vrDraftStatus}/>
           <details className="section-block"><summary>Service connections · review only</summary>
             <p>Place rough-in points first, then explicitly link matching endpoints. Lines show coordination lengths only, not engineered cable circuits or pipe falls.</p>
             <label>Service <select value={serviceKind} onChange={e=>{setServiceKind(e.currentTarget.value as ServiceKind);setServiceFrom("");setServiceTo("");}}><option value="electrical">Electrical</option><option value="water">Water</option><option value="drainage">Drainage</option></select></label>
