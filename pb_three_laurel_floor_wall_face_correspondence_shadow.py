@@ -259,7 +259,17 @@ def build_floor_to_physical_wall_candidate_receipt(
             source_sha256=source_sha256,
             reason="no_source_floor_candidate_containing_label",
         )
-    _, floor_id, poly, center, floor_scope = min(candidates, key=lambda z: (z[0], z[1]))
+    # A smaller finish outline is not necessarily a separate physical section.
+    # Distinct native outlines or repeated printed labels must remain ambiguous
+    # rather than assigning the nearest/smallest candidate to a named room.
+    if len(candidates) != 1 or len(centers) != 1:
+        return FloorWallCandidateReceipt(
+            label, None, None, None, (), (), 0, 0,
+            page_index=page_index,
+            source_sha256=source_sha256,
+            reason="ambiguous_source_floor_section_boundary",
+        )
+    _, floor_id, poly, center, floor_scope = candidates[0]
     segments = []
     owner_set = set()
     total = 0.0
