@@ -1,7 +1,7 @@
 import {fixtureServiceObstacles,serviceRouteStudy,serviceEndpointKinds,sizeServiceConnection} from "./serviceRouteStudy";
 import type {ServiceConnection,ServiceKind,ServiceSpec} from "./serviceRouteStudy";
 import {subdivideLocalJunctions} from "./wallJunctionSubdivision";
-import {retainRoomFinishes,relocateFloorFixtures,editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
+import {retainRoomFinishes,relocateFloorFixtures,editFixtureGroup,editCabinet,rehostSplitWallItems,rehostSplitOpeningItems} from "./itemPlacement";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPreview } from "./CommandPreview";
 import { isSceneManifest } from "./types";
@@ -572,6 +572,14 @@ export function App() {
   }
 
   function onItemAction(action: ItemAction) {
+    if(action.kind==="edit-fixture-group"){
+      if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect")return;
+      const walls=[...activeBatchSketches,...buildState.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])];
+      const apply=(draft:ItemDraft)=>editFixtureGroup(draft,scopeKey(manifest),action.ids,action.edit,walls);
+      const result=apply(catalogue.draft);
+      if(result.draft!==catalogue.draft){changeCatalogue(current=>({...current,draft:apply(current.draft).draft}));setLastEdit("place");}
+      setToolMessage(result.reason);return;
+    }
     if(action.kind==="restore-fixture"){
       const baseline=originalFinishDraft.current;
       if(!manifest||!catalogue||!baseline||!canRestoreOriginalFixture(action.id))return;
@@ -1119,6 +1127,12 @@ export function App() {
             {shellSettings.roof==="gable"&&<><label>Fixed ridge direction<input type="checkbox" checked={shellSettings.ridgeDeg!==undefined} onChange={e=>setShellStore({scene:manifest,settings:{...shellSettings,ridgeDeg:e.currentTarget.checked?0:undefined}})}/></label>
             {shellSettings.ridgeDeg!==undefined&&<label>Ridge angle (degrees, +X toward +Z)<input type="number" min="0" max="360" step="1" value={shellSettings.ridgeDeg} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=0&&n<=360)setShellStore({scene:manifest,settings:{...shellSettings,ridgeDeg:n}});}}/></label>}</>}
             {(["overhangM","fasciaM","gutterWidthM","gutterDepthM"] as const).map((field,i)=><label key={field}>{["Roof overhang","Fascia height","Gutter width","Gutter depth"][i]} (mm)<input type="number" min={i===0?50:i===3?50:75} max={[1200,350,300,250][i]} step="10" value={Math.round((shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS)[field]*1000)} onChange={e=>{const options={...(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS),[field]:e.currentTarget.valueAsNumber/1000};if(validRoofOptions(options))setShellStore({scene:manifest,settings:{...shellSettings,roofOptions:options}});}}/></label>)}
+            <label>Verandah supports <input type="checkbox" checked={!!shellSettings.roofOptions?.verandah} onChange={e=>{const options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const {verandah:_,...base}=options;setShellStore({scene:manifest,settings:{...shellSettings,roofOptions:e.currentTarget.checked?{...base,verandah:{side:"south",depthM:2,postWidthM:.14,beamHeightM:.24,beamWidthM:.14}}:base}});}}/></label>
+            {shellSettings.roofOptions?.verandah&&<fieldset><legend>Verandah support geometry (nominal)</legend>
+              <label>Side <select value={shellSettings.roofOptions.verandah.side} onChange={e=>{const options=shellSettings.roofOptions!;const side=e.currentTarget.value as NonNullable<typeof options.verandah>["side"];setShellStore({scene:manifest,settings:{...shellSettings,roofOptions:{...options,verandah:{...options.verandah!,side}}}});}}>{["north","south","east","west"].map(side=><option key={side}>{side}</option>)}</select></label>
+              {([{field:"depthM",label:"Depth",min:600,max:4000},{field:"postWidthM",label:"Post width",min:90,max:300},{field:"beamHeightM",label:"Beam height",min:140,max:450},{field:"beamWidthM",label:"Beam width",min:90,max:300}] as const).map(({field,label,min,max})=><label key={field}>{label} (mm)<input type="number" min={min} max={max} step="10" value={Math.round(shellSettings.roofOptions!.verandah![field]*1000)} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(!Number.isFinite(n)||n<min||n>max)return;const options=shellSettings.roofOptions!;setShellStore({scene:manifest,settings:{...shellSettings,roofOptions:{...options,verandah:{...options.verandah!,[field]:n/1000}}}});}}/></label>)}
+              <p>Support preview only. No engineered beam span, footing or verandah roof is implied.</p>
+            </fieldset>}
             <label>Concrete slab <input type="checkbox" checked={shellSettings.slabEnabled??shellSettings.roof!=="off"} onChange={e=>changeSlab(e.currentTarget.checked?shellSettings.slabMm:0)}/></label>
             <label>Slab thickness (mm) <input type="number" min="50" max="600" step="10" value={shellSettings.slabMm} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=50&&n<=600)changeSlab(n);}}/></label>
             {shell?<p>{shell.floorM2.toFixed(2)} m² floor · {shell.ceilingM2.toFixed(2)} m² generated ceiling · {shell.roofM2.toFixed(2)} m² roof · {shell.slabM3.toFixed(2)} m³ nominal slab. Excludes structural design and overhangs.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: resolve the exterior outline and wall heights.</p>:null}

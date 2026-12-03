@@ -39,8 +39,8 @@ import {readFileSync} from "node:fs";
 test("multi-select exposes group paint and cannot fall through to individual finish or geometry",()=>{
  const menu=readFileSync(new URL("../src/catalogueMenu.ts",import.meta.url),"utf8");
  const scene=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
- assert.match(menu,/label:"Paint selected walls",action:questAction\("group-paint"\),disabled:!count/);
+ assert.match(menu,/label:roofCount\?"Edit selected components":"Paint selected walls",action:questAction\("group-paint"\),disabled:!\(count\|\|roofCount\)/);
  assert.match(menu,/function contextRows\(y:number\)\{if\(quest\?\.multiSelect\)return 0/);
- assert.match(scene,/if\(multiSelect\)finishContext=groupPaintContext\(\)/);
+ assert.match(scene,/if\(multiSelect\)finishContext=roofGroupContext\(\)\?\?groupPaintContext\(\)/);
  assert.match(scene,/if\(!groupIds\(\).length\|\|finishGroup!=="paint"\|\|finishContext.hit.target!=="wall"\)/);
 });

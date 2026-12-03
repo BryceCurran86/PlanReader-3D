@@ -61,7 +61,10 @@ export type BuildAction =
   | { kind: "delete-local-wall"; proposalId: string }
   | { kind: "duplicate-local-wall"; proposalId: string; id: string }
   | { kind: "exact-local-wall"; proposalId: string; field: ExactWallField; valueMm: number }
+  | {kind:"set-opening-trim";proposalId:string;openingId:string;part:"jamb-left"|"jamb-right"|"architrave-left"|"architrave-right";color:number}
   | {kind:"set-opening-finish";proposalId:string;openingId:string;frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted"}
+  | {kind:"group-door-resize";doors:{proposalId:string;openingId:string}[];field:"widthM"|"heightM";deltaMm:number}
+  | {kind:"group-door-finish";doors:{proposalId:string;openingId:string}[];frameColor?:number;finish?:DoorHardwareFinish}
   | {kind:"set-door-hardware";proposalId:string;openingId:string;finish:DoorHardwareFinish}
   | { kind: "set-door-mechanism"; proposalId:string; openingId:string; mechanism:DoorMechanism }
   | { kind: "exact-local-opening"; proposalId: string; openingId: string;
@@ -485,6 +488,50 @@ export function updateBuild(
         !validCeiling(ceiling.start, ceiling.end) || !validHeight(ceiling.heightM)) return state;
     return checkpoint(state, { walls: state.walls,
       ceilings: state.ceilings.map(item => item === previous ? ceiling : item) });
+  }
+  if(action.kind==="group-door-resize"){
+    const keys=new Set(action.doors.map(d=>JSON.stringify([d.proposalId,d.openingId])));
+    if(!keys.size||keys.size!==action.doors.length||keys.size>100||!["widthM","heightM"].includes(action.field)||!Number.isFinite(action.deltaMm)||Math.abs(action.deltaMm)>500||action.deltaMm===0)return state;
+    let found=0;
+    const walls=state.walls.map(w=>{
+      if(w.scopeKey!==scopeKey||w.levelId!==levelId)return w;
+      const openings=w.openings.map(o=>{
+        if(o.openingKind!=="door"||!keys.has(JSON.stringify([w.proposalId,o.openingId])))return o;
+        found++;
+        const value=Math.round((o[action.field]+action.deltaMm/1000)*1000)/1000;
+        return {...o,[action.field]:value,...(action.field==="widthM"?{offsetM:Math.round((o.offsetM+(o.widthM-value)/2)*1000)/1000}:{})};
+      });
+      return openings.some((o,i)=>o!==w.openings[i])?{...w,openings}:w;
+    });
+    if(found!==keys.size||walls.some((w,i)=>w!==state.walls[i]&&!validEditedWall(w)))return state;
+    return checkpoint(state,{walls,ceilings:state.ceilings});
+  }
+  if(action.kind==="group-door-finish"){
+    const keys=new Set(action.doors.map(d=>JSON.stringify([d.proposalId,d.openingId])));
+    if(!keys.size||keys.size!==action.doors.length||keys.size>100)return state;
+    if(action.frameColor!==undefined&&(!Number.isInteger(action.frameColor)||action.frameColor<0||action.frameColor>0xffffff))return state;
+    if(action.finish!==undefined&&!["chrome","matte-black","brushed-brass","brushed-nickel"].includes(action.finish))return state;
+    if(action.frameColor===undefined&&action.finish===undefined)return state;
+    let found=0,changed=false;
+    const walls=state.walls.map(w=>{
+      if(w.scopeKey!==scopeKey||w.levelId!==levelId)return w;
+      const openings=w.openings.map(o=>{
+        if(o.openingKind!=="door"||!keys.has(JSON.stringify([w.proposalId,o.openingId])))return o;
+        found++;
+        if((action.frameColor===undefined||o.frameColor===action.frameColor)&&(action.finish===undefined||o.doorHardware===action.finish))return o;
+        changed=true;return {...o,...(action.frameColor!==undefined?{frameColor:action.frameColor}:{}),...(action.finish!==undefined?{doorHardware:action.finish}:{})};
+      });
+      return openings.some((o,i)=>o!==w.openings[i])?{...w,openings}:w;
+    });
+    return found===keys.size&&changed?checkpoint(state,{walls,ceilings:state.ceilings}):state;
+  }
+  if(action.kind==="set-opening-trim"){
+    if(!["jamb-left","jamb-right","architrave-left","architrave-right"].includes(action.part)||!Number.isInteger(action.color)||action.color<0||action.color>0xffffff)return state;
+    const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
+    const opening=wall?.openings.find(o=>o.openingId===action.openingId);
+    if(!wall||!opening||opening.openingKind==="passage"||opening.trimColors?.[action.part]===action.color)return state;
+    const next={...wall,openings:wall.openings.map(o=>o===opening?{...o,trimColors:{...o.trimColors,[action.part]:action.color}}:o)};
+    return checkpoint(state,{walls:state.walls.map(w=>w===wall?next:w),ceilings:state.ceilings});
   }
   if(action.kind==="set-opening-finish"){
     const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
