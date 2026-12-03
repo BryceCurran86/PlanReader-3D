@@ -45,3 +45,26 @@ test("no missing, unknown or nonfinite height may be photorealistically extruded
   assert.equal(mayRenderWallFace("wallLine",2.7),false);
   assert.equal(mayRenderWallFace("room",2.7),false);
 });
+
+
+import {indirectEnvironmentIntensity} from "../src/visualRealism.ts";
+import {readFileSync} from "node:fs";
+test("indirect lighting follows the mood and actual environment instead of HDR availability",()=>{
+ for(const quality of ["performance","balanced","high"]){
+  const day=indirectEnvironmentIntensity("daylight",quality,false);
+  const hdr=indirectEnvironmentIntensity("daylight",quality,true);
+  const dusk=indirectEnvironmentIntensity("dusk",quality,false);
+  const night=indirectEnvironmentIntensity("night",quality,false);
+  assert.ok(day>hdr&&hdr>dusk&&dusk>night&&night>0);
+  assert.equal(indirectEnvironmentIntensity("studio",quality,false),day);
+  assert.equal(indirectEnvironmentIntensity("night",quality,true),night);
+ }
+ assert.equal(indirectEnvironmentIntensity("daylight","performance",false),.45);
+ assert.ok(indirectEnvironmentIntensity("night","high",false)<indirectEnvironmentIntensity("daylight","performance",false));
+});
+test("live shadow invalidation follows draft wall, ceiling and slab edits",()=>{
+ const source=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
+ const key=source.split("\n").find(line=>line.includes("const nextShadowKey="));
+ for(const field of ["buildState.walls","buildState.ceilings","visualSettings.current.independentSlabs"])assert.ok(key?.includes(field));
+ assert.match(source,/indirectEnvironmentIntensity\(activeMood,activeQuality,outdoorHdr!==null&&desiredEnvironment===outdoorHdr\)/);
+});
