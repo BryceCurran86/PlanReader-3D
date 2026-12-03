@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {localOutline,outlineArea,editLocalOutline} from "../src/localOutline.ts";
+import {localOutline,outlineArea,editLocalOutline,outlineBoundary,editConnectedOutline} from "../src/localOutline.ts";
 import {EMPTY_BUILD,STARTING_SIZES,updateBuild} from "../src/buildPlacement.ts";
 const w=(id,start,end,openings=[])=>({proposalId:id,scopeKey:"s",levelId:"g",start,end,heightM:2.7,openings});
 const ring=[w("a",[0,0],[8,0]),w("b",[8,6],[8,0]),w("c",[8,6],[0,6]),w("d",[0,6],[0,0])];
@@ -38,4 +38,29 @@ test("opening dimensions preserved, destructive splits rejected and stale edits 
  assert.notEqual(next,state);assert.equal(next.history.length,1);
  assert.equal(updateBuild(next,action,"s","g",STARTING_SIZES),next);
  assert.deepEqual(updateBuild(next,{kind:"undo"},"s","g",STARTING_SIZES).walls,original);
+});
+
+import {defaultWallAssembly} from "../src/wallProfiles.ts";
+const exterior=ring.map(wall=>({...wall,assembly:defaultWallAssembly("external-timber")}));
+const partition=w("partition",[0,3],[8,3]);
+test("exterior edge enlargement retains the internal partition and moves hosted rectangular ceiling edge",()=>{
+ const walls=[...exterior,partition];
+ const ceiling={proposalId:"ceiling",scopeKey:"s",levelId:"g",start:[0,0],end:[8,3],heightM:2.7};
+ const state={...EMPTY_BUILD,walls,ceilings:[ceiling]};
+ assert.equal(localOutline(outlineBoundary(walls)).areaM2,48);
+ const action={kind:"edit-local-outline",expected:JSON.stringify(walls),edit:{kind:"move-edge",index:1,delta:[2,0]}};
+ const next=updateBuild(state,action,"s","g",STARTING_SIZES);
+ assert.notEqual(next,state);
+ assert.equal(localOutline(outlineBoundary(next.walls)).areaM2,60);
+ assert.deepEqual(next.walls.find(w=>w.proposalId==="partition").end,[10,3]);
+ assert.deepEqual(next.ceilings[0].end,[10,3]);
+ const undo=updateBuild(next,{kind:"undo"},"s","g",STARTING_SIZES);
+ assert.deepEqual(undo.walls,walls);assert.deepEqual(undo.ceilings,[ceiling]);
+ assert.deepEqual(updateBuild(undo,{kind:"redo"},"s","g",STARTING_SIZES).walls,next.walls);
+});
+test("partitioned outline rejects topology changes and incomplete external ring",()=>{
+ const walls=[...exterior,partition];
+ assert.equal(editConnectedOutline(walls,{kind:"insert-point",index:0,point:[4,0],newId:"new"}),null);
+ assert.equal(editConnectedOutline(walls.filter(w=>w.proposalId!=="a"),{kind:"move-edge",index:0,delta:[1,0]}),null);
+ assert.equal(editConnectedOutline([...walls,{...partition,proposalId:"other",levelId:"upper"}],{kind:"move-edge",index:1,delta:[2,0]}),null);
 });
