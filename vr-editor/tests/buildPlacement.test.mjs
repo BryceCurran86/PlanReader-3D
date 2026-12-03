@@ -71,3 +71,21 @@ test("opening placement respects ends, overlaps, wall height and source revision
   const saved = act(installed, { kind: "saved", proposalId: "wall-local" });
   assert.equal(act(saved, { kind: "undo" }).walls.length, 0);
 });
+
+test("group door finishes update every selected door atomically and undo restores both",()=>{
+ const first=act(tool(drawWall(),"door"),opening(1,"door-a"));
+ const both=act(first,opening(3,"door-b"));
+ assert.equal(both.walls[0].openings.length,2);
+ const doors=["door-a","door-b"].map(openingId=>({proposalId:"wall-local",openingId}));
+ const action={kind:"group-door-finish",doors,frameColor:0x363a3d,finish:"matte-black"};
+ const next=act(both,action);
+ assert.notStrictEqual(next,both);
+ assert.equal(next.history.length,both.history.length+1);
+ assert.ok(next.walls[0].openings.every(o=>o.frameColor===0x363a3d&&o.doorHardware==="matte-black"));
+ assert.deepEqual(act(next,{kind:"undo"}).walls,both.walls);
+ assert.strictEqual(act(both,{...action,doors:[doors[0],{proposalId:"wall-local",openingId:"missing"}]}),both);
+ assert.strictEqual(act(both,{...action,doors:[doors[0],doors[0]]}),both);
+ assert.strictEqual(act(both,action,"upper"),both);
+ assert.strictEqual(act(both,action,level,"wrong-scope"),both);
+ assert.strictEqual(act(both,{...action,frameColor:-1}),both);
+});
