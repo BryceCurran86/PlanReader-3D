@@ -2553,6 +2553,7 @@ def build_layered_wall_doorway_room_rings(
     jamb_caps_must_be_wall_ends: bool = False,
     wall_end_stroke_closures: bool = False,
     source_heavy_stroke_wall_bands: bool = False,
+    wall_mounted_symbol_exclusion: bool = False,
     aperture_complete_closures: bool = False,
 ) -> LayeredRoomRingResult:
     """Rings enclosed by wall ink plus source-attested doorway closures. Never mutates ``drawings``.
@@ -2575,6 +2576,10 @@ def build_layered_wall_doorway_room_rings(
     """
     if type(aperture_complete_closures) is not bool:
         raise ValueError("aperture_complete_closures must be an explicit boolean")
+    if type(wall_mounted_symbol_exclusion) is not bool:
+        raise ValueError("wall_mounted_symbol_exclusion must be an explicit boolean")
+    if wall_mounted_symbol_exclusion and not dark_painted_wall_source:
+        raise ValueError("wall_mounted_symbol_exclusion requires dark_painted_wall_source")
     if type(sliding_leaf_frame_closure) is not bool:
         raise ValueError("sliding_leaf_frame_closure must be an explicit boolean")
     if type(dark_painted_wall_source) is not bool:
@@ -2619,6 +2624,9 @@ def build_layered_wall_doorway_room_rings(
                 (REASON_UNLABELLED_SOURCE_PRIMITIVE_CAP,),
                 (), (), 0, 0, 0, 0, 0, 0,
             )
+    if wall_mounted_symbol_exclusion:
+        from pb_wall_mounted_symbol_ink_shadow import without_wall_mounted_diagonal_boxes
+        drawings = without_wall_mounted_diagonal_boxes(drawings)
     strips, other_fills = _collect_strips(drawings)
     merged_face_strips: list[_Strip] = []
     segmented_witnesses: tuple[Mapping[str, Any], ...] = ()
@@ -2979,6 +2987,7 @@ def build_from_pdf_bytes(
     jamb_caps_must_be_wall_ends: bool = False,
     wall_end_stroke_closures: bool = False,
     source_heavy_stroke_wall_bands: bool = False,
+    wall_mounted_symbol_exclusion: bool = False,
     aperture_complete_closures: bool = False,
 ) -> LayeredRoomRingResult:
     """Convenience: verify the declared digest against the bytes, then read the page's native drawings."""
@@ -2999,6 +3008,7 @@ def build_from_pdf_bytes(
         jamb_caps_must_be_wall_ends=jamb_caps_must_be_wall_ends,
         wall_end_stroke_closures=wall_end_stroke_closures,
         source_heavy_stroke_wall_bands=source_heavy_stroke_wall_bands,
+        wall_mounted_symbol_exclusion=wall_mounted_symbol_exclusion,
         aperture_complete_closures=aperture_complete_closures,
     )
 
