@@ -79,6 +79,31 @@ export function adaptiveRenderQuality(requested:RenderQuality,cap:number):Render
  return levels[Math.min(levels.indexOf(requested),Math.max(0,Math.min(2,Math.floor(cap))))]??requested;
 }
 
+/** A cadence window is a diagnostic, not a GPU measurement. Only adapt render work. */
+export function xrQualityLimit(requested:RenderQuality):number{
+ return requested==="high"?2:requested==="balanced"?1:0;
+}
+export type XrQualityState={cap:number;slow:number;fast:number};
+export function xrQualityWindow(requested:RenderQuality,state:XrQualityState,fps:number,target:number,foveation:number|undefined):XrQualityState&{nextFoveation?:number}{
+ const limit=xrQualityLimit(requested),cap=Math.max(0,Math.min(limit,state.cap));
+ if(!Number.isFinite(fps)||fps<=0)return {cap,slow:0,fast:0};
+ const rate=Number.isFinite(target)&&target>=30&&target<=240?target:72;
+ const supported=typeof foveation==="number"&&Number.isFinite(foveation)&&foveation>=0&&foveation<=1;
+ const slow=fps<rate*.85?state.slow+1:0,fast=fps>=rate*.97?state.fast+1:0;
+ // One severe window can indicate sustained freezing: reduce detail immediately.
+ if(fps<rate*.5)return {cap:Math.max(0,cap-1),slow:0,fast:0,...(supported&&foveation!<1?{nextFoveation:1}:{})};
+ if(slow>=2){
+  if(supported&&foveation!<.95)return {cap,slow:0,fast:0,nextFoveation:Math.min(1,foveation!+.15)};
+  return {cap:Math.max(0,cap-1),slow:0,fast:0};
+ }
+ if(fast>=5){
+  if(cap<limit)return {cap:cap+1,slow:0,fast:0};
+  if(supported&&foveation!>.25)return {cap,slow:0,fast:0,nextFoveation:Math.max(.25,foveation!-.1)};
+  return {cap,slow:0,fast:0};
+ }
+ return {cap,slow,fast};
+}
+
 /** Bounded shadow frustum around actual editable house. */
 export function architecturalShadowExtent(width:number,depth:number):number{
  if(!Number.isFinite(width)||!Number.isFinite(depth)||width<=0||depth<=0)return 12;
