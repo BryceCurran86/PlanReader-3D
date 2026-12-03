@@ -517,9 +517,17 @@ export function createCatalogueScene(scene: THREE.Scene) {
     if(barrier&&barrier.distance<hit.distance-.025)return false;
     return toggleCabinetFront(hit.object)||toggleOpeningPanel(hit.object);
   }
+  const groupOutlines=new Map<THREE.Object3D,THREE.BoxHelper>();
+  function highlightGroup(itemIds:readonly string[],hostIds:readonly string[]){
+    const ids=new Set(itemIds),selected=new Set(hostIds),targets=new Set<THREE.Object3D>();
+    for(const root of mounts){const item=mountedEntries.get(root);if(item&&(ids.has(item.id)||selected.has(item.hostId))&&visibleInScene(root))targets.add(root);}
+    for(const id of selected){const host=hostById.get(id);if(host&&visibleInScene(host.mesh))targets.add(host.mesh);}
+    for(const [target,outline] of groupOutlines)if(!targets.has(target)){scene.remove(outline);outline.dispose();groupOutlines.delete(target);}
+    for(const target of targets){let outline=groupOutlines.get(target);if(!outline){outline=new THREE.BoxHelper(target,0x39e6b0);outline.raycast=()=>{};groupOutlines.set(target,outline);scene.add(outline);}else outline.update();}
+  }
   function setDetailEnabled(enabled:boolean){for(const root of mounts)applyMaterialDetailBudget(root,enabled);}
-  return { sync, clear, candidate, aim, contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled,
+  return { sync, clear, candidate, aim, highlightGroup,contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled,
     setContactShadows: contactShadows.setVisible,
-    dispose() { clear(); contactShadows.dispose();scene.remove(marker,componentOutline);marker.geometry.dispose();marker.material.dispose();componentOutline.dispose();for(const light of previewPool){scene.remove(light,light.target);light.dispose();} },
+    dispose() { highlightGroup([],[]);clear(); contactShadows.dispose();scene.remove(marker,componentOutline);marker.geometry.dispose();marker.material.dispose();componentOutline.dispose();for(const light of previewPool){scene.remove(light,light.target);light.dispose();} },
   };
 }

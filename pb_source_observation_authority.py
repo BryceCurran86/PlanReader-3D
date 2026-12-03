@@ -186,6 +186,49 @@ def _native_payload_sha256(payload: dict) -> str:
     ).encode("utf-8")).hexdigest()
 
 
+class _NativeRecordHasher:
+    """Canonical native identity and payload hashing with shared JSON fragments.
+
+    Only the producer's normalized native fields reach this helper. Encode
+    geometry and text once per primitive and constant lineage once per page.
+    The fragments follow canonical_contract_json's exact sorted key order.
+    No digest or observation identity is restored from external state.
+    """
+
+    def __init__(self, document_id, revision_id, source_sha256, method, version):
+        quote = json.encoder.encode_basestring
+        self.document = quote(document_id)
+        self.revision = quote(revision_id)
+        self.method = quote(method)
+        self.version = quote(version)
+        self.source = quote(source_sha256)
+        self.scope = {}
+
+    def hashes(self, page_id, partition_id, kind, primitive_ref, raw_text, geometry):
+        key = (page_id, partition_id, kind)
+        parts = self.scope.get(key)
+        quote = json.encoder.encode_basestring
+        if parts is None:
+            page, partition, kind_json = map(quote, key)
+            parts = (
+                '{"document_id":' + self.document + ',"geometry":',
+                ',"kind":' + kind_json + ',"page_id":' + page + ',"partition_id":' + partition + ',"primitive_ref":',
+                '{"derivation_parent_ids":[],"document_id":' + self.document + ',"geometry":',
+                ',"observation_kind":' + kind_json + ',"origin_kind":"native","page_id":' + page + ',"producer_method":' + self.method + ',"producer_version":' + self.version + ',"raw_text":',
+                ',"revision_id":' + self.revision + ',"source_partition_id":' + partition + ',"source_primitive_ref":',
+            )
+            self.scope[key] = parts
+        head, middle, payload_head, payload_middle, payload_tail = parts
+        geom = json.dumps(geometry, separators=(",", ":"), allow_nan=False)
+        primitive = quote(primitive_ref)
+        text = quote(raw_text)
+        identity = head + geom + middle + primitive + ',"raw_text":' + text + ',"revision_id":' + self.revision + '}'
+        observation_id = 'source_observation_' + hashlib.sha256(identity.encode('utf-8')).hexdigest()[:32]
+        payload = (payload_head + geom + ',"observation_id":"' + observation_id + '"' + payload_middle
+                   + text + payload_tail + primitive + ',"source_sha256":' + self.source + ',"viewport_id":null}')
+        return observation_id, hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
+
 @dataclass(frozen=True)
 class SourceRevisionRecord:
     document_id: str
@@ -1719,6 +1762,7 @@ class SourceObservationProducer:
         )
 
         records: list[SourceObservationRecord] = []
+        hasher = _NativeRecordHasher(document_id, revision_id, digest, self._producer_method, self._producer_version)
         for (
             page_id,
             partition_id,
@@ -1732,17 +1776,9 @@ class SourceObservationProducer:
             # fixed primitive-only schema directly with the same canonical JSON
             # settings. Avoid a redundant recursive type walk and frozen clone.
             geometry = _finite_tuple(geometry)
-            identity = {
-                "document_id": document_id,
-                "revision_id": revision_id,
-                "partition_id": partition_id,
-                "page_id": page_id,
-                "kind": kind,
-                "primitive_ref": primitive_ref,
-                "raw_text": raw_text,
-                "geometry": geometry,
-            }
-            observation_id = "source_observation_" + _native_payload_sha256(identity)[:32]
+            observation_id, payload_hash = hasher.hashes(
+                page_id, partition_id, kind, primitive_ref, raw_text, geometry,
+            )
             payload = {
                 "observation_id": observation_id,
                 "document_id": document_id,
@@ -1764,7 +1800,7 @@ class SourceObservationProducer:
                 **payload,
                 producer_generation=generation,
                 snapshot_id=snapshot_id,
-                observation_payload_sha256=_native_payload_sha256(payload),
+                observation_payload_sha256=payload_hash,
             )
             records.append(record)
 

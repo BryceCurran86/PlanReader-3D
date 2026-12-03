@@ -44,10 +44,16 @@ export function nominalWallConnections(wall:WallVisual){
  return group;
 }
 /** Visual-only joists/battens for an explicit rectangular ceiling draft. */
-export function nominalCeilingFraming(ceiling:Pick<CeilingDraft,"start"|"end"|"heightM">){
+export function nominalCeilingFraming(ceiling:Pick<CeilingDraft,"start"|"end"|"heightM"|"polygon">){
  const x0=Math.min(ceiling.start[0],ceiling.end[0]),x1=Math.max(ceiling.start[0],ceiling.end[0]);
  const z0=Math.min(ceiling.start[1],ceiling.end[1]),z1=Math.max(ceiling.start[1],ceiling.end[1]),h=ceiling.heightM;
  if(![x0,x1,z0,z1,h].every(Number.isFinite)||x1-x0<.1||z1-z0<.1||x1-x0>20||z1-z0>20||h<.1||h>20)return null;
+ if(ceiling.polygon){
+  const points=ceiling.polygon;
+  const triangles=THREE.ShapeUtils.triangulateShape(points.map(p=>new THREE.Vector2(...p)),[]);
+  const vertices=triangles.flatMap(t=>t.map(i=>[points[i][0],h,points[i][1]] as Point));
+  return memberMesh(clippedSurfaceMembers(vertices,x1-x0<=z1-z0?[1,0]:[0,1],.6,.07),0xc99c65,"ceiling-frame");
+ }
  const alongX=x1-x0<=z1-z0,span=alongX?z1-z0:x1-x0,rows=Math.ceil(span/.6);
  const members:Member[]=[];
  for(let i=0;i<=rows;i++){
