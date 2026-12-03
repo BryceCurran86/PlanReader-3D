@@ -8,7 +8,7 @@ import { CATALOGUE_GROUPS, ITEM_CATALOGUE, itemCanRotate } from "./itemCatalogue
 import type { CatalogueItem,CatalogueGroup } from "./itemCatalogue.ts";
 import {contextGroups,contextChoices,contextTitle,finishGroupLabel,localContextTarget} from "./contextFinishes.ts";
 import type {FinishContext} from "./contextFinishes.ts";
-import {DEFAULT_ROOF_OPTIONS,roofPartOptions,roofComponentMaterial,roofDimension} from "./roofPresentation.ts";
+import {DEFAULT_ROOF_OPTIONS,roofPartOptions,roofComponentMaterial,roofDimension,roofFacePitch} from "./roofPresentation.ts";
 import type {RoofMaterial,RoofDimension} from "./roofPresentation.ts";
 import type {ShellSettings} from "./connectedDraftShell.ts";
 import {canEditFloorFixture,cabinetOptions} from "./itemPlacement.ts";
@@ -173,13 +173,16 @@ export function buildMenuLayout(
         add(label+" +"+Math.round(step*factor)+unit,484,y,440,64,{area:"roof-edit",field,delta:step},{disabled:value+step>max+1e-6});y+=74;
       };
       if(part==="roof"||part==="gable"||part==="skin"){
-        add("Pitch −2.5° ("+settings.pitchDeg+"°)",24,y,440,64,{area:"roof-edit",pitch:-2.5},{disabled:settings.roof!=="gable"||settings.pitchDeg<=5});
-        add("Pitch +2.5°",484,y,440,64,{area:"roof-edit",pitch:2.5},{disabled:settings.roof!=="gable"||settings.pitchDeg>=60});y+=74;
+        const pitch=part==="roof"?roofFacePitch(options,c.component!.id,settings.pitchDeg):settings.pitchDeg;
+        add("Pitch −2.5° ("+pitch+"°)",24,y,440,64,{area:"roof-edit",pitch:-2.5},{disabled:settings.roof!=="gable"||pitch<=5});
+        add("Pitch +2.5°",484,y,440,64,{area:"roof-edit",pitch:2.5},{disabled:settings.roof!=="gable"||pitch>=60});y+=74;
         add("Flat roof",24,y,440,64,{area:"roof-edit",roof:"flat"},{active:settings.roof==="flat"});add("Pitched gable",484,y,440,64,{area:"roof-edit",roof:"gable"},{active:settings.roof==="gable"});y+=74;
       }
       if(part==="roof"||part==="skin"||part==="soffit")dimension("Overhang","overhangM",.05,1.2);
       if(part==="fascia")dimension("Fascia height","fasciaM",.075,.35);
       if(part==="gutter"){dimension("Gutter width","gutterWidthM",.075,.30);dimension("Gutter depth","gutterDepthM",.05,.25);}
+      if(part==="ridge")dimension("Capping width","ridgeWidthM",.10,.60);
+      if(part==="bargeboard")dimension("Bargeboard height","bargeHeightM",.075,.35);
       if(part==="downpipe"){dimension("Diameter","pipeDiameterM",.05,.20);dimension("Position along eave","pipePosition",.05,.95);}
       add("Close",24,y,900,64,{area:"finish",action:"close"});
       return {buttons,title:contextTitle(c),width:936,height:y+100,sections:[{label:"MATERIAL / FINISH",y:74},{label:"GEOMETRY",y:260}],note:"Changes rebuild local design geometry. Dimensions are nominal, not structural certification."};
