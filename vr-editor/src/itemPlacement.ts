@@ -342,13 +342,7 @@ export function currentItemPlacements(
     if (hosts.get(entry.hostId) !== entry.target) return [];
     const localFloor=localFloors.get(entry.hostId);
     const item = getCatalogueItem(entry.itemId);
-    if(localFloor&&!pointInsideLocalFloor(entry.point,localFloor.points)){
-      if(item?.visual.kind!=="surface")return [];
-      const p=localFloor.points,region={proposalId:"floor",scopeKey:"",levelId:"",heightM:0,start:p[0],end:p[1],polygon:p};
-      const centre=roomFloorCentre(region);
-      if(!pointInsideLocalFloor([centre[0],.002,centre[1]],p))return [];
-      placement={...entry,point:[centre[0],.002,centre[1]]};
-    }
+    if(localFloor&&!pointInsideLocalFloor(entry.point,localFloor.points))return [];
     const room=roomFloors.get(entry.hostId);
     if(room){
       if(!item||item.visual.kind!=="surface")return [];
@@ -583,6 +577,17 @@ export function retainRoomFinishes(draft:ItemDraft,beforeCeilings:readonly Ceili
  const items:PlacedItem[]=[];
  let changed=false;
  for(const p of draft.items){
+  if(p.hostId.startsWith("draft-floor:")&&getCatalogueItem(p.itemId)?.visual.kind==="surface"){
+   const levelId=p.hostId.slice("draft-floor:".length);
+   const ringFor=(walls:readonly WallVisual[])=>{const local=walls.filter(w=>w.levelId===levelId&&w.scopeKey===draft.sourceKey);const exterior=local.filter(w=>profileDetails(w.assembly).role==="external");return localOutline((exterior.length?exterior:local) as import("./buildPlacement.ts").PlacedWall[]);};
+   const prev=ringFor(beforeWalls),next=ringFor(afterWalls);
+   if(!prev||!pointInsideLocalFloor(p.point,prev.points)){items.push(p);continue;}
+   if(!next)return null;
+   if(pointInsideLocalFloor(p.point,next.points)){items.push(p);continue;}
+   const centre=roomFloorCentre({proposalId:"floor",scopeKey:draft.sourceKey,levelId,heightM:0,start:next.points[0],end:next.points[1],polygon:next.points});
+   if(!pointInsideLocalFloor([centre[0],.002,centre[1]],next.points))return null;
+   items.push({...p,point:[centre[0],.002,centre[1]]});changed=true;continue;
+  }
   if(!p.hostId.startsWith("draft-room-floor:")){items.push(p);continue;}
   const material=getCatalogueItem(p.itemId);
   if(material?.visual.kind!=="surface")return null;
