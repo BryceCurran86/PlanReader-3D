@@ -1,3 +1,4 @@
+import type {ServiceStudy} from "./serviceRouteStudy.ts";
 /** Local opt-in budgeting only; no source or structural authority. */
 import type {BuildState} from "./buildPlacement.ts";
 import {planLength,openingFits} from "./buildPlacement.ts";
@@ -11,7 +12,7 @@ const round=(n:number)=>Math.round(n*1000)/1000;
 const pack=(n:number,size:number)=>Math.ceil(n/size-1e-9);
 const inRange=(n:number,min:number,max:number)=>Number.isFinite(n)&&n>=min&&n<=max;
 export function draftAssembly(
- state:Pick<BuildState,"walls"|"ceilings">,p:AssemblyProfile,shell?:ShellStudyMetrics,independentSlabM3=0,
+ state:Pick<BuildState,"walls"|"ceilings">,p:AssemblyProfile,shell?:ShellStudyMetrics,independentSlabM3=0,serviceLengths?:ServiceStudy["lengths"],
 ):AssemblyLine[] {
  if(!inRange(independentSlabM3,0,600000))throw Error("Invalid independent slab volume");
  if(!inRange(p.spacingMm,100,1200)||!Number.isInteger(p.nogginRows)||!inRange(p.nogginRows,0,10)||!inRange(p.wastePct,0,100)||!inRange(p.sheetM2,.1,20)||!inRange(p.paintCoverage,.1,100)||!Number.isInteger(p.paintCoats)||!inRange(p.paintCoats,1,10)||!inRange(p.paintPackL,.1,100)||!inRange(p.floorPackM2,.01,100)||!inRange(p.slabMm,20,1000)||!inRange(p.roofPitchDeg,0,75))throw Error("Invalid study assumptions");
@@ -96,6 +97,12 @@ export function draftAssembly(
  add("windows","Openings","Draft window count","each",windows,windows);
  add("electrical","Services","Entered electrical point allowance","each",p.electricalPoints,p.electricalPoints);
  add("plumbing","Services","Entered plumbing point allowance","each",p.plumbingPoints,p.plumbingPoints);
+ if(serviceLengths){
+  for(const [kind,id,label] of [["electrical","electrical-cable","Provisional cable route"],["water","water-pipe","Provisional water pipe route"],["drainage","drainage-pipe","Provisional drain route"]] as const){
+   const length=serviceLengths[kind];if(length!==null&&!inRange(length,0,100000))throw Error("Invalid service length");
+   add(id,"Services",label,"lm",length);
+  }
+ }
  return lines;
 }
 function cents(s:string|undefined):number|null {
