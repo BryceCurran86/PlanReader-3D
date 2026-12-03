@@ -83,6 +83,70 @@ def _chord_closures(result):
     return [c for c in result.closures if c.kind == tracer.KIND_SOURCE_OWNED_CHORD]
 
 
+@pytest.mark.parametrize("horizontal", [True, False])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_competing_swing_hosts_veto_even_an_individually_unique_swing(horizontal, reverse):
+    gaps = [
+        tracer._Gap(horizontal, (244.0, 250.0), 160.0, 190.0, (3,), (4,), True),
+        tracer._Gap(horizontal, (244.0, 250.0), 170.0, 190.0, (5,), (6,), True),
+        tracer._Gap(horizontal, (244.0, 250.0), 210.0, 230.0, (7,), (8,), True),
+    ]
+
+    def swing(index, lo, hi):
+        centre, tip = (lo, 247.0), (hi, 247.0)
+        if not horizontal:
+            centre, tip = centre[::-1], tip[::-1]
+        return {"arc": index, "leaf": index + 100, "centre": centre, "closed_tip": tip}
+
+    arcs = [swing(10, 175.0, 185.0), swing(11, 160.0, 165.0), swing(12, 210.0, 230.0)]
+    if reverse:
+        gaps.reverse()
+        arcs.reverse()
+    conflicts = set()
+    placed, unplaced, ambiguous = tracer._place_swings(
+        arcs, gaps, conflicted_gap_indices=conflicts,
+    )
+    assert {gaps[i].lo for i in conflicts} == {160.0, 170.0}
+    assert {gaps[i].lo: arc["arc"] for i, arc in placed.items()} == {210.0: 12}
+    assert (unplaced, ambiguous) == (0, 2)
+
+
+def test_multiple_swings_on_one_host_retain_the_conflict_address():
+    gap = tracer._Gap(True, (244.0, 250.0), 160.0, 190.0, (3,), (4,), True)
+    arcs = [
+        {"arc": i, "leaf": i + 100, "centre": (160.0, 247.0), "closed_tip": (190.0, 247.0)}
+        for i in (10, 11)
+    ]
+    conflicts = set()
+    assert tracer._place_swings(arcs, [gap], conflicted_gap_indices=conflicts) == ({}, 0, 2)
+    assert conflicts == {0}
+
+
+def test_contested_swing_host_cannot_be_closed_by_generic_stroke_fallback(monkeypatch):
+    gaps = [
+        tracer._Gap(True, (244.0, 250.0), 160.0, 190.0, (3,), (4,), True),
+        tracer._Gap(True, (244.0, 250.0), 170.0, 190.0, (5,), (6,), True),
+        tracer._Gap(True, (244.0, 250.0), 210.0, 230.0, (7,), (8,), True),
+    ]
+    arc = {"arc": 10, "leaf": 110, "centre": (175.0, 247.0), "closed_tip": (185.0, 247.0)}
+    monkeypatch.setattr(tracer, "_gaps", lambda *args: gaps)
+    monkeypatch.setattr(tracer, "_swing_arcs", lambda *args, **kwargs: ([arc], 0))
+    checked = []
+
+    def threshold(rows, gap, **kwargs):
+        checked.append(gap.lo)
+        return (90,)
+
+    monkeypatch.setattr(tracer, "_stroke_closed", threshold)
+    result = _trace(_room())
+    assert checked == [210.0]
+    assert [(c.kind, c.gap_interval) for c in result.closures] == [
+        (tracer.KIND_STROKE, (210.0, 230.0)),
+    ]
+    assert result.unresolved_gap_count == 2
+    assert result.ambiguous_swing_count == 1
+
+
 def test_without_chords_the_open_doorway_leaves_no_closed_room():
     result = _trace(_room())
     assert not _candidates(result) and not result.closures
