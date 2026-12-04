@@ -6,10 +6,10 @@ import fitz
 from pb_source_room_gap_audit import (
     audit_source_room_outline_remaining_gaps,
 )
-from pb_three_laurel_floor_wall_face_correspondence_shadow import (
+from pb_source_floor_wall_face_correspondence_shadow import (
     build_floor_to_physical_wall_candidate_receipt,
 )
-from pb_three_laurel_floor_opening_correspondence_shadow import (
+from pb_source_floor_opening_correspondence_shadow import (
     match_source_exterior_openings_to_floor_wall_gaps,
 )
 from pb_source_window_footprint_continuity import WindowFootprintBridge

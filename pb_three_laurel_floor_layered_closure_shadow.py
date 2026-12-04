@@ -21,7 +21,7 @@ from pb_next_wall_ring_preview import (
     KIND_SLIDING_LEAF,
     LayeredRoomRingResult,
 )
-from pb_three_laurel_floor_wall_face_correspondence_shadow import (
+from pb_source_floor_wall_face_correspondence_shadow import (
     FloorWallCandidateReceipt,
 )
 

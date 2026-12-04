@@ -12,13 +12,14 @@ from dataclasses import dataclass
 import math
 from typing import Any
 
+from pb_source_layer_roles import is_source_wall_layer
+
 from pb_next_wall_ring_preview import (
     KIND_CAVITY_SLIDER,
     KIND_SLIDING_LEAF,
     LayeredDoorwayClosure,
 )
 
-_WALL_LAYERS = frozenset({"Enclosure_WallInternal", "Enclosure_WallExternal"})
 
 
 @dataclass(frozen=True)
@@ -67,7 +68,7 @@ def _rect(row: Mapping[str, Any]) -> tuple[float, float, float, float] | None:
 
 
 def _dark_source_fill(row: Mapping[str, Any]) -> bool:
-    if str(row.get("layer") or "") not in _WALL_LAYERS:
+    if not is_source_wall_layer(row.get("layer")):
         return False
     if row.get("type") != "f":
         return False
