@@ -62,7 +62,7 @@ import {readFileSync} from "node:fs";
 test("desktop explicit draft pick is attempted before generic object selection",()=>{
  const source=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
  const down=source.slice(source.indexOf("function pointerDown(e:"),source.indexOf("function trackPointer(e:"));
- assert.match(down,/directSelection\.current\.kind!=="auto"\s*\? draftGesture\(\)/);
+ assert.match(down,/const explicitDraft=!resizing\?\(selectedDraftGrip\(\)\?\?\(directSelection\.current\.kind!=="auto"\?draftGesture\(\):null\)\):null/);
  assert.match(down,/const target=resizing\|\|object\|\|explicitDraft\?null:pickObject\(\)/);
  assert.match(down,/const gesture = explicitDraft \?\?/);
 });
@@ -71,7 +71,7 @@ test("desktop explicit draft pick is attempted before generic object selection",
 test("XR explicit wall and ceiling gestures precede unrelated object or component picks",()=>{
  const source=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
  const start=source.slice(source.indexOf("function beginXrGesture("),source.indexOf("const selectStart0"));
- assert.match(start,/const explicitDraft=directSelection\.current\.kind!=="auto"\?draftGesture\(\):null/);
+ assert.match(start,/const explicitDraft=selectedDraftGrip\(\)\?\?\(directSelection\.current\.kind!=="auto"\?draftGesture\(\):null\)/);
  assert.match(start,/const object=explicitDraft\?null:pickObject\(\)/);
  assert.match(start,/if\(!explicitDraft&&interaction\.current\.mode==="inspect"/);
  assert.match(start,/const pickedContext=!explicitDraft&&/);
