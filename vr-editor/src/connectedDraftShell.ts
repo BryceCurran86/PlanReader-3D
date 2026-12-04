@@ -124,3 +124,14 @@ export function localBuildingShell(walls:readonly PlacedWall[],ceilings:readonly
  if(!skylights)return {...base,skylightBlocked:true};
  return {...base,skylights,roofM2:base.roofM2-skylights.fixtures.reduce((n,f)=>n+f.roofAreaM2,0),ceilingM2:base.ceilingM2+(ceilings.length?0:skylights.fixtures.reduce((n,f)=>n-f.ceilingAreaM2+f.shaftAreaM2,0))};
 }
+
+/** Existing skylight layouts may not disappear when the host changes.
+ * A deliberately deleted skylight is allowed; a retained one must still
+ * have a cut roof and ceiling with the same fixture identity. */
+export function skylightLayoutFits(walls:readonly PlacedWall[],ceilings:readonly CeilingDraft[],settings:ShellSettings,levelId:string|null,scope:string):boolean{
+ const specs=settings.roofOptions?.skylights??[];
+ if(!specs.length)return true;
+ if(!levelId)return false;
+ const shell=localBuildingShell(walls.filter(w=>w.levelId===levelId&&w.scopeKey===scope),ceilings.filter(c=>c.levelId===levelId&&c.scopeKey===scope),settings);
+ return !!shell&&!shell.skylightBlocked&&specs.every(s=>shell.skylights?.fixtures.some(f=>f.id===s.id));
+}
