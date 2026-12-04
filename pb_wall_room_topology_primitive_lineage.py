@@ -367,9 +367,22 @@ def fragment_contained_in_segment(
     sy1 = float(segment["y1"])
     sx2 = float(segment["x2"])
     sy2 = float(segment["y2"])
-    return _point_on_segment(x1, y1, sx1, sy1, sx2, sy2, tol=tol) and _point_on_segment(
-        x2, y2, sx1, sy1, sx2, sy2, tol=tol
-    )
+    dx = sx2 - sx1
+    dy = sy2 - sy1
+    length = math.hypot(dx, dy)
+    if length <= tol:
+        return math.hypot(x1 - sx1, y1 - sy1) <= tol and math.hypot(x2 - sx1, y2 - sy1) <= tol
+    tol_len = tol * length
+    if abs((x1 - sx1) * dy - (y1 - sy1) * dx) > tol_len:
+        return False
+    len_sq_plus_tol = (length * length) + tol_len
+    dot1 = (x1 - sx1) * dx + (y1 - sy1) * dy
+    if not (-tol_len <= dot1 <= len_sq_plus_tol):
+        return False
+    if abs((x2 - sx1) * dy - (y2 - sy1) * dx) > tol_len:
+        return False
+    dot2 = (x2 - sx1) * dx + (y2 - sy1) * dy
+    return -tol_len <= dot2 <= len_sq_plus_tol
 
 
 # Splitter residual slivers can be longer than the point-on-segment
@@ -430,16 +443,11 @@ def fragment_line_bucket_neighbors(fragment: SegmentPair) -> List[Tuple[Any, ...
     if key[0] == "point":
         return [key]
     kx, ky, koffset = key
-    return [
-        (
-            round(kx + dx, _BUCKET_ROUND_DECIMALS),
-            round(ky + dy, _BUCKET_ROUND_DECIMALS),
-            round(koffset + doffset, _BUCKET_ROUND_DECIMALS),
-        )
-        for dx in _BUCKET_NEIGHBOR_OFFSETS
-        for dy in _BUCKET_NEIGHBOR_OFFSETS
-        for doffset in _BUCKET_NEIGHBOR_OFFSETS
-    ]
+    step = _BUCKET_STEP
+    kxs = (round(kx - step, _BUCKET_ROUND_DECIMALS), kx, round(kx + step, _BUCKET_ROUND_DECIMALS))
+    kys = (round(ky - step, _BUCKET_ROUND_DECIMALS), ky, round(ky + step, _BUCKET_ROUND_DECIMALS))
+    koffs = (round(koffset - step, _BUCKET_ROUND_DECIMALS), koffset, round(koffset + step, _BUCKET_ROUND_DECIMALS))
+    return [(rx, ry, ro) for rx in kxs for ry in kys for ro in koffs]
 
 
 def sources_for_fragment(

@@ -55,6 +55,38 @@ def build_synthetic_cad_plan(grid_x: int = 16, grid_y: int = 10, hatch_per_room:
     return segs
 
 
+def build_synthetic_angled_residential_plan(wings: int = 8) -> list[dict[str, Any]]:
+    """Generate a structurally different non-orthogonal/concave residential plan (45-deg bays + L-wings)."""
+    segs: list[dict[str, Any]] = []
+    idx = 0
+    for w in range(wings):
+        ox, oy = 40.0 + (w % 4) * 220.0, 40.0 + (w // 4) * 220.0
+        # L-shaped concave outer perimeter with 45-degree chamfered bay window and split collinear segments.
+        ring = [
+            (ox, oy),
+            (ox + 60.0, oy),
+            (ox + 120.0, oy),
+            (ox + 150.0, oy + 30.0),  # 45-deg angled bay leg
+            (ox + 150.0, oy + 90.0),
+            (ox + 120.0, oy + 120.0),  # 45-deg return
+            (ox + 80.0, oy + 120.0),
+            (ox + 80.0, oy + 170.0),
+            (ox, oy + 170.0),
+            (ox, oy + 85.0),
+        ]
+        n = len(ring)
+        for i in range(n):
+            p0, p1 = ring[i], ring[(i + 1) % n]
+            segs.append({"x1": p0[0], "y1": p0[1], "x2": p1[0], "y2": p1[1], "stroke_width": 0.6, "id": f"res_ext_{idx}"})
+            idx += 1
+        # Angled interior partitions and doorway gaps.
+        segs.append({"x1": ox, "y1": oy + 85.0, "x2": ox + 45.0, "y2": oy + 85.0, "stroke_width": 0.4, "id": f"res_int_{idx}"}); idx += 1
+        segs.append({"x1": ox + 65.0, "y1": oy + 85.0, "x2": ox + 120.0, "y2": oy + 85.0, "stroke_width": 0.4, "id": f"res_int_{idx}"}); idx += 1
+        segs.append({"x1": ox + 60.0, "y1": oy, "x2": ox + 80.0, "y2": oy + 60.0, "stroke_width": 0.4, "id": f"res_ang_{idx}"}); idx += 1
+        segs.append({"x1": ox + 80.0, "y1": oy + 120.0, "x2": ox + 40.0, "y2": oy + 170.0, "stroke_width": 0.4, "id": f"res_ang_{idx}"}); idx += 1
+    return segs
+
+
 def profile_geometry_stages(segments: list[dict[str, Any]], *, top_n: int = 20) -> dict[str, Any]:
     """Profile W2/W3/W4 geometry stages and return timings, memory, top-N hotspots, and parity digest."""
     # 1. Uninstrumented wall-clock timings & exact output parity digest.

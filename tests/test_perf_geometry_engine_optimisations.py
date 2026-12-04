@@ -20,6 +20,7 @@ from pb_wall_room_topology_primitive_lineage import (
 from pb_wall_room_topology_stage_a import build_wall_graph_for_viewport
 from pb_wall_room_topology_wall_assembly import assemble_wall_topology
 from tools.profile_physical_geometry_stages import (
+    build_synthetic_angled_residential_plan,
     build_synthetic_cad_plan,
     profile_geometry_stages,
 )
@@ -110,3 +111,22 @@ def test_profiler_and_memory_bounded_parallel_parity():
     with ThreadPoolExecutor(max_workers=2) as pool:
         par = list(pool.map(_run_once, (1, 2)))
     assert par == [seq, seq]
+
+
+def test_cross_plan_two_structurally_different_styles_exact_determinism():
+    """Verify general engine-wide optimisations across two structurally distinct plan styles."""
+    # Plan style 1: dense orthogonal commercial/office grid with double-line cavities & hatch noise.
+    ortho_segs = build_synthetic_cad_plan(grid_x=8, grid_y=5, hatch_per_room=6)
+    r_ortho_1 = profile_geometry_stages(ortho_segs, top_n=5)
+    r_ortho_2 = profile_geometry_stages(ortho_segs, top_n=5)
+    assert r_ortho_1["parity_sha256"] == r_ortho_2["parity_sha256"]
+    assert r_ortho_1["wall_count"] > 0
+
+    # Plan style 2: non-orthogonal angled bay-window & concave L-wing residential plan.
+    angled_segs = build_synthetic_angled_residential_plan(wings=8)
+    r_ang_1 = profile_geometry_stages(angled_segs, top_n=5)
+    r_ang_2 = profile_geometry_stages(angled_segs, top_n=5)
+    assert r_ang_1["parity_sha256"] == r_ang_2["parity_sha256"]
+    assert r_ang_1["wall_count"] > 0
+    assert r_ang_1["parity_sha256"] != r_ortho_1["parity_sha256"]
+
