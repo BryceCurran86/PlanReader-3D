@@ -28,9 +28,21 @@ export function pickDraftEditHandle(shape:HandleShape,ray:THREE.Ray,advanced=fal
  const points=draftHandlePoints(shape,advanced);
  // A vertical/near-vertical ray cannot reliably control height; do not let
  // the height grip occlude the coincident move grip in plan view.
- const hits=points.filter(h=>h.axis!=="height"||(!overhead&&Math.hypot(ray.direction.x,ray.direction.z)>.12)).map(h=>({h,p:new THREE.Vector3(...h.position)}))
-  .filter(({p})=>p.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(p)<=RADIUS*RADIUS)
-  .sort((a,b)=>{const entry=(p:THREE.Vector3)=>p.clone().sub(ray.origin).dot(ray.direction)-Math.sqrt(Math.max(0,RADIUS*RADIUS-ray.distanceSqToPoint(p)));return entry(a.p)-entry(b.p);});
+ // Keep the visible diamonds compact; advanced desktop/XR grips have a
+ // larger invisible hit envelope. Actual hits beat near misses, so a nearby
+ // move grip cannot steal an explicitly aimed-at resize grip.
+ const pickRadius=advanced?.22:RADIUS;
+ const hits=points.filter(h=>h.axis!=="height"||(!overhead&&Math.hypot(ray.direction.x,ray.direction.z)>.12)).map(h=>{
+  const p=new THREE.Vector3(...h.position);
+  return {h,p,along:p.clone().sub(ray.origin).dot(ray.direction),distance:ray.distanceSqToPoint(p)};
+ }).filter(v=>v.along>=0&&v.distance<=pickRadius*pickRadius)
+  .sort((a,b)=>{
+   const exactA=a.distance<=RADIUS*RADIUS,exactB=b.distance<=RADIUS*RADIUS;
+   if(exactA!==exactB)return exactA?-1:1;
+   if(!exactA)return a.distance-b.distance||a.along-b.along;
+   const entry=(v:typeof a)=>v.along-Math.sqrt(Math.max(0,RADIUS*RADIUS-v.distance));
+   return entry(a)-entry(b);
+  });
  if(!hits.length)return null;
  const h=hits[0].h;
  const floor=ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),advanced?-h.position[1]:0),new THREE.Vector3());
