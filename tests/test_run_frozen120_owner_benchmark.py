@@ -438,6 +438,10 @@ def test_project_checkpoint_resume_skips_completed_work_and_rejects_drift(tmp_pa
     assert runner.run_benchmark(**kwargs, output_dir=combined, resume_from=(shard,)) == 0
     assert calls == [p for p in handoff.PROJECTS if p != project]
     assert len(scored) == 1
+    concurrency = json.loads((combined / "attempt_status.json").read_text())["project_concurrency"]
+    assert concurrency["fresh_project_count"] == len(handoff.PROJECTS) - 1
+    assert concurrency["requested_workers"] == 1
+    assert concurrency["two_worker_overlap_observed"] is False
     assert (combined / "customer" / f"{project}.customer_rows.json").read_bytes() == b"[]"
     calls.clear()
     with pytest.raises(ValueError, match="checkpoint identity"):
@@ -509,3 +513,56 @@ def test_missing_role_telemetry_is_unknown_not_zero():
             "min_system_free_commit_kb": None,
         },
     }
+
+
+def _worker_interval(project, pid, start, end):
+    return {"project_id": project, "worker_pid": pid,
+            "started_utc": f"2026-12-04T00:00:{start:02d}+00:00",
+            "finished_utc": f"2026-12-04T00:00:{end:02d}+00:00"}
+
+
+def test_project_concurrency_observes_distinct_processes_not_requested_setting():
+    rows = [_worker_interval("a", 100, 0, 10),
+            _worker_interval("b", 101, 1, 4),
+            _worker_interval("c", 101, 4, 12),
+            _worker_interval("d", 100, 10, 15)]
+    receipt = runner._project_concurrency_diagnostics(rows, 2)
+    assert receipt == {
+        "requested_workers": 2, "fresh_project_count": 4,
+        "valid_timing_count": 4, "invalid_timing_count": 0,
+        "overlapping_project_pairs": [["a", "b"], ["a", "c"], ["c", "d"]],
+        "two_worker_overlap_observed": True,
+    }
+
+
+@pytest.mark.parametrize("rows", [
+    [_worker_interval("a", 100, 0, 5), _worker_interval("b", 101, 5, 10)],
+    [_worker_interval("a", 100, 0, 10), _worker_interval("b", 100, 1, 5)],
+    [_worker_interval("a", 100, 0, 10), _worker_interval("a", 101, 1, 5)],
+])
+def test_project_concurrency_does_not_infer_overlap_from_two_requested_workers(rows):
+    receipt = runner._project_concurrency_diagnostics(rows, 2)
+    assert receipt["overlapping_project_pairs"] == []
+    assert receipt["two_worker_overlap_observed"] is False
+
+
+@pytest.mark.parametrize("invalid", [
+    {},
+    {"worker_pid": True},
+    {"finished_utc": "2026-12-03T00:00:00+00:00"},
+    {"started_utc": "2026-12-04T00:00:00"},
+    {"started_utc": "unavailable"},
+])
+def test_project_concurrency_invalid_telemetry_is_unknown(invalid):
+    good = _worker_interval("a", 100, 0, 10)
+    other = _worker_interval("b", 101, 1, 5)
+    other = dict(other, **invalid) if invalid else {}
+    receipt = runner._project_concurrency_diagnostics([good, other], 2)
+    assert receipt["invalid_timing_count"] == 1
+    assert receipt["two_worker_overlap_observed"] is None
+    assert receipt["overlapping_project_pairs"] == []
+
+
+def test_project_concurrency_single_fresh_project_is_not_parallel_evidence():
+    receipt = runner._project_concurrency_diagnostics([_worker_interval("a", 100, 0, 10)], 2)
+    assert receipt["two_worker_overlap_observed"] is None
