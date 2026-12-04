@@ -249,7 +249,7 @@ export function App() {
       }
       const build={...normalized.build,history:[],future:[]};
       const items={...normalized.items,history:[],future:[]};
-      originalStarter.current={scene:result,design:{build,items,slabs:EMPTY_SLAB_HISTORY,shell:STARTER_SHELL,site:initialSite}};
+      originalStarter.current={scene:result,design:{build,items,slabs:EMPTY_SLAB_HISTORY,shell:STARTER_SHELL,site:initialSite,services:EMPTY_SERVICE_CONNECTIONS}};
       originalFinishDraft.current=items;
       setPlaced({scene:result,build});
       setCatalogueSession({scene:result,itemId:null,turn:0,draft:items});
@@ -407,7 +407,7 @@ export function App() {
     wallMove: moveMode === "move", teleport: teleportMode && sourceCommandsEnabled });
   const undoTarget = historyTarget(mode, lastEdit, !!projection);
   const currentStarter:StarterDesign|null=isStarter&&catalogue
-    ? {build:buildState,items:catalogue.draft,slabs:slabHistory,shell:shellSettings,site}
+    ? {build:buildState,items:catalogue.draft,slabs:slabHistory,shell:shellSettings,site,services:serviceConnections}
     : null;
   const starterOriginal=originalStarter.current?.scene===manifest?originalStarter.current.design:null;
   const scopedStarterReset=starterReset?.scene===manifest?starterReset:null;
@@ -544,6 +544,7 @@ export function App() {
     setSlabStore({scene:manifest,history:design.slabs});
     setShellStore({scene:manifest,settings:design.shell});
     setSiteStore(design.site?{scene:manifest,...design.site}:null);
+    setServiceStore({scene:manifest,connections:design.services});
     setLastEdit("starter");
   }
 
