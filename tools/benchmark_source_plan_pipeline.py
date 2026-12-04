@@ -9,13 +9,15 @@ and never uploads or commits private source drawings.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
+import math
 import statistics
 import sys
 import time
 import tracemalloc
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +35,40 @@ from pb_vr_source_plan_scene_builder import (
 )
 
 
+def canonical_payload(value: Any) -> Any:
+    """JSON-safe canonical form of pipeline output, keeping every coordinate, identity and label.
+
+    Dataclasses become field mappings, mappings get sorted string keys, tuples/lists/sets become lists
+    (sets sorted) and floats are rounded to 1e-6 so a geometry change of a micron or more alters the hash.
+    """
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {f.name: canonical_payload(getattr(value, f.name)) for f in dataclasses.fields(value)}
+    if isinstance(value, Mapping):
+        return {str(k): canonical_payload(v) for k, v in value.items()}
+    if isinstance(value, (set, frozenset)):
+        return sorted((canonical_payload(v) for v in value), key=lambda v: json.dumps(v, sort_keys=True))
+    if isinstance(value, (list, tuple)):
+        return [canonical_payload(v) for v in value]
+    if isinstance(value, bool) or value is None or isinstance(value, (int, str)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return repr(value)
+        r = round(value, 6)
+        return 0.0 if r == 0 else r
+    return repr(value)
+
+
+def output_fingerprint(components: Mapping[str, Any]) -> tuple[str, dict[str, str]]:
+    """Overall and per-component SHA-256 over the full canonical outputs (not just object counts)."""
+    parts = {
+        name: hashlib.sha256(json.dumps(canonical_payload(v), sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        for name, v in components.items()
+    }
+    overall = hashlib.sha256(json.dumps(parts, sort_keys=True).encode("utf-8")).hexdigest()
+    return overall, parts
+
+
 def benchmark_pdf(
     pdf_path: Path,
     *,
@@ -47,6 +83,7 @@ def benchmark_pdf(
 
     stage_runs: list[dict[str, float]] = []
     output_hashes: list[str] = []
+    component_hash_runs: list[dict[str, str]] = []
     peak_kb_runs: list[float] = []
     last_inv: dict[str, Any] = {}
 
@@ -80,18 +117,18 @@ def benchmark_pdf(
 
         inv = extracted.inventory_summary()
         last_inv = inv
-        payload = json.dumps(
+        overall, parts = output_fingerprint(
             {
-                "inventory": inv,
-                "review_wall_count": len(review.get("objects", [])),
-                "design_wall_count": len(design["geometry"]["walls"]) if design else None,
-                "design_ceiling_count": len(design["geometry"]["ceilings"]) if design else None,
-                "sheet_count": len(sheets),
-                "storey_count": len(pages),
-            },
-            sort_keys=True,
+                "sheets": sheets,
+                "storeys": pages,
+                "vertical_evidence": _ve,
+                "extracted_geometry": extracted,
+                "review_scene": review,
+                "design_copy": design,
+            }
         )
-        output_hashes.append(hashlib.sha256(payload.encode("utf-8")).hexdigest())
+        output_hashes.append(overall)
+        component_hash_runs.append(parts)
         peak_kb_runs.append(round(peak / 1024.0, 1))
         stage_runs.append(
             {
@@ -112,6 +149,11 @@ def benchmark_pdf(
         "repeats": len(stage_runs),
         "deterministic_output_parity": len(set(output_hashes)) == 1,
         "output_sha256_prefix": output_hashes[0][:12],
+        "output_fingerprint_basis": "canonical_full_outputs_1e-6",
+        "component_sha256_prefix": {k: v[:12] for k, v in component_hash_runs[0].items()},
+        "nondeterministic_components": sorted(
+            k for k in component_hash_runs[0] if len({run[k] for run in component_hash_runs}) > 1
+        ),
         "median_total_s": round(statistics.median(totals), 4),
         "min_total_s": round(min(totals), 4),
         "max_total_s": round(max(totals), 4),

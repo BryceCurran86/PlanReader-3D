@@ -22,6 +22,15 @@ from pb_vr_editor_scene_manifest import EditorWorkspaceScope, compile_editor_sce
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}\Z")
 
 
+# Wall-clock bookkeeping, not geometry: re-exporting identical objects must keep the same snapshot so
+# review drafts and costing keyed on it still match. Real edits change the object data or correction count.
+_SNAPSHOT_VOLATILE_FIELDS = frozenset({"created_at", "updated_at"})
+
+
+def _snapshot_object(obj: EditableGeometryObject) -> dict:
+    return {k: v for k, v in obj.to_dict().items() if k not in _SNAPSHOT_VOLATILE_FIELDS}
+
+
 def export_workspace_review_scene(
     *,
     workspace: Mapping[str, Any],
@@ -70,7 +79,7 @@ def export_workspace_review_scene(
             "documentId": document_id,
             "documentSha256": sha,
             "correctionCount": correction_count,
-            "objects": [obj.to_dict() for obj in sorted(objects, key=lambda x: x.object_id)],
+            "objects": [_snapshot_object(obj) for obj in sorted(objects, key=lambda x: x.object_id)],
         },
         sort_keys=True, separators=(",", ":"), allow_nan=False,
     ).encode("utf-8")

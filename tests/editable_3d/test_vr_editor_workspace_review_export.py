@@ -119,3 +119,9 @@ def test_unverified_source_does_not_invent_a_height_or_source_path():
     assert wall["renderState"] == "review"
     assert "heightM" not in wall["dimensions"]
     assert wall["source"]["originalGeometryRef"] is None
+
+
+def test_snapshot_ignores_wall_clock_bookkeeping_for_identical_objects():
+    original = _wall()
+    restamped = replace(original, created_at="2099-01-01T00:00:00+00:00", updated_at="2099-01-02T00:00:00+00:00")
+    assert _export(objects=[original])["scope"]["snapshotId"] == _export(objects=[restamped])["scope"]["snapshotId"]
