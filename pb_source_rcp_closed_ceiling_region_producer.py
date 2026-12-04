@@ -427,6 +427,7 @@ class FiguredCeilingExtent:
     figured_area_m2: Decimal | None = None
     dimension_ids: tuple[str, ...] = ()
     sheet_ids: tuple[str, ...] = ()
+    figured_box_pdf_pts: tuple[float, float, float, float] | None = None  # RCP display space, where the figures end
 
 
 @dataclass(frozen=True)
@@ -587,10 +588,12 @@ def bind_figured_extents(
         ys = [p[1] for p in region.ring_pdf_pts]
         faces = {"x": (min(xs), max(xs)), "y": (min(ys), max(ys))}
         bound: dict[str, list[tuple[float, str, str]]] = {"x": [], "y": []}
+        ends: dict[str, list[tuple[float, float]]] = {"x": [], "y": []}
         for axis, lo, hi, value, ident, sheet_id in _registered_figures(registrations, mm_per_pt):
             f_lo, f_hi = faces[axis]
             if abs(lo - f_lo) <= _FIGURE_FACE_TOL_PT and abs(hi - f_hi) <= _FIGURE_FACE_TOL_PT:
                 bound[axis].append((value, ident, sheet_id))
+                ends[axis].append((lo, hi))
         reason = ""
         for axis in ("x", "y"):
             values = {v for v, _i, _s in bound[axis]}
@@ -606,8 +609,10 @@ def bind_figured_extents(
         w, d = bound["x"][0][0], bound["y"][0][0]
         ids = tuple(sorted({i for axis in "xy" for _v, i, _s in bound[axis] if i}))
         sheet_ids = tuple(sorted({s for axis in "xy" for _v, _i, s in bound[axis]}))
+        fbox = tuple(round(sorted(e[i] for e in ends[axis])[len(ends[axis]) // 2], 3)
+                     for i, axis in ((0, "x"), (0, "y"), (1, "x"), (1, "y")))
         out.append(FiguredCeilingExtent(STATUS_RESOLVED, "figured_dimensions_end_on_ring_faces", region, w, d,
-                                        _area_m2(w, d), ids, sheet_ids))
+                                        _area_m2(w, d), ids, sheet_ids, fbox))
     return tuple(out)
 
 
@@ -716,7 +721,8 @@ def figured_open_plan_bays(region: RcpCeilingRegion, registrations) -> list[Figu
             out.append(FiguredCeilingExtent(STATUS_ABSTAINED, "overlapping_figured_bays", bay))
         else:
             out.append(FiguredCeilingExtent(STATUS_RESOLVED, "figured_bay_in_open_region", bay, w, d, _area_m2(w, d),
-                                            tuple(sorted(ids)), tuple(sorted(sheet_ids))))
+                                            tuple(sorted(ids)), tuple(sorted(sheet_ids)),
+                                            tuple(round(v, 3) for v in q.bounds)))
     return out
 
 
@@ -765,7 +771,8 @@ def tick_dimension_segments(words: Sequence[Sequence[Any]], drawings: Sequence[M
         its end ticks as an overshoot)."""
         out = set()
         for a, b in ticks:
-            for x, y in (a, b):
+            # a half-tick ends at its pivot; a full slash crosses the line at its midpoint
+            for x, y in (a, b, ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)):
                 along, across = (y, x) if kind == "v" else (x, y)
                 if abs(across - c) <= 0.3 and lo - 0.3 <= along <= hi + 0.3:
                     out.add(round(along, 2))
