@@ -6,7 +6,7 @@ import {getCatalogueItem} from "./itemCatalogue.ts";
 import type {PlacedWall} from "./buildPlacement.ts";
 import type {DraftShell,ShellSettings} from "./connectedDraftShell.ts";
 import {validSlab} from "./independentSlabs.ts";
-import {validFixtureSize,validCabinetOptions} from "./itemPlacement.ts";
+import {fixtureEdgeResize} from "./itemPlacement.ts";
 import {createCatalogueFixture} from "./catalogueFixtures.ts";
 import {roofPresentationParts,DEFAULT_ROOF_OPTIONS,validRoofOptions} from "./roofPresentation.ts";
 import {exactDraftOpening} from "./vrDraftGeometry.ts";
@@ -44,7 +44,7 @@ export function objectTags(target:ObjectTarget):Tag[]{
   return {...tag(axis,c.clone().addScaledVector(outward,distance),outward),opposite};
  };
  return [tag("MOVE",c,X),edge("WIDTH",x,s.widthM/2),edge("WIDTH",x,s.widthM/2,true),
-  edge("HEIGHT",Y,s.heightM/2),edge("HEIGHT",Y,s.heightM/2,true),
+  edge("HEIGHT",Y,s.heightM/2),
   edge("DEPTH",z,s.depthM/2),edge("DEPTH",z,s.depthM/2,true),tag("ROTATE",c.clone().addScaledVector(z,-s.depthM/2-.45),z)];
 }
 export type ObjectDrag={target:ObjectTarget;tag:Tag;origin:THREE.Vector3;plane:THREE.Plane;hand?:THREE.Vector3};
@@ -134,7 +134,7 @@ export function objectPreview(d:ObjectDrag,delta:THREE.Vector3):{target:ObjectTa
   const next={...options,[key]:round(options[key]+amount*(axis==="FASCIA"||axis==="GUTTER DEPTH"?-1:1))};
   return {target:{...o,settings:{...current,roofOptions:next}},valid:validRoofOptions(next),label:axis+" "+mm(next[key])+" mm"};
  }
- const e=o.entry,c=cabinetOptions(e),v=getCatalogueItem(e.itemId)?.visual;
+ const e=o.entry,v=getCatalogueItem(e.itemId)?.visual;
  if(v?.kind!=="fixture")return {target:o,valid:false,label:"Unsupported fitting"};
  if(axis==="MOVE")return {target:{...o,entry:{...e,point:[e.point[0]+delta.x,e.point[1],e.point[2]+delta.z]}},valid:true,label:"MOVE "+mm(Math.hypot(delta.x,delta.z))+" mm"};
  if(axis==="ROTATE"){
@@ -144,12 +144,12 @@ export function objectPreview(d:ObjectDrag,delta:THREE.Vector3):{target:ObjectTa
   const rotationDeg=(((e.rotationDeg??e.turn*90)-angle*180/Math.PI)%360+360)%360;
   return {target:{...o,entry:{...e,rotationDeg}},valid:Number.isFinite(rotationDeg),label:"ROTATE "+((rotationDeg%360+360)%360).toFixed(1)+"°"};
  }
- const size=c??e.fixtureSize??{widthM:v.widthM,heightM:v.heightM,depthM:v.depthM};
- const change=axis==="WIDTH"||axis==="DEPTH"?2*amount:amount;
+ if(axis!=="WIDTH"&&axis!=="DEPTH"&&axis!=="HEIGHT")return {target:o,valid:false,label:"Unsupported fitting grip"};
+ const entry=fixtureEdgeResize(e,axis,!!d.tag.opposite,amount);
+ if(!entry)return {target:o,valid:false,label:"Outside fitting limits"};
+ const size=cabinetOptions(entry)??entry.fixtureSize!;
  const key=axis==="WIDTH"?"widthM":axis==="DEPTH"?"depthM":"heightM";
- if(c){const cabinet={...c,[key]:round(c[key]+change)};return {target:{...o,entry:{...e,cabinet}},valid:validCabinetOptions(cabinet),label:axis+" "+mm(cabinet[key])+" mm"};}
- const fixtureSize={...size,[key]:round(size[key]+change)};
- return {target:{...o,entry:{...e,fixtureSize}},valid:validFixtureSize(fixtureSize),label:axis+" "+mm(fixtureSize[key])+" mm"};
+ return {target:{...o,entry},valid:true,label:axis+" "+mm(size[key])+" mm"};
 }
 /** Reusable wireframe envelope. No scene/model mutations and no per-frame mesh allocation. */
 export function createObjectDragPreview(scene:THREE.Scene){

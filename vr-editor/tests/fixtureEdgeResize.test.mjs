@@ -1,0 +1,32 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {ITEM_CATALOGUE} from "../src/itemCatalogue.ts";
+import {fixtureEdgeResize,resizeLocalFixtureEdge,emptyItemDraft,undoItem,redoItem,worktopId,cabinetOptions} from "../src/itemPlacement.ts";
+import {defaultWallAssembly} from "../src/wallProfiles.ts";
+const scope="local",level="ground";
+const walls=[[ [0,0],[10,0] ],[[10,0],[10,8]],[[10,8],[0,8]],[[0,8],[0,0]]].map(([start,end],i)=>({proposalId:"w"+i,scopeKey:scope,levelId:level,start,end,heightM:2.7,assembly:defaultWallAssembly("external-timber"),openings:[]}));
+const item=ITEM_CATALOGUE.find(i=>i.label.startsWith("Three-seat sofa"));
+const entry={id:"sofa",itemId:item.id,target:"floor",hostId:"draft-floor:ground",point:[5,.002,4],normal:[0,1,0],side:1,turn:0};
+test("edge resize commits size and centre atomically, preserves floor, rejects stale grab and undo/redo retains exact geometry",()=>{
+ const draft={...emptyItemDraft(scope),items:[entry]};
+ const result=resizeLocalFixtureEdge(draft,scope,entry,"WIDTH",false,.2,walls);
+ assert.notEqual(result.draft,draft,result.reason);
+ const next=result.draft.items[0];assert.equal(next.fixtureSize.widthM,item.visual.widthM+.2);
+ assert.ok(Math.abs(next.point[0]-5.1)<1e-8);assert.equal(next.point[1],entry.point[1]);assert.equal(next.hostId,entry.hostId);
+ assert.equal(result.draft.history.length,1);assert.deepEqual(undoItem(result.draft).items,draft.items);
+ assert.deepEqual(redoItem(undoItem(result.draft)).items,result.draft.items);
+ assert.equal(resizeLocalFixtureEdge(result.draft,scope,entry,"WIDTH",false,.2,walls).draft,result.draft);
+ assert.equal(resizeLocalFixtureEdge(draft,scope,entry,"WIDTH",false,20,walls).draft,draft);
+ assert.equal(resizeLocalFixtureEdge(draft,scope,entry,"HEIGHT",true,.1,walls).draft,draft);
+ const blocked={...draft,items:[{...entry,point:[1.2,.002,4]}]};
+ assert.equal(resizeLocalFixtureEdge(blocked,scope,blocked.items[0],"WIDTH",true,1,walls).draft,blocked);
+});
+test("cabinet edge transform retains finishes and refuses hosted worktop changes",()=>{
+ const item=ITEM_CATALOGUE.find(i=>i.visual.kind==="fixture"&&i.visual.shape==="bench");
+ const cabinet={...entry,itemId:item.id,id:"cabinet",rotationDeg:90};
+ const old=cabinetOptions(cabinet),next=fixtureEdgeResize(cabinet,"WIDTH",true,.1);
+ assert.ok(next);assert.ok(Math.abs(next.point[2]-cabinet.point[2]-.05)<1e-8);
+ assert.equal(next.cabinet.topColor,old.topColor);assert.equal(next.cabinet.front,old.front);
+ const draft={...emptyItemDraft(scope),items:[cabinet,{...entry,id:"sink",hostId:worktopId(cabinet.id),target:"worktop"}]};
+ assert.equal(resizeLocalFixtureEdge(draft,scope,cabinet,"WIDTH",true,.1,walls).draft,draft);
+});

@@ -26,6 +26,7 @@ import type {ConstructionLayer,LayerOverrides} from "./constructionLayers.ts";
 import type {LiningBoard} from "./constructionLiningVisual.ts";
 
 export type ItemAction =
+  | {kind:"resize-fixture-edge";previous:import("./itemPlacement.ts").PlacedItem;axis:import("./itemPlacement.ts").FixtureEdge;opposite:boolean;amount:number}
   | {kind:"edit-fixture-group";ids:string[];edit:import("./itemPlacement.ts").FixtureGroupEdit}
   | {kind:"edit-cabinet";id:string;patch:Partial<import("./itemPlacement.ts").CabinetOptions>}
   | { kind: "choose"; itemId: string }
