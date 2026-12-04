@@ -1990,8 +1990,7 @@ def discover_all_floor_plan_pages(
             has_fp_title = bool(_FLOOR_PLAN_TITLE_RE.search(text)) and not is_non_fp
             scales = [float(m) for m in _SCALE_RATIO_RE.findall(text)]
             has_plan_scale = any(50.0 <= s <= 125.0 for s in scales)
-            drawings = page.get_drawings()
-            drawing_count = sum(len(d.get("items") or ()) for d in drawings)
+            drawing_count = _page_drawing_item_count(page)
             has_raster = len(page.get_images()) > 0
             # Same qualification as the primary rule: a floor plan that merely cross-references a
             # slab/electrical plan in its notes is still a floor plan.
@@ -2107,8 +2106,7 @@ def _primary_floor_plan_page_index(
             )
             scales = [float(m) for m in _SCALE_RATIO_RE.findall(text)]
             has_plan_scale = any(50.0 <= s <= 125.0 for s in scales)
-            drawings = page.get_drawings()
-            drawing_count = sum(len(d.get("items") or ()) for d in drawings)
+            drawing_count = _page_drawing_item_count(page)
             has_raster = len(page.get_images()) > 0
             if (room_hits >= 3 or has_fp_title) and (drawing_count >= 20 or has_raster):
                 score = (
@@ -2190,6 +2188,15 @@ def _plan_title_lines(text: str) -> list[str]:
         ):
             out.append(line)
     return out
+
+
+def _page_drawing_item_count(page: fitz.Page) -> int:
+    """Total vector path items on a page, for sheet scoring only.
+
+    Uses PyMuPDF's raw drawing list: the same items as ``get_drawings()`` without building a Python
+    Point/Rect object per coordinate, which made scoring every sheet of a set dominate page discovery.
+    """
+    return sum(len(d.get("items") or ()) for d in page.get_cdrawings())
 
 
 def _page_storey_title(text: str) -> tuple[bool, str]:

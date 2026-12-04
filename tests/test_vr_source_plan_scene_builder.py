@@ -1124,3 +1124,23 @@ def test_storey_discovery_ignores_notes_addresses_schedules_and_keeps_primary_pa
     pages = discover_all_floor_plan_pages(pdf_path)
     assert [p.page_index for p in pages] == [1]
     assert pages[0].storey_label == "FLOOR PLAN"
+
+
+def test_page_drawing_item_count_matches_full_drawing_items() -> None:
+    from pb_vr_source_plan_scene_builder import _page_drawing_item_count
+
+    doc = fitz.open()
+    page = doc.new_page()
+    shape = page.new_shape()
+    shape.draw_line((10, 10), (200, 10))
+    shape.draw_rect(fitz.Rect(20, 20, 120, 90))
+    shape.draw_bezier((10, 100), (40, 150), (80, 60), (120, 110))
+    shape.draw_polyline([(150, 150), (200, 160), (220, 220)])
+    shape.finish(color=(0, 0, 0), width=2)
+    shape.draw_circle((300, 300), 25)
+    shape.finish(color=(0, 0, 0), fill=(0.5, 0.5, 0.5))
+    shape.commit()
+    expected = sum(len(d.get("items") or ()) for d in page.get_drawings())
+    assert expected > 5
+    assert _page_drawing_item_count(page) == expected
+    assert _page_drawing_item_count(doc.new_page()) == 0
