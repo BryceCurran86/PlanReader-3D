@@ -1,3 +1,4 @@
+import {grabRayMotion} from "./grabRayMotion.ts";
 import {outlineArea} from "./localOutline.ts";
 import * as THREE from "three";
 import {ceilingFeatureVertices,validCeilingFeatures,featureLedSegments,ceilingProfileOffset} from "./ceilingFeatures.ts";
@@ -326,7 +327,7 @@ type DragOpening = {kind:"opening";mode:"opening-move";from:PlanPoint;
   previous:PlacedWall;openingId:string};
 export type DraftGesture = (DragDraw | (DragEdit & (
   { kind: "wall"; previous: PlacedWall } | { kind: "ceiling"; previous: CeilingDraft }
-)) | DragOpening) & { levelId: string; fromController?: PlanPoint; precisionSource?:boolean; direct?:boolean; handleY?:number; handleAxis?:"height"|"rotate"|"width"|"depth"; heightDirection?:-1; handleOriginY?:number; handleControllerY?:number };
+)) | DragOpening) & { levelId: string; fromController?: PlanPoint; precisionSource?:boolean; direct?:boolean; handleY?:number; handleAxis?:"height"|"rotate"|"width"|"depth"; heightDirection?:-1; handleOriginY?:number; handleControllerY?:number;grabPoint?:[number,number,number];grabRayOrigin?:[number,number,number];grabRayDirection?:[number,number,number] };
 
 function planPoint(ray: THREE.Ray) {
   const floor = ray.intersectPlane(PLAN, new THREE.Vector3());
@@ -420,7 +421,10 @@ export function directDraftGesture(state:BuildState,levelId:string|null,ray:THRE
  const ceiling=()=>beginDraftGesture({...move,walls:[]},levelId,ray,options);
  const gesture=kind==="walls"?wall():top&&kind==="auto"?wall()??ceiling():kind==="ceilings"?ceiling():
    beginDraftGesture(move,levelId,ray,options);
- return gesture?{...gesture,direct:true}:null;
+ if(!gesture||!("previous" in gesture)||gesture.kind==="opening")return gesture?{...gesture,direct:true}:null;
+ const middle=new THREE.Vector3((gesture.previous.start[0]+gesture.previous.end[0])/2,gesture.kind==="wall"?gesture.previous.heightM/2:gesture.previous.heightM,(gesture.previous.start[1]+gesture.previous.end[1])/2);
+ const grabPoint=ray.closestPointToPoint(middle,new THREE.Vector3()).toArray() as [number,number,number];
+ return {...gesture,direct:true,grabPoint,grabRayOrigin:ray.origin.toArray() as [number,number,number],grabRayDirection:ray.direction.toArray() as [number,number,number]};
 }
 
 /** Closest vertical-axis coordinate to the aiming ray; parallel rays abstain. */
@@ -453,12 +457,13 @@ const CONNECTED_GESTURE_BLOCKED =
 export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ray: THREE.Ray,
   state?: BuildState, controllerPosition?: PlanPoint, options: WallSnapOptions = {}, connected=false, dragGain=1, controllerY?:number) {
   const gain=Number.isFinite(dragGain)?Math.max(.25,Math.min(5,dragGain)):1;
+  const rayMotion=gesture.grabPoint&&gesture.grabRayOrigin&&gesture.grabRayDirection?grabRayMotion(ray,gesture.grabRayOrigin,gesture.grabRayDirection,gesture.grabPoint):null;
   if("previous" in gesture && gesture.kind!=="opening" && gesture.handleAxis==="height"){
-    const currentY=controllerY!==undefined&&gesture.handleControllerY!==undefined
+    const currentY=rayMotion&&gesture.handleOriginY!==undefined?gesture.handleOriginY+rayMotion.y*gain:controllerY!==undefined&&gesture.handleControllerY!==undefined
       ? gesture.handleOriginY!+(controllerY-gesture.handleControllerY)*gain
       : verticalHandleY(ray,gesture.anchor);
     if(currentY===null||gesture.handleOriginY===undefined||!Number.isFinite(currentY))return null;
-    const heightDelta=(currentY-gesture.handleOriginY)*(controllerY!==undefined&&gesture.handleControllerY!==undefined?1:gain);
+    const heightDelta=(currentY-gesture.handleOriginY)*(rayMotion||controllerY!==undefined&&gesture.handleControllerY!==undefined?1:gain);
     const heightM=Math.round((gesture.previous.heightM+heightDelta*(gesture.heightDirection??1))*100)/100;
     if(Math.abs(heightM-gesture.previous.heightM)<.009)return null;
     const next={...gesture.previous,heightM};
@@ -470,7 +475,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
   const handleHit=gesture.handleY===undefined?null:ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-gesture.handleY),new THREE.Vector3());
   if(gesture.handleAxis==="rotate"&&"previous" in gesture&&gesture.kind==="wall"){
     const centre=gesture.anchor;
-    const point:PlanPoint|null=gesture.fromController&&controllerPosition?[gesture.from[0]+(controllerPosition[0]-gesture.fromController[0])*gain,gesture.from[1]+(controllerPosition[1]-gesture.fromController[1])*gain]:handleHit?scaledDraftPointer(gesture.from,[handleHit.x,handleHit.z],gain):null;
+    const point:PlanPoint|null=rayMotion&&controllerPosition?[gesture.from[0]+rayMotion.x*gain,gesture.from[1]+rayMotion.z*gain]:gesture.fromController&&controllerPosition?[gesture.from[0]+(controllerPosition[0]-gesture.fromController[0])*gain,gesture.from[1]+(controllerPosition[1]-gesture.fromController[1])*gain]:handleHit?scaledDraftPointer(gesture.from,[handleHit.x,handleHit.z],gain):null;
     if(!point||!point.every(Number.isFinite)||planLength(point,centre)<.02||planLength(gesture.from,centre)<.02)return null;
     const delta=Math.atan2(point[1]-centre[1],point[0]-centre[0])-Math.atan2(gesture.from[1]-centre[1],gesture.from[0]-centre[0]);
     const old=Math.atan2(gesture.previous.end[1]-gesture.previous.start[1],gesture.previous.end[0]-gesture.previous.start[0])*180/Math.PI;
@@ -490,7 +495,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
   }
   // With Quest controllers, manipulation should follow the hand in X/Z, not
   // require aiming at an imaginary ground plane throughout the drag.
-  const current = "previous" in gesture && gesture.fromController && controllerPosition
+  const current = "previous" in gesture && rayMotion && (controllerPosition||!handleHit) ? snappedPoint([gesture.from[0]+rayMotion.x*gain,gesture.from[1]+rayMotion.z*gain]) : "previous" in gesture && gesture.fromController && controllerPosition
     ? snappedPoint([gesture.from[0] + (controllerPosition[0] - gesture.fromController[0])*gain,
         gesture.from[1] + (controllerPosition[1] - gesture.fromController[1])*gain])
     : handleHit ? snappedPoint("previous" in gesture?scaledDraftPointer(gesture.from,[handleHit.x,handleHit.z],gain):[handleHit.x,handleHit.z]) : gesture.handleY!==undefined ? null : (()=>{const p=planPoint(ray);return p&&"previous" in gesture?snappedPoint(scaledDraftPointer(gesture.from,p,gain)):p;})();
@@ -500,7 +505,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
     ? snapDraftWallPoint(state, gesture.levelId, [floor.x, floor.z], gesture.from, options) : null;
   const to = aligned?.point ?? current;
   const delta = planLength(gesture.from, to);
-  if (delta < 0.045) return null;
+  if (delta < ("previous" in gesture ? .01 : .045)) return null;
   let line: THREE.Vector3[], valid: boolean, action: BuildAction;
   if (!("previous" in gesture)) {
     const { from, levelId, mode } = gesture;
