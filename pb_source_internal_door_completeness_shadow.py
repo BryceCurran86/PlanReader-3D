@@ -154,10 +154,23 @@ def inspect_source_internal_door_completeness(
     closure, area or a customer door. Only exact original arc+radial leaf
     count as a native swing symbol; printed CS words remain unhosted.
     """
-    arcs, _rejected = _swing_arcs(drawings, unlabelled_source_ink=True)
-    hosted = detect_source_internal_swing_room_barriers(
+    hosted = tuple(detect_source_internal_swing_room_barriers(
         drawings, source_words, page_index=page_index,
-    )
+    ))
+    native_cavity_sliders = tuple(match_source_native_cavity_sliders(
+        drawings, source_words, page_index=page_index,
+    )) if page_index >= 0 else ()
+    return _inspect_with_detections(drawings, source_words, hosted, native_cavity_sliders)
+
+
+def _inspect_with_detections(
+    drawings: Sequence[Mapping[str, Any] | object],
+    source_words: Sequence[Sequence[Any] | Mapping[str, Any]],
+    hosted: Sequence[Any],
+    native_cavity_sliders: Sequence[Any],
+) -> SourceInternalDoorCompleteness:
+    """Internal inventory over same-page detections; public entry detects its own."""
+    arcs, _rejected = _swing_arcs(drawings, unlabelled_source_ink=True)
     marks: list[SourceInternalDoorMark] = []
     for arc in arcs:
         arc_id, leaf_id = arc["arc"], arc["leaf"]
@@ -219,11 +232,7 @@ def inspect_source_internal_door_completeness(
             host_wall_native_path_ids=(r.first_host_path_id, r.second_host_path_id),
             jamb_native_path_ids=r.jamb_cap_path_ids,
         ))
-    sliders_from_native = {
-        rec.cs_word_index: rec for rec in match_source_native_cavity_sliders(
-            drawings, source_words, page_index=page_index,
-        )
-    } if page_index >= 0 else {}
+    sliders_from_native = {rec.cs_word_index: rec for rec in native_cavity_sliders}
     parsed = [_word(w) for w in source_words]
     widths: list[tuple[int, int, tuple[float, float, float, float]]] = []
     for i, value in enumerate(parsed):
