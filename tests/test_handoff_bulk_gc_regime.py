@@ -20,6 +20,7 @@ def _restore_gc_state():
 
 def test_collector_is_paused_inside_and_restored_after(monkeypatch):
     monkeypatch.delenv("PB_KEEP_CYCLIC_GC", raising=False)
+    monkeypatch.setenv("PB_CYCLIC_GC_MODE", "staged")
     gc.enable()
     with handoff._bulk_source_gc_regime():
         assert not gc.isenabled()
@@ -28,6 +29,7 @@ def test_collector_is_paused_inside_and_restored_after(monkeypatch):
 
 def test_collector_is_restored_after_an_error(monkeypatch):
     monkeypatch.delenv("PB_KEEP_CYCLIC_GC", raising=False)
+    monkeypatch.setenv("PB_CYCLIC_GC_MODE", "staged")
     gc.enable()
     with pytest.raises(RuntimeError, match="boom"), handoff._bulk_source_gc_regime():
         assert not gc.isenabled()
@@ -53,6 +55,7 @@ def test_a_caller_that_already_disabled_the_collector_is_not_overridden(monkeypa
 
 def test_nested_regimes_restore_only_at_the_outermost_exit(monkeypatch):
     monkeypatch.delenv("PB_KEEP_CYCLIC_GC", raising=False)
+    monkeypatch.setenv("PB_CYCLIC_GC_MODE", "staged")
     gc.enable()
     with handoff._bulk_source_gc_regime():
         with handoff._bulk_source_gc_regime():
@@ -79,6 +82,7 @@ def _stub_inputs(tmp_path, monkeypatch):
 
 def test_generate_project_handoff_runs_inside_the_regime(tmp_path, monkeypatch):
     monkeypatch.delenv("PB_KEEP_CYCLIC_GC", raising=False)
+    monkeypatch.setenv("PB_CYCLIC_GC_MODE", "staged")
     gc.enable()
     pdf, seen = _stub_inputs(tmp_path, monkeypatch)
     out = tmp_path / "out"
@@ -95,6 +99,7 @@ def test_generate_project_handoff_restores_the_collector_when_the_run_fails(
     tmp_path, monkeypatch
 ):
     monkeypatch.delenv("PB_KEEP_CYCLIC_GC", raising=False)
+    monkeypatch.setenv("PB_CYCLIC_GC_MODE", "staged")
     gc.enable()
     pdf, seen = _stub_inputs(tmp_path, monkeypatch)
     seen["raise"] = True
@@ -129,9 +134,9 @@ def test_invalid_inputs_never_reach_the_regime(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("value,expected", [
-    (None, "staged"), ("disabled", "disabled"), ("staged", "staged"),
+    (None, "default"), ("disabled", "disabled"), ("staged", "staged"),
     ("default", "default"), ("STAGED", "staged"), (" staged ", "staged"),
-    ("nonsense", "staged"), ("", "staged"),
+    ("nonsense", "default"), ("", "default"),
 ])
 def test_mode_selection(monkeypatch, value, expected):
     monkeypatch.delenv("PB_KEEP_CYCLIC_GC", raising=False)
@@ -177,17 +182,31 @@ def test_stage_boundary_collects_only_under_the_staged_regime(monkeypatch):
     assert calls == [], "the staged mode must not leak outside its regime"
 
 
-def test_the_unset_default_is_staged_and_collects_at_stage_boundaries(monkeypatch):
+def test_unset_default_reclaims_cycles_during_the_live_stage(monkeypatch):
+    import weakref
+
     monkeypatch.delenv("PB_KEEP_CYCLIC_GC", raising=False)
     monkeypatch.delenv("PB_CYCLIC_GC_MODE", raising=False)
-    calls = []
-    monkeypatch.setattr(handoff.gc, "collect", lambda *a, **k: calls.append("collect") or 0)
     gc.enable()
-    with handoff._bulk_source_gc_regime():
-        assert not gc.isenabled()
-        handoff._gc_stage_boundary()
-    assert calls == ["collect"]
-    assert gc.isenabled()
+    thresholds = gc.get_threshold()
+
+    class Cycle:
+        pass
+
+    try:
+        gc.set_threshold(1, 1, 1)
+        with handoff._bulk_source_gc_regime():
+            assert gc.isenabled()
+            obj = Cycle()
+            obj.loop = obj
+            ref = weakref.ref(obj)
+            del obj
+            for _ in range(100):
+                Cycle()
+            assert ref() is None
+        assert gc.isenabled()
+    finally:
+        gc.set_threshold(*thresholds)
 
 
 def test_both_major_stages_are_followed_by_a_stage_boundary():
