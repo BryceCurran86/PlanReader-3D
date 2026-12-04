@@ -1,4 +1,4 @@
-import {featureCeilingMembers} from "./constructionFrameVisual.ts";
+import {featureCeilingMembers,structuralPreviewMetrics} from "./constructionFrameVisual.ts";
 import {ceilingFeatureReturnArea,featureLedLength,ceilingSurfaceArea} from "./ceilingFeatures.ts";
 import {outlineArea} from "./localOutline.ts";
 import type {ServiceStudy} from "./serviceRouteStudy.ts";
@@ -10,7 +10,7 @@ import {profileDetails,wallAssembly} from "./wallProfiles.ts";
 export type AssemblyProfile={spacingMm:number;nogginRows:number;wastePct:number;sheetM2:number;paintCoverage:number;paintCoats:number;paintPackL:number;floorM2:number|null;floorPackM2:number;slabMm:number;roofPlanM2:number|null;roofPitchDeg:number;electricalPoints:number|null;plumbingPoints:number|null};
 export const STUDY_PROFILE:AssemblyProfile={spacingMm:450,nogginRows:1,wastePct:10,sheetM2:2.88,paintCoverage:16,paintCoats:2,paintPackL:4,floorM2:null,floorPackM2:1.44,slabMm:100,roofPlanM2:null,roofPitchDeg:22.5,electricalPoints:null,plumbingPoints:null};
 export type AssemblyLine={id:string;trade:string;label:string;unit:string;quantity:number|null;purchase:number|null};
-export type ShellStudyMetrics={floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;skylights?:{fixed:number;operable:number;ceilingDeltaM2?:number};verandah?:VerandahQuantities};
+export type ShellStudyMetrics={floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;skylights?:{fixed:number;operable:number;ceilingDeltaM2?:number};verandah?:VerandahQuantities;structure?:ReturnType<typeof structuralPreviewMetrics>;ceilingFrameM?:number};
 export type AssemblyRates=Record<string,{material?:string;labour?:string}>;
 const round=(n:number)=>Math.round(n*1000)/1000;
 const pack=(n:number,size:number)=>Math.ceil(n/size-1e-9);
@@ -61,7 +61,7 @@ export function draftAssembly(
   const returns=ceilingFeatureReturnArea(c);
   if(!inRange(returns,0,100000))throw Error("Invalid ceiling feature returns");
   ceiling+=c.profile?ceilingSurfaceArea(c):a+returns;featureLedM+=featureLedLength(c);
-  if(c.profile||c.features?.length)featureFrameM+=featureCeilingMembers(c).reduce((n,m)=>n+Math.hypot(m.b[0]-m.a[0],m.b[1]-m.a[1],m.b[2]-m.a[2]),0);
+  if(!shell?.ceilingFrameM)featureFrameM+=featureCeilingMembers(c).reduce((n,m)=>n+Math.hypot(m.b[0]-m.a[0],m.b[1]-m.a[1],m.b[2]-m.a[2]),0);
  }
  if(shell&&state.ceilings.length===0)ceiling=shell.ceilingM2;
  else if(shell?.skylights?.ceilingDeltaM2!==undefined){const delta=shell.skylights.ceilingDeltaM2;if(!Number.isFinite(delta)||ceiling+delta<0||ceiling+delta>100000)throw Error("Invalid custom ceiling skylight adjustment");ceiling+=delta;}
@@ -97,7 +97,8 @@ export function draftAssembly(
  const paint=(liningArea+ceiling)*p.paintCoats/p.paintCoverage;
  add("paint","Painting","Wall and ceiling paint","L",paint,pack(paint*f,p.paintPackL)*p.paintPackL);
  add("ceiling","Lining",shell&&state.ceilings.length===0?"Generated shell ceiling boards":"Ceiling boards (draft area sum)","sheet",ceiling/p.sheetM2,pack(ceiling*f,p.sheetM2));
- if(featureFrameM>0)add("ceiling-feature-framing","Carpentry","Nominal feature ceiling battens and step framing","lm",featureFrameM);
+ const ceilingFrameM=shell?.ceilingFrameM??featureFrameM;
+ if(ceilingFrameM>0)add("ceiling-feature-framing","Carpentry","Nominal ceiling battens, backing and step framing","lm",ceilingFrameM);
  if(featureLedM>0)add("ceiling-feature-led","Electrical","Feature ceiling LED strip and installation","lm",featureLedM);
  const floor=shell?shell.floorM2:p.floorM2;
  add("floor","Flooring",shell?"Local draft shell floor coverage":"Entered floor coverage","m²",floor,floor===null?null:pack(floor*f,p.floorPackM2)*p.floorPackM2);
@@ -109,6 +110,17 @@ export function draftAssembly(
   if(![fixed,operable].every(n=>Number.isInteger(n)&&inRange(n,0,12))||fixed+operable>12)throw Error("Invalid skylight takeoff");
   if(fixed)add("skylight-fixed","Roofing","Fixed skylight supply and installation","each",fixed,fixed);
   if(operable)add("skylight-operable","Roofing","Opening skylight supply and installation","each",operable,operable);
+ }
+ if(shell?.structure){
+  const t=shell.structure;
+  if(![t.trusses,t.scissorTrusses,t.blockedStations,t.trussTimberM,t.rodM,t.rods,t.plates,t.roofBattenM,t.roofTrimM].every(n=>inRange(n,0,100000)))throw Error("Invalid structural preview quantities");
+  if(t.trusses>t.scissorTrusses)add("preview-standard-trusses","Structural preview","Concept standard truss allowance (not engineered)","each",t.trusses-t.scissorTrusses,t.trusses-t.scissorTrusses);
+  if(t.scissorTrusses)add("preview-scissor-trusses","Structural preview","Concept raised ceiling truss allowance (not engineered)","each",t.scissorTrusses,t.scissorTrusses);
+  if(t.rodM)add("preview-tie-rod","Structural preview","Indicative tie-down rod length","lm",t.rodM);
+  if(t.plates)add("preview-tie-plates","Structural preview","Indicative rod end plates","each",t.plates,t.plates);
+  if(t.roofBattenM)add("preview-roof-battens","Roof framing","Nominal roof batten length","lm",t.roofBattenM);
+  if(t.roofTrimM)add("preview-skylight-trim","Roof framing","Nominal skylight perimeter trim","lm",t.roofTrimM);
+  if(!t.supportedGable)add("preview-engineering","Structural preview","Unresolved roof support / engineered details","each",null);
  }
  if(shell?.verandah){
   const v=shell.verandah;
