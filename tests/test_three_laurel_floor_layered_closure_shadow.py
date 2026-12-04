@@ -14,7 +14,7 @@ from pb_next_wall_ring_preview import (
 from pb_three_laurel_floor_layered_closure_shadow import (
     match_existing_room_ring_closure_candidates as match,
 )
-from pb_three_laurel_floor_wall_face_correspondence_shadow import (
+from pb_source_floor_wall_face_correspondence_shadow import (
     FloorWallCandidateReceipt,
     WallFaceCandidate,
 )

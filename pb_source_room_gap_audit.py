@@ -10,10 +10,10 @@ from dataclasses import dataclass
 import math
 from collections.abc import Sequence
 
-from pb_three_laurel_floor_wall_face_correspondence_shadow import (
+from pb_source_floor_wall_face_correspondence_shadow import (
     FloorWallCandidateReceipt, WallFaceCandidate,
 )
-from pb_three_laurel_floor_opening_correspondence_shadow import (
+from pb_source_floor_opening_correspondence_shadow import (
     FloorOpeningBoundaryWitness,
 )
 

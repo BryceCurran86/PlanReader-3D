@@ -62,3 +62,16 @@ test("catalogue teardown removes owned preview lights, contact shadows and selec
  assert.ok(scene.children.length>1);
  view.dispose();assert.deepEqual(scene.children,[unrelated]);
 });
+
+test("wall-floor ambient contact skips doorway gaps and unsupported sides",()=>{
+ const scene=new THREE.Scene(),view=createFixtureContactShadows(scene),shadow=scene.children[0];
+ const floor=new THREE.Mesh(new THREE.PlaneGeometry(8,3).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));
+ floor.position.set(2,.002,1.5);scene.add(floor);floor.updateMatrixWorld(true);
+ view.addWallRun([0,0],[4,0],.05,[[1,2]],[floor]);
+ assert.equal(shadow.count,2,"only solid wall segments on the grounded side");
+ const matrix=new THREE.Matrix4(),p=new THREE.Vector3(),q=new THREE.Quaternion(),size=new THREE.Vector3();
+ shadow.getMatrixAt(0,matrix);matrix.decompose(p,q,size);assert.ok(Math.abs(p.x-.5)<1e-6);assert.ok(Math.abs(size.x-1)<1e-6);assert.ok(p.z>0);
+ shadow.getMatrixAt(1,matrix);matrix.decompose(p,q,size);assert.ok(Math.abs(p.x-3)<1e-6);assert.ok(Math.abs(size.x-2)<1e-6);
+ view.addWallRun([0,0],[4,0],.05,[],[]);assert.equal(shadow.count,2);
+ view.dispose();floor.geometry.dispose();floor.material.dispose();
+});

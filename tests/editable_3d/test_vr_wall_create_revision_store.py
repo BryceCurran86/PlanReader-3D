@@ -335,3 +335,63 @@ def test_unified_document_head_verifier_exception_aborts_revision_atomically():
     assert db.execute("SELECT COUNT(*) FROM vr_created_wall_heads").fetchone()[0] == 0
     assert db.execute("SELECT COUNT(*) FROM vr_created_wall_revisions").fetchone()[0] == 0
     assert not db.in_transaction
+
+
+def test_combined_command_service_retains_saved_wall_manifest_without_promoting_authority():
+    import json
+    from pb_vr_editor_command_wsgi import make_editor_preview_wsgi_app
+
+    fx = fixture()
+    db, principal, ws, wall, spec, coverage, original = fx
+    saved = save(fx)
+    updated_ws = replace(ws, scope=replace(ws.scope, model_revision=1))
+    calls = []
+
+    def load_created(p, workspace):
+        calls.append(workspace.scope.workspace_id)
+        return list_created_walls(db, p, workspace)
+
+    def unexpected(*args):
+        raise AssertionError("GET manifest must not invoke command preview providers")
+
+    def make_app(user, loader=load_created):
+        return make_editor_preview_wsgi_app(
+            lambda env: user,
+            lambda p, wid: updated_ws,
+            unexpected,
+            unexpected,
+            load_created_working_walls=loader,
+        )
+
+    def request(app):
+        statuses = []
+        payload = app(
+            {"REQUEST_METHOD": "GET",
+             "PATH_INFO": "/api/editor/workspaces/" + ws.scope.workspace_id + "/manifest"},
+            lambda status, headers: statuses.append(status),
+        )
+        return statuses[0], json.loads(b"".join(payload))
+
+    status, scene = request(make_app(principal))
+    assert status.startswith("200 ")
+    item = next(x for x in scene["objects"]
+                if x["canonicalObjectId"] == saved["canonicalWallId"])
+    assert item["renderState"] == "review"
+    assert item["source"]["originalGeometryRef"] is None
+    assert item["canEdit"] is False
+    assert scene["commercialQuantityPublicationAllowed"] is False
+    assert calls == [ws.scope.workspace_id]
+
+    status, scene = request(make_app(None))
+    assert status.startswith("401 ")
+    assert calls == [ws.scope.workspace_id]
+    assert "objects" not in scene
+
+    status, scene = request(make_app(principal, unexpected))
+    assert status.startswith("409 ")
+    assert scene == {"error": "workspace_scene_unavailable"}
+
+    status, scene = request(make_app(principal, None))
+    assert status.startswith("200 ")
+    assert not any(x["canonicalObjectId"] == saved["canonicalWallId"]
+                   for x in scene["objects"])

@@ -12,6 +12,7 @@ export function doorJunctionDetails(wall:WallVisual,opening:WallAdditionOpening)
  const length=planLength(wall.start,wall.end),dx=(wall.end[0]-wall.start[0])/length,dz=(wall.end[1]-wall.start[1])/length;
  const w=opening.widthM,h=opening.heightM,assembly=wallAssembly(wall.assembly),depth=assembly.thicknessMm/1000;
  const ext=profileDetails(assembly).role==="external",swing=(opening.doorMechanism??"swing")==="swing";
+ const stacker=opening.doorMechanism==="stacker"||opening.doorMechanism==="wide-stacker";
  const frame:THREE.BufferGeometry[]=[],metal:THREE.BufferGeometry[]=[];
  function add(parts:THREE.BufferGeometry[],geometry:THREE.BufferGeometry,x:number,y:number,z:number){
   const g=geometry.index?geometry.toNonIndexed():geometry;
@@ -34,6 +35,15 @@ export function doorJunctionDetails(wall:WallVisual,opening:WallAdditionOpening)
   }
   // Strike plate recessed near the latch, not an additional opening.
   strip(metal,w-.036,Math.min(1.02,h*.6),.012,.004,.065,.025);
+ }
+ if(stacker){
+  const count=opening.doorMechanism==="wide-stacker"?4:3;
+  // Fixed parallel tracks stay on the jamb while the individual leaves move.
+  for(let i=0;i<count;i++){
+   const z=(i-(count-1)/2)*.045;
+   strip(metal,w/2,.008,z,w-.07,.012,.014);
+   strip(metal,w/2,h-.014,z,w-.07,.018,.014);
+  }
  }
  if(ext){
   // A low nominal weather threshold with two grooves. Does not change the

@@ -1,5 +1,6 @@
 import {markOpeningPanel} from "./extensionGeometry.ts";
 import * as THREE from "three";
+import {createArchitecturalGlass} from "./architecturalGlazing.ts";
 import { makePattern } from "./catalogueGeometry.ts";
 import type { EntryVisual, ItemVisual, TimberProfile, TimberVisual } from "./itemCatalogue.ts";
 
@@ -73,8 +74,7 @@ export function createEntryAssembly(
   const group = new THREE.Group();
   const timber = timberMaterial(spec.color, spec.grain);
   const hardware = new THREE.MeshStandardMaterial({ color: 0x424649, roughness: 0.39, metalness: 0.58 });
-  const glass = new THREE.MeshStandardMaterial({ color: 0x82acb2, roughness: 0.22, transparent: true,
-    opacity: 0.42, depthWrite: false, side: THREE.DoubleSide });
+  const glass = createArchitecturalGlass();
   const appliedFinish = (finish?: FaceFinish) => finish ?
     timberMaterial(finish.color, finish.pattern === "grain" ? 1 : null, finish.roughness) : timber;
   const front = appliedFinish(frontFinish), back = appliedFinish(backFinish);

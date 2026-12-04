@@ -18,7 +18,7 @@ from pb_source_unsupported_rectangular_detour_shadow import (
     collapse_unsupported_rectangular_detours,
     wall_ink_segments_from_drawings,
 )
-from pb_structural_room_region_shadow import derive_structural_room_regions
+from pb_structural_room_region_shadow import RegionLabelInput, derive_structural_room_regions
 from pb_structural_wall_ink_shadow import (
     OpeningGapCandidate,
     StructuralInkDecision,
@@ -38,6 +38,7 @@ class FabricatedBoxClosureReceipt:
     suppressed_false_gap_count: int = 0
     unclosed_gap_diagnostics: tuple[dict[str, object], ...] = ()
     open_plan_merged: bool = False
+    open_plan_region_ids: tuple[str, ...] = ()
     topology_only: bool = True
     measurement_authorized: bool = False
     commercial_publishable: bool = False
@@ -53,6 +54,8 @@ class FabricatedBoxClosureReceipt:
             "suppressed_false_gap_count": self.suppressed_false_gap_count,
             "unclosed_gap_diagnostics": [dict(d) for d in self.unclosed_gap_diagnostics],
             "open_plan_merged": self.open_plan_merged,
+            "open_plan_region_ids": list(self.open_plan_region_ids),
+            "open_plan_basis": "one_enclosed_region_holds_multiple_positioned_room_labels",
             "topology_only": True,
             "doorway_closure_is_not_physical_wall": True,
             "measurement_authorized": False,
@@ -117,6 +120,94 @@ def diagnose_unclosed_gaps(
     return tuple(out)
 
 
+def _path_item_edges(item: Any) -> tuple[tuple[float, float, float, float], ...]:
+    """Straight edges of one native path item: a line, or the four sides of a rectangle / quad. Others: none."""
+    try:
+        kind = item[0]
+        if kind == "l" and len(item) >= 3:
+            points = [(float(item[1].x), float(item[1].y)), (float(item[2].x), float(item[2].y))]
+            closed = False
+        elif kind == "re" and len(item) >= 2:
+            r = item[1]
+            x0, y0, x1, y1 = float(r.x0), float(r.y0), float(r.x1), float(r.y1)
+            points = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            closed = True
+        elif kind == "qu" and len(item) >= 2:
+            q = item[1]
+            points = [(float(p.x), float(p.y)) for p in (q.ul, q.ur, q.lr, q.ll)]
+            closed = True
+        else:
+            return ()
+    except (AttributeError, TypeError, ValueError, IndexError, OverflowError):
+        return ()
+    if not all(math.isfinite(v) for point in points for v in point):
+        return ()
+    pairs = list(zip(points, points[1:] + points[:1])) if closed else [(points[0], points[1])]
+    return tuple((a[0], a[1], b[0], b[1]) for a, b in pairs if a != b)
+
+
+def _source_word_row(word: Any) -> tuple[tuple[float, float, float, float], str, tuple[int, int] | None, int] | None:
+    """(bbox, text, native (block, line) or None, word ordinal) for a PyMuPDF word tuple or a mapping row."""
+    try:
+        if isinstance(word, Mapping):
+            text = str(word.get("text") or "")
+            box = word.get("bbox_pdf_pts") or word.get("bbox")
+            block, line, ordinal = word.get("block_no"), word.get("line_no"), word.get("word_no", 0)
+        else:
+            text = str(word[4])
+            box = word[:4]
+            block, line, ordinal = (word[5], word[6], word[7]) if len(word) >= 8 else (None, None, 0)
+        bbox = tuple(float(v) for v in box)
+    except (TypeError, IndexError, ValueError, OverflowError, AttributeError):
+        return None
+    if len(bbox) != 4 or not all(math.isfinite(v) for v in bbox) or bbox[0] > bbox[2] or bbox[1] > bbox[3]:
+        return None
+    try:
+        key = (int(block), int(line)) if block is not None and line is not None else None
+        order = int(ordinal or 0)
+    except (TypeError, ValueError, OverflowError):
+        key, order = None, 0
+    return bbox, text, key, order  # type: ignore[return-value]
+
+
+def positioned_room_label_inputs(source_words: Sequence[Any]) -> tuple[RegionLabelInput, ...]:
+    """Positioned room-name CANDIDATES from native source words, never authority.
+
+    A label is a whole native text line (PyMuPDF block/line) that the shared room-label vocabulary
+    (``pb_source_room_label_authority._normalized_room_line``) reads as a room name; a word without line identity is
+    tried on its own. Dimensions, door tags and note fragments do not qualify, so they cannot make a region multi-label.
+    """
+    from pb_migration_contracts import stable_contract_id
+    from pb_source_room_label_authority import _normalized_room_line
+
+    lines: dict[tuple[str, int, int], list[tuple[int, tuple[float, float, float, float], str, int]]] = {}
+    for index, word in enumerate(source_words):
+        row = _source_word_row(word)
+        if row is None:
+            continue
+        bbox, text, key, order = row
+        group = ("line", *key) if key is not None else ("word", index, 0)
+        lines.setdefault(group, []).append((order, bbox, text, index))
+    out: list[RegionLabelInput] = []
+    for group, words in sorted(lines.items()):
+        words.sort(key=lambda w: (w[0], w[1][1], w[1][0], w[3]))
+        normalized = _normalized_room_line(" ".join(w[2] for w in words))
+        if normalized is None:
+            continue
+        bbox = (min(w[1][0] for w in words), min(w[1][1] for w in words),
+                max(w[1][2] for w in words), max(w[1][3] for w in words))
+        out.append(RegionLabelInput(
+            stable_contract_id("native_room_label_line", {
+                "group": list(group), "text": normalized, "bbox": [round(v, 2) for v in bbox],
+            }),
+            normalized,
+            bbox,
+            "not_supplied",
+            tuple(f"word:{w[3]}" for w in words),
+        ))
+    return tuple(out)
+
+
 def run_fabricated_wall_box_closure_stage(
     *,
     exterior_polygon_pdf_pts: Sequence[tuple[float, float]],
@@ -125,8 +216,16 @@ def run_fabricated_wall_box_closure_stage(
     wall_network_segments: Sequence[Mapping[str, Any]] = (),
     opening_gaps: Sequence[OpeningGapCandidate] = (),
     room_labels: Sequence[str] = (),
+    room_label_inputs: Sequence[RegionLabelInput] = (),
 ) -> FabricatedBoxClosureReceipt:
-    """Collapse unsupported boxes then close rooms on typed doorway gaps."""
+    """Collapse unsupported boxes then close rooms on typed doorway gaps.
+
+    Open plan is a TOPOLOGY fact, never a vocabulary one: ``open_plan_merged`` is true only when one enclosed region
+    (walls plus typed doorway closures) holds two or more distinct positioned room-name labels
+    (``room_label_inputs``), i.e. the named areas are sections of one room with no genuine boundary between them.
+    Bare ``room_labels`` strings carry no position and can never establish it (two dwellings each with one LIVING
+    and one KITCHEN are not one open-plan room); they are accepted for compatibility only.
+    """
     if len(exterior_polygon_pdf_pts) < 4:
         return FabricatedBoxClosureReceipt(
             "ABSTAINED", "exterior_polygon_too_few_vertices",
@@ -147,12 +246,18 @@ def run_fabricated_wall_box_closure_stage(
     doorway_closures = 0
     suppressed = 0
     diagnostics: tuple[dict[str, object], ...] = ()
+    open_plan_regions: tuple[str, ...] = ()
     if wall_network_segments:
         report = derive_structural_room_regions(
             wall_network_segments,
             _ink_report_for_segments(wall_network_segments, opening_gaps),
+            labels=tuple(room_label_inputs),
         )
         room_count = len(report.regions)
+        open_plan_regions = tuple(sorted(
+            region.region_id for region in report.regions
+            if len({" ".join(label.text.upper().split()) for label in region.labels if label.text.strip()}) >= 2
+        ))
         doorway_closures = len(report.chord_ids)
         suppressed = len(report.suppressed_wall_covered_chord_ids)
         diagnostics = diagnose_unclosed_gaps(
@@ -160,12 +265,6 @@ def run_fabricated_wall_box_closure_stage(
             closed_chord_ids=report.chord_ids,
             suppressed_chord_ids=report.suppressed_wall_covered_chord_ids,
         )
-
-    labels = [str(x).upper() for x in room_labels]
-    open_plan = (
-        any(x.startswith("LIVING") for x in labels)
-        and any(x.startswith("KITCHEN") for x in labels)
-    )
 
     status = "CANDIDATE"
     reason = "fabricated_box_collapse_and_typed_room_closure"
@@ -183,7 +282,8 @@ def run_fabricated_wall_box_closure_stage(
         doorway_closure_count=doorway_closures,
         suppressed_false_gap_count=suppressed,
         unclosed_gap_diagnostics=diagnostics,
-        open_plan_merged=open_plan,
+        open_plan_merged=bool(open_plan_regions),
+        open_plan_region_ids=open_plan_regions,
     )
 
 
@@ -205,9 +305,12 @@ def run_fabricated_wall_box_closure_from_footprint_trace(
         token = "".join(ch for ch in text.upper() if ch.isalnum())
         if token:
             labels.append(token)
+    label_inputs = positioned_room_label_inputs(source_words)
 
-    # Build simple wall-network segments from dark wall-layer strokes for room
-    # preview; opening gaps are left empty unless a caller supplies typed ones.
+    # Build simple wall-network segments from wall-layer paths for room preview; opening gaps are left empty
+    # unless a caller supplies typed ones. EVERY edge of a wall path counts: walls are usually drawn as closed
+    # four-line (or rectangle) strips, and keeping only a path's first line left three faces out, so no room
+    # could ever enclose.
     segments: list[dict[str, Any]] = []
     for index, row in enumerate(drawings):
         if not isinstance(row, Mapping):
@@ -215,26 +318,19 @@ def run_fabricated_wall_box_closure_from_footprint_trace(
         layer = str(row.get("layer") or "")
         if "Wall" not in layer and "WALL" not in layer:
             continue
+        edge = 0
         for item in row.get("items") or ():
-            if not item or item[0] != "l" or len(item) < 3:
-                continue
-            try:
-                a, b = item[1], item[2]
-                x1, y1 = float(a.x), float(a.y)
-                x2, y2 = float(b.x), float(b.y)
-            except (AttributeError, TypeError, ValueError):
-                continue
-            if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
-                continue
-            segments.append(
-                {"id": f"path:{index}", "x1": x1, "y1": y1, "x2": x2, "y2": y2}
-            )
-            break
+            for x1, y1, x2, y2 in _path_item_edges(item):
+                segments.append(
+                    {"id": f"path:{index}:{edge}", "x1": x1, "y1": y1, "x2": x2, "y2": y2}
+                )
+                edge += 1
 
     receipt = run_fabricated_wall_box_closure_stage(
         exterior_polygon_pdf_pts=footprint_polygon_pdf_pts,
         drawings=drawings,
         wall_network_segments=tuple(segments),
         room_labels=tuple(labels),
+        room_label_inputs=label_inputs,
     )
     return receipt.to_dict()

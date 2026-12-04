@@ -4,6 +4,7 @@ import type { HistoryAction } from "./editorControls.ts";
 import type { ItemDraft } from "./itemPlacement.ts";
 import type { SlabHistory } from "./slabHistory.ts";
 import type { SavedSite } from "./vrDraftSave.ts";
+import type { ServiceConnection } from "./serviceRouteStudy.ts";
 
 export type StarterDesign = {
   build: BuildState;
@@ -11,6 +12,7 @@ export type StarterDesign = {
   slabs: SlabHistory;
   shell: ShellSettings;
   site: SavedSite | null;
+  services: ServiceConnection[];
 };
 
 export type StarterReset = { before: StarterDesign; original: StarterDesign };
@@ -18,7 +20,8 @@ export type StarterReset = { before: StarterDesign; original: StarterDesign };
 export function sameStarterDesign(a: StarterDesign, b: StarterDesign): boolean {
   const sameSite = a.site === b.site ||
     !!a.site && !!b.site && a.site.bounds === b.site.bounds && a.site.fence === b.site.fence;
-  return a.build.walls === b.build.walls && a.build.ceilings === b.build.ceilings &&
+  const sameServices = a.services === b.services || (!a.services.length && !b.services.length);
+  return sameServices && a.build.walls === b.build.walls && a.build.ceilings === b.build.ceilings &&
     a.items.items === b.items.items && a.slabs.slabs === b.slabs.slabs &&
     a.shell === b.shell && sameSite;
 }

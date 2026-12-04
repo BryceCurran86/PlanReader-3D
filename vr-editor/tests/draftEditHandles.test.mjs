@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import * as THREE from "three";
 import {draftHandlePoints,pickDraftEditHandle,createDraftEditHandles} from "../src/draftEditHandles.ts";
 import {draftGesturePreview} from "../src/buildScene.ts";
-import {EMPTY_BUILD,STARTING_SIZES,updateBuild} from "../src/buildPlacement.ts";
+import {EMPTY_BUILD,STARTING_SIZES,updateBuild,draftShape} from "../src/buildPlacement.ts";
 const w={proposalId:"w",scopeKey:"scope",levelId:"ground",start:[0,0],end:[4,0],heightM:2.4,openings:[]};
 const c={proposalId:"c",scopeKey:"scope",levelId:"ground",start:[0,0],end:[4,3],heightM:2.4};
 const ray=(x,z)=>new THREE.Ray(new THREE.Vector3(x,8,z),new THREE.Vector3(0,-1,0));
@@ -112,4 +113,44 @@ test("advanced ceiling edge grips hold the opposite edge and ignore perpendicula
  assert.equal(view.group.children.filter(x=>x.visible).length,9);
  view.dispose();
  assert.deepEqual(c.start,[0,0]);assert.deepEqual(c.end,[4,3]);
+});
+
+test("polygon ceiling follows direct move and edge stretch, with matching live outline and undo",()=>{
+ const polygon=[[0,0],[4,0],[4,1],[2,1],[2,3],[0,3]];
+ const ceiling={...c,polygon};
+ const state={...EMPTY_BUILD,ceilings:[ceiling]};
+ const shape={kind:"ceiling",object:ceiling};
+ const move=pickDraftEditHandle(shape,ray(2,1.5),true,true);
+ const moved=draftGesturePreview(move,STARTING_SIZES,ray(3,2),state);
+ assert.ok(moved?.aim.valid);
+ assert.deepEqual(moved.action.ceiling.polygon,polygon.map(([x,z])=>[x+1,z+.5]));
+ assert.equal(moved.aim.line.length,7);
+ assert.match(moved.aim.hint,/4000 × 3000 mm/);
+ assert.ok(moved.aim.dimensionPosition.y>ceiling.heightM);
+ const next=updateBuild(state,moved.action,"scope","ground",STARTING_SIZES);
+ assert.notEqual(next,state);
+ assert.deepEqual(updateBuild(next,{kind:"undo"},"scope","ground",STARTING_SIZES).ceilings,state.ceilings);
+ const grip=pickDraftEditHandle(shape,ray(4,1.5),true,true);
+ const stretched=draftGesturePreview(grip,STARTING_SIZES,ray(5,1.5),state);
+ assert.ok(stretched?.aim.valid);
+ assert.deepEqual(stretched.action.ceiling.polygon,polygon.map(([x,z])=>[x*1.25,z]));
+ assert.match(stretched.aim.hint,/5000 × 3000 mm/);
+ assert.deepEqual(ceiling.polygon,polygon);
+ assert.equal(draftShape(ceiling,"stretch",[4,3],[0,3],[0,0]),null);
+});
+test("wall drag preserves off-grid length and reports actual live dimensions",()=>{
+ const wall={...w,start:[.013,0],end:[4.013,0]};
+ const moved=draftShape(wall,"move",[0,0],[.5,.5],[0,0]);
+ assert.deepEqual(moved.start,[.513,.5]);assert.deepEqual(moved.end,[4.513,.5]);
+ const state={...EMPTY_BUILD,walls:[w]};
+ const move=pickDraftEditHandle({kind:"wall",object:w},ray(2,0),true,true);
+ const preview=draftGesturePreview(move,STARTING_SIZES,ray(2,1),state);
+ assert.ok(preview?.aim.valid);assert.match(preview.aim.hint,/4000 × 2400 mm/);
+ assert.ok(preview.aim.dimensionPosition.y>2.4);
+});
+
+test("dimension overlay recognizes millimetres with real regex word boundaries",()=>{
+ const source=readFileSync(new URL("../src/buildScene.ts",import.meta.url),"utf8");
+ assert.ok(source.includes(String.raw`/\bmm\b/.test(aim.hint)`));
+ assert.ok(!source.includes(String.raw`/\\bmm\\b/.test(aim.hint)`));
 });

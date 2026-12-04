@@ -1,3 +1,5 @@
+import {validCeilingFeatures} from "./ceilingFeatures.ts";
+import type {CeilingFeature,CeilingProfile} from "./ceilingFeatures.ts";
 import {validLocalDoorMechanisms} from "./localDoorMotion.ts";
 import type { DoorHardwareFinish, DoorMechanism, WallAdditionOpening, WallAdditionSketch } from "./wallAdditionProtocol.ts";
 import { exactDraftOpening, exactDraftWall } from "./vrDraftGeometry.ts";
@@ -13,7 +15,8 @@ export const BUILD_TOOLS = [
   { id: "door", label: "Door" },
   { id: "frame", label: "Frame" },
   { id: "window", label: "Window" },
-  { id: "ceiling", label: "Ceiling" },
+  { id: "ceiling", label: "Rectangular ceiling" },
+  { id: "ceiling-polygon", label: "Point-by-point ceiling" },
   { id: "move", label: "Move" },
   { id: "stretch", label: "Stretch" },
   { id: "opening-move", label: "Slide opening" },
@@ -23,25 +26,27 @@ export type PlanPoint = [number, number];
 export type BuildSizes = { wallHeightM: number; widthM: number; heightM: number; ceilingHeightM?: number; windowWidthM?: number; windowHeightM?: number; windowSillM?: number; wallAssembly?:WallAssembly };
 export const STARTING_SIZES: BuildSizes = { wallHeightM: 2.4, widthM: 0.9, heightM: 2.1, ceilingHeightM: 2.4,
   windowWidthM: 1.2, windowHeightM: 1.05, windowSillM: 0.9 };
-export const MAX_DRAFT_WALLS = 25;
+export const MAX_DRAFT_WALLS = 500;
+export const MAX_POLYGON_VERTICES = 128;
 
 export type PlacedWall = WallAdditionSketch & { openings: WallAdditionOpening[]; assembly?:WallAssembly };
 export type WallVisual = WallAdditionSketch & { openings?: WallAdditionOpening[]; assembly?:WallAssembly };
 export type CeilingDraft = {
   proposalId: string; scopeKey: string; levelId: string;
-  start: PlanPoint; end: PlanPoint; heightM: number; polygon?:PlanPoint[];
+  start: PlanPoint; end: PlanPoint; heightM: number; polygon?:PlanPoint[]; features?:CeilingFeature[]; profile?:CeilingProfile;
 };
 type DraftGeometry = { walls: PlacedWall[]; ceilings: CeilingDraft[] };
 type StartPoint = { levelId: string; point: PlanPoint };
 export type BuildState = DraftGeometry & {
   tool: BuildTool | null;
   start: StartPoint | null;
+  ceilingPoints?:{levelId:string;points:PlanPoint[]};
   history: DraftGeometry[];
   future?: DraftGeometry[];
 };
 export const EMPTY_BUILD: BuildState = { tool: null, start: null, walls: [], ceilings: [], history: [] };
 export type BuildHit =
-  | { kind: "wall" | "ceiling"; levelId: string; point: PlanPoint; precisionSource?:boolean }
+  | { kind: "wall" | "ceiling" | "ceiling-polygon"; levelId: string; point: PlanPoint; precisionSource?:boolean }
   | { kind: "opening"; levelId: string; proposalId: string; point: PlanPoint };
 export type BuildAction =
   | { kind: "tool"; tool: BuildTool }
@@ -248,6 +253,7 @@ export function buildGuide(state: BuildState, levelId: string | null) {
   if (state.tool === "opening-move") return "Point near a local door/window opening, hold trigger and slide it along its host wall.";
   if (state.tool === "move") return "Drag a draft wall or ceiling to move it.";
   if (state.tool === "stretch") return "Drag a wall end or ceiling corner to resize it.";
+  if(state.tool==="ceiling-polygon")return `Ceiling outline · ${state.ceilingPoints?.levelId===levelId?state.ceilingPoints.points.length:0} corners. Trigger each corner; return to first to close.`;
   if (state.tool === "ceiling") return activeStart(state, levelId)
     ? "Pick the opposite corner of the ceiling." : "Drag a ceiling rectangle or pick two opposite corners.";
   if (state.tool === "wall") {
@@ -270,15 +276,30 @@ export function validCeiling(start: PlanPoint, end: PlanPoint) {
 export function draftShape<T extends CeilingDraft>(
   shape: T, mode: "move" | "stretch", from: PlanPoint, to: PlanPoint, anchor: PlanPoint,
 ): T | null {
+  let start:PlanPoint|null,end:PlanPoint|null;
   if (mode === "stretch") {
-    const end = snappedPoint(to);
-    return end ? { ...shape, end, start: anchor } : null;
+    start=anchor;end=snappedPoint(to);
+  } else {
+    const delta=snappedPoint([to[0]-from[0],to[1]-from[1]]);
+    if(!delta)return null;
+    // Preserve existing exact geometry; snap the displacement, not each vertex.
+    start=millimetrePoint([shape.start[0]+delta[0],shape.start[1]+delta[1]]);
+    end=millimetrePoint([shape.end[0]+delta[0],shape.end[1]+delta[1]]);
   }
-  const delta = snappedPoint([to[0] - from[0], to[1] - from[1]]);
-  if (!delta) return null;
-  const start = snappedPoint([shape.start[0] + delta[0], shape.start[1] + delta[1]]);
-  const end = snappedPoint([shape.end[0] + delta[0], shape.end[1] + delta[1]]);
-  return start && end ? { ...shape, start, end } : null;
+  if(!start||!end)return null;
+  if(!shape.polygon)return {...shape,start,end};
+  const oldMin:PlanPoint=[Math.min(shape.start[0],shape.end[0]),Math.min(shape.start[1],shape.end[1])];
+  const oldMax:PlanPoint=[Math.max(shape.start[0],shape.end[0]),Math.max(shape.start[1],shape.end[1])];
+  const min:PlanPoint=[Math.min(start[0],end[0]),Math.min(start[1],end[1])];
+  const max:PlanPoint=[Math.max(start[0],end[0]),Math.max(start[1],end[1])];
+  if(!validCeiling(oldMin,oldMax)||!validCeiling(min,max))return null;
+  const polygon:PlanPoint[]=[];
+  for(const point of shape.polygon){
+    const mapped=millimetrePoint([min[0]+(point[0]-oldMin[0])*(max[0]-min[0])/(oldMax[0]-oldMin[0]),min[1]+(point[1]-oldMin[1])*(max[1]-min[1])/(oldMax[1]-oldMin[1])]);
+    if(!mapped)return null;
+    polygon.push(mapped);
+  }
+  return outlineArea(polygon)===null?null:{...shape,start:min,end:max,polygon};
 }
 
 export function validEditedWall(wall: PlacedWall) {
@@ -342,10 +363,11 @@ export function rotatedDraftWall(wall: PlacedWall): PlacedWall | null {
 
 function sameShape(a: CeilingDraft, b: CeilingDraft) {
   return a.start[0] === b.start[0] && a.start[1] === b.start[1] &&
-    a.end[0] === b.end[0] && a.end[1] === b.end[1] && a.heightM === b.heightM;
+    a.end[0] === b.end[0] && a.end[1] === b.end[1] && a.heightM === b.heightM && JSON.stringify(a.features??[])===JSON.stringify(b.features??[])&&JSON.stringify(a.profile??null)===JSON.stringify(b.profile??null);
 }
 
 function checkpoint(state: BuildState, geometry: DraftGeometry): BuildState {
+  if(geometry.ceilings.some(c=>!validCeilingFeatures(c)))return state;
   return { ...state, ...geometry, start: null,
     history: [...state.history, { walls: state.walls, ceilings: state.ceilings }].slice(-50), future: [] };
 }
@@ -448,9 +470,10 @@ export function updateBuild(
   state: BuildState, action: BuildAction, scopeKey: string,
   levelId: string | null, sizes: BuildSizes,
 ): BuildState {
-  if (action.kind === "tool") return { ...state, tool: action.tool, start: null };
-  if (action.kind === "done") return { ...state, tool: null, start: null };
+  if (action.kind === "tool") return { ...state, tool: action.tool, start: null, ceilingPoints:undefined };
+  if (action.kind === "done") return { ...state, tool: null, start: null, ceilingPoints:undefined };
   if (action.kind === "undo") {
+    if(state.tool==="ceiling-polygon"&&state.ceilingPoints?.points.length)return {...state,ceilingPoints:{...state.ceilingPoints,points:state.ceilingPoints.points.slice(0,-1)}};
     if (activeStart(state, levelId)) return { ...state, start: null };
     const previous = state.history.at(-1);
     const current = { walls: state.walls, ceilings: state.ceilings };
@@ -518,7 +541,8 @@ export function updateBuild(
     if (levelId !== previous.levelId || ceiling.scopeKey !== scopeKey ||
         ceiling.proposalId !== previous.proposalId || ceiling.levelId !== previous.levelId ||
         !state.ceilings.includes(previous) || sameShape(previous, ceiling) ||
-        !validCeiling(ceiling.start, ceiling.end) || !validHeight(ceiling.heightM)) return state;
+        !validCeiling(ceiling.start, ceiling.end) || !validHeight(ceiling.heightM) ||
+        (ceiling.polygon!==undefined && outlineArea(ceiling.polygon)===null)) return state;
     return checkpoint(state, { walls: state.walls,
       ceilings: state.ceilings.map(item => item === previous ? ceiling : item) });
   }
@@ -688,6 +712,19 @@ export function updateBuild(
   }
   if (!levelId || !state.tool) return state;
   const tool = state.tool;
+  if(tool==="ceiling-polygon"&&action.kind==="place"&&action.hit.kind==="ceiling-polygon"){
+    if(action.hit.levelId!==levelId||state.ceilings.length>=MAX_DRAFT_WALLS)return state;
+    const point=snappedPoint(action.hit.point);if(!point)return state;
+    const points=state.ceilingPoints?.levelId===levelId?state.ceilingPoints.points:[];
+    if(points.length>=3&&planLength(point,points[0])<=.22){
+      if(outlineArea(points)===null||!validHeight(sizes.ceilingHeightM??sizes.wallHeightM)||!action.id||state.ceilings.some(c=>c.proposalId===action.id))return state;
+      const start:PlanPoint=[Math.min(...points.map(p=>p[0])),Math.min(...points.map(p=>p[1]))],end:PlanPoint=[Math.max(...points.map(p=>p[0])),Math.max(...points.map(p=>p[1]))];
+      if(!validCeiling(start,end))return state;
+      return checkpoint({...state,ceilingPoints:undefined},{walls:state.walls,ceilings:[...state.ceilings,{proposalId:action.id,scopeKey,levelId,start,end,heightM:sizes.ceilingHeightM??sizes.wallHeightM,polygon:points.map(p=>[...p] as PlanPoint)}]});
+    }
+    if(points.length>=25||points.some(p=>planLength(p,point)<.05))return state;
+    return {...state,ceilingPoints:{levelId,points:[...points,point]}};
+  }
   if (action.kind === "drag" || (action.kind === "place" && action.hit.kind !== "opening")) {
     if (tool !== "wall" && tool !== "ceiling") return state;
     const hitLevel = action.kind === "drag" ? action.levelId : action.hit.levelId;

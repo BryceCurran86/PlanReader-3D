@@ -7,7 +7,7 @@ import fitz
 from pb_source_painted_wall_corner_witness import (
     review_source_painted_wall_corners,
 )
-from pb_three_laurel_floor_wall_face_correspondence_shadow import (
+from pb_source_floor_wall_face_correspondence_shadow import (
     build_floor_to_physical_wall_candidate_receipt,
 )
 
