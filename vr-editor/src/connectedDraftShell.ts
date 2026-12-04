@@ -10,7 +10,7 @@ export type ShellSettings={roof:"off"|"flat"|"gable";pitchDeg:number;slabMm:numb
 export const DEFAULT_SHELL:ShellSettings={roof:"off",pitchDeg:22.5,slabMm:100};
 type Vertex=[number,number,number];
 export type ShellSurface={kind:"floor"|"ceiling"|"roof";vertices:Vertex[]};
-export type DraftShell={skylights?:{roofVertices:Vertex[];ceilingVertices:Vertex[];fixtures:SkylightGeometry[]};skylightBlocked?:boolean;surfaces:ShellSurface[];floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;heightM:number;levelId:string};
+export type DraftShell={skylights?:{roofVertices:Vertex[];ceilingVertices:Vertex[];fixtures:SkylightGeometry[];cutDrafts:Record<string,Vertex[]>};skylightBlocked?:boolean;surfaces:ShellSurface[];floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;heightM:number;levelId:string};
 const EPS=1e-6;
 /** Clip each source plan triangle independently at the ridge. This preserves
  * concave outlines without filling recesses or inventing hips/valleys. */
@@ -120,7 +120,7 @@ export function localBuildingShell(walls:readonly PlacedWall[],ceilings:readonly
  const base=ceilings.length?{...shell,ceilingM2:0,surfaces:shell.surfaces.filter(s=>s.kind!=="ceiling")}:shell;
  const specs=settings.roofOptions?.skylights;
  if(!specs?.length)return base;
- const skylights=installSkylights(base,specs);
+ const skylights=installSkylights(base,specs,ceilings);
  if(!skylights)return {...base,skylightBlocked:true};
- return {...base,skylights,roofM2:base.roofM2-skylights.fixtures.reduce((n,f)=>n+f.roofAreaM2,0),ceilingM2:base.ceilingM2+skylights.fixtures.reduce((n,f)=>n-f.ceilingAreaM2+f.shaftAreaM2,0)};
+ return {...base,skylights,roofM2:base.roofM2-skylights.fixtures.reduce((n,f)=>n+f.roofAreaM2,0),ceilingM2:base.ceilingM2+(ceilings.length?0:skylights.fixtures.reduce((n,f)=>n-f.ceilingAreaM2+f.shaftAreaM2,0))};
 }
