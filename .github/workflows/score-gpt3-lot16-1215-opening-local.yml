@@ -29,6 +29,8 @@ on:
       - "pb_live_opening_area_quantity_publication.py"
       - "tools/prepare_gpt3_pending_identity_activation.py"
       - "tools/gpt3_original_source_preflight.py"
+      - "tools/gpt3_native_source_execution_coverage.py"
+      - "tools/gpt3_safe_original_report_output.py"
       - "tests/test_gpt3_original_source_preflight.py"
       - "tools/diag_native_multipath_cad_grid_source_shadow.py"
       - "tests/test_raster_unchanged_band_segments.py"

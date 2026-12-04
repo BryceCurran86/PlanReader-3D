@@ -1,68 +1,79 @@
 import * as THREE from "three";
+import {createArchitecturalGlass} from "./architecturalGlazing.ts";
+import type {ArchitecturalGlazing} from "./architecturalGlazing.ts";
+import {createWindowTreatment} from "./windowTreatmentGeometry.ts";
 import type { DesignAssembly, OpeningStyle } from "./itemCatalogue.ts";
 
-export function createOpeningStyle(spec: OpeningStyle, width: number, height: number, finishColor?: number) {
+export type OpeningMotion={kind:"slide-x"|"slide-y"|"hinge-y"|"hinge-x";travel:number;closed:number[];open:boolean};
+export function markOpeningPanel(group:THREE.Group,start:number,pivot:THREE.Vector3,kind:OpeningMotion["kind"],travel:number){
+ const moving=new THREE.Group();moving.position.copy(pivot);moving.userData.openingMotion={kind,travel,closed:pivot.toArray(),open:false} satisfies OpeningMotion;
+ const parts=group.children.slice(start);group.add(moving);group.updateMatrixWorld(true);for(const part of parts)moving.attach(part);return moving;
+}
+export function toggleOpeningPanel(object:THREE.Object3D){
+ for(let p:THREE.Object3D|null=object;p;p=p.parent){const m=p.userData.openingMotion as OpeningMotion|undefined;if(!m)continue;const open=!m.open;const linked=(p.userData.linkedOpeningPanels as THREE.Group[]|undefined)??[p];for(const node of linked){const motion=node.userData.openingMotion as OpeningMotion;motion.open=open;node.position.fromArray(motion.closed);node.rotation.set(0,0,0);const v=open?motion.travel:0;if(motion.kind==="slide-x")node.position.x+=v;else if(motion.kind==="slide-y")node.position.y+=v;else if(motion.kind==="hinge-x")node.rotation.x=v;else node.rotation.y=v;node.updateMatrixWorld(true);}return true;}return false;
+}
+export function createOpeningStyle(spec: OpeningStyle, width: number, height: number, finishColor?: number,glassFinish:ArchitecturalGlazing="clear") {
   const group = new THREE.Group();
-  const material = new THREE.MeshStandardMaterial({ color: finishColor ?? spec.color, roughness: 0.62 });
-  const glass = new THREE.MeshStandardMaterial({ color: 0xaecddc, metalness: 0.14, roughness: 0.24,
-    transparent: true, opacity: 0.34, depthWrite: false, side: THREE.DoubleSide });
+  const material = new THREE.MeshStandardMaterial({ color: finishColor ?? spec.color, roughness: 0.38, metalness: .32 });
+  const glass = createArchitecturalGlass(glassFinish);
   const bar = Math.min(0.044, width * 0.075, height * 0.075);
   function box(w: number, h: number, d: number, x: number, y: number, z: number, surface = material) {
     const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), surface);
     part.position.set(x, y, z);
+    part.receiveShadow=true;part.castShadow=!surface.transparent;
     group.add(part);
     return part;
   }
   if (spec.type === "covering") {
     glass.dispose();
-    const depth = 0.10;
-    const w = width + 0.14, h = height + 0.12;
-    box(w + 0.05, 0.025, 0.035, 0, h + 0.01, depth);
-    if (spec.style === "curtain" || spec.style === "sheer") {
-      material.transparent = spec.style === "sheer";
-      material.opacity = spec.style === "sheer" ? 0.49 : 1;
-      material.depthWrite = !material.transparent;
-      for (let index = 0; index < 22; index++) {
-        const mesh = box(w / 22 * 1.22, h, 0.022, -w / 2 + (index + 0.5) * w / 22,
-          h / 2, depth + 0.02 * Math.cos(index * Math.PI / 2));
-        mesh.rotation.y = 0.24 * Math.sin(index * Math.PI / 2);
-      }
-    } else if (spec.style === "vertical") {
-      for (let index = 0; index < 14; index++)
-        box(w / 14 * 0.8, h, 0.01, -w / 2 + (index + 0.5) * w / 14, h / 2, depth);
-    } else if (spec.style === "roller") {
-      box(w, h * 0.84, 0.014, 0, h * 0.58, depth);
-    } else {
-      const slats = spec.style === "roman" ? 6 : spec.style === "shutter" ? 10 : 18;
-      for (let index = 0; index < slats; index++) {
-        const mesh = box(w, (h / slats) * 0.83, 0.018, 0, (index + 0.5) * h / slats, depth);
-        mesh.rotation.x = spec.style === "venetian" ? -0.42 : 0;
-      }
-    }
-    return group;
+    material.dispose();
+    return createWindowTreatment(finishColor===undefined?spec:{...spec,color:finishColor},width,height);
   }
   box(width, bar, 0.062, 0, bar / 2, 0);
   box(width, bar, 0.062, 0, height - bar / 2, 0);
   box(bar, height, 0.062, -(width - bar) / 2, height / 2, 0);
   box(bar, height, 0.062, (width - bar) / 2, height / 2, 0);
+  const inner = width - bar * 2, clearHeight=height-bar*2;
+  const gasket=new THREE.MeshStandardMaterial({color:0x343837,roughness:.84});
+  const seal=Math.min(.006,bar*.2);
+  for(const x of [-inner/2,inner/2])box(seal,clearHeight,.019,x,height/2,.032,gasket).name="Glazing seal";
+  for(const y of [bar,height-bar])box(inner,seal,.019,0,y,.032,gasket).name="Glazing seal";
+  if(spec.style==="louvre"){
+    const count=Math.max(3,Math.min(24,Math.ceil(clearHeight/.15))),pitch=clearHeight/count;
+    const slats:THREE.Group[]=[];
+    for(let i=0;i<count;i++){const y=bar+(i+.5)*pitch,first=group.children.length;box(inner,pitch*.97,.012,0,y,0,glass);slats.push(markOpeningPanel(group,first,new THREE.Vector3(0,y,0),"hinge-x",Math.PI/3));}
+    for(const slat of slats)slat.userData.linkedOpeningPanels=slats;
+    return group;
+  }
+  if(spec.style==="double-hung"){
+    const h=clearHeight/2;
+    for(let i=0;i<2;i++){const y=bar+(i+.5)*h,z=i*.025,first=group.children.length;box(inner,h-.004,.012,0,y,z,glass);box(inner,bar,.036,0,y+(i===0?h/2-bar/2:-h/2+bar/2),z);markOpeningPanel(group,first,new THREE.Vector3(0,y,z),"slide-y",(i===0?1:-1)*(h-bar));}
+    return group;
+  }
   const panels = spec.style === "wide-stacker" || spec.style === "bifold" ? 4 :
     spec.style === "stacker" ? 3 :
     ["slider", "lift-slide", "casement", "bypass"].includes(spec.style) ? 2 : 1;
-  const inner = width - bar * 2;
-  const panelWidth = inner / panels;
-  const opaque = ["cavity", "barn", "bypass"].includes(spec.style);
-  if (opaque) glass.dispose();
-  for (let index = 0; index < panels; index++) {
-    const x = -inner / 2 + (index + 0.5) * panelWidth;
-    const track = spec.type === "door" && index % 2 ? 0.023 : 0;
-    box(panelWidth, height - bar * 2, opaque ? 0.044 : 0.012, x, height / 2, track, opaque ? material : glass);
-    if (index) box(bar, height - bar * 2, 0.046, x - panelWidth / 2, height / 2, track);
-    if (spec.type === "door") box(bar * 0.38, height * 0.11, 0.046, x + panelWidth * 0.35, height * 0.45, track + 0.03);
+  const panelWidth=inner/panels,opaque=["cavity","barn","bypass"].includes(spec.style);
+  if(opaque)glass.dispose();
+  const movers:THREE.Group[]=[];
+  for(let index=0;index<panels;index++){
+    const first=group.children.length,x=-inner/2+(index+.5)*panelWidth;
+    const sliding=["slider","lift-slide","stacker","wide-stacker","bypass"].includes(spec.style);
+    const track=sliding?index*.028:0;
+    box(panelWidth-.003,clearHeight,opaque?.044:.012,x,height/2,track,opaque?material:glass);
+    if(!opaque){const rail=Math.min(bar*.65,panelWidth*.12);for(const sign of [-1,1]){box(rail,clearHeight,.028,x+sign*(panelWidth-rail)/2,height/2,track).name="Sash stile";box(panelWidth-2*rail,rail,.028,x,height/2+sign*(clearHeight-rail)/2,track).name="Sash rail";}}
+    else if(index)box(bar,clearHeight,.046,x-panelWidth/2,height/2,track);
+    if(spec.type==="door")box(bar*.38,height*.11,.046,x+panelWidth*.35,height*.45,track+.03);
+    if(sliding&&index<panels-1)movers.push(markOpeningPanel(group,first,new THREE.Vector3(x,0,track),"slide-x",(panels-1-index)*panelWidth));
+    else if(spec.style==="barn"||spec.style==="cavity")markOpeningPanel(group,first,new THREE.Vector3(x,0,track),"slide-x",panelWidth+.01);
+    else if(spec.style==="casement")markOpeningPanel(group,first,new THREE.Vector3(x+(index===0?-1:1)*panelWidth/2,0,track),"hinge-y",(index===0?-1:1)*Math.PI*.48);
+    else if(spec.style==="bifold")movers.push(markOpeningPanel(group,first,new THREE.Vector3(x-panelWidth/2,0,track),"hinge-y",(index%2===0?-1:1)*Math.PI*.48));
+    else if(spec.style==="awning")markOpeningPanel(group,first,new THREE.Vector3(x,height-bar,track),"hinge-x",Math.PI/5);
   }
-  if (spec.style === "double-hung" || spec.style === "awning")
-    box(inner, bar, 0.052, 0, height * (spec.style === "awning" ? 0.66 : 0.50), 0.015);
-  if (spec.style === "louvre") for (let i = 1; i < 8; i++)
-    box(inner, bar / 4, 0.075, 0, height * i / 8, 0.02).rotation.x = -0.24;
+  if(spec.style==="stacker"||spec.style==="wide-stacker")for(const mover of movers)mover.userData.linkedOpeningPanels=movers;
+  if(spec.style==="bifold"&&movers.length===4){
+    for(let i=0;i<4;i+=2){const a=movers[i],b=movers[i+1];a.updateMatrixWorld(true);a.attach(b);b.userData.openingMotion.closed=b.position.toArray();b.userData.openingMotion.travel=Math.PI*.96;a.userData.linkedOpeningPanels=[a,b];b.userData.linkedOpeningPanels=[a,b];}
+  }
   if (spec.style === "barn") box(width, bar / 2, 0.06, 0, height + 0.05, 0.045);
   return group;
 }

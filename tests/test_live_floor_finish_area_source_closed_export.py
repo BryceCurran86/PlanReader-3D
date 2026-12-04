@@ -894,6 +894,8 @@ def _finished_wall(wall_id):
         canonical_wall_id=wall_id,
         role="internal_finished_wall_face",
         physical_identity_resolved=True,
+        document_id="doc-1", revision_id="rev-1", source_sha256="a" * 64,
+        snapshot_id="snap-1", page_id="1",
     )
 
 
@@ -908,6 +910,11 @@ def test_unverified_floor_wall_keeps_independent_signed_finish(wall_role, identi
         second_occurrence="occ-2", second_observation="ev-occ-2",
     )
     valid, unverified = claim.floor_finish_quantity_evidence
+    claim = replace(claim, canonical_floors=tuple(
+        replace(floor, bounding_wall_ids=(f"wall-{index}",),
+                canonical_bounding_wall_ids=(f"wall-{index}",))
+        for index, floor in enumerate(claim.canonical_floors, 1)
+    ))
     rooms = _finish_rooms(claim.canonical_floors)
     if wall_role is None:
         rooms = (rooms[0], replace(
@@ -1001,7 +1008,11 @@ def test_live_floor_finish_owner_failure_preserves_unrelated_signed_and_customer
         second_occurrence="occ-2", second_observation="ev-occ-2",
     )
     known, affected = claim.floor_finish_quantity_evidence
-    floors = claim.canonical_floors
+    floors = tuple(
+        replace(floor, bounding_wall_ids=(f"wall-{index}",),
+                canonical_bounding_wall_ids=(f"wall-{index}",))
+        for index, floor in enumerate(claim.canonical_floors, 1)
+    )
     rooms = _finish_rooms(floors)
     walls = {key: _finished_wall(key) for key in ("wall-1", "wall-2")}
     clean = replace(

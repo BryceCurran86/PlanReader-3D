@@ -347,7 +347,38 @@ def test_legacy_role_commands_and_reports_do_not_activate_native_audit(tmp_path,
     )
     assert "native_source_input_coverage_verified" not in result
     assert all("native_source_input_coverage" not in row for row in result["roles"])
-    assert len(calls) == 2 and all(command[2] == "tools.run_source_closed_project_handoff" for command in calls)
+    assert len(calls) == 2 and all(command[3] == "tools.run_source_closed_project_handoff" for command in calls)
+
+
+def test_source_role_subprocesses_leave_pinned_app_tree_cache_free(tmp_path, monkeypatch):
+    import os
+    import subprocess
+
+    project, root, _docs = _fake_sources(tmp_path, monkeypatch)
+    app = tmp_path / "app"
+    tools = app / "tools"
+    tools.mkdir(parents=True)
+    (tools / "__init__.py").write_text("")
+    (tools / "run_source_closed_project_handoff.py").write_text("import bytecode_probe\n")
+    (app / "bytecode_probe.py").write_text("value = 1\n")
+    env = dict(os.environ)
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+    env.pop("PYTHONPYCACHEPREFIX", None)
+    env["PYTHONPATH"] = str(app)
+    calls = []
+
+    def run(command, _cwd, _log_path, **_kwargs):
+        subprocess.run(command, cwd=app, env=env, check=True, timeout=30)
+        calls.append(command)
+        return 0, "COMPLETED", {}
+
+    monkeypatch.setattr(module, "run_logged", run)
+    module.produce_all_source_roles(
+        project_id=project, source_dir=root, output_dir=tmp_path / "output",
+    )
+    assert len(calls) == 2
+    assert list(app.rglob("__pycache__")) == []
+    assert list(app.rglob("*.pyc")) == []
 
 
 @pytest.mark.parametrize("flag", (0, 1, "true", None, [], {}))
@@ -943,3 +974,125 @@ def test_cli_forwards_only_explicit_abstention_receipts(tmp_path, monkeypatch, c
     else:
         assert "source_role_abstention_receipts" not in called[0]
         assert "source_role_abstentions" not in console
+
+
+def test_viewport_identity_links_forwarded_to_original_generic_roles(tmp_path, monkeypatch):
+    project, root, _docs = _fake_sources(tmp_path, monkeypatch)
+    calls = []
+    def fake_runner(command, *args, **kwargs):
+        calls.append(command)
+        return 1, "failed", {}
+    monkeypatch.setattr(module, "run_logged", fake_runner)
+    result = module.produce_all_source_roles(
+        project_id=project, source_dir=root, output_dir=tmp_path / "replay",
+        viewport_wall_identity_links=True,
+    )
+    assert len(calls) == 2
+    assert all("--viewport-wall-identity-links" in command for command in calls)
+    assert result["requested_source_controls"]["viewport_wall_identity_links"] is True
+    assert all(row["source_controls"]["forwarded"]["viewport_wall_identity_links"] is True
+               for row in result["roles"])
+    assert result["status"] == "SOURCE_ROLES_INCOMPLETE"
+
+
+def test_viewport_identity_links_requires_explicit_boolean(tmp_path):
+    with pytest.raises(ValueError, match="viewport_wall_identity_links"):
+        module.produce_all_source_roles(
+            project_id=module.PROJECTS[0], source_dir=tmp_path,
+            output_dir=tmp_path / "not-created", viewport_wall_identity_links=1,
+        )
+    assert not (tmp_path / "not-created").exists()
+
+
+def test_role_checkpoint_restart_preserves_exact_seal_and_customer_rows(tmp_path, monkeypatch):
+    project, root, docs = _fake_sources(tmp_path, monkeypatch)
+    run = _role_runner(project, docs, root)
+    calls = []
+    def record(command, *args, **kwargs):
+        calls.append(Path(command[command.index("--pdf") + 1]).name)
+        return run(command, *args, **kwargs)
+    monkeypatch.setattr(module, "run_logged", record)
+    kwargs = dict(project_id=project, source_dir=root, checkpoint_app_identity="pinned-app",
+                  record_native_source_input_coverage=True, source_role_abstention_receipts=True)
+    first = tmp_path / "first"
+    partial = module.produce_all_source_roles(**kwargs, output_dir=first, source_role_index=1)
+    assert calls == [docs[0]["name"]]
+    assert not partial["source_role_coverage_verified"] and not partial["benchmark_score_granted"]
+    assert not (first / "ALL_SOURCE_ROLES.sealed.json").exists()
+    assert (first / "source_role_01" / "ROLE_CHECKPOINT.json").is_file()
+    second = tmp_path / "second"
+    calls.clear()
+    complete = module.produce_all_source_roles(**kwargs, output_dir=second, role_resume_from=(first,))
+    assert calls == [docs[1]["name"]]
+    assert complete["customer_bijection_verified"]
+    assert all((second / f"source_role_{i:02d}" / "ROLE_CHECKPOINT.json").is_file() for i in (1, 2))
+    assert (first / "source_role_01" / "verified_customer_rows.json").read_bytes() == (second / "source_role_01" / "verified_customer_rows.json").read_bytes()
+    third = tmp_path / "third"
+    calls.clear()
+    module.produce_all_source_roles(**kwargs, output_dir=third, role_resume_from=(second,))
+    assert calls == []
+    for filename in ("ALL_SOURCE_ROLES.sealed.json", "ALL_SOURCE_ROLES.customer_rows.json"):
+        assert (second / filename).read_bytes() == (third / filename).read_bytes()
+    cold = tmp_path / "cold"
+    module.produce_all_source_roles(**kwargs, output_dir=cold)
+    for filename in ("ALL_SOURCE_ROLES.sealed.json", "ALL_SOURCE_ROLES.customer_rows.json"):
+        assert (cold / filename).read_bytes() == (third / filename).read_bytes()
+
+
+@pytest.mark.parametrize("mutation", ("app", "control", "artifact", "duplicate", "symlink", "native"))
+def test_role_checkpoint_rejects_changed_context_and_evidence(tmp_path, monkeypatch, mutation):
+    project, root, docs = _fake_sources(tmp_path, monkeypatch)
+    monkeypatch.setattr(module, "run_logged", _role_runner(project, docs, root))
+    kwargs = dict(project_id=project, source_dir=root, checkpoint_app_identity="pinned-app",
+                  record_native_source_input_coverage=True, source_role_abstention_receipts=True)
+    first = tmp_path / "first"
+    module.produce_all_source_roles(**kwargs, output_dir=first, source_role_index=1)
+    monkeypatch.setattr(module, "run_logged", lambda *a, **k: pytest.fail("invalid checkpoint must not execute"))
+    roots = (first,)
+    role = first / "source_role_01"
+    if mutation == "app":
+        kwargs["checkpoint_app_identity"] = "another-app"
+    elif mutation == "control":
+        kwargs["source_native_finish_text_shadow"] = True
+    elif mutation == "artifact":
+        (role / "verified_customer_rows.json").write_text("[]")
+    elif mutation == "duplicate":
+        roots = (first, first)
+    elif mutation == "symlink":
+        path = role / "verified_customer_rows.json"
+        other = tmp_path / "same-bytes.json"
+        path.rename(other)
+        try:
+            path.symlink_to(other)
+        except OSError:
+            pytest.skip("symlink unavailable")
+    elif mutation == "native":
+        path = role / "ROLE_CHECKPOINT.json"
+        payload = json.loads(path.read_text())
+        payload["native_input"]["fingerprint"] = "wrong"
+        path.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="checkpoint"):
+        module.produce_all_source_roles(**kwargs, output_dir=tmp_path / "retry", role_resume_from=roots)
+
+
+def test_interrupted_role_is_not_checkpointed(tmp_path, monkeypatch):
+    project, root, docs = _fake_sources(tmp_path, monkeypatch)
+    kwargs = dict(project_id=project, source_dir=root, checkpoint_app_identity="pinned-app",
+                  record_native_source_input_coverage=True, source_role_abstention_receipts=True)
+    run = _role_runner(project, docs, root)
+    def interrupted(command, *args, **kw):
+        if Path(command[command.index("--pdf") + 1]).name == docs[1]["name"]:
+            raise KeyboardInterrupt()
+        return run(command, *args, **kw)
+    monkeypatch.setattr(module, "run_logged", interrupted)
+    first = tmp_path / "interrupted"
+    with pytest.raises(KeyboardInterrupt):
+        module.produce_all_source_roles(**kwargs, output_dir=first)
+    assert (first / "source_role_01" / "ROLE_CHECKPOINT.json").is_file()
+    assert not (first / "source_role_02" / "ROLE_CHECKPOINT.json").exists()
+    def resume(command, *args, **kw):
+        assert Path(command[command.index("--pdf") + 1]).name == docs[1]["name"]
+        return run(command, *args, **kw)
+    monkeypatch.setattr(module, "run_logged", resume)
+    result = module.produce_all_source_roles(**kwargs, output_dir=tmp_path / "retry", role_resume_from=(first,))
+    assert result["customer_bijection_verified"]

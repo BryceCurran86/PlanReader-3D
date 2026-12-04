@@ -11,10 +11,14 @@ Authority is fail-closed:
 """
 from __future__ import annotations
 
-import math
 import hashlib
-from collections.abc import Mapping, Sequence
+import math
+import threading
+from collections import OrderedDict
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
+from operator import is_
 from types import MappingProxyType
 from typing import Any
 
@@ -518,6 +522,64 @@ def _source_owned_description(
     return " ".join(value[0] for _observation_id, value in line)
 
 
+_SCHEDULE_RAWDICT_BLOCKS_CACHE_MAX_PAGES = 8
+_SCHEDULE_RAWDICT_BLOCKS_CACHE_LOCK = threading.Lock()
+_SCHEDULE_RAWDICT_BLOCKS_CACHE: OrderedDict[tuple[str, str, int], tuple[dict, ...]] = OrderedDict()
+
+
+def _schedule_source_bytes_verified(store: Any, revision_id: str, expected_sha256: str) -> bytes | None:
+    source_by_revision = getattr(store, "source_bytes_by_revision", None) or {}
+    payload = source_by_revision.get(revision_id)
+    if type(payload) is not bytes:
+        return None
+    match_fn = getattr(store, "source_bytes_match_revision", None)
+    if callable(match_fn):
+        if not match_fn(revision_id, payload, expected_sha256):
+            return None
+        return payload
+    if hashlib.sha256(payload).hexdigest() != expected_sha256:
+        return None
+    return payload
+
+
+def _schedule_rawdict_blocks_cached(
+    payload: bytes,
+    *,
+    revision_id: str,
+    source_sha256: str,
+    page_number: int,
+    store: Any = None,
+) -> tuple[dict, ...] | None:
+    import fitz
+
+    if type(payload) is not bytes:
+        return None
+    # Preserve source-bytes integrity BEFORE any cache hit, even for direct callers.
+    match_fn = getattr(store, "source_bytes_match_revision", None) if store is not None else None
+    if callable(match_fn):
+        if not match_fn(revision_id, payload, source_sha256):
+            return None
+    elif hashlib.sha256(payload).hexdigest() != str(source_sha256):
+        return None
+
+    key = (str(revision_id), str(source_sha256), int(page_number))
+    with _SCHEDULE_RAWDICT_BLOCKS_CACHE_LOCK:
+        cached = _SCHEDULE_RAWDICT_BLOCKS_CACHE.get(key)
+        if cached is not None:
+            _SCHEDULE_RAWDICT_BLOCKS_CACHE.move_to_end(key)
+            return cached
+    with fitz.open(stream=payload, filetype="pdf") as document:
+        if page_number < 1 or page_number > len(document):
+            return None
+        blocks = tuple(document[page_number - 1].get_text("rawdict", flags=fitz.TEXTFLAGS_WORDS)["blocks"])
+    with _SCHEDULE_RAWDICT_BLOCKS_CACHE_LOCK:
+        _SCHEDULE_RAWDICT_BLOCKS_CACHE[key] = blocks
+        _SCHEDULE_RAWDICT_BLOCKS_CACHE.move_to_end(key)
+        while len(_SCHEDULE_RAWDICT_BLOCKS_CACHE) > _SCHEDULE_RAWDICT_BLOCKS_CACHE_MAX_PAGES:
+            _SCHEDULE_RAWDICT_BLOCKS_CACHE.popitem(last=False)
+    return blocks
+
+
 def _source_owned_page_rotation_matrices(
     producer: SourceVisibilityProducer,
     published,
@@ -532,11 +594,10 @@ def _source_owned_page_rotation_matrices(
     import fitz
 
     store = getattr(getattr(producer, "_producer", None), "_store", None)
-    source_by_revision = getattr(store, "source_bytes_by_revision", None) or {}
-    payload = source_by_revision.get(published.revision.revision_id)
-    if (type(payload) is not bytes
-            or hashlib.sha256(payload).hexdigest()
-                != published.revision.source_sha256):
+    payload = _schedule_source_bytes_verified(
+        store, published.revision.revision_id, published.revision.source_sha256
+    )
+    if payload is None:
         return None
     wanted: dict[str, int] = {}
     decoded = {int(value) for value in published.coverage.decoded_pages}
@@ -599,42 +660,45 @@ def _source_owned_schedule_native_text_orientation(
     if any(len(values)!=1 for values in header_values.values()):
         return None
     store = getattr(getattr(producer,"_producer",None),"_store",None)
-    payload = getattr(store,"source_bytes_by_revision",{}).get(
-        published.revision.revision_id)
-    if (type(payload) is not bytes
-            or hashlib.sha256(payload).hexdigest()
-                != published.revision.source_sha256):
+    payload = _schedule_source_bytes_verified(
+        store, published.revision.revision_id, published.revision.source_sha256
+    )
+    if payload is None:
         return None
     try:
-        with fitz.open(stream=payload,filetype="pdf") as document:
-            page_number=int(page_id)
-            if page_number<1 or page_number>len(document):
+        page_number = int(page_id)
+        blocks = _schedule_rawdict_blocks_cached(
+            payload,
+            revision_id=published.revision.revision_id,
+            source_sha256=published.revision.source_sha256,
+            page_number=page_number,
+            store=store,
+        )
+        if blocks is None:
+            return None
+        orientations=[]
+        for entries in header_values.values():
+            block_no,line_no=entries[0]
+            block=blocks[block_no]
+            if block.get("type")!=0:
                 return None
-            blocks = document[page_number-1].get_text(
-                "rawdict",flags=fitz.TEXTFLAGS_WORDS)["blocks"]
-            orientations=[]
-            for entries in header_values.values():
-                block_no,line_no=entries[0]
-                block=blocks[block_no]
-                if block.get("type")!=0:
-                    return None
-                direction=block["lines"][line_no]["dir"]
-                dx,dy=float(direction[0]),float(direction[1])
-                if not all(math.isfinite(n) for n in (dx,dy)):
-                    return None
-                # Preserve the source's discrete orthogonal CAD direction
-                # without inventing an angle or allowing near-axis bending.
-                if abs(dx-1.0)<=1e-5 and abs(dy)<=1e-5:
-                    axis=(1.0,0.0)
-                elif abs(dx+1.0)<=1e-5 and abs(dy)<=1e-5:
-                    axis=(-1.0,0.0)
-                elif abs(dy-1.0)<=1e-5 and abs(dx)<=1e-5:
-                    axis=(0.0,1.0)
-                elif abs(dy+1.0)<=1e-5 and abs(dx)<=1e-5:
-                    axis=(0.0,-1.0)
-                else:
-                    return None
-                orientations.append(axis)
+            direction=block["lines"][line_no]["dir"]
+            dx,dy=float(direction[0]),float(direction[1])
+            if not all(math.isfinite(n) for n in (dx,dy)):
+                return None
+            # Preserve the source's discrete orthogonal CAD direction
+            # without inventing an angle or allowing near-axis bending.
+            if abs(dx-1.0)<=1e-5 and abs(dy)<=1e-5:
+                axis=(1.0,0.0)
+            elif abs(dx+1.0)<=1e-5 and abs(dy)<=1e-5:
+                axis=(-1.0,0.0)
+            elif abs(dy-1.0)<=1e-5 and abs(dx)<=1e-5:
+                axis=(0.0,1.0)
+            elif abs(dy+1.0)<=1e-5 and abs(dx)<=1e-5:
+                axis=(0.0,-1.0)
+            else:
+                return None
+            orientations.append(axis)
     except (ValueError,RuntimeError,IndexError,KeyError,TypeError):
         return None
     if len(set(orientations))!=1:
@@ -904,6 +968,49 @@ def _schedule_entries_for_page(
     return result
 
 
+def _read_trusted_text(text_integrity, published, opening):
+    """Every trusted text observation of the opening's snapshot, by page, and the native word addresses."""
+    trusted_by_page: dict[str, list[tuple[str, str, tuple[float, ...]]]] = {}
+    native_words: dict[str, tuple[str, str, int, int, int]] = {}
+    native_census_authenticated = bool(published.text_observation_ids)
+    for observation_id in published.text_observation_ids:
+        text_result = text_integrity.resolve_text(
+            ObservationSelector(
+                document_id=opening.document_id,
+                revision_id=opening.revision_id,
+                source_sha256=opening.source_sha256,
+                snapshot_id=opening.snapshot_id,
+                observation_id=observation_id,
+            )
+        )
+        if (
+            text_result.status is not EvidenceResolutionStatus.CORROBORATED
+            or text_result.trusted_text is None
+            or text_result.receipt is None
+        ):
+            native_census_authenticated = False
+            continue
+        receipt = text_result.receipt
+        if all(
+            isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            for value in (receipt.block_no, receipt.line_no, receipt.word_no)
+        ):
+            native_words[observation_id] = (
+                text_result.trusted_text, receipt.page_id,
+                receipt.block_no, receipt.line_no, receipt.word_no,
+            )
+        else:
+            native_census_authenticated = False
+        trusted_by_page.setdefault(receipt.page_id, []).append(
+            (
+                observation_id,
+                text_result.trusted_text,
+                tuple(float(value) for value in receipt.geometry),
+            )
+        )
+    return trusted_by_page, native_words, native_census_authenticated
+
+
 class ScheduleOpeningInstanceBindingAuthority:
     def __init__(
         self,
@@ -959,6 +1066,7 @@ class ScheduleOpeningInstanceBindingProducer:
         self._source_visibility_producer = source_visibility_producer
         self._rotated_native_schedule_shadow = rotated_native_schedule_shadow
         self._results: dict[_RecordKey, ScheduleOpeningInstanceBindingResult] = {}
+        self._text_reuse: dict | None = None
 
     @classmethod
     def from_source_visibility_producer(
@@ -972,6 +1080,36 @@ class ScheduleOpeningInstanceBindingProducer:
             rotated_native_schedule_shadow=rotated_native_schedule_shadow,
             _seal=_BINDING_PRODUCER_SEAL,
         )
+
+    @contextmanager
+    def reusing_page_text(self) -> Iterator["ScheduleOpeningInstanceBindingProducer"]:
+        """Within this block, publish_scope reads a snapshot's trusted text once for all the openings it publishes.
+
+        For a loop that publishes many openings with nothing else running between them. Before each reuse the snapshot and every
+        text receipt must be the same objects as when the text was read, otherwise it is read again. Outside the block, and for
+        direct calls, nothing changes.
+        """
+        if self._text_reuse is not None:
+            yield self
+            return
+        self._text_reuse = {}
+        try:
+            yield self
+        finally:
+            self._text_reuse = None
+
+    def _trusted_text(self, text_integrity, published, opening):
+        if self._text_reuse is None:
+            return _read_trusted_text(text_integrity, published, opening)
+        key = (opening.document_id, opening.revision_id, opening.source_sha256, opening.snapshot_id)
+        receipts = text_integrity.receipt_objects(opening.snapshot_id, published.text_observation_ids)
+        kept = self._text_reuse.get(key)
+        if kept is not None and kept[0] is published and len(kept[1]) == len(receipts) and all(map(is_, kept[1], receipts)):
+            return kept[2]
+        text = _read_trusted_text(text_integrity, published, opening)
+        # The receipts are the ones seen before reading, so a change during the read forces a re-read next time.
+        self._text_reuse[key] = (published, receipts, text)
+        return text
 
     def publish_scope(
         self,
@@ -1058,44 +1196,9 @@ class ScheduleOpeningInstanceBindingProducer:
                 ),
             )
 
-        trusted_by_page: dict[str, list[tuple[str, str, tuple[float, ...]]]] = {}
-        native_words: dict[str, tuple[str, str, int, int, int]] = {}
-        native_census_authenticated = bool(published.text_observation_ids)
-        for observation_id in published.text_observation_ids:
-            text_result = text_integrity.resolve_text(
-                ObservationSelector(
-                    document_id=opening.document_id,
-                    revision_id=opening.revision_id,
-                    source_sha256=opening.source_sha256,
-                    snapshot_id=opening.snapshot_id,
-                    observation_id=observation_id,
-                )
-            )
-            if (
-                text_result.status is not EvidenceResolutionStatus.CORROBORATED
-                or text_result.trusted_text is None
-                or text_result.receipt is None
-            ):
-                native_census_authenticated = False
-                continue
-            receipt = text_result.receipt
-            if all(
-                isinstance(value, int) and not isinstance(value, bool) and value >= 0
-                for value in (receipt.block_no, receipt.line_no, receipt.word_no)
-            ):
-                native_words[observation_id] = (
-                    text_result.trusted_text, receipt.page_id,
-                    receipt.block_no, receipt.line_no, receipt.word_no,
-                )
-            else:
-                native_census_authenticated = False
-            trusted_by_page.setdefault(receipt.page_id, []).append(
-                (
-                    observation_id,
-                    text_result.trusted_text,
-                    tuple(float(value) for value in receipt.geometry),
-                )
-            )
+        trusted_by_page, native_words, native_census_authenticated = self._trusted_text(
+            text_integrity, published, opening,
+        )
 
         contained_tag_candidates: list[tuple[str, str, BBox, str]] = []
         for observation_id, text, geometry in trusted_by_page.get(opening.page_id, []):

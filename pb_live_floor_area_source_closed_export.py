@@ -112,6 +112,64 @@ def _same_original_floor_room_ring(
     )
 
 
+def _plain_floor_trace_evidence(claim, floor, quantity):
+    """Keep independent finish bindings out of the original area receipt.
+
+    A canonical floor may accumulate material definitions and occurrences when
+    the independent finish producer enriches it. These receipts do not measure
+    its plain area. Exclude only exact material IDs carried by one same-floor,
+    same-source finish quantity, and never remove an upstream area receipt or
+    the owning source face. Unknown or contested associations remain untouched.
+    """
+    material_prefixes = (
+        "source_material_definition_evidence_",
+        "source_material_occurrence_evidence_",
+    )
+    def material_id(value):
+        return any(value.startswith(prefix) and len(value) == len(prefix) + 32
+                   and all(c in "0123456789abcdef" for c in value[len(prefix):])
+                   for prefix in material_prefixes)
+
+    candidates = []
+    for finish in claim.floor_finish_quantity_evidence:
+        if type(finish) is not QuantityEvidence or finish.family != "floor_finish_area":
+            continue
+        if tuple(finish.input_entity_ids) != (floor.canonical_floor_id,):
+            continue
+        candidates.append(finish)
+    if len(candidates) != 1:
+        return tuple(floor.evidence_ids)
+    finish = candidates[0]
+    meta = finish.metadata
+    if not isinstance(meta, Mapping) or finish.abstained or finish.blocking_reasons:
+        return tuple(floor.evidence_ids)
+    # Do not use a foreign finish receipt to classify an area evidence ID.
+    expected = {
+        "canonical_floor_id": floor.canonical_floor_id,
+        "physical_floor_surface_id": floor.physical_floor_surface_id,
+        "source_room_face_record_id": floor.source_room_face_record_id,
+        "source_sha256": floor.source_sha256,
+        "revision_id": floor.revision_id,
+        "viewport_id": floor.viewport_id,
+    }
+    if any(type(value) is not str or not value or meta.get(key) != value
+           for key, value in expected.items()):
+        return tuple(floor.evidence_ids)
+    raw_page = meta.get("page_no")
+    if not ((type(raw_page) is str and raw_page == floor.page_id)
+            or (type(raw_page) is int and raw_page > 0 and str(raw_page) == floor.page_id)):
+        return tuple(floor.evidence_ids)
+    receipts = finish.evidence_ids
+    if (not isinstance(receipts, (tuple, list)) or not receipts
+            or any(type(value) is not str or not value or value != value.strip()
+                   for value in receipts)
+            or len(set(receipts)) != len(receipts)):
+        return tuple(floor.evidence_ids)
+    area_receipts = set(quantity.evidence_ids) | {floor.source_room_face_record_id}
+    finish_only = {value for value in receipts if material_id(value)} - area_receipts
+    return tuple(value for value in floor.evidence_ids if value not in finish_only)
+
+
 def build_live_floor_area_source_traces(
     claim: LivePhysicalNetWallClaim,
     *,
@@ -270,7 +328,7 @@ def build_live_floor_area_source_traces(
                 raise SourceClosedRunConflictError(
                     f"floor source evidence receipts are incomplete: {quantity.quantity_id}"
                 )
-        evidence_ids = tuple(floor.evidence_ids)
+        evidence_ids = _plain_floor_trace_evidence(claim, floor, quantity)
         if not set(quantity.evidence_ids).issubset(set(evidence_ids)):
             raise SourceClosedRunConflictError(
                 f"floor source trace does not cover quantity evidence: {quantity.quantity_id}"

@@ -67,7 +67,6 @@ def _face_polygon_area_m2_from_figured_pair(
     points = tuple((float(point[0]), float(point[1])) for point in polygon_pdf_pts)
     if len(points) < 3:
         return None
-    area_pt2 = _polygon_area(points)
     width_pt = abs(
         float(horizontal.endpoints_pt[0][0]) - float(horizontal.endpoints_pt[1][0])  # type: ignore[attr-defined]
     )
@@ -76,6 +75,15 @@ def _face_polygon_area_m2_from_figured_pair(
     )
     width_mm = float(horizontal.value_mm)  # type: ignore[attr-defined]
     height_mm = float(vertical.value_mm)  # type: ignore[attr-defined]
+    return _figured_face_area_kernel(points, width_pt, height_pt, width_mm, height_mm)
+
+
+from pb_owner_native_page_checkpoint import checkpoint_geometry
+
+
+@checkpoint_geometry("figured-area")
+def _figured_face_area_kernel(points, width_pt, height_pt, width_mm, height_mm):
+    area_pt2 = _polygon_area(points)
     if (
         not math.isfinite(area_pt2)
         or area_pt2 <= 0.0

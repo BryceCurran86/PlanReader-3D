@@ -34,6 +34,10 @@ if TYPE_CHECKING:
     from pb_live_external_physical_net_wall_publication import LiveCanonicalWallObject
 
 
+if TYPE_CHECKING:
+    from pb_live_external_physical_net_wall_publication import LiveCanonicalWallObject
+
+
 LIVE_CANONICAL_FLOOR_SURFACE_SCHEMA_VERSION = "1.1.0"
 LIVE_CANONICAL_FLOOR_SURFACE_RESOLVED = (
     "live_canonical_floor_surface_projection_resolved"
@@ -229,8 +233,14 @@ def ambiguous_canonical_wall_owner_ids(
                 for left, right in zip(prior, witness)
             ):
                 conflicts.add(wall_id)
-            if prior is None:
-                seen[wall_id] = witness
+            # Accumulate every independently supplied nonempty witness.
+            # If the first producer omitted an identity, comparing all later
+            # producers only with that first empty witness hides conflicts.
+            # Retain the first nonempty value per field; a later disagreement
+            # is still a conflict, regardless of producer order.
+            seen[wall_id] = witness if prior is None else tuple(
+                left or right for left, right in zip(prior, witness)
+            )
     return frozenset(conflicts)
 
 

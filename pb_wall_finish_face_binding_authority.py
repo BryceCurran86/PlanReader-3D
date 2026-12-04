@@ -11,6 +11,7 @@ complete coverage.
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 import hashlib
@@ -203,7 +204,7 @@ def _normalise_text(value: str) -> str:
 
 def _finish_semantics(text: str) -> tuple[_Semantic, ...]:
     text = _normalise_text(text)
-    if "wall" not in text or "finish" not in text:
+    if "wall" not in text or ("finish" not in text and "lining" not in text):
         return ()
     if "externally" in text and "key" in text:
         return (_Semantic("external_key_pointing", "key_pointing", "externally"),)
@@ -212,6 +213,25 @@ def _finish_semantics(text: str) -> tuple[_Semantic, ...]:
             _Semantic("internal_plaster", "plaster", "internally"),
             _Semantic("internal_paint", "paint", "internally"),
         )
+    # Narrow additional source vocabulary: an explicit side, wall finish/lining
+    # and material are required. A bare tile/cladding note does not establish
+    # which physical face is meant; a local note does not establish its extent.
+    match = re.fullmatch(
+        r"(internal|external) wall (?:finish|lining)\s*[:=]\s*"
+        r"(plasterboard|plaster|paint|(?:ceramic |porcelain )?tiles?|(?:fibre cement )?cladding)"
+        r"(?:\s+to ceiling)?[.]?", text,
+    )
+    if match:
+        side, material = match.groups()
+        if material.endswith(("tile", "tiles")):
+            trade = "tile"
+            material = material.rstrip("s")
+        elif material.endswith("cladding"):
+            trade = "cladding"
+        else:
+            trade = "plaster" if material == "plasterboard" else material
+        direction = "internally" if side == "internal" else "externally"
+        return (_Semantic(f"{side}_{trade}", material.replace(" ", "_"), direction),)
     return ()
 
 
@@ -427,10 +447,16 @@ def _page_visible_lines(source: SourceVisibilityProducer, published, page_id: st
     return tuple(sorted(out, key=lambda item: item.raw_id))
 
 
-def _filled_terminators(page: fitz.Page, text_height: float) -> tuple[_Terminator, ...]:
+def _filled_terminators(
+    page: fitz.Page,
+    text_height: float,
+    *,
+    drawings: Optional[Sequence[Mapping]] = None,
+) -> tuple[_Terminator, ...]:
     max_span = max(2.0, text_height * 2.5)
     out = []
-    for index, drawing in enumerate(page.get_drawings() or ()):
+    source_drawings = (page.get_drawings() or ()) if drawings is None else drawings
+    for index, drawing in enumerate(source_drawings):
         rect, fill = drawing.get("rect"), drawing.get("fill")
         if rect is None or fill is None:
             continue
@@ -457,19 +483,26 @@ def _filled_terminators(page: fitz.Page, text_height: float) -> tuple[_Terminato
     return tuple(sorted(out, key=lambda item: item.primitive_id))
 
 
+def _leader_endpoint_index(lines: Sequence[_Line]) -> dict[tuple[float, float], list[int]]:
+    by_endpoint: dict[tuple[float, float], list[int]] = {}
+    for index, line in enumerate(lines):
+        for point in _endpoints(line):
+            by_endpoint.setdefault(_endpoint_key(point), []).append(index)
+    return by_endpoint
+
+
 def _leader_paths(
     annotation_bbox: Sequence[float],
     lines: Sequence[_Line],
     terminators: Sequence[_Terminator],
     epsilon: float = 0.0,
+    *,
+    by_endpoint: Optional[Mapping[tuple[float, float], Sequence[int]]] = None,
 ) -> tuple[tuple[tuple[str, ...], _Terminator], ...]:
     # epsilon is retained only for call-site compatibility. Positive authority
     # never expands source geometry: near-but-not-touching must fail closed.
     del epsilon
-    by_endpoint: dict[tuple[float, float], list[int]] = {}
-    for index, line in enumerate(lines):
-        for point in _endpoints(line):
-            by_endpoint.setdefault(_endpoint_key(point), []).append(index)
+    endpoint_map = _leader_endpoint_index(lines) if by_endpoint is None else by_endpoint
     starts = [
         index for index, line in enumerate(lines)
         if any(
@@ -479,9 +512,9 @@ def _leader_paths(
     ]
     found = {}
     for start in starts:
-        queue = [(start, (start,))]
+        queue = deque([(start, (start,))])
         while queue:
-            current, path = queue.pop(0)
+            current, path = queue.popleft()
             if len(path) > 12:
                 continue
             line = lines[current]
@@ -490,7 +523,7 @@ def _leader_paths(
                     if _point_in_bbox(endpoint, term.bbox):
                         ids = tuple(lines[i].observation_id for i in path)
                         found[(ids, term.primitive_id)] = (ids, term)
-                for nxt in by_endpoint.get(_endpoint_key(endpoint), ()):
+                for nxt in endpoint_map.get(_endpoint_key(endpoint), ()):
                     if nxt not in path:
                         queue.append((nxt, (*path, nxt)))
     return tuple(found[key] for key in sorted(found))
@@ -647,6 +680,12 @@ class WallFinishFaceBindingProducer:
                     page = doc.load_page(page_number - 1)
                     viewports = _authoritative_viewports(page, page_number)
                     lines = _page_visible_lines(source_visibility_producer, published, page_id)
+                    # Decode page drawings once per page and cache viewport-scoped
+                    # leader graphs, wall lines, and terminators across callouts.
+                    page_drawings: Optional[tuple] = None
+                    terminators_by_span: dict[float, tuple[_Terminator, ...]] = {}
+                    leader_cache_by_vp: dict[str, tuple[tuple[_Line, ...], dict[tuple[float, float], list[int]]]] = {}
+                    wall_lines_by_scope: dict[tuple[str, ...], tuple[_Line, ...]] = {}
                     for _, _, semantics, annotation_ids, annotation_bbox, text_height in _trusted_finish_blocks(
                         source_visibility_producer, published, page_id
                     ):
@@ -670,22 +709,41 @@ class WallFinishFaceBindingProducer:
                         # leader paths from all native lines with one exact
                         # authenticated viewport owner, while retaining the
                         # wall scope as the sole authority for wall targeting.
-                        leader_lines = _viewport_owned_lines(
-                            lines,
-                            viewport,
-                            viewports,
-                        )
-                        wall_observation_ids = set(wall_scope.source_observation_ids)
-                        wall_lines = tuple(
-                            line for line in lines
-                            if line.observation_id in wall_observation_ids
-                        )
+                        cached_leader = leader_cache_by_vp.get(viewport.view_id)
+                        if cached_leader is None:
+                            vp_leader_lines = _viewport_owned_lines(lines, viewport, viewports)
+                            cached_leader = (vp_leader_lines, _leader_endpoint_index(vp_leader_lines))
+                            leader_cache_by_vp[viewport.view_id] = cached_leader
+                        leader_lines, leader_by_endpoint = cached_leader
+
+                        scope_obs_key = tuple(wall_scope.source_observation_ids)
+                        wall_lines = wall_lines_by_scope.get(scope_obs_key)
+                        if wall_lines is None:
+                            wall_observation_ids = set(scope_obs_key)
+                            wall_lines = tuple(
+                                line for line in lines
+                                if line.observation_id in wall_observation_ids
+                            )
+                            wall_lines_by_scope[scope_obs_key] = wall_lines
+
+                        max_span = max(2.0, text_height * 2.5)
+                        page_terms = terminators_by_span.get(max_span)
+                        if page_terms is None:
+                            if page_drawings is None:
+                                page_drawings = tuple(page.get_drawings() or ())
+                            page_terms = _filled_terminators(page, text_height, drawings=page_drawings)
+                            terminators_by_span[max_span] = page_terms
                         terminators = tuple(
-                            term for term in _filled_terminators(page, text_height)
+                            term for term in page_terms
                             if viewport.bounding_box[0] <= term.center[0] <= viewport.bounding_box[2]
                             and viewport.bounding_box[1] <= term.center[1] <= viewport.bounding_box[3]
                         )
-                        paths = _leader_paths(annotation_bbox, leader_lines, terminators)
+                        paths = _leader_paths(
+                            annotation_bbox,
+                            leader_lines,
+                            terminators,
+                            by_endpoint=leader_by_endpoint,
+                        )
                         if not paths:
                             continue
 

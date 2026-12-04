@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import fitz
+import pytest
 
 from pb_ceiling_lining_finish_evidence import (
     collect_unscoped_ceiling_finish_candidates,
@@ -185,7 +186,8 @@ def test_explicit_ceiling_finish_binds_to_unique_source_room_face(
     assert scoped[0].metadata["scope_bound"] is True
 
 
-def test_ceiling_finish_outside_source_rooms_remains_unbound(tmp_path: Path) -> None:
+@pytest.mark.parametrize("bbox", [(5.0, 5.0, 15.0, 15.0), (125.0, 80.0, 160.0, 100.0), (140.0, 80.0, 150.0, 100.0)])
+def test_ceiling_finish_outside_source_rooms_remains_unbound(tmp_path: Path, bbox) -> None:
     path = tmp_path / "two-room-outside-note.pdf"
     _write_two_room_plan(path)
     published, face_authority, selector, _face_result = _source_room_faces(path)
@@ -210,7 +212,7 @@ def test_ceiling_finish_outside_source_rooms_remains_unbound(tmp_path: Path) -> 
         text_geometry=(
             {
                 "raw_text": "CEILING FINISH: 10mm chip board",
-                "bbox": (5.0, 5.0, 15.0, 15.0),
+                "bbox": bbox,
             },
         ),
         method="native_pdf_text",

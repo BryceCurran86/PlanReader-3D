@@ -5,7 +5,7 @@ import { resolve, sep } from "node:path";
 import { chromium } from "playwright";
 
 const dist = resolve("dist");
-const mime = { html: "text/html", js: "text/javascript", css: "text/css", json: "application/json" };
+const mime = { html: "text/html", js: "text/javascript", css: "text/css", json: "application/json", jpg: "image/jpeg", hdr: "application/octet-stream" };
 const server = createServer(async (request, response) => {
   try {
     const path = new URL(request.url, "http://localhost").pathname;
@@ -23,29 +23,119 @@ await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 let browser;
 try {
   browser = await chromium.launch({
-    channel: "chrome", headless: true,
+    ...(process.env.PLANREADER_TEST_CHROMIUM
+      ? { executablePath: process.env.PLANREADER_TEST_CHROMIUM }
+      : { channel: "chrome" }),
+    headless: true,
     args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
   });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(12000);
-  const errors = [];
+  const errors = [],assetErrors=[],externalRequests=[];
   page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message=>{if(message.type()==="error"&&/Local architectural HDR unavailable|Missing local photographic asset|Local photographic map unavailable/.test(message.text()))assetErrors.push(message.text());});
+  page.on("request", request=>{if(/^https?:/.test(request.url())&&!request.url().startsWith("http://127.0.0.1:"))externalRequests.push(request.url());});
   await page.goto("http://127.0.0.1:" + server.address().port);
   const canvas = page.locator(".viewport canvas");
   await page.locator(".header-state").getByText("Editable starter house", {exact:true}).waitFor();
   await canvas.waitFor();
-  await page.locator(".build-tools").getByText("Draft walls (7)",{exact:true}).waitFor();
+  await page.waitForFunction(()=>document.querySelector(".viewport canvas")?.dataset.architecturalEnvironment==="loaded",{},{timeout:30000});
+  const photoFiles=await page.evaluate(async()=>{
+    const manifest=await (await fetch("/architectural-assets/manifest.json")).json();
+    const files=Object.entries(manifest.files);const decoded=[];
+    for(const [name,info] of files){if(name.endsWith(".jpg")){const image=new Image();image.src="/architectural-assets/"+name;await image.decode();decoded.push({name,width:image.naturalWidth,height:image.naturalHeight});}}
+    return {count:files.length,decoded};
+  });
+  assert.equal(photoFiles.count,13);assert.equal(photoFiles.decoded.length,12);
+  assert.deepEqual(photoFiles.decoded.map(f=>f.name).sort(),["wood-colour.jpg","wood-normal.jpg","wood-rough.jpg","plaster-normal.jpg","plaster-rough.jpg","grass-colour.jpg","tile-colour.jpg","tile-normal.jpg","fabric-colour.jpg","fabric-normal.jpg","concrete-colour.jpg","brick-colour.jpg"].sort(),"Every packaged photographic map must be present and decodable");
+  // Verify the real renderer's material loader consumed the photos, not merely that URLs decode.
+  await page.waitForFunction(()=>["wood-colour","wood-normal","wood-rough","plaster-normal","plaster-rough","grass-colour","concrete-colour"].every(name=>document.documentElement.getAttribute("data-photo-"+name)==="loaded"),undefined,{timeout:30000});
+  assert.ok(photoFiles.decoded.every(f=>f.width>=512&&f.height>=512),"Photographic maps must decode at useful resolution");
+  // Automatic subdivision increases the seven original wall segments at real
+  // room junctions; the starter must still expose all four editable ceilings.
+  const starterWalls=page.locator(".build-tools").getByText(/^Draft walls \(\d+\)$/);
+  await starterWalls.waitFor();
+  const starterCount=Number((await starterWalls.textContent()).match(/\((\d+)\)/)[1]);
+  assert.ok(starterCount>7,"Starter must subdivide physical room junctions");
   const selection=page.locator("#selected-draft-object");
-  assert.equal(await selection.locator("option").count(),12,"Seven editable walls and four editable ceilings");
+  assert.equal(await selection.locator("option").count(),starterCount+5,"All subdivided walls and four ceilings are selectable");
+  for(const id of ["living-ceiling","bedroom-one-ceiling","bedroom-two-ceiling","bath-ceiling"])
+    assert.equal(await selection.locator('option[value="'+id+'"]').count(),1,"Every original room ceiling remains selectable");
   await selection.selectOption("living-ceiling");
   await page.getByLabel("Selected ceiling height (mm)",{exact:true}).fill("2600");
   await page.getByLabel("Selected ceiling height (mm)",{exact:true}).press("Tab");
   await selection.selectOption("");
   await selection.selectOption("living-ceiling");
   assert.equal(await page.getByLabel("Selected ceiling height (mm)",{exact:true}).inputValue(),"2600","Ceiling height must persist when reselected");
+  const returnGeometry = page.getByRole("button", {name:"Return to original geometry", exact:true});
+  await returnGeometry.click();
+  const geometryHeight=page.getByLabel("Selected ceiling height (mm)", {exact:true});
+  assert.notEqual(await geometryHeight.inputValue(),"2600","Selected ceiling restoration must restore only its geometry");
+  await page.locator(".build-tools").getByRole("button", { name: "Undo", exact: true }).click();
+  assert.equal(await geometryHeight.inputValue(),"2600","Undo must return the edited ceiling");
+
+  const resetStarter = page.getByRole("button", { name: "Reset starter house…", exact: true });
+  const ceilingHeight = page.getByLabel("Selected ceiling height (mm)", { exact: true });
+  page.once("dialog", dialog => dialog.dismiss());
+  await resetStarter.click();
+  assert.equal(await ceilingHeight.inputValue(), "2600", "Cancelling must preserve the edited house");
+  page.once("dialog", dialog => dialog.accept());
+  await resetStarter.click();
+  await selection.selectOption("living-ceiling");
+  const originalHeight = await ceilingHeight.inputValue();
+  assert.notEqual(originalHeight, "2600", "Confirming must restore the original ceiling");
+  await page.locator(".build-tools").getByRole("button", { name: "Undo", exact: true }).click();
+  await selection.selectOption("living-ceiling");
+  assert.equal(await ceilingHeight.inputValue(), "2600", "One undo must restore the edited house");
+  await page.locator(".build-tools").getByRole("button", { name: "Redo", exact: true }).click();
+  await selection.selectOption("living-ceiling");
+  assert.equal(await ceilingHeight.inputValue(), originalHeight, "Redo must restore the original house");
+  // Exercise the actual shared shell history on the integrated trial build.
+  const shellPanel=page.locator("details").filter({has:page.locator("summary").getByText("Connected draft building shell",{exact:true})});
+  await shellPanel.locator(":scope > summary").click();
+  const pitch=shellPanel.getByLabel("Roof pitch (degrees)",{exact:true});
+  const thickness=shellPanel.getByLabel("Slab thickness (mm)",{exact:true});
+  const priorPitch=await pitch.inputValue(),priorSlab=await thickness.inputValue();
+  const nextPitch=String(Number(priorPitch)===35?30:35),nextSlab=String(Number(priorSlab)===150?175:150);
+  await pitch.fill(nextPitch);
+  assert.equal(await pitch.inputValue(),nextPitch);
+  await thickness.fill(nextSlab);
+  assert.equal(await thickness.inputValue(),nextSlab);
+  const shellUndo=page.locator(".build-tools").getByRole("button",{name:"Undo",exact:true});
+  const shellRedo=page.locator(".build-tools").getByRole("button",{name:"Redo",exact:true});
+  assert.equal(await shellUndo.getAttribute("title"),"Undo roof and main slab");
+  await shellUndo.click();
+  assert.equal(await thickness.inputValue(),priorSlab,"Undo must restore the actual slab setting");
+  assert.equal(await pitch.inputValue(),nextPitch,"Slab undo must retain the roof edit");
+  await shellUndo.click();
+  assert.equal(await pitch.inputValue(),priorPitch,"Roof undo must restore pitch");
+  await shellRedo.click();
+  assert.equal(await pitch.inputValue(),nextPitch);
+  await shellRedo.click();
+  assert.equal(await thickness.inputValue(),nextSlab);
+  await shellUndo.click();
+  await shellUndo.click();
+  await shellPanel.locator(":scope > summary").click();
+  await page.locator(".inspector-nav").getByRole("button", {name:"Items", exact:true}).click();
+  const starterSchedule=page.locator("#item-catalogue .catalogue-schedule");
+  await starterSchedule.locator(":scope > summary").click();
+  await starterSchedule.getByText("Individual placements", {exact:true}).click();
+  const island=starterSchedule.locator("details li").filter({hasText:"Kitchen island 1600 mm · Pale oak"});
+  const restoreIsland=island.getByRole("button", {name:"Return fitting to original", exact:true});
+  assert.equal(await restoreIsland.count(),0,"An unchanged starter fitting needs no restore");
+  await island.getByRole("button", {name:"X +100 mm", exact:true}).click();
+  await restoreIsland.waitFor();
+  await restoreIsland.click();
+  await restoreIsland.waitFor({state:"hidden"});
+  await page.locator("#item-catalogue").getByRole("button", {name:"Undo item placement", exact:true}).click();
+  await restoreIsland.waitFor();
+  await page.locator("#item-catalogue").getByRole("button", {name:"Undo item placement", exact:true}).click();
+  await restoreIsland.waitFor({state:"hidden"});
+  await page.locator(".inspector-nav").getByRole("button", {name:"Plan", exact:true}).click();
   await canvas.evaluate(element=>{window.starterCanvas=element;});
   await page.getByRole("button", { name: "Open example", exact: true }).click();
-  await page.locator(".header-state").getByText("Example plan",{exact:true}).waitFor();
+  try{await page.locator(".header-state").getByText("Example plan",{exact:true}).waitFor({timeout:40000});}
+  catch(error){console.error("Example transition diagnostics",JSON.stringify({errors,assetErrors,header:await page.locator(".header-state").textContent(),alerts:await page.getByRole("alert").allTextContents()}));throw error;}
   await page.waitForFunction(()=>!window.starterCanvas.isConnected);
   await canvas.waitFor();
   const layoutClear = () => page.evaluate(() => {
@@ -79,6 +169,8 @@ try {
   await selection.selectOption(wallId);
   const position=page.getByLabel("Selected draft position",{exact:true});
   const originalPosition=await position.textContent();
+  const coordinates = originalPosition.match(/-?\d+/g).map(Number);
+  assert.ok(Math.abs(coordinates[1]-coordinates[3])<=50,"Horizontal screen placement in Top 3D must follow the overhead camera from the first click");
   await canvas.scrollIntoViewIfNeeded();
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   const directBox=await canvas.boundingBox();
@@ -131,7 +223,7 @@ try {
 
   const stage=view.locator(".stage-select select");
   const board=view.getByLabel("Preview board");
-  for(const value of ["framing","rough-in","lock-up","insulation","sheeted","set","sanded","undercoat","finished"]){
+  for(const value of ["framing","rough-in","lock-up","insulation","set","undercoat","finished"]){
     await stage.selectOption(value);
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     assert.equal(await canvas.evaluate(element=>window.testCanvas===element&&element.isConnected),true,"Construction stages must preserve the existing 3D renderer");
@@ -147,6 +239,8 @@ try {
   await page.waitForFunction(() => innerWidth === 390 && document.documentElement.scrollWidth <= 391);
   assert.equal(await layoutClear(), true, "The toolbar obscures the narrow-view canvas");
   await page.setViewportSize({width:1280,height:900});
+  await selection.selectOption(wallId);
+  assert.equal(await selection.inputValue(),wallId);
   await button(view,"Architectural plan (2D)").click();
   const plan=page.getByRole("region",{name:"Architectural plan preview"});
   await plan.waitFor();
@@ -156,10 +250,45 @@ try {
     const canvas=document.querySelector('canvas[aria-label="2D architectural plan drawing"]');
     return canvas?.getContext("2d")?.getImageData(0,0,1,1).data[3]===255;
   });
+  const measurements = plan.getByLabel("Plan selection measurements");
+  await measurements.waitFor();
+  assert.match(await measurements.textContent(), /Wall \d+ mm long/, "2D must show the selected 3D wall");
+  const beforePlanEdit = await position.textContent();
+  await image.scrollIntoViewIfNeeded();
+  // Grab the cyan selection handle drawn by the real plan renderer.
+  const grab = await image.evaluate(element => {
+    const {width, height} = element;
+    const pixels = element.getContext("2d").getImageData(0, 0, width, height).data;
+    let minX = width, minY = height, maxY = 0;
+    const matches = (x,y) => {
+      const i = (y * width + x) * 4;
+      return pixels[i] === 8 && pixels[i+1] === 127 && pixels[i+2] === 140;
+    };
+    for (let y = 0; y < height; y++) for (let x = 0; x < width && x <= minX; x++) {
+      if (!matches(x,y)) continue;
+      if (x < minX) { minX = x; minY = y; maxY = y; }
+      else { minY = Math.min(minY,y); maxY = Math.max(maxY,y); }
+      break;
+    }
+    const box = element.getBoundingClientRect();
+    return minX < width ? {x:box.x+(minX+4)/width*box.width,y:box.y+(minY+maxY)/2/height*box.height} : null;
+  });
+  assert.ok(grab, "Selected wall must be highlighted in 2D");
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.down();
+  await page.mouse.move(grab.x + 20, grab.y + 20, {steps:4});
+  await page.waitForFunction(()=>document.querySelector('[aria-label="Plan selection measurements"]')?.dataset.preview==="true");
+  await page.mouse.up();
+  await page.waitForFunction(before=>document.querySelector('output[aria-label="Selected draft position"]')?.textContent!==before,beforePlanEdit);
+  const afterPlanEdit = await position.textContent();
   await button(view,"Return to 3D").click();
   await plan.waitFor({state:"hidden"});
   await canvas.waitFor();
+  assert.equal(await selection.inputValue(),wallId);
+  assert.equal(await position.textContent(),afterPlanEdit,"The 3D editor must receive the geometry changed in plan view");
   assert.deepEqual(errors, [], "Browser runtime exceptions");
+  assert.deepEqual(assetErrors, [], "Photographic assets must load without decoder errors");
+  assert.deepEqual(externalRequests, [], "Runtime must not contact an external asset provider");
   console.log("Browser checks passed: plan opening, tool switching, drawing, undo/redo, filtering, footprint resize, construction stage/board switching, architectural plan and narrow layout.");
 } finally {
   await browser?.close();

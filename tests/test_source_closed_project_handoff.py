@@ -1359,35 +1359,29 @@ def test_other_project_combined_seal_prevents_mixed_project_output(tmp_path, mon
     assert not (output / "production_summary.json").exists()
     assert not (output / ".source_closed_handoff.lock").exists()
 
-def test_original_three_laurel_surface_helpers_reject_wrong_sha_without_pdf(tmp_path):
+def test_registered_source_slot_handoff_rejects_wrong_sha_without_pdf(tmp_path):
     """exact-source-safety must not require the private original PDF."""
-    from tools.run_source_closed_project_handoff import (
-        _THREE_LAUREL_SOURCE_SHA256,
-        _original_three_laurel_ceiling_handoff,
-        _original_three_laurel_floor_finish_handoff,
-        _original_three_laurel_wall_finish_handoff,
-    )
+    from pb_source_registered_family_issuers import _REGISTRY
+    from tools.run_source_closed_project_handoff import _registered_source_family_handoff
 
     missing = tmp_path / "missing.pdf"
-    assert _THREE_LAUREL_SOURCE_SHA256
-    assert (
-        _original_three_laurel_floor_finish_handoff(
-            missing, workspace_id=1, source_sha256="0" * 64,
+    assert {entry.slot for entry in _REGISTRY} == {"floor_finish_area", "wall_finish_area", "ceiling_area"}
+    for registration in _REGISTRY:
+        assert (
+            _registered_source_family_handoff(
+                missing, registration, workspace_id=1, source_sha256="0" * 64, project_id="any-project",
+            )
+            is None
         )
-        is None
-    )
-    assert (
-        _original_three_laurel_wall_finish_handoff(
-            missing, workspace_id=1, source_sha256="0" * 64,
+    # The right digest still fails closed without the PDF (the issuer re-authenticates the bytes itself).
+    for registration in _REGISTRY:
+        assert (
+            _registered_source_family_handoff(
+                missing, registration, workspace_id=1, source_sha256=registration.source_sha256,
+                project_id="any-project",
+            )
+            is None
         )
-        is None
-    )
-    assert (
-        _original_three_laurel_ceiling_handoff(
-            missing, workspace_id=1, source_sha256="0" * 64,
-        )
-        is None
-    )
 
 
 
@@ -1406,7 +1400,15 @@ def test_source_family_customer_verifier_is_project_neutral_and_fail_closed(monk
                   "commercial_projection_allowed": True},
     )
     issued_run = SimpleNamespace(
-        quantities=(SimpleNamespace(quantity_id=quantity.quantity_id),),
+        quantities=(SimpleNamespace(
+            quantity_id=quantity.quantity_id,
+            family=quantity.family,
+            object_identity_refs=quantity.input_entity_ids,
+            **{name: getattr(quantity, name) for name in (
+                "semantic_key", "value", "unit", "status", "authority", "confidence",
+                "abstained", "evidence_ids", "blocking_reasons", "reason_codes",
+            )},
+        ),),
         source_sha256s=(arbitrary_sha,),
     )
     issued = SimpleNamespace(
@@ -1430,3 +1432,392 @@ def test_source_family_customer_verifier_is_project_neutral_and_fail_closed(monk
     assert handoff._verified_source_family_handoff(**{**args, "family": "wall_finish_area"}) is None
     assert handoff._verified_source_family_handoff(**{**args, "expected_count": 2}) is None
     assert handoff._verified_source_family_handoff(**{**args, "workspace_id": 0}) is None
+
+
+@pytest.mark.parametrize(
+    ("family_group", "expected_recover"),
+    [
+        ("floor_area", False),
+        ("surfaces", False),
+        ("all", True),
+        ("core", True),
+    ],
+)
+def test_project_handoff_gates_opening_area_recovery_by_family_group(
+    tmp_path,
+    monkeypatch,
+    family_group: str,
+    expected_recover: bool,
+) -> None:
+    """floor_area and surfaces omit opening-area recovery; all and core keep it."""
+    import tools.run_source_closed_project_handoff as handoff
+
+    pdf = tmp_path / f"plan_{family_group}.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+    monkeypatch.setattr(handoff, "_source_page_scopes", lambda path: ((0,), (1,), 3))
+    seen: dict[str, object] = {}
+
+    def _collect(pdf_path, **kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(
+            status="unavailable",
+            reason_codes=("live-authority-unavailable",),
+            quantity_m2=None,
+            wall_net_area_quantity_evidence=(),
+            opening_count_quantity_evidence=(),
+            opening_area_quantity_evidence=(),
+            opening_linear_quantity_evidence=(),
+            room_area_quantity_evidence=(),
+            floor_finish_area_quantity_evidence=(),
+        )
+
+    monkeypatch.setattr(handoff, "collect_live_physical_net_wall_claim", _collect)
+    monkeypatch.setattr(
+        handoff,
+        "collect_live_ceiling_lining_claims",
+        lambda *args, **kwargs: SimpleNamespace(),
+    )
+    monkeypatch.setattr(
+        handoff,
+        "publish_live_ceiling_area_quantities",
+        lambda result: (),
+    )
+    monkeypatch.setattr(
+        handoff,
+        "publish_live_floor_area_quantities",
+        lambda claim: (),
+    )
+
+    handoff.generate_project_handoff(
+        pdf_path=pdf,
+        project_id="project-gating",
+        workspace_id=1,
+        output_dir=tmp_path / f"out_{family_group}",
+        family_group=family_group,
+    )
+
+    assert seen["recover_supported_opening_areas"] is expected_recover
+
+
+def test_verify_family_only_floor_area_manifest_roundtrip_and_negatives(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Hardened verifier enforces trusted output_dir, context, symlinks, IDs, and family."""
+    import hashlib
+    import json
+    from pathlib import Path
+    import pb_source_closed_run_export as export_mod
+    import tools.run_source_closed_project_handoff as handoff
+
+    out_dir = tmp_path / "trusted_out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    src_sha = "a1b2c3d4" * 8
+    rows = [
+        {
+            "quantity_id": "floor_area_q1",
+            "quantity_family": "floor_area",
+            "project_id": "proj-1",
+            "workspace_id": 7,
+            "revision_id": "rev-1",
+            "value": 9.05,
+        }
+    ]
+    rows_path = out_dir / "verified_floor_area_family_customer_rows.json"
+    encoded = json.dumps(rows, indent=2, sort_keys=True) + "\n"
+    handoff._write_text_atomic(rows_path, encoded)
+    rows_sha = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    # Cross-platform LF check: bytes on disk must match UTF-8 LF digest even on Windows.
+    assert hashlib.sha256(rows_path.read_bytes()).hexdigest() == rows_sha
+
+    run_path = out_dir / "family_runs" / "floor_area.sealed.json"
+    run_path.parent.mkdir(parents=True, exist_ok=True)
+    handoff._write_text_atomic(run_path, "{}\n")
+
+    fake_run = SimpleNamespace(
+        run_id="source_closed_run_test",
+        source_sha256s=(src_sha,),
+        revision_id="rev-1",
+        quantities=(SimpleNamespace(quantity_id="floor_area_q1", family="floor_area"),),
+    )
+    monkeypatch.setattr(
+        export_mod,
+        "sealed_source_closed_run_from_dict",
+        lambda payload: fake_run,
+    )
+    monkeypatch.setattr(
+        handoff,
+        "verify_sealed_customer_output",
+        lambda run, r: SimpleNamespace(
+            customer_row_count=len(r),
+            verified_quantity_ids=("floor_area_q1",),
+        ),
+    )
+
+    valid_summary = {
+        "status": "source_attempt_recorded_unsealed",
+        "project_id": "proj-1",
+        "workspace_id": 7,
+        "source_sha256": src_sha,
+        "customer_rows_verified": False,
+        "combined_run_file": None,
+        "benchmark_score_granted": False,
+        "family_only_verified_outputs": {
+            "floor_area": {
+                "family": "floor_area",
+                "scope": "family_only_incomplete_project",
+                "verified": True,
+                "whole_project_verified": False,
+                "benchmark_score_granted": False,
+                "source_sha256": src_sha,
+                "family_run_id": "source_closed_run_test",
+                "family_run_file": str(run_path),
+                "customer_rows_file": str(rows_path),
+                "customer_row_count": 1,
+                "verified_quantity_ids": ["floor_area_q1"],
+                "customer_rows_sha256": rows_sha,
+            }
+        },
+    }
+    ctx = dict(
+        output_dir=out_dir,
+        expected_source_sha256=src_sha,
+        expected_project_id="proj-1",
+        expected_workspace_id=7,
+        expected_revision_id="rev-1",
+    )
+
+    verified = handoff.verify_family_only_floor_area_manifest(valid_summary, **ctx)
+    assert len(verified) == 1
+    assert verified[0]["quantity_id"] == "floor_area_q1"
+
+    # Negative 1: whole-project verified flag flipped True must fail closed.
+    with pytest.raises(ValueError, match="customer_rows_verified"):
+        handoff.verify_family_only_floor_area_manifest(
+            {**valid_summary, "customer_rows_verified": True}, **ctx,
+        )
+
+    # Negative 2: cross-context substitution (wrong project/workspace/source/revision).
+    with pytest.raises(ValueError, match="expected_source_sha256"):
+        handoff.verify_family_only_floor_area_manifest(
+            valid_summary, **{**ctx, "expected_source_sha256": "f" * 64},
+        )
+    with pytest.raises(ValueError, match="project_id mismatch"):
+        handoff.verify_family_only_floor_area_manifest(
+            valid_summary, **{**ctx, "expected_project_id": "other-proj"},
+        )
+    with pytest.raises(ValueError, match="workspace_id mismatch"):
+        handoff.verify_family_only_floor_area_manifest(
+            valid_summary, **{**ctx, "expected_workspace_id": 99},
+        )
+    with pytest.raises(ValueError, match="revision_id mismatch"):
+        handoff.verify_family_only_floor_area_manifest(
+            valid_summary, **{**ctx, "expected_revision_id": "rev-other"},
+        )
+
+    # Negative 3: adversarial path outside trusted output_dir (cross-workspace traversal).
+    other_dir = tmp_path / "other_ws"
+    other_dir.mkdir(parents=True, exist_ok=True)
+    outside_rows = other_dir / "verified_floor_area_family_customer_rows.json"
+    handoff._write_text_atomic(outside_rows, encoded)
+    traversal_summary = {
+        **valid_summary,
+        "family_only_verified_outputs": {
+            "floor_area": {
+                **valid_summary["family_only_verified_outputs"]["floor_area"],
+                "customer_rows_file": str(outside_rows),
+            }
+        },
+    }
+    with pytest.raises(ValueError, match="escapes trusted output_dir"):
+        handoff.verify_family_only_floor_area_manifest(traversal_summary, **ctx)
+
+    # Negative 4: ancestor symlink on family_runs directory must be rejected.
+    orig_is_symlink = Path.is_symlink
+    monkeypatch.setattr(
+        Path,
+        "is_symlink",
+        lambda self: True if self.name == "family_runs" else orig_is_symlink(self),
+    )
+    with pytest.raises(ValueError, match="unsafe symlink"):
+        handoff.verify_family_only_floor_area_manifest(valid_summary, **ctx)
+    monkeypatch.setattr(Path, "is_symlink", orig_is_symlink)
+
+    # Negative 5: duplicate verified_quantity_ids must be rejected.
+    dup_summary = {
+        **valid_summary,
+        "family_only_verified_outputs": {
+            "floor_area": {
+                **valid_summary["family_only_verified_outputs"]["floor_area"],
+                "verified_quantity_ids": ["floor_area_q1", "floor_area_q1"],
+            }
+        },
+    }
+    with pytest.raises(ValueError, match="duplicate IDs"):
+        handoff.verify_family_only_floor_area_manifest(dup_summary, **ctx)
+
+    # Negative 6: non-floor_area quantity inside sealed run must be rejected.
+    bad_family_run = SimpleNamespace(
+        run_id="source_closed_run_test",
+        source_sha256s=(src_sha,),
+        revision_id="rev-1",
+        quantities=(SimpleNamespace(quantity_id="floor_area_q1", family="ceiling_lining"),),
+    )
+    monkeypatch.setattr(
+        export_mod, "sealed_source_closed_run_from_dict", lambda payload: bad_family_run,
+    )
+    with pytest.raises(ValueError, match="non-floor_area quantity"):
+        handoff.verify_family_only_floor_area_manifest(valid_summary, **ctx)
+    monkeypatch.setattr(
+        export_mod, "sealed_source_closed_run_from_dict", lambda payload: fake_run,
+    )
+
+    # Negative 7: tampered file bytes must fail SHA-256 check.
+    handoff._write_text_atomic(rows_path, encoded + " ")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        handoff.verify_family_only_floor_area_manifest(valid_summary, **ctx)
+
+
+def test_project_handoff_records_explicit_unemitted_families_and_completeness_status(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Empty families in family_group='all' are explicitly surfaced, never silently complete."""
+    import tools.run_source_closed_project_handoff as handoff
+
+    pdf = tmp_path / "partial.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+    monkeypatch.setattr(handoff, "_source_page_scopes", lambda path: ((0,), (), 1))
+    monkeypatch.setattr(
+        handoff,
+        "collect_live_physical_net_wall_claim",
+        lambda *a, **k: SimpleNamespace(
+            status="unavailable",
+            reason_codes=("live-authority-unavailable",),
+            quantity_m2=None,
+            wall_net_area_quantity_evidence=(),
+            opening_count_quantity_evidence=(),
+            opening_area_quantity_evidence=(),
+            opening_linear_quantity_evidence=(),
+            room_area_quantity_evidence=(),
+            floor_finish_area_quantity_evidence=(),
+        ),
+    )
+    monkeypatch.setattr(
+        handoff,
+        "collect_live_ceiling_lining_claims",
+        lambda *a, **k: SimpleNamespace(),
+    )
+    monkeypatch.setattr(handoff, "publish_live_ceiling_area_quantities", lambda r: ())
+    monkeypatch.setattr(handoff, "publish_live_floor_area_quantities", lambda c: ())
+
+    summary = handoff.generate_project_handoff(
+        pdf_path=pdf,
+        project_id="project-completeness",
+        workspace_id=1,
+        output_dir=tmp_path / "out",
+        family_group="all",
+    )
+    assert summary["workspace_id"] == 1
+    assert summary["emitted_families"] == []
+    assert "floor_area" in summary["unemitted_families"]
+    assert "floor_finish_area" in summary["unemitted_families"]
+    assert summary["all_expected_families_emitted"] is False
+    assert summary["completeness_status"] == "incomplete_unemitted_or_abstained_families"
+
+
+def _fake_registered_source_slots(source_sha256):
+    """Synthetic source-keyed registrations for every runner slot (issuers never resolved here)."""
+    from pb_source_registered_family_issuers import (
+        REGISTERED_SOURCE_FAMILY_SLOTS,
+        RegisteredSourceFamilySlot,
+        SourceFamilyIssuerRef,
+    )
+
+    def issuer(name):
+        return SourceFamilyIssuerRef(
+            module="synthetic_registered_issuer", function=name, quantity_family=name,
+            expected_count=1, document_id_attr="DOCUMENT_ID", source_sha256_attr="SOURCE_SHA256",
+            revision_id_attr="REVISION_ID",
+        )
+
+    return tuple(
+        RegisteredSourceFamilySlot(
+            source_sha256=source_sha256, slot=slot, issuers=(issuer(slot),),
+            handoff_reason_code=f"synthetic_registered_{slot}_handoff",
+        )
+        for slot in REGISTERED_SOURCE_FAMILY_SLOTS
+    )
+
+
+def test_missing_registered_source_family_withholds_combined_seal(tmp_path, monkeypatch):
+    """A registered source family failure is not an empty successful source."""
+    from pb_source_registered_family_issuers import registered_source_family_slots
+
+    pdf = tmp_path / "source.pdf"
+    _three_page_pdf(pdf)
+    digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
+    project = "registered-source-project"
+    registry = _fake_registered_source_slots(digest)
+    monkeypatch.setattr(
+        handoff, "_preflight_registered_original_figure_issuers",
+        lambda sha: registered_source_family_slots(sha, registry=registry),
+    )
+    monkeypatch.setattr(handoff, "_source_page_scopes", lambda path: ((0,), (), 3))
+    opening = _quantity("q-opening", "opening_area")
+    claim = SimpleNamespace(
+        status=SimpleNamespace(value="corroborated"), reason_codes=("resolved",),
+        canonical_walls=(), canonical_openings=(), canonical_rooms=(),
+        canonical_floors=(), canonical_spaces=(), room_area_quantity_evidence=(),
+        floor_finish_quantity_evidence=(), opening_quantity_evidence=(opening,),
+        opening_count_quantity_evidence=(),
+    )
+    monkeypatch.setattr(handoff, "collect_live_physical_net_wall_claim", lambda *a, **k: claim)
+    monkeypatch.setattr(handoff, "collect_live_ceiling_lining_claims", lambda *a, **k: SimpleNamespace())
+    monkeypatch.setattr(handoff, "publish_live_ceiling_area_quantities", lambda *a: ())
+    monkeypatch.setattr(handoff, "publish_live_floor_area_quantities", lambda *a: ())
+    sealed_projects = []
+
+    def seal_opening(*a, **k):
+        sealed_projects.append(k["project_id"])
+        return _run(project_id=k["project_id"], source_sha256=digest, family="opening_area", quantity_id="q-opening")
+
+    monkeypatch.setattr(handoff, "seal_live_opening_area_claim_run", seal_opening)
+    attempted = []
+
+    def failed_registered_slot(pdf_path, registration, **kwargs):
+        attempted.append((registration.slot, kwargs["project_id"], kwargs["source_sha256"]))
+        return None
+
+    monkeypatch.setattr(handoff, "_registered_source_family_handoff", failed_registered_slot)
+    out = tmp_path / "out"
+    summary = handoff.generate_project_handoff(pdf_path=pdf, project_id=project, workspace_id=1, output_dir=out)
+    assert summary["registered_source_family_failures"] == ["floor_finish_area", "wall_finish_area", "ceiling_area"]
+    assert [slot for slot, _project, _sha in attempted] == ["floor_finish_area", "wall_finish_area", "ceiling_area"]
+    assert {(p, sha) for _slot, p, sha in attempted} == {(project, digest)}
+    assert summary["status"] == "source_attempt_recorded_unsealed"
+    assert summary["full_project_customer_first_gate"] == "REGISTERED_SOURCE_FAMILY_UNVERIFIED"
+    assert summary["customer_rows_verified"] is False
+    assert summary["combined_run_file"] is None
+    assert (out / "family_runs" / "opening_area.sealed.json").is_file()
+    assert not (out / f"{project}.json").exists()
+    assert not (out / "verified_customer_rows.json").exists()
+
+    # The obligation follows the SOURCE, not the project label: the same
+    # registered original under any other project name is held to it too.
+    attempted.clear()
+    relabelled = handoff.generate_project_handoff(pdf_path=pdf, project_id="any-other-label", workspace_id=1,
+                                                  output_dir=tmp_path / "relabelled")
+    assert relabelled["registered_source_family_failures"] == ["floor_finish_area", "wall_finish_area", "ceiling_area"]
+    assert {p for _slot, p, _sha in attempted} == {"any-other-label"}
+
+    # A different original source, even under the same project name, does not
+    # acquire the registered source's family obligations.
+    registry = _fake_registered_source_slots("0" * 64)
+    attempted.clear()
+    unrelated = handoff.generate_project_handoff(pdf_path=pdf, project_id=project, workspace_id=1,
+                                                 output_dir=tmp_path / "unrelated")
+    assert not unrelated.get("registered_source_family_failures")
+    assert attempted == []
+    assert unrelated["status"] == "sealed"

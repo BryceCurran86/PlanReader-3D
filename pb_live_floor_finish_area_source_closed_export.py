@@ -7,15 +7,15 @@ module does not infer finishes, dimensions, room identity, or benchmark mappings
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from types import MappingProxyType
+from typing import Optional
 
 from pb_geometry_takeoff_model import AuthorityStatus
 from pb_live_floor_area_quantity_publication import _valid_original_source_sha
 from pb_live_floor_area_source_closed_export import _same_original_floor_room_ring
 from pb_live_canonical_floor_surface import (
-    LiveCanonicalFloorSurfaceObject,
-    floor_finish_boundary_wall_failure,
+    LiveCanonicalFloorSurfaceObject, floor_finish_boundary_wall_failure,
 )
 from pb_live_physical_net_wall_integration import LivePhysicalNetWallClaim
 from pb_migration_contracts import EvidenceResolutionStatus, QuantityEvidence
@@ -25,6 +25,34 @@ from pb_source_closed_run_export import (
     SourceClosedRunConflictError,
     seal_source_closed_run,
 )
+
+FLOOR_FINISH_BOUNDING_WALL_AUTHORITY_INCOMPLETE = (
+    "floor_finish_bounding_wall_authority_incomplete"
+)
+
+
+class FloorFinishBoundingWallAuthorityIncompleteError(
+    SourceClosedRunConflictError
+):
+    """Missing or unresolved source-owned bounding faces; never a positive seal."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        quantity_id: str,
+        room_entity_id: Optional[str] = None,
+        missing_bounding_wall_ids: Sequence[str] = (),
+        unresolved_finished_face_wall_ids: Sequence[str] = (),
+        known_boundary_candidate_links: Sequence[tuple[str, str]] = (),
+    ) -> None:
+        super().__init__(message)
+        self.quantity_id = str(quantity_id)
+        self.room_entity_id = str(room_entity_id) if room_entity_id is not None else None
+        self.missing_bounding_wall_ids = tuple(str(v) for v in missing_bounding_wall_ids)
+        self.unresolved_finished_face_wall_ids = tuple(str(v) for v in unresolved_finished_face_wall_ids)
+        self.known_boundary_candidate_links = tuple(known_boundary_candidate_links)
+        self.reason_code = FLOOR_FINISH_BOUNDING_WALL_AUTHORITY_INCOMPLETE
 
 
 def _clean(value: object) -> str:
@@ -98,6 +126,69 @@ def _require_exact_floor_finish_semantic(
         )
 
 
+def _recover_exact_boundary_member_ids(room, floor, walls, unresolved_ids) -> dict[str, str]:
+    """Recover missing canonical addresses from existing producer-owned members.
+
+    This does not infer walls, geometry, or finished-face roles. Only an exact,
+    unique, same-scope member of an already resolved canonical wall is eligible.
+    A missing or ambiguous member remains a missing boundary.
+    """
+    raw_ids = tuple(getattr(room, "bounding_wall_ids", ()) or ())
+    if not raw_ids or raw_ids != tuple(floor.bounding_wall_ids):
+        return {}
+    if getattr(room, "canonical_bounding_wall_ids", ()) or floor.canonical_bounding_wall_ids:
+        return {}
+    fields = ("document_id", "revision_id", "source_sha256", "snapshot_id", "page_id")
+    scope = getattr(room, "decision_scope_id", None)
+    lineage = tuple(getattr(room, name, None) for name in fields)
+    if (
+        not isinstance(scope, str) or not scope
+        or not all(isinstance(value, str) and value for value in lineage)
+        or lineage != tuple(getattr(floor, name, None) for name in fields)
+    ):
+        return {}
+    raw_set = set(raw_ids)
+    unresolved = set(unresolved_ids or ())
+    by_member = {}
+    canonical_counts = {}
+    for wall in walls:
+        canonical_id = getattr(wall, "canonical_wall_id", None)
+        if not isinstance(canonical_id, str) or not canonical_id:
+            continue
+        canonical_counts[canonical_id] = canonical_counts.get(canonical_id, 0) + 1
+        for member_id in set(getattr(wall, "member_wall_candidate_ids", ()) or ()) & raw_set:
+            by_member.setdefault(member_id, []).append(wall)
+    aliases = {}
+    for member_id, owners in by_member.items():
+        if member_id in unresolved or member_id in canonical_counts or len(owners) != 1:
+            continue
+        wall = owners[0]
+        canonical_id = wall.canonical_wall_id
+        if (
+            canonical_counts[canonical_id] != 1
+            or getattr(wall, "physical_identity_resolved", None) is not True
+            or not getattr(wall, "physical_wall_id", None)
+            or getattr(wall, "role", None) != "internal_finished_wall_face"
+            or not getattr(wall, "whole_wall_role_record_id", None)
+            or tuple(getattr(wall, name, None) for name in fields) != lineage
+            or getattr(wall, "decision_scope_id", None) != scope
+        ):
+            continue
+        members = tuple(
+            member for member in (getattr(wall, "plan_members", ()) or ())
+            if getattr(member, "wall_candidate_id", None) == member_id
+        )
+        if (
+            len(members) != 1
+            or not getattr(members[0], "physical_identity_id", None)
+            or not getattr(members[0], "source_primitive_ids", ())
+            or not getattr(members[0], "supporting_evidence_ids", ())
+        ):
+            continue
+        aliases[member_id] = canonical_id
+    return aliases
+
+
 def build_live_floor_finish_area_source_traces(
     claim: LivePhysicalNetWallClaim,
     *,
@@ -111,6 +202,9 @@ def build_live_floor_finish_area_source_traces(
         raise SourceClosedRunConflictError(
             "floor finish source workspace_id must be an original positive integer"
         )
+    if getattr(claim, "floor_finish_scope_recoveries", ()):
+        from pb_registered_floor_finish_scope import floor_finish_scope_view
+        claim = floor_finish_scope_view(claim)
 
     # Only numeric finishes need a unique floor owner. Abstained quantities
     # still participate in the original quantity and material-evidence census.
@@ -674,12 +768,146 @@ def build_live_floor_finish_area_source_traces(
                     if getattr(r, "canonical_room_id", None) == floor.room_entity_id
                 )
                 if len(owners_for_walls) == 1:
-                    failure = floor_finish_boundary_wall_failure(
-                        owners_for_walls[0], wall_by_id, quantity_id=quantity.quantity_id,
-                    )
-                    if failure is not None:
-                        _, message = failure
-                        raise SourceClosedRunConflictError(message)
+                    r_walls = owners_for_walls[0]
+                    canonical_ids = getattr(r_walls, "canonical_bounding_wall_ids", ())
+                    b_ids = canonical_ids or getattr(r_walls, "bounding_wall_ids", ())
+                    if b_ids and not canonical_ids and getattr(r_walls, "partial_boundary_wall_links", ()):
+                        # A partial producer mapping is useful recovery evidence,
+                        # not authority to seal a quantity. Diagnose each known
+                        # canonical wall separately from truly missing addresses.
+                        lineage_fields = ("document_id", "revision_id", "source_sha256", "snapshot_id", "page_id")
+                        source_lineage = tuple(getattr(r_walls, name, None) for name in lineage_fields)
+                        known = {}
+                        wall_counts = {}
+                        for wall in claim.canonical_walls:
+                            wid = getattr(wall, "canonical_wall_id", None)
+                            wall_counts[wid] = wall_counts.get(wid, 0) + 1
+                        for raw_id, canonical_id in r_walls.partial_boundary_wall_links:
+                            wall = wall_by_id.get(canonical_id)
+                            if (
+                                raw_id in b_ids
+                                and wall is not None
+                                and wall_counts.get(canonical_id) == 1
+                                and all(isinstance(value, str) and value for value in source_lineage)
+                                and source_lineage == tuple(getattr(wall, name, None) for name in lineage_fields)
+                            ):
+                                known[raw_id] = canonical_id
+                        raise FloorFinishBoundingWallAuthorityIncompleteError(
+                            f"floor-finish source boundary mapping incomplete: {quantity.quantity_id}",
+                            quantity_id=quantity.quantity_id,
+                            room_entity_id=floor.room_entity_id,
+                            missing_bounding_wall_ids=tuple(wid for wid in b_ids if wid not in known),
+                            unresolved_finished_face_wall_ids=tuple(dict.fromkeys(
+                                wid for wid in known.values()
+                                if getattr(wall_by_id[wid], "role", None) != "internal_finished_wall_face"
+                                or getattr(wall_by_id[wid], "physical_identity_resolved", None) is not True
+                            )),
+                            known_boundary_candidate_links=tuple(known.items()),
+                        )
+                    if not b_ids:
+                        raise FloorFinishBoundingWallAuthorityIncompleteError(
+                            f"floor-finish bounding wall authority incomplete: {quantity.quantity_id}",
+                            quantity_id=quantity.quantity_id,
+                            room_entity_id=floor.room_entity_id,
+                        )
+                    if b_ids:
+                        if any(type(wid) is not str or not wid or wid != wid.strip() for wid in b_ids) or len(set(b_ids)) != len(b_ids):
+                            raise SourceClosedRunConflictError("invalid or duplicate floor-finish bounding wall identity")
+                        aliases = _recover_exact_boundary_member_ids(
+                            r_walls, floor, claim.canonical_walls,
+                            getattr(claim, "unresolved_wall_candidate_ids", ()),
+                        )
+                        if aliases:
+                            b_ids = tuple(dict.fromkeys(aliases.get(wid, wid) for wid in b_ids))
+                        # Never let an absent wall hide a contradictory present wall.
+                        # Reject duplicate referenced identities before the ID map can
+                        # silently select one of two incompatible records.
+                        referenced_ids = set(b_ids)
+                        if referenced_ids.intersection(claim.floor_finish_boundary_owner_conflicts):
+                            raise SourceClosedRunConflictError("ambiguous floor-finish bounding wall owner across producers")
+                        seen_wall_ids = set()
+                        for wall in claim.canonical_walls:
+                            wid = getattr(wall, "canonical_wall_id", None)
+                            if wid in referenced_ids:
+                                if wid in seen_wall_ids:
+                                    raise SourceClosedRunConflictError(
+                                        f"duplicate floor-finish bounding wall identity: {wid}"
+                                    )
+                                seen_wall_ids.add(wid)
+                        unresolved_faces = tuple(
+                            wid for wid in b_ids
+                            if wid in wall_by_id and (
+                                getattr(wall_by_id[wid], "role", None) != "internal_finished_wall_face"
+                                or getattr(wall_by_id[wid], "physical_identity_resolved", None) is not True
+                            )
+                        )
+                        if unresolved_faces:
+                            # Candidate references have not asserted canonical binding.
+                            # Keep their diagnostics recoverable, but never seal them.
+                            # The canonical address is not itself a physical or
+                            # finished-face assertion. Viewport links can bind
+                            # existing candidate walls whose producer has not
+                            # assigned any physical role. Keep that incomplete
+                            # family separate from genuinely conflicting claims.
+                            lineage_fields = ("document_id", "revision_id", "source_sha256", "snapshot_id", "page_id")
+                            lineage = tuple(getattr(r_walls, name, None) for name in lineage_fields)
+                            unassigned_candidate_faces = (
+                                getattr(claim, "canonical_wall_status", None) is EvidenceResolutionStatus.CANDIDATE
+                                and getattr(r_walls, "wall_relationships_complete", None) is False
+                                and bool(canonical_ids)
+                                and tuple(canonical_ids) == tuple(floor.canonical_bounding_wall_ids)
+                                and all(type(value) is str and value for value in lineage)
+                                and lineage == tuple(getattr(floor, name, None) for name in lineage_fields)
+                                and all(
+                                    getattr(wall_by_id[wid], "role", None) is None
+                                    and getattr(wall_by_id[wid], "whole_wall_role_record_id", None) is None
+                                    and getattr(wall_by_id[wid], "physical_identity_resolved", None) is False
+                                    and getattr(wall_by_id[wid], "physical_wall_id", None) is None
+                                    and getattr(wall_by_id[wid], "identity_status", None) in (
+                                        "candidate_physical_equivalence_unresolved",
+                                        "candidate_canonical_id_collision_unresolved",
+                                        "candidate_boundary_clean_scope_incomplete",
+                                    )
+                                    and tuple(getattr(wall_by_id[wid], name, None) for name in lineage_fields) == lineage
+                                    for wid in unresolved_faces
+                                )
+                            )
+                            if (not canonical_ids and not floor.canonical_bounding_wall_ids) or unassigned_candidate_faces:
+                                raise FloorFinishBoundingWallAuthorityIncompleteError(
+                                    f"floor-finish candidate bounding face authority incomplete: {quantity.quantity_id}",
+                                    quantity_id=quantity.quantity_id,
+                                    room_entity_id=floor.room_entity_id,
+                                    missing_bounding_wall_ids=tuple(wid for wid in b_ids if wid not in wall_by_id),
+                                    unresolved_finished_face_wall_ids=unresolved_faces,
+                                )
+                            raise SourceClosedRunConflictError(
+                                f"floor-finish bounding wall is not an internal finished face or physical identity is not resolved: {unresolved_faces}"
+                            )
+                        missing_wids = tuple(wid for wid in b_ids if wid not in wall_by_id)
+                        if missing_wids:
+                            raise FloorFinishBoundingWallAuthorityIncompleteError(
+                                f"floor-finish bounding wall authority incomplete: {quantity.quantity_id}",
+                                quantity_id=quantity.quantity_id,
+                                room_entity_id=floor.room_entity_id,
+                                missing_bounding_wall_ids=missing_wids,
+                            )
+                        if canonical_ids:
+                            # Explicit canonical relationships are affirmative claims;
+                            # require the same floor and room ownership before sealing.
+                            if tuple(canonical_ids) != tuple(floor.canonical_bounding_wall_ids):
+                                raise SourceClosedRunConflictError("floor-finish room/floor boundary identity mismatch")
+                            lineage = tuple(getattr(r_walls, field, None) for field in (
+                                "document_id", "revision_id", "source_sha256", "snapshot_id", "page_id",
+                            ))
+                            if any(not all(type(v) is str and v for v in lineage) or tuple(
+                                getattr(wall_by_id[wid], field, None) for field in (
+                                    "document_id", "revision_id", "source_sha256", "snapshot_id", "page_id",
+                                )
+                            ) != lineage for wid in b_ids):
+                                raise SourceClosedRunConflictError("floor-finish bounding wall source lineage mismatch")
+                            failure = floor_finish_boundary_wall_failure(r_walls, wall_by_id, quantity_id=quantity.quantity_id)
+                            if failure is not None:
+                                raise SourceClosedRunConflictError(failure[1])
             owners = tuple(
                 room for room in claim.canonical_rooms
                 if getattr(room, "canonical_room_id", None) == floor.room_entity_id
@@ -802,6 +1030,8 @@ def seal_live_floor_finish_area_run(
 
 
 __all__ = [
+    "FLOOR_FINISH_BOUNDING_WALL_AUTHORITY_INCOMPLETE",
+    "FloorFinishBoundingWallAuthorityIncompleteError",
     "build_live_floor_finish_area_source_traces",
     "seal_live_floor_finish_area_run",
 ]

@@ -155,7 +155,9 @@ def _resolved_wall_map(
         ):
             continue
         prior = by_physical_id.get(physical_wall_id)
-        if prior is not None and _clean(prior.get("canonical_wall_id")) != canonical_wall_id:
+        # Even the same canonical address can have contested source lineage,
+        # area or role. Only an identical replay may collapse to one host.
+        if prior is not None and prior != wall:
             return {}, False
         by_physical_id[physical_wall_id] = wall
     return by_physical_id, True

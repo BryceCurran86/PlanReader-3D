@@ -139,6 +139,9 @@ def build_live_ceiling_lining_source_traces(
         raise TypeError("claim must be LivePhysicalNetWallClaim")
     if type(workspace_id) is not int or workspace_id <= 0:
         raise SourceClosedRunConflictError("ceiling workspace_id requires exact positive integer")
+    if getattr(claim, "floor_finish_scope_recoveries", ()):
+        from pb_registered_floor_finish_scope import ceiling_recovery_scope_view
+        claim = ceiling_recovery_scope_view(claim)
 
     rooms_by_canonical_id = {}
     rooms_by_physical_id = {}

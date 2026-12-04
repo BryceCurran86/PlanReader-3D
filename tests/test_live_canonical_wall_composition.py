@@ -190,3 +190,72 @@ def test_incomplete_scope_preserves_only_boundary_clean_candidate_walls() -> Non
         for wall in result.walls
     )
 
+
+
+def _opening_frame_map_fixture(**override):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from pb_opening_host_frame_authority import OpeningHostFrameEvidence, OpeningHostFrameSelector
+    selector = OpeningHostFrameSelector(
+        document_id='doc', revision_id='revision', source_sha256='a'*64,
+        snapshot_id='snapshot', page_id='1', decision_scope_id='wall-source:page-1',
+        opening_identity_id='opening-1',
+    )
+    first = OpeningHostFrameEvidence(
+        selector=selector, record_id='frame-receipt-1', opening_identity_id='opening-1',
+        host_binding_record_id='binding-1', host_wall_id='binding-host-1',
+        whole_wall_frame_id='frame-1', whole_wall_candidate_ids=('member-1',),
+        source_observation_ids=('obs-1',), origin_pt=(10., 20.), axis_unit=(1.,0.),
+        normal_unit=(0.,1.), u0_pt=15., u1_pt=35., wall_thickness_pt=3.,
+        whole_wall_length_pt=100.,
+    )
+    second_selector=replace(selector, opening_identity_id='opening-2')
+    second=replace(first, selector=second_selector, record_id='frame-receipt-2',
+                   opening_identity_id='opening-2', host_binding_record_id='binding-2',
+                   host_wall_id='binding-host-2', whole_wall_frame_id='frame-2',
+                   source_observation_ids=('obs-2',), u0_pt=55., u1_pt=80., **override)
+    def composition(records):
+        by_selector={record.selector:record for record in records}
+        return SimpleNamespace(
+            host_frame_selectors={record.opening_identity_id:record.selector for record in records},
+            opening_host_frame_authority=SimpleNamespace(resolve=lambda selector:SimpleNamespace(
+                status=EvidenceResolutionStatus.CORROBORATED, evidence=by_selector[selector])),
+        )
+    return first,second,composition
+
+
+def test_distinct_opening_receipts_with_exact_same_host_form_one_wall():
+    from pb_live_canonical_wall_composition import _host_frame_maps
+    first,second,composition=_opening_frame_map_fixture()
+    forward=_host_frame_maps(composition((first,second)))
+    reverse=_host_frame_maps(composition((second,first)))
+    assert forward==reverse
+    members,by_frame,openings,receipts,conflicted,shared=forward
+    assert not conflicted and len(shared)==1
+    owner=members['member-1']
+    assert owner in shared and by_frame[owner]=={'member-1'}
+    assert openings[owner]=={'opening-1','opening-2'}
+    assert receipts[owner]=={'frame-receipt-1','frame-receipt-2'}
+    single=_host_frame_maps(composition((first,)))
+    assert single[0]=={'member-1':'frame-1'} and not single[-1]
+
+
+def test_same_member_different_geometry_or_incomplete_frame_stays_contested():
+    from pb_live_canonical_wall_composition import _host_frame_maps
+    for override in ({'origin_pt':(10.,20.000001)}, {'wall_thickness_pt':4.},
+                     {'whole_wall_length_pt':101.}, {'whole_wall_length_pt':None},
+                     {'whole_wall_candidate_ids':('member-1','member-2')},
+                     {'coordinate_unit':'mm'}, {'axis_unit':(-1.,0.)},
+                     {'normal_unit':(0.,-1.)}, {'origin_pt':(float('nan'),20.)}):
+        first,second,composition=_opening_frame_map_fixture(**override)
+        result=_host_frame_maps(composition((first,second)))
+        assert 'member-1' in result[-2] and not result[-1]
+
+
+def test_exact_frame_geometry_does_not_cross_snapshot_lineage():
+    from dataclasses import replace
+    from pb_live_canonical_wall_composition import _host_frame_maps
+    first,second,composition=_opening_frame_map_fixture()
+    second=replace(second,selector=replace(second.selector,snapshot_id='different-snapshot'))
+    result=_host_frame_maps(composition((first,second)))
+    assert 'member-1' in result[-2] and not result[-1]

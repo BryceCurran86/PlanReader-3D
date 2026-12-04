@@ -22,6 +22,7 @@ geometry.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import pairwise
 import math
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence
@@ -54,6 +55,7 @@ from pb_physical_wall_identity import (
     PhysicalWallEquivalenceResolution,
     resolve_physical_wall_equivalence,
 )
+from pb_source_coordinate_precision import near_axis, source_coordinate_tolerance
 from pb_source_observation_authority import ObservationSelector, SourceObservationRecord
 from pb_source_visibility_authority import (
     RASTER_OPENING_PRIMITIVE_RENDER_DPI,
@@ -213,6 +215,22 @@ class OpeningHostBindingResult:
     @property
     def host_wall_id(self) -> Optional[str]:
         return self.record.host_wall_id if self.record is not None else None
+
+
+NATIVE_CORNER_JAMB_HOST_CANDIDATE = "native_corner_jamb_host_candidate"
+_CORNER_CROSS_MIN_PT = 1.2  # the repository's stroke-pair minimum wall thickness
+_CORNER_CROSS_MAX_PT = 14.0  # the repository's painted wall bound
+
+
+@dataclass(frozen=True)
+class NativeCornerJambCandidate:
+    """Report only: a door at the end of a wall against one cross wall. Never a host, frame or quantity."""
+
+    status: EvidenceResolutionStatus
+    reason_codes: tuple[str, ...]
+    present_side: str | None = None
+    face_wall_ids: tuple[str, ...] = ()
+    cross_wall_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -518,6 +536,9 @@ class OpeningHostBindingProducer:
         ] = None,
         source_fragment_roles_shadow: bool = False,
         reconcile_all_source_scopes_shadow: bool = False,
+        flank_snap_end_tolerance_shadow: bool = False,
+        flank_source_straight_shadow: bool = False,
+        native_corner_jamb_shadow: bool = False,
         _seal: object = None,
     ) -> None:
         if _seal is not _BINDING_PRODUCER_SEAL:
@@ -546,6 +567,17 @@ class OpeningHostBindingProducer:
             raise TypeError("source scope reconciliation shadow must be an explicit boolean")
         self._reconcile_all_source_scopes_shadow = (
             reconcile_all_source_scopes_shadow or source_fragment_roles_shadow)
+        if type(flank_snap_end_tolerance_shadow) is not bool:
+            raise TypeError("flank snap end tolerance shadow must be an explicit boolean")
+        self._flank_snap_end_tolerance_shadow = flank_snap_end_tolerance_shadow
+        if type(flank_source_straight_shadow) is not bool:
+            raise TypeError("flank source straight shadow must be an explicit boolean")
+        self._flank_source_straight_shadow = flank_source_straight_shadow
+        if type(native_corner_jamb_shadow) is not bool:
+            raise TypeError("native corner jamb shadow must be an explicit boolean")
+        # Report only: corner candidates are recorded beside the unchanged binding results.
+        self._native_corner_jamb_shadow = native_corner_jamb_shadow
+        self._corner_jamb_candidates: dict[str, NativeCornerJambCandidate] = {}
         self._universe = host_wall_universe_authority
         self._supplemental_wall_authority = supplemental_wall_candidate_authority
         self._results: dict[_BindingKey, OpeningHostBindingResult] = {}
@@ -568,6 +600,9 @@ class OpeningHostBindingProducer:
         ] = None,
         source_fragment_roles_shadow: bool = False,
         reconcile_all_source_scopes_shadow: bool = False,
+        flank_snap_end_tolerance_shadow: bool = False,
+        flank_source_straight_shadow: bool = False,
+        native_corner_jamb_shadow: bool = False,
     ) -> "OpeningHostBindingProducer":
         return cls(
             physical_opening_authority,
@@ -577,6 +612,9 @@ class OpeningHostBindingProducer:
             ),
             source_fragment_roles_shadow=source_fragment_roles_shadow,
             reconcile_all_source_scopes_shadow=reconcile_all_source_scopes_shadow,
+            flank_snap_end_tolerance_shadow=flank_snap_end_tolerance_shadow,
+            flank_source_straight_shadow=flank_source_straight_shadow,
+            native_corner_jamb_shadow=native_corner_jamb_shadow,
             _seal=_BINDING_PRODUCER_SEAL,
         )
 
@@ -878,6 +916,10 @@ class OpeningHostBindingProducer:
                                                 tuple(supplemental.source_observation_ids),
                                                 **({"source_fragment_roles_shadow": True}
                                                    if self._source_fragment_roles_shadow else {}),
+                                                **({"flank_snap_end_tolerance_shadow": True}
+                                                   if self._flank_snap_end_tolerance_shadow else {}),
+                                                **({"flank_source_straight_shadow": True}
+                                                   if self._flank_source_straight_shadow else {}),
                                             )
                                         )
                                     if (
@@ -929,6 +971,11 @@ class OpeningHostBindingProducer:
             )
         bands = band_resolution.bands
         if not bands:
+            if self._native_corner_jamb_shadow and opening.structural_pattern not in RASTER_WALL_BAND_HOST_PATTERNS:
+                corner_geometry = geometry if geometry is not None else _opening_geometry(self._opening, opening)
+                if corner_geometry is not None:
+                    self._corner_jamb_candidates[str(opening.record_id)] = resolve_native_corner_jamb_host_candidate(
+                        host_records, corner_geometry, host_equivalence)
             return _blocked_original_host_reproof("no_authenticated_host_wall_band", *band_resolution.reason_codes)
         if len(bands) != 1:
             return _blocked_original_host_reproof(
@@ -1004,6 +1051,10 @@ class OpeningHostBindingProducer:
         self._results[key] = result
         self._opening_selectors[key] = opening_left_selector
         return result
+
+    def corner_jamb_candidates(self) -> Mapping[str, NativeCornerJambCandidate]:
+        """Report-only corner candidates by opening id (empty unless native_corner_jamb_shadow)."""
+        return MappingProxyType(dict(self._corner_jamb_candidates))
 
     def _shared_piers_source_partitioned(self, record, results) -> bool:
         """Reprove every shared-member peer through the physical source owner.
@@ -1093,6 +1144,18 @@ class OpeningHostBindingProducer:
                         and self._shared_piers_source_partitioned(result.record, previous)):
                     exclusive[key] = result
         self._results = exclusive
+
+    def withhold_published_hosts(self, reasons_by_opening: Mapping[str, Sequence[str]]) -> None:
+        """Opt-in demotion only: a published host for a named opening becomes ABSTAINED with those reasons.
+
+        Nothing can be granted, replaced or re-bound here; openings without a published host record are untouched.
+        """
+        self.drop_borrowed_mixed_scope_hosts()
+        self._results = {
+            key: (_blocked_binding(*reasons_by_opening[key[-1]])
+                  if result.record is not None and key[-1] in reasons_by_opening else result)
+            for key, result in self._results.items()
+        }
 
     def published_results(self) -> Mapping[_BindingKey, OpeningHostBindingResult]:
         return MappingProxyType(dict(self._results))
@@ -1200,19 +1263,33 @@ def _endpoints(line: Sequence[float]) -> tuple[Point, Point]:
     return ((float(line[0]), float(line[1])), (float(line[2]), float(line[3])))
 
 
-def _parallel(left: Sequence[float], right: Sequence[float]) -> bool:
+def _parallel(left: Sequence[float], right: Sequence[float], tolerance: Optional[float] = None) -> bool:
+    # ``tolerance`` is set only by the opt-in source precision mode (C14); None keeps the historical test exactly.
     lu, ru = _canonical_unit(left), _canonical_unit(right)
-    return lu is not None and ru is not None and abs(_cross(lu, ru)) <= _COORD_TOL
+    if lu is None or ru is None:
+        return False
+    limit = _COORD_TOL
+    if tolerance is not None:
+        shortest = min(math.hypot(line[2] - line[0], line[3] - line[1]) for line in (left, right))
+        limit = max(_COORD_TOL, 2.0 * tolerance / shortest)
+    return abs(_cross(lu, ru)) <= limit
 
 
-def _collinear(left: Sequence[float], right: Sequence[float]) -> bool:
-    if not _parallel(left, right):
+def _collinear(left: Sequence[float], right: Sequence[float], tolerance: Optional[float] = None) -> bool:
+    if not _parallel(left, right, tolerance):
         return False
     axis = _canonical_unit(left)
     assert axis is not None
     first = _endpoints(left)[0]
-    other = _endpoints(right)[0]
-    return abs(_cross(axis, (other[0] - first[0], other[1] - first[1]))) <= _COORD_TOL
+    if tolerance is None:
+        other = _endpoints(right)[0]
+        return abs(_cross(axis, (other[0] - first[0], other[1] - first[1]))) <= _COORD_TOL
+    length = math.hypot(left[2] - left[0], left[3] - left[1])
+    for other in _endpoints(right):
+        delta = (other[0] - first[0], other[1] - first[1])
+        if abs(_cross(axis, delta)) > tolerance * (2.0 + 2.0 * math.hypot(*delta) / length):
+            return False
+    return True
 
 
 def _scalar_interval(line: Sequence[float], axis: Point) -> tuple[float, float]:
@@ -2330,6 +2407,13 @@ def _opening_geometry(
     if len(records) != 6:
         return None
 
+    precise = getattr(authority, "_angled_opening_precision_shadow", False) is True
+    tolerance = (source_coordinate_tolerance([line for line in map(_line, records) if line is not None], floor=_COORD_TOL)
+                 if precise else None)
+    if tolerance is not None and all(line is not None and near_axis(line, tolerance) for line in map(_line, records)):
+        tolerance = None  # axis-aligned openings keep the historical geometry
+    gap_limit = _COORD_TOL if tolerance is None else 4.0 * tolerance
+
     breaks: list[tuple[Point, Point, Point]] = []
     for index, first_record in enumerate(records):
         first = _line(first_record)
@@ -2337,7 +2421,7 @@ def _opening_geometry(
             return None
         for second_record in records[index + 1 :]:
             second = _line(second_record)
-            if second is None or not _collinear(first, second):
+            if second is None or not _collinear(first, second, tolerance):
                 continue
             axis = _canonical_unit(first)
             assert axis is not None
@@ -2347,7 +2431,7 @@ def _opening_geometry(
                 left, left_iv, right, right_iv = first, first_iv, second, second_iv
             else:
                 left, left_iv, right, right_iv = second, second_iv, first, first_iv
-            if right_iv[0] - left_iv[1] <= _COORD_TOL:
+            if right_iv[0] - left_iv[1] <= gap_limit:
                 continue
             start = _point_at_scalar(left, axis, left_iv[1])
             end = _point_at_scalar(right, axis, right_iv[0])
@@ -2363,7 +2447,7 @@ def _opening_geometry(
             a1 = end_a[0] * axis[0] + end_a[1] * axis[1]
             b0 = start_b[0] * axis[0] + start_b[1] * axis[1]
             b1 = end_b[0] * axis[0] + end_b[1] * axis[1]
-            if abs(a0 - b0) > _COORD_TOL or abs(a1 - b1) > _COORD_TOL:
+            if abs(a0 - b0) > gap_limit or abs(a1 - b1) > gap_limit:
                 continue
             normal = (-axis[1], axis[0])
             thickness = abs(
@@ -2427,6 +2511,8 @@ def _candidate_axis_data(
 def _host_roles_from_axis_data(
     data: Optional[tuple[float, float, float]],
     opening: _OpeningGeometry,
+    *,
+    end_tolerance: float | None = None,
 ) -> tuple[str, ...]:
     if data is None:
         return ()
@@ -2435,24 +2521,165 @@ def _host_roles_from_axis_data(
     if abs(offset) > proximity_limit:
         return ()
     edge_tol = max(0.5, min(2.0, opening.length * 0.02))
+    # A caller may allow the wall END more slack; the extension beyond the opening keeps the edge tolerance.
+    end_tol = edge_tol if end_tolerance is None else max(edge_tol, end_tolerance)
     roles: list[str] = []
-    if along_min < -edge_tol and abs(along_max) <= edge_tol:
+    if along_min < -edge_tol and abs(along_max) <= end_tol:
         roles.append("left")
     if (
         along_max > opening.length + edge_tol
-        and abs(along_min - opening.length) <= edge_tol
+        and abs(along_min - opening.length) <= end_tol
     ):
         roles.append("right")
     return tuple(roles)
 
 
+def _source_straight_axis_data(
+    record: PhysicalWallCandidateRecord,
+    opening: _OpeningGeometry,
+    source_lines: Mapping[str, Sequence[float]],
+) -> tuple[float, float, float] | None:
+    """Axis data for a wall that leans only by snap jogs around ONE authenticated straight source line.
+
+    The wall must come from that single source line, run one way along it within its length, and keep every point
+    within the endpoint snap tolerance of it. The offset is the source line's, the extent the wall's."""
+    wall = record.wall_candidate
+    primitive_ids = tuple(record.physical_identity.source_primitive_ids)
+    if (wall.is_curved or len(primitive_ids) != 1 or len(wall.centerline_pts) < 2
+            or "non_simple_chain_topology_fallback_ordering" in wall.reason_codes):
+        return None
+    line = source_lines.get(str(primitive_ids[0]))
+    data = None if line is None else _source_line_axis_data(line, opening)
+    if data is None:
+        return None
+    lo, hi, offset = data
+    along = [_project(point, opening.origin, opening.axis) for point in wall.centerline_pts]
+    cross = [_project(point, opening.origin, opening.normal) for point in wall.centerline_pts]
+    snap = DEFAULT_GAP_SNAP_TOLERANCE_PT + _COORD_TOL
+    steps = [b - a for a, b in pairwise(along)]
+    if (min(steps) < -_COORD_TOL and max(steps) > _COORD_TOL
+            or any(abs(c - offset) > snap for c in cross) or lo > min(along) + snap or hi < max(along) - snap):
+        return None
+    return (min(along), max(along), offset)
+
+
+def _cross_axis_data(
+    record: PhysicalWallCandidateRecord,
+    opening: _OpeningGeometry,
+) -> tuple[float, float, float] | None:
+    """(position along the opening axis, from, to across it) of a straight wall crossing the axis."""
+    wall = record.wall_candidate
+    if (wall.is_curved or len(wall.centerline_pts) < 2
+            or "non_simple_chain_topology_fallback_ordering" in wall.reason_codes):
+        return None
+    points = tuple((float(x), float(y)) for x, y in wall.centerline_pts)
+    along = [_project(point, opening.origin, opening.axis) for point in points]
+    across = [_project(point, opening.origin, opening.normal) for point in points]
+    if max(along) - min(along) > DEFAULT_GAP_SNAP_TOLERANCE_PT:
+        return None
+    for start, end in pairwise(points):
+        unit = _canonical_unit((*start, *end))
+        if unit is None or abs(_cross(unit, opening.normal)) > _PARALLEL_TOL:
+            return None
+    return sum(along) / len(along), min(across), max(across)
+
+
+def resolve_native_corner_jamb_host_candidate(
+    records: Sequence[PhysicalWallCandidateRecord],
+    opening: _OpeningGeometry,
+    equivalence: PhysicalWallEquivalenceResolution,
+) -> NativeCornerJambCandidate:
+    """A door at a corner (MAX 7244721804), from source-owned wall candidates only, report only.
+
+    Exactly one side has host faces, and they are one face pair at the opening thickness. The other jamb is closed by
+    exactly one cross wall, a near face on the jamb and a far face a wall's width beyond it, both spanning the whole
+    opening band. No wall runs through the aperture, no second wall crosses it, and the faces use their own source
+    primitives. Anything else abstains. A gap shorter than the wall is thick is a drawing break, not a doorway."""
+    def abstain(*reasons: str) -> NativeCornerJambCandidate:
+        return NativeCornerJambCandidate(EvidenceResolutionStatus.ABSTAINED, reasons)
+
+    snap = DEFAULT_GAP_SNAP_TOLERANCE_PT + _COORD_TOL
+    edge_tol = max(0.5, min(2.0, opening.length * 0.02))
+    axis_tol = max(0.5, opening.thickness * 0.05)
+    thickness_tol = max(0.75, opening.thickness * 0.15)
+    if opening.length < opening.thickness:
+        return abstain("corner_gap_shorter_than_wall_thickness")
+    raw: dict[str, list[tuple[float, PhysicalWallCandidateRecord]]] = {"left": [], "right": []}
+    for record in records:
+        data = _candidate_axis_data(record, opening)
+        for role in _host_roles_from_axis_data(data, opening):
+            raw[role].append((data[2], record))
+    if bool(raw["left"]) == bool(raw["right"]):
+        return abstain("corner_needs_wall_faces_on_exactly_one_side")
+    side = "left" if raw["left"] else "right"
+    status, faces, reasons = _normalize_role_candidates(raw[side], equivalence, axis_tol)
+    if status is not EvidenceResolutionStatus.CORROBORATED:
+        return abstain(*reasons)
+    pairs = [(a, b) for index, a in enumerate(faces) for b in faces[index + 1:]
+             if abs(abs(b.offset - a.offset) - opening.thickness) <= thickness_tol
+             and abs((a.offset + b.offset) / 2.0) <= max(snap, thickness_tol)]
+    if len(pairs) != 1:
+        return abstain("corner_face_pair_not_unique")
+    pair = pairs[0]
+    low, high = sorted(face.offset for face in pair)
+    edge, outward = (opening.length, 1.0) if side == "left" else (0.0, -1.0)
+    near: list[tuple[float, PhysicalWallCandidateRecord]] = []
+    far: list[tuple[float, PhysicalWallCandidateRecord]] = []
+    for record in records:
+        data = _candidate_axis_data(record, opening)
+        if data is not None:
+            along_min, along_max, offset = data
+            if along_max > snap and along_min < opening.length - snap and low - snap <= offset <= high + snap:
+                return abstain("corner_aperture_crossed_by_wall")
+            continue
+        cross = _cross_axis_data(record, opening)
+        if cross is None:
+            continue
+        position, across_min, across_max = cross
+        spans = across_min <= low + snap and across_max >= high - snap
+        beyond = (position - edge) * outward
+        if -(opening.length - snap) < beyond < -snap and across_min < high - snap and across_max > low + snap:
+            return abstain("corner_second_wall_crosses_aperture")
+        if not spans:
+            continue
+        if abs(beyond) <= edge_tol:
+            near.append((beyond, record))
+        elif max(edge_tol, _CORNER_CROSS_MIN_PT) <= beyond <= _CORNER_CROSS_MAX_PT:
+            far.append((beyond, record))
+    cross_faces = []
+    for group in (near, far):
+        status, normalized, reasons = _normalize_role_candidates(group, equivalence, axis_tol)
+        if status is not EvidenceResolutionStatus.CORROBORATED:
+            return abstain(*reasons)
+        if len(normalized) != 1:
+            return abstain("corner_cross_wall_not_unique")
+        cross_faces.append(normalized[0])
+    members = [face.record for face in pair] + [face.record for face in cross_faces]
+    if len({record.wall_candidate_id for record in members}) != 4:
+        return abstain("corner_faces_not_distinct")
+    primitives = [set(record.physical_identity.source_primitive_ids) for record in members]
+    if any(not ids for ids in primitives) or any(
+            primitives[i] & primitives[j] for i in range(4) for j in range(i + 1, 4)):
+        return abstain("corner_faces_share_or_lack_source_primitives")
+    return NativeCornerJambCandidate(
+        EvidenceResolutionStatus.CANDIDATE,
+        (NATIVE_CORNER_JAMB_HOST_CANDIDATE,),
+        present_side=side,
+        face_wall_ids=tuple(sorted(record.wall_candidate_id for record in members[:2])),
+        cross_wall_ids=tuple(sorted(record.wall_candidate_id for record in members[2:])),
+    )
+
+
 def _candidate_host_roles(
     record: PhysicalWallCandidateRecord,
     opening: _OpeningGeometry,
+    *,
+    end_tolerance: float | None = None,
 ) -> tuple[str, ...]:
     return _host_roles_from_axis_data(
         _candidate_axis_data(record, opening),
         opening,
+        end_tolerance=end_tolerance,
     )
 
 
@@ -2981,18 +3208,26 @@ def _source_same_group_distinct_pair_conflicts(
     for group_index, group in enumerate(equivalence.equivalence_groups):
         for wall_id in group:
             groups_by_member.setdefault(str(wall_id), set()).add(group_index)
+    if not groups_by_member:
+        return frozenset()
     result: set[tuple[str, str]] = set()
     for left, right, raw in equivalence.pair_classifications:
+        # Only a pair inside one SAME group can conflict, so membership is
+        # checked before the (far costlier) class conversion.
+        a, b = str(left), str(right)
+        left_groups = groups_by_member.get(a)
+        if left_groups is None:
+            continue
+        right_groups = groups_by_member.get(b)
+        if right_groups is None or left_groups.isdisjoint(right_groups):
+            continue
         try:
             classification = PhysicalEquivalenceClass(raw)
         except (TypeError, ValueError):
             # Bad original class is an explicit, contradictory source
             # receipt, never permission to trust an issued SAME group.
             classification = PhysicalEquivalenceClass.AMBIGUOUS_PHYSICAL_EQUIVALENCE
-        if classification is PhysicalEquivalenceClass.SAME_PHYSICAL_WALL:
-            continue
-        a, b = str(left), str(right)
-        if groups_by_member.get(a, set()) & groups_by_member.get(b, set()):
+        if classification is not PhysicalEquivalenceClass.SAME_PHYSICAL_WALL:
             result.add(tuple(sorted((a, b))))
     return frozenset(result)
 
@@ -3855,6 +4090,134 @@ def _resolve_raster_source_band_host_from_records(
 
 
 
+def _cross_render_flank_equivalence(
+    authority, opening_record, opening, records, equivalence, source_ids, source_lines,
+):
+    """Resolve only exact, common-source painted flank aliases in a local scope.
+
+    This producer-only alternate policy never edits ordinary W4 equivalence.
+    Distinct relations, group contradictions, different source spans, missing
+    receipts, partial chains and a single changed pixel remain blockers.
+    """
+    from collections import Counter
+    import hashlib
+    from pb_source_visibility_authority import (
+        SourceVisibilityProducer, RASTER_VISIBLE_SEGMENT_IDENTITY_VERSION,
+    )
+    from pb_raster_unchanged_band_segments import (
+        ORIGINAL_G17_EXACT_ONE_END_IDENTITY_VERSION,
+        cross_render_lines_share_exact_painted_span,
+    )
+    from pb_physical_wall_candidate_authority import _apply_trusted_relation_overrides
+    producer = getattr(authority, '_source_visibility_producer', None)
+    if type(producer) is not SourceVisibilityProducer or not producer._exact_g17_nomination_shadow:
+        return equivalence
+    visibility=authority.source_visibility_authority()
+    if type(visibility) is not SourceVisibilityAuthority:
+        return equivalence
+    by_id={r.wall_candidate_id:r for r in records}
+    if len(by_id)!=len(records):
+        return equivalence
+    unsafe=_unsafe_original_lineage_group_members(equivalence)
+    grouped={wid for group in equivalence.equivalence_groups for wid in group}
+    counts=Counter(str(p) for r in records for p in r.physical_identity.source_primitive_ids)
+    pair_counts=Counter(tuple(sorted((a,b))) for a,b,_ in equivalence.pair_classifications)
+    candidates=[]
+    for left,right,relation in equivalence.pair_classifications:
+        if (relation!=PhysicalEquivalenceClass.AMBIGUOUS_PHYSICAL_EQUIVALENCE.value
+                or pair_counts[tuple(sorted((left,right)))]!=1
+                or {left,right}&(unsafe|grouped)):
+            continue
+        pair=[by_id.get(left),by_id.get(right)]
+        if any(r is None or not r.physical_identity.usable or r.wall_candidate.is_curved
+               or len(r.physical_identity.source_primitive_ids)!=1 for r in pair):
+            continue
+        if (pair[0].physical_identity.viewport_id!=pair[1].physical_identity.viewport_id
+                or pair[0].physical_identity.level_id!=pair[1].physical_identity.level_id):
+            continue
+        ids=[str(r.physical_identity.source_primitive_ids[0]) for r in pair]
+        if any(counts[p]!=1 or p not in source_lines for p in ids):
+            continue
+        parts=[p.split(':') for p in ids]
+        if any(len(p)<4 or p[0]!='raster_segment' for p in parts):
+            continue
+        kinds=[p[2] for p in parts]
+        if set(kinds)!={RASTER_VISIBLE_SEGMENT_IDENTITY_VERSION,ORIGINAL_G17_EXACT_ONE_END_IDENTITY_VERSION}:
+            continue
+        fine=kinds.index(ORIGINAL_G17_EXACT_ONE_END_IDENTITY_VERSION)
+        # Complete unsnapped fragment coverage of the single original line.
+        # A subfragment or snapped chain extending beyond its parent is not
+        # an equivalent full-source span.
+        good=True
+        for r,p in zip(pair,ids):
+            raw=_source_line_axis_data(source_lines[p],opening)
+            path=_source_straight_axis_data(r,opening,source_lines)
+            if raw is None or path is None or any(abs(a-b)>_COORD_TOL for a,b in zip(raw[:2],path[:2])):
+                good=False;break
+            fragments=[]
+            for fragment in r.source_edge_fragments:
+                data=_source_line_axis_data(fragment.geometry,opening)
+                if tuple(fragment.source_primitive_ids)!=(p,) or data is None or abs(data[2]-raw[2])>_COORD_TOL:
+                    good=False;break
+                fragments.append(data[:2])
+            cursor=raw[0]
+            for lo,hi in sorted(fragments):
+                if lo<raw[0]-_COORD_TOL or hi>raw[1]+_COORD_TOL or lo>cursor+_COORD_TOL:
+                    good=False;break
+                cursor=max(cursor,hi)
+            if not fragments or abs(cursor-raw[1])>_COORD_TOL:
+                good=False
+            if not good:break
+        if good:
+            candidates.append((tuple(sorted((left,right))),ids[fine],ids[1-fine]))
+    if not candidates:
+        return equivalence
+    # Authenticate the actual G17 face/end receipts before considering a
+    # shared strip. The high-resolution line must span its entire solid flank.
+    support=[]
+    for oid in opening_record.source_observation_ids:
+        result=visibility.resolve_raster_opening_primitive(ObservationSelector(
+            document_id=opening_record.document_id,revision_id=opening_record.revision_id,
+            source_sha256=opening_record.source_sha256,snapshot_id=opening_record.snapshot_id,
+            observation_id=oid))
+        if result.status is not EvidenceResolutionStatus.CORROBORATED or result.observation is None:
+            return equivalence
+        support.append(result.observation)
+    flanks=_raster_source_band_flanks(support,opening)
+    if flanks is None:
+        return equivalence
+    try:
+        image,full=producer._original_g17_render_pair_shadow(
+            document_id=opening_record.document_id,revision_id=opening_record.revision_id,
+            source_sha256=opening_record.source_sha256,snapshot_id=opening_record.snapshot_id,
+            page_id=str(opening_record.page_id),dpi=RASTER_OPENING_PRIMITIVE_RENDER_DPI)
+    except (ValueError,RuntimeError):
+        return equivalence
+    if image[1]!=full[1] or image[2]!=full[2] or image[2].rotation!=0:
+        return equivalence
+    image_sha=hashlib.sha256(image[0]).hexdigest();full_sha=hashlib.sha256(full[0]).hexdigest()
+    # The high-DPI source ID encodes the original image and full render
+    # hashes. Authenticated raw source IDs, not caller coordinates, own spans.
+    overrides={}
+    for pair,fine,coarse in candidates:
+        parts=fine.split(':')
+        if len(parts)!=5 or parts[1]!=image_sha or parts[3]!=full_sha:
+            continue
+        a=_source_line_axis_data(source_lines[fine],opening)
+        b=_source_line_axis_data(source_lines[coarse],opening)
+        if a is None or b is None:
+            continue
+        if not any(abs(a[0]-lo)<=_COORD_TOL and abs(a[1]-hi)<=_COORD_TOL
+                   and cross_lo<a[2]<cross_hi and cross_lo<b[2]<cross_hi
+                   for lo,hi,cross_lo,cross_hi,_ in flanks.values()):
+            continue
+        if cross_render_lines_share_exact_painted_span(source_lines[fine],source_lines[coarse],
+                image[0],full[0],dpi=RASTER_OPENING_PRIMITIVE_RENDER_DPI,ordinary_dpi=RASTER_RENDER_DPI):
+            overrides[pair]=PhysicalEquivalenceClass.SAME_PHYSICAL_WALL
+    return _apply_trusted_relation_overrides(tuple(r.physical_identity for r in records),
+        equivalence,overrides)
+
+
 def _resolve_opening_local_mixed_scope_source_band(
     authority: PhysicalOpeningAuthority,
     opening_record: PhysicalOpeningExistenceRecord,
@@ -3864,6 +4227,8 @@ def _resolve_opening_local_mixed_scope_source_band(
     ordinary_source_observation_ids: Sequence[str],
     supplemental_source_observation_ids: Sequence[str],
     *, source_fragment_roles_shadow: bool = False,
+    flank_snap_end_tolerance_shadow: bool = False,
+    flank_source_straight_shadow: bool = False,
 ) -> _HostBandResolution:
     """Recover opposite G17 flanks across two source-authenticated W4 scopes.
 
@@ -3877,12 +4242,33 @@ def _resolve_opening_local_mixed_scope_source_band(
     """
     if type(source_fragment_roles_shadow) is not bool:
         raise TypeError("source fragment roles shadow must be an explicit boolean")
+    if type(flank_snap_end_tolerance_shadow) is not bool:
+        raise TypeError("flank snap end tolerance shadow must be an explicit boolean")
+    # Default off. The raster flank resolver below accepts a flank end within the endpoint snap tolerance; with this
+    # option the whole-wall role pre-filter and re-check accept the same end distance.
+    role_options = ({"end_tolerance": DEFAULT_GAP_SNAP_TOLERANCE_PT + _COORD_TOL}
+                    if flank_snap_end_tolerance_shadow else {})
+    if type(flank_source_straight_shadow) is not bool:
+        raise TypeError("flank source straight shadow must be an explicit boolean")
+    # Default off. A chain jogged by endpoint snapping keeps its roles when its one authenticated source line is straight.
+    source_lines = (_authenticated_raster_source_lines(
+        authority, opening_record, tuple(sorted(set(ordinary_source_observation_ids)
+                                                | set(supplemental_source_observation_ids))))
+        if flank_source_straight_shadow else {})
+
+    def whole_roles(record: PhysicalWallCandidateRecord) -> tuple[str, ...]:
+        found = _candidate_host_roles(record, opening, **role_options)
+        if found or not flank_source_straight_shadow:
+            return found
+        return _host_roles_from_axis_data(
+            _source_straight_axis_data(record, opening, source_lines), opening, **role_options)
+
     selected: dict[str, PhysicalWallCandidateRecord] = {}
     supplemental_ids: set[str] = set()
     candidate_owner: dict[str, str] = {}
     for supplement, records in ((False, ordinary_records), (True, supplemental_records)):
         for record in records:
-            roles = _candidate_host_roles(record, opening)
+            roles = whole_roles(record)
             if not roles and source_fragment_roles_shadow:
                 # Nominate local chain fragments without flattening the whole
                 # candidate. The unchanged resolver below still requires exact
@@ -3890,7 +4276,7 @@ def _resolve_opening_local_mixed_scope_source_band(
                 points = record.wall_candidate.centerline_pts
                 roles = tuple(role for start, end in zip(points, points[1:])
                     for role in _host_roles_from_axis_data(
-                        _source_line_axis_data((*start, *end), opening), opening))
+                        _source_line_axis_data((*start, *end), opening), opening, **role_options))
             if not roles:
                 continue
             wall_id = str(record.wall_candidate_id)
@@ -3925,6 +4311,12 @@ def _resolve_opening_local_mixed_scope_source_band(
     equivalence = resolve_physical_wall_equivalence(
         tuple(record.physical_identity for record in local),
     )
+    if flank_source_straight_shadow:
+        equivalence = _cross_render_flank_equivalence(
+            authority, opening_record, opening, local, equivalence,
+            tuple(sorted(set(ordinary_source_observation_ids)|set(supplemental_source_observation_ids))),
+            source_lines,
+        )
     resolution = _resolve_raster_source_band_host(
         authority, opening_record, local, opening, equivalence,
         tuple(sorted(set(ordinary_source_observation_ids)
@@ -3944,7 +4336,7 @@ def _resolve_opening_local_mixed_scope_source_band(
         by_id = {str(record.wall_candidate_id): record for record in local}
         for member_id in member_ids:
             record = by_id.get(str(member_id))
-            if record is None or not _candidate_host_roles(record, opening):
+            if record is None or not whole_roles(record):
                 return _HostBandResolution(
                     EvidenceResolutionStatus.CORROBORATED, (),
                     (OPENING_LOCAL_SUPPLEMENTAL_WHOLE_CANDIDATE_ROLE_UNMAPPED,),
@@ -4270,6 +4662,7 @@ def _host_bands(
 
 __all__ = [
     "OPENING_HOST_BINDING_SCHEMA_VERSION",
+    "NativeCornerJambCandidate",
     "OpeningHostBindingAuthority",
     "OpeningHostBindingProducer",
     "OpeningHostBindingRecord",
@@ -4279,4 +4672,5 @@ __all__ = [
     "OpeningHostWallUniverseProducer",
     "OpeningHostWallUniverseResult",
     "OpeningHostWallUniverseSelector",
+    "resolve_native_corner_jamb_host_candidate",
 ]

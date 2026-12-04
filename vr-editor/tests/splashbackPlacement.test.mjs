@@ -1,0 +1,25 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as THREE from "three";
+import {ITEM_CATALOGUE} from "../src/itemCatalogue.ts";
+import {createCatalogueFixture} from "../src/catalogueFixtures.ts";
+import {splashbackFitsWall,emptyItemDraft,placeItem,currentItemPlacements} from "../src/itemPlacement.ts";
+import {starterManifest} from "../src/starterHouse.ts";
+import {scopeKey} from "../src/reviewDraft.ts";
+test("splashback is an independent bounded wall fitting and rejects aperture overlap",()=>{
+ const item=ITEM_CATALOGUE.find(i=>i.visual.kind==="fixture"&&i.visual.shape==="splashback");
+ assert.ok(item);
+ const spec=item.visual,wall={start:[0,0],end:[4,0],heightM:2.4,apertures:[{from:2,to:3,bottom:0,top:2}]};
+ assert.equal(splashbackFitsWall(spec,[1,1.2,0],0,wall),true);
+ assert.equal(splashbackFitsWall(spec,[2,1.2,0],0,wall),false);
+ assert.equal(splashbackFitsWall(spec,[.3,1.2,0],0,wall),false);
+ assert.equal(splashbackFitsWall(spec,[1,2.3,0],1,wall),false);
+ const group=createCatalogueFixture(spec,"wall").group;
+ assert.ok(group.getObjectByName("Splashback face"));
+ const bounds=new THREE.Box3().setFromObject(group),size=bounds.getSize(new THREE.Vector3());
+ assert.ok(Math.abs(size.x-spec.widthM)<1e-6&&Math.abs(size.y-spec.heightM)<1e-6);
+ const scene=starterManifest(),key=scopeKey(scene),draftWall={proposalId:"splash-host",scopeKey:key,levelId:scene.objects[0].levelId,start:[0,0],end:[4,0],heightM:2.4,openings:[]};
+ const draft=placeItem(emptyItemDraft(key),key,"panel",item.id,{hostId:"draft-wall:splash-host",target:"wall",point:[1,1.2,0],normal:[0,0,-1],side:1,anchor:{kind:"wall",offsetM:1}},0);
+ assert.equal(currentItemPlacements(draft.items,scene,[draftWall],false).length,1);
+ assert.equal(currentItemPlacements(draft.items,scene,[{...draftWall,end:[1.1,0]}],false).length,0);
+});

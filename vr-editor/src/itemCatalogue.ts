@@ -1,3 +1,4 @@
+import {AU_METAL_COLOURS} from "./auCatalogueRegistry.ts";
 import { EXTERIOR_CATALOGUE } from "./exteriorCatalogue.ts";
 import { EXTENSION_CATALOGUE } from "./extensionCatalogue.ts";
 import { ROOF_COMPONENTS } from "./roofComponents.ts";
@@ -27,7 +28,7 @@ export type FixtureShape =
   | "socket" | "switch" | "port" | "isolator" | "alarm"
   | "downlight" | "batten" | "pendant" | "sconce" | "fan"
   | "basin" | "toilet" | "bath" | "vanity" | "cabinet" | "bench" | "rail" | "service-box"
-  | "sofa" | "bed" | "coffee-table";
+  | "sofa" | "bed" | "coffee-table" | "shower-screen" | "oven" | "fridge" | "cooktop" | "dishwasher" | "splashback";
 
 type SurfaceVisual = { kind: "surface"; slot: "finish" | "lining"; pattern: Pattern;
   color: number; roughness: number; repeatM?: readonly [number, number] };
@@ -62,6 +63,7 @@ export type CatalogueItem = {
   targets: readonly ItemTarget[];
   keywords: string;
   visual: ItemVisual;
+  reference?: {sourceId:string; accuracy:"illustrative"; range:string};
 };
 
 const colours = [
@@ -234,6 +236,8 @@ const bathrooms: FixtureFamily[] = [
   ["Freestanding bath 1700 mm", "floor", "bath", [1.7, 0.60, 0.76]],
   ["Single towel rail", "wall", "rail", [0.6, 0.08, 0.08]],
   ["Double towel rail", "wall", "rail", [0.75, 0.12, 0.11], 2],
+  ["Walk-in shower screen 900 mm", "floor", "shower-screen", [.9,2,.045]],
+  ["Walk-in shower screen 1200 mm", "floor", "shower-screen", [1.2,2,.045]],
 ];
 const cabinets: FixtureFamily[] = [
   ["Vanity 600 mm", "floor", "vanity", [0.6, 0.84, 0.46]],
@@ -265,9 +269,12 @@ export const ITEM_CATALOGUE: readonly CatalogueItem[] = [
   ...fixtureItems("furniture", [["Three-seat sofa","floor","sofa",[2.1,.82,.86]],["Queen bed","floor","bed",[1.6,.85,2.1]],["Single bed","floor","bed",[.96,.82,1.98]],["Round coffee table","floor","coffee-table",[.8,.42,.8]]], [["Linen",0xc5bba9],["Oak",0xad8965],["Charcoal",0x606365]],"editable furniture sofa bed coffee table"),
   ...fixtureItems("cabinets", cabinets, [["Polar white", 0xe3dfd4], ["Pale oak", 0xad8965],
     ["Walnut", 0x705240], ["Graphite", 0x4e5154]], "cabinet kitchen vanity joinery benchtop worktop"),
+  ...fixtureItems("cabinets", [["Freestanding oven 600 mm","floor","oven",[.6,.9,.6]],["Freestanding fridge 700 mm","floor","fridge",[.7,1.75,.68]],["Dishwasher 600 mm","floor","dishwasher",[.6,.85,.59]],["Induction cooktop 600 mm","worktop","cooktop",[.6,.045,.52]]], [["Stainless steel",0xa7a9a7,.65],["Matte black",0x333638,.12]], "kitchen appliance oven refrigerator fridge cooktop dishwasher"),
+  ...fixtureItems("cabinets", [["Splashback panel 1200 × 600 mm","wall","splashback",[1.2,.6,.012]],["Splashback tile panel 1800 × 600 mm","wall","splashback",[1.8,.6,.014],6]], [["Warm white",0xeeeae1],["Sage",0x9fae9b],["Charcoal",0x4e5355]], "independent kitchen splashback wall tile panel"),
   ...doorFinishes.map(([label, color, pattern]) => surface("doors", label, ["opening"], color,
     pattern, 0.55, [0.22, 1.3], "finish", "door leaf opening door finish")),
   ...EXTERIOR_CATALOGUE, ...ROOF_COMPONENTS, ...ROUGH_IN_CATALOGUE, ...EXTENSION_CATALOGUE,
+  ...AU_METAL_COLOURS.map(c=>({...surface("roofing","COLORBOND reference · "+c.name+" · "+c.range,["roof"],c.rgb,"corrugation",c.range==="matt"?.82:.48,[.076,.8],"finish","steel metal roofing australian colourbond bluescope approximate"),id:"au-metal-"+c.id,reference:{sourceId:c.sourceId,accuracy:c.accuracy,range:c.range}})),
 ];
 
 export const itemCanRotate = (item: CatalogueItem) =>
@@ -279,11 +286,8 @@ export const getCatalogueItem = (id: string | null) => id === null ? undefined :
 export const catalogueGroupLabel = (group: CatalogueGroup) =>
   CATALOGUE_GROUPS.find(([id]) => id === group)?.[1] ?? group;
 
-export function searchCatalogue(query: string, group?: CatalogueGroup): CatalogueItem[] {
+const searchIndex=ITEM_CATALOGUE.map(item=>({item,haystack:(item.label+" "+item.keywords+" "+catalogueGroupLabel(item.group)+" "+(item.reference?.sourceId??"")).toLowerCase()}));
+export function searchCatalogue(query: string, group?: CatalogueGroup, sourceId?:string): CatalogueItem[] {
   const terms = query.toLowerCase().split(/[\s.,×-]+/).filter(Boolean);
-  return ITEM_CATALOGUE.filter(item => {
-    if (group && item.group !== group) return false;
-    const haystack = (item.label + " " + item.keywords + " " + catalogueGroupLabel(item.group)).toLowerCase();
-    return terms.every(term => haystack.includes(term));
-  });
+  return searchIndex.filter(({item,haystack})=>(!group||item.group===group)&&(!sourceId||item.reference?.sourceId===sourceId)&&terms.every(term=>haystack.includes(term))).map(({item})=>item);
 }

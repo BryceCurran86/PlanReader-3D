@@ -9,14 +9,11 @@ This authority composes existing source-owned facts only:
 - LiveCanonicalFloorSurfaceComposition already owns the deterministic physical
   floor identity derived from the physical room.
 
-A floor finish resolves first through the strongest same-view relationship:
-exactly one authenticated drawing occurrence fully inside the already-proven
-room dimension box. When the source places finishes on a separate floor-finish
-plan, a fallback may bind only when the room label is unique and the trusted
-room-label line and authenticated finish-occurrence line share one exact native
-PDF partition/block inside an authenticated FLOOR_FINISH_PLAN viewport. Raw
-codes, nearest marks, cross-sheet coordinate transfer, project coordinates and
-benchmark values are never inputs.
+A same-sheet finish requires full containment of an authenticated mark in the
+native physical floor polygon and its viewport. A separate figured-dimension
+sheet retains its existing source correspondence checks. A native label/block
+match alone remains diagnostic. Raw codes, nearest marks, cross-sheet
+coordinate transfer, project coordinates and benchmark values are never inputs.
 """
 from __future__ import annotations
 
@@ -25,6 +22,9 @@ from dataclasses import dataclass, replace
 import math
 from types import MappingProxyType
 from typing import Any, Mapping, Optional, Sequence
+
+from shapely.errors import GEOSException
+from shapely.geometry import Polygon, box as geometry_box
 
 from pb_cross_view_ceiling_finish_authority import (
     _occurrence_line as _cross_view_occurrence_line,
@@ -140,6 +140,33 @@ def _bbox_fully_inside(
         and float(inner[2]) <= float(outer[2]) + tolerance
         and float(inner[3]) <= float(outer[3]) + tolerance
     )
+
+
+def _same_sheet_floor_polygon(floor: LiveCanonicalFloorSurfaceObject) -> Polygon | None:
+    """Use only a resolved native physical floor, never a dimension-sheet box."""
+    if (
+        floor.geometry_complete is not True
+        or floor.physical_floor_surface_identity_resolved is not True
+        or floor.coordinate_space != "source_page_points"
+        or not floor.viewport_id
+    ):
+        return None
+    try:
+        points = tuple(floor.polygon_pdf_pts)
+        if len(points) < 3 or any(
+            len(point) != 2 or any(
+                type(value) not in (int, float) or not math.isfinite(value)
+                for value in point
+            )
+            for point in points
+        ):
+            return None
+        outline = Polygon(points)
+    except (GEOSException, TypeError, ValueError, OverflowError):
+        return None
+    if outline.is_empty or not outline.is_valid or not math.isfinite(outline.area):
+        return None
+    return outline if outline.area > 0 else None
 
 
 def _definition_is_floor_finish(
@@ -588,6 +615,26 @@ def _occurrences_on_page(
             ),
         )
     )
+
+
+class _PublicationPageOccurrences:
+    """Reuse the unchanged page-local reconciliation within one publication.
+
+    The scope results belong to one already-published material authority.
+    Do not share this lookup between revisions, publications or producers.
+    Definition, geometry and physical-floor ownership are still checked for
+    every candidate by the caller.
+    """
+
+    def __init__(self, results: Sequence[SourceMaterialOccurrenceScopeResult]):
+        self._results = tuple(results)
+        self._pages: dict[str, tuple[SourceMaterialOccurrenceRecord, ...]] = {}
+
+    def for_page(self, page_id: str) -> tuple[SourceMaterialOccurrenceRecord, ...]:
+        key = _clean(page_id)
+        if key not in self._pages:
+            self._pages[key] = _occurrences_on_page(self._results, page_id=key)
+        return self._pages[key]
 
 
 @dataclass(frozen=True)
@@ -1154,6 +1201,7 @@ class CrossViewFloorFinishProducer:
         )
         material_authority = material_producer.publish(revision_id)
         occurrence_results = material_producer.published_occurrence_results()
+        page_occurrences = _PublicationPageOccurrences(occurrence_results)
 
         records: list[CrossViewFloorFinishRecord] = []
         unresolved: set[str] = set(unresolved_disputed_area_floors)
@@ -1309,33 +1357,34 @@ class CrossViewFloorFinishProducer:
                         )
                     )
 
-        for area_record in area_records:
-            floor = _matching_floor(self._floors, area_record)
-            if floor is None:
-                expected = _expected_floor_id(
-                    document_id=area_record.area_evidence.document_id,
-                    physical_room_id=area_record.physical_room_id,
-                )
-                unresolved.add(expected)
-                continue
-            box = _dimension_box(area_record)
-            if box is None:
-                unresolved.add(floor.canonical_floor_id)
-                continue
-
+        def candidates_on_page(
+            page_id: str,
+            dimension_box: Sequence[float],
+            *,
+            native_floor: Polygon | None,
+            viewport_id: str | None,
+        ) -> list[tuple[SourceMaterialOccurrenceRecord, SourceMaterialDefinitionRecord]]:
             candidates: list[
                 tuple[
                     SourceMaterialOccurrenceRecord,
                     SourceMaterialDefinitionRecord,
                 ]
             ] = []
-            for occurrence in _occurrences_on_page(
-                occurrence_results,
-                page_id=area_record.source_dimension_page_id,
+            for occurrence in page_occurrences.for_page(
+                page_id,
             ):
                 if occurrence.semantic_finish not in _FLOOR_FINISH_SEMANTICS:
                     continue
-                if not _bbox_fully_inside(occurrence.bbox_pdf_pts, box):
+                mark_box = _bbox(occurrence.bbox_pdf_pts)
+                if mark_box is None:
+                    continue
+                if native_floor is not None:
+                    if (
+                        occurrence.viewport_id != viewport_id
+                        or not native_floor.covers(geometry_box(*mark_box))
+                    ):
+                        continue
+                elif not _bbox_fully_inside(mark_box, dimension_box):
                     continue
                 definition_result = material_authority.resolve_definition(
                     SourceMaterialDefinitionSelector(
@@ -1360,6 +1409,38 @@ class CrossViewFloorFinishProducer:
                     continue
                 candidates.append((occurrence, definition))
 
+            return candidates
+
+        for area_record in area_records:
+            floor = _matching_floor(self._floors, area_record)
+            if floor is None:
+                expected = _expected_floor_id(
+                    document_id=area_record.area_evidence.document_id,
+                    physical_room_id=area_record.physical_room_id,
+                )
+                unresolved.add(expected)
+                continue
+            box = _dimension_box(area_record)
+            if box is None:
+                unresolved.add(floor.canonical_floor_id)
+                continue
+
+            dimension_page = area_record.source_dimension_page_id
+            same_sheet = floor.page_id == dimension_page
+            native_floor = _same_sheet_floor_polygon(floor) if same_sheet else None
+            if same_sheet and native_floor is None:
+                unresolved.add(floor.canonical_floor_id)
+                continue
+            candidates = candidates_on_page(
+                dimension_page, box, native_floor=native_floor, viewport_id=floor.viewport_id,
+            )
+            if not candidates and not same_sheet:
+                native_floor = _same_sheet_floor_polygon(floor)
+                if native_floor is not None:
+                    candidates = candidates_on_page(
+                        floor.page_id, box, native_floor=native_floor, viewport_id=floor.viewport_id,
+                    )
+
             binding_mode = "dimension_box"
             support_source_partition_id = ""
             support_block_no = None
@@ -1369,6 +1450,11 @@ class CrossViewFloorFinishProducer:
                 continue
             if len(candidates) == 1:
                 occurrence, definition = candidates[0]
+                if native_floor is not None and (
+                    occurrence.page_id != dimension_page
+                    or not _bbox_fully_inside(occurrence.bbox_pdf_pts, box)
+                ):
+                    binding_mode = "finished_floor_polygon"
                 # The explicit source-owned F07 shadow authenticates the
                 # finish DRAWING, not cross-sheet PHYSICAL room equivalence.
                 # A p11 mark inside p11 figured dimensions cannot silently
@@ -1661,6 +1747,113 @@ def enrich_live_canonical_floor_finishes(
     return floors
 
 
+def build_green_exclusion_epoxy_linkage_consumer_shadow(
+    *,
+    rooms: Sequence[object],
+    green_witnesses: Sequence[object],
+    label_observations: Sequence[object],
+    finish_legend_definitions: Sequence[object] = (),
+):
+    """Live fail-closed consumer bridge to pb_source_green_exclusion_epoxy_linkage_shadow.
+
+    Emits typed diagnostic linkage only; never grants firm quantity or customer authority.
+    """
+    from pb_source_green_exclusion_epoxy_linkage_shadow import (
+        link_green_exclusions_and_epoxy_labels,
+    )
+
+    report = link_green_exclusions_and_epoxy_labels(
+        rooms=rooms,
+        green_witnesses=green_witnesses,
+        label_observations=label_observations,
+        finish_legend_definitions=finish_legend_definitions,
+    )
+    if (
+        getattr(report, "commercial_quantity_authority", False) is not False
+        or getattr(report, "commercial_authority_granted", False) is not False
+        or getattr(report, "commercial_quantity_allowed", False) is not False
+        or getattr(report, "customer_write_allowed", False) is not False
+        or getattr(report, "specialty_authority_granted", False) is not False
+    ):
+        raise RuntimeError("green-exclusion/epoxy shadow consumer must never grant commercial authority")
+    return report
+
+
+def build_room_legend_linkage_consumer_shadow(
+    *,
+    legend_rows: Sequence[object],
+    room_faces: Sequence[object],
+    number_callouts: Sequence[object],
+):
+    """Live fail-closed consumer bridge to pb_source_room_legend_linkage_shadow.
+
+    Parses legend rows and emits typed room-legend linkage only; never grants firm quantity authority.
+    """
+    from pb_source_room_legend_linkage_shadow import (
+        link_room_legend_to_physical_rooms,
+        parse_room_legend_rows,
+    )
+
+    legend_result = parse_room_legend_rows(legend_rows)
+    report = link_room_legend_to_physical_rooms(
+        legend_result=legend_result,
+        room_faces=room_faces,
+        number_callouts=number_callouts,
+    )
+    if (
+        getattr(report, "commercial_quantity_authority", False) is not False
+        or getattr(report, "commercial_authority_granted", False) is not False
+        or getattr(report, "floor_area_authority_granted", False) is not False
+    ):
+        raise RuntimeError("room-legend shadow consumer must never grant commercial authority")
+    return report
+
+
+def build_room_finish_rcp_handoff_consumer_shadow(
+    *,
+    rooms: Sequence[object],
+    legend_rows: Sequence[object] = (),
+    room_faces: Sequence[object] = (),
+    room_number_bubbles: Sequence[object] = (),
+    exclusion_room_candidates: Sequence[object] = (),
+    green_hatch_witnesses: Sequence[object] = (),
+    floor_finish_label_observations: Sequence[object] = (),
+    finish_legend_definitions: Sequence[object] = (),
+    rcp_zones: Sequence[object] = (),
+    rcp_bubbles: Sequence[object] = (),
+    rcp_zone_label_by_id: Optional[dict[str, str]] = None,
+):
+    """Live fail-closed consumer bridge to pb_source_room_finish_rcp_handoff_shadow.
+
+    Assembles a typed non-authoritative handoff packet across green-exclusion/epoxy,
+    room-legend, and RCP bubble reports without promoting any shadow to firm authority.
+    """
+    from pb_source_room_finish_rcp_handoff_shadow import (
+        assemble_room_finish_rcp_handoff_shadow,
+    )
+
+    packet = assemble_room_finish_rcp_handoff_shadow(
+        rooms=rooms,
+        legend_rows=legend_rows,
+        room_faces=room_faces,
+        room_number_bubbles=room_number_bubbles,
+        exclusion_room_candidates=exclusion_room_candidates,
+        green_hatch_witnesses=green_hatch_witnesses,
+        floor_finish_label_observations=floor_finish_label_observations,
+        finish_legend_definitions=finish_legend_definitions,
+        rcp_zones=rcp_zones,
+        rcp_bubbles=rcp_bubbles,
+        rcp_zone_label_by_id=rcp_zone_label_by_id,
+    )
+    if (
+        getattr(packet, "commercial_quantity_authority", False) is not False
+        or getattr(packet, "commercial_authority_granted", False) is not False
+        or getattr(packet, "shadow_only", True) is not True
+    ):
+        raise RuntimeError("room-finish/RCP handoff consumer must never grant commercial authority")
+    return packet
+
+
 __all__ = [
     "CROSS_VIEW_FLOOR_FINISH_CONFLICT",
     "CROSS_VIEW_FLOOR_FINISH_DEFINITION_UNAVAILABLE",
@@ -1674,5 +1867,8 @@ __all__ = [
     "CrossViewFloorFinishProducer",
     "CrossViewFloorFinishRecord",
     "CrossViewFloorFinishResult",
+    "build_green_exclusion_epoxy_linkage_consumer_shadow",
+    "build_room_finish_rcp_handoff_consumer_shadow",
+    "build_room_legend_linkage_consumer_shadow",
     "enrich_live_canonical_floor_finishes",
 ]

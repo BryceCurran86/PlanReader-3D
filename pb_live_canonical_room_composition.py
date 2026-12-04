@@ -102,6 +102,9 @@ class LiveCanonicalRoomObject:
     room_label_reason_codes: tuple[str, ...] = ()
     coordinate_unit: str = "pdf_pt"
     schema_version: str = LIVE_CANONICAL_ROOM_SCHEMA_VERSION
+    # Recovery inventory only: never replaces the all-or-nothing canonical
+    # boundary set or grants finished-face/metric/quantity authority.
+    partial_boundary_wall_links: tuple[tuple[str, str], ...] = ()
 
     def to_dict(self) -> dict:
         return {
@@ -117,6 +120,8 @@ class LiveCanonicalRoomObject:
             "polygon_pdf_pts": [list(point) for point in self.polygon_pdf_pts],
             "bounding_wall_ids": list(self.bounding_wall_ids),
             "canonical_bounding_wall_ids": list(self.canonical_bounding_wall_ids),
+            **({"partial_boundary_wall_links": [list(link) for link in self.partial_boundary_wall_links]}
+               if self.partial_boundary_wall_links else {}),
             "wall_relationships_complete": self.wall_relationships_complete,
             "area_page_pts2": self.area_page_pts2,
             "source_room_face_record_id": self.source_room_face_record_id,
@@ -280,26 +285,80 @@ def _viewport_to_page_wall_candidate_ids(page_scope, viewport_scope) -> dict[str
     and the identical source primitive IDs on the same source page. Anything not exactly one-to-one in both scopes stays
     unlinked: no proximity, no string rewriting, no tie-break.
     """
-    if any(scope.status is not EvidenceResolutionStatus.CORROBORATED for scope in (page_scope, viewport_scope)) or any(
-        getattr(page_scope, name) != getattr(viewport_scope, name)
-        for name in ("document_id", "revision_id", "source_sha256", "page_id")
+    lineage_fields = ("document_id", "revision_id", "source_sha256", "snapshot_id", "page_id")
+    page_lineage = tuple(getattr(page_scope, name, None) for name in lineage_fields)
+    if (
+        any(scope.status is not EvidenceResolutionStatus.CORROBORATED
+            for scope in (page_scope, viewport_scope))
+        or any(type(value) is not str or not value or value.strip() != value
+               for value in page_lineage)
+        or page_lineage != tuple(getattr(viewport_scope, name, None) for name in lineage_fields)
     ):
         return {}
 
+    def canonical_source_path(path):
+        # A scope boundary can split an unchanged native straight segment into
+        # multiple graph edges. Remove only exactly collinear forward vertices;
+        # no tolerance, extension, backtracking or geometric approximation.
+        from fractions import Fraction
+        reduced = []
+        for point in path:
+            if reduced and reduced[-1] == point:
+                continue
+            while len(reduced) >= 2:
+                a, b = reduced[-2:]
+                ax, ay = map(lambda v: Fraction(str(v)), a)
+                bx, by = map(lambda v: Fraction(str(v)), b)
+                cx, cy = map(lambda v: Fraction(str(v)), point)
+                dx, dy = bx-ax, by-ay
+                ex, ey = cx-bx, cy-by
+                if dx*ey != dy*ex or dx*ex+dy*ey <= 0:
+                    break
+                reduced.pop()
+            reduced.append(point)
+        result = tuple(reduced)
+        return min(result, tuple(reversed(result)))
+
     def unique_by_signature(records) -> dict:
         by_signature: dict = {}
+        candidate_counts = Counter(record.wall_candidate_id for record in records)
         for record in records:
             identity = record.physical_identity
+            if identity is None:
+                continue
+            path = identity.path_fingerprint
+            primitives = identity.source_primitive_ids
             if (
-                identity is None
-                or not identity.usable
-                or identity.wall_candidate_id != record.wall_candidate_id
-                or not identity.source_primitive_ids
+                not isinstance(path, tuple) or len(path) < 2
+                or any(not isinstance(point, tuple) or len(point) != 2
+                       or any(type(value) not in (int, float) or not math.isfinite(value)
+                              for value in point) for point in path)
+                or len(set(path)) < 2
+                or not isinstance(primitives, tuple) or not primitives
+                or any(type(value) is not str or not value or value.strip() != value
+                       for value in primitives)
+                or len(set(primitives)) != len(primitives)
             ):
                 continue
-            signature = (identity.path_fingerprint, identity.source_primitive_ids)
-            by_signature.setdefault(signature, []).append(str(record.wall_candidate_id))
-        return {signature: ids[0] for signature, ids in by_signature.items() if len(ids) == 1}
+            # Identical native ancestry and a direction-invariant exact path
+            # can be traversed in a different order by the viewport producer.
+            # Do not extend, snap, or approximate any path.
+            signature = (canonical_source_path(path), tuple(sorted(primitives)))
+            usable = (
+                candidate_counts[record.wall_candidate_id] == 1
+                and identity.usable
+                and identity.wall_candidate_id == record.wall_candidate_id
+                and type(record.wall_candidate_id) is str
+                and bool(record.wall_candidate_id.strip())
+                and record.wall_candidate_id.strip() == record.wall_candidate_id
+            )
+            # Even a blocked or duplicate candidate competes for a signature.
+            # Dropping it before counting would manufacture apparent uniqueness.
+            by_signature.setdefault(signature, []).append(
+                record.wall_candidate_id if usable else None
+            )
+        return {signature: ids[0] for signature, ids in by_signature.items()
+                if len(ids) == 1 and ids[0] is not None}
 
     page = unique_by_signature(page_scope.records)
     return {
@@ -635,11 +694,18 @@ def _room_object_from_record(
 ) -> LiveCanonicalRoomObject:
     canonical_boundary_ids: tuple[str, ...] = ()
     wall_relationships_complete = False
+    partial_boundary_wall_links: tuple[tuple[str, str], ...] = ()
     if canonical_wall_ids_by_candidate is not None:
         mapped = [
             str(canonical_wall_ids_by_candidate.get(wall_id) or "")
             for wall_id in record.bounding_wall_ids
         ]
+        if mapped and not all(mapped):
+            partial_boundary_wall_links = tuple(dict.fromkeys(
+                (str(wall_id), canonical_id)
+                for wall_id, canonical_id in zip(record.bounding_wall_ids, mapped)
+                if canonical_id
+            ))
         if mapped and all(mapped):
             canonical_boundary_ids = tuple(dict.fromkeys(mapped))
             unresolved_ids = {
@@ -681,6 +747,7 @@ def _room_object_from_record(
         bounding_wall_ids=record.bounding_wall_ids,
         canonical_bounding_wall_ids=canonical_boundary_ids,
         wall_relationships_complete=wall_relationships_complete,
+        partial_boundary_wall_links=partial_boundary_wall_links,
         area_page_pts2=float(record.area_page_pts2),
         source_room_face_record_id=record.record_id,
         evidence_ids=(record.record_id,),
@@ -812,11 +879,18 @@ def _room_object_from_composite_record(
 ) -> LiveCanonicalRoomObject:
     canonical_boundary_ids: tuple[str, ...] = ()
     wall_relationships_complete = False
+    partial_boundary_wall_links: tuple[tuple[str, str], ...] = ()
     if canonical_wall_ids_by_candidate is not None:
         mapped = [
             str(canonical_wall_ids_by_candidate.get(wall_id) or "")
             for wall_id in record.bounding_wall_ids
         ]
+        if mapped and not all(mapped):
+            partial_boundary_wall_links = tuple(dict.fromkeys(
+                (str(wall_id), canonical_id)
+                for wall_id, canonical_id in zip(record.bounding_wall_ids, mapped)
+                if canonical_id
+            ))
         if mapped and all(mapped):
             canonical_boundary_ids = tuple(dict.fromkeys(mapped))
             unresolved_ids = {
@@ -844,6 +918,7 @@ def _room_object_from_composite_record(
         bounding_wall_ids=record.bounding_wall_ids,
         canonical_bounding_wall_ids=canonical_boundary_ids,
         wall_relationships_complete=wall_relationships_complete,
+        partial_boundary_wall_links=partial_boundary_wall_links,
         area_page_pts2=float(record.area_page_pts2),
         source_room_face_record_id=record.record_id,
         evidence_ids=tuple(record.evidence_ids),
@@ -868,6 +943,8 @@ def compose_live_canonical_rooms(
     layered_finished_face_gate: bool = False,
     layered_dark_painted_wall_source: bool = False,
     layered_wall_end_stroke_closures: bool = False,
+    layered_wall_mounted_symbol_exclusion: bool = False,
+    layered_door_jamb_returns: bool = False,
     viewport_wall_identity_links: bool = False,
 ) -> LiveCanonicalRoomComposition:
     """Project sealed room-face authority into persistent canonical room objects.
@@ -904,6 +981,14 @@ def compose_live_canonical_rooms(
             "layered_dark_painted_wall_source requires layered_doorway_room_rings"
             " and layered_finished_face_gate"
         )
+    if type(layered_door_jamb_returns) is not bool:
+        raise ValueError("layered_door_jamb_returns must be an explicit boolean")
+    if layered_door_jamb_returns and not layered_dark_painted_wall_source:
+        raise ValueError("layered_door_jamb_returns requires layered_dark_painted_wall_source")
+    if type(layered_wall_mounted_symbol_exclusion) is not bool:
+        raise ValueError("layered_wall_mounted_symbol_exclusion must be an explicit boolean")
+    if layered_wall_mounted_symbol_exclusion and not layered_dark_painted_wall_source:
+        raise ValueError("layered_wall_mounted_symbol_exclusion requires layered_dark_painted_wall_source")
     if type(layered_wall_end_stroke_closures) is not bool:
         raise ValueError("layered_wall_end_stroke_closures must be an explicit boolean")
     if type(viewport_wall_identity_links) is not bool:
@@ -943,6 +1028,8 @@ def compose_live_canonical_rooms(
             finished_face_gate=layered_finished_face_gate,
             dark_painted_wall_source=layered_dark_painted_wall_source,
             wall_end_stroke_closures=layered_wall_end_stroke_closures,
+            **({"wall_mounted_symbol_exclusion": True} if layered_wall_mounted_symbol_exclusion else {}),
+            **({"door_jamb_returns": True} if layered_door_jamb_returns else {}),
         )
     authority = build_source_room_face_authority(
         wall_opening_composition.physical_wall_candidate_authority,

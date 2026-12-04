@@ -45,6 +45,7 @@ three ways a false crossing can reach this stage:
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
@@ -115,6 +116,10 @@ def _status_for(junction_type: JunctionType) -> EvidenceResolutionStatus:
     return EvidenceResolutionStatus.CANDIDATE
 
 
+from pb_owner_native_page_checkpoint import checkpoint_geometry
+
+
+@checkpoint_geometry("opening-edge-dedup")
 def deduplicate_coincident_edges(graph: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     """Collapse two-or-more edges that connect the exact same node pair.
 
@@ -417,8 +422,59 @@ def detect_near_miss_node_pairs(
     ]
     review_band = snap_tolerance_pt * review_multiplier
     pairs: List[Tuple[int, int, float]] = []
+    # Preserve the legacy behavior for non-finite, subnormal/tiny, or extreme inputs.
+    # Guard cell_size >= 1e-12 and verify division cannot overflow float/int floor.
+    cell_size = (
+        math.nextafter(float(review_band), math.inf)
+        if type(review_band) in (int, float) and math.isfinite(float(review_band)) and float(review_band) >= 1e-12
+        else 0.0
+    )
+    indexed = (
+        type(review_band) in (int, float)
+        and 1e-12 <= float(review_band) <= 2**54
+        and cell_size >= 1e-12
+        and math.isfinite(cell_size)
+        and snap_tolerance_pt >= 0
+        and all(
+            type(n[k]) in (int, float)
+            and -2**52 <= n[k] <= 2**52
+            and math.isfinite(float(n[k]) / cell_size)
+            for n in nodes
+            for k in ("x", "y")
+        )
+    )
+    if indexed:
+        # 2D uniform spatial hash grid with cell size >= review_band using exact
+        # division (never reciprocal multiplication) so any pair within review_band
+        # lies in the 3x3 cell neighborhood. Preserves exact original (i, j)
+        # ascending emission order and exact hypot predicate.
+        grid: Dict[Tuple[int, int], List[int]] = {}
+        node_cells: List[Tuple[int, int]] = []
+        for idx, n in enumerate(nodes):
+            cell = (math.floor(float(n["x"]) / cell_size), math.floor(float(n["y"]) / cell_size))
+            node_cells.append(cell)
+            grid.setdefault(cell, []).append(idx)
+
     for i, a in enumerate(nodes):
-        for b in nodes[i + 1 :]:
+        if indexed:
+            ax, ay = a["x"], a["y"]
+            cx, cy = node_cells[i]
+            nearby: List[int] = []
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    bucket = grid.get((cx + dx, cy + dy))
+                    if bucket:
+                        for j in bucket:
+                            if j > i:
+                                b = nodes[j]
+                                if abs(ax - b["x"]) <= cell_size and abs(ay - b["y"]) <= cell_size:
+                                    nearby.append(j)
+            if len(nearby) > 1:
+                nearby.sort()
+            candidates = (nodes[j] for j in nearby)
+        else:
+            candidates = iter(nodes[i + 1 :])
+        for b in candidates:
             distance = math.hypot(a["x"] - b["x"], a["y"] - b["y"])
             if snap_tolerance_pt < distance <= review_band:
                 pairs.append((a["id"], b["id"], distance))

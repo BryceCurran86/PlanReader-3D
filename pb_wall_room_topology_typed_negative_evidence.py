@@ -575,6 +575,7 @@ def _word_inside(word: Mapping[str, Any], box: Tuple[float, float, float, float]
 def _rectangle_loops(graph: Mapping[str, Any], by_id: Mapping[str, Mapping[str, Any]]) -> List[Tuple[str, ...]]:
     """Walk 4-cycles from Stage-A adjacency. Do not scan every 4-tuple of edges."""
     adjacency: Dict[int, List[Tuple[int, str]]] = defaultdict(list)
+    pair_edges: Dict[Tuple[int, int], List[str]] = defaultdict(list)
     for edge in graph.get("edges") or []:
         edge_id = str(edge.get("id") or "")
         if edge_id not in by_id or "a" not in edge or "b" not in edge:
@@ -582,19 +583,24 @@ def _rectangle_loops(graph: Mapping[str, Any], by_id: Mapping[str, Mapping[str, 
         a, b = int(edge["a"]), int(edge["b"])
         adjacency[a].append((b, edge_id))
         adjacency[b].append((a, edge_id))
+        pair_edges[(a, b)].append(edge_id)
+        pair_edges[(b, a)].append(edge_id)
     loops: List[Tuple[str, ...]] = []
     seen = set()
     for start in sorted(adjacency):
         for n1, e1 in adjacency[start]:
+            if n1 <= start:
+                continue
             for n2, e2 in adjacency[n1]:
-                if n2 == start:
+                if n2 <= start:
                     continue
                 for n3, e3 in adjacency[n2]:
-                    if n3 in {start, n1}:
+                    if n3 <= n1 or n3 == n2:
                         continue
-                    for n4, e4 in adjacency[n3]:
-                        if n4 != start:
-                            continue
+                    closing_edges = pair_edges.get((n3, start))
+                    if not closing_edges:
+                        continue
+                    for e4 in closing_edges:
                         members = tuple(sorted({e1, e2, e3, e4}))
                         if len(members) != 4 or members in seen:
                             continue

@@ -221,3 +221,32 @@ def test_failed_receipt_promotion_keeps_replaced_overlay(tmp_path, monkeypatch, 
 
     assert tuple(destination.iterdir()) == (overlay,)
     assert overlay.read_bytes() == competing_bytes
+
+
+def test_evidence_pair_preserves_nested_geometry_and_identity_in_json_receipt(tmp_path, monkeypatch):
+    import tools.run_original_footprint_first as diagnostic
+
+    source, _, _ = _unrelated_source(tmp_path, "small_residential")
+    stage = {
+        "commercial_publishable": False,
+        "ceiling": {"polygon": ((1.25, 2.5), (4.75, 5.0))},
+        "floor": {"source_ids": ("native-17", "native-23")},
+        "shared_room_areas": ({"section_labels": ("A", "B")},),
+    }
+    monkeypatch.setattr(diagnostic, "run_inside_face_footprint_runtime_stage",
+                        lambda *args, **kwargs: stage)
+    receipt, json_path, png_path = run(
+        source, 0, tmp_path / "round_trip",
+        expected_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+        expected_drawing_title="Floor Plan",
+    )
+    assert receipt == json.loads(json_path.read_bytes())
+    assert receipt["inside_face_footprint_stage"] == {
+        "commercial_publishable": False,
+        "ceiling": {"polygon": [[1.25, 2.5], [4.75, 5.0]]},
+        "floor": {"source_ids": ["native-17", "native-23"]},
+        "shared_room_areas": [{"section_labels": ["A", "B"]}],
+    }
+    assert stage["floor"]["source_ids"] == ("native-17", "native-23")
+    assert receipt["overlay"]["png_sha256"] == hashlib.sha256(png_path.read_bytes()).hexdigest()
+    assert receipt["commercial_quantity_rows"] == 0

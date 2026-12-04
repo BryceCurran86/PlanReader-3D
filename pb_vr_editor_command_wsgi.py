@@ -50,6 +50,8 @@ def make_editor_preview_wsgi_app(
     ],
     load_authorized_ledger: LedgerLoader,
     verify_csrf: CsrfVerifier,
+    *,
+    load_created_working_walls: Callable | None = None,
 ):
     """Expose read-only scene and impact-preview routes; no state writes."""
     if not all(callable(p) for p in (
@@ -57,8 +59,13 @@ def make_editor_preview_wsgi_app(
         load_authorized_ledger, verify_csrf,
     )):
         raise ValueError("editor command API requires auth, repository and CSRF providers")
+    if load_created_working_walls is not None and not callable(load_created_working_walls):
+        raise ValueError("created wall loader must be a trusted callable")
+    # Preserve the same authenticated working-design hydration as the standalone
+    # scene service. Preview commands still use only the isolated source ledger.
     read_only = make_editor_readonly_wsgi_app(
-        authenticate_session, load_authorized_workspace
+        authenticate_session, load_authorized_workspace,
+        load_created_working_walls=load_created_working_walls,
     )
     headers = [
         ("Content-Type", "application/json; charset=utf-8"),

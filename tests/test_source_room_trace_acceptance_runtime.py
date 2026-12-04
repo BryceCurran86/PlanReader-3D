@@ -106,3 +106,160 @@ def test_source_trace_packet_rejects_missing_key_and_malformed_sha():
         )
         assert packet["status"] == "ABSTAINED"
         assert packet["reason"] == reason
+
+
+def test_runtime_integrates_generic_open_plan_section_ownership():
+    from pb_source_room_trace_acceptance_runtime import run_room_trace_acceptance_stage
+    args = dict(room_labels=("FOOD PREP","WASH UP"),
+                polygon_pdf_pts=((0,0),(100,0),(100,100),(0,100)),
+                physical_room_id="shared",
+                native_words=((10,20,20,30,"FOOD",0,0,0),(21,20,35,30,"PREP",0,0,1),
+                              (10,60,20,70,"WASH",1,0,0),(21,60,35,70,"UP",1,0,1)))
+    result = run_room_trace_acceptance_stage(**args)["open_plan"]
+    assert result["physical_room_count"] == 1
+    assert len(result["source_section_ownership"]["sections"]) == 2
+    assert not result["invented_partition"]
+    separated = run_room_trace_acceptance_stage(
+        **args, has_physical_or_marked_boundary=True)["open_plan"]
+    assert separated["physical_room_count"] == 2
+    assert "source_section_ownership" not in separated
+
+
+def test_source_section_review_bridge_keeps_floor_and_ceiling_independent():
+    from types import SimpleNamespace as N
+    from pb_migration_contracts import EvidenceResolutionStatus as S
+    from pb_source_room_trace_acceptance_runtime import review_original_section_quantity
+    words = ((10,10,20,15,"FOOD",0,0,0),(21,10,35,15,"PREP",0,0,1),
+             (10,60,20,65,"WASH",1,0,0),(21,60,35,65,"UP",1,0,1))
+    page = N(get_text=lambda mode:words, get_drawings=lambda:())
+    ring = N(status=S.CANDIDATE, hole_count=0, record_id="shared",
+             polygon_pdf_pts=((0,0),(100,0),(100,100),(0,100)),
+             edge_owner_ids=(("wall",),)*4)
+    rings = N(status=S.CANDIDATE, rings=(ring,), closures=())
+    floor = review_original_section_quantity([page],source_sha256="a"*64,
+        page_id="1",room_label="FOOD PREP",family="floor",ring_result=rings)
+    ceiling = review_original_section_quantity([page],source_sha256="a"*64,
+        page_id="2",room_label="FOOD PREP",family="ceiling",ring_result=rings)
+    assert floor["status"] == "CANDIDATE"
+    assert floor["source_section_ownership"]["physical_room_id"] == "shared"
+    assert floor["candidate_area_m2"] is None
+    assert not floor["commercial_publishable"]
+    assert ceiling["status"] == "ABSTAINED"
+
+
+def test_closed_native_finish_zone_requires_own_label_and_explicit_layer():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import authenticate_marked_section_boundaries
+    owner = {"physical_room_id":"shared", "sections": (
+        {"section_id":"a","label_bounds_pdf_pts":(10,10,20,20)},
+        {"section_id":"b","label_bounds_pdf_pts":(60,10,70,20)})}
+    parent=((0,0),(100,0),(100,100),(0,100))
+    path={"layer":"Floor Finish Boundary", "type":"s","stroke_opacity":1.,
+          "width":.5,"items":[("re",fitz.Rect(0,0,50,100),1)]}
+    result=authenticate_marked_section_boundaries([path],owner,parent,family="floor")
+    assert len(result)==1 and result[0].source_section_id=="a"
+    assert authenticate_marked_section_boundaries([path],owner,parent,family="ceiling")==()
+    assert authenticate_marked_section_boundaries([path,path],owner,parent,family="floor")==()
+    assert authenticate_marked_section_boundaries([dict(path,layer="Furniture")],owner,parent,family="floor")==()
+    partial=dict(path,items=[("l",fitz.Point(50,0),fitz.Point(50,100))])
+    assert authenticate_marked_section_boundaries([partial],owner,parent,family="floor")==()
+    whole=dict(path,items=[("re",fitz.Rect(0,0,100,100),1)])
+    assert authenticate_marked_section_boundaries([whole],owner,parent,family="floor")==()
+
+
+def test_unlayered_native_section_cycle_requires_source_finish_occurrence():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import recover_unlayered_section_boundaries
+    owner = {"physical_room_id":"shared", "sections": (
+        {"section_id":"a","label_bounds_pdf_pts":(10,10,20,20)},
+        {"section_id":"b","label_bounds_pdf_pts":(60,10,70,20)})}
+    parent=((0,0),(100,0),(100,100),(0,100))
+    points=((0,0),(50,0),(50,100),(0,100))
+    paths=[{"type":"s","stroke_opacity":1.,"width":.5,"color":(0,0,0),
+            "items":[("l",fitz.Point(*a),fitz.Point(*b))]}
+           for a,b in zip(points,points[1:]+points[:1])]
+    words=((25,30,35,40,"FT3",2,0,0),)
+    def run(ink,marks=words):
+        return recover_unlayered_section_boundaries(ink,owner,parent,
+            family="floor",native_words=marks,finish_code="FT3")
+    result=run(paths)
+    assert len(result)==1 and result[0].source_section_id=="a"
+    assert run(paths[:-1])==()
+    assert run(paths,())==()
+    assert run(paths,words+((30,50,40,60,"FT3",3,0,0),))==()
+    assert run(paths,((55,30,65,40,"FT3",2,0,0),))==()
+
+
+def test_bounded_parent_recovery_preserves_source_indices_and_rejects_competing_rings():
+    from types import SimpleNamespace as N
+    from pb_migration_contracts import EvidenceResolutionStatus as S
+    from pb_source_room_trace_acceptance_runtime import recover_bounded_section_parent
+    words=((10,10,20,15,"FOOD",0,0,0),(21,10,35,15,"PREP",0,0,1),
+           (10,60,20,65,"WASH",1,0,0),(21,60,35,65,"UP",1,0,1))
+    drawings=({"rect":(900,900,910,910)},{"rect":(0,0,100,100)})
+    calls=[]
+    def build(scope,**kw):
+        assert scope[0]=={} and scope[1] is drawings[1]
+        calls.append(1)
+        ring=N(status=S.CANDIDATE,hole_count=0,record_id="r",
+            polygon_pdf_pts=((0,0),(100,0),(100,100),(0,100)),
+            edge_owner_ids=(("wall",),)*4,bounding_closure_ids=())
+        return N(status=S.CANDIDATE,rings=(ring,),closures=())
+    result=recover_bounded_section_parent(drawings,words,label="FOOD PREP",
+        labels=("FOOD PREP","WASH UP"),source_sha256="a"*64,page_index=0,builder=build)
+    assert result and result[1]["physical_room_id"]=="r"
+    assert len(calls)==3
+
+def test_three_named_sections_have_one_quantity_owner():
+    from pb_source_room_trace_acceptance_runtime import combine_open_plan_sections
+    result=combine_open_plan_sections(("FOOD PREP","DRY STORE","WASH UP"),
+        has_physical_or_marked_boundary=False)
+    assert result["physical_room_count"]==result["quantity_owner_count"]==1
+    assert result["quantity_scope"]=="shared_physical_room"
+    assert not result["independent_section_quantities_required"]
+
+def test_customer_review_consumes_native_connected_room_with_wall_island():
+    from types import SimpleNamespace as N
+    from pb_migration_contracts import EvidenceResolutionStatus as S
+    from pb_source_room_trace_acceptance_runtime import review_original_section_quantity
+    words=((10,10,20,15,"PREP",0,0,0),(70,60,80,65,"STORE",1,0,0))
+    page=N(get_text=lambda mode:words,get_drawings=lambda:())
+    holes=(((40,40),(60,40),(60,60),(40,60)),)
+    ring=N(status=S.CANDIDATE,hole_count=1,record_id="shared",
+        polygon_pdf_pts=((0,0),(100,0),(100,100),(0,100)),
+        interior_hole_rings_pdf_pts=holes,edge_owner_ids=(("wall",),)*4)
+    rings=N(status=S.CANDIDATE,rings=(ring,),closures=())
+    review=review_original_section_quantity([page],source_sha256="a"*64,
+        page_id="1",room_label="PREP",family="floor",ring_result=rings)
+    assert review["quantity_scope"]=="shared_physical_room"
+    assert review["section_labels"]==("PREP","STORE")
+    assert review["interior_holes_pdf_pts"]==holes
+    assert review["source_section_ownership"]["parent_area_pdf_pt2"]==9600
+    assert not review["commercial_publishable"]
+
+
+def test_finish_sections_respect_parent_structural_exclusions():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import (
+        authenticate_marked_section_boundaries, recover_unlayered_section_boundaries)
+    owner = {"physical_room_id":"shared", "sections": (
+        {"section_id":"a","label_bounds_pdf_pts":(10,10,20,20)},
+        {"section_id":"b","label_bounds_pdf_pts":(80,10,90,20)})}
+    parent=((0,0),(100,0),(100,100),(0,100))
+    holes=(((55,40),(65,40),(65,60),(55,60)),)
+    def path(right,layer=None):
+        return {"layer":layer,"type":"s","stroke_opacity":1.,
+                "width":.5,"color":(0,0,0),"items":[("re",fitz.Rect(0,0,right,100),1)]}
+    for family in ("floor","ceiling"):
+        def named(right):
+            return authenticate_marked_section_boundaries(
+                [path(right,family+" finish boundary")],owner,parent,
+                family=family,interior_holes=holes)
+        assert len(named(50))==1
+        assert named(70)==()
+        def unnamed(right):
+            return recover_unlayered_section_boundaries(
+                [path(right)],owner,parent,family=family,interior_holes=holes,
+                native_words=((25,30,35,40,"F1",2,0,0),),finish_code="F1")
+        assert len(unnamed(50))==1
+        assert unnamed(70)==()

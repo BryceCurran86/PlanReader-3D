@@ -12,28 +12,35 @@ import type { PlanPoint, WallVisual } from "./buildPlacement.ts";
 import { getCatalogueItem,ITEM_CATALOGUE } from "./itemCatalogue.ts";
 import type {FinishContext} from "./contextFinishes.ts";
 import type { CatalogueItem, ItemTarget, ItemVisual } from "./itemCatalogue.ts";
-import { makeItemHostId, openingFitMessage, openingHostId, timberFitsWall, worktopId } from "./itemPlacement.ts";
+import { makeItemHostId, openingFitMessage, openingHostId, timberFitsWall, splashbackFitsWall, worktopId } from "./itemPlacement.ts";
 import type { ItemHit, OpeningSize, PlacedItem, Vector, WallSection } from "./itemPlacement.ts";
-import { createCatalogueFixture } from "./catalogueFixtures.ts";
+import { createCatalogueFixture,toggleCabinetFront } from "./catalogueFixtures.ts";
+import {createFixtureContactShadows} from "./fixtureContactShadows.ts";
+import {applyMaterialDetailBudget,ownedDetailTextures} from "./materialQuality.ts";
 import { finishMesh, trimRun } from "./catalogueGeometry.ts";
+import {architraveMitres} from "./architraveMitres.ts";
+import {skirtingEndCuts,applySkirtingCuts} from "./skirtingMitres.ts";
+import type {WallCornerJoins} from "./wallCornerJoin.ts";
 import { createEntryAssembly, createTimberSection } from "./exteriorGeometry.ts";
-import { createDesignAssembly, createOpeningStyle } from "./extensionGeometry.ts";
+import { createDesignAssembly, createOpeningStyle,toggleOpeningPanel } from "./extensionGeometry.ts";
 import { SITE_HOST_ID } from "./itemPlacement.ts";
 import {wallAssembly} from "./wallProfiles.ts";
 
 type WallRun = WallSection & { gaps: [number, number][] };
 type Opening = { start: PlanPoint; end: PlanPoint; bottom: number; top: number; size: OpeningSize;
-  reviewLeaf?: THREE.Mesh };
+  reviewLeaf?: THREE.Mesh;reviewWindowParts?:THREE.Mesh[];glassFinish?:"clear"|"tinted"|"frosted";frameColor?:number;localOpening?:{proposalId:string;openingId:string} };
 type OpeningFinish = Extract<ItemVisual, { kind: "surface" }>;
 export type CatalogueHost = {
   id: string;
   target: ItemTarget;
   mesh: THREE.Mesh;
+  component?:{id:string;label:string;selectionOnly:boolean};
   run?: WallRun;
   opening?: Opening;
   roofEdges?: RoofEdge[];
   ceilingDraft?: CeilingDraft;
   halfThickness?:number;
+  cornerJoins?:WallCornerJoins;
   finishFaces?:{left:THREE.Mesh;right:THREE.Mesh};
 };
 
@@ -45,7 +52,7 @@ function xy(point: PlanPoint, y = 0) {
   return new THREE.Vector3(point[0], y, point[1]);
 }
 
-export function draftCatalogueHosts(wall: WallVisual, group: THREE.Group): CatalogueHost[] {
+export function draftCatalogueHosts(wall: WallVisual, group: THREE.Group,cornerJoins?:WallCornerJoins): CatalogueHost[] {
   const hosts: CatalogueHost[] = [];
   const face = group.children.find(child=>child.userData.catalogueMountFace) ?? group.children.find(child => child.userData.catalogueWallFace);
   const floorGaps: [number, number][] = [];
@@ -69,19 +76,24 @@ export function draftCatalogueHosts(wall: WallVisual, group: THREE.Group): Catal
     const outline: Opening = { start: [a.x, a.z], end: [b.x, b.z], bottom, top,
       size: { widthM: opening.widthM, heightM: opening.heightM, door: opening.openingKind === "door",
          window: opening.openingKind === "window" },
-      reviewLeaf: leaves.get(opening.openingId) };
+      reviewLeaf: leaves.get(opening.openingId),glassFinish:opening.glassFinish,frameColor:opening.frameColor,
+      localOpening:{proposalId:wall.proposalId,openingId:opening.openingId},
+      reviewWindowParts:opening.openingKind==="window"?group.children.filter((part):part is THREE.Mesh=>part instanceof THREE.Mesh&&part.userData.openingComponent?.openingId===opening.openingId&&["frame","glass"].includes(part.userData.openingComponent.part)):undefined };
     const points = [xy(outline.start, bottom), xy(outline.end, bottom), xy(outline.end, top),
       xy(outline.start, bottom), xy(outline.end, top), xy(outline.start, top)];
     const geometry = new THREE.BufferGeometry().setFromPoints(points);
     geometry.computeVertexNormals();
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, visible: false }));
     group.add(mesh);
-    hosts.push({ id: openingHostId(wall.proposalId, opening.openingId), target: "opening", mesh, opening: outline });
+    const openingId=openingHostId(wall.proposalId, opening.openingId);
+    hosts.push({ id: openingId, target: "opening", mesh, opening: outline });
+    let componentIndex=0;
+    group.traverse(part=>{const tag=part.userData.openingComponent;if(!(part instanceof THREE.Mesh)||tag?.openingId!==opening.openingId)return;const id="opening-component:"+JSON.stringify([wall.proposalId,opening.openingId,tag.part,componentIndex++]);hosts.push({id,target:"opening",mesh:part,opening:outline,component:{id,label:tag.part==="frame"?(outline.size.door?"Door frame":"Window frame"):tag.part==="glass"?"Window glass":"Door hardware",selectionOnly:true}});});
   }
   if (face instanceof THREE.Mesh) {
     const left=group.children.find(c=>c.userData.draftFinishFace==="left"),right=group.children.find(c=>c.userData.draftFinishFace==="right");
     const finishFaces=left instanceof THREE.Mesh&&right instanceof THREE.Mesh?{left,right}:undefined;
-    hosts.push({ id: makeItemHostId("draft-wall", wall.proposalId), target: "wall", mesh: face, finishFaces,halfThickness:wallAssembly(wall.assembly).thicknessMm/2000,
+    hosts.push({ id: makeItemHostId("draft-wall", wall.proposalId), target: "wall", mesh: face, finishFaces,cornerJoins,halfThickness:wallAssembly(wall.assembly).thicknessMm/2000,
       run: { start: wall.start, end: wall.end, heightM: wall.heightM, gaps: floorGaps, apertures } });
   }
   return hosts;
@@ -119,74 +131,89 @@ function trimMount(host: CatalogueHost, item: CatalogueItem, normal: THREE.Vecto
   const spec = item.visual;
   if (spec.kind !== "trim") return group;
   const vertical = new THREE.Vector3(0, 1, 0);
-  const add = (a: THREE.Vector3, b: THREE.Vector3, across: THREE.Vector3) => {
-    const mesh = trimRun(a, b, across, normal, spec);
-    if (mesh) group.add(mesh);
-  };
   if (host.run) {
     const { start, end, gaps } = host.run;
     const length = planLength(start, end);
     const origin = xy(start);
     const along = xy(end).sub(origin).normalize();
     const at = (distance: number) => origin.clone().addScaledVector(along, distance);
+    const cuts=host.halfThickness?skirtingEndCuts(start,end,host.halfThickness,normal,host.cornerJoins):null;
+    const segment=(from:number,to:number)=>{const a=at(from),b=at(to),mesh=trimRun(a,b,vertical,normal,spec);if(!mesh)return;applySkirtingCuts(mesh,a,b,normal,spec.depthM,cuts,from===0,to===length);group.add(mesh);};
     let left = 0;
     for (const [from, until] of gaps) {
-      add(at(left), at(from), vertical);
+      segment(left,from);
       left = until;
     }
-    add(at(left), at(length), vertical);
+    segment(left,length);
   }
   if (host.opening) {
     const { start, end, bottom, top } = host.opening;
     const left = xy(start, top), right = xy(end, top);
-    const across = right.clone().sub(left).normalize();
-    add(xy(start, bottom), left, across.clone().negate());
-    add(xy(end, bottom), right, across);
-    add(left.addScaledVector(across, -spec.widthM), right.addScaledVector(across, spec.widthM), vertical);
+    const mitres=architraveMitres(left,right,bottom,normal,spec);
+    group.add(...mitres.children.slice());
   }
   return group;
 }
 
 function dispose(root: THREE.Object3D) {
+  const geometries = new Set<THREE.BufferGeometry>();
   const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
   root.traverse(object => {
     if (!(object instanceof THREE.Mesh)) return;
-    object.geometry.dispose();
+    geometries.add(object.geometry);
     const faces = Array.isArray(object.material) ? object.material : [object.material];
     for (const material of faces) materials.add(material);
   });
+  for(const geometry of geometries)geometry.dispose();
   for (const material of materials) {
-    if (material instanceof THREE.MeshStandardMaterial) {material.map?.dispose();material.bumpMap?.dispose();material.roughnessMap?.dispose();}
+    if (material instanceof THREE.MeshStandardMaterial) for(const texture of ownedDetailTextures(material))if(texture)textures.add(texture);
     material.dispose();
   }
+  for(const texture of textures)texture.dispose();
+}
+
+/** Keep a room finish above its parent slab finish, regardless of the
+ * direction from which it was selected. No change to the quantity geometry. */
+export function localFloorFinishLift(hostId:string):number {
+  return hostId.startsWith("draft-room-floor:") ? .002 : .0008;
+}
+export function preferRoomFloor<T extends {distance:number;hostId:string}>(hits:readonly T[]):T|undefined {
+  const first=hits[0];
+  if(!first?.hostId.startsWith("draft-floor:"))return first;
+  return hits.find(h=>h.hostId.startsWith("draft-room-floor:")&&Math.abs(h.distance-first.distance)<=.012)??first;
 }
 
 function surfaceKey(entry: PlacedItem) {
   return JSON.stringify([entry.hostId, entry.target === "wall" || entry.target === "opening" ? entry.side : 1]);
 }
 
-import {MAX_PREVIEW_LIGHTS,nearestPreviewLights,previewLightingRole} from "./lightingPreview.ts";
+import {MAX_PREVIEW_LIGHTS,nearestPreviewLights,previewLightingRole,previewBeam} from "./lightingPreview.ts";
 
 export function createCatalogueScene(scene: THREE.Scene) {
   const mounts: THREE.Object3D[] = [];
+  const contactShadows = createFixtureContactShadows(scene);
   const mountedEntries=new Map<THREE.Object3D,PlacedItem>();
-  const previewFixtures: {id:string;node:THREE.Object3D}[]=[];
+  const previewFixtures: {id:string;node:THREE.Object3D;shape:string}[]=[];
   const previewSwitches: THREE.Object3D[]=[];
   const previewPool=Array.from({length:MAX_PREVIEW_LIGHTS},()=>{
-    const light=new THREE.PointLight(0xffe5c4,0,8,2);light.castShadow=false;scene.add(light);return light;
+    const light=new THREE.SpotLight(0xffe5c4,0,6,Math.PI/4,.7,2);light.castShadow=false;scene.add(light,light.target);return light;
   });
-  const previewPoint=new THREE.Vector3();
+  const previewPoint=new THREE.Vector3(),previewDirection=new THREE.Vector3(),previewRotation=new THREE.Quaternion();
   function visibleInScene(node:THREE.Object3D){for(let p:THREE.Object3D|null=node;p;p=p.parent)if(!p.visible)return false;return !!node.parent;}
   function updatePreviewLights(enabled:boolean,eye:THREE.Vector3){
-    const fixtures=enabled?previewFixtures.filter(f=>visibleInScene(f.node)).map(f=>{f.node.getWorldPosition(previewPoint);return {id:f.id,position:previewPoint.toArray()};}):[];
+    const fixtures=enabled?previewFixtures.filter(f=>visibleInScene(f.node)).map(f=>{f.node.getWorldPosition(previewPoint);return {...f,position:previewPoint.toArray()};}):[];
     const nearest=nearestPreviewLights(fixtures,eye.toArray());
-    previewPool.forEach((light,i)=>{const f=nearest[i];light.intensity=f?18:0;if(f)light.position.set(...f.position);});
+    previewPool.forEach((light,i)=>{const f=nearest[i];if(!f){light.intensity=0;return;}const beam=previewBeam(f.shape);f.node.getWorldQuaternion(previewRotation);previewDirection.set(0,0,1).applyQuaternion(previewRotation).normalize();light.position.set(...f.position).addScaledVector(previewDirection,.065);light.target.position.copy(light.position).add(previewDirection);light.target.updateMatrixWorld(true);light.intensity=beam.candela;light.angle=beam.angle;light.penumbra=beam.penumbra;light.distance=beam.range;});
   }
   function previewSwitchDistance(ray:THREE.Raycaster){
     const hit=ray.intersectObjects(previewSwitches.filter(visibleInScene),true)[0];return hit?.distance??Infinity;
   }
   const coveredLeaves = new Map<THREE.Mesh, boolean>();
   const hosts = new Map<THREE.Object3D, CatalogueHost>();
+  const hostById=new Map<string,CatalogueHost>();
+  let lastAimHost:CatalogueHost|null=null;
+  let lastAimKey="";
   let meshes: THREE.Object3D[] = [];
   let sourceKey: readonly CatalogueHost[] | null = null;
   let draftKey: readonly CatalogueHost[] | null = null;
@@ -207,15 +234,52 @@ export function createCatalogueScene(scene: THREE.Scene) {
     for (const root of mounts) root.removeFromParent();
     for (const root of mounts) dispose(root);
     mounts.length = 0;mountedEntries.clear();previewFixtures.length=0;previewSwitches.length=0;
+    contactShadows.clear();
     for(const light of previewPool)light.intensity=0;
-    hosts.clear();
+    hosts.clear();hostById.clear();lastAimHost=null;lastAimKey="";
+    marker.visible=false;delete marker.userData.host;componentOutline.visible=false;componentOutline.setFromObject(emptyOutlineTarget);
     meshes = [];
     sourceKey = draftKey = itemKey = null;
+  }
+
+  /** Strict fast path: independent wall/floor/ceiling finish edits only.
+   * Geometry, worktop children, openings, other construction stages and lining
+   * precedence remain on the original full rebuild path. */
+  function updateSurfaceFinishes(previous:readonly PlacedItem[],next:readonly PlacedItem[],stage:ConstructionStage,layers:LayerOverrides,cutaway:boolean){
+    if(stage!=="finished"||cutaway)return false;
+    const before=new Map(previous.map(p=>[p.id,p])),after=new Map(next.map(p=>[p.id,p]));
+    const same=(a:PlacedItem,b:PlacedItem|undefined)=>!!b&&(a===b||JSON.stringify(a)===JSON.stringify(b));
+    const removed=previous.filter(p=>!same(p,after.get(p.id))),added=next.filter(p=>!same(p,before.get(p.id)));
+    if(!removed.length&&!added.length)return true;
+    const changed=[...removed,...added];
+    const independent=(p:PlacedItem)=>{const i=getCatalogueItem(p.itemId);return i?.visual.kind==="surface"&&i.visual.slot==="finish"&&["wall","floor","ceiling"].includes(p.target)&&itemLayerVisible(stage,i,layers);};
+    if(!changed.every(independent))return false;
+    const keys=new Set(changed.map(surfaceKey));
+    if([...previous,...next].some(p=>keys.has(surfaceKey(p))&&(()=>{const v=getCatalogueItem(p.itemId)?.visual;return v?.kind==="surface"&&v.slot==="lining";})()))return false;
+    const byId=new Map([...hosts.values()].map(h=>[h.id,h]));
+    const pending:{placement:PlacedItem;node:THREE.Mesh;host:CatalogueHost}[]=[];
+    // Prepare first; if a host is missing, fall back without mutating existing mounts.
+    for(const p of added){
+      const host=byId.get(p.hostId),item=getCatalogueItem(p.itemId);
+      if(!host||host.target!==p.target||item?.visual.kind!=="surface"){for(const a of pending)dispose(a.node);return false;}
+      const normal=new THREE.Vector3(...p.normal);
+      const face=host.finishFaces&&host.run?((host.run.end[0]-host.run.start[0])*normal.z-(host.run.end[1]-host.run.start[1])*normal.x>0?host.finishFaces.left:host.finishFaces.right):null;
+      const node=finishMesh(face??host.mesh,item.visual,host.target,normal,face?1:p.side);
+      if(face)node.position.set(0,0,0);
+      if(host.target==="floor"&&host.id.startsWith("draft-"))node.position.set(0,localFloorFinishLift(host.id),0);
+      if(host.target==="wall"&&host.halfThickness&&!face)node.position.addScaledVector(normal,host.halfThickness);
+      pending.push({placement:p,node,host});
+    }
+    const oldIds=new Set(removed.map(p=>p.id));
+    for(let i=mounts.length-1;i>=0;i--){const node=mounts[i],entry=mountedEntries.get(node);if(entry&&oldIds.has(entry.id)){node.removeFromParent();dispose(node);mountedEntries.delete(node);mounts.splice(i,1);}}
+    for(const {placement,node,host} of pending){host.mesh.add(node);node.updateWorldMatrix(true,true);mounts.push(node);mountedEntries.set(node,placement);}
+    return true;
   }
 
   function sync(source: readonly CatalogueHost[], drafts: readonly CatalogueHost[], items: readonly PlacedItem[],
     stage: ConstructionStage = "finished",layers:LayerOverrides=EMPTY_LAYERS,cutaway=false) {
     if (sourceKey === source && draftKey === drafts && itemKey === items && stageKey === stage&&layersKey===layers&&cutawayKey===cutaway) return;
+    if(sourceKey===source&&draftKey===drafts&&itemKey&&stageKey===stage&&layersKey===layers&&cutawayKey===cutaway&&updateSurfaceFinishes(itemKey,items,stage,layers,cutaway)){itemKey=items;return;}
     clear();
     sourceKey = source;
     draftKey = drafts;
@@ -227,7 +291,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     });
     const byId = new Map<string, CatalogueHost>();
     function addHost(host: CatalogueHost) {
-      hosts.set(host.mesh, host);
+      hosts.set(host.mesh, host);hostById.set(host.id,host);
       byId.set(host.id, host);
     }
     for (const host of [...source, ...drafts]) addHost(host);
@@ -265,6 +329,8 @@ export function createCatalogueScene(scene: THREE.Scene) {
         const face=host.finishFaces&&host.run?((host.run.end[0]-host.run.start[0])*normal.z-(host.run.end[1]-host.run.start[1])*normal.x>0?host.finishFaces.left:host.finishFaces.right):null;
         actualFinishFace=!!face;
         node = finishMesh(face??host.mesh, visual, host.target, normal, face?1:placement.side);
+        if(face)node.position.set(0,0,0);
+        if(host.target==="floor"&&host.id.startsWith("draft-"))node.position.set(0,localFloorFinishLift(host.id),0);
       } else if (visual.kind === "trim") {
         node = trimMount(host, item, normal);
       } else if (visual.kind === "entry" || visual.kind === "opening-style") {
@@ -276,14 +342,24 @@ export function createCatalogueScene(scene: THREE.Scene) {
         const frontFinish = doorFinishes.get(surfaceKey(placement));
         const rearFinish = doorFinishes.get(surfaceKey({ ...placement, side: placement.side === 1 ? -1 : 1 }));
         const assembly = visual.kind === "entry" ? createEntryAssembly(visual, widthM, heightM, frontFinish, rearFinish) :
-          createOpeningStyle(visual, widthM, heightM, visual.type === "door" ? frontFinish?.color : undefined);
+          createOpeningStyle(visual, widthM, heightM, visual.type === "door" ? frontFinish?.color : visual.type==="window"?opening.frameColor:undefined,opening.glassFinish);
         assembly.position.copy(xy(opening.start, opening.bottom).lerp(xy(opening.end, opening.bottom), 0.5));
         assembly.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
           up.clone().cross(entryFront), up, entryFront,
         ));
-        if (opening.reviewLeaf) {
-          coveredLeaves.set(opening.reviewLeaf, opening.reviewLeaf.visible);
-          opening.reviewLeaf.visible = false;
+        if (opening.reviewLeaf&&visual.kind!=="opening-style"||opening.reviewLeaf&&visual.kind==="opening-style"&&visual.type==="door") {
+          const leaf=opening.reviewLeaf;if(!coveredLeaves.has(leaf))coveredLeaves.set(leaf,leaf.visible);leaf.visible=false;
+        }
+        if(visual.kind==="opening-style"&&visual.type==="window"){
+          for(const part of opening.reviewWindowParts??[]){if(!coveredLeaves.has(part))coveredLeaves.set(part,part.visible);part.visible=false;}
+          // Bind each visible moving pane to the same exact local opening. Do not
+          // attach new geometry to source windows or silently redirect a selection.
+          if(opening.localOpening){const {proposalId,openingId}=opening.localOpening;let index=0;
+            assembly.traverse(part=>{if(!(part instanceof THREE.Mesh)||!(part.material instanceof THREE.MeshStandardMaterial)||!part.material.userData.architecturalGlazing)return;
+              const id="opening-component:"+JSON.stringify([proposalId,openingId,"glass","styled",index++]);
+              addHost({id,target:"opening",mesh:part,opening,component:{id,label:"Window glass",selectionOnly:true}});
+            });
+          }
         }
         node = assembly;
       } else if (visual.kind === "timber") {
@@ -306,11 +382,11 @@ export function createCatalogueScene(scene: THREE.Scene) {
           node.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(up, placement.turn * Math.PI / 2));
         }
       } else {
-        const { group, worktop } = createCatalogueFixture(visual, host.target);
+        const { group, worktop } = createCatalogueFixture(visual.kind==="fixture"&&placement.fixtureSize?{...visual,...placement.fixtureSize}:visual, host.target,placement.cabinet);
         group.position.set(...placement.point).addScaledVector(normal, 0.001);
         const useUp = host.target === "floor" || host.target === "worktop";
         group.quaternion.setFromUnitVectors(useUp ? up : front, normal);
-        group.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(useUp ? up : front, placement.turn * Math.PI / 2));
+        group.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(useUp ? up : front, (placement.rotationDeg??placement.turn*90)*Math.PI/180));
         if (worktop) addHost({ id: worktopId(placement.id), target: "worktop", mesh: worktop });
         node = group;
       }
@@ -322,17 +398,32 @@ export function createCatalogueScene(scene: THREE.Scene) {
       parent.add(node);
       node.updateWorldMatrix(true, true);
       mounts.push(node);mountedEntries.set(node,placement);
+      if (host.target === "floor" && visual.kind === "fixture" && normal.y >= 0.999) {
+        const size = placement.cabinet ?? placement.fixtureSize ?? visual;
+        contactShadows.add(node,size.widthM,size.depthM);
+      }
       const lightingRole=previewLightingRole(item);
-      if(lightingRole==="light")previewFixtures.push({id:placement.id,node});
+      if(lightingRole==="light"&&visual.kind==="fixture")previewFixtures.push({id:placement.id,node,shape:visual.shape});
       if(lightingRole==="switch")previewSwitches.push(node);
+    }
+    // Approximate ambient occlusion only on actual local floor surfaces and solid wall runs.
+    if(stage==="finished"){
+      const floorHosts=drafts.filter(h=>h.target==="floor"&&h.id.startsWith("draft-floor:")).map(h=>h.mesh);
+      for(const host of drafts)if(host.target==="wall"&&host.run&&host.id.startsWith("draft-wall:"))contactShadows.addWallRun(host.run.start,host.run.end,host.halfThickness??0,host.run.gaps,floorHosts);
     }
     meshes = [...hosts.keys()];
   }
 
-  function candidate(raycaster: THREE.Raycaster, item: CatalogueItem, turn = 0): { hit: ItemHit | null; reason?: string } {
-    for (const hit of raycaster.intersectObjects(meshes, false)) {
+  function candidate(raycaster: THREE.Raycaster, item: CatalogueItem, turn = 0, selectedHit?:THREE.Intersection): { hit: ItemHit | null; reason?: string } {
+    let intersections=selectedHit?[selectedHit]:raycaster.intersectObjects(meshes, false);
+    if(!selectedHit&&item.group==="floors"){
+      const preferred=preferRoomFloor(intersections.map(hit=>({hit,distance:hit.distance,hostId:hosts.get(hit.object)?.id??""})));
+      if(preferred&&preferred.hit!==intersections[0])intersections=[preferred.hit,...intersections.filter(hit=>hit!==preferred.hit)];
+    }
+    for (const hit of intersections) {
       const host = hosts.get(hit.object);
-      if (!host || !hit.face) continue;
+      if (!host || !hit.face || host.component?.selectionOnly) continue;
+      if(host.id.startsWith("draft-room-floor:")&&item.visual.kind!=="surface")continue;
       // Keep floor and interior placement available under roof finishes and behind opening targets.
       if ((host.target === "opening" || host.target === "roof" || host.target === "site" ||
           (host.target === "ceiling" && !showConstructionSurface(stageKey, "ceiling")) ||
@@ -346,9 +437,10 @@ export function createCatalogueScene(scene: THREE.Scene) {
       if (item.visual.kind === "timber" && !timberFitsWall(item.visual, local.toArray() as Vector, turn, host.run)) {
         return { hit: null, reason: "Move the timber clear of the wall edge or opening, or rotate it." };
       }
+      if(item.visual.kind==="fixture"&&item.visual.shape==="splashback"&&(!host.id.startsWith("draft-wall:")||!splashbackFitsWall(item.visual,local.toArray() as Vector,turn,host.run)))return {hit:null,reason:"Keep the entire splashback inside one local wall face and clear of openings."};
       const normal = hit.face.normal.clone().normalize();
       const worldNormal = normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(host.mesh.matrixWorld));
-      const side = worldNormal.dot(raycaster.ray.direction) > 0 ? -1 : 1;
+      const side:1|-1 = worldNormal.dot(raycaster.ray.direction) > 0 ? -1 : 1;
       if (host.target === "roof" && worldNormal.y * side <= 0.001) {
         return { hit: null, reason: "Aim at the top of the roof face." };
       }
@@ -366,6 +458,11 @@ export function createCatalogueScene(scene: THREE.Scene) {
         const along = ((point[0] - start[0]) * (end[0] - start[0]) +
           (point[2] - start[1]) * (end[1] - start[1])) / length;
         hitValue.anchor = { kind: "wall", offsetM: Math.max(0, Math.min(length, along)) };
+        // The side key must be relative to the wall tangent, not triangle winding.
+        // Opposite physical faces remain independent even on double-sided meshes.
+        const facing=hitValue.normal[0]*(end[1]-start[1])-hitValue.normal[2]*(end[0]-start[0]);
+        hitValue.side=facing>=0?1:-1;
+        hitValue.normal=[(end[1]-start[1])/length*hitValue.side,0,-(end[0]-start[0])/length*hitValue.side];
       }
       if (host.ceilingDraft) {
         const { start, end } = host.ceilingDraft;
@@ -378,44 +475,77 @@ export function createCatalogueScene(scene: THREE.Scene) {
     return { hit: null };
   }
 
-  function contextAt(ray:THREE.Raycaster):FinishContext|null{
+  function contextAt(ray:THREE.Raycaster,maxDistance=4):FinishContext|null{
     // One explicit controller action, never per-frame catalogue traversal.
-    const hostHits=ray.intersectObjects(meshes,false).filter(h=>{
+    const previousFar=ray.far;ray.far=Math.min(previousFar,maxDistance+.10);
+    try{
+    const hostHits=ray.intersectObjects(meshes.filter(mesh=>visibleInScene(mesh)),false).filter(h=>{
       const host=hosts.get(h.object);
-      if(!host||host.target==="site"||!visibleInScene(h.object))return false;
+      if(!host||!visibleInScene(h.object))return false;
       if(host.target==="ceiling"||host.target==="roof")return !cutawayKey&&showConstructionSurface(stageKey,host.target);
       if(host.target==="floor")return showConstructionSurface(stageKey,"floor");
       return stageKey!=="slab";
     });
-    const picked=ray.intersectObjects(mounts.filter(visibleInScene),true).find(h=>visibleInScene(h.object)&&h.distance<=4);
+    const picked=ray.intersectObjects(mounts.filter(visibleInScene),true).find(h=>visibleInScene(h.object)&&h.distance<=maxDistance);
     if(picked&&picked.distance<=(hostHits[0]?.distance??Infinity)+.10){
       for(let p:THREE.Object3D|null=picked.object;p;p=p.parent){
         const entry=mountedEntries.get(p);
-        if(entry)return {hit:entry,entry,worldPoint:picked.point.toArray() as Vector};
+        if(entry){const componentHost=hosts.get(picked.object);if(componentHost?.component?.selectionOnly&&picked.face){const point=componentHost.mesh.worldToLocal(picked.point.clone()).toArray() as Vector;const normal=picked.face.normal.clone().normalize().toArray() as Vector;return {hit:{hostId:componentHost.id,target:"opening",point,normal,side:1,opening:componentHost.opening?.size},component:componentHost.component,worldPoint:picked.point.toArray() as Vector};}const preferred=preferRoomFloor(hostHits.map(hit=>({distance:hit.distance,hostId:hosts.get(hit.object)!.id,hit})));const firstHost=preferred&&hosts.get(preferred.hit.object);if(entry.target==="floor"&&entry.hostId.startsWith("draft-floor:")&&firstHost?.id.startsWith("draft-room-floor:")&&getCatalogueItem(entry.itemId)?.visual.kind==="surface")break;return {hit:entry,entry,worldPoint:picked.point.toArray() as Vector};}
       }
     }
-    const first=hostHits[0];
-    if(!first||first.distance>4)return null;
+    const first=preferRoomFloor(hostHits.map(hit=>({distance:hit.distance,hostId:hosts.get(hit.object)!.id,hit})))?.hit;
+    if(!first||first.distance>maxDistance)return null;
     const host=hosts.get(first.object)!;
+    if(host.component?.selectionOnly&&first.face){const point=host.mesh.worldToLocal(first.point.clone()).toArray() as Vector;const normal=first.face.normal.clone().normalize().toArray() as Vector;return {hit:{hostId:host.id,target:host.target,point,normal,side:1,opening:host.opening?.size},component:host.component,worldPoint:first.point.toArray() as Vector};}
     const probe=ITEM_CATALOGUE.find(i=>i.targets.includes(host.target)&&
       (host.target==="opening"?i.group===(host.opening?.size.door?"doors":"windows"):
         host.target==="wall"||host.target==="ceiling"?i.group==="paint":
-        host.target==="floor"?i.group==="floors":host.target==="roof"?i.group==="roofing":i.group==="tapware"));
+        host.target==="floor"?i.group==="floors":host.target==="roof"?i.group==="roofing":host.target==="site"?i.group==="landscaping":i.group==="tapware"));
     if(!probe)return null;
-    const result=candidate(ray,probe);
+    // Reuse the exact visible intersection chosen above. A second unfiltered
+    // raycast can hit a hidden roof or an unrelated host before this surface.
+    const result=candidate(ray,probe,0,first);
     return result.hit&&result.hit.hostId===host.id?{hit:result.hit,worldPoint:first.point.toArray() as Vector}:null;
+    }finally{ray.far=previousFar;}
   }
 
+  const emptyOutlineTarget=new THREE.Object3D();
+  const componentOutline=new THREE.BoxHelper(emptyOutlineTarget,0x16ad83);componentOutline.visible=false;scene.add(componentOutline);
   function aim(hit: ItemHit | null) {
+    componentOutline.visible=false;
     marker.visible = false;
-    if (!hit) return;
-    const host = [...hosts.values()].find(entry => entry.id === hit.hostId);
+    if (!hit) {lastAimHost=null;lastAimKey="";return;}
+    const host = hostById.get(hit.hostId);
     if (!host) return;
+    if(host.component){if(lastAimHost!==host)componentOutline.setFromObject(host.mesh);componentOutline.visible=true;}
+    lastAimHost=host;
+    const key=hit.point.join(",")+"|"+hit.normal.join(",");
+    if(lastAimKey===key&&marker.userData.host===host){marker.visible=true;return;}
+    lastAimKey=key;marker.userData.host=host;
     const normal = new THREE.Vector3(...hit.normal).applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(host.mesh.matrixWorld));
     marker.position.copy(host.mesh.localToWorld(new THREE.Vector3(...hit.point))).addScaledVector(normal, 0.015+(host.halfThickness??0));
     marker.quaternion.setFromUnitVectors(front, normal);
     marker.visible = true;
   }
 
-  return { sync, clear, candidate, aim, contextAt, updatePreviewLights, previewSwitchDistance };
+  function operateCabinet(ray:THREE.Raycaster,maxDistance=4){
+    const hit=ray.intersectObjects(mounts.filter(visibleInScene),true).find(h=>visibleInScene(h.object)&&h.distance<=maxDistance);
+    if(!hit)return false;
+    const barrier=ray.intersectObjects(meshes,false).find(h=>visibleInScene(h.object)&&hosts.get(h.object)?.target==="wall");
+    if(barrier&&barrier.distance<hit.distance-.025)return false;
+    return toggleCabinetFront(hit.object)||toggleOpeningPanel(hit.object);
+  }
+  const groupOutlines=new Map<THREE.Object3D,THREE.BoxHelper>();
+  function highlightGroup(itemIds:readonly string[],hostIds:readonly string[]){
+    const ids=new Set(itemIds),selected=new Set(hostIds),targets=new Set<THREE.Object3D>();
+    for(const root of mounts){const item=mountedEntries.get(root);if(item&&(ids.has(item.id)||selected.has(item.hostId))&&visibleInScene(root))targets.add(root);}
+    for(const id of selected){const host=hostById.get(id);if(host&&visibleInScene(host.mesh))targets.add(host.mesh);}
+    for(const [target,outline] of groupOutlines)if(!targets.has(target)){scene.remove(outline);outline.dispose();groupOutlines.delete(target);}
+    for(const target of targets){let outline=groupOutlines.get(target);if(!outline){outline=new THREE.BoxHelper(target,0x39e6b0);outline.raycast=()=>{};groupOutlines.set(target,outline);scene.add(outline);}else outline.update();}
+  }
+  function setDetailEnabled(enabled:boolean){for(const root of mounts)applyMaterialDetailBudget(root,enabled);}
+  return { sync, clear, candidate, aim, highlightGroup,contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled,
+    setContactShadows: contactShadows.setVisible,
+    dispose() { highlightGroup([],[]);clear(); contactShadows.dispose();scene.remove(marker,componentOutline);marker.geometry.dispose();marker.material.dispose();componentOutline.dispose();for(const light of previewPool){scene.remove(light,light.target);light.dispose();} },
+  };
 }

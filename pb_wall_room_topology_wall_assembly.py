@@ -454,6 +454,10 @@ def assemble_wall_candidates(
                 ambiguous_boundary_nodes.add(node['id'])
 
     uf = _UnionFind(edges_by_id.keys())
+    first_junction_by_node_id: Dict[str, JunctionCandidate] = {}
+    if not identity_abstention_shadow:
+        for junction in junctions:
+            first_junction_by_node_id.setdefault(junction.node_id, junction)
     for relationship in relationships:
         if relationship.relationship_type != TopologyRelationshipType.CONTINUES_AS:
             continue
@@ -467,9 +471,7 @@ def assemble_wall_candidates(
                 continue
             via = via_alternatives[0]
         else:
-            via = next(
-                (j for j in junctions if j.node_id == relationship.via_junction_id), None
-            )
+            via = first_junction_by_node_id.get(relationship.via_junction_id)
         if via is not None and _junction_allows_chain_extension(via):
             if relationship.to_edge_id is not None:
                 uf.union(relationship.from_edge_id, relationship.to_edge_id)

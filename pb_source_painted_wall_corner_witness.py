@@ -1,6 +1,6 @@
 """Original native painted wall-path corner witnesses (never physical enclosure authority).
 
-An original Finish_Floor outline may suggest a corner, but only two distinct
+An original floor-finish outline may suggest a corner, but only two distinct
 native dark wall-fills with perpendicular sources can corroborate it. A near
 touch here is a DIAGNOSTIC witness: it never closes a wall, creates polygon
 geometry, invents a dimension, or issues customer quantities.
@@ -13,8 +13,10 @@ import math
 import re
 from typing import Any
 
-from pb_three_laurel_floor_wall_face_correspondence_shadow import (
-    FloorWallCandidateReceipt, PHYSICAL_WALL_LAYERS, WallFaceCandidate,
+from pb_source_layer_roles import is_floor_finish_layer, is_source_wall_layer
+
+from pb_source_floor_wall_face_correspondence_shadow import (
+    FloorWallCandidateReceipt, WallFaceCandidate,
 )
 
 
@@ -89,7 +91,7 @@ def _source_wall_rectangle(
     row = drawings[path_id]
     if not isinstance(row, Mapping):
         return None
-    if row.get("layer") not in PHYSICAL_WALL_LAYERS or row.get("type") != "f":
+    if not is_source_wall_layer(row.get("layer")) or row.get("type") != "f":
         return None
     fill = row.get("fill")
     if not isinstance(fill, (tuple, list)) or len(fill) < 3:
@@ -163,7 +165,7 @@ def review_source_painted_wall_corners(
     floor_row = drawings[receipt.floor_candidate_native_path_id]
     if (
         not isinstance(floor_row, Mapping)
-        or floor_row.get("layer") != "Finish_Floor"
+        or not is_floor_finish_layer(floor_row.get("layer"))
         or floor_row.get("type") != "f"
     ):
         return None

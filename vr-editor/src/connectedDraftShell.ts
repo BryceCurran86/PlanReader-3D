@@ -1,12 +1,16 @@
+import {installSkylights} from "./skylightGeometry.ts";
+import type {SkylightGeometry} from "./skylightGeometry.ts";
 import {ShapeUtils,Vector2} from "three";
 import {localOutline} from "./localOutline.ts";
 import {profileDetails} from "./wallProfiles.ts";
 import type {PlacedWall,PlanPoint,CeilingDraft} from "./buildPlacement.ts";
-export type ShellSettings={roof:"off"|"flat"|"gable";pitchDeg:number;slabMm:number;ridgeDeg?:number};
+import {roofFacePitch} from "./roofPresentation.ts";
+import type {RoofOptions} from "./roofPresentation.ts";
+export type ShellSettings={roof:"off"|"flat"|"gable";pitchDeg:number;slabMm:number;ridgeDeg?:number;slabEnabled?:boolean;roofOptions?:RoofOptions};
 export const DEFAULT_SHELL:ShellSettings={roof:"off",pitchDeg:22.5,slabMm:100};
 type Vertex=[number,number,number];
 export type ShellSurface={kind:"floor"|"ceiling"|"roof";vertices:Vertex[]};
-export type DraftShell={surfaces:ShellSurface[];floorM2:number;roofM2:number;slabM3:number;heightM:number;levelId:string};
+export type DraftShell={bearingWalls?:readonly PlacedWall[];explicitCeilings?:readonly CeilingDraft[];roofKind?:ShellSettings["roof"];skylights?:{roofVertices:Vertex[];ceilingVertices:Vertex[];fixtures:SkylightGeometry[];cutDrafts:Record<string,Vertex[]>;cutRanges:Record<string,import("./ceilingFeatures.ts").FeatureMeshRange[]>};skylightBlocked?:boolean;surfaces:ShellSurface[];floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;heightM:number;levelId:string};
 const EPS=1e-6;
 /** Clip each source plan triangle independently at the ridge. This preserves
  * concave outlines without filling recesses or inventing hips/valleys. */
@@ -24,7 +28,7 @@ function projectedTriangleArea(a:PlanPoint,b:PlanPoint,c:PlanPoint){
  return Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]))/2;
 }
 export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSettings):DraftShell|null{
- if(settings.roof==="off"||!["flat","gable"].includes(settings.roof)||!Number.isFinite(settings.pitchDeg)||settings.pitchDeg<5||settings.pitchDeg>60||!Number.isFinite(settings.slabMm)||settings.slabMm<50||settings.slabMm>600)return null;
+ if(!["off","flat","gable"].includes(settings.roof)||(settings.roof==="off"&&!settings.slabEnabled)||!Number.isFinite(settings.pitchDeg)||settings.pitchDeg<5||settings.pitchDeg>60||!Number.isFinite(settings.slabMm)||settings.slabMm<50||settings.slabMm>600)return null;
  const ring=localOutline(walls);
  if(!ring)return null;
  const height=walls[0].heightM;
@@ -43,8 +47,9 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
   floor.push(...quad(at(a,.002),at(b,.002),at(b,bottom),at(a,bottom)));
  }
  const ceiling=plane(height-.012);
- let roof:Vertex[],roofM2=ring.areaM2;
- if(settings.roof==="flat"){roof=plane(height+.08);}
+ let roof:Vertex[],roofM2=settings.roof==="off"?0:ring.areaM2;
+ if(settings.roof==="off"){roof=[];}
+ else if(settings.roof==="flat"){roof=plane(height+.08);}
  else{
   // Auto ridge follows the longest perimeter edge. An explicit plan bearing
   // fixes the ridge direction across further connected footprint changes.
@@ -57,10 +62,14 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
    }
   }
   const nx=-Math.sin(angle),nz=Math.cos(angle),coordinate=(p:PlanPoint)=>p[0]*nx+p[1]*nz;
-  const distances=pts.map(coordinate),min=Math.min(...distances),max=Math.max(...distances),ridge=(min+max)/2;
-  const slope=Math.tan(settings.pitchDeg*Math.PI/180);
-  const top=(p:PlanPoint):Vertex=>at(p,height+Math.max(0,Math.min(coordinate(p)-min,max-coordinate(p)))*slope);
-  roof=[];let covered=0;
+  const distances=pts.map(coordinate),min=Math.min(...distances),max=Math.max(...distances);
+  const side=Math.abs(nx)>=Math.abs(nz)?(nx>0?"west":"east"):(nz>0?"north":"south");
+  const opposite={west:"east",east:"west",north:"south",south:"north"}[side];
+  const lowerPitch=roofFacePitch(settings.roofOptions,"roof@"+side,settings.pitchDeg),upperPitch=roofFacePitch(settings.roofOptions,"roof@"+opposite,settings.pitchDeg);
+  const lowerSlope=Math.tan(lowerPitch*Math.PI/180),upperSlope=Math.tan(upperPitch*Math.PI/180);
+  const ridge=min+(max-min)*upperSlope/(lowerSlope+upperSlope);
+  const top=(p:PlanPoint):Vertex=>at(p,height+Math.max(0,Math.min((coordinate(p)-min)*lowerSlope,(max-coordinate(p))*upperSlope)));
+  roof=[];let covered=0;roofM2=0;
   for(const t of indices){
    const tri=t.map(i=>pts[i]);
    for(const lower of [true,false]){
@@ -68,7 +77,7 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
     for(let i=1;i+1<poly.length;i++){
      const area=projectedTriangleArea(poly[0],poly[i],poly[i+1]);
      if(area<=1e-10)continue;
-     covered+=area;roof.push(top(poly[0]),top(poly[i]),top(poly[i+1]));
+     covered+=area;roofM2+=area/Math.cos((lower?lowerPitch:upperPitch)*Math.PI/180);roof.push(top(poly[0]),top(poly[i]),top(poly[i+1]));
     }
    }
   }
@@ -88,9 +97,13 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
     if(tq[1]>height+EPS)roof.push(at(p,height),tq,at(q,height));
    }
   }
-  roofM2=ring.areaM2/Math.cos(settings.pitchDeg*Math.PI/180);
+
  }
- return {surfaces:[{kind:"floor",vertices:floor},{kind:"ceiling",vertices:ceiling},{kind:"roof",vertices:roof}],floorM2:ring.areaM2,roofM2,slabM3:ring.areaM2*settings.slabMm/1000,heightM:height,levelId:walls[0].levelId};
+ const slab=settings.slabEnabled??settings.roof!=="off";
+ const surfaces:ShellSurface[]=[];
+ if(slab)surfaces.push({kind:"floor",vertices:floor});
+ if(settings.roof!=="off")surfaces.push({kind:"ceiling",vertices:ceiling},{kind:"roof",vertices:roof});
+ return {bearingWalls:[...walls],roofKind:settings.roof,surfaces,floorM2:slab?ring.areaM2:0,roofM2,slabM3:slab?ring.areaM2*settings.slabMm/1000:0,ceilingM2:settings.roof==="off"?0:ring.areaM2,heightM:height,levelId:walls[0].levelId};
 }
 
 /** Local design only: an explicitly marked exterior ring takes precedence.
@@ -104,5 +117,10 @@ export function localBuildingShell(walls:readonly PlacedWall[],ceilings:readonly
  const boundary=exterior.length?exterior:walls;
  const shell=connectedDraftShell(boundary,settings);
  if(!shell)return null;
- return ceilings.length?{...shell,surfaces:shell.surfaces.filter(s=>s.kind!=="ceiling")}:shell;
+ const base=ceilings.length?{...shell,explicitCeilings:[...ceilings],ceilingM2:0,surfaces:shell.surfaces.filter(s=>s.kind!=="ceiling")}:shell;
+ const specs=settings.roofOptions?.skylights;
+ if(!specs?.length)return base;
+ const skylights=installSkylights(base,specs,ceilings);
+ if(!skylights)return {...base,skylightBlocked:true};
+ return {...base,skylights,roofM2:base.roofM2-skylights.fixtures.reduce((n,f)=>n+f.roofAreaM2,0),ceilingM2:base.ceilingM2+(ceilings.length?0:skylights.fixtures.reduce((n,f)=>n-f.ceilingAreaM2+f.shaftAreaM2,0))};
 }

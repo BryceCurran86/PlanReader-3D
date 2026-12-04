@@ -37,7 +37,7 @@ def _record(candidate_id, *, path=PATH, lines=("obs-1",), status=OK, identity_id
 
 
 def _scope(records, **overrides):
-    fields = {"status": OK, "document_id": "doc", "revision_id": "rev", "source_sha256": "a" * 64, "page_id": "1",
+    fields = {"status": OK, "document_id": "doc", "revision_id": "rev", "source_sha256": "a" * 64, "snapshot_id": "snapshot-1", "page_id": "1",
               "records": tuple(records)}
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -196,6 +196,17 @@ def test_a_page_wall_missing_from_the_canonical_map_leaves_its_rooms_unmapped(fa
     mapping = {k: v for k, v in walls.candidate_to_canonical_wall_id.items() if k != gone}
     partial = _compose(fallback, viewport_wall_identity_links=True, canonical_wall_ids_by_candidate=mapping)
     assert partial.rooms[0].canonical_bounding_wall_ids == () and partial.rooms[1].canonical_bounding_wall_ids
+    expected_partial = tuple(dict.fromkeys(
+        (wall_id, mapping[links[wall_id]]) for wall_id in first.bounding_wall_ids
+        if links[wall_id] in mapping
+    ))
+    assert expected_partial
+    assert partial.rooms[0].partial_boundary_wall_links == expected_partial
+    assert not partial.rooms[0].wall_relationships_complete
+    assert not partial.rooms[1].partial_boundary_wall_links
+    assert partial.rooms[0].to_dict()["partial_boundary_wall_links"] == [
+        list(link) for link in expected_partial
+    ]
     assert all(link.page_wall_candidate_id != gone for link in partial.viewport_wall_identity_links)
     assert {link.viewport_wall_candidate_id for link in partial.viewport_wall_identity_links} == set(partial.rooms[1].bounding_wall_ids)
 
@@ -271,3 +282,51 @@ def test_the_collector_passes_the_switch_to_the_room_composer_only_when_named(tm
     assert all(r.canonical_bounding_wall_ids == () for r in off.canonical_rooms)
     assert off.canonical_rooms and all(r.canonical_bounding_wall_ids for r in on.canonical_rooms)
     assert on.quantity_m2 == off.quantity_m2 and on.reason_codes == off.reason_codes
+
+
+@pytest.mark.parametrize("duplicate_side", ["page", "viewport"])
+def test_duplicate_candidate_address_across_distinct_signatures_is_not_linked(duplicate_side):
+    page = [_record("p1"), _record("p2", lines=("obs-2",)), _record("p3", lines=("obs-3",))]
+    view = [_record("v1"), _record("v2", lines=("obs-2",)), _record("v3", lines=("obs-3",))]
+    if duplicate_side == "page":
+        page[1] = _record("p1", lines=("obs-2",))
+    else:
+        view[1] = _record("v1", lines=("obs-2",))
+    assert _links(page, view) == {"v3": "p3"}
+    assert _links(list(reversed(page)), list(reversed(view))) == {"v3": "p3"}
+
+
+def test_same_native_ancestry_and_exact_reversed_path_links():
+    page = [_record("p1", lines=("obs-1", "obs-2"))]
+    view = [_record("v1", path=tuple(reversed(PATH)), lines=("obs-2", "obs-1"))]
+    assert _links(page, view) == {"v1": "p1"}
+
+
+@pytest.mark.parametrize("snapshot", ["other", "", None])
+def test_cross_snapshot_or_missing_snapshot_does_not_link(snapshot):
+    assert _links([_record("p1")], [_record("v1")],
+                  view={"snapshot_id": snapshot}) == {}
+
+
+def test_blocked_competitor_with_identical_signature_prevents_link():
+    assert _links([_record("p1"), _record("p2", blocking=("blocked",))],
+                  [_record("v1")]) == {}
+
+
+@pytest.mark.parametrize("path", [(), ((0.0, 0.0),), ((0.0, 0.0), (0.0, 0.0))])
+def test_degenerate_exact_paths_do_not_link(path):
+    assert _links([_record("p1", path=path)], [_record("v1", path=path)]) == {}
+
+
+def test_repeated_native_primitive_ids_do_not_link():
+    assert _links([_record("p1", lines=("obs-1", "obs-1"))],
+                  [_record("v1", lines=("obs-1", "obs-1"))]) == {}
+
+def test_scope_subdivision_same_native_path_and_ancestry_links_without_approximation():
+    page = [_record("p1", path=((0.,0.),(4.,0.),(10.,0.)))]
+    assert _links(page, [_record("v1")]) == {"v1":"p1"}
+    assert _links(page, [_record("v1", path=((10.,0.),(6.,0.),(0.,0.)))]) == {"v1":"p1"}
+    assert _links(page, [_record("v1", path=((0.,0.),(4.,.000001),(10.,0.)))]) == {}
+    assert _links(page, [_record("v1", path=((0.,0.),(12.,0.),(10.,0.)))]) == {}
+    assert _links(page, [_record("v1",lines=("other",))]) == {}
+    assert _links(page+[_record("p2")], [_record("v1")]) == {}

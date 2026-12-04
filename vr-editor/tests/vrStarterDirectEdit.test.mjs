@@ -57,3 +57,31 @@ test("direct wall and magnetic targets share visible construction-layer eligibil
  assert.equal(draftWallLayerVisible("slab",{wall:"show"},false),true);
  assert.equal(draftWallLayerVisible("slab",{wall:"hide",framing:"show"},false),true);
 });
+
+import {readFileSync} from "node:fs";
+test("desktop explicit draft pick is attempted before generic object selection",()=>{
+ const source=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
+ const down=source.slice(source.indexOf("function pointerDown(e:"),source.indexOf("function trackPointer(e:"));
+ assert.match(down,/selectedDraftGrip\(\)\?\?\(directSelection\.current\.kind!=="auto"\?draftGesture\(\):null\)/);
+ assert.match(down,/let target=resizing\|\|object\|\|explicitDraft\|\|slabPlacement\?null:pickObject\(\)/);
+ assert.match(down,/const gesture = explicitDraft \?\?/);
+});
+
+
+test("XR explicit wall and ceiling gestures precede unrelated object or component picks",()=>{
+ const source=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
+ const start=source.slice(source.indexOf("function beginXrGesture("),source.indexOf("const selectStart0"));
+ assert.match(start,/const explicitDraft=selectedDraftGrip\(\)\?\?\(directSelection\.current\.kind!=="auto"\?draftGesture\(\):null\)/);
+ assert.match(start,/const object=explicitDraft\?null:pickObject\(\)/);
+ assert.match(start,/if\(!explicitDraft&&interaction\.current\.mode==="inspect"/);
+ assert.match(start,/const pickedContext=!explicitDraft&&/);
+ assert.match(start,/const gesture = explicitDraft \?\? draftGesture\(\)/);
+});
+
+
+test("a delayed renderer reset does not erase a newer parent selection",()=>{
+ const source=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
+ assert.match(source,/lastDeselect!==directSelection\.current\.reset\)\{lastDeselect=directSelection\.current\.reset;deselectScene\(false\);\}/);
+ assert.match(source,/if\(notifyParent\)\{updateDraftSelection\(null\);select\(null\);\}/);
+ assert.match(source,/else \{selectedDraftId=directSelection\.current\.id;lastExternalDraft=selectedDraftId;\}/);
+});

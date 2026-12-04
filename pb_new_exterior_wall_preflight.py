@@ -50,6 +50,10 @@ from pb_source_sliding_door_footprint_continuity import (
     ExteriorSlidingDoorFootprintBridge,
     detect_exterior_sliding_door_footprint_bridges,
 )
+from pb_source_wall_joint_paint_continuity import (
+    SourceWallJointPaint,
+    detect_source_wall_joint_paint,
+)
 from pb_source_swing_door_footprint_continuity import (
     ExteriorSwingDoorFootprintBridge,
     detect_exterior_swing_door_footprint_bridges,
@@ -104,6 +108,9 @@ class SourceNativeOuterWallAttempt:
     source_wall_endpoint_aperture_review: OriginalSourceWallEndpointAudit = field(
         default_factory=OriginalSourceWallEndpointAudit
     )
+    # Native non-rectangular wall paint admitted to the TOPOLOGY union only
+    # (off unless admit_wall_joint_paint is True). Never a bar or a quantity.
+    source_wall_joint_paint: tuple[SourceWallJointPaint, ...] = ()
 
 
 def _independent_outside_nonwall_audit_complete(
@@ -141,6 +148,81 @@ def _independent_outside_nonwall_audit_complete(
         return False
 
 
+def _unique_enclosing_closed_component(closed: Sequence[Polygon]) -> Polygon | None:
+    """Select an actual closed painted exterior, not an unrelated inner loop.
+
+    Detached enclosed internal partitions can contribute additional closed
+    components. Only a source-painted component whose own exterior contains
+    every other closed component qualifies. Never union, hull or bridge the
+    candidates; separate wings and competing envelopes remain unresolved.
+    """
+    if len(closed) == 1:
+        return closed[0]
+    if not closed:
+        return None
+    ranked = sorted(closed, key=lambda part: Polygon(part.exterior).area, reverse=True)
+    candidate = ranked[0]
+    envelope = Polygon(candidate.exterior)
+    if not envelope.is_valid or envelope.is_empty:
+        return None
+    if any(
+        not envelope.covers(part)
+        or envelope.equals(Polygon(part.exterior))
+        for part in ranked[1:]
+    ):
+        return None
+    return candidate
+
+
+def _scoped_short_door_host_paint(
+    bridges: Sequence[Any],
+    wall_ink: Sequence[Mapping[str, Any]],
+    source_bar_paths: set[int],
+    viewports: Sequence[tuple[float, float, float, float]] | None,
+) -> tuple[Polygon, ...]:
+    """Recover native jamb host bodies only inside the admitted aperture scope.
+
+    The host must survive source filtering as dark native fill; an index
+    alone is not evidence. The recovered rectangle is topology only.
+    """
+    indices = {
+        path
+        for bridge in bridges
+        if viewports is None or any(
+            _bbox_intersects(bridge.bounds_pdf_pts, vp) for vp in viewports
+        )
+        for path in (bridge.first_host_path_id, bridge.second_host_path_id)
+        if type(path) is int and path not in source_bar_paths
+    }
+    paint = []
+    for idx in sorted(indices):
+        if not 0 <= idx < len(wall_ink):
+            continue
+        row = wall_ink[idx]
+        if not isinstance(row, Mapping):
+            continue
+        fill = row.get("fill")
+        rect = row.get("rect")
+        try:
+            if fill is None or len(fill) < 3 or any(
+                not math.isfinite(float(v)) or not 0 <= float(v) < .3
+                for v in fill[:3]
+            ):
+                continue
+            bounds = tuple(float(v) for v in rect)
+            if (len(bounds) != 4 or not all(math.isfinite(v) for v in bounds)
+                    or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]):
+                continue
+            if viewports is not None and not any(
+                _bbox_intersects(bounds, vp) for vp in viewports
+            ):
+                continue
+            paint.append(box(*bounds))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return tuple(paint)
+
+
 def attempt_source_native_outer_wall_first(
     drawings: Sequence[Mapping[str, Any]],
     *,
@@ -150,6 +232,7 @@ def attempt_source_native_outer_wall_first(
     window_source_drawings: Sequence[Mapping[str, Any] | object] | None = None,
     source_page_index: int = -1,
     viewport_pdf_pts: tuple[float, float, float, float] | Sequence[tuple[float, float, float, float]] | None = None,
+    admit_wall_joint_paint: bool = False,
 ) -> SourceNativeOuterWallAttempt:
     """Find one joined perimeter in *source wall fills*, NOT the sheet bbox.
 
@@ -157,9 +240,15 @@ def attempt_source_native_outer_wall_first(
     Requires all other painted structural wall bands be contained inside the
     candidate. Ambiguous outer candidates and separate wings fail closed.
     This is deliberately stricter than a raster contour or concave hull.
+
+    ``admit_wall_joint_paint`` (default False) also lets mitred or junction
+    pieces of native wall paint into the topology union; see
+    ``pb_source_wall_joint_paint_continuity``.
     """
     if type(source_ink_already_scoped) is not bool:
         raise ValueError("source_ink_already_scoped_must_be_bool")
+    if type(admit_wall_joint_paint) is not bool:
+        raise ValueError("admit_wall_joint_paint_must_be_bool")
     if type(source_page_index) is not int or source_page_index < -1:
         raise ValueError("source_page_index_invalid")
     viewports = _as_viewports(viewport_pdf_pts)
@@ -186,7 +275,7 @@ def attempt_source_native_outer_wall_first(
             if source_ink_already_scoped
             else _source_wall_ink_candidate_drawings(baseline_source_drawings)[0]
         )
-    named, _other = _collect_strips(wall_ink)
+    named, barrier_polygons = _collect_strips(wall_ink)
     dark = _collect_dark_painted_source_wall_strips(wall_ink)
     # Architectural walls can be two separate native ink strokes, not opaque
     # filled rectangles. The original preflight omitted them entirely.
@@ -304,17 +393,6 @@ def attempt_source_native_outer_wall_first(
             for idx in (seam.first_host_path_id, seam.second_host_path_id)
         )
     )
-    # Only source-dark verified jamb-side bodies are included in this
-    # TOPOLOGY union, never in customer wall area or published quantities.
-    door_host_ink = tuple(
-        box(*wall_ink[idx]["rect"])
-        for idx in sorted({
-            path
-            for bridge in (*swing_bridges, *sliding_bridges)
-            for path in (bridge.first_host_path_id, bridge.second_host_path_id)
-            if path not in source_bar_paths
-        })
-    )
     if viewports is not None:
         window_bridges = tuple(
             b for b in window_bridges
@@ -336,6 +414,9 @@ def attempt_source_native_outer_wall_first(
             s for s in neutral_seams
             if any(_bbox_intersects(s.bounds_pdf_pts, vp) for vp in viewports)
         )
+    door_host_ink = _scoped_short_door_host_paint(
+        (*swing_bridges, *sliding_bridges), wall_ink, source_bar_paths, viewports,
+    )
     counts = {
         "window_footprint_bridges": window_bridges,
         "garage_door_footprint_bridges": garage_bridges,
@@ -384,6 +465,25 @@ def attempt_source_native_outer_wall_first(
     def _bridge_paint(bounds: tuple[float, float, float, float]):
         return box(*bounds).buffer(CONTACT_PT, join_style=2)
 
+    # A mitred corner or junction piece is native wall paint, not a bridge. It
+    # joins this topology union only; it never becomes a bar or a path owner.
+    # Scope barrier polygons to the active viewports before contact checks so
+    # out-of-viewport pieces never enter joint detection.
+    scoped_barriers = (
+        tuple(
+            (path_index, polygon)
+            for path_index, polygon in barrier_polygons
+            if getattr(polygon, "is_empty", True) is False
+            and any(_bbox_intersects(polygon.bounds, vp) for vp in viewports)
+        )
+        if viewports is not None else barrier_polygons
+    )
+    joint_paint = detect_source_wall_joint_paint(
+        scoped_barriers, source_drawings=wall_ink, wall_bars=bars,
+        page_index=source_page_index,
+    ) if admit_wall_joint_paint else ()
+    counts["source_wall_joint_paint"] = joint_paint
+
     union = unary_union(
         [bar.polygon for bar in bars]
         + [_bridge_paint(bridge.bounds_pdf_pts) for bridge in window_bridges]
@@ -392,6 +492,7 @@ def attempt_source_native_outer_wall_first(
         + [_bridge_paint(bridge.bounds_pdf_pts) for bridge in sliding_bridges]
         + [_bridge_paint(seam.bounds_pdf_pts) for seam in neutral_seams]
         + list(door_host_ink)
+        + [Polygon(j.outline_pdf_pts).buffer(CONTACT_PT, join_style=2) for j in joint_paint]
     )
     counts["source_wall_endpoint_aperture_review"] = _review(union)
     # No duplicate original-page decode/union. This outside-face walker
@@ -439,14 +540,14 @@ def attempt_source_native_outer_wall_first(
                 diagnostic_closed_wall_loop_count=len(closed),
                 **counts,
             )
-    elif len(closed) != 1:
-        return SourceNativeOuterWallAttempt(
-            "ABSTAINED", "source_exterior_perimeter_not_unique_and_closed",
-            diagnostic_closed_wall_loop_count=len(closed),
-            **counts,
-        )
     else:
-        outer = closed[0]
+        outer = _unique_enclosing_closed_component(closed)
+        if outer is None:
+            return SourceNativeOuterWallAttempt(
+                "ABSTAINED", "source_exterior_perimeter_not_unique_and_closed",
+                diagnostic_closed_wall_loop_count=len(closed),
+                **counts,
+            )
     # A building-wall union may have a fully closed VOID on either side
     # of an internal party wall. Such an interior ring is not the shared
     # outside footprint. Track this proof separately; NEVER promote the

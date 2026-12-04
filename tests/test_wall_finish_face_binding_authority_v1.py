@@ -148,6 +148,7 @@ def _write_direct_finish_plan(
     *,
     note_gap: float = 0.0,
     wall_gap: float = 0.0,
+    note: str = "wall key to finish externally",
 ) -> None:
     doc = fitz.open()
     page = doc.new_page(width=300.0, height=200.0)
@@ -169,7 +170,7 @@ def _write_direct_finish_plan(
     # and its source bbox spans the baseline y=100.
     page.insert_text(
         fitz.Point(80.0, 100.0),
-        "wall key to finish externally",
+        note,
         fontsize=8,
         color=(0, 0, 0),
     )
@@ -692,3 +693,22 @@ def test_stable_id_and_no_input_mutation() -> None:
     second = stable_contract_id("wall_finish_face_binding", payload, digest_chars=32)
     assert first == second
     assert payload == before
+
+
+@pytest.mark.parametrize("note,trade,material,face", [
+    ("internal wall finish: tiles", "internal_tile", "tile", PhysicalFaceRole.ROOM_FACING_INTERIOR_FACE),
+    ("external wall finish: cladding", "external_cladding", "cladding", PhysicalFaceRole.EXTERIOR_FACE),
+    ("internal wall lining: plasterboard", "internal_plaster", "plasterboard", PhysicalFaceRole.ROOM_FACING_INTERIOR_FACE),
+])
+def test_explicit_finish_material_native_callout_retains_face_ownership(tmp_path, monkeypatch, note, trade, material, face):
+    path = tmp_path / "material-note.pdf"
+    _write_direct_finish_plan(path, note=note)
+    records = [r for result in _run_direct_finish_plan(path, monkeypatch).published_results() for r in result.bindings]
+    assert any(r.trade_scope_id == trade and r.finish_material == material
+               and r.physical_face_role is face and not r.decision_scope_complete for r in records)
+
+
+@pytest.mark.parametrize("note", ["tiled wall to ceiling", "wall cladding", "internal wall finish: refer schedule",
+                                  "internal wall finish: tile or paint", "internal wall finish: no tiles"])
+def test_new_finish_vocabulary_does_not_infer_missing_side_or_material(note):
+    assert _finish_semantics(note) == ()

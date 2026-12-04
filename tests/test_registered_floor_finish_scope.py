@@ -1,0 +1,91 @@
+
+from dataclasses import replace
+from types import SimpleNamespace as N
+import fitz
+import pytest
+from pb_registered_floor_finish_scope import _target_polygon, RegisteredFloorFinishScope
+
+def test_native_label_inside_true_room_not_a_neighbour():
+    doc=fitz.open();page=doc.new_page(width=200,height=200)
+    page.insert_text((25,35),"OFFICE",fontsize=10)
+    page.insert_text((140,140),"OFFICE",fontsize=10)
+    payload=doc.tobytes();doc.close()
+    proof=N(target_box_pdf_pts=(10,10,100,100),target_page_id="1")
+    room=N(polygon_pdf_pts=((20,20),(70,20),(70,40),(20,40)),
+           room_label="OFFICE",viewport_id="v")
+    assert _target_polygon(proof,room,payload)==((10,10),(100,10),(100,100),(10,100))
+    assert _target_polygon(proof,N(**{**vars(room),"polygon_pdf_pts":((110,110),(180,110),(180,160),(110,160))}),payload) is None
+    assert _target_polygon(proof,N(**{**vars(room),"room_label":"STORE"}),payload) is None
+    assert _target_polygon(proof,N(**{**vars(room),"polygon_pdf_pts":((20,60),(70,60),(70,80),(20,80))}),payload) is None
+
+def test_caller_cannot_issue_recovery_scope():
+    with pytest.raises(TypeError):
+        RegisteredFloorFinishScope("old","room","q",None,None)
+
+
+@pytest.mark.parametrize("view_name", ("floor_finish_scope_view", "ceiling_recovery_scope_view"))
+def test_forged_scope_is_rejected_before_reading_correspondence(view_name):
+    import pb_registered_floor_finish_scope as scope
+    from pb_source_closed_run_export import SourceClosedRunConflictError
+
+    class Unissued:
+        @property
+        def correspondence(self):
+            raise AssertionError("unissued source selector read")
+
+    claim=N(floor_finish_scope_recoveries=(Unissued(),),canonical_ceilings=())
+    with pytest.raises(SourceClosedRunConflictError,match="unissued floor-finish recovery scope"):
+        getattr(scope,view_name)(claim)
+
+
+@pytest.mark.parametrize("module_name,function_name,message", (
+    ("pb_live_floor_finish_area_source_closed_export","build_live_floor_finish_area_source_traces","floor finish source workspace_id"),
+    ("pb_live_ceiling_lining_source_closed_export","build_live_ceiling_lining_source_traces","ceiling workspace_id"),
+))
+def test_source_sealers_authenticate_workspace_before_scope(module_name,function_name,message,monkeypatch):
+    import importlib
+    from pb_source_closed_run_export import SourceClosedRunConflictError
+
+    class Claim:
+        @property
+        def floor_finish_scope_recoveries(self):
+            raise AssertionError("recovery accessed before workspace authentication")
+
+    module=importlib.import_module(module_name)
+    monkeypatch.setattr(module,"LivePhysicalNetWallClaim",Claim)
+    with pytest.raises(SourceClosedRunConflictError,match=message):
+        getattr(module,function_name)(Claim(),workspace_id=True,project_id="source-test")
+
+
+def test_ceiling_recovery_preserves_independent_rooms_and_rejects_rival(monkeypatch):
+    from dataclasses import dataclass
+    import pb_registered_floor_finish_scope as scope
+    from pb_source_closed_run_export import SourceClosedRunConflictError
+
+    @dataclass(frozen=True)
+    class Claim:
+        canonical_rooms: tuple
+        canonical_ceilings: tuple
+        floor_finish_scope_recoveries: tuple
+
+    old=N(canonical_room_id="old",polygon="old")
+    unrelated=N(canonical_room_id="other",polygon="independent")
+    recovered=N(canonical_room_id="new",polygon="verified")
+    proof=N(correspondence=N(physical_room_id="new"))
+    # Isolate projection behavior; real receipt authentication is tested
+    # independently, and this synthetic view grants no measurement authority.
+    monkeypatch.setattr(scope,"_require_issued_recovery_scopes",lambda scopes:None)
+    monkeypatch.setattr(scope,"floor_finish_scope_view",
+                        lambda claim:replace(claim,canonical_rooms=(unrelated,recovered)))
+    claim=Claim((old,unrelated),(N(room_entity_id="new"),),(proof,))
+    view=scope.ceiling_recovery_scope_view(claim)
+    assert view.canonical_rooms==(old,unrelated,recovered)
+    assert view.floor_finish_scope_recoveries==()
+    assert claim.canonical_rooms==(old,unrelated)
+    same=replace(claim,canonical_rooms=(old,unrelated,recovered))
+    assert scope.ceiling_recovery_scope_view(same).canonical_rooms==same.canonical_rooms
+    rival=replace(claim,canonical_rooms=(old,unrelated,N(canonical_room_id="new",polygon="foreign")))
+    with pytest.raises(SourceClosedRunConflictError,match="competing recovered ceiling room owner"):
+        scope.ceiling_recovery_scope_view(rival)
+    independent=replace(claim,canonical_ceilings=(N(room_entity_id="other"),))
+    assert scope.ceiling_recovery_scope_view(independent) is independent

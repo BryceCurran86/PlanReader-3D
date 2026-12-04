@@ -1,8 +1,10 @@
+import {validCeilingFeatures} from "./ceilingFeatures.ts";
+import type {CeilingFeature,CeilingProfile} from "./ceilingFeatures.ts";
 import {validLocalDoorMechanisms} from "./localDoorMotion.ts";
 import type { DoorHardwareFinish, DoorMechanism, WallAdditionOpening, WallAdditionSketch } from "./wallAdditionProtocol.ts";
 import { exactDraftOpening, exactDraftWall } from "./vrDraftGeometry.ts";
 import type { ExactWallField, OpeningField } from "./vrDraftGeometry.ts";
-import { editLocalOutline } from "./localOutline.ts";
+import { editConnectedOutline,outlineArea,localOutline,outlineBoundary } from "./localOutline.ts";
 import {connectedWallEdit} from "./connectedWallEdit.ts";
 import type { OutlineEdit } from "./localOutline.ts";
 import {isWallAssembly,wallAssembly} from "./wallProfiles.ts";
@@ -13,7 +15,8 @@ export const BUILD_TOOLS = [
   { id: "door", label: "Door" },
   { id: "frame", label: "Frame" },
   { id: "window", label: "Window" },
-  { id: "ceiling", label: "Ceiling" },
+  { id: "ceiling", label: "Rectangular ceiling" },
+  { id: "ceiling-polygon", label: "Point-by-point ceiling" },
   { id: "move", label: "Move" },
   { id: "stretch", label: "Stretch" },
   { id: "opening-move", label: "Slide opening" },
@@ -23,25 +26,27 @@ export type PlanPoint = [number, number];
 export type BuildSizes = { wallHeightM: number; widthM: number; heightM: number; ceilingHeightM?: number; windowWidthM?: number; windowHeightM?: number; windowSillM?: number; wallAssembly?:WallAssembly };
 export const STARTING_SIZES: BuildSizes = { wallHeightM: 2.4, widthM: 0.9, heightM: 2.1, ceilingHeightM: 2.4,
   windowWidthM: 1.2, windowHeightM: 1.05, windowSillM: 0.9 };
-export const MAX_DRAFT_WALLS = 25;
+export const MAX_DRAFT_WALLS = 500;
+export const MAX_POLYGON_VERTICES = 128;
 
 export type PlacedWall = WallAdditionSketch & { openings: WallAdditionOpening[]; assembly?:WallAssembly };
 export type WallVisual = WallAdditionSketch & { openings?: WallAdditionOpening[]; assembly?:WallAssembly };
 export type CeilingDraft = {
   proposalId: string; scopeKey: string; levelId: string;
-  start: PlanPoint; end: PlanPoint; heightM: number;
+  start: PlanPoint; end: PlanPoint; heightM: number; polygon?:PlanPoint[]; features?:CeilingFeature[]; profile?:CeilingProfile;
 };
 type DraftGeometry = { walls: PlacedWall[]; ceilings: CeilingDraft[] };
 type StartPoint = { levelId: string; point: PlanPoint };
 export type BuildState = DraftGeometry & {
   tool: BuildTool | null;
   start: StartPoint | null;
+  ceilingPoints?:{levelId:string;points:PlanPoint[]};
   history: DraftGeometry[];
   future?: DraftGeometry[];
 };
 export const EMPTY_BUILD: BuildState = { tool: null, start: null, walls: [], ceilings: [], history: [] };
 export type BuildHit =
-  | { kind: "wall" | "ceiling"; levelId: string; point: PlanPoint; precisionSource?:boolean }
+  | { kind: "wall" | "ceiling" | "ceiling-polygon"; levelId: string; point: PlanPoint; precisionSource?:boolean }
   | { kind: "opening"; levelId: string; proposalId: string; point: PlanPoint };
 export type BuildAction =
   | { kind: "tool"; tool: BuildTool }
@@ -50,15 +55,21 @@ export type BuildAction =
   | { kind: "saved"; proposalId: string }
   | { kind: "adjust"; previous: PlacedWall; wall: PlacedWall; connected?: boolean; allowTJunctions?: boolean }
   | { kind: "rotate-local-wall"; previous: PlacedWall; angleDeg:number; pivot:WallRotationPivot; relative?:boolean; connected?:boolean }
+  | {kind:"reshape-ceiling";proposalId:string;polygon:PlanPoint[]}
   | { kind: "adjust-ceiling"; previous: CeilingDraft; ceiling: CeilingDraft }
   | { kind: "drag"; from: PlanPoint; to: PlanPoint; id: string; levelId: string;
       precisionSource?:boolean }
   | { kind: "set-wall-assembly"; proposalId:string; assembly:WallAssembly }
   | { kind: "edit-local-outline"; expected: string; edit: OutlineEdit }
   | { kind: "group-local-walls"; proposalIds: string[]; operation: "translate" | "rotate" | "delete" | "duplicate" | "height"; delta?: PlanPoint; copyIds?: string[]; heightMm?: number }
+  | {kind:"split-local-wall";proposalId:string;newId:string;offsetM:number}
   | { kind: "delete-local-wall"; proposalId: string }
   | { kind: "duplicate-local-wall"; proposalId: string; id: string }
   | { kind: "exact-local-wall"; proposalId: string; field: ExactWallField; valueMm: number }
+  | {kind:"set-opening-trim";proposalId:string;openingId:string;part:"jamb-left"|"jamb-right"|"architrave-left"|"architrave-right";color:number}
+  | {kind:"set-opening-finish";proposalId:string;openingId:string;frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted"}
+  | {kind:"group-door-resize";doors:{proposalId:string;openingId:string}[];field:"widthM"|"heightM";deltaMm:number}
+  | {kind:"group-door-finish";doors:{proposalId:string;openingId:string}[];frameColor?:number;finish?:DoorHardwareFinish}
   | {kind:"set-door-hardware";proposalId:string;openingId:string;finish:DoorHardwareFinish}
   | { kind: "set-door-mechanism"; proposalId:string; openingId:string; mechanism:DoorMechanism }
   | { kind: "exact-local-opening"; proposalId: string; openingId: string;
@@ -146,7 +157,7 @@ export function snappedPoint(point: PlanPoint): PlanPoint | null {
 export type DraftWallSnap = { point: PlanPoint; kind: "corner" | "straight" | "grid" | "verified" | "wall-face";
   witness?: string };
 export type WallAxis = "auto" | "free" | "horizontal" | "vertical";
-export type WallSnapOptions = { magnetic?:boolean; preferredDraftId?:string|null; wallSegments?:readonly {start:PlanPoint;end:PlanPoint;objectId:string}[]; gridM?: 0.05 | 0.1 | 0.25; axis?: WallAxis;
+export type WallSnapOptions = { magnetic?:boolean; magneticDistanceM?:number; preferredDraftId?:string|null; wallSegments?:readonly {start:PlanPoint;end:PlanPoint;objectId:string}[]; gridM?: 0.05 | 0.1 | 0.25; axis?: WallAxis;
   verifiedAnchors?: readonly {point: PlanPoint; objectId: string}[] };
 export function snapDraftWallPoint(
   state: Pick<BuildState, "walls">,
@@ -157,6 +168,8 @@ export function snapDraftWallPoint(
 ): DraftWallSnap | null {
   if (!snappedPoint(raw)) return null;
   const step = options.gridM ?? 0.05;
+  const radius=typeof options.magneticDistanceM==="number"&&Number.isFinite(options.magneticDistanceM)?Math.max(.025,Math.min(.35,options.magneticDistanceM)):.22;
+  const scale=radius/.22;
   const gridRound = (value: number) => Math.round(Math.round(value / step) * step * 100) / 100;
   const grid: PlanPoint = [gridRound(raw[0]), gridRound(raw[1])];
   if(options.magnetic===false)return {point:anchor&&options.axis==="horizontal"?[grid[0],anchor[1]]:anchor&&options.axis==="vertical"?[anchor[0],grid[1]]:grid,kind:"grid"};
@@ -170,7 +183,7 @@ export function snapDraftWallPoint(
       const axisAligned = !anchor || axis === "auto" || axis === "free" ||
         (axis === "horizontal" && Math.abs(endpoint[1] - anchor[1]) <= 0.001) ||
         (axis === "vertical" && Math.abs(endpoint[0] - anchor[0]) <= 0.001);
-      if (axisAligned && distance <= 0.20 && (!nearest || distance < nearest.distance)) {
+      if (axisAligned && distance <= 0.20*scale && (!nearest || distance < nearest.distance)) {
         nearest = { point: endpoint, distance };
       }
     }
@@ -181,7 +194,7 @@ export function snapDraftWallPoint(
   const candidates = (options.verifiedAnchors ?? []).filter(candidate =>
     candidate.objectId && candidate.point.length === 2 &&
     candidate.point.every(v => Number.isFinite(v) && Math.abs(v) <= 10000) &&
-    planLength(raw, candidate.point) <= 0.20 &&
+    planLength(raw, candidate.point) <= 0.20*scale &&
     (!anchor || options.axis !== "horizontal" ||
       Math.abs(candidate.point[1] - anchor[1]) <= 0.001) &&
     (!anchor || options.axis !== "vertical" ||
@@ -208,7 +221,7 @@ export function snapDraftWallPoint(
     if(anchor&&options.axis==="vertical"&&Math.abs(p[0]-anchor[0])>.001)return [];
     if(anchor&&planLength(anchor,p)<.05)return [];
     return [{point:p,distance:planLength(raw,p),id:s.objectId}];
-  }).filter(s=>s.distance<=.22).sort((a,b)=>a.distance-b.distance||a.id.localeCompare(b.id));
+  }).filter(s=>s.distance<=radius).sort((a,b)=>a.distance-b.distance||a.id.localeCompare(b.id));
   if(options.magnetic===true&&along.length){
     const point=millimetrePoint(along[0].point);
     if(point)return {point,kind:"wall-face"};
@@ -223,10 +236,10 @@ export function snapDraftWallPoint(
     // Orthogonal guide holds when the pointer is close to horizontal/vertical,
     // but not at the origin where accidental zero-length walls are likely.
     if (Math.hypot(dx, dz) > 0.20) {
-      if (Math.abs(dx) <= 0.15 && Math.abs(dx) <= Math.abs(dz)) {
+      if (Math.abs(dx) <= 0.15*scale && Math.abs(dx) <= Math.abs(dz)) {
         return { point: [anchor[0], grid[1]], kind: "straight" };
       }
-      if (Math.abs(dz) <= 0.15) {
+      if (Math.abs(dz) <= 0.15*scale) {
         return { point: [grid[0], anchor[1]], kind: "straight" };
       }
     }
@@ -240,6 +253,7 @@ export function buildGuide(state: BuildState, levelId: string | null) {
   if (state.tool === "opening-move") return "Point near a local door/window opening, hold trigger and slide it along its host wall.";
   if (state.tool === "move") return "Drag a draft wall or ceiling to move it.";
   if (state.tool === "stretch") return "Drag a wall end or ceiling corner to resize it.";
+  if(state.tool==="ceiling-polygon")return `Ceiling outline · ${state.ceilingPoints?.levelId===levelId?state.ceilingPoints.points.length:0} corners. Trigger each corner; return to first to close.`;
   if (state.tool === "ceiling") return activeStart(state, levelId)
     ? "Pick the opposite corner of the ceiling." : "Drag a ceiling rectangle or pick two opposite corners.";
   if (state.tool === "wall") {
@@ -262,15 +276,30 @@ export function validCeiling(start: PlanPoint, end: PlanPoint) {
 export function draftShape<T extends CeilingDraft>(
   shape: T, mode: "move" | "stretch", from: PlanPoint, to: PlanPoint, anchor: PlanPoint,
 ): T | null {
+  let start:PlanPoint|null,end:PlanPoint|null;
   if (mode === "stretch") {
-    const end = snappedPoint(to);
-    return end ? { ...shape, end, start: anchor } : null;
+    start=anchor;end=snappedPoint(to);
+  } else {
+    const delta=snappedPoint([to[0]-from[0],to[1]-from[1]]);
+    if(!delta)return null;
+    // Preserve existing exact geometry; snap the displacement, not each vertex.
+    start=millimetrePoint([shape.start[0]+delta[0],shape.start[1]+delta[1]]);
+    end=millimetrePoint([shape.end[0]+delta[0],shape.end[1]+delta[1]]);
   }
-  const delta = snappedPoint([to[0] - from[0], to[1] - from[1]]);
-  if (!delta) return null;
-  const start = snappedPoint([shape.start[0] + delta[0], shape.start[1] + delta[1]]);
-  const end = snappedPoint([shape.end[0] + delta[0], shape.end[1] + delta[1]]);
-  return start && end ? { ...shape, start, end } : null;
+  if(!start||!end)return null;
+  if(!shape.polygon)return {...shape,start,end};
+  const oldMin:PlanPoint=[Math.min(shape.start[0],shape.end[0]),Math.min(shape.start[1],shape.end[1])];
+  const oldMax:PlanPoint=[Math.max(shape.start[0],shape.end[0]),Math.max(shape.start[1],shape.end[1])];
+  const min:PlanPoint=[Math.min(start[0],end[0]),Math.min(start[1],end[1])];
+  const max:PlanPoint=[Math.max(start[0],end[0]),Math.max(start[1],end[1])];
+  if(!validCeiling(oldMin,oldMax)||!validCeiling(min,max))return null;
+  const polygon:PlanPoint[]=[];
+  for(const point of shape.polygon){
+    const mapped=millimetrePoint([min[0]+(point[0]-oldMin[0])*(max[0]-min[0])/(oldMax[0]-oldMin[0]),min[1]+(point[1]-oldMin[1])*(max[1]-min[1])/(oldMax[1]-oldMin[1])]);
+    if(!mapped)return null;
+    polygon.push(mapped);
+  }
+  return outlineArea(polygon)===null?null:{...shape,start:min,end:max,polygon};
 }
 
 export function validEditedWall(wall: PlacedWall) {
@@ -334,10 +363,11 @@ export function rotatedDraftWall(wall: PlacedWall): PlacedWall | null {
 
 function sameShape(a: CeilingDraft, b: CeilingDraft) {
   return a.start[0] === b.start[0] && a.start[1] === b.start[1] &&
-    a.end[0] === b.end[0] && a.end[1] === b.end[1] && a.heightM === b.heightM;
+    a.end[0] === b.end[0] && a.end[1] === b.end[1] && a.heightM === b.heightM && JSON.stringify(a.features??[])===JSON.stringify(b.features??[])&&JSON.stringify(a.profile??null)===JSON.stringify(b.profile??null);
 }
 
 function checkpoint(state: BuildState, geometry: DraftGeometry): BuildState {
+  if(geometry.ceilings.some(c=>!validCeilingFeatures(c)))return state;
   return { ...state, ...geometry, start: null,
     history: [...state.history, { walls: state.walls, ceilings: state.ceilings }].slice(-50), future: [] };
 }
@@ -371,13 +401,79 @@ export function followDraftCeilingEdges(ceilings:CeilingDraft[],before:PlacedWal
  return changed?result:ceilings;
 }
 
+/** Move points attached to changed wall segments using the original segment
+ * fraction. Unattached vertices stay fixed; ambiguous junctions reject. */
+export function followCeilingOutline(ceilings:CeilingDraft[],before:readonly PlacedWall[],after:readonly PlacedWall[]):CeilingDraft[]|null{
+ const result:CeilingDraft[]=[];
+ for(const c of ceilings){
+  const x0=Math.min(c.start[0],c.end[0]),x1=Math.max(c.start[0],c.end[0]),z0=Math.min(c.start[1],c.end[1]),z1=Math.max(c.start[1],c.end[1]);
+  const original=c.polygon??[[x0,z0],[x1,z0],[x1,z1],[x0,z1]] as PlanPoint[];
+  let changed=false;
+  const polygon:PlanPoint[]=[];
+  for(const p of original){
+   const candidates:PlanPoint[]=[];
+   for(const w of before){
+    if(w.scopeKey!==c.scopeKey||w.levelId!==c.levelId)continue;
+    const next=after.find(q=>q.proposalId===w.proposalId&&q.scopeKey===w.scopeKey&&q.levelId===w.levelId);
+    if(!next)continue;
+    const dx=w.end[0]-w.start[0],dz=w.end[1]-w.start[1],l=dx*dx+dz*dz;
+    if(l<1e-8)continue;
+    const t=((p[0]-w.start[0])*dx+(p[1]-w.start[1])*dz)/l;
+    if(t< -1e-7||t>1+1e-7||Math.hypot(p[0]-w.start[0]-t*dx,p[1]-w.start[1]-t*dz)>1e-6)continue;
+    candidates.push([next.start[0]+t*(next.end[0]-next.start[0]),next.start[1]+t*(next.end[1]-next.start[1])]);
+   }
+   const q=candidates[0]??p;
+   if(candidates.some(v=>Math.hypot(v[0]-q[0],v[1]-q[1])>1e-5))return null;
+   if(Math.hypot(q[0]-p[0],q[1]-p[1])>1e-7)changed=true;
+   polygon.push(q);
+  }
+  if(!changed){result.push(c);continue;}
+  if(outlineArea(polygon)===null)return null;
+  result.push({...c,polygon,start:[Math.min(...polygon.map(p=>p[0])),Math.min(...polygon.map(p=>p[1]))],end:[Math.max(...polygon.map(p=>p[0])),Math.max(...polygon.map(p=>p[1]))]});
+ }
+ return result;
+}
+/** A wall ID is not a stable ceiling attachment when the perimeter is split or joined.
+ * Preserve the original ceiling on a collinear edit. A changed footprint may
+ * reshape an exactly matching full-perimeter ceiling, but never guess a partial
+ * room ceiling's new boundary. */
+function followCeilingTopology(ceilings:CeilingDraft[],before:readonly PlacedWall[],after:readonly PlacedWall[]):CeilingDraft[]|null{
+ const oldRing=localOutline(outlineBoundary(before)),newRing=localOutline(outlineBoundary(after));
+ if(!oldRing||!newRing)return null;
+ const equal=(a:PlanPoint,b:PlanPoint)=>Math.hypot(a[0]-b[0],a[1]-b[1])<=1e-7;
+ const simplify=(points:readonly PlanPoint[])=>points.filter((p,i)=>{
+  const a=points[(i+points.length-1)%points.length],b=points[(i+1)%points.length];
+  const dx=b[0]-a[0],dz=b[1]-a[1],len=Math.hypot(dx,dz);
+  if(len<=1e-7)return true;
+  const t=((p[0]-a[0])*dx+(p[1]-a[1])*dz)/(len*len);
+  return t<=0||t>=1||Math.abs((p[0]-a[0])*dz-(p[1]-a[1])*dx)/len>1e-7;
+ });
+ const sameRing=(a:readonly PlanPoint[],b:readonly PlanPoint[])=>{
+  const x=simplify(a),y=simplify(b),n=x.length;
+  return n>=3&&n===y.length&&y.some((p,k)=>equal(x[0],p)&&
+    ([1,-1].some(dir=>x.every((q,i)=>equal(q,y[(k+dir*i+n)%n])))));
+ };
+ if(sameRing(oldRing.points,newRing.points))return ceilings;
+ const result:CeilingDraft[]=[];
+ for(const c of ceilings){
+  if(c.scopeKey!==before[0].scopeKey||c.levelId!==before[0].levelId){result.push(c);continue;}
+  const x0=Math.min(c.start[0],c.end[0]),x1=Math.max(c.start[0],c.end[0]),z0=Math.min(c.start[1],c.end[1]),z1=Math.max(c.start[1],c.end[1]);
+  const original=c.polygon??[[x0,z0],[x1,z0],[x1,z1],[x0,z1]] as PlanPoint[];
+  if(!sameRing(original,oldRing.points))return null;
+  const polygon=newRing.points.map(p=>[...p] as PlanPoint);
+  if(outlineArea(polygon)===null)return null;
+  result.push({...c,polygon,start:[Math.min(...polygon.map(p=>p[0])),Math.min(...polygon.map(p=>p[1]))],end:[Math.max(...polygon.map(p=>p[0])),Math.max(...polygon.map(p=>p[1]))]});
+ }
+ return result;
+}
 export function updateBuild(
   state: BuildState, action: BuildAction, scopeKey: string,
   levelId: string | null, sizes: BuildSizes,
 ): BuildState {
-  if (action.kind === "tool") return { ...state, tool: action.tool, start: null };
-  if (action.kind === "done") return { ...state, tool: null, start: null };
+  if (action.kind === "tool") return { ...state, tool: action.tool, start: null, ceilingPoints:undefined };
+  if (action.kind === "done") return { ...state, tool: null, start: null, ceilingPoints:undefined };
   if (action.kind === "undo") {
+    if(state.tool==="ceiling-polygon"&&state.ceilingPoints?.points.length)return {...state,ceilingPoints:{...state.ceilingPoints,points:state.ceilingPoints.points.slice(0,-1)}};
     if (activeStart(state, levelId)) return { ...state, start: null };
     const previous = state.history.at(-1);
     const current = { walls: state.walls, ceilings: state.ceilings };
@@ -388,6 +484,19 @@ export function updateBuild(
     const next = state.future?.at(-1);
     if (!next) return state;
     return { ...checkpoint(state, next), future: state.future!.slice(0, -1) };
+  }
+  if(action.kind==="split-local-wall"){
+    const w=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
+    if(!w||!action.newId||state.walls.some(x=>x.proposalId===action.newId)||state.walls.length>=MAX_DRAFT_WALLS)return state;
+    const length=planLength(w.start,w.end),offset=action.offsetM;
+    if(!Number.isFinite(offset)||!validWallLength(offset)||!validWallLength(length-offset)||w.openings.some(o=>o.offsetM<offset+1e-6&&o.offsetM+o.widthM>offset-1e-6))return state;
+    const mid=millimetrePoint([w.start[0]+(w.end[0]-w.start[0])*offset/length,w.start[1]+(w.end[1]-w.start[1])*offset/length]);
+    if(!mid)return state;
+    const actual=planLength(w.start,mid);
+    const first={...w,end:mid,openings:w.openings.filter(o=>o.offsetM<offset)};
+    const second={...w,proposalId:action.newId,start:mid,openings:w.openings.filter(o=>o.offsetM>=offset).map(o=>({...o,offsetM:o.offsetM-actual}))};
+    if(!validEditedWall(first)||!validEditedWall(second))return state;
+    return checkpoint(state,{walls:state.walls.flatMap(x=>x===w?[first,second]:[x]),ceilings:state.ceilings});
   }
   if(action.kind==="rotate-local-wall"){
     const wall=action.previous;
@@ -408,19 +517,89 @@ export function updateBuild(
       ? connectedWallEdit(state.walls,previous,wall,action.allowTJunctions)
       : state.walls.map(item => item === previous ? wall : item);
     if (!walls || walls.some(w => !validEditedWall(w))) return state;
-    const ceilings = action.connected && action.allowTJunctions
-      ? followDraftCeilingEdges(state.ceilings,previous,wall) : state.ceilings;
-    if (!ceilings) return state;
+    let ceilings=state.ceilings;
+    if(action.connected&&action.allowTJunctions){
+      for(const before of state.walls){
+        const after=walls.find(w=>w.proposalId===before.proposalId&&w.scopeKey===before.scopeKey&&w.levelId===before.levelId);
+        if(!after||after===before)continue;
+        const followed=followDraftCeilingEdges(ceilings,before,after);
+        if(!followed)return state;
+        ceilings=followed;
+      }
+    }
     return checkpoint(state, { walls, ceilings });
+  }
+  if(action.kind==="reshape-ceiling"){
+    const old=state.ceilings.find(c=>c.proposalId===action.proposalId&&c.scopeKey===scopeKey&&c.levelId===levelId);
+    if(!old||outlineArea(action.polygon)===null)return state;
+    const polygon=action.polygon.map(p=>[...p] as PlanPoint);
+    const next={...old,polygon,start:[Math.min(...polygon.map(p=>p[0])),Math.min(...polygon.map(p=>p[1]))] as PlanPoint,end:[Math.max(...polygon.map(p=>p[0])),Math.max(...polygon.map(p=>p[1]))] as PlanPoint};
+    return checkpoint(state,{walls:state.walls,ceilings:state.ceilings.map(c=>c===old?next:c)});
   }
   if (action.kind === "adjust-ceiling") {
     const { previous, ceiling } = action;
     if (levelId !== previous.levelId || ceiling.scopeKey !== scopeKey ||
         ceiling.proposalId !== previous.proposalId || ceiling.levelId !== previous.levelId ||
         !state.ceilings.includes(previous) || sameShape(previous, ceiling) ||
-        !validCeiling(ceiling.start, ceiling.end) || !validHeight(ceiling.heightM)) return state;
+        !validCeiling(ceiling.start, ceiling.end) || !validHeight(ceiling.heightM) ||
+        (ceiling.polygon!==undefined && outlineArea(ceiling.polygon)===null)) return state;
     return checkpoint(state, { walls: state.walls,
       ceilings: state.ceilings.map(item => item === previous ? ceiling : item) });
+  }
+  if(action.kind==="group-door-resize"){
+    const keys=new Set(action.doors.map(d=>JSON.stringify([d.proposalId,d.openingId])));
+    if(!keys.size||keys.size!==action.doors.length||keys.size>100||!["widthM","heightM"].includes(action.field)||!Number.isFinite(action.deltaMm)||Math.abs(action.deltaMm)>500||action.deltaMm===0)return state;
+    let found=0;
+    const walls=state.walls.map(w=>{
+      if(w.scopeKey!==scopeKey||w.levelId!==levelId)return w;
+      const openings=w.openings.map(o=>{
+        if(o.openingKind!=="door"||!keys.has(JSON.stringify([w.proposalId,o.openingId])))return o;
+        found++;
+        const value=Math.round((o[action.field]+action.deltaMm/1000)*1000)/1000;
+        return {...o,[action.field]:value,...(action.field==="widthM"?{offsetM:Math.round((o.offsetM+(o.widthM-value)/2)*1000)/1000}:{})};
+      });
+      return openings.some((o,i)=>o!==w.openings[i])?{...w,openings}:w;
+    });
+    if(found!==keys.size||walls.some((w,i)=>w!==state.walls[i]&&!validEditedWall(w)))return state;
+    return checkpoint(state,{walls,ceilings:state.ceilings});
+  }
+  if(action.kind==="group-door-finish"){
+    const keys=new Set(action.doors.map(d=>JSON.stringify([d.proposalId,d.openingId])));
+    if(!keys.size||keys.size!==action.doors.length||keys.size>100)return state;
+    if(action.frameColor!==undefined&&(!Number.isInteger(action.frameColor)||action.frameColor<0||action.frameColor>0xffffff))return state;
+    if(action.finish!==undefined&&!["chrome","matte-black","brushed-brass","brushed-nickel"].includes(action.finish))return state;
+    if(action.frameColor===undefined&&action.finish===undefined)return state;
+    let found=0,changed=false;
+    const walls=state.walls.map(w=>{
+      if(w.scopeKey!==scopeKey||w.levelId!==levelId)return w;
+      const openings=w.openings.map(o=>{
+        if(o.openingKind!=="door"||!keys.has(JSON.stringify([w.proposalId,o.openingId])))return o;
+        found++;
+        if((action.frameColor===undefined||o.frameColor===action.frameColor)&&(action.finish===undefined||o.doorHardware===action.finish))return o;
+        changed=true;return {...o,...(action.frameColor!==undefined?{frameColor:action.frameColor}:{}),...(action.finish!==undefined?{doorHardware:action.finish}:{})};
+      });
+      return openings.some((o,i)=>o!==w.openings[i])?{...w,openings}:w;
+    });
+    return found===keys.size&&changed?checkpoint(state,{walls,ceilings:state.ceilings}):state;
+  }
+  if(action.kind==="set-opening-trim"){
+    if(!["jamb-left","jamb-right","architrave-left","architrave-right"].includes(action.part)||!Number.isInteger(action.color)||action.color<0||action.color>0xffffff)return state;
+    const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
+    const opening=wall?.openings.find(o=>o.openingId===action.openingId);
+    if(!wall||!opening||opening.openingKind==="passage"||opening.trimColors?.[action.part]===action.color)return state;
+    const next={...wall,openings:wall.openings.map(o=>o===opening?{...o,trimColors:{...o.trimColors,[action.part]:action.color}}:o)};
+    return checkpoint(state,{walls:state.walls.map(w=>w===wall?next:w),ceilings:state.ceilings});
+  }
+  if(action.kind==="set-opening-finish"){
+    const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
+    const opening=wall?.openings.find(o=>o.openingId===action.openingId);
+    if(!wall||!opening||opening.openingKind==="passage")return state;
+    const {frameColor,glassFinish}=action;
+    if(frameColor!==undefined&&(!Number.isInteger(frameColor)||frameColor<0||frameColor>0xffffff))return state;
+    if(glassFinish!==undefined&&(opening.openingKind!=="window"||!["clear","tinted","frosted"].includes(glassFinish)))return state;
+    if((frameColor===undefined||frameColor===opening.frameColor)&&(glassFinish===undefined||glassFinish===opening.glassFinish))return state;
+    const next={...wall,openings:wall.openings.map(o=>o===opening?{...o,...(frameColor!==undefined?{frameColor}:{}),...(glassFinish!==undefined?{glassFinish}:{})}:o)};
+    return checkpoint(state,{walls:state.walls.map(w=>w===wall?next:w),ceilings:state.ceilings});
   }
   if(action.kind==="set-door-hardware"){
     const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
@@ -457,11 +636,15 @@ export function updateBuild(
     if(!levelId)return state;
     const walls=state.walls.filter(w=>w.levelId===levelId&&w.scopeKey===scopeKey);
     if(JSON.stringify(walls)!==action.expected)return state;
-    const next=editLocalOutline(walls,action.edit);
+    const next=editConnectedOutline(walls,action.edit);
     if(!next||state.walls.length-walls.length+next.length>MAX_DRAFT_WALLS||next.some(w=>!validEditedWall(w)))return state;
     const other=state.walls.filter(w=>!walls.includes(w));
     if(next.some(w=>other.some(o=>o.proposalId===w.proposalId)))return state;
-    return checkpoint(state,{walls:[...other,...next],ceilings:state.ceilings});
+    const topology=action.edit.kind==="insert-point"||action.edit.kind==="remove-point";
+    const ceilings=topology?followCeilingTopology(state.ceilings,walls,next):followCeilingOutline(state.ceilings,walls,next);
+    if(!ceilings)return state;
+    if(JSON.stringify(next)===JSON.stringify(walls)&&JSON.stringify(ceilings)===JSON.stringify(state.ceilings))return state;
+    return checkpoint(state,{walls:[...other,...next],ceilings});
   }
   if(action.kind==="group-local-walls"){
     const ids=new Set(action.proposalIds);
@@ -529,6 +712,19 @@ export function updateBuild(
   }
   if (!levelId || !state.tool) return state;
   const tool = state.tool;
+  if(tool==="ceiling-polygon"&&action.kind==="place"&&action.hit.kind==="ceiling-polygon"){
+    if(action.hit.levelId!==levelId||state.ceilings.length>=MAX_DRAFT_WALLS)return state;
+    const point=snappedPoint(action.hit.point);if(!point)return state;
+    const points=state.ceilingPoints?.levelId===levelId?state.ceilingPoints.points:[];
+    if(points.length>=3&&planLength(point,points[0])<=.22){
+      if(outlineArea(points)===null||!validHeight(sizes.ceilingHeightM??sizes.wallHeightM)||!action.id||state.ceilings.some(c=>c.proposalId===action.id))return state;
+      const start:PlanPoint=[Math.min(...points.map(p=>p[0])),Math.min(...points.map(p=>p[1]))],end:PlanPoint=[Math.max(...points.map(p=>p[0])),Math.max(...points.map(p=>p[1]))];
+      if(!validCeiling(start,end))return state;
+      return checkpoint({...state,ceilingPoints:undefined},{walls:state.walls,ceilings:[...state.ceilings,{proposalId:action.id,scopeKey,levelId,start,end,heightM:sizes.ceilingHeightM??sizes.wallHeightM,polygon:points.map(p=>[...p] as PlanPoint)}]});
+    }
+    if(points.length>=25||points.some(p=>planLength(p,point)<.05))return state;
+    return {...state,ceilingPoints:{levelId,points:[...points,point]}};
+  }
   if (action.kind === "drag" || (action.kind === "place" && action.hit.kind !== "opening")) {
     if (tool !== "wall" && tool !== "ceiling") return state;
     const hitLevel = action.kind === "drag" ? action.levelId : action.hit.levelId;

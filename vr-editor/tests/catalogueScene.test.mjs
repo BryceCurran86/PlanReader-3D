@@ -85,7 +85,9 @@ test("an entry assembly fits its opening and hides only its own simple leaf unti
   const wide = targets.find(target => target.opening?.size.widthM === 1.5);
   const single = targets.find(target => target.opening?.size.widthM === 0.9);
   const assembly = wide.mesh.children[0];
-  assert.equal(assembly.children.filter(child => child.name === "Entry door leaf").length, 2);
+  const leaves=[];assembly.traverse(child=>{if(child.name==="Entry door leaf")leaves.push(child);});
+  assert.equal(leaves.length,2);
+  assert.ok(leaves.every(leaf=>leaf.parent.userData.openingMotion?.kind==="hinge-y"));
   const extents = new Box3().setFromObject(assembly);
   assert.ok(Math.abs(extents.min.x - 1) < 1e-6 && Math.abs(extents.max.x - 2.5) < 1e-6);
   assert.ok(Math.abs(extents.max.y - 2.1) < 1e-6);
@@ -138,8 +140,8 @@ test("a glazed entry leaves the glass visible while the selected face finish col
   const decorated = assign(first, "entry-finish", finish, catalogue.candidate(click, finish).hit);
   catalogue.sync([], targets, decorated.items);
   const [assembly] = targets.find(target => target.target === "opening").mesh.children;
-  const glass = assembly.children.find(child => child.name === "Door glazing");
-  const slab = assembly.children.find(child => child.name === "Entry door leaf");
+  const glass = assembly.getObjectByName("Door glazing");
+  const slab = assembly.getObjectByName("Entry door leaf");
   assert.ok(glass.material.transparent && glass.material.opacity < 1);
   assert.equal(slab.material[1].color.getHex(), finish.visual.color);
 });
@@ -183,4 +185,23 @@ test("roof finishes follow the pitch and accept hits on the top of the roof", ()
   assert.equal(geometry.getAttribute("uv"), undefined);
   catalogue.sync(hosts, [], []);
   assert.equal(mesh.children.length, 0);
+});
+
+
+test("styled local windows replace only their nominal pane and frame, retain tint and restore on removal",()=>{
+ const scene=new Scene(),catalogue=createCatalogueScene(scene);
+ const wall={proposalId:"w",scopeKey:"project",levelId:"ground",start:[0,0],end:[5,0],heightM:2.7,openings:[{openingId:"a",openingKind:"window",offsetM:.5,widthM:1.5,heightM:1.2,sillHeightM:.9,glassFinish:"frosted",frameColor:0x363a3d},{openingId:"b",openingKind:"window",offsetM:3,widthM:1.2,heightM:1.2,sillHeightM:.9}]};
+ const group=displayWallDraft(wall);scene.add(group);const targets=draftCatalogueHosts(wall,group);scene.updateMatrixWorld(true);
+ const a=targets.find(h=>h.id.startsWith("opening:")&&h.opening?.localOpening?.openingId==="a"),b=targets.find(h=>h.id.startsWith("opening:")&&h.opening?.localOpening?.openingId==="b");
+ assert.ok(a&&b&&a.opening.reviewWindowParts.length>0);
+ const style=choice("sliding window");assert.equal(style.visual.type,"window");
+ const hit={hostId:a.id,target:"opening",point:[1.25,1.5,0],normal:[0,0,1],side:1,opening:a.opening.size};
+ const draft=assign(start(),"window-style",style,hit);assert.equal(draft.items.length,1);
+ catalogue.sync([],targets,draft.items);scene.updateMatrixWorld(true);
+ assert.ok(a.opening.reviewWindowParts.every(p=>!p.visible));assert.ok(b.opening.reviewWindowParts.every(p=>p.visible));
+ const panes=[];a.mesh.children[0].traverse(n=>{if(n.material?.userData.architecturalGlazing)panes.push(n);});
+ assert.ok(panes.length>0&&panes.every(p=>p.material.userData.architecturalGlazing==="frosted"));
+ const context=catalogue.contextAt(ray([1.0,1.5,2],[0,0,-1]));assert.equal(context.component.label,"Window glass");assert.equal(JSON.parse(context.component.id.slice("opening-component:".length))[1],"a");
+ catalogue.sync([],targets,undoItem(draft).items);assert.ok(a.opening.reviewWindowParts.every(p=>p.visible));assert.equal(a.mesh.children.length,0);
+ catalogue.dispose();
 });

@@ -166,3 +166,29 @@ def test_source_hatch_cannot_exclude_self_crossing_polygon():
     assert collect_native_green_hatch_exclusions(
         data, (_floor(data, polygon_pdf_pts=bowtie),),
     ) == ()
+
+def test_localized_green_hatch_does_not_exclude_whole_room():
+    doc = fitz.open()
+    page = doc.new_page(width=200,height=200)
+    # Enough parallel paths and midpoint spread to pass the old rule,
+    # but physically confined to a narrow region against one wall.
+    for i in range(8):
+        x=105+(i%4)*12
+        y=40+i*12
+        page.draw_line((x,y),(x+16,y+16),color=(0,.5,0),width=.5)
+    data=doc.tobytes()
+    doc.close()
+    assert collect_native_green_hatch_exclusions(data,(_floor(data),))==()
+
+
+def test_original_room_wide_and_local_green_hatch_distinguished():
+    path=os.environ.get("PLANREADER_ORIGINAL_MARYBOROUGH")
+    if not path:
+        return
+    data=open(path,"rb").read()
+    office=_floor(data,page_id="7",
+        polygon_pdf_pts=((173.04,1382.72),(316.8,1382.72),(316.8,1585.04),(173.04,1585.04)))
+    cold=_floor(data,page_id="7",canonical_floor_id="cold",source_room_face_record_id="cold-face",
+        physical_floor_surface_id="cold-floor",
+        polygon_pdf_pts=((350.,855.),(525.,855.),(525.,1080.),(350.,1080.)))
+    assert [w.canonical_floor_id for w in collect_native_green_hatch_exclusions(data,(office,cold))]==["cold"]

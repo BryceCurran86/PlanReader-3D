@@ -1,9 +1,17 @@
+import {validCeilingFeatures} from "./ceilingFeatures.ts";
+import {outlineArea} from "./localOutline.ts";
+import {readServiceConnections} from "./serviceRouteStudy.ts";
+import type {ServiceConnection} from "./serviceRouteStudy.ts";
+import type {ShellSettings} from "./connectedDraftShell.ts";
+import {validRoofOptions} from "./roofPresentation.ts";
+import {validCabinetOptions,cabinetOptions,validFixtureSize,canEditFloorFixture} from "./itemPlacement.ts";
+import type {CabinetOptions,FixtureSize} from "./itemPlacement.ts";
 /**
  * Explicit, opt-in, local browser export/reopen of VR review drafts.
  * This file does not contain original source documents or commercial prices.
  * It never submits a draft to an authenticated publication endpoint.
  */
-import { openingFits, validEditedWall, validCeiling, MAX_DRAFT_WALLS, EMPTY_BUILD } from "./buildPlacement.ts";
+import { openingFits, validEditedWall, validCeiling, MAX_DRAFT_WALLS, MAX_POLYGON_VERTICES, EMPTY_BUILD } from "./buildPlacement.ts";
 import type { BuildState, PlacedWall, CeilingDraft } from "./buildPlacement.ts";
 import type { ItemDraft, PlacedItem } from "./itemPlacement.ts";
 import { emptyItemDraft } from "./itemPlacement.ts";
@@ -11,6 +19,12 @@ import { getCatalogueItem } from "./itemCatalogue.ts";
 import { scopeKey } from "./reviewDraft.ts";
 import type { SceneManifest } from "./types.ts";
 import {isWallAssembly} from "./wallProfiles.ts";
+import {readSlabs} from "./independentSlabs.ts";
+import type {IndependentSlab} from "./independentSlabs.ts";
+import {validSiteBounds,validFence,importSiteBoundary} from "./siteFence.ts";
+import type {FenceSettings,SiteBounds} from "./siteFence.ts";
+import {validAutoFence,readAutoFence} from "./siteFenceFallback.ts";
+import type {AutoFenceSettings} from "./siteFenceFallback.ts";
 
 const record=(v:unknown):v is Record<string,unknown> =>
   typeof v==="object" && v!==null && !Array.isArray(v);
@@ -34,6 +48,9 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
     if(!record(opening)||!string(opening.openingId)||ids.has(opening.openingId)||
       !["door","window","passage"].includes(String(opening.openingKind))||
       !openingFits(wall,opening)||(opening.doorHardware!==undefined&&(opening.openingKind!=="door"||!["chrome","matte-black","brushed-brass","brushed-nickel"].includes(opening.doorHardware))))throw Error("Invalid draft opening");
+    if(opening.trimColors!==undefined&&(!record(opening.trimColors)||opening.openingKind==="passage"||Object.entries(opening.trimColors).some(([k,v])=>!["jamb-left","jamb-right","architrave-left","architrave-right"].includes(k)||typeof v!=="number"||!Number.isInteger(v)||v<0||v>0xffffff)))throw Error("Invalid opening trim colours");
+    if(opening.frameColor!==undefined&&(!Number.isInteger(opening.frameColor)||opening.frameColor<0||opening.frameColor>0xffffff||opening.openingKind==="passage"))throw Error("Invalid frame colour");
+    if(opening.glassFinish!==undefined&&(opening.openingKind!=="window"||!["clear","tinted","frosted"].includes(opening.glassFinish)))throw Error("Invalid glazing finish");
     ids.add(opening.openingId);
   }
   for(let i=0;i<wall.openings.length;i++)for(let j=i+1;j<wall.openings.length;j++){
@@ -46,7 +63,7 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
     ...(wall.assembly?{assembly:{...wall.assembly}}:{}),
     openings:wall.openings.map(x=>({openingId:x.openingId,openingKind:x.openingKind,
       offsetM:x.offsetM,widthM:x.widthM,heightM:x.heightM,sillHeightM:x.sillHeightM,
-      ...(x.doorMechanism!==undefined?{doorMechanism:x.doorMechanism}:{}),...(x.doorHardware!==undefined?{doorHardware:x.doorHardware}:{})}))};
+      ...(x.doorMechanism!==undefined?{doorMechanism:x.doorMechanism}:{}),...(x.doorHardware!==undefined?{doorHardware:x.doorHardware}:{}),...(x.frameColor!==undefined?{frameColor:x.frameColor}:{}),...(x.trimColors!==undefined?{trimColors:{...x.trimColors}}:{}),...(x.glassFinish!==undefined?{glassFinish:x.glassFinish}:{})}))};
 }
 function readCeiling(value:unknown,key:string,levels:ReadonlySet<string>):CeilingDraft {
   if(!record(value)||value.scopeKey!==key||!string(value.proposalId)||
@@ -56,8 +73,10 @@ function readCeiling(value:unknown,key:string,levels:ReadonlySet<string>):Ceilin
   const ceiling=value as unknown as CeilingDraft;
   if(ceiling.heightM<=0||ceiling.heightM>20||!validCeiling(ceiling.start,ceiling.end))
     throw Error("Invalid ceiling dimensions");
+  if(ceiling.polygon!==undefined&&(!Array.isArray(ceiling.polygon)||ceiling.polygon.length>MAX_POLYGON_VERTICES||ceiling.polygon.some(p=>!vector(p,2))||outlineArea(ceiling.polygon)===null))throw Error("Invalid ceiling polygon");
+  if(!validCeilingFeatures(ceiling))throw Error("Invalid ceiling features");
   return {scopeKey:key,proposalId:ceiling.proposalId,levelId:ceiling.levelId,
-    start:[...ceiling.start],end:[...ceiling.end],heightM:ceiling.heightM};
+    start:[...ceiling.start],end:[...ceiling.end],heightM:ceiling.heightM,...(ceiling.profile?{profile:{kind:ceiling.profile.kind,axis:ceiling.profile.axis,riseM:ceiling.profile.riseM,...(ceiling.profile.highSide?{highSide:ceiling.profile.highSide}:{})}}:{}),...(ceiling.polygon?{polygon:ceiling.polygon.map(p=>[...p] as [number,number])}:{}),...(ceiling.features?{features:ceiling.features.map(f=>({id:f.id,u0:f.u0,v0:f.v0,u1:f.u1,v1:f.v1,offsetM:f.offsetM,...(f.finish!==undefined?{finish:f.finish}:{}),...(f.led!==undefined?{led:f.led}:{})}))}:{})};
 }
 function readGeometry(raw:unknown,key:string,levels:ReadonlySet<string>){
   if(!record(raw)||!Array.isArray(raw.walls)||!Array.isArray(raw.ceilings)||
@@ -70,7 +89,7 @@ function readGeometry(raw:unknown,key:string,levels:ReadonlySet<string>){
   return {walls,ceilings};
 }
 function readItems(value:unknown,key:string):PlacedItem[] {
-  if(!Array.isArray(value)||value.length>250)throw Error("Too many saved draft items");
+  if(!Array.isArray(value)||value.length>1000)throw Error("Too many saved draft items");
   const ids=new Set<string>();
   return value.map(x=>{
     if(!record(x)||!string(x.id)||ids.has(x.id)||!string(x.itemId)||
@@ -93,21 +112,40 @@ function readItems(value:unknown,key:string):PlacedItem[] {
       throw Error("Invalid saved opening witness");
     if(x.roofEdgeKey!==undefined&&!string(x.roofEdgeKey))
       throw Error("Invalid saved roof edge");
+    if(x.fixtureSize!==undefined&&(!record(x.fixtureSize)||!validFixtureSize(x.fixtureSize as unknown as FixtureSize)||!canEditFloorFixture(x as unknown as PlacedItem)||!!cabinetOptions(x as unknown as PlacedItem)))throw Error("Invalid fixture dimensions");
+    if(x.rotationDeg!==undefined&&(typeof x.rotationDeg!=="number"||!Number.isFinite(x.rotationDeg)||x.rotationDeg<0||x.rotationDeg>=360||!canEditFloorFixture(x as unknown as PlacedItem)))throw Error("Invalid fixture angle");
+    if(x.cabinet!==undefined&&(!record(x.cabinet)||!validCabinetOptions(x.cabinet as unknown as CabinetOptions)||!cabinetOptions(x as unknown as PlacedItem)))throw Error("Invalid cabinet options");
     ids.add(x.id as string);
     return {id:x.id,itemId:x.itemId,hostId:x.hostId,target:x.target,
       point:[...(x.point as number[])],normal:[...(x.normal as number[])],side:x.side,
       turn:x.turn, ...(anchor?{anchor:{...anchor}}:{}),
       ...(opening?{opening:{...opening}}:{}),
-      ...(x.roofEdgeKey?{roofEdgeKey:x.roofEdgeKey}:{})} as PlacedItem;
+      ...(x.roofEdgeKey?{roofEdgeKey:x.roofEdgeKey}:{}),...(x.cabinet?{cabinet:{...(x.cabinet as CabinetOptions)}}:{}),...(x.fixtureSize?{fixtureSize:{...(x.fixtureSize as FixtureSize)}}:{}),...(x.rotationDeg!==undefined?{rotationDeg:x.rotationDeg}:{})} as PlacedItem;
   });
 }
-export type RestoredVrDraft = {build:BuildState;itemDraft:ItemDraft};
-export function saveVrReview(scene:SceneManifest,build:BuildState,items:ItemDraft|null):string {
+export type SavedSite={bounds:SiteBounds|null;fence:FenceSettings;autoFence?:AutoFenceSettings};
+export type RestoredVrDraft = {build:BuildState;itemDraft:ItemDraft;site?:SavedSite;slabs:IndependentSlab[];shell?:ShellSettings;services:ServiceConnection[]};
+function readSite(raw:unknown,expectedSha:string):SavedSite|undefined{
+ if(raw===undefined)return undefined;
+ if(!record(raw)||!(raw.bounds===null||record(raw.bounds)&&validSiteBounds(raw.bounds as SiteBounds))||!record(raw.fence)||!validFence(raw.fence as FenceSettings)||raw.autoFence!==undefined&&!validAutoFence(raw.autoFence))throw Error("Invalid local property settings");
+ const b=raw.bounds as SiteBounds|null,f=raw.fence as FenceSettings;
+ return {bounds:b?(b.evidence?importSiteBoundary({...b.evidence,verticesXZ:b.verticesXZ},expectedSha):{minX:b.minX,maxX:b.maxX,minZ:b.minZ,maxZ:b.maxZ,...(b.verticesXZ?{verticesXZ:b.verticesXZ.map(v=>[v[0],v[1]] as [number,number])}:{})}):null,fence:{style:f.style,heightM:f.heightM,color:f.color},...(raw.autoFence!==undefined?{autoFence:readAutoFence(raw.autoFence as AutoFenceSettings)}:{})};
+}
+function readShell(raw:unknown):ShellSettings|undefined{
+ if(raw===undefined)return undefined;
+ if(!record(raw)||!["off","flat","gable"].includes(String(raw.roof))||!finite(raw.pitchDeg)||raw.pitchDeg<5||raw.pitchDeg>60||!finite(raw.slabMm)||raw.slabMm<50||raw.slabMm>600||raw.ridgeDeg!==undefined&&(!finite(raw.ridgeDeg)||raw.ridgeDeg<0||raw.ridgeDeg>360)||raw.slabEnabled!==undefined&&typeof raw.slabEnabled!=="boolean")throw Error("Invalid shell settings");
+ const o=raw.roofOptions;
+ if(o!==undefined&&(!record(o)||!record(o.materials)||!validRoofOptions(o as unknown as NonNullable<ShellSettings["roofOptions"]>)))throw Error("Invalid roof options");
+ const settings=raw as ShellSettings;
+ return {roof:settings.roof,pitchDeg:settings.pitchDeg,slabMm:settings.slabMm,...(settings.ridgeDeg!==undefined?{ridgeDeg:settings.ridgeDeg}:{}),...(settings.slabEnabled!==undefined?{slabEnabled:settings.slabEnabled}:{}),...(settings.roofOptions?{roofOptions:JSON.parse(JSON.stringify(settings.roofOptions))}: {})};
+}
+export function saveVrReview(scene:SceneManifest,build:BuildState,items:ItemDraft|null,site?:SavedSite,slabs:readonly IndependentSlab[]=[],shell?:ShellSettings,services:readonly ServiceConnection[]=[]):string {
   const key=scopeKey(scene);
   return JSON.stringify({format:"planreader-local-vr-review",schema:1,
     previewOnly:true,commercialPublicationAllowed:false,source:identity(scene),
     sourceKey:key,exportedAt:new Date().toISOString(),
-    geometry:{walls:build.walls,ceilings:build.ceilings},
+    geometry:{walls:build.walls,ceilings:build.ceilings},services:readServiceConnections(services),
+    ...(site?{site:readSite(site,scene.scope.sourceSha256)}:{}),slabs:readSlabs(slabs),...(shell?{shell:readShell(shell)}:{}),
     history:build.history.slice(-50),future:(build.future??[]).slice(-50),
     catalogue:items?.sourceKey===key ? {
       items:items.items,history:items.history.slice(-50),future:(items.future??[]).slice(-50)
@@ -135,6 +173,6 @@ export function restoreVrReview(scene:SceneManifest,data:unknown):RestoredVrDraf
   const items=readItems(catalogue.items,scopeKey(scene));
   const itemHistory=catalogue.history.map(x=>readItems(x,scopeKey(scene)));
   const itemFuture=catalogue.future.map(x=>readItems(x,scopeKey(scene)));
-  return {build:{...EMPTY_BUILD,...geometry,history:past,future:ahead,tool:null,start:null},
+  return {services:readServiceConnections(data.services),slabs:readSlabs(data.slabs,levels),...(data.shell!==undefined?{shell:readShell(data.shell)}:{}),...(data.site!==undefined?{site:readSite(data.site,scene.scope.sourceSha256)}:{}),build:{...EMPTY_BUILD,...geometry,history:past,future:ahead,tool:null,start:null},
     itemDraft:{...emptyItemDraft(scopeKey(scene)),items,history:itemHistory,future:itemFuture}};
 }
