@@ -1168,3 +1168,22 @@ def test_graphics_without_separating_dimension_chain_are_kept() -> None:
 def test_no_room_word_leaves_wall_mask_unchanged() -> None:
     walls, out = _annotation_fixture(with_chain=True, with_room_word=False)
     assert (out == walls).all()
+
+def test_page_drawing_item_count_matches_full_drawing_items() -> None:
+    from pb_vr_source_plan_scene_builder import _page_drawing_item_count
+
+    doc = fitz.open()
+    page = doc.new_page()
+    shape = page.new_shape()
+    shape.draw_line((10, 10), (200, 10))
+    shape.draw_rect(fitz.Rect(20, 20, 120, 90))
+    shape.draw_bezier((10, 100), (40, 150), (80, 60), (120, 110))
+    shape.draw_polyline([(150, 150), (200, 160), (220, 220)])
+    shape.finish(color=(0, 0, 0), width=2)
+    shape.draw_circle((300, 300), 25)
+    shape.finish(color=(0, 0, 0), fill=(0.5, 0.5, 0.5))
+    shape.commit()
+    expected = sum(len(d.get("items") or ()) for d in page.get_drawings())
+    assert expected > 5
+    assert _page_drawing_item_count(page) == expected
+    assert _page_drawing_item_count(doc.new_page()) == 0
