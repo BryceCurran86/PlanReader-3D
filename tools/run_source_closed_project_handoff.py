@@ -25,7 +25,7 @@ import math
 import os
 import re
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -74,6 +74,7 @@ from pb_live_ceiling_area_customer_projection import (
 from pb_live_opening_customer_projection import project_live_opening_customer_rows
 from pb_customer_output_verification import verify_sealed_customer_output
 from pb_live_floor_finish_area_source_closed_export import (
+    FloorFinishBoundingWallAuthorityIncompleteError,
     seal_live_floor_finish_area_run,
 )
 from pb_migration_contracts import QuantityEvidence, stable_contract_id
@@ -183,6 +184,53 @@ _THREE_LAUREL_SOURCE_SHA256 = (
 )
 
 
+def _source_family_customers_verified(
+    quantities: tuple[QuantityEvidence, ...],
+    sealed: SealedSourceClosedRun,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    source_sha256: str,
+    expected_count: int,
+) -> bool:
+    """Require exact unique signed quantity and finished-floor ownership."""
+    verified = verify_sealed_customer_output(sealed, rows)
+    issued_ids = {quantity.quantity_id for quantity in quantities}
+    sealed_ids = {quantity.quantity_id for quantity in sealed.quantities}
+    # An issuer can return a stale quantity body under the same ID as a
+    # valid sealed/customer pair. The exact signed fields, not just IDs,
+    # must agree before the family participates in the project composer.
+    by_id = {quantity.quantity_id: quantity for quantity in sealed.quantities}
+    for quantity in quantities:
+        signed = by_id.get(quantity.quantity_id)
+        if signed is None or any(
+            getattr(quantity, field) != getattr(signed, field)
+            for field in ("family", "semantic_key", "value", "unit", "status",
+                          "authority", "confidence", "abstained")
+        ) or any(
+            tuple(sorted(getattr(quantity, field))) != getattr(signed, signed_field)
+            for field, signed_field in (("input_entity_ids", "object_identity_refs"),
+                                        ("evidence_ids", "evidence_ids"),
+                                        ("blocking_reasons", "blocking_reasons"),
+                                        ("reason_codes", "reason_codes"))
+        ):
+            return False
+    floor_owners = [
+        owner
+        for quantity in sealed.quantities
+        if quantity.family == "floor_finish_area"
+        for owner in quantity.object_identity_refs
+    ]
+    return (
+        len(quantities) == len(issued_ids) == expected_count
+        and len(sealed.quantities) == len(sealed_ids) == expected_count
+        and len(rows) == verified.customer_row_count == expected_count
+        and len(verified.verified_quantity_ids) == expected_count
+        and issued_ids == sealed_ids == set(verified.verified_quantity_ids)
+        and set(sealed.source_sha256s) == {source_sha256}
+        and len(floor_owners) == len(set(floor_owners))
+    )
+
+
 def _verified_source_family_handoff(
     pdf_path: Path,
     *,
@@ -225,14 +273,9 @@ def _verified_source_family_handoff(
     ):
         return None
     try:
-        verified = verify_sealed_customer_output(
-            issued.sealed_run, issued.customer_rows,
-        )
-        sealed_ids = {q.quantity_id for q in issued.sealed_run.quantities}
-        if (
-            verified.customer_row_count != expected_count
-            or set(verified.verified_quantity_ids) != sealed_ids
-            or set(issued.sealed_run.source_sha256s) != {source_sha256}
+        if not _source_family_customers_verified(
+            quantities, issued.sealed_run, issued.customer_rows,
+            source_sha256=source_sha256, expected_count=expected_count,
         ):
             return None
     except (ValueError, RuntimeError, TypeError, KeyError):
@@ -379,14 +422,8 @@ def _original_three_laurel_floor_finish_handoff(
             project_id=_THREE_LAUREL_PROJECT_ID,
         )
         rows = tuple(wet_rows) + tuple(vinyl_rows)
-        verified = verify_sealed_customer_output(sealed, rows)
-        sealed_ids = {q.quantity_id for q in sealed.quantities}
-        if (
-            len(sealed.quantities) != 7
-            or len(rows) != 7
-            or verified.customer_row_count != 7
-            or set(verified.verified_quantity_ids) != sealed_ids
-            or set(sealed.source_sha256s) != {_THREE_LAUREL_SOURCE_SHA256}
+        if not _source_family_customers_verified(
+            quantities, sealed, rows, source_sha256=source_sha256, expected_count=7,
         ):
             return None
     except (ValueError, RuntimeError, TypeError, KeyError):
@@ -507,7 +544,7 @@ def _write_text_atomic(path: Path, encoded: str) -> None:
     temporary_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent,
+            mode="w", encoding="utf-8", newline="\n", dir=path.parent,
             prefix=f".{path.name}.", suffix=".tmp", delete=False,
         ) as writer:
             temporary_path = Path(writer.name)
@@ -523,6 +560,273 @@ def _write_text_atomic(path: Path, encoded: str) -> None:
 def _write_json(path: Path, payload: Any) -> None:
     """Persist an unsealed source-attempt summary without a torn replacement."""
     _write_text_atomic(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+
+
+_EXPECTED_FAMILIES_BY_GROUP: dict[str, tuple[str, ...]] = {
+    "floor_area": ("floor_area",),
+    "core": ("wall_net_area", "opening_count", "opening_area", "opening_linear"),
+    "surfaces": ("floor_area", "floor_finish_area", "ceiling_lining"),
+    "all": (
+        "wall_net_area",
+        "opening_count",
+        "opening_area",
+        "opening_linear",
+        "floor_area",
+        "floor_finish_area",
+        "ceiling_lining",
+    ),
+}
+
+
+def _reject_symlink_ancestors(target: Path, *, trusted_root: Path) -> Path:
+    """Resolve ``target`` and require it to stay strictly inside ``trusted_root`` with zero symlinks."""
+    if trusted_root.is_symlink() or not trusted_root.is_dir():
+        raise ValueError("trusted output_dir must be an existing non-symlink directory")
+    resolved_root = trusted_root.resolve(strict=True)
+    # Walk from target up to trusted_root checking every intermediate component.
+    cur = target
+    while True:
+        if cur.is_symlink():
+            raise ValueError(f"unsafe symlink in artifact path: {cur}")
+        if cur == trusted_root:
+            break
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    if not target.is_file():
+        raise ValueError(f"required artifact file missing: {target}")
+    resolved_target = target.resolve(strict=True)
+    try:
+        resolved_target.relative_to(resolved_root)
+    except ValueError as exc:
+        raise ValueError("artifact path escapes trusted output_dir") from exc
+    return resolved_target
+
+
+def verify_family_only_floor_area_manifest(
+    summary: Mapping[str, Any],
+    *,
+    output_dir: Path,
+    expected_source_sha256: str,
+    expected_project_id: str,
+    expected_workspace_id: int,
+    expected_revision_id: Optional[str] = None,
+) -> tuple[dict[str, Any], ...]:
+    """Fail-closed consumer verifier for independent family-only ``floor_area`` handoff.
+
+    Requires a caller-owned trusted ``output_dir`` and mandatory authenticated
+    ``expected_source_sha256`` / ``expected_project_id`` / ``expected_workspace_id``
+    context. Resolves and constrains both artifact paths strictly to the
+    canonical filenames under ``output_dir``, rejects ancestor/leaf symlinks,
+    cross-workspace traversal, cross-context substitution, duplicate IDs, and
+    any non-``floor_area`` sealed quantity.
+    """
+    if not isinstance(summary, Mapping):
+        raise TypeError("summary must be a mapping")
+    if not isinstance(output_dir, Path):
+        output_dir = Path(output_dir)
+    if output_dir.is_symlink() or not output_dir.is_dir():
+        raise ValueError("trusted output_dir must be an existing non-symlink directory")
+    clean_expected_sha = str(expected_source_sha256 or "").strip().lower()
+    if len(clean_expected_sha) != 64 or any(c not in "0123456789abcdef" for c in clean_expected_sha):
+        raise ValueError("expected_source_sha256 must be a valid 64-hex SHA-256")
+    clean_project_id = str(expected_project_id or "").strip()
+    if not clean_project_id:
+        raise ValueError("expected_project_id must be a non-empty string")
+    if isinstance(expected_workspace_id, bool) or not isinstance(expected_workspace_id, int) or expected_workspace_id <= 0:
+        raise ValueError("expected_workspace_id must be a positive integer")
+    clean_revision_id = (
+        str(expected_revision_id).strip() if expected_revision_id is not None else None
+    )
+    if expected_revision_id is not None and not clean_revision_id:
+        raise ValueError("expected_revision_id cannot be blank when provided")
+
+    if summary.get("status") != "source_attempt_recorded_unsealed":
+        raise ValueError("family-only verifier requires unsealed whole-project status")
+    if summary.get("customer_rows_verified") is not False:
+        raise ValueError("whole-project customer_rows_verified must be False")
+    if summary.get("combined_run_file") is not None:
+        raise ValueError("whole-project combined_run_file must be None")
+    if summary.get("benchmark_score_granted") is not False:
+        raise ValueError("benchmark_score_granted must be False")
+    if str(summary.get("project_id") or "").strip() != clean_project_id:
+        raise ValueError("summary project_id mismatch against expected_project_id")
+    if summary.get("workspace_id") != expected_workspace_id or isinstance(summary.get("workspace_id"), bool):
+        raise ValueError("summary workspace_id mismatch against expected_workspace_id")
+    summary_sha = str(summary.get("source_sha256") or "").strip().lower()
+    if summary_sha and summary_sha != clean_expected_sha:
+        raise ValueError("summary source_sha256 mismatch against expected_source_sha256")
+
+    family_outputs = summary.get("family_only_verified_outputs")
+    if not isinstance(family_outputs, Mapping):
+        raise ValueError("missing family_only_verified_outputs manifest block")
+    entry = family_outputs.get("floor_area")
+    if not isinstance(entry, Mapping):
+        raise ValueError("missing family_only_verified_outputs['floor_area'] entry")
+
+    if entry.get("family") != "floor_area":
+        raise ValueError("manifest entry family must be 'floor_area'")
+    if entry.get("scope") != "family_only_incomplete_project":
+        raise ValueError("manifest entry scope must be 'family_only_incomplete_project'")
+    if entry.get("verified") is not True:
+        raise ValueError("manifest entry verified must be True")
+    if entry.get("whole_project_verified") is not False:
+        raise ValueError("manifest entry whole_project_verified must be False")
+    if entry.get("benchmark_score_granted") is not False:
+        raise ValueError("manifest entry benchmark_score_granted must be False")
+
+    source_sha = str(entry.get("source_sha256") or "").strip().lower()
+    if source_sha != clean_expected_sha:
+        raise ValueError("manifest entry source_sha256 does not match expected_source_sha256")
+
+    rows_path_raw = entry.get("customer_rows_file")
+    run_path_raw = entry.get("family_run_file")
+    if not isinstance(rows_path_raw, str) or not rows_path_raw.strip():
+        raise ValueError("manifest entry missing customer_rows_file")
+    if not isinstance(run_path_raw, str) or not run_path_raw.strip():
+        raise ValueError("manifest entry missing family_run_file")
+
+    # Constrain both artifacts strictly to canonical paths under trusted output_dir
+    # and reject any ancestor or leaf symlinks or cross-directory traversal.
+    canonical_rows_path = _reject_symlink_ancestors(
+        output_dir / "verified_floor_area_family_customer_rows.json",
+        trusted_root=output_dir,
+    )
+    canonical_run_path = _reject_symlink_ancestors(
+        output_dir / "family_runs" / "floor_area.sealed.json",
+        trusted_root=output_dir,
+    )
+    manifest_rows_path = _reject_symlink_ancestors(Path(rows_path_raw), trusted_root=output_dir)
+    manifest_run_path = _reject_symlink_ancestors(Path(run_path_raw), trusted_root=output_dir)
+    if manifest_rows_path != canonical_rows_path:
+        raise ValueError("manifest customer_rows_file does not match canonical artifact path")
+    if manifest_run_path != canonical_run_path:
+        raise ValueError("manifest family_run_file does not match canonical artifact path")
+
+    raw_rows_bytes = canonical_rows_path.read_bytes()
+    actual_sha = hashlib.sha256(raw_rows_bytes).hexdigest()
+    expected_rows_sha = str(entry.get("customer_rows_sha256") or "").strip().lower()
+    if actual_sha != expected_rows_sha:
+        raise ValueError("customer_rows_file SHA-256 mismatch against manifest")
+
+    rows_loaded = json.loads(raw_rows_bytes.decode("utf-8"))
+    if not isinstance(rows_loaded, list) or not rows_loaded:
+        raise ValueError("customer_rows_file must contain a non-empty JSON list")
+    rows = tuple(rows_loaded)
+    seen_row_qids: set[str] = set()
+    for row in rows:
+        if not isinstance(row, Mapping) or str(row.get("quantity_family", "")).strip() != "floor_area":
+            raise ValueError("customer_rows_file contains non-floor_area row")
+        row_qid = str(row.get("quantity_id", "")).strip()
+        if not row_qid or row_qid in seen_row_qids:
+            raise ValueError("customer_rows_file contains missing or duplicate quantity_id")
+        seen_row_qids.add(row_qid)
+        if "project_id" in row and str(row.get("project_id") or "").strip() != clean_project_id:
+            raise ValueError("customer row project_id mismatch against expected_project_id")
+        if "workspace_id" in row and (
+            row.get("workspace_id") != expected_workspace_id
+            or isinstance(row.get("workspace_id"), bool)
+        ):
+            raise ValueError("customer row workspace_id mismatch against expected_workspace_id")
+        if clean_revision_id is not None and "revision_id" in row:
+            if str(row.get("revision_id") or "").strip() != clean_revision_id:
+                raise ValueError("customer row revision_id mismatch against expected_revision_id")
+
+    from pb_source_closed_run_export import sealed_source_closed_run_from_dict
+
+    floor_run = sealed_source_closed_run_from_dict(
+        json.loads(canonical_run_path.read_text(encoding="utf-8"))
+    )
+    if floor_run.run_id != entry.get("family_run_id"):
+        raise ValueError("family_run_id mismatch against sealed family run")
+    if set(floor_run.source_sha256s) != {source_sha}:
+        raise ValueError("sealed family run source_sha256 envelope mismatch")
+    run_quantities = tuple(getattr(floor_run, "quantities", ()) or ())
+    if not run_quantities:
+        raise ValueError("sealed family run contains no quantities")
+    seen_run_qids: set[str] = set()
+    for q in run_quantities:
+        if str(getattr(q, "family", "")).strip() != "floor_area":
+            raise ValueError("sealed family run contains non-floor_area quantity")
+        qid = str(getattr(q, "quantity_id", "")).strip()
+        if not qid or qid in seen_run_qids:
+            raise ValueError("sealed family run contains missing or duplicate quantity_id")
+        seen_run_qids.add(qid)
+    if clean_revision_id is not None:
+        run_rev = str(getattr(floor_run, "revision_id", "") or "").strip()
+        if run_rev and run_rev != clean_revision_id:
+            raise ValueError("sealed family run revision_id mismatch against expected_revision_id")
+
+    raw_qids = list(entry.get("verified_quantity_ids") or ())
+    if len(raw_qids) != len(set(raw_qids)):
+        raise ValueError("manifest verified_quantity_ids contains duplicate IDs")
+    expected_qids = tuple(sorted(str(q) for q in raw_qids))
+    if tuple(sorted(seen_run_qids)) != expected_qids:
+        raise ValueError("sealed family run quantity IDs do not match manifest verified_quantity_ids")
+
+    verified = verify_sealed_customer_output(floor_run, rows)
+    if (
+        len(rows) != int(entry.get("customer_row_count", -1))
+        or verified.customer_row_count != len(expected_qids)
+        or tuple(sorted(verified.verified_quantity_ids)) != expected_qids
+    ):
+        raise ValueError("family-only floor_area customer row bijection mismatch")
+    return rows
+
+
+def _verify_independent_floor_area_family_customer_projection(
+    *,
+    claim: Any,
+    family_runs: Sequence[tuple[str, SealedSourceClosedRun]],
+    workspace_id: int,
+    project_id: str,
+    source_sha256: str,
+) -> tuple[tuple[dict[str, Any], ...], SealedSourceClosedRun, tuple[str, ...]]:
+    """Verify exact family-only floor_area customer projection against its sealed family run.
+
+    Used strictly when another family abstains and withholds the whole-project
+    combined seal. Enforces:
+    - exactly one sealed ``floor_area`` family run;
+    - exact ``source_sha256`` envelope match;
+    - every sealed quantity belongs to ``floor_area`` with unique IDs;
+    - exact 1:1 bijection via ``verify_sealed_customer_output`` with zero
+      duplicate, extra, missing, or cross-family customer rows.
+    """
+    floor_runs = tuple(run for family, run in family_runs if family == "floor_area")
+    if len(floor_runs) != 1:
+        raise RuntimeError("independent floor_area family seal is ambiguous or missing")
+    floor_run = floor_runs[0]
+    if set(floor_run.source_sha256s) != {source_sha256}:
+        raise RuntimeError("independent floor_area family seal source SHA envelope mismatch")
+    if not floor_run.quantities:
+        raise RuntimeError("independent floor_area family seal has no quantities")
+    if any(str(getattr(q, "family", "")).strip() != "floor_area" for q in floor_run.quantities):
+        raise RuntimeError("independent floor_area family seal contains non-floor_area quantity")
+    quantity_ids = tuple(q.quantity_id for q in floor_run.quantities)
+    if len(set(quantity_ids)) != len(quantity_ids):
+        raise RuntimeError("independent floor_area family seal has duplicate quantity IDs")
+    rows = tuple(
+        project_live_floor_area_customer_rows(
+            claim, workspace_id=workspace_id, project_id=project_id,
+        )
+    )
+    if not rows:
+        raise RuntimeError("independent floor_area customer projection returned no rows")
+    if any(
+        not isinstance(r, Mapping) or str(r.get("quantity_family", "")).strip() != "floor_area"
+        for r in rows
+    ):
+        raise RuntimeError("independent floor_area customer projection contains wrong family row")
+    verified = verify_sealed_customer_output(floor_run, rows)
+    expected_ids = set(quantity_ids)
+    if (
+        len(rows) != len(expected_ids)
+        or verified.customer_row_count != len(expected_ids)
+        or set(verified.verified_quantity_ids) != expected_ids
+    ):
+        raise RuntimeError("independent floor_area family customer projection bijection failed")
+    return rows, floor_run, tuple(sorted(expected_ids))
 
 
 def _write_run(
@@ -596,6 +900,142 @@ def _validate_source_handoff_inputs(
     return clean_family_group
 
 
+def _record_registered_source_family_failure(summary: dict, family: str) -> None:
+    """Record a failed required source-issuer handoff, not a zero quantity."""
+    failures = summary.setdefault("registered_source_family_failures", [])
+    if family not in failures:
+        failures.append(family)
+    summary["full_project_customer_first_gate"] = "REGISTERED_SOURCE_FAMILY_UNVERIFIED"
+
+
+def _publish_source_measurement_artifacts(
+    *, summary, output_dir, family_runs, combined, project_id, clean_family_group,
+    floor_finish_family_abstained, verified_floor_area_family_only, workspace_id,
+    source_sha256, verified_ceiling_customer_rows, verified_floor_finish_customer_rows,
+    verified_wall_finish_customer_rows, verified_partial_customer_rows,
+):
+    """Publish verified artifacts; the callers own source and family gates."""
+    for family, run in family_runs:
+        run_path = _write_run(output_dir, family, run)
+        summary["family_run_ids"][family] = run.run_id
+        summary["family_run_files"][family] = str(run_path)
+
+    if combined is not None:
+        combined_filename = (
+            f"{project_id}.json"
+            if clean_family_group == "all"
+            else f"{project_id}.{clean_family_group}.json"
+        )
+        combined_path = output_dir / combined_filename
+        _write_text_atomic(combined_path, combined.to_json())
+        summary["combined_run_file"] = str(combined_path)
+        summary["combined_run_id"] = combined.run_id
+        summary["combined_quantity_count"] = len(combined.quantities)
+        summary["status"] = "sealed"
+    elif floor_finish_family_abstained or summary.get("registered_source_family_failures"):
+        summary["combined_quantity_count"] = 0
+        summary["combined_run_file"] = None
+        summary["combined_run_id"] = None
+        summary["customer_rows_verified"] = False
+        summary["customer_rows_file"] = None
+        summary["verified_customer_row_count"] = 0
+        summary["benchmark_score_granted"] = False
+        summary["status"] = "source_attempt_recorded_unsealed"
+        if verified_floor_area_family_only is not None:
+            floor_rows, floor_run, floor_qids = verified_floor_area_family_only
+            floor_family_customer_path = (
+                output_dir / "verified_floor_area_family_customer_rows.json"
+            )
+            encoded_rows = json.dumps(list(floor_rows), indent=2, sort_keys=True) + "\n"
+            _write_text_atomic(floor_family_customer_path, encoded_rows)
+            summary.setdefault("family_only_verified_outputs", {})["floor_area"] = {
+                "family": "floor_area",
+                "scope": "family_only_incomplete_project",
+                "project_id": project_id,
+                "workspace_id": workspace_id,
+                "verified": True,
+                "whole_project_verified": False,
+                "benchmark_score_granted": False,
+                "source_sha256": source_sha256,
+                "family_run_id": floor_run.run_id,
+                "family_run_file": str(output_dir / "family_runs" / "floor_area.sealed.json"),
+                "customer_rows_file": str(floor_family_customer_path),
+                "customer_row_count": len(floor_rows),
+                "verified_quantity_ids": list(floor_qids),
+                "customer_rows_sha256": hashlib.sha256(encoded_rows.encode("utf-8")).hexdigest(),
+            }
+    else:
+        summary["combined_quantity_count"] = 0
+        # ABSTAIN with a bounded-source complexity failure is not an empty
+        # successfully examined source universe. Keep an explicit, unsealed
+        # failure status and preserve the original reason for future recovery.
+        summary["status"] = (
+            "source_complexity_blocked"
+            if _source_complexity_blocked(summary["claim_reason_codes"])
+            else "no_sealable_quantities"
+        )
+
+    if verified_ceiling_customer_rows is not None:
+        ceiling_customer_path = (
+            output_dir / "verified_ceiling_customer_rows.json"
+        )
+        _write_json(ceiling_customer_path, list(verified_ceiling_customer_rows))
+        summary["ceiling_customer_rows_verified"] = True
+        summary["ceiling_customer_row_count"] = len(
+            verified_ceiling_customer_rows
+        )
+        summary["ceiling_customer_rows_file"] = str(ceiling_customer_path)
+
+    if verified_floor_finish_customer_rows is not None:
+        finish_customer_path = (
+            output_dir / "verified_floor_finish_customer_rows.json"
+        )
+        _write_json(
+            finish_customer_path, list(verified_floor_finish_customer_rows),
+        )
+        summary["floor_finish_customer_rows_verified"] = True
+        summary["floor_finish_customer_row_count"] = len(
+            verified_floor_finish_customer_rows
+        )
+        summary["floor_finish_customer_rows_file"] = str(finish_customer_path)
+
+    if verified_wall_finish_customer_rows is not None:
+        wall_customer_path = (
+            output_dir / "verified_wall_finish_customer_rows.json"
+        )
+        _write_json(
+            wall_customer_path, list(verified_wall_finish_customer_rows),
+        )
+        summary["wall_finish_customer_rows_verified"] = True
+        summary["wall_finish_customer_row_count"] = len(
+            verified_wall_finish_customer_rows
+        )
+        summary["wall_finish_customer_rows_file"] = str(wall_customer_path)
+
+    if verified_partial_customer_rows is not None:
+        customer_path = output_dir / "verified_customer_rows.json"
+        _write_json(customer_path, list(verified_partial_customer_rows))
+        summary["verified_customer_row_count"] = len(verified_partial_customer_rows)
+        summary["customer_rows_verified"] = True
+        summary["customer_rows_file"] = str(customer_path)
+
+    emitted_families = sorted({family for family, _run in family_runs})
+    expected_families = _EXPECTED_FAMILIES_BY_GROUP.get(clean_family_group, ())
+    unemitted_families = sorted(set(expected_families) - set(emitted_families))
+    all_expected_emitted = (
+        len(unemitted_families) == 0 and not floor_finish_family_abstained
+        and not summary.get("registered_source_family_failures")
+    )
+    summary["emitted_families"] = emitted_families
+    summary["unemitted_families"] = unemitted_families
+    summary["all_expected_families_emitted"] = all_expected_emitted
+    summary["completeness_status"] = (
+        "complete_requested_families"
+        if all_expected_emitted
+        else "incomplete_unemitted_or_abstained_families"
+    )
+
+
 def _generate_project_handoff_locked(
     *,
     pdf_path: Path,
@@ -606,6 +1046,7 @@ def _generate_project_handoff_locked(
     source_plan_page_index: Optional[int] = None,
     source_native_finish_text_shadow: bool = False,
     source_glyph_ledger_text_trust: bool = False,
+    viewport_wall_identity_links: bool = False,
     owner_door_height_approvals: Optional[Any] = None,
     owner_door_approvals_template: bool = False,
 ) -> dict[str, Any]:
@@ -717,6 +1158,7 @@ def _generate_project_handoff_locked(
     summary: dict[str, Any] = {
         "schema_version": "1.0.0",
         "project_id": project_id,
+        "workspace_id": workspace_id,
         "source_path": str(pdf_path),
         "source_sha256": source_sha256,
         "page_count": page_count,
@@ -778,6 +1220,8 @@ def _generate_project_handoff_locked(
         summary["source_native_finish_text_shadow"] = True
     if source_glyph_ledger_text_trust:
         summary["source_glyph_ledger_text_trust"] = True
+    if viewport_wall_identity_links:
+        summary["viewport_wall_identity_links"] = True
     if owner_door_height_approvals is not None:
         summary["owner_door_review"] = _owner_door_review_pending_summary(
             owner_door_height_approvals
@@ -804,6 +1248,28 @@ def _generate_project_handoff_locked(
 
     _write_json(output_dir / "production_summary.json", summary)
 
+    from pb_owner_verified_quantity_checkpoint import (
+        quantity_checkpoint_scope, load_verified_quantity_checkpoint, save_verified_quantity_checkpoint,
+    )
+    quantity_checkpoint = quantity_checkpoint_scope(summary)
+    restored = load_verified_quantity_checkpoint(quantity_checkpoint)
+    if restored is not None:
+        # The complete original source role was already produced in this exact
+        # pinned owner run. Rehash original bytes after checkpoint verification.
+        # The parent still independently verifies native coverage and the seal.
+        if _sha256(pdf_path) != source_sha256:
+            raise RuntimeError("original source changed during quantity checkpoint restore")
+        _publish_source_measurement_artifacts(
+            **restored, output_dir=output_dir, project_id=project_id,
+            clean_family_group=clean_family_group, floor_finish_family_abstained=False,
+            verified_floor_area_family_only=None, workspace_id=workspace_id,
+            source_sha256=source_sha256,
+        )
+        summary = restored["summary"]
+        _write_json(output_dir / "production_summary.json", summary)
+        _runtime_log("SOURCE_QUANTITY_CHECKPOINT_REUSED")
+        return summary
+
     # Keep the claim and both optional owner-review lanes on the same source
     # policy. Another door's page height cannot supply a target's second axis.
     single_width_uniform_page_door_height_shadow = False
@@ -812,7 +1278,12 @@ def _generate_project_handoff_locked(
         claim = collect_live_physical_net_wall_claim(
             pdf_path,
             pages=claim_execution_pages,
-            recover_supported_opening_areas=True,
+            # Opening-area recovery replays single-page wall/opening geometry
+            # and is only relevant to opening-bearing families ("all", "core").
+            # Skipping it for "floor_area" and "surfaces" avoids a redundant
+            # full page-decode + raster pixmap pass while holding the primary
+            # claim in memory.
+            recover_supported_opening_areas=(clean_family_group in {"all", "core"}),
             topology_pages=(topology_pages if topology_restricted else None),
             # Core-family execution never activates cross-view room-area
             # measurement. Surface/all execution retains the source-classified
@@ -824,6 +1295,8 @@ def _generate_project_handoff_locked(
                if source_native_finish_text_shadow else {}),
             **({"source_glyph_ledger_text_trust": True}
                if source_glyph_ledger_text_trust else {}),
+            **({"viewport_wall_identity_links": True}
+               if viewport_wall_identity_links else {}),
         )
         _gc_stage_boundary()
         stage_started = _runtime_checkpoint(stage_started, "physical_claim_and_gc")
@@ -859,6 +1332,16 @@ def _generate_project_handoff_locked(
     summary["unresolved_wall_candidate_count"] = len(tuple(
         getattr(claim, "unresolved_wall_candidate_ids", ()) or ()
     ))
+    # Preserve bounded, source-neutral recovery gate codes in the local
+    # production report. No original drawing text or coordinates are copied.
+    surface_diagnostics = getattr(claim, "surface_pipeline_diagnostics", None)
+    if isinstance(surface_diagnostics, Mapping):
+        for field in (
+            "registered_floor_finish_scope_diagnostics",
+            "recovered_registered_floor_finish_scopes",
+        ):
+            if field in surface_diagnostics:
+                summary[field] = surface_diagnostics[field]
     summary["canonical_counts"] = {
         "walls": len(tuple(getattr(claim, "canonical_walls", ()) or ())),
         "openings": len(tuple(getattr(claim, "canonical_openings", ()) or ())),
@@ -938,6 +1421,10 @@ def _generate_project_handoff_locked(
                 )
             )
 
+    registered_figure_source = (
+        _clean(project_id) == _THREE_LAUREL_PROJECT_ID
+        and source_sha256 == _THREE_LAUREL_SOURCE_SHA256
+    )
     verified_floor_finish_customer_rows_from_original = None
     verified_wall_finish_customer_rows_from_original = None
     verified_ceiling_customer_rows_from_original = None
@@ -965,7 +1452,7 @@ def _generate_project_handoff_locked(
         if (
             not floor_finish_quantities
             and not disputed_numeric_floor_finish
-            and _clean(project_id) == _THREE_LAUREL_PROJECT_ID
+            and registered_figure_source
         ):
             original_finish = _original_three_laurel_floor_finish_handoff(
                 pdf_path,
@@ -982,9 +1469,11 @@ def _generate_project_handoff_locked(
                     *summary["claim_reason_codes"],
                     "original_three_laurel_figured_floor_finish_issuer_handoff",
                 ]
+            else:
+                _record_registered_source_family_failure(summary, "floor_finish_area")
         # Same SHA-locked path for wall-tile finishes (8 FIRM rows). Live claim
         # currently has no wall-finish publisher in this handoff.
-        if _clean(project_id) == _THREE_LAUREL_PROJECT_ID:
+        if registered_figure_source:
             original_wall = _original_three_laurel_wall_finish_handoff(
                 pdf_path,
                 workspace_id=int(workspace_id),
@@ -998,6 +1487,8 @@ def _generate_project_handoff_locked(
                     *summary["claim_reason_codes"],
                     "original_three_laurel_figured_wall_finish_issuer_handoff",
                 ]
+            else:
+                _record_registered_source_family_failure(summary, "wall_finish_area")
     else:
         floor_finish_quantities = ()
         disputed_numeric_floor_finish = False
@@ -1005,20 +1496,101 @@ def _generate_project_handoff_locked(
         floor_finish_quantities
     )
     summary["family_counts"]["wall_finish_area"] = len(wall_finish_quantities)
+    floor_finish_family_abstained = False
     if (
         (floor_finish_quantities or disputed_numeric_floor_finish)
         and verified_floor_finish_customer_rows_from_original is None
     ):
-        family_runs.append(
-            (
-                "floor_finish_area",
-                seal_live_floor_finish_area_run(
-                    claim,
-                    workspace_id=int(workspace_id),
-                    project_id=project_id,
-                ),
+        try:
+            family_runs.append(
+                (
+                    "floor_finish_area",
+                    seal_live_floor_finish_area_run(
+                        claim,
+                        workspace_id=int(workspace_id),
+                        project_id=project_id,
+                    ),
+                )
             )
-        )
+        except FloorFinishBoundingWallAuthorityIncompleteError as exc:
+            floor_finish_family_abstained = True
+            affected_ids = sorted(
+                {
+                    str(q.quantity_id)
+                    for q in floor_finish_quantities
+                    if getattr(q, "quantity_id", None)
+                }
+                | ({exc.quantity_id} if exc.quantity_id else set())
+            )
+            wall_status_obj = getattr(claim, "canonical_wall_status", None)
+            room_status_obj = getattr(claim, "canonical_room_status", None)
+            summary.setdefault("family_abstentions", {})["floor_finish_area"] = {
+                "status": "abstained",
+                "reason_code": exc.reason_code,
+                "first_gate": "FLOOR_FINISH_BOUNDING_WALL_AUTHORITY_INCOMPLETE",
+                "failing_quantity_id": exc.quantity_id,
+                "affected_quantity_ids": affected_ids,
+                "room_entity_id": exc.room_entity_id,
+                "missing_bounding_wall_ids": list(exc.missing_bounding_wall_ids),
+                "known_boundary_candidate_links": [list(link) for link in exc.known_boundary_candidate_links],
+                "unresolved_finished_face_wall_ids": list(exc.unresolved_finished_face_wall_ids),
+                # Local source-owned recovery evidence only. Keep the original
+                # wall member lineage and exact geometry available for the next
+                # focused boundary replay; never turn this inventory into a seal.
+                "unresolved_boundary_wall_records": [
+                    {
+                        "canonical_wall_id": wall.canonical_wall_id,
+                        "physical_wall_id": getattr(wall, "physical_wall_id", None),
+                        "physical_identity_resolved": getattr(wall, "physical_identity_resolved", None),
+                        "identity_status": getattr(wall, "identity_status", None),
+                        "role": getattr(wall, "role", None),
+                        "whole_wall_role_record_id": getattr(wall, "whole_wall_role_record_id", None),
+                        "source_sha256": getattr(wall, "source_sha256", None),
+                        "document_id": getattr(wall, "document_id", None),
+                        "revision_id": getattr(wall, "revision_id", None),
+                        "snapshot_id": getattr(wall, "snapshot_id", None),
+                        "page_id": getattr(wall, "page_id", None),
+                        "decision_scope_id": getattr(wall, "decision_scope_id", None),
+                        "members": [
+                            {
+                                "candidate_id": getattr(member, "wall_candidate_id", None),
+                                "physical_identity_id": getattr(member, "physical_identity_id", None),
+                                "source_primitive_ids": list(getattr(member, "source_primitive_ids", ()) or ()),
+                                "centerline_pts": list(getattr(member, "centerline_pts", ()) or ()),
+                            }
+                            for member in (getattr(wall, "plan_members", ()) or ())
+                        ],
+                    }
+                    for wall in claim.canonical_walls
+                    if getattr(wall, "canonical_wall_id", None) in exc.unresolved_finished_face_wall_ids
+                ],
+                "canonical_wall_status": (
+                    getattr(wall_status_obj, "value", str(wall_status_obj))
+                    if wall_status_obj is not None
+                    else None
+                ),
+                "canonical_room_status": (
+                    getattr(room_status_obj, "value", str(room_status_obj))
+                    if room_status_obj is not None
+                    else None
+                ),
+                "canonical_wall_source_pages": list(
+                    getattr(claim, "canonical_wall_source_pages", ()) or ()
+                ),
+                "canonical_room_source_pages": list(
+                    getattr(claim, "canonical_room_source_pages", ()) or ()
+                ),
+                "unresolved_wall_candidate_count": len(
+                    getattr(claim, "unresolved_wall_candidate_ids", ()) or ()
+                ),
+            }
+            summary["floor_finish_customer_first_gate"] = (
+                "FLOOR_FINISH_BOUNDING_WALL_AUTHORITY_INCOMPLETE"
+            )
+            summary["claim_reason_codes"] = [
+                *summary["claim_reason_codes"],
+                exc.reason_code,
+            ]
 
     if clean_family_group in {"all", "core"}:
         opening_area_quantities = _non_abstained(
@@ -1029,6 +1601,16 @@ def _generate_project_handoff_locked(
     summary["family_counts"]["opening_area"] = len(
         opening_area_quantities
     )
+    # The original collector may append independently re-proved opening areas
+    # from a second snapshot. Only its typed, re-verifiable proof may select
+    # the existing strict append-only sealing and customer projection path.
+    opening_replay_options = {}
+    if opening_area_quantities and getattr(claim, "opening_area_replay_source_proof", None) is not None:
+        from pb_live_append_only_opening_area_composition import (
+            _verify_original_opening_area_replay_proof,
+        )
+        if _verify_original_opening_area_replay_proof(claim):
+            opening_replay_options = {"source_reproved_append_only": True}
     if opening_area_quantities:
         family_runs.append(
             (
@@ -1037,6 +1619,7 @@ def _generate_project_handoff_locked(
                     claim,
                     workspace_id=int(workspace_id),
                     project_id=project_id,
+                    **opening_replay_options,
                 ),
             )
         )
@@ -1184,7 +1767,7 @@ def _generate_project_handoff_locked(
     if (
         not ceiling_quantities
         and clean_family_group in {"all", "surfaces"}
-        and _clean(project_id) == _THREE_LAUREL_PROJECT_ID
+        and registered_figure_source
     ):
         original_ceiling = _original_three_laurel_ceiling_handoff(
             pdf_path,
@@ -1202,6 +1785,8 @@ def _generate_project_handoff_locked(
                 *summary["claim_reason_codes"],
                 "original_three_laurel_figured_ceiling_issuer_handoff",
             ]
+        else:
+            _record_registered_source_family_failure(summary, "ceiling_area")
     summary["family_counts"]["ceiling_area"] = len(ceiling_quantities)
     if verified_ceiling_customer_rows_from_original is None:
         if new_ceiling_quantities and legacy_ceiling_quantities:
@@ -1334,8 +1919,11 @@ def _generate_project_handoff_locked(
     # Project-level reconciliation is another source authority gate. Do not
     # publish even individually valid family files until the complete combined
     # seal passes duplicate, lineage and source-envelope checks.
+    # A typed family-level abstention (e.g. floor-finish bounding wall authority
+    # incomplete) must NEVER publish a partial combined seal or customer approval.
     combined = None
-    if family_runs:
+    if (family_runs and not floor_finish_family_abstained
+            and not summary.get("registered_source_family_failures")):
         try:
             combined = combine_source_closed_runs(
                 tuple(run for _, run in family_runs),
@@ -1383,6 +1971,7 @@ def _generate_project_handoff_locked(
                 )
             rows = projection(
                 projection_claim, workspace_id=workspace_id, project_id=project_id,
+                **(opening_replay_options if clean_family_group == "core" else {}),
             )
             verified = verify_sealed_customer_output(combined, rows)
             quantity_ids = {quantity.quantity_id for quantity in combined.quantities}
@@ -1404,13 +1993,40 @@ def _generate_project_handoff_locked(
             _write_json(output_dir / "production_summary.json", summary)
             raise
 
+    verified_floor_area_family_only: Optional[
+        tuple[tuple[dict[str, Any], ...], SealedSourceClosedRun, tuple[str, ...]]
+    ] = None
+    floor_area_family_only_error: Optional[str] = None
+    if (combined is None and floor_quantities
+            and (floor_finish_family_abstained or summary.get("registered_source_family_failures"))):
+        try:
+            verified_floor_area_family_only = (
+                _verify_independent_floor_area_family_customer_projection(
+                    claim=claim,
+                    family_runs=family_runs,
+                    workspace_id=workspace_id,
+                    project_id=project_id,
+                    source_sha256=source_sha256,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - fail closed without blocking unsealed diagnostics
+            floor_area_family_only_error = f"{type(exc).__name__}: {exc}"
+            summary.setdefault("family_only_verified_outputs", {})["floor_area"] = {
+                "family": "floor_area",
+                "scope": "family_only_incomplete_project",
+                "verified": False,
+                "whole_project_verified": False,
+                "benchmark_score_granted": False,
+                "error": floor_area_family_only_error,
+            }
+
     # An independently sealed source-positive floor finish can now carry
     # a separately verified customer receipt. Do not label the entire
     # floor/ceiling/wall/opening project customer-verified from one family.
     # A failure to project a finish must never silently become an approved
     # customer row or block unrelated, already source-sealed families.
     verified_floor_finish_customer_rows = None
-    if floor_finish_quantities:
+    if floor_finish_quantities and not floor_finish_family_abstained:
         finish_runs = tuple(
             run for family, run in family_runs if family == "floor_finish_area"
         )
@@ -1570,6 +2186,7 @@ def _generate_project_handoff_locked(
                 summary["full_project_customer_first_gate"] = "OPENING_CUSTOMER_PROJECTION"
                 project_rows.extend(project_live_opening_customer_rows(
                     claim, workspace_id=workspace_id, project_id=project_id,
+                    **opening_replay_options,
                 ))
             if floor_finish_quantities:
                 summary["full_project_customer_first_gate"] = "FLOOR_FINISH_CUSTOMER_UNVERIFIED"
@@ -1663,77 +2280,25 @@ def _generate_project_handoff_locked(
             )
 
     stage_started = _runtime_checkpoint(stage_started, "customer_verification")
-    for family, run in family_runs:
-        run_path = _write_run(output_dir, family, run)
-        summary["family_run_ids"][family] = run.run_id
-        summary["family_run_files"][family] = str(run_path)
-
-    if combined is not None:
-        combined_filename = (
-            f"{project_id}.json"
-            if clean_family_group == "all"
-            else f"{project_id}.{clean_family_group}.json"
+    if quantity_checkpoint is not None:
+        save_verified_quantity_checkpoint(
+            quantity_checkpoint, summary=summary, family_runs=family_runs, combined=combined,
+            rows=verified_partial_customer_rows,
+            family_rows={"verified_ceiling_customer_rows": verified_ceiling_customer_rows,
+                         "verified_floor_finish_customer_rows": verified_floor_finish_customer_rows,
+                         "verified_wall_finish_customer_rows": verified_wall_finish_customer_rows},
         )
-        combined_path = output_dir / combined_filename
-        _write_text_atomic(combined_path, combined.to_json())
-        summary["combined_run_file"] = str(combined_path)
-        summary["combined_run_id"] = combined.run_id
-        summary["combined_quantity_count"] = len(combined.quantities)
-        summary["status"] = "sealed"
-    else:
-        summary["combined_quantity_count"] = 0
-        # ABSTAIN with a bounded-source complexity failure is not an empty
-        # successfully examined source universe. Keep an explicit, unsealed
-        # failure status and preserve the original reason for future recovery.
-        summary["status"] = (
-            "source_complexity_blocked"
-            if _source_complexity_blocked(summary["claim_reason_codes"])
-            else "no_sealable_quantities"
-        )
-
-    if verified_ceiling_customer_rows is not None:
-        ceiling_customer_path = (
-            output_dir / "verified_ceiling_customer_rows.json"
-        )
-        _write_json(ceiling_customer_path, list(verified_ceiling_customer_rows))
-        summary["ceiling_customer_rows_verified"] = True
-        summary["ceiling_customer_row_count"] = len(
-            verified_ceiling_customer_rows
-        )
-        summary["ceiling_customer_rows_file"] = str(ceiling_customer_path)
-
-    if verified_floor_finish_customer_rows is not None:
-        finish_customer_path = (
-            output_dir / "verified_floor_finish_customer_rows.json"
-        )
-        _write_json(
-            finish_customer_path, list(verified_floor_finish_customer_rows),
-        )
-        summary["floor_finish_customer_rows_verified"] = True
-        summary["floor_finish_customer_row_count"] = len(
-            verified_floor_finish_customer_rows
-        )
-        summary["floor_finish_customer_rows_file"] = str(finish_customer_path)
-
-    if verified_wall_finish_customer_rows is not None:
-        wall_customer_path = (
-            output_dir / "verified_wall_finish_customer_rows.json"
-        )
-        _write_json(
-            wall_customer_path, list(verified_wall_finish_customer_rows),
-        )
-        summary["wall_finish_customer_rows_verified"] = True
-        summary["wall_finish_customer_row_count"] = len(
-            verified_wall_finish_customer_rows
-        )
-        summary["wall_finish_customer_rows_file"] = str(wall_customer_path)
-
-    if verified_partial_customer_rows is not None:
-        customer_path = output_dir / "verified_customer_rows.json"
-        _write_json(customer_path, list(verified_partial_customer_rows))
-        summary["verified_customer_row_count"] = len(verified_partial_customer_rows)
-        summary["customer_rows_verified"] = True
-        summary["customer_rows_file"] = str(customer_path)
+    _publish_source_measurement_artifacts(
+        summary=summary, output_dir=output_dir, family_runs=family_runs, combined=combined,
+        project_id=project_id, clean_family_group=clean_family_group,
+        floor_finish_family_abstained=floor_finish_family_abstained,
+        verified_floor_area_family_only=verified_floor_area_family_only,
+        workspace_id=workspace_id, source_sha256=source_sha256,
+        verified_ceiling_customer_rows=verified_ceiling_customer_rows,
+        verified_floor_finish_customer_rows=verified_floor_finish_customer_rows,
+        verified_wall_finish_customer_rows=verified_wall_finish_customer_rows,
+        verified_partial_customer_rows=verified_partial_customer_rows,
+    )
     if owner_door_height_approvals is not None:
         # Additive estimator-review lane: runs only after every other output is
         # final, writes only below owner_door_review/, and cannot change any
@@ -1982,6 +2547,7 @@ def generate_project_handoff(
     source_plan_page_index: Optional[int] = None,
     source_native_finish_text_shadow: bool = False,
     source_glyph_ledger_text_trust: bool = False,
+    viewport_wall_identity_links: bool = False,
     owner_door_height_approvals_file: Optional[Path] = None,
     owner_door_approvals_template: bool = False,
 ) -> dict[str, Any]:
@@ -1999,6 +2565,8 @@ def generate_project_handoff(
         raise ValueError("source_native_finish_text_shadow must be an explicit boolean")
     if type(source_glyph_ledger_text_trust) is not bool:
         raise ValueError("source_glyph_ledger_text_trust must be an explicit boolean")
+    if type(viewport_wall_identity_links) is not bool:
+        raise ValueError("viewport_wall_identity_links must be an explicit boolean")
     if type(owner_door_approvals_template) is not bool:
         raise ValueError("owner_door_approvals_template must be an explicit boolean")
     if owner_door_approvals_template:
@@ -2039,6 +2607,8 @@ def generate_project_handoff(
                    if source_native_finish_text_shadow else {}),
                 **({"source_glyph_ledger_text_trust": True}
                    if source_glyph_ledger_text_trust else {}),
+                **({"viewport_wall_identity_links": True}
+                   if viewport_wall_identity_links else {}),
                 **({"owner_door_height_approvals": owner_door_height_approvals}
                    if owner_door_height_approvals is not None else {}),
                 **({"owner_door_approvals_template": True}
@@ -2084,6 +2654,10 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--viewport-wall-identity-links", action="store_true",
+        help="Link identical original viewport/page wall primitives; default off; grants no finished-face authority",
+    )
+    parser.add_argument(
         "--owner-door-height-approvals", type=Path, default=None,
         help=(
             "Opt in to estimator-review rows for owner-approved door heights from an explicit approvals "
@@ -2116,6 +2690,8 @@ def main() -> int:
            if args.source_native_finish_text_shadow else {}),
         **({"source_glyph_ledger_text_trust": True}
            if args.source_glyph_ledger_text_trust else {}),
+        **({"viewport_wall_identity_links": True}
+           if args.viewport_wall_identity_links else {}),
         **({"owner_door_height_approvals_file": args.owner_door_height_approvals}
            if args.owner_door_height_approvals is not None else {}),
         **({"owner_door_approvals_template": True}

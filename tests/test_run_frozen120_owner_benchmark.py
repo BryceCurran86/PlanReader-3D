@@ -349,6 +349,111 @@ verify_network_denial()
     subprocess.run([sys.executable, "-B", "-c", code], check=True, env=env, timeout=45)
 
 
+def test_parallel_pool_does_not_wait_for_slow_batch_partner(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    source, maps, output = (tmp_path / n for n in ("sources", "maps", "attempt"))
+    source.mkdir()
+    maps.mkdir()
+    sizes = dict(zip(handoff.PROJECTS, (2, 1, 1, 6), strict=True))
+    monkeypatch.setattr(handoff, "original_roster", lambda project, root: [None] * sizes[project])
+    third_started = Event()
+    first, _, third, _ = handoff.PROJECTS
+
+    def produce(project, source_dir, role_dir, timeout_min):
+        if project == first:
+            assert third_started.wait(5), "idle worker did not advance the queue"
+        elif project == third:
+            third_started.set()
+        return {"project_id": project, "status": "TEST"}, {}
+
+    monkeypatch.setattr(runner, "ProcessPoolExecutor",
+                        lambda *, max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers))
+    monkeypatch.setattr(runner, "_produce_project", produce)
+
+    def score(args):
+        status = json.loads((output / "attempt_status.json").read_text())
+        assert [p["project_id"] for p in status["projects"]] == list(handoff.PROJECTS)
+        return 2
+
+    monkeypatch.setattr(runner, "report_evidence", score)
+    assert runner.run_benchmark(source_dir=source, identity_map_dir=maps,
+                                output_dir=output, timeout_min=20, project_workers=2) == 2
+
+
+@pytest.mark.parametrize("enabled", (False, True))
+def test_viewport_wall_links_worker_dispatch_is_explicit(tmp_path, monkeypatch, enabled):
+    seen = []
+    def produce(**kwargs):
+        seen.append(kwargs)
+        return {"status": "COMPLETE"}
+    monkeypatch.setattr(handoff, "produce_all_source_roles", produce)
+    runner._produce_project("synthetic", tmp_path, tmp_path / "out", 20,
+                            viewport_wall_identity_links=enabled)
+    assert seen[0].get("viewport_wall_identity_links", False) is enabled
+    assert ("viewport_wall_identity_links" in seen[0]) is enabled
+
+
+@pytest.mark.parametrize("mode", ("--check-only", "--saved-run-dir"))
+def test_viewport_wall_links_requires_fresh_extraction(mode, tmp_path):
+    args = [mode] if mode == "--check-only" else [mode, str(tmp_path)]
+    with pytest.raises(SystemExit) as exc:
+        runner.main(["--viewport-wall-identity-links", *args])
+    assert exc.value.code == 2
+
+
+def test_project_checkpoint_resume_skips_completed_work_and_rejects_drift(tmp_path, monkeypatch):
+    source, maps = (tmp_path / n for n in ("sources", "maps"))
+    source.mkdir()
+    maps.mkdir()
+    sizes = dict(zip(handoff.PROJECTS, (2, 1, 1, 6), strict=True))
+    monkeypatch.setattr(handoff, "original_roster", lambda project, root: [None] * sizes[project])
+    for project in handoff.PROJECTS:
+        (maps / f"{project}.identity_map.json").write_text("{}")
+    calls = []
+    status = "ALL_ROLES_SEALED_CUSTOMER_VERIFIED_V2_PENDING"
+
+    def produce(**kwargs):
+        project, directory = kwargs["project_id"], kwargs["output_dir"]
+        calls.append(project)
+        directory.mkdir(parents=True)
+        (directory / "ALL_SOURCE_ROLES.sealed.json").write_text("{}")
+        (directory / "ALL_SOURCE_ROLES.customer_rows.json").write_text("[]")
+        return {"status": status, "native_source_input_coverage_verified": True,
+                "source_role_coverage_verified": True, "customer_bijection_verified": True}
+
+    monkeypatch.setattr(handoff, "produce_all_source_roles", produce)
+    scored = []
+    monkeypatch.setattr(runner, "_score_run", lambda *args: scored.append(args) or 0)
+    kwargs = dict(source_dir=source, identity_map_dir=maps, timeout_min=20, app_identity="pinned-app")
+    project = handoff.PROJECTS[1]
+    shard = tmp_path / "shard"
+    assert runner.run_benchmark(**kwargs, output_dir=shard, project=project) == 0
+    assert calls == [project] and scored == []
+    assert not (shard / "frozen120_score.json").exists()
+    assert (shard / "checkpoints" / f"{project}.json").is_file()
+    calls.clear()
+    combined = tmp_path / "combined"
+    assert runner.run_benchmark(**kwargs, output_dir=combined, resume_from=(shard,)) == 0
+    assert calls == [p for p in handoff.PROJECTS if p != project]
+    assert len(scored) == 1
+    assert (combined / "customer" / f"{project}.customer_rows.json").read_bytes() == b"[]"
+    calls.clear()
+    with pytest.raises(ValueError, match="checkpoint identity"):
+        runner.run_benchmark(**dict(kwargs, app_identity="different-app"), output_dir=tmp_path / "wrong", resume_from=(shard,))
+    with pytest.raises(ValueError, match="duplicate project"):
+        runner.run_benchmark(**kwargs, output_dir=tmp_path / "duplicate", resume_from=(shard, shard))
+    (maps / f"{project}.identity_map.json").write_text('{"changed":true}')
+    with pytest.raises(ValueError, match="checkpoint identity"):
+        runner.run_benchmark(**kwargs, output_dir=tmp_path / "maps-changed", resume_from=(shard,))
+    (maps / f"{project}.identity_map.json").write_text("{}")
+    (shard / "customer" / f"{project}.customer_rows.json").write_text("[1]")
+    with pytest.raises(ValueError, match="checkpoint identity"):
+        runner.run_benchmark(**kwargs, output_dir=tmp_path / "tampered", resume_from=(shard,))
+    assert not calls
+
+
 def test_worker_reports_first_failed_role_and_resource_peaks_without_private_payload(tmp_path, monkeypatch, capsys):
     from datetime import datetime
 

@@ -288,6 +288,10 @@ def run_inside_face_footprint_runtime_stage(
         room_candidate_count=0,
     )
 
+    native_groups = interior_open_plan.get("open_plan_room_rings", {})
+    acceptance["open_plan"]["connected_physical_rooms"] = native_groups.get("connected_physical_rooms", [])
+    acceptance["open_plan"]["unresolved_connected_components"] = native_groups.get("unresolved_connected_components", [])
+
     return {
         "status": bundle.start.status if bundle.walk.status == "CANDIDATE" else (
             bundle.start.status if bundle.start.status != "CANDIDATE" else bundle.walk.status

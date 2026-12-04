@@ -218,3 +218,39 @@ def test_images_only_render_cannot_accept_caller_clip() -> None:
             clip_pt=(0.0, 0.0, 50.0, 50.0),
             images_only=True,
         )
+
+
+def test_owner_raster_checkpoint_survives_memory_cache_reset_and_rejects_drift(tmp_path, monkeypatch):
+    import os
+    import pb_raster_opening_source_primitives as detector
+    from pb_owner_native_page_checkpoint import native_page_checkpoint_scope
+    if os.name != 'posix':
+        pytest.skip('private POSIX cache')
+    png = _png(_primitive_sheet())
+    detector._PRIMITIVE_CACHE.clear()
+    calls = []
+    original = detector._detect_uncached
+    def count(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(detector, '_detect_uncached', count)
+    cache = tmp_path / 'raster-cache'
+    with native_page_checkpoint_scope(cache, 'a' * 40):
+        cold = detector.detect_raster_opening_source_primitives(png, dpi=DPI)
+        assert cold and calls == [1]
+        detector._PRIMITIVE_CACHE.clear()
+        assert detector.detect_raster_opening_source_primitives(png, dpi=DPI) == cold
+        assert calls == [1]
+        detector._PRIMITIVE_CACHE.clear()
+        detector.detect_raster_opening_source_primitives(png, dpi=DPI, registration_scale=(1.1, 1.))
+        assert calls == [1, 1]
+        for entry in cache.glob('*.stage'):
+            entry.write_bytes(b'invalid')
+        detector._PRIMITIVE_CACHE.clear()
+        assert detector.detect_raster_opening_source_primitives(png, dpi=DPI) == cold
+        assert calls == [1, 1, 1]
+    detector._PRIMITIVE_CACHE.clear()
+    with native_page_checkpoint_scope(cache, 'b' * 40):
+        assert detector.detect_raster_opening_source_primitives(png, dpi=DPI) == cold
+    assert calls == [1, 1, 1, 1]
+    detector._PRIMITIVE_CACHE.clear()

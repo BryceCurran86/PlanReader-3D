@@ -82,6 +82,9 @@ def test_genuine_maryborough_office_grid_ceiling_complete_chain(maryborough_pdf_
     assert q.unit == "m2"
     assert q.status.lower() == "firm"
     assert not q.abstained
+    assert "source_room_index_id" not in q.metadata
+    assert q.metadata["source_room_face_record_id"]
+    assert q.metadata["upstream_room_area_quantity_id"]
     assert ceiling_authority.OFFICE_PHYSICAL_CEILING_ID in q.input_entity_ids
 
     row = result.customer_rows[0]

@@ -73,3 +73,65 @@ def test_gpt3_customer_bridges_never_truncate_workspace_before_source_trace(
     source=inspect.getsource(getattr(module,function_name))
     assert "workspace_id=int(workspace_id)" not in source
     assert "type(workspace_id) is not int" in source
+
+
+def test_floor_finish_recovery_never_consulted_before_workspace_authentication(monkeypatch):
+    import pb_live_floor_finish_customer_projection as bridge
+    import pb_registered_floor_finish_scope as scope
+
+    class UnauthenticatedClaim:
+        @property
+        def floor_finish_scope_recoveries(self):
+            raise AssertionError("recovery evidence inspected before workspace authentication")
+
+    monkeypatch.setattr(bridge, "LivePhysicalNetWallClaim", UnauthenticatedClaim)
+    with pytest.raises(ValueError, match="workspace_id must be an authenticated positive integer"):
+        bridge.project_live_floor_finish_customer_rows(
+            UnauthenticatedClaim(), workspace_id=True, project_id="project-1",
+        )
+
+    class RegisteredClaim:
+        floor_finish_scope_recoveries = (object(),)
+
+    def reject_unissued(claim):
+        from pb_source_closed_run_export import SourceClosedRunConflictError
+        raise SourceClosedRunConflictError("unissued floor-finish recovery scope")
+
+    monkeypatch.setattr(bridge, "LivePhysicalNetWallClaim", RegisteredClaim)
+    monkeypatch.setattr(scope, "floor_finish_scope_view", reject_unissued)
+    from pb_source_closed_run_export import SourceClosedRunConflictError
+    with pytest.raises(SourceClosedRunConflictError, match="unissued floor-finish recovery scope"):
+        bridge.project_live_floor_finish_customer_rows(
+            RegisteredClaim(), workspace_id=7, project_id="project-1",
+        )
+
+
+def test_ceiling_recovery_never_consulted_before_workspace_authentication(monkeypatch):
+    import pb_live_ceiling_customer_projection as bridge
+    import pb_registered_floor_finish_scope as scope
+
+    class UnauthenticatedClaim:
+        @property
+        def floor_finish_scope_recoveries(self):
+            raise AssertionError("recovery evidence inspected before workspace authentication")
+
+    monkeypatch.setattr(bridge, "LivePhysicalNetWallClaim", UnauthenticatedClaim)
+    with pytest.raises(ValueError, match="workspace_id must be an authenticated positive integer"):
+        bridge.project_live_ceiling_customer_rows(
+            UnauthenticatedClaim(), workspace_id=True, project_id="project-1",
+        )
+
+    class RegisteredClaim:
+        floor_finish_scope_recoveries = (object(),)
+
+    def reject_unissued(claim):
+        from pb_source_closed_run_export import SourceClosedRunConflictError
+        raise SourceClosedRunConflictError("unissued floor-finish recovery scope")
+
+    monkeypatch.setattr(bridge, "LivePhysicalNetWallClaim", RegisteredClaim)
+    monkeypatch.setattr(scope, "ceiling_recovery_scope_view", reject_unissued)
+    from pb_source_closed_run_export import SourceClosedRunConflictError
+    with pytest.raises(SourceClosedRunConflictError, match="unissued floor-finish recovery scope"):
+        bridge.project_live_ceiling_customer_rows(
+            RegisteredClaim(), workspace_id=7, project_id="project-1",
+        )

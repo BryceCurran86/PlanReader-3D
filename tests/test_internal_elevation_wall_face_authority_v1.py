@@ -526,3 +526,11 @@ def test_constructor_is_sealed(monkeypatch) -> None:
             room_face_authority=_room_authority(published),
             source_visibility_producer=source,
         )
+
+
+
+@pytest.mark.parametrize("bbox", [(80.0, 40.0, 110.0, 55.0), (10.0, 40.0, 20.0, 55.0)])
+def test_callout_box_crossing_or_touching_wall_cannot_choose_room(bbox):
+    room = ((10.0, 10.0), (100.0, 10.0), (100.0, 120.0), (10.0, 120.0))
+    assert not mapping._callout_box_strictly_in_room(bbox, room)
+    assert mapping._callout_box_strictly_in_room((30.0, 40.0, 60.0, 55.0), room)

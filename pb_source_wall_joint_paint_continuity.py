@@ -63,10 +63,21 @@ class SourceWallJointPaint:
         }
 
 
-def _scope(row: Any) -> str:
+def _scope(row: Any) -> str | None:
+    """Return a unique declared source viewport; malformed ownership abstains."""
     if not isinstance(row, Mapping):
-        return ""
-    return str(row.get("viewport_id") or row.get("source_viewport_id") or "").strip()
+        return None
+    scopes = set()
+    for field in ("viewport_id", "source_viewport_id"):
+        value = row.get(field)
+        if value is None or (type(value) is str and value == ""):
+            continue
+        if type(value) is not str or not value.strip() or value != value.strip():
+            return None
+        scopes.add(value)
+    if len(scopes) > 1:
+        return None
+    return next(iter(scopes)) if scopes else ""
 
 
 def _on_line(side: _Side, point: tuple[float, float]) -> bool:
@@ -190,6 +201,8 @@ def _bar_scope(bar: Any, source_drawings: Sequence[Mapping[str, Any] | object]) 
         if type(index) is not int or not (0 <= index < len(source_drawings)):
             return None
         scope = _scope(source_drawings[index])
+        if scope is None:
+            return None
         if scope:
             scopes.add(scope)
     if len(scopes) > 1:
@@ -228,13 +241,16 @@ def detect_source_wall_joint_paint(
     if not bars_by_scope:
         return ()
 
-    wall_face_cache: dict[str, Any] = {}
+    wall_face_cache: dict[tuple[str, bool], Any] = {}
 
-    def _wall_face_for(scope_key: str):
-        if scope_key not in wall_face_cache:
-            scoped_bars = bars_by_scope.get(scope_key, ())
-            wall_face_cache[scope_key] = _outline_segments(scoped_bars) if scoped_bars else None
-        return wall_face_cache[scope_key]
+    def _wall_face_for(scope_key: str, *, include_unscoped: bool = False):
+        cache_key = (scope_key, include_unscoped)
+        if cache_key not in wall_face_cache:
+            scoped_bars = list(bars_by_scope.get(scope_key, ()))
+            if include_unscoped and scope_key:
+                scoped_bars.extend(bars_by_scope.get("", ()))
+            wall_face_cache[cache_key] = _outline_segments(scoped_bars) if scoped_bars else None
+        return wall_face_cache[cache_key]
 
     selected: list[SourceWallJointPaint] = []
     seen_keys: set[tuple[int, tuple[tuple[float, float], ...]]] = set()
@@ -249,7 +265,13 @@ def detect_source_wall_joint_paint(
             and _opaque(row)
         ):
             continue
+        # The emitted receipt carries only an exterior outline: admitting a
+        # holed polygon would silently fill unpainted native source geometry.
+        if polygon.interiors:
+            continue
         row_scope = _scope(row)
+        if row_scope is None:
+            continue
         if row_scope:
             # A joint declaring a viewport evaluates contact strictly against
             # wall bars in that same viewport; overlapping foreign viewports
@@ -269,8 +291,7 @@ def detect_source_wall_joint_paint(
             target_scope = next(iter(touching_scopes)) if touching_scopes else ""
             if target_scope:
                 # Allow compatible unscoped + single declared scope only when no other scope touches.
-                combined_bars = bars_by_scope.get(target_scope, []) + bars_by_scope.get("", [])
-                wall_face = _outline_segments(combined_bars)
+                wall_face = _wall_face_for(target_scope, include_unscoped=True)
             else:
                 wall_face = _wall_face_for("")
                 if wall_face is None:

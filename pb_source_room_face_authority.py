@@ -300,6 +300,17 @@ def _wall_edges(record: object) -> tuple[Edge, ...]:
 
 def _finite_source_edge(value: Edge) -> bool:
     """Reject invalid endpoints and overflowed lengths on either source edge."""
+    # Same answer as the general check below, without it, for the usual shape: two pairs of plain floats.
+    if type(value) is tuple and len(value) == 2:
+        first, second = value
+        if type(first) is tuple and type(second) is tuple and len(first) == 2 and len(second) == 2:
+            x1, y1 = first
+            x2, y2 = second
+            if type(x1) is float and type(y1) is float and type(x2) is float and type(y2) is float:
+                return (
+                    math.isfinite(x1) and math.isfinite(y1) and math.isfinite(x2) and math.isfinite(y2)
+                    and math.isfinite(math.hypot(x2 - x1, y2 - y1))
+                )
     try:
         if len(value) != 2 or any(len(point) != 2 for point in value):
             return False
@@ -918,6 +929,38 @@ def _source_interval_owner_check(scope: object, records: tuple[object, ...]):
     return prove
 
 
+def _exact_endpoint_components(
+    wall_ids: tuple[str, ...], endpoints_by_wall: Mapping[str, set[Point]],
+) -> dict[str, set[str]]:
+    """Group live wall IDs by exact shared endpoints, without pairwise scans."""
+    parent = {wall_id: wall_id for wall_id in wall_ids}
+
+    def find(wall_id: str) -> str:
+        while parent[wall_id] != wall_id:
+            parent[wall_id] = parent[parent[wall_id]]
+            wall_id = parent[wall_id]
+        return wall_id
+
+    def union(left: str, right: str) -> None:
+        a, b = find(left), find(right)
+        if a != b:
+            parent[max(a, b)] = min(a, b)
+
+    # One representative per exact endpoint suffices to connect the same
+    # component as all pairs. Only active (untainted) walls participate.
+    first_owner: dict[Point, str] = {}
+    for wall_id in wall_ids:
+        for endpoint in endpoints_by_wall[wall_id]:
+            owner = first_owner.setdefault(endpoint, wall_id)
+            if owner != wall_id:
+                union(owner, wall_id)
+
+    component_walls: dict[str, set[str]] = defaultdict(set)
+    for wall_id in wall_ids:
+        component_walls[find(wall_id)].add(wall_id)
+    return component_walls
+
+
 def _derive_scope_outcome(scope: object) -> SourceRoomFaceScopeResult:
     records = tuple(getattr(scope, "records", ()) or ())
     if (
@@ -988,21 +1031,29 @@ def _derive_scope_outcome(scope: object) -> SourceRoomFaceScopeResult:
     }
     competing_span_wall_ids: dict[Edge, set[str]] = defaultdict(set)
     for edge in duplicate_edges:
-        competing_span_wall_ids[edge].update(
-            wall_id for wall_id, edges in wall_edges.items() if edge in edges
-        )
+        competing_span_wall_ids[edge].update(exact_owners[edge])
     missing_owner_seen = False
     ownership_grid, ownership_oversized = _ownership_edge_index(wall_edges)
+
+    # Reuse exact containment searches only within this authenticated wall
+    # universe. Every alias, source interval and competing-owner gate below
+    # still runs normally; no authority result is cached across scopes.
+    containment_by_edge: dict[Edge, tuple[str, ...]] = {}
+
+    def containing_wall_ids(edge: Edge) -> tuple[str, ...]:
+        if edge not in containment_by_edge:
+            containment_by_edge[edge] = _containing_wall_ids(
+                edge, grid=ownership_grid, oversized=ownership_oversized,
+                wall_edges=wall_edges,
+            )
+        return containment_by_edge[edge]
 
     # A source owner must not become unique merely because a competitor was
     # rechunked into shorter collinear edges. Retain containment competition
     # before the planarizer chooses the boundary's subdivision.
     for edges in wall_edges.values():
         for edge in edges:
-            containing = _containing_wall_ids(
-                edge, grid=ownership_grid, oversized=ownership_oversized,
-                wall_edges=wall_edges,
-            )
+            containing = containing_wall_ids(edge)
             if (len(containing) > 1 and frozenset(containing) not in same_source_owner_groups
                     and not source_interval_owner_check(edge, containing)):
                 competing_spans.add(edge)
@@ -1028,12 +1079,7 @@ def _derive_scope_outcome(scope: object) -> SourceRoomFaceScopeResult:
                 owned_edges.append((owner, face_edge))
                 continue
 
-            containing = _containing_wall_ids(
-                face_edge,
-                grid=ownership_grid,
-                oversized=ownership_oversized,
-                wall_edges=wall_edges,
-            )
+            containing = containing_wall_ids(face_edge)
             if len(containing) == 1:
                 owners.append(containing[0])
                 owned_edges.append((containing[0], face_edge))
@@ -1223,27 +1269,7 @@ def _derive_scope_outcome(scope: object) -> SourceRoomFaceScopeResult:
         for wall_id in wall_ids
         if not boundary_local_recovery or wall_id not in boundary_tainted_wall_ids
     )
-    parent = {wall_id: wall_id for wall_id in active_wall_ids}
-
-    def find(wall_id: str) -> str:
-        while parent[wall_id] != wall_id:
-            parent[wall_id] = parent[parent[wall_id]]
-            wall_id = parent[wall_id]
-        return wall_id
-
-    def union(left: str, right: str) -> None:
-        a, b = find(left), find(right)
-        if a != b:
-            parent[max(a, b)] = min(a, b)
-
-    for index, left in enumerate(active_wall_ids):
-        for right in active_wall_ids[index + 1 :]:
-            if endpoints_by_wall[left] & endpoints_by_wall[right]:
-                union(left, right)
-
-    component_walls: dict[str, set[str]] = defaultdict(set)
-    for wall_id in active_wall_ids:
-        component_walls[find(wall_id)].add(wall_id)
+    component_walls = _exact_endpoint_components(active_wall_ids, endpoints_by_wall)
 
     resolved_faces: set[str] = set()
     for component in component_walls.values():

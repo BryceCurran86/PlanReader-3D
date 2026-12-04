@@ -645,3 +645,30 @@ def test_candidate_source_room_entity_does_not_enrich_metric_floor(tmp_path) -> 
     assert len(result.floors) == len(floors.floors)
     assert all(floor.metric_area_m2 is None for floor in result.floors)
     assert all(floor.metric_area_quantity_id is None for floor in result.floors)
+
+
+def test_partial_wall_owner_witness_cannot_hide_later_conflicts():
+    from itertools import permutations
+    from types import SimpleNamespace
+    from pb_live_canonical_floor_surface import ambiguous_canonical_wall_owner_ids
+
+    for field in ("physical_wall_id", "source_sha256", "document_id", "revision_id"):
+        absent=SimpleNamespace(canonical_wall_id="wall")
+        one=SimpleNamespace(canonical_wall_id="wall", **{field:"one"})
+        two=SimpleNamespace(canonical_wall_id="wall", **{field:"two"})
+        unrelated=SimpleNamespace(canonical_wall_id="independent", **{field:"two"})
+        for order in permutations((absent,one,two)):
+            groups=tuple((w,) for w in (*order,unrelated))
+            assert ambiguous_canonical_wall_owner_ids(groups)==frozenset({"wall"})
+
+
+def test_complementary_wall_witnesses_do_not_dispute_an_independent_owner():
+    from itertools import permutations
+    from types import SimpleNamespace
+    from pb_live_canonical_floor_surface import ambiguous_canonical_wall_owner_ids
+
+    one=SimpleNamespace(canonical_wall_id="wall",physical_wall_id="physical")
+    two=SimpleNamespace(canonical_wall_id="wall",revision_id="rev")
+    three=SimpleNamespace(canonical_wall_id="wall",physical_wall_id="physical",revision_id="rev")
+    for order in permutations((one,two,three)):
+        assert ambiguous_canonical_wall_owner_ids(tuple((w,) for w in order))==frozenset()

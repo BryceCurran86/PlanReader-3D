@@ -35,11 +35,13 @@ from pb_new_raster_source_wall_trace import (
     RasterSourceSegmentTrace,
     trace_source_raster_wall_lines,
 )
+from pb_raster_perimeter_candidate import trace_source_raster_inside_face_candidate
 from pb_new_source_dark_ink_scope import include_source_neutral_dark_strokes
 from pb_new_source_modality_router import classify_source_page_modality
 from pb_new_typed_vector_ink_scope import scope_outlined_vector_lettering
 from pb_next_wall_ring_preview import (
     KIND_SOURCE_OWNED_CHORD,
+    LayeredPieceCache,
     REASON_PRIMITIVE_CAP,
     _clip_drawing_items,
     _collect_cavity_multi_face_strips,
@@ -160,6 +162,7 @@ def source_native_trace_preview(
     source_owned_doorway_chord_closures: bool = False,
     admit_wall_joint_paint: bool = True,
     review_packet: Mapping | None = None,
+    piece_cache: LayeredPieceCache | None = None,
 ) -> tuple[dict, bytes]:
     """Return actual native-source trace evidence + PNG on the original PDF page.
 
@@ -195,6 +198,10 @@ def source_native_trace_preview(
     (``ReviewPacketError``, a ValueError, otherwise). The automatic result is traced as without it; a second, user-assisted trace
     applies the marks and is reported in ONE additive summary key, ``user_assisted_review`` (see
     ``pb_user_assisted_review_topology``). It never changes the automatic rooms, the PNG, or any authority.
+
+    ``piece_cache`` (default None: nothing changes) is a ``LayeredPieceCache`` the caller keeps for one session. Both room traces
+    use it, so a later call for the same page and options forms rooms again without reading the walls again. The output is the
+    same with or without it. Only the room tracer is cached; the earlier steps on the page still run on every call.
     """
     pdf_path = Path(pdf_path)
     if pdf_path.suffix.lower() != ".pdf":
@@ -209,6 +216,8 @@ def source_native_trace_preview(
         raise ValueError("new_trace_doorway_chord_shadow_and_closures_are_exclusive")
     if type(admit_wall_joint_paint) is not bool:
         raise ValueError("new_trace_admit_wall_joint_paint_must_be_bool")
+    if piece_cache is not None and not isinstance(piece_cache, LayeredPieceCache):
+        raise ValueError("new_trace_piece_cache_must_be_a_layered_piece_cache")
     source_bytes = pdf_path.read_bytes()
     sha = hashlib.sha256(source_bytes).hexdigest()
     with fitz.open(stream=source_bytes, filetype="pdf") as document:
@@ -264,6 +273,9 @@ def source_native_trace_preview(
         raster_trace = RasterSourceSegmentTrace(
             "ABSTAINED", "not_raster_source_page", page_index, 0.,
         )
+        raster_inside_face = ()
+        raster_boundary_evidence = {}
+        raster_inside_face_reason = "not_raster_source_page"
         _report("classifying_page_ink", .12)
         # Preflight source hygiene is not a physical tracing stage:
         # remove only source-proven non-wall vector glyphs and green ink,
@@ -286,6 +298,13 @@ def source_native_trace_preview(
                 page,source_page_index=page_index,
                 source_raster_xrefs=source_modality.raster_unique_xrefs,
             )
+            if viewport_pdf_pts is None:
+                raster_inside_face, raster_inside_face_reason = trace_source_raster_inside_face_candidate(
+                    page, source_raster_xrefs=source_modality.raster_unique_xrefs,
+                    boundary_evidence=raster_boundary_evidence,
+                )
+            else:
+                raster_inside_face_reason = "raster_perimeter_explicit_viewport_not_supported"
             # Preserve every native path offset, but mask ALL native-vector
             # wall candidates for this image-backed plan page.
             blank = {"layer":"","fill":None,"color":None,"items":()}
@@ -393,8 +412,11 @@ def source_native_trace_preview(
             ),
             wall_end_stroke_closures=False,
             viewport_pdf_pts=panes,
-            source_owned_doorway_chords=() if doorway_chords is None else tuple(doorway_chords["chords"]),
+            # copies: the applied notes written into the block below must not change the tracer's inputs between traces
+            source_owned_doorway_chords=() if doorway_chords is None else tuple(dict(c) for c in doorway_chords["chords"]),
         )
+        if piece_cache is not None:
+            tracer_kwargs["piece_cache"] = piece_cache  # both room traces below; keyed by every tracer input
         recorder = None if packet is None else BarrierRecorder()
         result = build_layered_wall_doorway_room_rings(
             wall_drawings, source_native_cs_jamb_closure=False, source_native_internal_swing_closure=False, **tracer_kwargs,
@@ -423,10 +445,16 @@ def source_native_trace_preview(
                                                       reason="no_traced_walls_on_this_page")
             else:
                 plan = plan_review(packet, recorder)
-                assisted = build_layered_wall_doorway_room_rings(
-                    wall_drawings, source_native_cs_jamb_closure=False, source_native_internal_swing_closure=False,
-                    **tracer_kwargs, barrier_view=plan,
-                )
+                # Annotation-only changes and unbound rejects do not change
+                # the barrier view. Reuse the exact automatic rings instead of
+                # extracting wall/opening geometry a second time.
+                assisted = result
+                if (plan.removed_strips or plan.removed_fills
+                        or plan.removed_closures or plan.extra_rects):
+                    assisted = build_layered_wall_doorway_room_rings(
+                        wall_drawings, source_native_cs_jamb_closure=False, source_native_internal_swing_closure=False,
+                        **tracer_kwargs, barrier_view=plan,
+                    )
                 review_block = build_review_block(
                     packet, plan, source_sha256=sha, page_index=page_index,
                     automatic_rings=result.rings, user_rings=assisted.rings,
@@ -491,6 +519,9 @@ def source_native_trace_preview(
                 fitz.Point(x0,y0),fitz.Point(x1,y1),
                 color=(.88,.07,.55),width=.75,stroke_opacity=.68,
             )
+        if raster_inside_face:
+            points = [fitz.Point(*point) for point in raster_inside_face]
+            canvas.draw_polyline(points + [points[0]], color=(.95,.40,.05), width=2.4, dashes="[5 2] 0")
         # Show an outer boundary ONLY if the source actually traces a joined
         # wall-band perimeter. A boxed drawing/landscape hull is never shown.
         if outer_wall.polygon_pdf_pts:
@@ -634,7 +665,20 @@ def source_native_trace_preview(
             "legacy_envelope_used": False,
             "legacy_fallback_allowed": False,
             "source_modality": source_modality.to_dict(),
-            "raster_source_trace": raster_trace.to_dict(),
+            "raster_source_trace": {
+                **raster_trace.to_dict(),
+                **({"inside_face_candidate": {
+                    "status": "CANDIDATE" if raster_inside_face else "ABSTAINED",
+                    "reason": raster_inside_face_reason,
+                    "polygon_pdf_pts": [list(point) for point in raster_inside_face],
+                    "boundary_source_evidence": ({
+                        **raster_boundary_evidence, "source_sha256": sha,
+                        "source_page_index": page_index,
+                    } if raster_boundary_evidence else None),
+                    "physical_exterior_authenticated": False,
+                    "commercial_publishable": False,
+                }} if source_modality.route == "tiled_raster_underlay" else {}),
+            },
             "source_internal_door_completeness": (
                 internal_door_review.to_dict() if internal_door_review else {
                     "status": "ABSTAINED",

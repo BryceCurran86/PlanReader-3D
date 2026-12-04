@@ -86,6 +86,8 @@ REASON_UNLABELLED_SOURCE_PRIMITIVE_CAP = (
 )
 
 KIND_SWING = "swing_doorway"
+KIND_APERTURE_MEMBER = "aperture_member_closure"
+_APERTURE_WIDEN_BAND_FACTOR = 2.0
 KIND_STROKE = "source_stroke_closure"
 KIND_SLIDING_LEAF = "sliding_leaf_frame_closure"
 
@@ -222,6 +224,17 @@ _ROLE_BLANK = "blank"
 _STRUCTURAL_ROLES = frozenset({_ROLE_WALL_SUPPORT, _ROLE_OPAQUE_FILL})
 
 
+def _explicit_equipment_layer(row: Mapping[str, Any]) -> bool:
+    """Exclude explicitly named furniture/equipment artwork, not anonymous ink."""
+    import re
+
+    layer = row.get("layer")
+    if not isinstance(layer, str) or is_explicit_wall_layer_name(layer):
+        return False
+    tokens = set(re.findall(r"[a-z0-9]+", layer.lower()))
+    return bool(tokens & {"equipment", "furniture", "furnishings", "furn", "eqpm"})
+
+
 def _source_wall_ink_role(row: Any) -> str:
     """The one decision of how a source row is used by the wall-ink selector.
 
@@ -236,6 +249,8 @@ def _source_wall_ink_role(row: Any) -> str:
     fill, stroke = row.get("fill"), row.get("color")
     if _owner_excluded_green_ink(fill) or _owner_excluded_green_ink(stroke):
         return _ROLE_GREEN
+    if _explicit_equipment_layer(row):
+        return _ROLE_BLANK
     if _is_source_wall_support_row(row):
         return _ROLE_WALL_SUPPORT
     if row.get("fill") is not None and _opaque(row):
@@ -333,6 +348,9 @@ def _rect_of_closed_line_path(items: Sequence[Sequence[Any]]) -> Optional[tuple[
         (ax, ay), (bx, by) = _xy(it[1]), _xy(it[2])
         if not ((_close(ax, bx, 1e-3) and not _close(ay, by, 1e-3)) or (_close(ay, by, 1e-3) and not _close(ax, bx, 1e-3))):
             return None
+    polygon = _polygon_of_closed_line_path(items)
+    if polygon is None or len(polygon.exterior.coords) != 5:
+        return None
     return xs[0], ys[0], xs[1], ys[1]
 
 
@@ -420,6 +438,9 @@ class LayeredRoomRingRecord:
     physical_room_identity_issued: bool = False
     metric_area_issued: bool = False
     floor_finish_issued: bool = False
+    # Preserve the native free-space topology; interior wall islands are
+    # exclusions, not partitions or additional room owners.
+    interior_hole_rings_pdf_pts: tuple[tuple[tuple[float, float], ...], ...] = ()
     _seal: object = None
 
     def __post_init__(self) -> None:
@@ -486,10 +507,13 @@ def _polygon_of_closed_line_path(items: Sequence[Sequence[Any]]) -> Optional[Pol
         return None
     pts = [_xy(items[0][1])]
     for it in items:
+        start = _xy(it[1])
+        if not (_close(start[0], pts[-1][0], 1e-3) and _close(start[1], pts[-1][1], 1e-3)):
+            return None
         end = _xy(it[2])
-        if _close(end[0], pts[0][0], 1e-3) and _close(end[1], pts[0][1], 1e-3):
-            break
         pts.append(end)
+    if _close(pts[-1][0], pts[0][0], 1e-3) and _close(pts[-1][1], pts[0][1], 1e-3):
+        pts.pop()
     if len(pts) < 3 or not all(math.isfinite(v) for p in pts for v in p):
         return None
     polygon = Polygon(pts)
@@ -601,10 +625,17 @@ def _collect_dark_painted_source_wall_strips(
             continue
         if not math.isfinite(fill_opacity) or fill_opacity < 0.995:
             continue
-        for item in row.get("items", ()):
+        items = row.get("items", ())
+        rectangles = []
+        for item in items:
             bounds = _rect_of_item(item)
-            if bounds is None:
-                continue
+            if bounds is not None:
+                rectangles.append(bounds)
+        if not rectangles:
+            polygon = _polygon_of_closed_line_path(items)
+            if polygon is not None and polygon.equals(box(*polygon.bounds)):
+                rectangles.append(polygon.bounds)
+        for bounds in rectangles:
             x0, y0, x1, y1 = bounds
             if not all(math.isfinite(v) for v in bounds):
                 continue
@@ -1383,6 +1414,158 @@ def _place_swings(arcs: Sequence[dict], gaps: Sequence[_Gap]) -> tuple[dict[int,
     return unique, unplaced, ambiguous
 
 
+def _row_viewport_scope(row: Any) -> str:
+    if not isinstance(row, Mapping):
+        return ""
+    return str(row.get("viewport_id") or row.get("source_viewport_id") or "").strip()
+
+
+def _row_explicit_wall_layer(row: Any) -> str:
+    if not isinstance(row, Mapping):
+        return ""
+    layer = str(row.get("layer") or "").strip()
+    return layer if is_explicit_wall_layer_name(layer) else ""
+
+
+def _strip_compatible_provenance(
+    first: _Strip,
+    second: _Strip,
+    drawings: Sequence[Mapping[str, Any] | None] | None,
+) -> bool:
+    """Two host wall strips belong to one source wall only when their declared viewport and explicit wall layer do not conflict."""
+    if drawings is None:
+        return True
+    viewports: set[str] = set()
+    layers: set[str] = set()
+    for strip in (first, second):
+        for index in strip.native_path_indices():
+            if type(index) is not int or not (0 <= index < len(drawings)):
+                continue
+            row = drawings[index]
+            vp = _row_viewport_scope(row)
+            if vp:
+                viewports.add(vp)
+            layer = _row_explicit_wall_layer(row)
+            if layer:
+                layers.add(layer.casefold())
+    return len(viewports) <= 1 and len(layers) <= 1
+
+
+def _same_orientation_host_strips(
+    gap: _Gap,
+    wall_strips: Sequence[_Strip],
+) -> tuple[_Strip, ...]:
+    """Same-orientation wall strips that actually own ``gap``'s band and abut its ends.
+
+    Unlike ``gap.left_path_indices`` / ``right_path_indices`` (which collect all wall ink touching
+    the gap endpoints, including perpendicular cross-walls and unrelated overlapping bands), this
+    selects only the strips whose own band defines ``gap`` (or, for synthetic swing-leaf / jamb-pair
+    seeds whose band comes from the aperture union, same-orientation strips contained in or matching
+    ``gap.band`` at the gap ends).
+    """
+    found: list[_Strip] = []
+    seen: set[int] = set()
+    synthetic = not (gap.left_path_indices or gap.right_path_indices)
+    for strip in wall_strips:
+        if strip.horizontal != gap.horizontal:
+            continue
+        s_lo, s_hi = (strip.x0, strip.x1) if gap.horizontal else (strip.y0, strip.y1)
+        s_b0, s_b1 = (strip.y0, strip.y1) if gap.horizontal else (strip.x0, strip.x1)
+        touches_end = _close(s_hi, gap.lo) or _close(s_lo, gap.hi)
+        if not touches_end:
+            continue
+        if synthetic:
+            # Synthetic swing-leaf / jamb-pair gaps span the wall band at the opening:
+            # accept host strips overlapping the seed band at the opening end.
+            band_ok = min(s_b1, gap.band[1]) - max(s_b0, gap.band[0]) > NOISE_PT
+        else:
+            # Run-derived gaps belong strictly to strips of their own wall-run band.
+            band_ok = _close(s_b0, gap.band[0]) and _close(s_b1, gap.band[1])
+        if band_ok and id(strip) not in seen:
+            seen.add(id(strip))
+            found.append(strip)
+    return tuple(found)
+
+
+def _hosts_share_same_aperture_wall(
+    gap_hosts: Sequence[_Strip],
+    seed_hosts: Sequence[_Strip],
+    *,
+    horizontal: bool,
+    drawings: Sequence[Mapping[str, Any] | None] | None,
+) -> bool:
+    """Prove that ``gap`` and the closed ``seed`` are hosted by one and the same source wall.
+
+    Independent adjacent or parallel walls that merely share a perpendicular cross-wall, overlap
+    in band projection without sharing a wall body, or declare different viewports/explicit wall
+    layers never pass.
+    """
+    if not gap_hosts or not seed_hosts:
+        return False
+    for gs in gap_hosts:
+        g_ids = set(gs.native_path_indices())
+        for ss in seed_hosts:
+            if not _strip_compatible_provenance(gs, ss, drawings):
+                continue
+            if g_ids & set(ss.native_path_indices()):
+                return True
+            if horizontal:
+                along = min(gs.x1, ss.x1) - max(gs.x0, ss.x0)
+                across = min(gs.y1, ss.y1) - max(gs.y0, ss.y0)
+            else:
+                along = min(gs.y1, ss.y1) - max(gs.y0, ss.y0)
+                across = min(gs.x1, ss.x1) - max(gs.x0, ss.x0)
+            if along >= _STROKE_PAIR_THICK_MIN and across >= -NOISE_PT:
+                return True
+    return False
+
+
+def _aperture_complete_evidence(
+    gap: _Gap,
+    seeds: Sequence[tuple[_Gap, LayeredDoorwayClosure]],
+    *,
+    wall_strips: Sequence[_Strip] | None = None,
+    drawings: Sequence[Mapping[str, Any] | None] | None = None,
+) -> tuple[int, ...] | None:
+    """The native paths of every evidence-closed gap of this gap's own aperture, sorted and merged, else None.
+
+    An aperture is one physical opening that several raw gaps describe at once (a wall's body band and its face lines): same orientation,
+    band and interval both overlapping by more than representation noise, and — when wall strips are provided — hosted by one and the
+    same source wall (same-orientation host strip overlap or shared native wall path, with compatible viewport and explicit wall layer).
+    A closed ``seed`` qualifies only when the gap is no thicker than the seed's band (it is a face or body line of the same wall, never a
+    thicker structure) and lies within the seed's interval widened at each end by ``_APERTURE_WIDEN_BAND_FACTOR`` of the seed's band
+    thickness. Every qualifying seed is kept; none is chosen over another.
+    """
+    natives: set[int] = set()
+    thickness = gap.band[1] - gap.band[0]
+    gap_hosts: tuple[_Strip, ...] = ()
+    if wall_strips is not None:
+        gap_hosts = _same_orientation_host_strips(gap, wall_strips)
+        if not gap_hosts:
+            return None
+    for closed, closure in seeds:
+        if closed.horizontal != gap.horizontal:
+            continue
+        seed_thickness = closed.band[1] - closed.band[0]
+        if thickness > seed_thickness + NOISE_PT:
+            continue
+        if min(closed.band[1], gap.band[1]) - max(closed.band[0], gap.band[0]) <= NOISE_PT:
+            continue
+        if min(closed.hi, gap.hi) - max(closed.lo, gap.lo) <= NOISE_PT:
+            continue
+        reach = _APERTURE_WIDEN_BAND_FACTOR * seed_thickness
+        if gap.lo < closed.lo - reach - NOISE_PT or gap.hi > closed.hi + reach + NOISE_PT:
+            continue
+        if wall_strips is not None:
+            seed_hosts = _same_orientation_host_strips(closed, wall_strips)
+            if not _hosts_share_same_aperture_wall(
+                gap_hosts, seed_hosts, horizontal=gap.horizontal, drawings=drawings,
+            ):
+                continue
+        natives.update(closure.native_path_indices)
+    return tuple(sorted(natives)) if natives else None
+
+
 def _lining_face_wall_strips(
     drawings: Sequence[Mapping[str, Any]],
     gaps: Sequence[_Gap],
@@ -1481,15 +1664,15 @@ def _jamb_cap_closed(
     station_tol = max(_STROKE_PAIR_FACE_PT, thickness)
     max_cap_extent = max(_WALL_END_SUPPORT_SPAN, thickness + 2.0 * _STROKE_PAIR_FACE_PT)
 
-    def caps(station: float) -> list[int]:
-        # (index, along_lo, along_hi, perp_station)
-        pieces: list[tuple[int, float, float, float]] = []
+    def caps(station: float) -> Optional[tuple[float, set[tuple[int, int]]]]:
+        # ((native path, primitive), along_lo, along_hi, perp_station)
+        pieces: list[tuple[tuple[int, int], float, float, float]] = []
         for index, row in _source_rows(drawings, all_ink=all_ink):
             if row.get("fill") is not None or not _visible_source_stroke_paint(row):
                 continue
             if wall_depth is not None and _source_wall_ink_role(row) != _ROLE_WALL_SUPPORT:
                 continue
-            for item in row.get("items", ()):
+            for item_index, item in enumerate(row.get("items", ())):
                 if item[0] != "l":
                     continue
                 (ax, ay), (bx, by) = _xy(item[1]), _xy(item[2])
@@ -1515,14 +1698,14 @@ def _jamb_cap_closed(
                 # Keep pieces that overlap the host band; union may finish coverage.
                 if hi < gap.band[0] - _STROKE_PAIR_FACE_PT or lo > gap.band[1] + _STROKE_PAIR_FACE_PT:
                     continue
-                pieces.append((index, lo, hi, perp))
+                pieces.append(((index, item_index), lo, hi, perp))
         if not pieces:
-            return []
+            return None
         # Inset jambs and face-end returns can both sit inside station_tol.
         # Cluster by perpendicular station first so a through-jamb is not
         # merged with unrelated face returns at the run end.
         pieces.sort(key=lambda item: (item[3], item[1], item[2], item[0]))
-        station_groups: list[list[tuple[int, float, float]]] = []
+        station_groups: list[list[tuple[tuple[int, int], float, float]]] = []
         group_perp: list[float] = []
         for index, lo, hi, perp in pieces:
             if group_perp and abs(perp - group_perp[-1]) <= _STROKE_PAIR_CLUSTER_PT:
@@ -1535,10 +1718,10 @@ def _jamb_cap_closed(
         # track/hardware notch inside the host band. Merge within one station
         # cluster so the union can still cover the wall thickness.
         merge_tol = _STROKE_PAIR_CLUSTER_PT * 2.0
-        covering: list[tuple[float, set[int]]] = []
+        covering: list[tuple[float, set[tuple[int, int]]]] = []
         for group_index, group in enumerate(station_groups):
             group = sorted(group, key=lambda item: (item[1], item[2], item[0]))
-            components: list[tuple[float, float, set[int]]] = []
+            components: list[tuple[float, float, set[tuple[int, int]]]] = []
             for index, lo, hi in group:
                 if components and lo <= components[-1][1] + merge_tol:
                     prev_lo, prev_hi, prev_used = components[-1]
@@ -1549,11 +1732,11 @@ def _jamb_cap_closed(
                 if (
                     lo - _STROKE_PAIR_FACE_PT <= gap.band[0]
                     and hi + _STROKE_PAIR_FACE_PT >= gap.band[1]
-                    and 1 <= len(used) <= 2
+                    and 1 <= len({path_index for path_index, _ in used}) <= 2
                 ):
                     covering.append((group_perp[group_index], used))
         if not covering:
-            return []
+            return None
         # Prefer the covering cluster nearest the geometric gap end. A second
         # through-jamb only a face away (common CAD double-line) abstains when
         # equally near; an inset return farther away loses to the end station.
@@ -1562,15 +1745,19 @@ def _jamb_cap_closed(
         if len(covering) > 1:
             second_perp, _second_used = covering[1]
             if abs(abs(second_perp - station) - abs(best_perp - station)) <= _STROKE_PAIR_FACE_PT:
-                return []
-        return sorted(best_used)
+                return None
+        return best_perp, best_used
 
     low, high = caps(gap.lo), caps(gap.hi)
-    if not (1 <= len(low) <= 2 and 1 <= len(high) <= 2):
+    if low is None or high is None:
         return None
-    if set(low) & set(high):
+    low_station, low_used = low
+    high_station, high_used = high
+    # Distinct physical jamb primitives, even when a CAD exporter batches
+    # both into one native path. Never reuse a primitive or station.
+    if high_station - low_station <= _STROKE_PAIR_CLUSTER_PT or low_used & high_used:
         return None
-    return tuple(sorted(set(low) | set(high)))
+    return tuple(sorted({path_index for path_index, _ in low_used | high_used}))
 
 
 def _swing_leaf_span(arc: Mapping[str, Any]) -> Optional[tuple[bool, float, float, float]]:
@@ -2382,6 +2569,8 @@ def build_layered_wall_doorway_room_rings(
     jamb_caps_must_be_wall_ends: bool = False,
     wall_end_stroke_closures: bool = False,
     source_heavy_stroke_wall_bands: bool = False,
+    wall_mounted_symbol_exclusion: bool = False,
+    aperture_complete_closures: bool = False,
 ) -> LayeredRoomRingResult:
     """Rings enclosed by wall ink plus source-attested doorway closures. Never mutates ``drawings``.
 
@@ -2401,6 +2590,12 @@ def build_layered_wall_doorway_room_rings(
     (≥80 pt) medium-width (0.45–1.2) black face. It is not a pair, not a raster
     hull, and not a billed wall.
     """
+    if type(aperture_complete_closures) is not bool:
+        raise ValueError("aperture_complete_closures must be an explicit boolean")
+    if type(wall_mounted_symbol_exclusion) is not bool:
+        raise ValueError("wall_mounted_symbol_exclusion must be an explicit boolean")
+    if wall_mounted_symbol_exclusion and not dark_painted_wall_source:
+        raise ValueError("wall_mounted_symbol_exclusion requires dark_painted_wall_source")
     if type(sliding_leaf_frame_closure) is not bool:
         raise ValueError("sliding_leaf_frame_closure must be an explicit boolean")
     if type(dark_painted_wall_source) is not bool:
@@ -2445,6 +2640,9 @@ def build_layered_wall_doorway_room_rings(
                 (REASON_UNLABELLED_SOURCE_PRIMITIVE_CAP,),
                 (), (), 0, 0, 0, 0, 0, 0,
             )
+    if wall_mounted_symbol_exclusion:
+        from pb_wall_mounted_symbol_ink_shadow import without_wall_mounted_diagonal_boxes
+        drawings = without_wall_mounted_diagonal_boxes(drawings)
     strips, other_fills = _collect_strips(drawings)
     merged_face_strips: list[_Strip] = []
     segmented_witnesses: tuple[Mapping[str, Any], ...] = ()
@@ -2557,6 +2755,7 @@ def build_layered_wall_doorway_room_rings(
     closures: list[LayeredDoorwayClosure] = []
     closed_gaps: list[_Gap] = []
     unresolved: list[_Gap] = []
+    competing_gap_ids: set[int] = set()
     closure_rects: list[tuple[str, Polygon]] = []
     sliding_by_gap: dict[int, tuple[int, ...]] = {}
     if sliding_leaf_frame_closure:
@@ -2619,6 +2818,7 @@ def build_layered_wall_doorway_room_rings(
             stroke = jamb_by_id.get(id(gap))
         sliding = sliding_by_gap.get(gap_index)
         if sliding is not None and (swing is not None or stroke is not None):
+            competing_gap_ids.add(id(gap))
             unresolved.append(gap)  # competing doorway evidence in one interruption: neither is chosen
             continue
         if swing is None and stroke is None and sliding is None:
@@ -2659,6 +2859,13 @@ def build_layered_wall_doorway_room_rings(
             sibling_native = tuple(closure.native_path_indices)
             sibling_kind = closure.kind
             break
+        if aperture_complete_closures and id(gap) in competing_gap_ids:
+            still_unresolved.append(gap)
+            continue
+        if sibling_native is None and aperture_complete_closures:
+            inherited = _aperture_complete_evidence(gap, seed_faces, wall_strips=strips, drawings=drawings)
+            if inherited is not None:
+                sibling_kind, sibling_native = KIND_APERTURE_MEMBER, inherited
         if sibling_native is None:
             still_unresolved.append(gap)
             continue
@@ -2757,7 +2964,10 @@ def build_layered_wall_doorway_room_rings(
             bbox_pdf_pts=(round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)),
             wall_edge_count=wall_edges, closure_edge_count=closure_edges,
             bounding_closure_ids=tuple(sorted(bounding_closures)), bounding_wall_path_indices=wall_paths,
-            status=status, reason_codes=tuple(reasons), edge_owner_ids=tuple(edge_owners), _seal=_RECORD_SEAL,
+            status=status, reason_codes=tuple(reasons), edge_owner_ids=tuple(edge_owners),
+            interior_hole_rings_pdf_pts=tuple(
+                tuple((float(x),float(y)) for x,y in list(hole.coords)[:-1])
+                for hole in part.interiors), _seal=_RECORD_SEAL,
         ))
     rings.sort(key=lambda r: r.record_id)
     closures.sort(key=lambda c: c.closure_id)
@@ -2796,6 +3006,8 @@ def build_from_pdf_bytes(
     jamb_caps_must_be_wall_ends: bool = False,
     wall_end_stroke_closures: bool = False,
     source_heavy_stroke_wall_bands: bool = False,
+    wall_mounted_symbol_exclusion: bool = False,
+    aperture_complete_closures: bool = False,
 ) -> LayeredRoomRingResult:
     """Convenience: verify the declared digest against the bytes, then read the page's native drawings."""
     if hashlib.sha256(source_bytes).hexdigest() != source_sha256:
@@ -2815,10 +3027,13 @@ def build_from_pdf_bytes(
         jamb_caps_must_be_wall_ends=jamb_caps_must_be_wall_ends,
         wall_end_stroke_closures=wall_end_stroke_closures,
         source_heavy_stroke_wall_bands=source_heavy_stroke_wall_bands,
+        wall_mounted_symbol_exclusion=wall_mounted_symbol_exclusion,
+        aperture_complete_closures=aperture_complete_closures,
     )
 
 
 __all__ = [
+    "KIND_APERTURE_MEMBER",
     "KIND_STROKE",
     "KIND_SLIDING_LEAF",
     "KIND_SWING",

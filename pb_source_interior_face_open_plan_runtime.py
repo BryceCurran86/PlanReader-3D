@@ -138,14 +138,22 @@ def discover_room_labels_from_words(
     return tuple(candidates)
 
 
-def _open_section_labels_present(
-    source_words: Sequence[Any],
-    *,
-    candidates: Sequence[str] = ("LIVING", "KITCHEN"),
-) -> tuple[str, ...]:
-    """Keep open-plan pair only when those exact words appear on the page."""
-    uppers = {w[0].upper() for w in _word_tokens(source_words)}
-    return tuple(c for c in candidates if c in uppers)
+def _open_section_labels_present(source_words: Sequence[Any]) -> tuple[str, ...]:
+    """Discover complete native text lines, never a fixed named room pair."""
+    from collections import defaultdict, Counter
+    groups = defaultdict(list)
+    for row in source_words:
+        if isinstance(row, (tuple, list)) and len(row) >= 8:
+            groups[row[5], row[6]].append(row)
+    names = []
+    for group in groups.values():
+        group.sort(key=lambda row: row[7])
+        tokens = tuple(str(row[4]).strip().upper() for row in group)
+        if (1 <= len(tokens) <= 4 and _TOKEN_RE.fullmatch(tokens[0])
+                and all(_SUFFIX_RE.fullmatch(t) and t not in _NOISE_TOKENS for t in tokens)):
+            names.append(" ".join(tokens))
+    counts = Counter(names)
+    return tuple(name for name in counts if counts[name] == 1)
 
 
 def _opening_rows_from_drawings(
@@ -210,7 +218,7 @@ def run_interior_face_open_plan_runtime_stage(
         }
 
     open_labels = _open_section_labels_present(source_words)
-    if not open_labels:
+    if len(open_labels) < 2:
         open_plan = {
             "status": "ABSTAINED",
             "reason": "open_plan_section_labels_absent_on_page",
@@ -229,6 +237,7 @@ def run_interior_face_open_plan_runtime_stage(
                 source_sha256=str(source_sha256 or ("0" * 64)),
                 page_index=int(page_index),
                 open_section_labels=open_labels,
+                native_words=source_words,
             )
             open_plan = audit.to_dict()
         except Exception as exc:

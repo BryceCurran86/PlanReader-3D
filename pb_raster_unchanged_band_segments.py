@@ -57,6 +57,38 @@ def _closed_source_boxes(primitives):
     return tuple(sorted(boxes))
 
 
+from collections import OrderedDict
+import hashlib
+import threading
+
+_DECODED_PNG_BGR_CACHE_MAX = 4
+_DECODED_PNG_BGR_CACHE: "OrderedDict[str, np.ndarray]" = OrderedDict()
+_DECODED_PNG_BGR_CACHE_LOCK = threading.Lock()
+
+
+def _decode_png_bgr_cached(png: bytes) -> np.ndarray | None:
+    """Decode immutable PNG bytes to a read-only BGR ndarray with bounded SHA-256 LRU reuse."""
+    if not isinstance(png, (bytes, bytearray, memoryview)):
+        return None
+    raw = bytes(png) if not isinstance(png, bytes) else png
+    key = hashlib.sha256(raw).hexdigest()
+    with _DECODED_PNG_BGR_CACHE_LOCK:
+        cached = _DECODED_PNG_BGR_CACHE.get(key)
+        if cached is not None:
+            _DECODED_PNG_BGR_CACHE.move_to_end(key)
+            return cached
+    decoded = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    if decoded is None:
+        return None
+    decoded.flags.writeable = False
+    with _DECODED_PNG_BGR_CACHE_LOCK:
+        _DECODED_PNG_BGR_CACHE[key] = decoded
+        _DECODED_PNG_BGR_CACHE.move_to_end(key)
+        while len(_DECODED_PNG_BGR_CACHE) > _DECODED_PNG_BGR_CACHE_MAX:
+            _DECODED_PNG_BGR_CACHE.popitem(last=False)
+    return decoded
+
+
 def detect_unchanged_terminal_band_segments(
     image_png: bytes, full_png: bytes, *, dpi: int,
     registration_scale: tuple[float, float] = (1.0, 1.0),
@@ -73,8 +105,7 @@ def detect_unchanged_terminal_band_segments(
         raise ValueError("positive integer DPI required")
     if type(shadow_inclusive_source_cells) is not bool:
         raise ValueError("shadow source-cell mode must be bool")
-    image, full = (cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
-                   for png in (image_png, full_png))
+    image, full = _decode_png_bgr_cached(image_png), _decode_png_bgr_cached(full_png)
     if image is None or full is None or image.shape != full.shape:
         raise ValueError("matched source render extents required")
     primitives = detect_raster_opening_source_primitives(
@@ -148,8 +179,7 @@ def detect_original_one_ended_ink_band_segments(
         raise ValueError("positive original-source integer DPI required")
     if not isinstance(source_closed_flank_boxes, (list, tuple)):
         raise ValueError("source-closed flank inventory required")
-    image, full = (cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
-                   for png in (image_png, full_png))
+    image, full = _decode_png_bgr_cached(image_png), _decode_png_bgr_cached(full_png)
     if image is None or full is None or image.shape != full.shape:
         raise ValueError("identical native-frame source renders required")
     found = set()
@@ -226,18 +256,21 @@ ORIGINAL_G17_JAMB_PARTIAL_DETECTOR_VERSION = "original_g17_jamb_partial_paint_v1
 # original nomination must not reindex the historical family.
 ORIGINAL_G17_EXACT_ONE_END_IDENTITY_VERSION = "original_g17_exact_one_end_paint_v1"
 ORIGINAL_G17_EXACT_PARTIAL_IDENTITY_VERSION = "original_g17_exact_jamb_partial_paint_v1"
+ORIGINAL_G17_CORE_STRIP_IDENTITY_VERSION = "original_g17_exact_jamb_core_strip_v1"
 OPENING_LOCAL_SOURCE_IDENTITY_VERSIONS = frozenset((
     UNCHANGED_BAND_IDENTITY_VERSION,
     ORIGINAL_G17_ONE_END_SOURCE_IDENTITY_VERSION,
     ORIGINAL_G17_JAMB_PARTIAL_IDENTITY_VERSION,
     ORIGINAL_G17_EXACT_ONE_END_IDENTITY_VERSION,
     ORIGINAL_G17_EXACT_PARTIAL_IDENTITY_VERSION,
+    ORIGINAL_G17_CORE_STRIP_IDENTITY_VERSION,
 ))
 
 
 def detect_original_jamb_anchored_ink_segments(
     image_png: bytes, full_png: bytes, *, dpi: int,
     original_source_jambs,
+    core_strip_recovery_only: bool = False,
 ) -> tuple[UnchangedRasterBandSegment, ...]:
     """Observe only an uninterrupted painted run touching a SOURCE-OWNED jamb.
 
@@ -249,10 +282,11 @@ def detect_original_jamb_anchored_ink_segments(
     """
     if type(dpi) is not int or dpi <= 0:
         raise ValueError("positive integer original source DPI required")
+    if type(core_strip_recovery_only) is not bool:
+        raise TypeError("core strip recovery must be explicit bool")
     if not isinstance(original_source_jambs, (tuple, list)):
         raise ValueError("source-issued jamb inventory required")
-    source, full = (cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
-                    for png in (image_png, full_png))
+    source, full = _decode_png_bgr_cached(image_png), _decode_png_bgr_cached(full_png)
     if source is None or full is None or source.shape != full.shape:
         raise ValueError("different source and full render frames")
     emitted = set()
@@ -318,7 +352,48 @@ def detect_original_jamb_anchored_ink_segments(
             if not bool(eligible[i]):
                 break
             painted+=1
-        if painted*72.0/dpi<_MIN_LINE_LENGTH_PT:
+        if core_strip_recovery_only:
+            # An existing full-core run always retains its original identity.
+            # A separate source-only strip may rescue a damaged edge, but
+            # cannot bridge missing/changed centre paint or assert full width.
+            if painted*72.0/dpi >= _MIN_LINE_LENGTH_PT:
+                continue
+            from pb_raster_opening_source_primitives import POCHE_MIN_PT
+            stations = a.transpose(1,0,2) if axis=="horizontal" else a
+            rendered = b.transpose(1,0,2) if axis=="horizontal" else b
+            high_rgb, low_rgb = stations.max(axis=2), stations.min(axis=2)
+            intact = ((high_rgb <= 150) & ((high_rgb-low_rgb) <= 22)
+                      & np.all(stations==rendered,axis=2))
+            # Never use the antialiased outside edge. Retain the unique
+            # continuous strip containing BOTH original centre cells, common
+            # to every station since the authenticated jamb cap.
+            cross_count = stations.shape[1]
+            centre_lo, centre_hi = (cross_count-1)//2, cross_count//2
+            left, right = 1, cross_count-2
+            min_width = max(2, math.ceil(POCHE_MIN_PT*dpi/72.0))
+            painted = 0
+            for station in order:
+                row = intact[station]
+                if not bool(np.all(row[centre_lo:centre_hi+1])):
+                    break
+                l,r=centre_lo,centre_hi
+                while l>left and row[l-1]:
+                    l-=1
+                while r<right and row[r+1]:
+                    r+=1
+                if r-l+1 < min_width:
+                    break
+                left,right=l,r
+                painted+=1
+            # Use actual centre-to-centre span (the downstream W2 minimum).
+            # No half-cell extension, gap fill or width interpolation.
+            if (painted-1)*72.0/dpi < _MIN_LINE_LENGTH_PT:
+                continue
+            if axis=="horizontal":
+                y0,y1=y0+left,y0+right
+            else:
+                x0,x1=x0+left,x0+right
+        elif painted*72.0/dpi<_MIN_LINE_LENGTH_PT:
             continue
         first = count-painted if at_high else 0
         last = count-1 if at_high else painted-1
@@ -383,3 +458,139 @@ def band_segment_exactly_observed(segment, ordinary_segments, *, dpi: int, ordin
     return any(old.orientation == segment.orientation
                and tuple(old.geometry_pt) == tuple(segment.geometry_pt)
                for old in ordinary_segments)
+
+
+@dataclass(frozen=True, order=True)
+class RasterFinishedFacePairCandidate:
+    """Two observed, parallel raster paint boundaries, never a wall or room seal.
+
+    Bounds are half-open pixel CELL bounds. No end cap, room, structural role,
+    physical identity or finish extent is inferred from the end of a run.
+    """
+    orientation: str
+    pixel_cell_bounds: tuple[int, int, int, int]
+    face_segments_pdf_pts: tuple[tuple[float, float, float, float], ...]
+    commercial_quantity_authority: bool = False
+
+
+def detect_unchanged_raster_finished_face_pairs(
+    image_png: bytes, full_png: bytes, *, dpi: int,
+) -> tuple[RasterFinishedFacePairCandidate, ...]:
+    """Recover parallel native paint faces even when junctions lack end caps.
+
+    Unlike the terminal-band detector, this emits only the two observed sides.
+    Every slice is solid neutral dark original paint with unchanged RGB and
+    unchanged light pixels on both sides. A changed pixel, edge of the render,
+    or altered cross-section splits a run. Nothing bridges missing paint.
+    """
+    from pb_raster_opening_source_primitives import (
+        POCHE_MIN_PT, BAND_MAX_THICKNESS_PT, MAX_PRIMITIVES,
+    )
+    if type(dpi) is not int or dpi <= 0:
+        raise ValueError("positive original-source integer DPI required")
+    image, full = _decode_png_bgr_cached(image_png), _decode_png_bgr_cached(full_png)
+    if image is None or full is None or image.shape != full.shape:
+        raise ValueError("matched original raster render extents required")
+    # Bound memory and work before allocating the per-pixel witness masks.
+    if image.shape[0] * image.shape[1] > 25_000_000:
+        raise ValueError("raster face-pair pixel safety bound exceeded")
+    high = image.max(axis=2)
+    low = image.min(axis=2)
+    dark = (high <= 125) & ((high - low) <= 20)
+    light = low >= 200
+    unchanged = np.all(image == full, axis=2)
+    min_thick = max(2, round(POCHE_MIN_PT * dpi / 72))
+    max_thick = round(BAND_MAX_THICKNESS_PT * dpi / 72)
+    min_span = max(2, math.ceil(_MIN_LINE_LENGTH_PT * dpi / 72))
+    scale = 72.0 / dpi
+    result = set()
+    for axis, mask, clear, equal in (
+        ("horizontal", dark.T, light.T, unchanged.T),
+        ("vertical", dark, light, unchanged),
+    ):
+        active = {}
+        def emit(bounds, first, stop):
+            low_edge, high_edge = bounds
+            if stop - first < max(min_span, 2 * (high_edge - low_edge)):
+                return
+            if axis == "horizontal":
+                box = (first, low_edge, stop, high_edge)
+                edges = ((first, low_edge, stop, low_edge),
+                         (first, high_edge, stop, high_edge))
+            else:
+                box = (low_edge, first, high_edge, stop)
+                edges = ((low_edge, first, low_edge, stop),
+                         (high_edge, first, high_edge, stop))
+            result.add(RasterFinishedFacePairCandidate(
+                axis, box, tuple(tuple(round(v * scale, 6) for v in e) for e in edges),
+            ))
+            if len(result) > MAX_PRIMITIVES // 2:
+                raise ValueError("raster face-pair primitive safety bound exceeded")
+        for station, profile in enumerate(mask):
+            # Dark runs are determined before applying the overlay check. An
+            # occluded core must not be reinterpreted as a thinner new band.
+            transitions = np.flatnonzero(np.diff(profile, prepend=False, append=False))
+            current = set()
+            for lo, hi in zip(transitions[::2], transitions[1::2]):
+                lo, hi = int(lo), int(hi)
+                if not (min_thick <= hi - lo <= max_thick and lo > 0 and hi < len(profile)):
+                    continue
+                if not (clear[station, lo-1] and clear[station, hi]):
+                    continue
+                if not bool(np.all(equal[station, lo-1:hi+1])):
+                    continue
+                current.add((lo, hi))
+            for bounds in active.keys() - current:
+                emit(bounds, active[bounds], station)
+            active = {bounds: active.get(bounds, station) for bounds in current}
+        for bounds, first in active.items():
+            emit(bounds, first, len(mask))
+    return tuple(sorted(result))
+
+
+
+def cross_render_lines_share_exact_painted_span(
+    fine_line, coarse_line, image_png, full_png, *, dpi, ordinary_dpi,
+) -> bool:
+    """Both complete source centre spans must occupy one uninterrupted paint strip.
+
+    This is a pixel witness, not a wall equivalence decision. Endpoints must
+    agree within the combined half-cell sampling uncertainty; no snap,
+    extension, missing pixel, coloured ink or native overlay is accepted.
+    """
+    if (type(dpi) is not int or type(ordinary_dpi) is not int
+            or dpi <= ordinary_dpi or ordinary_dpi <= 0):
+        return False
+    def axis_line(values):
+        if (not isinstance(values,(tuple,list)) or len(values)!=4
+                or any(type(v) not in (int,float) or not math.isfinite(v) for v in values)):
+            return None
+        x0,y0,x1,y1=values
+        if y0==y1 and x0!=x1:
+            return (0,min(x0,x1),max(x0,x1),y0)
+        if x0==x1 and y0!=y1:
+            return (1,min(y0,y1),max(y0,y1),x0)
+        return None
+    a,b=axis_line(fine_line),axis_line(coarse_line)
+    if a is None or b is None or a[0]!=b[0]:
+        return False
+    # The transverse offset is authenticated by common paint, not distance.
+    # Longitudinal extent is strictly limited to sampling roundoff.
+    tolerance=36.0/dpi+36.0/ordinary_dpi+1e-6
+    if abs(a[1]-b[1])>tolerance or abs(a[2]-b[2])>tolerance:
+        return False
+    if abs(a[3]-b[3])>72.0/dpi+72.0/ordinary_dpi+1e-6:
+        return False
+    if min(a[2],b[2])-max(a[1],b[1])<_MIN_LINE_LENGTH_PT:
+        return False
+    image,full=_decode_png_bgr_cached(image_png),_decode_png_bgr_cached(full_png)
+    if image is None or full is None or image.shape!=full.shape:
+        return False
+    l,h=round(min(a[1],b[1])*dpi/72.0),round(max(a[2],b[2])*dpi/72.0)
+    c,d=round(min(a[3],b[3])*dpi/72.0),round(max(a[3],b[3])*dpi/72.0)
+    x0,y0,x1,y1=(l,c,h,d) if a[0]==0 else (c,l,d,h)
+    if not (0<=x0<=x1<image.shape[1] and 0<=y0<=y1<image.shape[0]):
+        return False
+    pixels=image[y0:y1+1,x0:x1+1]
+    hi,lo=pixels.max(axis=2),pixels.min(axis=2)
+    return bool(np.all((hi<=150)&((hi-lo)<=22)) and np.array_equal(pixels,full[y0:y1+1,x0:x1+1]))

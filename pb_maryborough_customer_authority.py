@@ -90,6 +90,7 @@ class MaryboroughCustomerResult:
     sealed_run: SealedSourceClosedRun | None = None
     customer_rows: tuple[dict[str, Any], ...] = ()
     identity_map_bindings: tuple[dict[str, Any], ...] = ()
+    section_review: tuple[dict[str, Any], ...] = ()
 
 
 def _blocked(code: str) -> MaryboroughCustomerResult:
@@ -236,6 +237,22 @@ def issue_all_original_maryborough_customer_quantities(
                 or not cr.commercial_projection_allowed
                 or cr.authority_blockers
             ):
+                if is_food_prep:
+                    from pb_source_room_trace_acceptance_runtime import review_original_section_quantity
+                    review = review_original_section_quantity(
+                        document, source_sha256=source_sha, page_id=cr.support_page_id,
+                        room_label=room_label, family="floor", finish_code=cr.material_code)
+                    from pb_source_cross_view_floor_correspondence_shadow import (
+                        recover_label_owned_figured_extent, _extract_segments_from_drawings)
+                    support = document[int(cr.support_page_id)-1]
+                    extent = recover_label_owned_figured_extent(
+                        _extract_segments_from_drawings(support.get_drawings()),
+                        support.get_text("words"), tuple(room_label.upper().split()),
+                        cr.support_dimension_box_pdf_pts, None)
+                    if extent:
+                        review["label_owned_figured_extent"] = extent
+                    return MaryboroughCustomerResult("ABSTAIN",
+                        (MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE,), section_review=(review,))
                 return _blocked(MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE)
 
     except (ValueError, RuntimeError):

@@ -854,3 +854,39 @@ def test_closed_layered_rings_remain_fail_closed_on_commercial_authority():
         assert rec.metric_area_issued is False
         assert rec.physical_room_identity_issued is False
         assert rec.diagnostic_only is True
+
+def test_native_wall_producer_groups_three_sections_through_open_wall_stubs():
+    from pb_source_open_plan_room_ring_shadow import audit_open_plan_room_rings
+    from pb_source_interior_face_open_plan_runtime import run_interior_face_open_plan_runtime_stage
+    walls=room(door=False,extra=strip(32,2,34,30)+strip(65,70,67,98))
+    labels=("SERVICE","COUNTER","SALES")
+    words=tuple((x,40,x+8,46,label,i,0,0)
+        for i,(x,label) in enumerate(zip((10,45,80),labels)))
+    result=build_layered_wall_doorway_room_rings(walls,source_sha256=SHA,page_index=0)
+    audit=audit_open_plan_room_rings(walls,source_sha256=SHA,page_index=0,
+        open_section_labels=labels,native_words=words,ring_result=result)
+    assert len(audit.connected_physical_rooms)==1
+    group=audit.connected_physical_rooms[0]
+    assert set(group["section_labels"])==set(labels)
+    assert group["quantity_owner_count"]==1 and not group["invented_partition"]
+    assert group["source_ring_id"]==result.rings[0].record_id
+    live=run_interior_face_open_plan_runtime_stage(walls,source_words=words,
+        page_index=0,source_sha256=SHA)["open_plan_room_rings"]
+    assert live["connected_physical_rooms"]==list(audit.connected_physical_rooms)
+    # A complete structural wall must stop connectivity.
+    divided=room(door=False,extra=strip(32,2,34,98))
+    other=audit_open_plan_room_rings(divided,source_sha256=SHA,page_index=0,
+        open_section_labels=labels,native_words=words)
+    assert not any(set(g["section_labels"])==set(labels) for g in other.connected_physical_rooms)
+
+def test_unnamed_native_wall_ink_feeds_connected_group_without_supplied_passages():
+    from pb_source_interior_face_open_plan_runtime import run_interior_face_open_plan_runtime_stage
+    walls=room(door=False,extra=strip(32,2,34,30)+strip(65,70,67,98))
+    drawings=[dict(d,layer="",type="f",fill_opacity=1.) for d in walls]
+    names=("SERVICE","COUNTER","SALES")
+    words=tuple((x,40,x+8,46,label,i,0,0)
+        for i,(x,label) in enumerate(zip((10,45,80),names)))
+    out=run_interior_face_open_plan_runtime_stage(drawings,source_words=words,
+        page_index=0,source_sha256=SHA)["open_plan_room_rings"]
+    assert len(out["connected_physical_rooms"])==1
+    assert set(out["connected_physical_rooms"][0]["section_labels"])==set(names)

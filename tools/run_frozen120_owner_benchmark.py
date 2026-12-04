@@ -180,6 +180,10 @@ def _publish_project_evidence(role_dir: Path, sealed_path: Path, customer_path: 
         (role_dir / "ALL_SOURCE_ROLES.sealed.json", sealed_path),
         (role_dir / "ALL_SOURCE_ROLES.customer_rows.json", customer_path),
     )
+    _publish_receipt_pair(copies)
+
+
+def _publish_receipt_pair(copies: tuple[tuple[Path, Path], ...]) -> None:
     staged: list[tuple[Path, Path]] = []
     published: list[tuple[Path, os.stat_result]] = []
     try:
@@ -267,7 +271,9 @@ def _project_role_diagnostics(status: dict) -> dict:
     }
 
 
-def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min: int) -> tuple[dict, dict]:
+def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min: int, *,
+                     viewport_wall_identity_links: bool = False, checkpoint_app_identity: str | None = None,
+                     role_resume_from: tuple[Path, ...] = (), source_role_index: int | None = None) -> tuple[dict, dict]:
     """Run one isolated project; never publish benchmark evidence from a worker."""
     from tools.gpt3_owner_all_source_role_handoff import produce_all_source_roles
 
@@ -281,6 +287,11 @@ def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min
             project_id=project, source_dir=source_dir, output_dir=role_dir,
             timeout_min=timeout_min, record_native_source_input_coverage=True,
             source_native_finish_text_shadow=True, source_role_abstention_receipts=True,
+            **({"checkpoint_app_identity": checkpoint_app_identity,
+                "role_resume_from": tuple(root / "production" / project for root in role_resume_from
+                                          if (root / "production" / project).exists()),
+                "source_role_index": source_role_index} if checkpoint_app_identity is not None else {}),
+            **({"viewport_wall_identity_links": True} if viewport_wall_identity_links else {}),
         )
         outcome = {"project_id": project, "status": status["status"],
                    **_project_role_diagnostics(status)}
@@ -303,22 +314,115 @@ def _produce_project(project: str, source_dir: Path, role_dir: Path, timeout_min
     return outcome, status
 
 
+def _checkpoint_context(app_identity: str, identity_map_dir: Path, projects: tuple[str, ...], viewport_links: bool) -> dict:
+    return {
+        "app_identity": app_identity,
+        "identity_maps": {p: _receipt_digest(identity_map_dir / f"{p}.identity_map.json") for p in projects},
+        "viewport_wall_identity_links": viewport_links,
+    }
+
+
+def _receipt_digest(path: Path) -> str:
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("checkpoint evidence missing or symbolic link")
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def _checkpoint_paths(root: Path, project: str) -> tuple[Path, Path]:
+    return root / "sealed" / f"{project}.json", root / "customer" / f"{project}.customer_rows.json"
+
+
+def _write_checkpoint(root: Path, project: str, context: dict, outcome: dict) -> None:
+    paths = _checkpoint_paths(root, project)
+    receipt = {"context": context, "project_id": project, "outcome": outcome,
+               "sha256": [_receipt_digest(p) for p in paths]}
+    target = root / "checkpoints" / f"{project}.json"
+    with NamedTemporaryFile("w", encoding="utf-8", dir=target.parent, delete=False) as stream:
+        staged = Path(stream.name)
+        try:
+            json.dump(receipt, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
+    try:
+        publish_staged_file(staged, target)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _load_checkpoints(roots: tuple[Path, ...], projects: tuple[str, ...], context: dict) -> dict:
+    result = {}
+    for root in roots:
+        if not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
+            raise ValueError("checkpoint run directory unavailable")
+        for project in projects:
+            manifest = root / "checkpoints" / f"{project}.json"
+            if not manifest.exists():
+                continue
+            if manifest.is_symlink() or manifest.parent.is_symlink():
+                raise ValueError("checkpoint manifest is a symbolic link")
+            receipt = json.loads(manifest.read_text(encoding="utf-8"))
+            paths = _checkpoint_paths(root, project)
+            if (receipt.get("context") != context or receipt.get("project_id") != project
+                    or receipt.get("outcome", {}).get("project_id") != project
+                    or receipt.get("outcome", {}).get("status") not in (
+                        "ALL_ROLES_CLOSED_WITH_SOURCE_ABSTENTION_CUSTOMER_VERIFIED_V2_PENDING",
+                        "ALL_ROLES_SEALED_CUSTOMER_VERIFIED_V2_PENDING",
+                    )
+                    or any(p.parent.is_symlink() for p in paths)
+                    or receipt.get("sha256") != [_receipt_digest(p) for p in paths]):
+                raise ValueError("checkpoint identity or receipt digest mismatch")
+            if project in result:
+                raise ValueError("duplicate project checkpoints")
+            result[project] = (paths, receipt)
+    return result
+
+
 def run_benchmark(
     *, source_dir: Path, identity_map_dir: Path, output_dir: Path, timeout_min: int,
     saved_run_dir: Path | None = None,
     check_execution: Callable[[], None] | None = None,
     project_workers: int = 1,
     app_identity: str | None = None,
+    viewport_wall_identity_links: bool = False,
+    project: str | None = None,
+    resume_from: tuple[Path, ...] = (),
+    role_checkpoints: bool = False,
+    role_resume_from: tuple[Path, ...] = (),
+    source_role_index: int | None = None,
 ) -> int:
-    """Run independent projects in bounded batches, or re-score existing evidence."""
+    """Run independent projects in a bounded worker pool, or re-score existing evidence."""
+    if type(viewport_wall_identity_links) is not bool:
+        raise ValueError("viewport_wall_identity_links must be an explicit boolean")
+    if viewport_wall_identity_links and saved_run_dir is not None:
+        raise ValueError("viewport wall identity links require fresh extraction")
+    worker_options = {"viewport_wall_identity_links": True} if viewport_wall_identity_links else {}
+    if type(role_checkpoints) is not bool:
+        raise ValueError("role checkpoints require explicit boolean")
+    if role_checkpoints or role_resume_from or source_role_index is not None:
+        if not app_identity or saved_run_dir is not None:
+            raise ValueError("role checkpoints require a pinned fresh app identity")
+        if source_role_index is not None and (project is None or type(source_role_index) is not int or source_role_index < 1):
+            raise ValueError("source role selection requires one project and a positive index")
+        worker_options.update(checkpoint_app_identity=app_identity, role_resume_from=role_resume_from,
+                              source_role_index=source_role_index)
+        for root in role_resume_from:
+            if not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
+                raise ValueError("role checkpoint root unavailable")
     if type(project_workers) is not int or project_workers not in (1, 2):
         raise ValueError("project_workers must be 1 or 2")
     if saved_run_dir is not None and project_workers != 1:
         raise ValueError("parallel workers require a fresh extraction")
+    if (project is not None or resume_from) and (saved_run_dir is not None or not app_identity):
+        raise ValueError("project checkpoints require a pinned fresh app identity")
+    if project is not None and project_workers != 1:
+        raise ValueError("single-project mode requires one worker")
     source_dir = source_dir.resolve()
     identity_map_dir = identity_map_dir.resolve()
     preflight_new_diagnostic(
-        output_dir, protected_roots=(source_dir, identity_map_dir, _REPO, saved_run_dir),
+        output_dir, protected_roots=(source_dir, identity_map_dir, _REPO, saved_run_dir, *resume_from, *role_resume_from),
     )
     if saved_run_dir is not None:
         saved_run_dir = saved_run_dir.resolve()
@@ -333,6 +437,12 @@ def run_benchmark(
     rosters = [original_roster(project, source_dir) for project in PROJECTS]
     if sum(map(len, rosters)) != 10:
         raise ValueError("expected ten authentic frozen benchmark sources")
+    if project is not None and project not in PROJECTS:
+        raise ValueError("unknown benchmark project")
+    selected = (project,) if project is not None else PROJECTS
+    context = (_checkpoint_context(app_identity, identity_map_dir, PROJECTS, viewport_wall_identity_links)
+               if app_identity is not None else None)
+    resumed = _load_checkpoints(resume_from, selected, context) if resume_from else {}
     output_dir.mkdir(parents=True, exist_ok=False)
     output_dir = output_dir.resolve()
     if app_identity is not None:
@@ -341,6 +451,8 @@ def run_benchmark(
     customer_dir = output_dir / "customer"
     sealed_dir.mkdir()
     customer_dir.mkdir()
+    if context is not None:
+        (output_dir / "checkpoints").mkdir()
 
     total_started = perf_counter()
     outcomes = []
@@ -350,49 +462,82 @@ def run_benchmark(
                                 mp_context=multiprocessing.get_context("spawn"))
             if project_workers > 1 else nullcontext(None))
     with pool as executor:
-        for offset in range(0, len(PROJECTS), project_workers):
-            batch = PROJECTS[offset:offset + project_workers]
-            if check_execution is not None:
-                check_execution()
-            jobs = []
-            if executor is not None:
-                for project in batch:
-                    role_dir = output_dir / "production" / project
-                    jobs.append(executor.submit(
-                        _produce_project, project, source_dir, role_dir, timeout_min,
-                    ))
-            for index, project in enumerate(batch):
-                role_dir = output_dir / "production" / project
-                outcome, status = (
-                    jobs[index].result() if executor is not None
-                    else _produce_project(project, source_dir, role_dir, timeout_min)
-                )
+        # Submit all independent projects to the bounded pool so a free
+        # worker can start the next one without waiting for its batch partner.
+        # Only the parent publishes, in the unchanged frozen project order.
+        jobs = {}
+        if executor is not None:
+            for project in selected:
+                if project in resumed:
+                    continue
                 if check_execution is not None:
                     check_execution()
-                try:
-                    if (
-                        status.get("native_source_input_coverage_verified") is True
-                        and status.get("source_role_coverage_verified") is True
-                        and status.get("customer_bijection_verified") is True
-                    ):
-                        _publish_project_evidence(
-                            role_dir, sealed_dir / f"{project}.json",
-                            customer_dir / f"{project}.customer_rows.json",
-                        )
-                except (OSError, TypeError, ValueError, RuntimeError) as exc:
-                    outcome.update(status="ROLE_REPLAY_FAILED", failure_type=type(exc).__name__)
-                outcomes.append(outcome)
-                print(json.dumps(outcome, sort_keys=True), flush=True)
-                status_path = output_dir / "attempt_status.json"
-                staged = status_path.with_suffix(".tmp")
-                staged.write_text(
-                    json.dumps({"projects": outcomes, "elapsed_seconds": round(perf_counter() - total_started, 3)},
-                               indent=2, sort_keys=True) + "\n", encoding="utf-8",
+                jobs[project] = executor.submit(
+                    _produce_project, project, source_dir,
+                    output_dir / "production" / project, timeout_min,
+                    **worker_options,
                 )
-                staged.replace(status_path)
+        for project in selected:
+            if check_execution is not None:
+                check_execution()
+            role_dir = output_dir / "production" / project
+            if project in resumed:
+                paths, checkpoint = resumed[project]
+                outcome = dict(checkpoint["outcome"])
+                status = {}
+            else:
+                outcome, status = (
+                    jobs[project].result() if executor is not None
+                    else _produce_project(project, source_dir, role_dir, timeout_min, **worker_options)
+                )
+            if check_execution is not None:
+                check_execution()
+            try:
+                if context is not None and _checkpoint_context(
+                    app_identity, identity_map_dir, PROJECTS, viewport_wall_identity_links,
+                ) != context:
+                    raise ValueError("identity maps changed during benchmark")
+                if project in resumed:
+                    if checkpoint["sha256"] != [_receipt_digest(p) for p in paths]:
+                        raise ValueError("checkpoint receipt changed before reuse")
+                    _publish_receipt_pair(tuple(zip(paths, _checkpoint_paths(output_dir, project), strict=True)))
+                    if checkpoint["sha256"] != [_receipt_digest(p) for p in _checkpoint_paths(output_dir, project)]:
+                        raise ValueError("checkpoint receipt changed during reuse")
+                    _write_checkpoint(output_dir, project, context, outcome)
+                elif (
+                    status.get("native_source_input_coverage_verified") is True
+                    and status.get("source_role_coverage_verified") is True
+                    and status.get("customer_bijection_verified") is True
+                ):
+                    _publish_project_evidence(
+                        role_dir, sealed_dir / f"{project}.json",
+                        customer_dir / f"{project}.customer_rows.json",
+                    )
+                    if context is not None:
+                        _write_checkpoint(output_dir, project, context, outcome)
+            except (OSError, TypeError, ValueError, RuntimeError) as exc:
+                if project in resumed or context is not None:
+                    raise
+                outcome.update(status="ROLE_REPLAY_FAILED", failure_type=type(exc).__name__)
+            outcomes.append(outcome)
+            print(json.dumps(outcome, sort_keys=True), flush=True)
+            status_path = output_dir / "attempt_status.json"
+            staged = status_path.with_suffix(".tmp")
+            staged.write_text(
+                json.dumps({"projects": outcomes, "elapsed_seconds": round(perf_counter() - total_started, 3)},
+                           indent=2, sort_keys=True) + "\n", encoding="utf-8",
+            )
+            staged.replace(status_path)
 
     if check_execution is not None:
         check_execution()
+    if source_role_index is not None:
+        # Even a successful role shard cannot publish an official score.
+        role_receipt = output_dir / "production" / selected[0] / ("source_role_%02d" % source_role_index) / "ROLE_CHECKPOINT.json"
+        return 0 if role_receipt.is_file() else 2
+    if len(selected) != len(PROJECTS):
+        # A project shard is retention evidence only, not a frozen120 score.
+        return 0 if (output_dir / "checkpoints" / f"{selected[0]}.json").is_file() else 2
     return _score_run(source_dir, identity_map_dir, output_dir, output_dir)
 
 
@@ -415,7 +560,37 @@ def main(argv: list[str] | None = None) -> int:
                         help="Independent project processes (default 1; 2 needs sufficient RAM)")
     parser.add_argument("--saved-run-dir", type=Path,
                         help="Verify and re-score an existing sealed/customer run without extracting PDFs")
+    parser.add_argument("--viewport-wall-identity-links", action="store_true",
+                        help="Test exact source-owned viewport-to-page wall links")
+    from tools.gpt3_owner_all_source_role_handoff import PROJECTS
+    parser.add_argument("--project", choices=PROJECTS, help="Run one project and save verified receipts without scoring")
+    parser.add_argument("--resume-from", type=Path, action="append", default=[],
+                        help="Reuse verified project checkpoints from the same pinned app and identity maps")
+    parser.add_argument("--role-checkpoints", action="store_true", help="Save verified source document checkpoints within projects")
+    parser.add_argument("--role-resume-from", type=Path, action="append", default=[],
+                        help="Reuse completed role checkpoints from earlier pinned runs")
+    parser.add_argument("--source-role", type=int, help="Run one original document role (one-based); requires --project")
+    parser.add_argument("--native-page-cache", type=Path,
+                        help="Private POSIX directory for authenticated raw page extraction checkpoints")
+    parser.add_argument("--prewarm-native-page", type=int, action="append", default=[],
+                        help="Prepare one original page (one-based), repeatable; no scoring")
+    parser.add_argument("--prewarm-source-visibility", action="store_true",
+                        help="Also prepare exact source visibility classifications for selected original pages")
     args = parser.parse_args(argv)
+    if args.prewarm_source_visibility and not args.prewarm_native_page:
+        parser.error("--prewarm-source-visibility requires --prewarm-native-page")
+    if args.prewarm_native_page and (args.project is None or args.source_role is None
+            or args.native_page_cache is None or args.check_only or args.saved_run_dir is not None
+            or args.resume_from or args.role_resume_from or args.project_workers != 1):
+        parser.error("prewarming requires --project, --source-role, --native-page-cache and fresh serial mode")
+    if args.native_page_cache is not None and (args.check_only or args.saved_run_dir is not None):
+        parser.error("native page checkpoints require fresh extraction mode")
+    if (args.role_checkpoints or args.role_resume_from or args.source_role is not None) and (args.check_only or args.saved_run_dir is not None):
+        parser.error("role checkpoints require fresh extraction mode")
+    if (args.project or args.resume_from) and (args.check_only or args.saved_run_dir is not None):
+        parser.error("project checkpoints require fresh extraction mode")
+    if args.viewport_wall_identity_links and (args.check_only or args.saved_run_dir is not None):
+        parser.error("--viewport-wall-identity-links requires fresh extraction")
     if args.timeout_min < 1:
         parser.error("--timeout-min must be positive")
     if args.project_workers != 1 and (args.check_only or args.saved_run_dir is not None):
@@ -459,12 +634,37 @@ def main(argv: list[str] | None = None) -> int:
 
         _check_local_inputs(source_dir, identity_map_dir)
         print(f"Local benchmark app {expected_head}", flush=True)
-        return run_benchmark(
-            source_dir=source_dir, identity_map_dir=identity_map_dir,
-            output_dir=output_dir, timeout_min=args.timeout_min,
-            check_execution=check_execution, app_identity=expected_head,
-            project_workers=args.project_workers,
-        )
+        from pb_owner_native_page_checkpoint import native_page_checkpoint_scope, prewarm_native_pages
+        with native_page_checkpoint_scope(
+            args.native_page_cache, expected_head,
+            protected_roots=(_REPO, source_dir, identity_map_dir, output_dir,
+                             *args.resume_from, *args.role_resume_from),
+        ):
+            if args.prewarm_native_page:
+                from tools.gpt3_owner_all_source_role_handoff import original_roster
+                roster = original_roster(args.project, source_dir)
+                if not 1 <= args.source_role <= len(roster):
+                    raise ValueError("source role index outside original roster")
+                role = roster[args.source_role - 1]
+                check_execution()
+                receipt = prewarm_native_pages(
+                    pdf_path=role["path"], source_sha256=role["sha256"],
+                    page_count=role["page_count"], page_numbers=tuple(args.prewarm_native_page),
+                    prepare_visibility=args.prewarm_source_visibility,
+                )
+                check_execution()
+                print(json.dumps(receipt, sort_keys=True), flush=True)
+                return 0
+            return run_benchmark(
+                source_dir=source_dir, identity_map_dir=identity_map_dir,
+                output_dir=output_dir, timeout_min=args.timeout_min,
+                check_execution=check_execution, app_identity=expected_head,
+                project_workers=args.project_workers,
+                project=args.project, resume_from=tuple(args.resume_from),
+                role_checkpoints=args.role_checkpoints, role_resume_from=tuple(args.role_resume_from),
+                source_role_index=args.source_role,
+                **({"viewport_wall_identity_links": True} if args.viewport_wall_identity_links else {}),
+            )
     except (OSError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"Local benchmark could not run ({type(exc).__name__}).\n")
     except (TypeError, ValueError) as exc:

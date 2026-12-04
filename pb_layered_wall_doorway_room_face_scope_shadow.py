@@ -1350,6 +1350,9 @@ def layered_ring_scope_overrides(
     finished_face_gate: bool = False,
     dark_painted_wall_source: bool = False,
     wall_end_stroke_closures: bool = False,
+    wall_mounted_symbol_exclusion: bool = False,
+    door_jamb_returns: bool = False,
+    aperture_complete_closures: bool = False,
 ) -> Mapping[tuple[str, str, str, str, str, str], SourceRoomFaceScopeOverride]:
     """Issued ring scopes keyed like the room-face authority, read from the SHA-pinned native bytes.
 
@@ -1359,6 +1362,10 @@ def layered_ring_scope_overrides(
     ``partition_witness`` (default False; requires ``sliding_leaf_frame_closure`` and ``require_figured_box``)
     additionally judges sliding-leaf partition groups by their union envelope (see the converter).
     """
+    if type(aperture_complete_closures) is not bool:
+        raise ValueError("aperture_complete_closures must be an explicit boolean")
+    if aperture_complete_closures and not (require_figured_box is True and finished_face_gate is True):
+        raise ValueError("aperture_complete_closures requires figured-box and finished-face gates")
     if type(partition_witness) is not bool:
         raise ValueError("partition_witness must be an explicit boolean")
     if type(finished_face_gate) is not bool:
@@ -1367,6 +1374,14 @@ def layered_ring_scope_overrides(
         raise ValueError("dark_painted_wall_source must be an explicit boolean")
     if dark_painted_wall_source and not finished_face_gate:
         raise ValueError("dark_painted_wall_source requires finished_face_gate")
+    if type(door_jamb_returns) is not bool:
+        raise ValueError("door_jamb_returns must be an explicit boolean")
+    if door_jamb_returns and not dark_painted_wall_source:
+        raise ValueError("door_jamb_returns requires dark_painted_wall_source")
+    if type(wall_mounted_symbol_exclusion) is not bool:
+        raise ValueError("wall_mounted_symbol_exclusion must be an explicit boolean")
+    if wall_mounted_symbol_exclusion and not dark_painted_wall_source:
+        raise ValueError("wall_mounted_symbol_exclusion requires dark_painted_wall_source")
     if type(wall_end_stroke_closures) is not bool:
         raise ValueError("wall_end_stroke_closures must be an explicit boolean")
     if wall_end_stroke_closures and not dark_painted_wall_source:
@@ -1391,6 +1406,9 @@ def layered_ring_scope_overrides(
             sliding_leaf_frame_closure=sliding_leaf_frame_closure,
             dark_painted_wall_source=dark_painted_wall_source,
             wall_end_stroke_closures=wall_end_stroke_closures,
+            **({"wall_mounted_symbol_exclusion": True} if wall_mounted_symbol_exclusion else {}),
+            **({"door_jamb_returns": True} if door_jamb_returns else {}),
+            **({"aperture_complete_closures": True} if aperture_complete_closures else {}),
         )
         decision_scope_id = _PAGE_DECISION_SCOPE.format(page_id=page)
         dimensions = None

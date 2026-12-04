@@ -166,3 +166,22 @@ def test_incomplete_structural_scope_does_not_mint_canonical_member() -> None:
     assert result.reason_codes == (
         LIVE_CANONICAL_STRUCTURAL_MEMBER_UNAVAILABLE,
     )
+
+
+def test_competing_structural_primitive_geometry_never_selects_a_winner():
+    from pb_live_canonical_structural_member_projection import _plan_geometry
+    records = (("p", (1.0, 2.0, 3.0, 4.0)), ("p", (11.0, 12.0, 13.0, 14.0)))
+    for order in (records, records[::-1]):
+        assert _plan_geometry(source_primitive_ids=("p",), source_primitive_bboxes=order, page_ids=("1",)) == ((), None, None, False)
+
+
+def test_equal_structural_primitive_receipts_keep_existing_geometry():
+    from pb_live_canonical_structural_member_projection import _plan_geometry
+    bbox = (1.0, 2.0, 3.0, 4.0)
+    assert _plan_geometry(source_primitive_ids=("p",), source_primitive_bboxes=(("p", bbox), ("p", bbox)), page_ids=("1",)) == ((("p", bbox),), bbox, "1", True)
+
+
+def test_invalid_structural_primitive_boxes_stay_incomplete():
+    from pb_live_canonical_structural_member_projection import _plan_geometry
+    for bbox in ((float("nan"), 2.0, 3.0, 4.0), (4.0, 2.0, 3.0, 4.0), (1.0, 2.0, 3.0)):
+        assert _plan_geometry(source_primitive_ids=("p",), source_primitive_bboxes=(("p", bbox),), page_ids=("1",)) == ((), None, None, False)

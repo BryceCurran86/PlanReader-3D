@@ -323,6 +323,85 @@ def _issue_source_role_abstention(
     return path
 
 
+def _role_checkpoint_context(app_identity: str, project_id: str, role: dict,
+                             index: int, producer: str, controls: dict) -> dict:
+    return {"app_identity": app_identity, "project_id": project_id,
+            "source_sha256": role["sha256"], "source_role": role["role"],
+            "page_count": role["page_count"], "role_index": index,
+            "producer": producer, "controls": controls}
+
+
+def _checkpoint_file(directory: Path, name: str) -> Path:
+    if type(name) is not str or not name or Path(name).name != name or name in (".", ".."):
+        raise ValueError("unsafe role checkpoint filename")
+    path = directory / name
+    if not path.is_file() or any(p.is_symlink() for p in (path, *path.parents)):
+        raise ValueError("missing or symbolic role checkpoint file")
+    return path
+
+
+def _role_checkpoint_files(directory: Path, summary: dict) -> dict[str, str]:
+    names = ["production_summary.json"]
+    for field in ("combined_run_file", "customer_rows_file"):
+        value = summary.get(field)
+        if value is not None:
+            if type(value) is not str or Path(value).resolve().parent != directory.resolve():
+                raise ValueError("untrusted role checkpoint artifact path")
+            names.append(Path(value).name)
+    if len(set(names)) != len(names):
+        raise ValueError("duplicate role checkpoint artifact")
+    return {name: _sha256(_checkpoint_file(directory, name)) for name in names}
+
+
+def _save_role_checkpoint(directory: Path, context: dict, native_input: dict, row: dict) -> None:
+    summary = _json_object(directory / "production_summary.json")
+    receipt = {"schema_version": "owner-source-role-checkpoint-v1", "context": context,
+               "native_input": native_input, "files": _role_checkpoint_files(directory, summary),
+               "resource_usage": row["resource_usage"]}
+    _write_exclusive(directory / "ROLE_CHECKPOINT.json", json.dumps(receipt, sort_keys=True) + "\n")
+
+
+def _restore_role_checkpoint(roots: tuple[Path, ...], directory: Path, context: dict,
+                             native_input: dict) -> dict | None:
+    matches = []
+    for root in roots:
+        previous = root / directory.name
+        manifest = previous / "ROLE_CHECKPOINT.json"
+        if not manifest.exists() and not manifest.is_symlink():
+            continue
+        receipt = _json_object(_checkpoint_file(previous, manifest.name))
+        if (receipt.get("schema_version") != "owner-source-role-checkpoint-v1"
+                or receipt.get("context") != context or receipt.get("native_input") != native_input):
+            raise ValueError("role checkpoint app, source, controls or native coverage mismatch")
+        summary = _json_object(_checkpoint_file(previous, "production_summary.json"))
+        if receipt.get("files") != _role_checkpoint_files(previous, summary):
+            raise ValueError("role checkpoint artifact digest mismatch")
+        matches.append((previous, receipt, summary))
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise ValueError("duplicate role checkpoints")
+    previous, receipt, summary = matches[0]
+    for name, digest in receipt["files"].items():
+        if name == "production_summary.json":
+            continue
+        payload = _checkpoint_file(previous, name).read_bytes()
+        if sha256(payload).hexdigest() != digest:
+            raise ValueError("role checkpoint artifact changed during restore")
+        with (directory / name).open("xb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+    if _sha256(_checkpoint_file(previous, "production_summary.json")) != receipt["files"]["production_summary.json"]:
+        raise ValueError("role checkpoint summary changed during restore")
+    # Rebase only local output pointers; never change sealed/customer bytes.
+    for field in ("combined_run_file", "customer_rows_file"):
+        if summary.get(field) is not None:
+            summary[field] = str(directory / Path(summary[field]).name)
+    _write_exclusive(directory / "production_summary.json", json.dumps(summary, sort_keys=True) + "\n")
+    return receipt
+
+
 def produce_all_source_roles(
     *, project_id: str, source_dir: Path, output_dir: Path,
     family_group: str = "all", timeout_min: int = 180,
@@ -331,11 +410,19 @@ def produce_all_source_roles(
     source_native_finish_text_shadow: bool = False,
     source_glyph_ledger_text_trust: bool = False,
     source_role_abstention_receipts: bool = False,
+    viewport_wall_identity_links: bool = False,
+    checkpoint_app_identity: str | None = None,
+    role_resume_from: tuple[Path, ...] = (),
+    source_role_index: int | None = None,
 ) -> dict[str, Any]:
     requested_controls = {
         "source_native_finish_text_shadow": source_native_finish_text_shadow,
         "source_glyph_ledger_text_trust": source_glyph_ledger_text_trust,
     }
+    if type(viewport_wall_identity_links) is not bool:
+        raise ValueError("viewport_wall_identity_links must be an explicit boolean")
+    if viewport_wall_identity_links:
+        requested_controls["viewport_wall_identity_links"] = True
     if any(type(value) is not bool for value in requested_controls.values()):
         raise ValueError("source text controls must be explicit booleans")
     if type(record_native_source_input_coverage) is not bool:
@@ -356,10 +443,21 @@ def produce_all_source_roles(
         or not 0 <= min_free_commit_gb < 100000
     ):
         raise ValueError("unsafe source role resource limits")
+    checkpointing = checkpoint_app_identity is not None
+    if (role_resume_from or source_role_index is not None) and not checkpointing:
+        raise ValueError("role restart requires pinned app identity")
+    if checkpointing and (not isinstance(checkpoint_app_identity, str) or not checkpoint_app_identity
+                          or family_group != "all" or not record_native_source_input_coverage):
+        raise ValueError("role checkpoints require pinned all-family native source coverage")
+    for root in role_resume_from:
+        if not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
+            raise ValueError("role checkpoint root unavailable")
     # Validate all original bytes before creating any source producer output.
     roster = original_roster(project_id, source_dir)
     dest = output_dir.resolve()
-    inputs = (source_dir.resolve(), FROZEN_ROOT.resolve())
+    if source_role_index is not None and (type(source_role_index) is not int or not 1 <= source_role_index <= len(roster)):
+        raise ValueError("source role index outside original roster")
+    inputs = (source_dir.resolve(), FROZEN_ROOT.resolve(), *(root.resolve() for root in role_resume_from))
     if (
         output_dir.exists() or output_dir.is_symlink()
         or any(dest == root or dest.is_relative_to(root) for root in inputs)
@@ -405,6 +503,9 @@ def produce_all_source_roles(
     customer_rows: list[dict] = []
     for index, role in enumerate(roster):
         role_dir = output_dir / ("source_role_%02d" % (index + 1))
+        # An explicitly selected role is a diagnostic shard, not a complete project.
+        if source_role_index is not None and index + 1 != source_role_index:
+            continue
         role_dir.mkdir(parents=True)
         native_input = None
         if record_native_source_input_coverage:
@@ -422,7 +523,7 @@ def produce_all_source_roles(
             role["sha256"], family_group=family_group,
         )
         command = [
-            sys.executable, "-m", producer_module,
+            sys.executable, "-B", "-m", producer_module,
             "--pdf", str(role["path"]), "--project-id", project_id,
             "--family-group", family_group, "--output-dir", str(role_dir),
         ]
@@ -446,13 +547,25 @@ def produce_all_source_roles(
                 }
             else:
                 raise ValueError("source controls unsupported by registered role producer")
-        rc, status, usage = run_logged(
-            command, Path(__file__).resolve().parents[1],
-            output_dir / ("source_role_%02d.log" % (index + 1)),
-            timeout_s=timeout_min * 60, track_memory=True,
-            max_private_mb=int(max_private_gb * 1024),
-            min_free_commit_mb=int(min_free_commit_gb * 1024),
-        )
+        checkpoint_context = None
+        restored = None
+        if checkpointing:
+            checkpoint_context = _role_checkpoint_context(
+                checkpoint_app_identity, project_id, role, index + 1, producer_module,
+                {**requested_controls, "source_role_abstention_receipts": source_role_abstention_receipts,
+                 "family_group": family_group},
+            )
+            restored = _restore_role_checkpoint(role_resume_from, role_dir, checkpoint_context, native_input)
+        if restored is not None:
+            rc, status, usage = 0, "COMPLETED", restored.get("resource_usage", {})
+        else:
+            rc, status, usage = run_logged(
+                command, Path(__file__).resolve().parents[1],
+                output_dir / ("source_role_%02d.log" % (index + 1)),
+                timeout_s=timeout_min * 60, track_memory=True,
+                max_private_mb=int(max_private_gb * 1024),
+                min_free_commit_mb=int(min_free_commit_gb * 1024),
+            )
         if record_native_source_input_coverage:
             # This receipt was generated in this process from authenticated
             # bytes and is never passed to the child. Recheck the live PDF's
@@ -578,6 +691,12 @@ def produce_all_source_roles(
                 row["first_failure"] = "role_producer_summary_missing"
         else:
             row["first_failure"] = "role_producer_did_not_complete"
+        if checkpoint_context is not None:
+            complete = row["customer_bijection_verified"] and (row["sealed"] or row.get("source_role_abstained") is True)
+            if restored is not None and not complete:
+                raise ValueError("restored role did not pass current seal/customer verification")
+            if complete:
+                _save_role_checkpoint(role_dir, checkpoint_context, native_input, row)
         report["roles"].append(row)
         _write_summary(output_dir / "SOURCE_ROLE_STATUS.json", report)
         # Only original roles that produce a genuine, individually authentic
@@ -654,6 +773,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Forward existing glyph-ledger trust to generic roles; source-owned issuers retain their own proof",
     )
     p.add_argument(
+        "--viewport-wall-identity-links", action="store_true",
+        help="Forward source-authenticated viewport wall identity recovery to generic roles; does not grant finished-face authority",
+    )
+    p.add_argument(
         "--source-role-abstention-receipts", action="store_true",
         help=("Close a fully decoded generic role that sealed nothing with a value-free ABSTAIN "
               "receipt; requires native coverage and a genuinely sealed sibling role"),
@@ -670,6 +793,8 @@ def main(argv: list[str] | None = None) -> int:
            if args.source_native_finish_text_shadow else {}),
         **({"source_glyph_ledger_text_trust": True}
            if args.source_glyph_ledger_text_trust else {}),
+        **({"viewport_wall_identity_links": True}
+           if args.viewport_wall_identity_links else {}),
         **({"source_role_abstention_receipts": True}
            if args.source_role_abstention_receipts else {}),
     )

@@ -20,6 +20,7 @@ param(
   [switch]$PrivateDetail
 )
 $ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -eq 'true') { throw 'Original-source diagnostics must run locally, not in GitHub Actions.' }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $source = (Resolve-Path -LiteralPath $Pdf -ErrorAction Stop).Path
 $dest = [System.IO.Path]::GetFullPath($OutDir)
@@ -39,6 +40,10 @@ New-Item -ItemType Directory -Path $runDir -Force | Out-Null
 
 function Invoke-Step([string]$label, [string[]]$argsList) {
   Write-Host "==> $label"
+  # Recheck source identity at every stage; no changed PDF may enter replay.
+  if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha) {
+    throw 'Original PDF changed during diagnostic run.'
+  }
   & $Python @argsList
   if ($LASTEXITCODE -ne 0) { throw "$label failed (exit $LASTEXITCODE)." }
 }
@@ -81,12 +86,15 @@ try {
   )
   if ($PrivateDetail) { $overlayArgs += '--private-detail' }
   Invoke-Step 'Structural wall/opening/room overlay (1-based page)' $overlayArgs
+  if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -ne $sha) {
+    throw 'Original PDF changed during diagnostic run; no completion manifest issued.'
+  }
   $manifest = [ordered]@{
     source_sha256 = $sha
     page_index_0based = $PageIndex
     run_folder = $runDir
     focused_tests = 'passed'
-    pr_4445_regressions_executed = $hasNewRegression
+    pr_4445_regressions_executed = (Test-Path -LiteralPath 'tests/test_source_wall_gap_arbitration_4443.py')
     diagnostics = 'completed; candidates only, no commercial authority'
     original_pdf_copied = $false
     public_repo_modified = $false

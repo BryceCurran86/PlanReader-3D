@@ -8,8 +8,10 @@ created between the two internally replayed original-source producers.
 from __future__ import annotations
 
 from dataclasses import replace
+import gc
 from hashlib import sha256
 import math
+from time import perf_counter
 
 from pb_live_opening_area_quantity_publication import (
     _opening_quantity, publish_live_opening_area_quantities,
@@ -231,6 +233,107 @@ def _source_partition_proves_distinct(authority, left, right):
         # Unreadable source or a failed receipt recomputation cannot partition
         # a rival. This never converts an upstream exception into a positive.
         return False
+
+
+
+# In-process authority capability, NOT a portable signed record. Ordinary
+# callers cannot confer original-source authority with a boolean, record ID,
+# mutable typed inventory or a deserialized customer/source JSON document.
+_ORIGINAL_REPLAY_ISSUER = object()
+
+
+class _OriginalOpeningReplayProof:
+    __slots__ = (
+        "_issuer", "_source", "_published", "_authority", "_host_authority",
+        "_binding_selectors", "_baseline", "_reproved",
+    )
+
+    def __init__(
+        self, *, issuer, source, published, authority, host_authority,
+        binding_selectors, baseline, reproved,
+    ):
+        if issuer is not _ORIGINAL_REPLAY_ISSUER:
+            raise TypeError("original opening replay proof must come from source producer")
+        self._issuer = issuer
+        self._source = source
+        self._published = published
+        self._authority = authority
+        self._host_authority = host_authority
+        self._binding_selectors = dict(binding_selectors)
+        self._baseline = baseline
+        self._reproved = reproved
+
+    def verify(self, claim) -> bool:
+        """Reconsult the live producer; no claimant-provided receipt is trusted."""
+        try:
+            if (
+                self._issuer is not _ORIGINAL_REPLAY_ISSUER
+                or claim.opening_area_replay_source_proof is not self
+                or self._source.published_snapshot_for_revision(
+                    self._published.revision.revision_id
+                ) != self._published
+                or claim.canonical_openings != self._reproved.canonical_openings
+                or claim.opening_quantity_evidence != self._reproved.opening_quantity_evidence
+                or claim.opening_area_replay_source_inventory
+                != self._reproved.opening_area_replay_source_inventory
+                or claim.opening_count_quantity_evidence
+                != self._baseline.opening_count_quantity_evidence
+                or claim.quantity_m2 != self._baseline.quantity_m2
+            ):
+                return False
+            old_ids = {q.quantity_id for q in self._baseline.opening_quantity_evidence}
+            fresh = {
+                o.canonical_opening_id: o
+                for o in self._reproved.opening_area_replay_source_inventory
+            }
+            if len(fresh) != len(self._reproved.opening_area_replay_source_inventory):
+                return False
+            # Re-prove the *entire* source candidate roster including
+            # unmeasured physical rivals, not only objects with signed areas.
+            for opening in fresh.values():
+                if _canonical_source_proof(self._authority, opening) is None:
+                    return False
+            for quantity in self._reproved.opening_quantity_evidence:
+                if quantity.quantity_id in old_ids:
+                    continue
+                if len(quantity.input_entity_ids) != 1:
+                    return False
+                new = fresh.get(quantity.input_entity_ids[0])
+                if new is None or _opening_quantity(new) != quantity:
+                    return False
+                binding_selector = self._binding_selectors.get(new.physical_opening_id)
+                binding = (
+                    self._host_authority.resolve(binding_selector)
+                    if binding_selector is not None else None
+                )
+                if (
+                    binding is None
+                    or binding.status is not EvidenceResolutionStatus.CORROBORATED
+                    or binding.record is None
+                    or binding.record.record_id != new.host_binding_record_id
+                    or binding.record.host_wall_id != new.host_wall_id
+                ):
+                    return False
+                # The fresh physical authority reissues a distinctness proof
+                # against every retained rival, including old source ink
+                # reissued into the fresh snapshot. No first/nearest selector.
+                for rival in fresh.values():
+                    if (
+                        rival.canonical_opening_id != new.canonical_opening_id
+                        and not _source_partition_proves_distinct(
+                            self._authority, new, rival,
+                        )
+                    ):
+                        return False
+            return True
+        except Exception:
+            # Source authority unavailable, conflicting, or revoked: abstain.
+            return False
+
+
+def _verify_original_opening_area_replay_proof(claim) -> bool:
+    proof = getattr(claim, "opening_area_replay_source_proof", None)
+    return type(proof) is _OriginalOpeningReplayProof and proof.verify(claim)
 
 
 def _append_reproved_areas(baseline, openings, quantities, *, physical_opening_authority=None):
@@ -496,13 +599,59 @@ def _preserve_page_local_area_receipts(broad, local):
     )
 
 
-def recover_source_opening_areas(baseline, pdf_bytes, *, page_id, producer_version, single_width_uniform_page_door_height_shadow: bool = False, page_local_source_path=None):
+def _page_local_receipt_reproof_skip_reason(baseline) -> str | None:
+    """Return a non-None reason when page-local receipt preservation is a mathematical no-op.
+
+    ``_preserve_page_local_area_receipts`` only replaces quantities in the
+    intersection ``broad.opening_quantity_evidence & local.opening_quantity_evidence``
+    and immediately returns ``broad`` whenever independent net-wall / count /
+    dimension evidence is present or ``broad.opening_quantity_evidence`` is empty.
+    Skipping the second full page-local claim decode in those cases is
+    provably equivalent while avoiding holding two full page claims in memory.
+    """
+    if (
+        getattr(baseline, "quantity_m2", None) is not None
+        or getattr(baseline, "opening_count_quantity_evidence", ())
+        or getattr(baseline, "opening_dimension_quantity_evidence", ())
+    ):
+        return "coupled_baseline_receipts_retained_directly"
+    if not getattr(baseline, "opening_quantity_evidence", ()):
+        return "empty_baseline_opening_quantity_evidence"
+    return None
+
+
+def recover_source_opening_areas(
+    baseline,
+    pdf_bytes,
+    *,
+    page_id,
+    producer_version,
+    single_width_uniform_page_door_height_shadow: bool = False,
+    page_local_source_path=None,
+    telemetry_sink=None,
+):
     """Re-prove a single original topology page, then append only new areas."""
+    t_start = perf_counter()
     digest = sha256(pdf_bytes).hexdigest()
+    telemetry = {
+        "page_id": str(page_id),
+        "source_sha256_prefix": digest[:16],
+        "baseline_opening_count": len(getattr(baseline, "canonical_openings", ()) or ()),
+        "baseline_opening_quantity_count": len(
+            getattr(baseline, "opening_quantity_evidence", ()) or ()
+        ),
+        "page_local_reproof_executed": False,
+        "page_local_reproof_skipped_reason": None,
+        "published_opening_area_count": 0,
+    }
     if not baseline.canonical_openings:
+        telemetry["total_s"] = round(perf_counter() - t_start, 4)
+        if isinstance(telemetry_sink, dict):
+            telemetry_sink.update(telemetry)
         return baseline
     if any(o.source_sha256 != digest for o in baseline.canonical_openings):
         raise SourceClosedRunConflictError("original PDF changed during opening source replay")
+    t_ingest = perf_counter()
     source = SourceVisibilityProducer(
         producer_method="live-physical-net-wall", producer_version=producer_version,
         raster_paired_outer_faces_shadow=True,
@@ -512,35 +661,59 @@ def recover_source_opening_areas(baseline, pdf_bytes, *, page_id, producer_versi
         source_locator="memory://live-physical-net-wall-source.pdf",
         page_ids=(int(page_id),),
     )
+    telemetry["ingest_s"] = round(perf_counter() - t_ingest, 4)
     if not source.raster_opening_image_placements(published.revision.revision_id, page_id):
         # This recovery policy consumes original raster image evidence only.
         # An image-free native drawing keeps its independently valid native
         # claim; an empty raster universe never grants a new measurement.
+        telemetry["page_local_reproof_skipped_reason"] = "no_raster_opening_image_placements"
+        telemetry["total_s"] = round(perf_counter() - t_start, 4)
+        if isinstance(telemetry_sink, dict):
+            telemetry_sink.update(telemetry)
         return baseline
     if page_local_source_path is not None:
         from pathlib import Path
-        from pb_live_physical_net_wall_integration import _collect_live_physical_net_wall_claim
 
         path = Path(page_local_source_path)
         if sha256(path.read_bytes()).hexdigest() != digest:
             raise SourceClosedRunConflictError("page-local source bytes differ from opening replay")
-        local = _collect_live_physical_net_wall_claim(
-            path, pages=(int(page_id) - 1,),
-            single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
-        )
-        if sha256(path.read_bytes()).hexdigest() != digest:
-            raise SourceClosedRunConflictError("page-local source changed during receipt reproof")
-        baseline = _preserve_page_local_area_receipts(baseline, local)
+        skip_reason = _page_local_receipt_reproof_skip_reason(baseline)
+        if skip_reason is not None:
+            telemetry["page_local_reproof_skipped_reason"] = skip_reason
+            telemetry["page_local_reproof_s"] = 0.0
+        else:
+            from pb_live_physical_net_wall_integration import _collect_live_physical_net_wall_claim
+
+            t_local = perf_counter()
+            local = _collect_live_physical_net_wall_claim(
+                path, pages=(int(page_id) - 1,),
+                single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
+            )
+            if sha256(path.read_bytes()).hexdigest() != digest:
+                raise SourceClosedRunConflictError("page-local source changed during receipt reproof")
+            baseline = _preserve_page_local_area_receipts(baseline, local)
+            # Release page-local claim before composing the raster-augmented
+            # wall/opening authority so both full page structures are not live
+            # in memory at the same time.
+            del local
+            gc.collect()
+            telemetry["page_local_reproof_executed"] = True
+            telemetry["page_local_reproof_s"] = round(perf_counter() - t_local, 4)
+    t_compose = perf_counter()
     composition = compose_live_wall_opening_authority(
         source_visibility_producer=source, revision_id=published.revision.revision_id,
         page_ids=(page_id,), include_unmeasured_ink_closed_flanks_shadow=True,
         source_fragment_roles_shadow=True,
     )
+    telemetry["wall_opening_compose_s"] = round(perf_counter() - t_compose, 4)
+    t_voids = perf_counter()
     voids = compose_live_physical_opening_voids(
         source_visibility_producer=source, wall_opening_composition=composition,
         single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
     )
     quantities = publish_live_opening_area_quantities(voids)
+    telemetry["voids_and_publish_s"] = round(perf_counter() - t_voids, 4)
+    telemetry["published_opening_area_count"] = len(quantities)
     published = source.published_snapshot_for_revision(published.revision.revision_id)
     for opening in voids.canonical_openings:
         if not any(q.input_entity_ids == (opening.canonical_opening_id,) for q in quantities):
@@ -571,4 +744,25 @@ def recover_source_opening_areas(baseline, pdf_bytes, *, page_id, producer_versi
     )
     if source.published_snapshot_for_revision(published.revision.revision_id) != published:
         raise SourceClosedRunConflictError("opening source snapshot changed during reproof")
+    if result is not baseline:
+        # Mint a non-serializable in-process capability only after the trusted
+        # original-PDF reissue, full physical roster and source/host/partition
+        # checks have completed. The customer sealer revalidates it on use.
+        proof = _OriginalOpeningReplayProof(
+            issuer=_ORIGINAL_REPLAY_ISSUER, source=source, published=published,
+            authority=composition.physical_opening_authority,
+            host_authority=composition.opening_host_binding_authority,
+            binding_selectors=composition.binding_selectors,
+            baseline=baseline, reproved=result,
+        )
+        result = replace(result, opening_area_replay_source_proof=proof)
+        if not proof.verify(result):
+            raise SourceClosedRunConflictError(
+                "original opening replay source/host/partition proof failed"
+            )
+    del voids, composition, source
+    gc.collect()
+    telemetry["total_s"] = round(perf_counter() - t_start, 4)
+    if isinstance(telemetry_sink, dict):
+        telemetry_sink.update(telemetry)
     return result

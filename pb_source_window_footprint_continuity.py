@@ -63,7 +63,7 @@ def _point(value: Any) -> tuple[float, float] | None:
         x, y = float(value.x), float(value.y)
         if math.isfinite(x) and math.isfinite(y):
             return x, y
-    except (AttributeError, ValueError, TypeError):
+    except (AttributeError, ValueError, TypeError, OverflowError):
         return None
     return None
 
@@ -79,16 +79,19 @@ def _rect(row: Mapping[str, Any]) -> tuple[float, float, float, float] | None:
             and nums[3] > nums[1]
         ):
             return nums
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     return None
 
 
 def _line(row: Mapping[str, Any]) -> tuple[tuple[float, float], tuple[float, float]] | None:
     items = row.get("items", ())
-    if len(items) != 1 or items[0][0] != "l" or len(items[0]) < 3:
+    if not isinstance(items, (list, tuple)) or len(items) != 1:
         return None
-    a, b = _point(items[0][1]), _point(items[0][2])
+    item = items[0]
+    if not isinstance(item, (list, tuple)) or len(item) < 3 or item[0] != "l":
+        return None
+    a, b = _point(item[1]), _point(item[2])
     if a is None or b is None or math.dist(a, b) < 0.5:
         return None
     return a, b
@@ -108,11 +111,47 @@ def _words(
             else:
                 raw = str(word[4])
                 bounds = tuple(float(x) for x in word[:4])
-            if pattern.fullmatch(raw.strip()) and len(bounds) == 4 and all(map(math.isfinite, bounds)):
+            if (
+                pattern.fullmatch(raw.strip())
+                and len(bounds) == 4
+                and all(map(math.isfinite, bounds))
+                and bounds[0] < bounds[2]
+                and bounds[1] < bounds[3]
+            ):
                 out.append((raw, bounds))
-        except (KeyError, IndexError, TypeError, ValueError):
+        except (KeyError, IndexError, TypeError, ValueError, OverflowError):
             continue
     return out
+
+
+def _compatible_window_owners(drawings, ids) -> bool:
+    scopes = set()
+    for k in ids:
+        if type(k) is not int or not 0 <= k < len(drawings):
+            return False
+        row = drawings[k]
+        if not isinstance(row, Mapping):
+            return False
+        scope = str(row.get("viewport_id") or row.get("source_viewport_id") or "").strip()
+        if scope:
+            scopes.add(scope)
+    return len(scopes) <= 1
+
+
+def _window_label_already_covered(label, bounds, bridges) -> bool:
+    """Printed codes repeat; only an observation near this aperture is covered."""
+    x, y = (bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2
+    for bridge in bridges:
+        if bridge.label_text.strip().casefold() != label.strip().casefold():
+            continue
+        x0, y0, x1, y1 = bridge.bounds_pdf_pts
+        if bridge.axis == "h":
+            if x0 - 1 <= x <= x1 + 1 and min(abs(bounds[1] - y0), abs(bounds[3] - y1), abs(y - (y0 + y1)/2)) < 35:
+                return True
+        elif bridge.axis == "v":
+            if y0 - 1 <= y <= y1 + 1 and min(abs(bounds[0] - x0), abs(bounds[2] - x1), abs(x - (x0 + x1)/2)) < 35:
+                return True
+    return False
 
 
 def detect_exterior_window_footprint_bridges(
@@ -390,7 +429,8 @@ def detect_exterior_window_footprint_bridges(
                         if bounds[1]+label_margin <= (w[1]+w[3])/2 <= bounds[3]-label_margin
                         and min(abs(w[0]-mx),abs(w[2]-mx)) < 35
                     ]
-                    if len(matching)==1 and not door_competitors:
+                    if (len(matching)==1 and not door_competitors
+                            and _compatible_window_owners(drawings, (i, j, a_path, b_path))):
                         candidates.append((i,j,bounds,matching[0]))
             # Select the two immediately adjacent native wall faces, not a
             # distant bar that happens to be collinear behind the window.
@@ -441,8 +481,10 @@ def detect_exterior_window_footprint_bridges(
 
     # Parallel window frame line witness for standard residential plans
     # where windows are drawn as parallel frame/glazing lines across the gap.
-    covered_labels = {r.label_text for r in results}
-    unmatched_labels = [lbl for lbl in labels if lbl[0] not in covered_labels]
+    unmatched_labels = [
+        (label, bounds) for label, bounds in labels
+        if not _window_label_already_covered(label, bounds, results)
+    ]
     for label_raw, label_bounds in unmatched_labels:
         lx = (label_bounds[0] + label_bounds[2]) / 2
         ly = (label_bounds[1] + label_bounds[3]) / 2
@@ -514,7 +556,8 @@ def detect_exterior_window_footprint_bridges(
                                     and total_len >= 0.7 * gap
                                 ):
                                     marker_ids = tuple(sorted(dict.fromkeys(fl[0] for fl in flines)))[:4]
-                                    cand_list.append((i, j, bounds, label_raw, marker_ids, "h"))
+                                    if _compatible_window_owners(drawings, (i, j, *(fl[0] for fl in flines))):
+                                        cand_list.append((i, j, bounds, label_raw, marker_ids, "h"))
                 # Vertical opening
                 if v_possible and first[3] < second[1]:
                     gap = second[1] - first[3]
@@ -566,7 +609,8 @@ def detect_exterior_window_footprint_bridges(
                                     and total_len >= 0.7 * gap
                                 ):
                                     marker_ids = tuple(sorted(dict.fromkeys(fl[0] for fl in flines)))[:4]
-                                    cand_list.append((i, j, bounds, label_raw, marker_ids, "v"))
+                                    if _compatible_window_owners(drawings, (i, j, *(fl[0] for fl in flines))):
+                                        cand_list.append((i, j, bounds, label_raw, marker_ids, "v"))
 
         unique_cands = {(c[0], c[1], c[2], c[3], c[4], c[5]) for c in cand_list}
         if unique_cands:

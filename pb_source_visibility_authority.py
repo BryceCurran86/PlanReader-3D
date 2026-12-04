@@ -27,6 +27,7 @@ from copy import deepcopy
 import hashlib
 import json
 import math
+import os
 from typing import Any, Mapping, Optional, Sequence
 
 import fitz
@@ -47,6 +48,7 @@ from pb_raster_unchanged_band_segments import (
     ORIGINAL_G17_JAMB_PARTIAL_DETECTOR_VERSION,
     ORIGINAL_G17_EXACT_ONE_END_IDENTITY_VERSION,
     ORIGINAL_G17_EXACT_PARTIAL_IDENTITY_VERSION,
+    ORIGINAL_G17_CORE_STRIP_IDENTITY_VERSION,
     OPENING_LOCAL_SOURCE_IDENTITY_VERSIONS,
     band_segment_exactly_observed,
     detect_original_jamb_anchored_ink_segments,
@@ -62,6 +64,7 @@ from pb_raster_opening_source_primitives import (
     detect_raster_opening_source_primitives,
 )
 from pb_pdf_text_integrity_authority import (
+    NativeTextIntegrityDecision,
     PdfTextIntegrityAuthority,
     PdfTextIntegrityReceipt,
     _PDF_TEXT_AUTHORITY_SEAL,
@@ -124,6 +127,8 @@ RASTER_OPENING_PRIMITIVE_IDENTITY_VERSION = "2.0.0"
 # when the producer-owned detected geometry is unchanged. Keep this value
 # stable unless the physical identity contract itself is intentionally migrated.
 RASTER_VISIBLE_SEGMENT_IDENTITY_VERSION = "1.0.0"
+# Segments detected on the images-only render (opt-in); the ref's render hash is that render's.
+RASTER_PICTURE_SEGMENT_IDENTITY_VERSION = "picture-1.0.0"
 # Raster detector and native image-region geometry are emitted to four decimal
 # page-point precision. One least-significant unit is the only ownership slack.
 _RASTER_GEOMETRY_QUANTIZATION_TOLERANCE_PT = 1e-4
@@ -319,6 +324,74 @@ def _derive_visibility_page(
     )
 
 
+def _checkpoint_source_visibility_page(
+    page: fitz.Page, *, source_sha256: str, native_page: Mapping[str, Any],
+    source_native_finish_text_shadow: bool = False,
+    source_raster_text_receipt_replay: bool = False, require_cached: bool = False,
+) -> _CachedVisibilityPage:
+    """Retain completed producer-owned page classification in an owner-private run.
+
+    The pinned application, authenticated PDF bytes, exact page and text policy
+    bind the local receipt. This contains only source classification values,
+    never live authority objects, source snapshots or signed measurements.
+    Ingestion below must still construct and bind all parent/child observations
+    and integrity receipts through the normal producer path.
+    """
+    from pb_owner_native_page_checkpoint import cached_geometry_stage
+
+    policy = (source_sha256, int(page.number) + 1,
+              source_native_finish_text_shadow, source_raster_text_receipt_replay)
+
+    def classify(native):
+        derived = _derive_visibility_page(
+            page, native_page=native,
+            source_native_finish_text_shadow=source_native_finish_text_shadow,
+            source_raster_text_receipt_replay=source_raster_text_receipt_replay,
+        )
+        return (
+            tuple((w.raw_text, w.geometry, w.primitive_ref,
+                   tuple(getattr(w.decision, field.name) for field in fields(NativeTextIntegrityDecision)),
+                   w.block_no, w.line_no, w.word_no) for w in derived.words),
+            tuple((v.raw_segment_id, v.geometry, v.reason_codes) for v in derived.visible_segments),
+        )
+
+    def compute():
+        if require_cached:
+            raise ValueError("source visibility checkpoint was not persisted")
+        native_words = native_page.get("words") or ()
+        if len(native_words) <= 128:
+            return classify(native_page)
+        # Long CAD sheets must save progress inside a page. Text visibility is
+        # independently source-proved for each word against this same PDF page;
+        # the immutable page model is still reused within each worker. Retain
+        # exact extraction order and never mint a partial visibility snapshot.
+        words = []
+        for start in range(0, len(native_words), 128):
+            stop = min(start + 128, len(native_words))
+            batch, _ = cached_geometry_stage(
+                "native-source-visibility-chunk", (*policy, "words", len(native_words), start, stop),
+                lambda: classify({"words": native_words[start:stop], "segments": ()}),
+            )
+            if len(batch) != stop - start:
+                raise ValueError("source visibility checkpoint word count mismatch")
+            words.extend(batch)
+        _, segments = cached_geometry_stage(
+            "native-source-visibility-chunk", (*policy, "segments", len(native_page.get("segments") or ())),
+            lambda: classify({"words": (), "segments": native_page.get("segments") or ()}),
+        )
+        return tuple(words), segments
+
+    words, segments = cached_geometry_stage(
+        "native-source-visibility", policy, compute,
+    )
+    return _CachedVisibilityPage(
+        words=tuple(_CachedVisibilityWord(text, geom, ref, NativeTextIntegrityDecision(*decision),
+                                          block, line, word)
+                    for text, geom, ref, decision, block, line, word in words),
+        visible_segments=tuple(_CachedVisibleSegment(*segment) for segment in segments),
+    )
+
+
 # Structural in-process construction seal. This is not a security boundary
 # against equal-privilege Python code; it prevents ordinary caller-provided
 # receipt maps from self-certifying visibility through the public constructor.
@@ -364,6 +437,49 @@ class RasterOpeningPrimitiveVisibilityReceipt:
     pixel_geometry: tuple[float, float, float, float]
     geometry: tuple[float, float, float, float]
     detector_version: str = RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION
+
+
+class _ChangeCountedReceipts(dict):
+    """The raster opening-primitive receipt table, counting every write made through it.
+
+    A reader that saw the same table and the same count knows no receipt was added, replaced or removed since,
+    without comparing them all. Reads are unchanged.
+    """
+
+    changes = 0
+
+    def __setitem__(self, key, value) -> None:
+        self.changes += 1
+        super().__setitem__(key, value)
+
+    def __delitem__(self, key) -> None:
+        self.changes += 1
+        super().__delitem__(key)
+
+    def pop(self, *args):
+        self.changes += 1
+        return super().pop(*args)
+
+    def popitem(self):
+        self.changes += 1
+        return super().popitem()
+
+    def clear(self) -> None:
+        self.changes += 1
+        super().clear()
+
+    def update(self, *args, **kwargs) -> None:
+        self.changes += 1
+        super().update(*args, **kwargs)
+
+    def setdefault(self, key, default=None):
+        self.changes += 1
+        return super().setdefault(key, default)
+
+    def __ior__(self, other):
+        self.changes += 1
+        super().update(other)
+        return self
 
 
 @dataclass(frozen=True)
@@ -725,7 +841,45 @@ def _raster_segment_observation_id(
     return stable_contract_id("source_observation", payload, digest_chars=32)
 
 
+_HEX_DIGIT_SET = frozenset('0123456789abcdef')
+_RASTER_RECEIPT_MATCH_CACHE: dict = {}
+_RASTER_RECEIPT_MATCH_CACHE_MAX = 65536
+
+
 def _raster_segment_receipt_matches_parent(
+    receipt: RasterSegmentVisibilityReceipt, parent: SourceObservationRecord,
+) -> bool:
+    """Memoize the pure receipt/parent binding check on every value it reads.
+
+    The check is a deterministic function of the receipt fields and the parent
+    primitive ref / observation id below plus the module constants. The key
+    holds all of those values (never object identity), so a replaced or
+    altered receipt or record always misses and is fully re-verified. Anything
+    unhashable falls back to the uncached check.
+    """
+    try:
+        key = (
+            receipt.dpi, receipt.visibility_render_sha256, receipt.image_sha256,
+            receipt.pixel_geometry, receipt.geometry, receipt.document_id,
+            receipt.revision_id, receipt.page_id, receipt.source_partition_id,
+            parent.source_primitive_ref, parent.observation_id,
+            RASTER_RENDER_DPI, RASTER_OPENING_PRIMITIVE_RENDER_DPI,
+            RASTER_VISIBLE_SEGMENT_IDENTITY_VERSION,
+            id(OPENING_LOCAL_SOURCE_IDENTITY_VERSIONS),
+        )
+        cached = _RASTER_RECEIPT_MATCH_CACHE.get(key)
+    except (TypeError, AttributeError):
+        return _raster_segment_receipt_matches_parent_uncached(receipt, parent)
+    if cached is not None:
+        return cached
+    result = _raster_segment_receipt_matches_parent_uncached(receipt, parent)
+    if len(_RASTER_RECEIPT_MATCH_CACHE) >= _RASTER_RECEIPT_MATCH_CACHE_MAX:
+        _RASTER_RECEIPT_MATCH_CACHE.clear()
+    _RASTER_RECEIPT_MATCH_CACHE[key] = result
+    return result
+
+
+def _raster_segment_receipt_matches_parent_uncached(
     receipt: RasterSegmentVisibilityReceipt, parent: SourceObservationRecord,
 ) -> bool:
     """Bind registration facts to the authenticated immutable source parent.
@@ -739,7 +893,8 @@ def _raster_segment_receipt_matches_parent(
         if len(parts) == 4:
             prefix, render_sha, identity_version, index = parts
             if (receipt.dpi != RASTER_RENDER_DPI
-                    or identity_version != RASTER_VISIBLE_SEGMENT_IDENTITY_VERSION
+                    or identity_version not in (RASTER_VISIBLE_SEGMENT_IDENTITY_VERSION,
+                                               RASTER_PICTURE_SEGMENT_IDENTITY_VERSION)
                     or receipt.visibility_render_sha256 is not None):
                 return False
         elif len(parts) == 5:
@@ -748,13 +903,13 @@ def _raster_segment_receipt_matches_parent(
                     or identity_version not in OPENING_LOCAL_SOURCE_IDENTITY_VERSIONS
                     or full_sha != receipt.visibility_render_sha256
                     or len(full_sha) != 64
-                    or any(c not in '0123456789abcdef' for c in full_sha)):
+                    or not _HEX_DIGIT_SET.issuperset(full_sha)):
                 return False
         else:
             return False
         if (prefix != "raster_segment" or render_sha != receipt.image_sha256
                 or len(render_sha) != 64
-                or any(c not in '0123456789abcdef' for c in render_sha)
+                or not _HEX_DIGIT_SET.issuperset(render_sha)
                 or str(int(index)) != index or int(index) < 0):
             return False
         expected_geometry = tuple(round(float(value) * 72.0 / receipt.dpi, 6)
@@ -1039,6 +1194,51 @@ def _source_attested_overprint_word_glyphs(*, page, receipt, font_key, spans):
         return None
 
 
+_IMMUTABLE_EVIDENCE_SCALARS = frozenset((str, int, float, bool, bytes, type(None)))
+
+
+def _clone_evidence_value(value: Any) -> Any:
+    vtype = type(value)
+    if vtype in _IMMUTABLE_EVIDENCE_SCALARS:
+        return value
+    if vtype is tuple:
+        for item in value:
+            if type(item) not in _IMMUTABLE_EVIDENCE_SCALARS:
+                return tuple(_clone_evidence_value(elem) for elem in value)
+        return value
+    if vtype is dict:
+        return {k: _clone_evidence_value(v) for k, v in value.items()}
+    if vtype is list:
+        return [_clone_evidence_value(item) for item in value]
+    if vtype is set:
+        return {_clone_evidence_value(item) for item in value}
+    return deepcopy(value)
+
+
+def _clone_evidence_atoms(atoms: tuple[Any, ...]) -> tuple[Any, ...]:
+    """Return defensive clones of cached frozen EvidenceAtom tuples without deepcopy overhead."""
+    if not atoms:
+        return ()
+    new_instance = object.__new__
+    set_attribute = object.__setattr__
+    cloned_items = []
+    for atom in atoms:
+        state = getattr(atom, "__dict__", None)
+        if state is None:
+            cloned_items.append(deepcopy(atom))
+            continue
+        cloned = new_instance(type(atom))
+        copied_state = state.copy()
+        meta = copied_state.get("metadata")
+        if type(meta) is dict:
+            copied_state["metadata"] = {k: _clone_evidence_value(v) for k, v in meta.items()}
+        elif meta is not None:
+            copied_state["metadata"] = _clone_evidence_value(meta)
+        set_attribute(cloned, "__dict__", copied_state)
+        cloned_items.append(cloned)
+    return tuple(cloned_items)
+
+
 class SourceVisibilityProducer:
     """Trusted producer wrapper that mints visibility receipts from PDF bytes.
 
@@ -1053,7 +1253,19 @@ class SourceVisibilityProducer:
                  source_raster_text_receipt_replay: bool = False,
                  raster_double_face_negative_shadow: bool = False,
                  source_glyph_ledger_text_trust: bool = False,
-                 raster_corner_framed_opening_shadow: bool = False) -> None:
+                 raster_corner_framed_opening_shadow: bool = False,
+                 angled_opening_precision_shadow: bool = False,
+                 crossing_wall_negative_shadow: bool = False,
+                 raster_picture_detection_shadow: bool = False) -> None:
+        if type(raster_picture_detection_shadow) is not bool:
+            raise ValueError("raster picture detection shadow must be explicit boolean")
+        self._raster_picture_detection_shadow = raster_picture_detection_shadow
+        if type(crossing_wall_negative_shadow) is not bool:
+            raise ValueError("crossing wall negative shadow must be explicit boolean")
+        self._crossing_wall_negative_shadow = crossing_wall_negative_shadow
+        if type(angled_opening_precision_shadow) is not bool:
+            raise ValueError("angled opening precision shadow must be explicit boolean")
+        self._angled_opening_precision_shadow = angled_opening_precision_shadow
         if type(raster_double_face_negative_shadow) is not bool:
             raise ValueError("double-face negative shadow requires an explicit boolean")
         self._raster_double_face_negative_shadow = raster_double_face_negative_shadow
@@ -1092,7 +1304,7 @@ class SourceVisibilityProducer:
         ] = {}
         self._raster_opening_primitive_receipts: dict[
             tuple[str, str], RasterOpeningPrimitiveVisibilityReceipt
-        ] = {}
+        ] = _ChangeCountedReceipts()
         self._visibility_page_cache: (
             "OrderedDict[tuple[str, str, int, bool, bool], _CachedVisibilityPage]"
         ) = OrderedDict()
@@ -1703,7 +1915,7 @@ class SourceVisibilityProducer:
                     cache.popitem(last=False)
             else:
                 batch['selected_evidence_cache'].move_to_end(ordered_ids)
-            return deepcopy(cached)
+            return _clone_evidence_atoms(cached)
         if authenticated is None:
             rows = visibility.authenticated_visible_observations(published)
         else:
@@ -1859,7 +2071,7 @@ class SourceVisibilityProducer:
             cache[tuple(sorted(selected))] = atoms
             if len(cache) > 64:
                 cache.popitem(last=False)
-            return deepcopy(atoms)
+            return _clone_evidence_atoms(atoms)
         return atoms
 
     def raster_opening_image_placements(
@@ -2472,20 +2684,31 @@ class SourceVisibilityProducer:
                     native_cached = self._producer._cached_native_page(
                         base.revision.source_sha256, int(page_number)
                     )
-                    derived = _derive_visibility_page(
-                        page,
-                        native_page=(
-                            None
-                            if native_cached is None or native_cached.failed
-                            else native_cached.native_page
-                        ),
-                        **({
-                            "source_native_finish_text_shadow": True
-                        } if self._source_native_finish_text_shadow else {}),
-                        **({
-                            "source_raster_text_receipt_replay": True
-                        } if self._source_raster_text_receipt_replay else {}),
-                    )
+                    if (self._producer._producer_method == "live-physical-net-wall"
+                            and os.environ.get("PB_OWNER_NATIVE_PAGE_CACHE")
+                            and native_cached is not None and not native_cached.failed
+                            and native_cached.native_page is not None):
+                        derived = _checkpoint_source_visibility_page(
+                            page, source_sha256=base.revision.source_sha256,
+                            native_page=native_cached.native_page,
+                            source_native_finish_text_shadow=self._source_native_finish_text_shadow,
+                            source_raster_text_receipt_replay=self._source_raster_text_receipt_replay,
+                        )
+                    else:
+                        derived = _derive_visibility_page(
+                            page,
+                            native_page=(
+                                None
+                                if native_cached is None or native_cached.failed
+                                else native_cached.native_page
+                            ),
+                            **({
+                                "source_native_finish_text_shadow": True
+                            } if self._source_native_finish_text_shadow else {}),
+                            **({
+                                "source_raster_text_receipt_replay": True
+                            } if self._source_raster_text_receipt_replay else {}),
+                        )
                     self._visibility_page_cache[visibility_cache_key] = derived
                     self._visibility_page_cache.move_to_end(visibility_cache_key)
                     while (
@@ -2859,6 +3082,9 @@ class SourceVisibilityProducer:
             if page_id in pages_with_visible and not image_regions:
                 continue
 
+            # Opt-in: on a page with line work AND pictures, line work and text drawn over a picture already have native
+            # observations, so picture walls are detected on the picture alone (never on the full render).
+            picture_only = bool(self._raster_picture_detection_shadow and image_regions and page_id in pages_with_visible)
             png_bytes, page_parent = self._producer.render_native_page_png(
                 document_id=published.revision.document_id,
                 revision_id=published.revision.revision_id,
@@ -2866,11 +3092,25 @@ class SourceVisibilityProducer:
                 snapshot_id=snapshot.snapshot_id,
                 page_id=page_id,
                 dpi=float(RASTER_RENDER_DPI),
+                **({"images_only": True} if picture_only else {}),
             )
             image_sha256 = hashlib.sha256(png_bytes).hexdigest()
+            threshold_from = {}
+            if picture_only:
+                # Classify the picture's pixels with the full page's threshold: the same pixels read the same way.
+                full_png = self._producer.render_native_page_png(
+                    document_id=published.revision.document_id,
+                    revision_id=published.revision.revision_id,
+                    source_sha256=published.revision.source_sha256,
+                    snapshot_id=snapshot.snapshot_id,
+                    page_id=page_id,
+                    dpi=float(RASTER_RENDER_DPI),
+                )[0]
+                threshold_from = {"threshold_reference_png": full_png}
             segments = detect_axis_aligned_raster_segments(
                 png_bytes,
                 dpi=RASTER_RENDER_DPI,
+                **threshold_from,
             )
             # Once render + detection complete successfully, repeating the same
             # immutable revision/page cannot produce new source evidence.
@@ -2902,7 +3142,8 @@ class SourceVisibilityProducer:
             # Supplemental geometry has its own frozen identity namespace;
             # existing ordinary render geometry and index order stay intact.
             families = [(segments, image_sha256, RASTER_RENDER_DPI,
-                         RASTER_VISIBLE_SEGMENT_IDENTITY_VERSION,
+                         RASTER_PICTURE_SEGMENT_IDENTITY_VERSION if picture_only
+                         else RASTER_VISIBLE_SEGMENT_IDENTITY_VERSION,
                          RASTER_VISIBLE_SEGMENT_DETECTOR_VERSION, None)]
             if image_regions and published.raster_opening_primitive_observation_ids:
                 # Source nomination is limited to the complete independently
@@ -3021,6 +3262,24 @@ class SourceVisibilityProducer:
                                     ORIGINAL_G17_JAMB_PARTIAL_DETECTOR_VERSION,
                                     full_png_sha,
                                 ))
+                            if self._exact_g17_nomination_shadow:
+                                core_strips = detect_original_jamb_anchored_ink_segments(
+                                    image_png, full_png, dpi=RASTER_OPENING_PRIMITIVE_RENDER_DPI,
+                                    original_source_jambs=partial_source_jambs,
+                                    core_strip_recovery_only=True,
+                                )
+                                core_strips = tuple(seg for seg in core_strips
+                                    if _axis_aligned_geometry_fully_covered_by_rect_union(
+                                        seg.geometry_pt, image_regions)
+                                    and not any(band_segment_exactly_observed(
+                                        seg, family, dpi=RASTER_OPENING_PRIMITIVE_RENDER_DPI,
+                                        ordinary_dpi=family_dpi)
+                                        for family, _, family_dpi, *_ in families))
+                                if core_strips:
+                                    families.append((core_strips, image_png_sha,
+                                        RASTER_OPENING_PRIMITIVE_RENDER_DPI,
+                                        ORIGINAL_G17_CORE_STRIP_IDENTITY_VERSION,
+                                        ORIGINAL_G17_CORE_STRIP_IDENTITY_VERSION, full_png_sha))
 
             segment_specs: list[dict[str, object]] = []
             visible_specs: list[dict[str, object]] = []
