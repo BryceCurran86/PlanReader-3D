@@ -1,5 +1,5 @@
 import type {PlacedWall,PlanPoint} from "./buildPlacement.ts";
-import {localOutline} from "./localOutline.ts";
+import {localOutline,outlineBoundary} from "./localOutline.ts";
 
 const EPS=1e-7;
 const distance=(a:PlanPoint,b:PlanPoint)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
@@ -52,7 +52,7 @@ function reshape(w:PlacedWall,start:PlanPoint,end:PlanPoint):PlacedWall|null{
 export function connectedWallEdit(walls:readonly PlacedWall[],previous:PlacedWall,edited:PlacedWall,allowT=false):PlacedWall[]|null{
  if(!walls.includes(previous)||edited.proposalId!==previous.proposalId||edited.scopeKey!==previous.scopeKey||edited.levelId!==previous.levelId)return null;
  const peers=walls.filter(w=>w.scopeKey===previous.scopeKey&&w.levelId===previous.levelId);
- const oldRing=localOutline(peers);
+ const oldRing=localOutline(outlineBoundary(peers));
  const map=(p:PlanPoint):PlanPoint=>{
   if(same(p,previous.start))return edited.start;
   if(same(p,previous.end))return edited.end;
@@ -92,6 +92,6 @@ export function connectedWallEdit(walls:readonly PlacedWall[],previous:PlacedWal
    }
   }
  }
- if(oldRing&&!localOutline(next.filter(w=>w.scopeKey===previous.scopeKey&&w.levelId===previous.levelId)))return null;
+ if(oldRing&&!localOutline(outlineBoundary(next.filter(w=>w.scopeKey===previous.scopeKey&&w.levelId===previous.levelId))))return null;
  return next;
 }
