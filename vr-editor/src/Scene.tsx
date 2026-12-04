@@ -1,3 +1,4 @@
+import {installSkylights} from "./skylightGeometry";
 import {serviceRouteStudy} from "./serviceRouteStudy";
 import type {ServiceConnection} from "./serviceRouteStudy";
 import {chooseVisibleObject} from "./objectPickPriority";
@@ -688,6 +689,32 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }catch{/* ignore invalid component identity */}
         return;
       }
+      if(choice.area==="skylight"){
+        if(multiSelect){reportTool("Select one roof face or skylight.");return;}
+        const current=construction.current.shellSettings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS,shell=construction.current.shell;
+        const specs=options.skylights??[],component=finishContext?.component?.id;
+        if(!shell||!component)return;
+        let skylights=specs;
+        if(choice.action==="install-fixed"||choice.action==="install-operable"){
+          if(roofPartOptions(component)!=="roof"||!finishContext?.worldPoint)return;
+          const [x,,z]=finishContext.worldPoint;
+          skylights=[...specs,{id:crypto.randomUUID(),xM:Math.round(x*1000)/1000,zM:Math.round(z*1000)/1000,widthM:.6,depthM:.9,operable:choice.action==="install-operable",openDeg:0}];
+        }else{
+          const id=component.startsWith("draft-component:skylight:")?component.slice("draft-component:skylight:".length):"";
+          const selected=specs.find(s=>s.id===id);if(!selected)return;
+          if(choice.action==="remove")skylights=specs.filter(s=>s.id!==id);
+          else if(choice.action==="toggle"&&selected.operable)skylights=specs.map(s=>s.id===id?{...s,openDeg:(s.openDeg??0)>0?0:30}:s);
+          else if(choice.action==="adjust"&&choice.field&&choice.delta!==undefined){
+            const field=choice.field,delta=choice.delta;
+            skylights=specs.map(s=>s.id===id?{...s,[field]:Math.round((s[field]+delta)*1000)/1000}:s);
+          }else return;
+        }
+        const roofOptions={...options,skylights};
+        if(!validRoofOptions(roofOptions)||skylights.length&&!installSkylights(shell,skylights)){reportTool("Skylight does not fit a single roof slope and ceiling with clearance.");return;}
+        construction.current.onShellSettings({...current,roofOptions});
+        if(choice.action==="remove"||choice.action.startsWith("install"))closeTools();
+        return;
+      }
       if(choice.area==="roof-edit"){
         const current=construction.current.shellSettings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS;
         const part=finishContext?.component&&roofPartOptions(finishContext.component.id);if(!part)return;
@@ -1270,6 +1297,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
               const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();
               const material=new THREE.MeshStandardMaterial({color:kind==="glass"?0xcce9f5:kind==="shaft"?0xf4f0e6:0x555d63,side:THREE.DoubleSide,transparent:kind==="glass",opacity:kind==="glass"?.22:1,depthWrite:kind!=="glass",roughness:kind==="glass"?.1:.8});
               const mesh=new THREE.Mesh(g,material);mesh.name="Skylight "+kind;mesh.userData.surfaceKind=kind==="shaft"?"ceiling":"roof";mesh.castShadow=kind!=="glass";mesh.receiveShadow=true;shellGroup.add(mesh);
+              if(kind!=="frame")registerShellComponent(mesh,"skylight:"+f.id,"Skylight",kind==="shaft"?"ceiling":"roof");
             }
           }
           for(const part of roofPresentationParts(next,roofOptions)){
