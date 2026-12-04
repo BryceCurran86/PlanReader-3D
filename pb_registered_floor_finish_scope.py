@@ -308,19 +308,15 @@ def recover_registered_scope_ceilings(*, scopes, source, existing_ceilings,
                                       existing_quantities, diagnostics=None):
     """Consume original RCP proof for an already reissued physical room.
 
-    The existing original-byte compatibility producer remains SHA-locked.
-    This adapter never infers a ceiling from a floor value or copies a
-    historical benchmark identity. It requires a separately proven RCP.
+    Consume a separately registered RCP receipt without inferring ceiling
+    area from a floor or selecting a named drawing.
     """
-    from shapely.geometry import Polygon, box
     from pb_source_cross_view_floor_correspondence_shadow import (
-        authenticate_maryborough_office_rcp_ceiling_correspondence,
-        compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
+        resolve_registered_ceiling_for_room,
+        compose_registered_ceiling_surface_and_quantity,
         get_authenticated_floor_correspondence,
-        MARYBOROUGH_SOURCE_SHA256,
     )
     from pb_live_ceiling_lining_source_closed_export import build_live_ceiling_lining_source_traces
-    from pb_cross_view_ceiling_quantity_authority import _ceiling_id
     from pb_source_green_hatch_room_exclusion import collect_native_green_hatch_exclusions
     def note(code):
         if diagnostics is not None:
@@ -341,31 +337,19 @@ def recover_registered_scope_ceilings(*, scopes, source, existing_ceilings,
                for c in (*existing_ceilings,*ceilings)):
             note("ceiling_existing_owner_preserved")
             continue
-        # Existing original-source compatibility route, not generic RCP
-        # authority. Other sources remain with the ordinary ceiling producer.
-        if room.source_sha256!=MARYBOROUGH_SOURCE_SHA256 or room.room_label.strip().casefold()!="office":
-            continue
         payload=store.source_bytes_by_revision.get(room.revision_id)
         if type(payload) is not bytes or hashlib.sha256(payload).hexdigest()!=room.source_sha256:
             note("ceiling_source_bytes_mismatch")
             continue
         try:
-            receipt=authenticate_maryborough_office_rcp_ceiling_correspondence(
-                document_id=room.document_id,revision_id=room.revision_id,
-                source_sha256=room.source_sha256,snapshot_id=room.snapshot_id,
-                canonical_ceiling_id=_ceiling_id(room),physical_room_id=room.physical_room_id,
-                canonical_room_id=room.canonical_room_id,
-                source_room_face_record_id=room.source_room_face_record_id,source_bytes=payload)
-            if (receipt.status is not Status.CORROBORATED
-                    or receipt.commercial_projection_allowed is not True
-                    or receipt.authority_blockers
-                    or not Polygon(room.polygon_pdf_pts).equals(box(*receipt.target_box_pdf_pts))
+            receipt=resolve_registered_ceiling_for_room(
+                room=room,area_record=scope.area_record,source=source)
+            if (receipt is None
                     or collect_native_green_hatch_exclusions(payload,scope.claim.canonical_floors)):
                 note("ceiling_independent_rcp_boundary_or_material_unproven")
                 continue
-            area=scope.area_record.area_evidence
-            ceiling,q=compose_authenticated_maryborough_office_ceiling_surface_and_quantity(
-                correspondence=receipt,room=room,room_area_qty_id=area.evidence_id,area_evidence=area)
+            ceiling,q=compose_registered_ceiling_surface_and_quantity(
+                correspondence=receipt,room=room,area_record=scope.area_record,source=source)
             # Never compete with an existing ceiling or source mark, even an
             # abstained source claim. Keep earlier production rows untouched.
             if any(q.quantity_id==prior.quantity_id or
