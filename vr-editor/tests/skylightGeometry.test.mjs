@@ -1,3 +1,5 @@
+import * as THREE from "three";
+import {objectTags,beginObjectDrag,objectPreview} from "../src/objectEditHandles.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {connectedDraftShell,localBuildingShell,DEFAULT_SHELL} from "../src/connectedDraftShell.ts";
@@ -60,4 +62,22 @@ test("custom stepped ceiling accepts a skylight within one feature and rejects c
  assert.ok(crossing.skylightBlocked);assert.equal(crossing.skylights,undefined);
  const overlap=localBuildingShell(walls,[ceiling,{...ceiling,proposalId:"overlap"}],opts([spec]));
  assert.ok(overlap.skylightBlocked);
+});
+
+test("skylight grips move and stretch with opposite edge fixed and invalid ridge crossing rejected",()=>{
+ const opts={...settings,roofOptions:{...DEFAULT_ROOF_OPTIONS,skylights:[spec]}};
+ const shell=localBuildingShell(walls,[],opts),target={kind:"skylight",shell,settings:opts,id:spec.id,ceilings:[]};
+ const tags=objectTags(target);assert.equal(tags.length,5);
+ const grip=tags.find(t=>t.axis==="WIDTH"&&!t.opposite);
+ const ray=new THREE.Ray(grip.point.clone().add(new THREE.Vector3(0,4,0)),new THREE.Vector3(0,-1,0));
+ const drag=beginObjectDrag(target,ray,undefined,true);assert.equal(drag.tag.axis,"WIDTH");
+ const preview=objectPreview(drag,new THREE.Vector3(.2,0,0));assert.ok(preview.valid);
+ const resized=preview.target.settings.roofOptions.skylights[0];
+ assert.equal(resized.widthM,1.2);assert.equal(resized.xM,2.1);
+ assert.ok(Math.abs(resized.xM-resized.widthM/2-(spec.xM-spec.widthM/2))<1e-6);
+ const move=tags.find(t=>t.axis==="MOVE");
+ const moveRay=new THREE.Ray(move.point.clone().add(new THREE.Vector3(0,4,0)),new THREE.Vector3(0,-1,0));
+ const moveDrag=beginObjectDrag(target,moveRay,undefined,true);
+ assert.equal(objectPreview(moveDrag,new THREE.Vector3(0,0,1.5)).valid,false);
+ assert.equal(target.settings.roofOptions.skylights[0].widthM,1);
 });
