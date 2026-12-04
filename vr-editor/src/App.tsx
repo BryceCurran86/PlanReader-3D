@@ -809,7 +809,7 @@ export function App() {
         return;
       }
       enterMode("draw");
-      if (action.tool === "ceiling" && stage !== "finished") setStage("finished");
+      if ((action.tool === "ceiling"||action.tool==="ceiling-polygon") && stage !== "finished") setStage("finished");
       else if (stage === "slab") setStage("framing");
     } else {
       setBuildHint(""); setToolMessage("");
@@ -903,7 +903,7 @@ export function App() {
   function onStage(next: ConstructionStage) {
     if (next === stage) return;
     if ((activeItem && !itemLayerVisible(next,activeItem,layers)) || next === "slab" ||
-        buildState.tool === "ceiling" && next !== "finished") enterMode("inspect");
+        (buildState.tool === "ceiling"||buildState.tool==="ceiling-polygon") && next !== "finished") enterMode("inspect");
     setStage(next);
   }
 
