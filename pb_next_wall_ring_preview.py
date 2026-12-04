@@ -1775,7 +1775,13 @@ def _frame_anchored_gaps(drawings: Sequence[Mapping[str, Any]], union: Any, know
     return found
 
 
-def _sliding_leaf_evidence(drawings: Sequence[Mapping[str, Any]], gap: _Gap) -> Optional[tuple[int, ...]]:
+def _sliding_leaf_evidence(
+    drawings: Sequence[Mapping[str, Any]],
+    gap: _Gap,
+    *,
+    frame_boxes: Optional[Sequence[tuple[float, float, float, float, int]]] = None,
+    wall_rows: Optional[Sequence[tuple[int, Mapping[str, Any]]]] = None,
+) -> Optional[tuple[int, ...]]:
     """A sliding-door opening: a frame box at EACH end of the interruption and exactly two overlapping
     leaf strokes between them, all native wall-layer ink on this page, none hidden by a later opaque fill.
 
@@ -1786,7 +1792,7 @@ def _sliding_leaf_evidence(drawings: Sequence[Mapping[str, Any]], gap: _Gap) -> 
     thickness = gap.band[1] - gap.band[0]
     horizontal = gap.horizontal
     frames: list[tuple[float, float, int]] = []
-    for x0, y0, x1, y1, index in _white_frame_boxes(drawings):
+    for x0, y0, x1, y1, index in (_white_frame_boxes(drawings) if frame_boxes is None else frame_boxes):
         lo, hi = (x0, x1) if horizontal else (y0, y1)
         p0, p1 = (y0, y1) if horizontal else (x0, x1)
         if p1 < gap.band[0] - thickness or p0 > gap.band[1] + thickness:
@@ -1802,7 +1808,7 @@ def _sliding_leaf_evidence(drawings: Sequence[Mapping[str, Any]], gap: _Gap) -> 
     if inner_hi - inner_lo <= NOISE_PT:
         return None
     leaves: list[tuple[float, float, float, int]] = []
-    for index, row in _wall_rows(drawings):
+    for index, row in (_wall_rows(drawings) if wall_rows is None else wall_rows):
         if row.get("fill") is not None:
             continue
         for item in row.get("items", ()):
@@ -1918,6 +1924,7 @@ def _is_cs_token(text: str) -> bool:
 
 def _paired_cavity_leaves(
     drawings: Sequence[Mapping[str, Any]], gap: _Gap,
+    *, wall_rows: Optional[Sequence[tuple[int, Mapping[str, Any]]]] = None,
 ) -> Optional[tuple[int, ...]]:
     """Exactly two overlapping unfilled leaf strokes in a collinear wall interruption.
 
@@ -1931,7 +1938,7 @@ def _paired_cavity_leaves(
     span = max(gap.hi - gap.lo, NOISE_PT)
     horizontal = gap.horizontal
     leaves: list[tuple[float, float, float, int]] = []
-    for index, row in _wall_rows(drawings):
+    for index, row in (_wall_rows(drawings) if wall_rows is None else wall_rows):
         if row.get("fill") is not None:
             continue
         for item in row.get("items", ()):
@@ -2016,6 +2023,7 @@ def _exactly_two_overlapping_paths(
 
 def _pocket_cavity_leaves(
     drawings: Sequence[Mapping[str, Any]], gap: _Gap,
+    *, wall_strokes: Optional[Sequence[tuple[bool, float, float, float, int]]] = None,
 ) -> Optional[tuple[int, ...]]:
     """Exactly two overlapping leaf/face strokes in the collinear pocket beside a gap.
 
@@ -2029,7 +2037,9 @@ def _pocket_cavity_leaves(
     span = max(gap.hi - gap.lo, NOISE_PT)
     low_side: list[tuple[float, float, float, int]] = []
     high_side: list[tuple[float, float, float, int]] = []
-    for horizontal, perp, lo, hi, index in _axis_aligned_wall_strokes(drawings):
+    for horizontal, perp, lo, hi, index in (
+        _axis_aligned_wall_strokes(drawings) if wall_strokes is None else wall_strokes
+    ):
         if horizontal != gap.horizontal:
             continue
         if not (gap.band[0] - thickness <= perp <= gap.band[1] + thickness):
@@ -2722,12 +2732,19 @@ def _layered_passes(
     sliding_by_gap: dict[int, tuple[int, ...]] = {}
     cavity_by_gap: dict[int, tuple[tuple[int, ...], tuple[str, ...]]] = {}
     if sliding_leaf_frame_closure:
+        # The per-gap evidence tests only read ``indexed``: build its wall-layer scans once per pass.
+        frame_boxes = tuple(_white_frame_boxes(indexed)) if gaps else ()
+        wall_rows = tuple(_wall_rows(indexed)) if gaps else ()
+        wall_strokes = tuple(_axis_aligned_wall_strokes(indexed)) if gaps else ()
         for gap_index, gap in enumerate(gaps):
-            evidence = _sliding_leaf_evidence(indexed, gap)
+            evidence = _sliding_leaf_evidence(indexed, gap, frame_boxes=frame_boxes, wall_rows=wall_rows)
             if evidence is not None:
                 sliding_by_gap[gap_index] = evidence
             cs_words = _cavity_slider_word_evidence(gap, source_words)
-            leaves = _paired_cavity_leaves(indexed, gap) or _pocket_cavity_leaves(indexed, gap)
+            leaves = (
+                _paired_cavity_leaves(indexed, gap, wall_rows=wall_rows)
+                or _pocket_cavity_leaves(indexed, gap, wall_strokes=wall_strokes)
+            )
             # Face-reconstructed CS openings already required a unique CS mark;
             # the paired wall faces are the leaf evidence of that interruption.
             if cs_words is not None and (leaves is not None or gap_index >= prior_gap_count):
