@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import hashlib
+from collections import OrderedDict
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -520,6 +521,50 @@ def _source_owned_description(
     return " ".join(value[0] for _observation_id, value in line)
 
 
+_SCHEDULE_RAWDICT_BLOCKS_CACHE_MAX_PAGES = 8
+_SCHEDULE_RAWDICT_BLOCKS_CACHE: OrderedDict[tuple[str, str, int], tuple[dict, ...]] = OrderedDict()
+
+
+def _schedule_source_bytes_verified(store: Any, revision_id: str, expected_sha256: str) -> bytes | None:
+    source_by_revision = getattr(store, "source_bytes_by_revision", None) or {}
+    payload = source_by_revision.get(revision_id)
+    if type(payload) is not bytes:
+        return None
+    match_fn = getattr(store, "source_bytes_match_revision", None)
+    if callable(match_fn):
+        if not match_fn(revision_id, payload, expected_sha256):
+            return None
+        return payload
+    if hashlib.sha256(payload).hexdigest() != expected_sha256:
+        return None
+    return payload
+
+
+def _schedule_rawdict_blocks_cached(
+    payload: bytes,
+    *,
+    revision_id: str,
+    source_sha256: str,
+    page_number: int,
+) -> tuple[dict, ...] | None:
+    import fitz
+
+    key = (str(revision_id), str(source_sha256), int(page_number))
+    cached = _SCHEDULE_RAWDICT_BLOCKS_CACHE.get(key)
+    if cached is not None:
+        _SCHEDULE_RAWDICT_BLOCKS_CACHE.move_to_end(key)
+        return cached
+    with fitz.open(stream=payload, filetype="pdf") as document:
+        if page_number < 1 or page_number > len(document):
+            return None
+        blocks = tuple(document[page_number - 1].get_text("rawdict", flags=fitz.TEXTFLAGS_WORDS)["blocks"])
+    _SCHEDULE_RAWDICT_BLOCKS_CACHE[key] = blocks
+    _SCHEDULE_RAWDICT_BLOCKS_CACHE.move_to_end(key)
+    while len(_SCHEDULE_RAWDICT_BLOCKS_CACHE) > _SCHEDULE_RAWDICT_BLOCKS_CACHE_MAX_PAGES:
+        _SCHEDULE_RAWDICT_BLOCKS_CACHE.popitem(last=False)
+    return blocks
+
+
 def _source_owned_page_rotation_matrices(
     producer: SourceVisibilityProducer,
     published,
@@ -534,11 +579,10 @@ def _source_owned_page_rotation_matrices(
     import fitz
 
     store = getattr(getattr(producer, "_producer", None), "_store", None)
-    source_by_revision = getattr(store, "source_bytes_by_revision", None) or {}
-    payload = source_by_revision.get(published.revision.revision_id)
-    if (type(payload) is not bytes
-            or hashlib.sha256(payload).hexdigest()
-                != published.revision.source_sha256):
+    payload = _schedule_source_bytes_verified(
+        store, published.revision.revision_id, published.revision.source_sha256
+    )
+    if payload is None:
         return None
     wanted: dict[str, int] = {}
     decoded = {int(value) for value in published.coverage.decoded_pages}
@@ -601,42 +645,44 @@ def _source_owned_schedule_native_text_orientation(
     if any(len(values)!=1 for values in header_values.values()):
         return None
     store = getattr(getattr(producer,"_producer",None),"_store",None)
-    payload = getattr(store,"source_bytes_by_revision",{}).get(
-        published.revision.revision_id)
-    if (type(payload) is not bytes
-            or hashlib.sha256(payload).hexdigest()
-                != published.revision.source_sha256):
+    payload = _schedule_source_bytes_verified(
+        store, published.revision.revision_id, published.revision.source_sha256
+    )
+    if payload is None:
         return None
     try:
-        with fitz.open(stream=payload,filetype="pdf") as document:
-            page_number=int(page_id)
-            if page_number<1 or page_number>len(document):
+        page_number = int(page_id)
+        blocks = _schedule_rawdict_blocks_cached(
+            payload,
+            revision_id=published.revision.revision_id,
+            source_sha256=published.revision.source_sha256,
+            page_number=page_number,
+        )
+        if blocks is None:
+            return None
+        orientations=[]
+        for entries in header_values.values():
+            block_no,line_no=entries[0]
+            block=blocks[block_no]
+            if block.get("type")!=0:
                 return None
-            blocks = document[page_number-1].get_text(
-                "rawdict",flags=fitz.TEXTFLAGS_WORDS)["blocks"]
-            orientations=[]
-            for entries in header_values.values():
-                block_no,line_no=entries[0]
-                block=blocks[block_no]
-                if block.get("type")!=0:
-                    return None
-                direction=block["lines"][line_no]["dir"]
-                dx,dy=float(direction[0]),float(direction[1])
-                if not all(math.isfinite(n) for n in (dx,dy)):
-                    return None
-                # Preserve the source's discrete orthogonal CAD direction
-                # without inventing an angle or allowing near-axis bending.
-                if abs(dx-1.0)<=1e-5 and abs(dy)<=1e-5:
-                    axis=(1.0,0.0)
-                elif abs(dx+1.0)<=1e-5 and abs(dy)<=1e-5:
-                    axis=(-1.0,0.0)
-                elif abs(dy-1.0)<=1e-5 and abs(dx)<=1e-5:
-                    axis=(0.0,1.0)
-                elif abs(dy+1.0)<=1e-5 and abs(dx)<=1e-5:
-                    axis=(0.0,-1.0)
-                else:
-                    return None
-                orientations.append(axis)
+            direction=block["lines"][line_no]["dir"]
+            dx,dy=float(direction[0]),float(direction[1])
+            if not all(math.isfinite(n) for n in (dx,dy)):
+                return None
+            # Preserve the source's discrete orthogonal CAD direction
+            # without inventing an angle or allowing near-axis bending.
+            if abs(dx-1.0)<=1e-5 and abs(dy)<=1e-5:
+                axis=(1.0,0.0)
+            elif abs(dx+1.0)<=1e-5 and abs(dy)<=1e-5:
+                axis=(-1.0,0.0)
+            elif abs(dy-1.0)<=1e-5 and abs(dx)<=1e-5:
+                axis=(0.0,1.0)
+            elif abs(dy+1.0)<=1e-5 and abs(dx)<=1e-5:
+                axis=(0.0,-1.0)
+            else:
+                return None
+            orientations.append(axis)
     except (ValueError,RuntimeError,IndexError,KeyError,TypeError):
         return None
     if len(set(orientations))!=1:
