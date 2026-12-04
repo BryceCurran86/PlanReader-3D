@@ -14,7 +14,7 @@ import type {ShellSettings} from "./connectedDraftShell.ts";
 import {canEditFloorFixture,cabinetOptions} from "./itemPlacement.ts";
 import type {ItemHit,FixtureEdit,Vector} from "./itemPlacement.ts";
 import type {DoorHardwareFinish} from "./wallAdditionProtocol.ts";
-import { CONSTRUCTION_STAGES, stageDetails } from "./constructionStages.ts";
+import { VISIBLE_CONSTRUCTION_STAGES as CONSTRUCTION_STAGES, stageDetails } from "./constructionStages.ts";
 import type { ConstructionStage } from "./constructionStages.ts";
 import type { ControlMode, HistoryAction } from "./editorControls.ts";
 import { budgetMoney,budgetHeadline } from "./vrAssemblyStudy.ts";
