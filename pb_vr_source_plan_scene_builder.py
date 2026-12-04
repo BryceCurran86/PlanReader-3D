@@ -960,6 +960,103 @@ def _extract_hollow_stroke_walls_and_rooms(
     )
 
 
+# Wall-like ink closer than this joins one sub-cluster when separating the building from sheet annotation.
+_ANNOTATION_SPLIT_JOIN_M = 2.0
+# A run of at least this many dimension figures between two pieces of ink is a dimension chain.
+_DIMENSION_CHAIN_MIN_FIGURES = 3
+_DIMENSION_FIGURE_RE = re.compile(r"\d{2,5}")
+
+
+def _drop_unanchored_wall_clusters(
+    walls: Any,
+    raw_words: Sequence[Sequence[Any]],
+    *,
+    pt_per_px: float,
+    m_per_px: float,
+) -> Any:
+    """Remove wall-like ink (title-block logos, legends, details) drawn outside the plan's dimension chains.
+
+    The 5.5 m building cluster can still absorb heavy graphics a few metres from the plan. Split it with a
+    tighter join. Sub-clusters holding a room-name word anchor the building; the rest are added
+    transitively. A piece outside the kept bounds is dropped only when a dimension chain (several
+    dimension figures) lies in the corridor between it and the building: by drafting convention the
+    overall dimensions bound the plan and sheet annotation sits beyond them. No room-name word, a single
+    sub-cluster, or no separating chain leaves the mask unchanged.
+    """
+    import cv2
+    import numpy as np
+
+    h_img, w_img = walls.shape
+    small = cv2.resize(walls, (max(1, w_img // 4), max(1, h_img // 4)), interpolation=cv2.INTER_AREA)
+    small_bin = small > 0
+    d_px = max(3, round(_ANNOTATION_SPLIT_JOIN_M / (m_per_px * 4.0)))
+    dil = cv2.dilate(small_bin.astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_RECT, (d_px, d_px)))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(dil, connectivity=8)
+    if n <= 2:
+        return walls
+    grown: dict[int, tuple[int, int, int, int]] = {}
+    ink: dict[int, tuple[int, int, int, int]] = {}
+    for k in range(1, n):
+        x0, y0 = int(stats[k, cv2.CC_STAT_LEFT]), int(stats[k, cv2.CC_STAT_TOP])
+        grown[k] = (x0, y0, x0 + int(stats[k, cv2.CC_STAT_WIDTH]), y0 + int(stats[k, cv2.CC_STAT_HEIGHT]))
+        ys, xs = np.nonzero(small_bin & (labels == k))
+        ink[k] = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1) if xs.size else grown[k]
+
+    scale = 1.0 / (pt_per_px * 4.0)
+    anchored: set[int] = set()
+    figures: list[tuple[float, float]] = []
+    for wd in raw_words:
+        if len(wd) < 5:
+            continue
+        cx = 0.5 * (float(wd[0]) + float(wd[2])) * scale
+        cy = 0.5 * (float(wd[1]) + float(wd[3])) * scale
+        text = str(wd[4]).strip()
+        if _DIMENSION_FIGURE_RE.fullmatch(text):
+            figures.append((cx, cy))
+        if re.sub(r"[^A-Z]", "", text.upper()) in _FLOOR_PLAN_ROOM_TOKENS:
+            for k, (x0, y0, x1, y1) in grown.items():
+                if x0 <= cx <= x1 and y0 <= cy <= y1:
+                    anchored.add(k)
+    if not anchored:
+        return walls
+
+    def _union(keys: set[int], boxes: Mapping[int, tuple[int, int, int, int]]) -> tuple[int, int, int, int]:
+        return (
+            min(boxes[k][0] for k in keys), min(boxes[k][1] for k in keys),
+            max(boxes[k][2] for k in keys), max(boxes[k][3] for k in keys),
+        )
+
+    def _crosses_dimension_chain(bx: tuple[int, int, int, int], cx: tuple[int, int, int, int]) -> bool:
+        # The candidate's shadow toward the building: the gap between them, across the candidate's own span.
+        if cx[1] >= bx[3] or cx[3] <= bx[1]:
+            lo_y, hi_y = (bx[3], cx[1]) if cx[1] >= bx[3] else (cx[3], bx[1])
+            lo_x, hi_x = cx[0], cx[2]
+        else:
+            lo_x, hi_x = (bx[2], cx[0]) if cx[0] >= bx[2] else (cx[2], bx[0])
+            lo_y, hi_y = cx[1], cx[3]
+        count = sum(1 for fx, fy in figures if lo_x <= fx <= hi_x and lo_y <= fy <= hi_y)
+        return count >= _DIMENSION_CHAIN_MIN_FIGURES
+
+    kept = set(anchored)
+    changed = True
+    while changed:
+        changed = False
+        kb = _union(kept, ink)
+        for k in range(1, n):
+            if k in kept:
+                continue
+            ib = ink[k]
+            overlaps = ib[0] < kb[2] and ib[2] > kb[0] and ib[1] < kb[3] and ib[3] > kb[1]
+            if overlaps or not _crosses_dimension_chain(kb, ib):
+                kept.add(k)
+                changed = True
+    if len(kept) == n - 1:
+        return walls
+    keep_small = np.isin(labels, sorted(kept)).astype(np.uint8) * 255
+    keep_mask = cv2.resize(keep_small, (w_img, h_img), interpolation=cv2.INTER_NEAREST)
+    return cv2.bitwise_and(walls, keep_mask)
+
+
 def _extract_walls_openings_rooms_from_masks(
     img: Any,
     walls_h: Any,
@@ -1013,6 +1110,7 @@ def _extract_walls_openings_rooms_from_masks(
     best_g = max(range(1, gn), key=lambda k: int(np.count_nonzero((gl == k) & (small_bin > 0))))
     bldg_mask = cv2.resize((gl == best_g).astype(np.uint8) * 255, (w_img, h_img), interpolation=cv2.INTER_NEAREST)
     clean_walls = cv2.bitwise_and(clean_walls, bldg_mask)
+    clean_walls = _drop_unanchored_wall_clusters(clean_walls, raw_words, pt_per_px=pt_per_px, m_per_px=m_per_px)
     clean_h = cv2.bitwise_and(walls_h, clean_walls)
     clean_v = cv2.bitwise_and(walls_v, clean_walls)
 
