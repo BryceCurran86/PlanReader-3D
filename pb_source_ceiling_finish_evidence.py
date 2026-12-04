@@ -17,6 +17,7 @@ resolved separately by pb_ceiling_lining_scope_binder.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import replace
 from typing import Optional
 
@@ -70,6 +71,62 @@ def _bbox(value: object) -> Optional[tuple[float, float, float, float]]:
     return (x0, y0, x1, y1)
 
 
+_TEXT_LINES_BY_PAGE_CACHE_MAX = 8
+_TEXT_LINES_BY_PAGE_CACHE: OrderedDict[
+    tuple[int, str, str, tuple[str, ...]],
+    dict[str, dict[tuple[str, int, int], list[tuple[int, object, object]]]],
+] = OrderedDict()
+
+
+def _text_lines_by_page_for_snapshot(
+    authority: object,
+    published: object,
+) -> dict[str, dict[tuple[str, int, int], list[tuple[int, object, object]]]]:
+    """Index immutable snapshot text observations by page once across multi-viewport calls."""
+    obs_ids = tuple(published.text_observation_ids)
+    cache_key = (
+        id(authority),
+        str(published.snapshot.snapshot_id),
+        str(published.revision.source_sha256),
+        obs_ids,
+    )
+    cached = _TEXT_LINES_BY_PAGE_CACHE.get(cache_key)
+    if cached is not None:
+        _TEXT_LINES_BY_PAGE_CACHE.move_to_end(cache_key)
+        return cached
+
+    by_page: dict[str, dict[tuple[str, int, int], list[tuple[int, object, object]]]] = {}
+    for observation_id in obs_ids:
+        selector = ObservationSelector(
+            document_id=published.revision.document_id,
+            revision_id=published.revision.revision_id,
+            source_sha256=published.revision.source_sha256,
+            snapshot_id=published.snapshot.snapshot_id,
+            observation_id=observation_id,
+        )
+        result = authority.resolve_text(selector)
+        receipt = result.receipt
+        if receipt is None:
+            continue
+        if (
+            receipt.block_no is None
+            or receipt.line_no is None
+            or receipt.word_no is None
+        ):
+            continue
+        page_bucket = by_page.setdefault(receipt.page_id, {})
+        key = (receipt.page_id, int(receipt.block_no), int(receipt.line_no))
+        page_bucket.setdefault(key, []).append(
+            (int(receipt.word_no), result, receipt)
+        )
+
+    _TEXT_LINES_BY_PAGE_CACHE[cache_key] = by_page
+    _TEXT_LINES_BY_PAGE_CACHE.move_to_end(cache_key)
+    while len(_TEXT_LINES_BY_PAGE_CACHE) > _TEXT_LINES_BY_PAGE_CACHE_MAX:
+        _TEXT_LINES_BY_PAGE_CACHE.popitem(last=False)
+    return by_page
+
+
 def collect_source_owned_ceiling_finish_candidates(
     *,
     source_visibility_producer: SourceVisibilityProducer,
@@ -109,35 +166,11 @@ def collect_source_owned_ceiling_finish_candidates(
         return ()
 
     authority = source_visibility_producer.text_integrity_authority()
-    line_results: dict[
-        tuple[str, int, int],
-        list[tuple[int, object, object]],
-    ] = {}
-
-    # Iterate the complete producer-owned text universe. We deliberately do
-    # not accept an observation-id subset from the caller.
-    for observation_id in published.text_observation_ids:
-        selector = ObservationSelector(
-            document_id=published.revision.document_id,
-            revision_id=published.revision.revision_id,
-            source_sha256=published.revision.source_sha256,
-            snapshot_id=published.snapshot.snapshot_id,
-            observation_id=observation_id,
-        )
-        result = authority.resolve_text(selector)
-        receipt = result.receipt
-        if receipt is None or receipt.page_id != viewport.page_id:
-            continue
-        if (
-            receipt.block_no is None
-            or receipt.line_no is None
-            or receipt.word_no is None
-        ):
-            continue
-        key = (receipt.page_id, int(receipt.block_no), int(receipt.line_no))
-        line_results.setdefault(key, []).append(
-            (int(receipt.word_no), result, receipt)
-        )
+    # Index the complete producer-owned text universe once per immutable snapshot
+    # so multi-viewport sheets do not re-resolve observations on other pages.
+    line_results = _text_lines_by_page_for_snapshot(authority, published).get(
+        viewport.page_id, {}
+    )
 
     atoms: list[EvidenceAtom] = []
     viewport_bbox = tuple(float(value) for value in viewport.bbox)
