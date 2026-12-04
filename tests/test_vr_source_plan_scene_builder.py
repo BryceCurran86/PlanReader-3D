@@ -1124,3 +1124,47 @@ def test_storey_discovery_ignores_notes_addresses_schedules_and_keeps_primary_pa
     pages = discover_all_floor_plan_pages(pdf_path)
     assert [p.page_index for p in pages] == [1]
     assert pages[0].storey_label == "FLOOR PLAN"
+
+
+def _annotation_fixture(*, with_chain: bool, with_room_word: bool = True):
+    import numpy as np
+
+    from pb_vr_source_plan_scene_builder import _drop_unanchored_wall_clusters
+
+    pt_per_px = 0.36
+    m_per_px = pt_per_px * 0.0254 / 72.0 * 100.0  # 1:100
+    walls = np.zeros((900, 1200), np.uint8)
+    # Building: closed rectangle of 10 px walls, plus a detached post 190 px (~2.4 m) to the right.
+    walls[100:110, 100:700] = 255
+    walls[440:450, 100:700] = 255
+    walls[100:450, 100:110] = 255
+    walls[100:450, 690:700] = 255
+    walls[200:260, 890:900] = 255
+    # Heavy title-block graphics ~3.2 m below the building.
+    for x in range(150, 400, 40):
+        walls[700:760, x:x + 12] = 255
+    words = []
+    if with_room_word:
+        words.append((140.0, 95.0, 152.0, 101.0, "BED"))
+    if with_chain:
+        for i, x in enumerate((60.0, 90.0, 120.0, 150.0)):
+            words.append((x, 200.0, x + 12.0, 205.0, ("450", "2120", "1030", "6180")[i]))
+    out = _drop_unanchored_wall_clusters(walls, words, pt_per_px=pt_per_px, m_per_px=m_per_px)
+    return walls, out
+
+
+def test_wall_like_graphics_beyond_dimension_chain_are_dropped() -> None:
+    walls, out = _annotation_fixture(with_chain=True)
+    assert not out[700:760, 150:400].any()
+    # Building and the unlabelled detached post on the drawing side of the chain survive untouched.
+    assert (out[:500, :] == walls[:500, :]).all()
+
+
+def test_graphics_without_separating_dimension_chain_are_kept() -> None:
+    walls, out = _annotation_fixture(with_chain=False)
+    assert (out == walls).all()
+
+
+def test_no_room_word_leaves_wall_mask_unchanged() -> None:
+    walls, out = _annotation_fixture(with_chain=True, with_room_word=False)
+    assert (out == walls).all()
