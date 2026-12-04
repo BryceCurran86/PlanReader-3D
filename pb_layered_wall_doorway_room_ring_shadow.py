@@ -653,7 +653,75 @@ def _collect_dark_painted_source_wall_strips(
             candidates.append(
                 _Strip(path_index, x0, y0, x1, y1, box(*bounds))
             )
+    scale_blocks = _graphic_scale_block_paths(candidates)
+    if scale_blocks:
+        candidates = [c for c in candidates if c.path_index not in scale_blocks]
     return _attach_caps(candidates)
+
+
+_GRAPHIC_SCALE_MIN_BLOCKS = 3
+_GRAPHIC_SCALE_TOL = 0.05  # relative tolerance on block size / thickness offset
+
+
+def _graphic_scale_block_paths(strips: Sequence[_Strip]) -> set[int]:
+    """Path indices of dark bars that form a graphic (checkerboard) scale bar.
+
+    A graphic scale paints equal blocks end to end, alternating between two
+    rows whose offset equals the block thickness. Walls never step sideways by
+    their own thickness at every module. Only runs of at least three congruent
+    blocks, each abutting the next end to end at the opposite row, qualify.
+    """
+    found: set[int] = set()
+    for horizontal in (True, False):
+        def axis(s: _Strip):
+            # (start, end, row_low, row_high) along the run direction
+            return (s.x0, s.x1, s.y0, s.y1) if horizontal else (s.y0, s.y1, s.x0, s.x1)
+
+        bars = []
+        for strip in strips:
+            start, end, low, high = axis(strip)
+            length, thick = end - start, high - low
+            if thick > 0 and length > thick:
+                bars.append((start, end, low, high, length, thick, strip.path_index))
+        bars.sort()
+        used = [False] * len(bars)
+        for i, first in enumerate(bars):
+            if used[i]:
+                continue
+            chain = [i]
+            current = first
+            while True:
+                start, end, low, high, length, thick, _ = current
+                tol_len = _GRAPHIC_SCALE_TOL * length
+                tol_thick = _GRAPHIC_SCALE_TOL * thick
+                nxt = None
+                for j in range(chain[-1] + 1, len(bars)):
+                    cand = bars[j]
+                    if cand[0] > end + tol_len:
+                        break
+                    if (
+                        not used[j]
+                        and abs(cand[0] - end) <= tol_len
+                        and abs(cand[4] - length) <= tol_len
+                        and abs(cand[5] - thick) <= tol_thick
+                        and abs(abs(cand[2] - low) - thick) <= tol_thick
+                    ):
+                        if nxt is not None:
+                            nxt = None  # competing continuations: not a regular scale
+                            break
+                        nxt = j
+                if nxt is None:
+                    break
+                chain.append(nxt)
+                current = bars[nxt]
+            if len(chain) >= _GRAPHIC_SCALE_MIN_BLOCKS:
+                rows = {round(bars[k][2], 3) for k in chain}
+                # Alternating: exactly two rows, consecutive blocks never on the same row.
+                if len(rows) == 2:
+                    for k in chain:
+                        used[k] = True
+                        found.add(bars[k][6])
+    return found
 
 
 def _major_structural_strips(strips: Sequence[_Strip]) -> list[_Strip]:
