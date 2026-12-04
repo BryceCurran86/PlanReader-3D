@@ -11,7 +11,8 @@ Rules (layer name only; never geometry, a project, a page, a file name or an exp
 * A **wall** layer is one the repository's wall convention already accepts (``is_explicit_wall_layer_name``: the name
   says wall and not finish/tile/lining/cladding/paint), whose words do not name a finish applied to a wall (tiles,
   render, plaster, skirting, ...) and are not an annotation of walls (tags, dimensions, notes, text, identifiers).
-  A wall hatch/pattern layer (``A-WALL-PATT``) is the wall body's poche and stays a wall layer.
+  A wall hatch/pattern layer (``A-WALL-PATT``) is the wall body's poche and stays a wall layer. A site or landscape
+  wall (retaining wall, fence, planter) is not a building wall.
 * Its **role** is ``external`` or ``internal`` when its words say so (``external``/``exterior``/``ext``/``extr``;
   ``internal``/``interior``/``int``/``intr``/``partition``/``part``), ``unqualified`` when they say neither, and
   ``ambiguous`` when they say both. Only ``ambiguous`` is ever refused.
@@ -46,6 +47,11 @@ _ANNOTATION_WORDS = frozenset({
 _WALL_FINISH_WORDS = frozenset({
     "finish", "finishes", "tile", "tiles", "tiling", "lining", "linings", "cladding", "paint", "wallpaper",
     "render", "rendering", "plaster", "skirting", "skirtings",
+})
+# Site and landscape walls (retaining walls, fences, planters) are walls, but not the walls of a building or dwelling.
+_SITE_WALL_WORDS = frozenset({
+    "retaining", "retain", "ret", "fence", "fences", "fenc", "fencing", "landscape", "landscaping", "garden", "planter",
+    "planters",
 })
 _FLOOR_WORDS = frozenset({"floor", "floors", "flor"})
 _FLOOR_FINISH_WORDS = frozenset({
@@ -83,7 +89,7 @@ def source_wall_layer_role(name: Any) -> Optional[str]:
     if not isinstance(name, str) or not name.strip() or not is_explicit_wall_layer_name(name):
         return None
     words = set(layer_words(name))
-    if words & (_ANNOTATION_WORDS | _WALL_FINISH_WORDS):
+    if words & (_ANNOTATION_WORDS | _WALL_FINISH_WORDS | _SITE_WALL_WORDS):
         return None
     external = bool(words & _EXTERNAL_WORDS)
     internal = bool(words & _INTERNAL_WORDS)

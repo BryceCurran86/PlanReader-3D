@@ -53,6 +53,12 @@ STANDARDS = (TEMPLATE, AIA, OFFICE)
         ("Internal Walls", WALL_ROLE_INTERNAL),
         ("Wall External Internal", WALL_ROLE_AMBIGUOUS),
         ("Finish_WallTiles", None),
+        ("Finish_WallInternal.Cornice", None),
+        ("Structure_WallRetaining", None),  # a site retaining wall is not a building wall
+        ("L-WALL-FENC", None),
+        ("Garden Walls", None),
+        ("S-WALL-25CO", WALL_ROLE_UNQUALIFIED),  # structural engineering standard (core-filled block wall)
+        ("S-WALL-MISC-8CO", WALL_ROLE_UNQUALIFIED),
         ("Wall Render", None),
         ("A-WALL-IDEN", None),
         ("A-WALL-DIMS", None),
