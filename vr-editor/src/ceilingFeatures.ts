@@ -140,18 +140,6 @@ export function ceilingFeatureVertices(c:CeilingDraft,ranges?:FeatureMeshRange[]
  for(const r of sourceRanges){const start=out.length;append(r.start,r.count);ranges?.push({feature:r.feature,start,count:out.length-start});}
  return out;
 }
-/** Surface finish area follows the actual stepped or sloped triangles.
- * The timber appearance selection is a separate finish allowance, not proof
- * of an installed timber lining product. */
-export function ceilingFinishAreas(c:CeilingDraft,vertices?:V[],ranges?:FeatureMeshRange[]){
- const ownership:FeatureMeshRange[]=ranges??[],mesh=vertices??ceilingFeatureVertices(c,ownership);
- let timber=0,painted=0;
- for(let i=0;i<mesh.length;i+=3){
-  const area=triangleArea(mesh[i],mesh[i+1],mesh[i+2]),owner=ownership.find(r=>i>=r.start&&i<r.start+r.count);
-  if(owner?.feature.finish==="timber")timber+=area;else painted+=area;
- }
- return {timber,painted};
-}
 export function ceilingSurfaceArea(c:CeilingDraft){
  const vertices=ceilingFeatureVertices(c);
  let sum=0;for(let i=0;i<vertices.length;i+=3)sum+=triangleArea(vertices[i],vertices[i+1],vertices[i+2]);
@@ -159,15 +147,20 @@ export function ceilingSurfaceArea(c:CeilingDraft){
 }
 /** Partition the actual mesh area by finish region, including rakes and returns.
  * Base and feature areas are mutually exclusive; these are design quantities. */
-export function ceilingFinishAreas(c:CeilingDraft){
- const ranges:FeatureMeshRange[]=[],vertices=ceilingFeatureVertices(c,ranges);
+export function ceilingFinishAreas(c:CeilingDraft,vertices?:V[],ranges?:FeatureMeshRange[]){
+ const ownership:FeatureMeshRange[]=ranges??[];
+ const mesh=vertices??ceilingFeatureVertices(c,ownership);
+ if(vertices&&!ranges)throw Error("Ceiling finish ownership required for a cut mesh");
  const area=(start:number,count:number)=>{
   let sum=0;
-  for(let i=start;i<start+count;i+=3)sum+=triangleArea(vertices[i],vertices[i+1],vertices[i+2]);
+  for(let i=start;i<start+count;i+=3)sum+=triangleArea(mesh[i],mesh[i+1],mesh[i+2]);
   return sum;
  };
- return {baseAreaM2:area(0,ranges[0]?.start??vertices.length),
-  features:ranges.map(r=>({id:r.feature.id,finish:r.feature.finish??"plaster",areaM2:area(r.start,r.count)}))};
+ const features=ownership.map(r=>({id:r.feature.id,finish:r.feature.finish??"plaster",areaM2:area(r.start,r.count)}));
+ const total=area(0,mesh.length);
+ const baseAreaM2=total-features.reduce((n,f)=>n+f.areaM2,0);
+ const timber=features.filter(f=>f.finish==="timber").reduce((n,f)=>n+f.areaM2,0);
+ return {baseAreaM2,features,timber,painted:total-timber};
 }
 /** Lighting follows exposed step edges only; perimeter against a wall is
  * deliberately excluded. A thin emissive strip sits on the vertical return. */
