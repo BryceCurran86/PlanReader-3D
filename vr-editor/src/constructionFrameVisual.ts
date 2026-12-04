@@ -106,21 +106,52 @@ export function clippedSurfaceMembers(vertices:readonly Point[],direction:[numbe
  }
  return result;
 }
+/** Aperture trimming is nominal visual framing only. Member sizing,
+ * load transfer and roof waterproofing require project-specific engineering. */
+function skylightTrimMembers(shell:DraftShell,roof:boolean):Member[]{
+ const out:Member[]=[];
+ for(const f of shell.skylights?.fixtures??[]){
+  if(!roof&&f.ceilingId)continue;
+  for(let i=0;i<4;i++){
+   const q=f.shaft.slice(i*6,i*6+6),a=roof?q[5]:q[0],b=roof?q[2]:q[1];
+   if(!a||!b)continue;
+   const x=(a[0]+b[0])/2,z=(a[2]+b[2])/2;
+   const center=f.shaft.filter((_,j)=>j%6===0).reduce((p,v)=>[p[0]+v[0]/4,p[1]+v[1]/4,p[2]+v[2]/4] as Point,[0,0,0] as Point);
+   const dx=x-center[0],dz=z-center[2],length=Math.hypot(dx,dz);
+   if(length<.01)continue;
+   const shift=(p:Point):Point=>[p[0]+dx/length*.035,p[1]+(roof?-.07:.07),p[2]+dz/length*.035];
+   out.push({a:shift(a),b:shift(b),width:.045,depth:.14});
+  }
+ }
+ return out;
+}
+export function nominalCutCeilingFraming(vertices:Point[],fixtures:NonNullable<DraftShell["skylights"]>["fixtures"],id:string){
+ if(!vertices.length)return null;
+ const xs=vertices.map(v=>v[0]),zs=vertices.map(v=>v[2]);
+ const direction:[number,number]=Math.max(...xs)-Math.min(...xs)<=Math.max(...zs)-Math.min(...zs)?[1,0]:[0,1];
+ const trim=fixtures.filter(f=>f.ceilingId===id).flatMap(f=>Array.from({length:4},(_,i)=>{
+  const q=f.shaft.slice(i*6,i*6+6),a=q[0],b=q[1];
+  return {a:[a[0],a[1]+.07,a[2]] as Point,b:[b[0],b[1]+.07,b[2]] as Point,width:.045,depth:.14};
+ }));
+ return memberMesh([...clippedSurfaceMembers(vertices,direction,.6,.07),...trim],0xc99c65,"ceiling-frame");
+}
 export function nominalShellFraming(shell:DraftShell){
  const group=new THREE.Group(),ceiling=shell.surfaces.find(s=>s.kind==="ceiling"),roof=shell.surfaces.find(s=>s.kind==="roof");
- if(!ceiling||!roof||!ceiling.vertices.length||!roof.vertices.length)return group;
- const xs=ceiling.vertices.map(p=>p[0]),zs=ceiling.vertices.map(p=>p[2]);
+ if(!roof?.vertices.length)return group;
+ const ceilingVertices=shell.skylights?.ceilingVertices??ceiling?.vertices??[],roofVertices=shell.skylights?.roofVertices??roof.vertices;
+ const reference=ceilingVertices.length?ceilingVertices:roofVertices;
+ const xs=reference.map(p=>p[0]),zs=reference.map(p=>p[2]);
  const xSpan=Math.max(...xs)-Math.min(...xs),zSpan=Math.max(...zs)-Math.min(...zs);
  const direction:[number,number]=xSpan<=zSpan?[1,0]:[0,1];
  let roofDirection=direction;
- for(let i=0;i<roof.vertices.length;i+=3){
-  const [a,b,c]=roof.vertices.slice(i,i+3);
+ for(let i=0;i<roofVertices.length;i+=3){
+  const [a,b,c]=roofVertices.slice(i,i+3);
   const ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2];
   const ny=uz*vx-ux*vz,nx=uy*vz-uz*vy,nz=ux*vy-uy*vx;
   if(Math.abs(ny)>1e-8&&Math.hypot(nx,nz)>1e-8){roofDirection=[nx,nz];break;}
  }
- const frame=memberMesh(clippedSurfaceMembers(ceiling.vertices,direction,.6,.07),0xc99c65,"ceiling-frame");
- const rafters=memberMesh(clippedSurfaceMembers(roof.vertices,roofDirection,.6,-.07),0xc99c65,"roof-frame");
+ const frame=memberMesh([...clippedSurfaceMembers(ceilingVertices,direction,.6,.07),...skylightTrimMembers(shell,false)],0xc99c65,"ceiling-frame");
+ const rafters=memberMesh([...clippedSurfaceMembers(roofVertices,roofDirection,.6,-.07),...skylightTrimMembers(shell,true)],0xc99c65,"roof-frame");
  if(frame)group.add(frame);if(rafters)group.add(rafters);
  return group;
 }
