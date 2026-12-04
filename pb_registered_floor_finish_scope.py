@@ -353,8 +353,8 @@ def recover_registered_scope_ceilings(*, scopes, source, existing_ceilings,
                                       existing_quantities, diagnostics=None):
     """Consume original RCP proof for an already reissued physical room.
 
-    Consume a separately registered RCP receipt without inferring ceiling
-    area from a floor or selecting a named drawing.
+    Use the authenticated full room footprint for horizontal ceiling area;
+    the RCP independently supplies material, height and extent exceptions.
     """
     from pb_source_cross_view_floor_correspondence_shadow import (
         resolve_registered_ceiling_for_room,
@@ -402,7 +402,8 @@ def recover_registered_scope_ceilings(*, scopes, source, existing_ceilings,
                     canonical_room_id=room.canonical_room_id,
                     source_room_face_record_id=room.source_room_face_record_id,
                     target_page_id=str(room.page_id),target_viewport_id=room.viewport_id,
-                    room_polygon_pdf_pts=room.polygon_pdf_pts,source_bytes=payload)
+                    room_polygon_pdf_pts=room.polygon_pdf_pts,source_bytes=payload,
+                    footprint_area_m2=scope.area_record.area_evidence.normalized_value)
                 if keep is not None:
                     receipt=resolve_registered_ceiling_for_room(
                         room=room,area_record=scope.area_record,source=source)

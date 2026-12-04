@@ -5423,6 +5423,12 @@ def _compose_authenticated_registered_ceiling_surface_and_quantity(
             )
 
     corr_dim_ids = tuple(correspondence.figured_dimension_ids)
+    # A shared-footprint receipt inherits the exact producer-owned room axes,
+    # not a second independently measured RCP rectangle. Legacy and figured
+    # receipts still require their original independent axis witnesses.
+    if (not corr_dim_ids and not legacy_floor_ids and not legacy_viewport
+            and "ceiling_follows_authenticated_floor_footprint" in correspondence.reason_codes):
+        corr_dim_ids = (h_dim, v_dim)
     if not corr_dim_ids:
         raise ValueError("ceiling correspondence missing figured dimension IDs")
 
@@ -5575,7 +5581,7 @@ def _compose_authenticated_registered_ceiling_surface_and_quantity(
         evidence_ids=ceiling_evidence_ids,
         physical_scale_record_id="",
         measurement_authority="documented_dimension",
-        figured_dimension_ids=correspondence.figured_dimension_ids,
+        figured_dimension_ids=corr_dim_ids,
         geometry_complete=True,
         metric_area_complete=True,
         metric_geometry_complete=False,
@@ -5612,7 +5618,7 @@ def _compose_authenticated_registered_ceiling_surface_and_quantity(
             "room_area_quantity_id": room_area_qty_id,
             "finish_code": correspondence.finish_code,
             "semantic_finish": correspondence.semantic_finish,
-            "figured_dimension_ids": correspondence.figured_dimension_ids,
+            "figured_dimension_ids": corr_dim_ids,
             "finish_occurrence_record_id": correspondence.occurrence_record_id,
             "finish_occurrence_evidence_id": correspondence.occurrence_evidence_id,
             "finish_definition_record_id": correspondence.definition_record_id,

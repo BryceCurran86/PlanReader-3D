@@ -75,3 +75,13 @@ def test_wrong_source_bytes_abstain(case):
     room, area, source, receipt, registry = case
     source._store.source_bytes_by_revision["rev"] = b"changed"
     assert corr.resolve_registered_ceiling_for_room(room=room, area_record=area, source=source) is None
+
+
+def test_shared_footprint_receipt_retains_exact_owner_and_viewport(case):
+    room, area, source, receipt, registry = case
+    shared = replace(receipt, figured_dimension_ids=(),
+                     reason_codes=("ceiling_follows_authenticated_floor_footprint",))
+    registry[("snap", "receipt")] = shared
+    assert corr.resolve_registered_ceiling_for_room(room=room, area_record=area, source=source) is shared
+    registry[("snap", "receipt")] = replace(shared, target_viewport_id="foreign")
+    assert corr.resolve_registered_ceiling_for_room(room=room, area_record=area, source=source) is None
