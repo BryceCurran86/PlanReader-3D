@@ -1053,6 +1053,13 @@ def test_multi_storey_discovery_deduplicates_electrical_overlays_and_exports_bui
     assert [lv["levelId"] for lv in design["levels"]] == ["level-1", "level-2"]
     assert design["levels"][0]["elevationM"] == 0.0
     assert design["levels"][1]["elevationM"] == 3.0  # 2.7m wall + 0.3m inter-storey floor
+    # The stacked elevation is provisional metadata; every level's slab stays on that level's own floor datum.
+    assert design["levels"][0]["elevationAuthority"] == "ground_datum"
+    assert design["levels"][1]["elevationAuthority"] == "provisional_nominal_stack"
+    assert design["nominalAssumptions"]["interStoreyFloorThicknessAuthority"] == "provisional_nominal_assumption"
+    slab_tops = {sl["levelId"]: sl["topM"] for sl in design["slabs"] if "levelId" in sl}
+    assert set(slab_tops) == {"level-1", "level-2"}
+    assert slab_tops["level-1"] == slab_tops["level-2"] == 0.0
     assert {w["levelId"] for w in design["geometry"]["walls"]} == {"level-1", "level-2"}
     assert {c["levelId"] for c in design["geometry"]["ceilings"]} == {"level-1", "level-2"}
 
@@ -1062,3 +1069,58 @@ def test_multi_storey_discovery_deduplicates_electrical_overlays_and_exports_bui
     override_d = build_building_editable_vr_design_copy(export_building_review_scene(override_b), override_b)
     assert override_d["nominalAssumptions"]["scaleAuthority"] == "user_confirmed_override"
     assert override_d["nominalAssumptions"]["sourceScaleAuthenticated"] is False
+
+
+def test_storey_discovery_ignores_notes_addresses_schedules_and_keeps_primary_page(tmp_path):
+    """Negative cases: a numbered note, a title-block address, a schedule group heading and a
+    floor plan that cross-references a slab plan must not move the primary page or add levels."""
+    import fitz
+
+    from pb_vr_source_plan_scene_builder import (
+        _page_storey_title,
+        discover_all_floor_plan_pages,
+        discover_floor_plan_page_index,
+    )
+
+    def _walls(page, x0, y0, x1, y1):
+        for r in (
+            fitz.Rect(x0, y0, x1, y0 + 8),
+            fitz.Rect(x0, y1 - 8, x1, y1),
+            fitz.Rect(x0, y0, x0 + 8, y1),
+            fitz.Rect(x1 - 8, y0, x1, y1),
+        ):
+            page.draw_rect(r, color=(0, 0, 0), fill=(0, 0, 0))
+        for k in range(22):
+            page.draw_line((40 + k * 5, 520), (43 + k * 5, 520), color=(0.5, 0.5, 0.5), width=0.4)
+
+    pdf_path = tmp_path / "single_storey_with_traps.pdf"
+    doc = fitz.open()
+    # Page 0: door schedule with room words, a group heading and a numbered note.
+    p0 = doc.new_page(width=842, height=595)
+    p0.insert_text((40, 30), "DOOR SCHEDULE", fontsize=10)
+    p0.insert_text((40, 60), "Ground Floor", fontsize=9)
+    p0.insert_text((40, 80), "7. REFER TO FLOOR PLAN TO VERIFY DIRECTION OF DOOR SWING", fontsize=7)
+    for k, word in enumerate(("BEDROOM", "BATHROOM", "KITCHEN", "LAUNDRY")):
+        p0.insert_text((300, 120 + 20 * k), word, fontsize=9)
+    _walls(p0, 300, 300, 500, 450)
+    # Page 1: the real floor plan; its notes mention the slab plan and the title block has an address.
+    p1 = doc.new_page(width=842, height=595)
+    p1.insert_text((40, 30), "FLOOR PLAN  SCALE 1:100", fontsize=10)
+    p1.insert_text((40, 560), "OFFICE 1, LEVEL 1, 12 EXAMPLE RD, TOWN 4000", fontsize=6)
+    p1.insert_text((40, 545), "3. REFER SLAB PLAN FOR SET DOWNS", fontsize=6)
+    for k, word in enumerate(("LIVING", "KITCHEN", "GARAGE", "BEDROOM", "BATHROOM", "LAUNDRY", "ENSUITE", "DINING")):
+        p1.insert_text((120 + 50 * k, 180), word, fontsize=9)
+    _walls(p1, 100, 100, 540, 388)
+    doc.save(pdf_path)
+    doc.close()
+
+    assert _page_storey_title("OFFICE 1, LEVEL 1, 12 EXAMPLE RD, TOWN 4000") == (False, "")
+    assert _page_storey_title("7. REFER TO FLOOR PLAN TO VERIFY DIRECTION") == (False, "")
+    assert _page_storey_title("Ground Floor") == (False, "")
+    assert _page_storey_title("ELECTRICAL FIRST FLOOR PLAN") == (False, "")
+    assert _page_storey_title("FIRST FLOOR PLAN  SCALE 1:100") == (True, "FIRST FLOOR")
+
+    assert discover_floor_plan_page_index(pdf_path) == 1
+    pages = discover_all_floor_plan_pages(pdf_path)
+    assert [p.page_index for p in pages] == [1]
+    assert pages[0].storey_label == "FLOOR PLAN"
