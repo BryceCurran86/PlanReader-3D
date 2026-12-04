@@ -1,15 +1,20 @@
-"""Wave 3 parity, checkpoint resumption, memory-bounded parallelism, and two-plan-style tests."""
+"""Wave 3 parity, secure typed checkpoint resumption, spawn process-isolated parallelism, and OS RSS tests."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import time
 from pathlib import Path
+
+import pytest
 
 from pb_stage_checkpoint_and_parallel_runtime import (
     AuthenticatedStageCheckpointStore,
-    run_memory_bounded_parallel,
+    MemoryCeilingExceededError,
+    run_process_isolated_parallel,
     run_resumable_stage_pipeline,
+    sample_process_tree_memory_bytes,
     schedule_simultaneous_two_project_runs,
 )
 from pb_wall_finish_face_binding_authority import (
@@ -21,6 +26,13 @@ from pb_wall_finish_face_binding_authority import (
 from pb_wall_room_topology_typed_negative_evidence import _rectangle_loops
 
 _SHA_DOC = "a" * 64
+
+
+def _top_level_project_worker(payload: dict) -> dict:
+    """Top-level picklable worker for spawn ProcessPoolExecutor tests."""
+    time.sleep(0.15)
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+    return {"id": payload["id"], "digest": digest}
 
 
 def test_leader_paths_cached_index_and_deque_exact_parity():
@@ -71,46 +83,48 @@ def test_rectangle_loops_canonical_4cycle_parity_across_two_plan_styles():
     assert set(loops_2) == {("a0", "a1", "a2", "a3"), ("b0", "b1", "b2", "b3")}
 
 
-def test_authenticated_stage_checkpoint_interrupted_resumption_and_tamper_rejection(tmp_path: Path):
+def test_secure_typed_checkpoint_preserves_tuples_sets_int_keys_and_rejects_tamper(tmp_path: Path):
     store = AuthenticatedStageCheckpointStore(tmp_path / "ckpts", app_fingerprint="planreader-v1")
     calls: list[str] = []
     fail_stage3 = {"boom": True}
 
     def s1(x: dict) -> dict:
         calls.append("s1")
-        return {"step": 1, "val": x["seed"] * 2}
+        # Return tuples, nested tuples, and int-keyed dicts to prove exact type preservation via _stage_pack!
+        return {"step": 1, "coords": (1.0, 2.0), "tags": ("wall", "ext"), "by_idx": {1: ("a", "b")}}
 
     def s2(x: dict) -> dict:
         calls.append("s2")
-        return {"step": 2, "val": x["val"] + 10}
+        assert isinstance(x["coords"], tuple)
+        assert isinstance(x["tags"], tuple)
+        assert 1 in x["by_idx"] and isinstance(x["by_idx"][1], tuple)
+        return {"step": 2, "coords": x["coords"], "by_idx": x["by_idx"], "val": 20}
 
     def s3(x: dict) -> dict:
         calls.append("s3")
         if fail_stage3["boom"]:
             raise RuntimeError("simulated crash mid-pipeline")
-        return {"step": 3, "val": x["val"] * 3}
+        return {"step": 3, "val": x["val"] * 3, "coords": x["coords"]}
 
     stages = [("stage_1", s1), ("stage_2", s2), ("stage_3", s3)]
 
-    # Run 1: crashes at stage_3 after persisting stage_1 and stage_2 checkpoints.
-    try:
+    with pytest.raises(RuntimeError, match="simulated crash"):
         run_resumable_stage_pipeline(store=store, source_sha256=_SHA_DOC, initial_payload={"seed": 5}, stages=stages)
-    except RuntimeError as exc:
-        assert "simulated crash" in str(exc)
     assert calls == ["s1", "s2", "s3"]
 
-    # Run 2: resumes cleanly; stage_1 and stage_2 are NOT recomputed!
+    # Resume: stages 1 and 2 restored with exact Python types (tuple/frozenset/int keys), never recomputed.
     calls.clear()
     fail_stage3["boom"] = False
     out_resumed, stats_resumed = run_resumable_stage_pipeline(
         store=store, source_sha256=_SHA_DOC, initial_payload={"seed": 5}, stages=stages
     )
-    assert out_resumed == {"step": 3, "val": 60}
+    assert out_resumed == {"step": 3, "val": 60, "coords": (1.0, 2.0)}
+    assert isinstance(out_resumed["coords"], tuple)
     assert calls == ["s3"]
     assert stats_resumed.stages_resumed_from_checkpoint == 2
     assert stats_resumed.stages_computed == 1
 
-    # Tamper with one checkpoint file -> rejected fail-closed and recomputed cleanly!
+    # Tamper with one checkpoint file -> rejected fail-closed and recomputed cleanly.
     ckpt_files = sorted((tmp_path / "ckpts").glob("*.ckpt"))
     assert len(ckpt_files) == 3
     raw = bytearray(ckpt_files[0].read_bytes())
@@ -125,23 +139,27 @@ def test_authenticated_stage_checkpoint_interrupted_resumption_and_tamper_reject
     assert stats_tamper.tampered_or_stale_rejected == 1
 
 
-def test_memory_bounded_parallel_and_simultaneous_two_project_scheduling():
-    projects = [{"id": f"proj_{i}", "n": 100 + i} for i in range(4)]
+def test_real_os_process_tree_memory_and_simultaneous_two_project_spawn_overlap():
+    # Real OS memory probe must return positive bytes without tracemalloc!
+    live_mem = sample_process_tree_memory_bytes()
+    assert live_mem > 0
 
-    def _work(p: dict) -> str:
-        return hashlib.sha256(json.dumps(p, sort_keys=True).encode("utf-8")).hexdigest()
+    # Two simultaneous projects in isolated spawn processes must genuinely overlap in time!
+    projects = [{"id": "plan_style_ortho", "n": 101}, {"id": "plan_style_angled", "n": 202}]
+    report = schedule_simultaneous_two_project_runs(projects, _top_level_project_worker)
+    assert report.execution_mode == "spawn_process_pool"
+    assert len(report.worker_pids) == 2
+    assert report.overlapped_execution_verified is True
+    assert report.peak_tree_memory_bytes > 0
+    assert report.memory_sample_count >= 2
+    assert [r["id"] for r in report.results] == ["plan_style_ortho", "plan_style_angled"]
 
-    # Normal parallel execution preserves exact deterministic input order.
-    par = schedule_simultaneous_two_project_runs(projects, _work, memory_probe=lambda: 100_000_000)
-    seq = tuple(_work(p) for p in projects)
-    assert par == seq
-
-    # High memory pressure forces safe sequential fallback with identical output.
-    throttled = run_memory_bounded_parallel(
-        projects,
-        _work,
-        max_workers=2,
-        memory_ceiling_bytes=1_000_000,
-        memory_probe=lambda: 950_000,
-    )
-    assert throttled == seq
+    # Hard memory ceiling enforcement: must fail closed (NEVER silently fall back to serial!).
+    with pytest.raises(MemoryCeilingExceededError):
+        run_process_isolated_parallel(
+            projects,
+            _top_level_project_worker,
+            max_workers=2,
+            memory_ceiling_bytes=1_000_000,
+            memory_probe=lambda _pids: 2_000_000,
+        )

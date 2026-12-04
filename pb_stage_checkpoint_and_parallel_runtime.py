@@ -1,39 +1,190 @@
-"""General engine-wide authenticated stage checkpoints and memory-bounded parallel runtime.
+"""Process-isolated parallel runtime, OS process-tree memory monitor, and secure typed stage checkpoints.
 
-Covers performance & reliability infrastructure (Tasks 16–19):
-- Task 16: Memory-bounded parallel worker execution with deterministic merge order.
-- Task 17: Persistent HMAC-SHA256 authenticated checkpoints within individual extraction stages.
-- Task 18: Authenticated checkpoint resumption after interrupted runs with fail-closed tamper rejection.
-- Task 19: Simultaneous two-project execution scheduler with per-project memory ceiling enforcement.
+Addresses Tasks 3–9:
+- Task 3: Process-isolated execution via ``multiprocessing.get_context("spawn")`` (PyMuPDF-safe; never threads).
+- Task 4: Real OS process-tree memory sampling (psutil / Win32 GetProcessMemoryInfo / /proc VmRSS) polled
+  continuously during execution.
+- Task 5: Hard 6 GiB memory ceiling enforcement (fail-closed ``MemoryCeilingExceededError``; never silent
+  serial fallback claiming parallel execution).
+- Task 6: Secure checkpoint storage (private directory permissions, symlink rejection, bounded fd reads
+  before allocation, atomic O_CREAT|O_EXCL key creation).
+- Task 7: Exact Python type & source-identity preservation across checkpoint round-trips reusing
+  ``pb_owner_native_page_checkpoint._stage_pack`` and ``_stage_object_hook``.
+- Task 9: Simultaneous two-project execution with verified temporal overlap telemetry.
 
-Zero project-specific logic. Never weakens source authentication or modifies quantities.
+Zero job-specific production logic. Never weakens source authentication or modifies quantities.
 """
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import hmac
 import json
+import multiprocessing
 import os
 import secrets
+import sys
 import tempfile
-import tracemalloc
+import threading
+import time
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
+
+from pb_owner_native_page_checkpoint import _stage_object_hook, _stage_pack
 
 T = TypeVar("T")
 R = TypeVar("R")
 
 _CANONICAL_ENCODER = json.JSONEncoder(sort_keys=True, separators=(",", ":"), allow_nan=False)
 _DEFAULT_MAX_CHECKPOINT_BYTES = 32 * 1024 * 1024
-_DEFAULT_MEMORY_CEILING_BYTES = 6 * 1024 * 1024 * 1024  # 6 GiB
+DEFAULT_MEMORY_CEILING_BYTES = 6 * 1024 * 1024 * 1024  # 6 GiB
 
 
-def _canonical_bytes(value: Any) -> bytes:
-    return _CANONICAL_ENCODER.encode(value).encode("utf-8")
+class MemoryCeilingExceededError(MemoryError):
+    """Raised fail-closed when live OS process-tree memory exceeds the configured ceiling."""
+
+
+# ---------------------------------------------------------------------------
+# Task 4: Real OS process-tree memory sampling (Windows + POSIX)
+# ---------------------------------------------------------------------------
+
+
+if sys.platform == "win32":
+    class _PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+        _fields_ = [
+            ("cb", ctypes.c_ulong),
+            ("PageFaultCount", ctypes.c_ulong),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+            ("PrivateUsage", ctypes.c_size_t),
+        ]
+
+    _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    _KERNEL32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    _PSAPI = ctypes.windll.psapi  # type: ignore[attr-defined]
+
+    def _win32_pid_memory_bytes(pid: int) -> int:
+        handle = _KERNEL32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return 0
+        try:
+            counters = _PROCESS_MEMORY_COUNTERS_EX()
+            counters.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS_EX)
+            ok = _PSAPI.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
+            if not ok:
+                return 0
+            # Prefer PrivateUsage (private commit); fall back to WorkingSetSize.
+            return int(counters.PrivateUsage or counters.WorkingSetSize or 0)
+        finally:
+            _KERNEL32.CloseHandle(handle)
+else:
+    def _win32_pid_memory_bytes(pid: int) -> int:
+        del pid
+        return 0
+
+
+def _posix_pid_rss_bytes(pid: int) -> int:
+    status_path = Path(f"/proc/{int(pid)}/status")
+    try:
+        for line in status_path.read_text("utf-8", errors="ignore").splitlines():
+            if line.startswith("VmRSS:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    return int(parts[1]) * 1024
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def sample_process_tree_memory_bytes(extra_pids: Sequence[int] = ()) -> int:
+    """Return total OS memory (bytes) for the current process plus all child/worker processes."""
+    try:
+        import psutil  # type: ignore[import-untyped]
+
+        seen: set[int] = set()
+        total = 0
+        root_pids = [os.getpid(), *[int(p) for p in extra_pids if p]]
+        for rpid in root_pids:
+            if rpid in seen:
+                continue
+            try:
+                proc = psutil.Process(rpid)
+                procs = [proc, *proc.children(recursive=True)]
+            except (psutil.Error, OSError):
+                continue
+            for p in procs:
+                if p.pid in seen:
+                    continue
+                seen.add(p.pid)
+                try:
+                    mi = p.memory_info()
+                    total += int(getattr(mi, "private", 0) or mi.rss)
+                except (psutil.Error, OSError):
+                    continue
+        if total > 0:
+            return total
+    except ImportError:
+        pass
+
+    pids = {os.getpid(), *(int(p) for p in extra_pids if p)}
+    if sys.platform == "win32":
+        return sum(_win32_pid_memory_bytes(pid) for pid in pids)
+    total = sum(_posix_pid_rss_bytes(pid) for pid in pids)
+    if total > 0:
+        return total
+    try:
+        import resource
+
+        usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # macOS reports bytes; Linux reports KiB.
+        return int(usage if sys.platform == "darwin" else usage * 1024)
+    except (ImportError, OSError):
+        return 0
+
+
+# ---------------------------------------------------------------------------
+# Tasks 6 & 7: Secure typed authenticated stage checkpoint store
+# ---------------------------------------------------------------------------
+
+
+def _reject_symlink_path(path: Path) -> None:
+    if path.is_symlink():
+        raise ValueError(f"symlink rejected for checkpoint path: {path}")
+
+
+def _read_bounded_no_follow(path: Path, max_bytes: int) -> bytes:
+    """Open with O_NOFOLLOW (where supported) and reject oversized files BEFORE reading."""
+    _reject_symlink_path(path)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if st.st_size > max_bytes:
+            raise ValueError(f"checkpoint exceeds max size ({st.st_size} > {max_bytes})")
+        chunks: list[bytes] = []
+        remaining = max_bytes + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        if len(data) > max_bytes:
+            raise ValueError(f"checkpoint exceeded max size during read ({len(data)} > {max_bytes})")
+        return data
+    finally:
+        os.close(fd)
 
 
 @dataclass(frozen=True)
@@ -47,7 +198,7 @@ class StageCheckpointStats:
 
 
 class AuthenticatedStageCheckpointStore:
-    """HMAC-SHA256 authenticated, atomic persistent checkpoint store for pure extraction stages."""
+    """Secure HMAC-SHA256 authenticated, type-preserving persistent checkpoint store."""
 
     def __init__(
         self,
@@ -58,26 +209,42 @@ class AuthenticatedStageCheckpointStore:
     ) -> None:
         if not isinstance(app_fingerprint, str) or not app_fingerprint.strip():
             raise ValueError("app_fingerprint must be a non-empty string")
-        self._root = Path(root_dir)
-        self._root.mkdir(parents=True, exist_ok=True)
+        root = Path(root_dir)
+        _reject_symlink_path(root)
+        root.mkdir(parents=True, exist_ok=True)
+        if sys.platform != "win32":
+            os.chmod(root, 0o700)
+        self._root = root
         self._app = app_fingerprint.strip()
         self._max_bytes = int(max_entry_bytes)
         self._key = self._load_or_create_key()
 
     def _load_or_create_key(self) -> bytes:
         key_path = self._root / ".stage-checkpoint.key"
-        if key_path.exists():
-            raw = key_path.read_bytes()
-            if len(raw) == 32:
-                return raw
-        key = secrets.token_bytes(32)
-        self._write_atomic(key_path, key)
-        return key
+        _reject_symlink_path(key_path)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(str(key_path), flags, 0o600)
+            try:
+                key = secrets.token_bytes(32)
+                os.write(fd, key)
+                os.fsync(fd)
+                return key
+            finally:
+                os.close(fd)
+        except FileExistsError:
+            raw = _read_bounded_no_follow(key_path, 64)
+            if len(raw) != 32:
+                raise ValueError("invalid checkpoint HMAC key length") from None
+            return raw
 
     @staticmethod
     def _write_atomic(target: Path, data: bytes) -> None:
+        _reject_symlink_path(target)
         fd, tmp_name = tempfile.mkstemp(prefix=".ckpt_", dir=str(target.parent))
         try:
+            if sys.platform != "win32":
+                os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
                 handle.flush()
@@ -91,15 +258,16 @@ class AuthenticatedStageCheckpointStore:
             raise
 
     def _context(self, stage_name: str, source_sha256: str, input_payload: Any) -> bytes:
-        return _canonical_bytes(
+        packed = _stage_pack(
             {
-                "v": 1,
+                "v": 2,
                 "app": self._app,
                 "stage": stage_name,
                 "source_sha256": source_sha256,
                 "input": input_payload,
             }
         )
+        return _CANONICAL_ENCODER.encode(packed).encode("utf-8")
 
     def _entry_path(self, context: bytes) -> Path:
         digest = hashlib.sha256(context).hexdigest()
@@ -113,25 +281,25 @@ class AuthenticatedStageCheckpointStore:
         input_payload: Any,
         compute: Callable[[], Any],
     ) -> tuple[Any, str]:
-        """Return ``(value, status)`` where status is ``'resumed'``, ``'computed'``, or ``'recomputed_after_reject'``."""
+        """Return ``(value, status)`` preserving exact Python types (tuple, set, frozenset, int keys)."""
         context = self._context(stage_name, source_sha256, input_payload)
         path = self._entry_path(context)
         rejected = False
 
         if path.exists():
             try:
-                raw = path.read_bytes()
-                if len(raw) > 32 and len(raw) <= self._max_bytes:
+                raw = _read_bounded_no_follow(path, self._max_bytes)
+                if len(raw) > 32:
                     sig, body = raw[:32], raw[32:]
                     expected_sig = hmac.digest(self._key, context + body, "sha256")
                     if hmac.compare_digest(sig, expected_sig):
-                        return json.loads(body.decode("utf-8")), "resumed"
+                        return json.loads(body.decode("utf-8"), object_hook=_stage_object_hook), "resumed"
                 rejected = True
-            except (OSError, ValueError, UnicodeDecodeError):
+            except (OSError, ValueError, TypeError, UnicodeDecodeError):
                 rejected = True
 
         result = compute()
-        body = _canonical_bytes(result)
+        body = _CANONICAL_ENCODER.encode(_stage_pack(result)).encode("utf-8")
         if len(body) + 32 <= self._max_bytes:
             sig = hmac.digest(self._key, context + body, "sha256")
             self._write_atomic(path, sig + body)
@@ -145,7 +313,7 @@ def run_resumable_stage_pipeline(
     initial_payload: Any,
     stages: Sequence[tuple[str, Callable[[Any], Any]]],
 ) -> tuple[Any, StageCheckpointStats]:
-    """Execute ordered pure stages with persistent authenticated checkpoints and crash resumption."""
+    """Execute ordered pure stages with secure typed persistent checkpoints and crash resumption."""
     current = initial_payload
     resumed = 0
     computed = 0
@@ -174,62 +342,167 @@ def run_resumable_stage_pipeline(
     )
 
 
-def _current_memory_bytes() -> int:
-    if tracemalloc.is_tracing():
-        curr, _peak = tracemalloc.get_traced_memory()
-        return int(curr)
-    return 0
+# ---------------------------------------------------------------------------
+# Tasks 3, 4, 5, 9: Spawn process-isolated parallel scheduler + OS RSS guard
+# ---------------------------------------------------------------------------
 
 
-def run_memory_bounded_parallel(
+def _spawn_worker_envelope(args: tuple[Callable[[Any], Any], Any]) -> tuple[Any, int, float, float]:
+    """Top-level picklable worker wrapper returning ``(result, pid, start_mono, end_mono)``."""
+    fn, item = args
+    start_t = time.monotonic()
+    res = fn(item)
+    end_t = time.monotonic()
+    return (res, os.getpid(), start_t, end_t)
+
+
+@dataclass(frozen=True)
+class ProcessParallelReport:
+    """Explicit telemetry for process-isolated parallel execution (never silent serial fallback)."""
+
+    results: tuple[Any, ...]
+    execution_mode: str  # "spawn_process_pool"
+    requested_workers: int
+    worker_pids: tuple[int, ...]
+    peak_tree_memory_bytes: int
+    memory_ceiling_bytes: int
+    memory_sample_count: int
+    overlapped_execution_verified: bool
+
+
+def _intervals_overlap(intervals: Sequence[tuple[int, float, float]]) -> bool:
+    """Return True iff two distinct worker PIDs overlapped in wall-clock execution time."""
+    for i in range(len(intervals)):
+        pid_a, start_a, end_a = intervals[i]
+        for j in range(i + 1, len(intervals)):
+            pid_b, start_b, end_b = intervals[j]
+            if pid_a != pid_b and start_a < end_b and start_b < end_a:
+                return True
+    return False
+
+
+def run_process_isolated_parallel(
     items: Sequence[T],
     worker_fn: Callable[[T], R],
     *,
     max_workers: int = 2,
-    memory_ceiling_bytes: int = _DEFAULT_MEMORY_CEILING_BYTES,
-    memory_probe: Callable[[], int] | None = None,
-) -> tuple[R, ...]:
-    """Execute independent pure tasks in a bounded worker pool with deterministic input ordering.
+    memory_ceiling_bytes: int = DEFAULT_MEMORY_CEILING_BYTES,
+    memory_probe: Callable[[Sequence[int]], int] | None = None,
+    poll_interval_s: float = 0.05,
+) -> ProcessParallelReport:
+    """Execute independent tasks in ``spawn`` isolated processes with live OS memory ceiling enforcement.
 
-    Falls back to sequential execution automatically when live memory approaches
-    ``memory_ceiling_bytes`` (85% high-watermark) so peak memory stays bounded.
+    - Uses ``multiprocessing.get_context("spawn")`` (safe for PyMuPDF / native C extensions).
+    - Polls OS process-tree memory continuously while workers run.
+    - Fails closed with ``MemoryCeilingExceededError`` if ceiling is exceeded (never silently falls back to serial).
+    - Preserves exact deterministic input order and reports whether distinct workers genuinely overlapped.
     """
     if not items:
-        return ()
-    probe = memory_probe or _current_memory_bytes
+        return ProcessParallelReport(
+            results=(),
+            execution_mode="spawn_process_pool",
+            requested_workers=max(1, int(max_workers)),
+            worker_pids=(),
+            peak_tree_memory_bytes=0,
+            memory_ceiling_bytes=int(memory_ceiling_bytes),
+            memory_sample_count=0,
+            overlapped_execution_verified=False,
+        )
+
     workers = max(1, min(int(max_workers), len(items)))
-    high_watermark = int(memory_ceiling_bytes * 0.85)
+    ceiling = int(memory_ceiling_bytes)
+    probe = memory_probe or sample_process_tree_memory_bytes
 
-    if workers == 1 or probe() >= high_watermark:
-        return tuple(worker_fn(item) for item in items)
+    peak_bytes = probe(())
+    sample_count = 1
+    if peak_bytes > ceiling:
+        raise MemoryCeilingExceededError(
+            f"process-tree memory {peak_bytes} bytes exceeded ceiling {ceiling} bytes before launch"
+        )
 
-    results: list[R | None] = [None] * len(items)
-    idx = 0
-    while idx < len(items):
-        if probe() >= high_watermark:
-            results[idx] = worker_fn(items[idx])
-            idx += 1
-            continue
-        batch_end = min(len(items), idx + workers)
-        batch = items[idx:batch_end]
-        with ThreadPoolExecutor(max_workers=len(batch)) as pool:
-            batch_out = list(pool.map(worker_fn, batch))
-        for offset, val in enumerate(batch_out):
-            results[idx + offset] = val
-        idx = batch_end
+    stop_event = threading.Event()
+    breach_bytes: list[int] = []
+    lock = threading.Lock()
+    active_pids: list[int] = []
 
-    return tuple(results)  # type: ignore[arg-type]
+    mp_ctx = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(max_workers=workers, mp_context=mp_ctx) as pool:
+        futures = [pool.submit(_spawn_worker_envelope, (worker_fn, item)) for item in items]
+
+        def _monitor() -> None:
+            nonlocal peak_bytes, sample_count
+            while not stop_event.is_set():
+                # Read live worker PIDs from ProcessPoolExecutor internals if available.
+                proc_map = getattr(pool, "_processes", None) or {}
+                live_pids = [p.pid for p in proc_map.values() if getattr(p, "pid", None)]
+                mem = probe(live_pids)
+                with lock:
+                    sample_count += 1
+                    peak_bytes = max(peak_bytes, mem)
+                    if live_pids:
+                        active_pids[:] = live_pids
+                    if mem > ceiling:
+                        breach_bytes.append(mem)
+                        stop_event.set()
+                        # Terminate worker processes immediately on ceiling breach.
+                        for proc in list(proc_map.values()):
+                            try:
+                                proc.terminate()
+                            except OSError:
+                                pass
+                        return
+                stop_event.wait(poll_interval_s)
+
+        monitor_thread = threading.Thread(target=_monitor, daemon=True)
+        monitor_thread.start()
+        try:
+            envelopes: list[tuple[Any, int, float, float]] = []
+            for fut in futures:
+                if breach_bytes:
+                    raise MemoryCeilingExceededError(
+                        f"process-tree memory {breach_bytes[0]} bytes exceeded ceiling {ceiling} bytes"
+                    )
+                envelopes.append(fut.result())
+        except Exception:
+            if breach_bytes:
+                raise MemoryCeilingExceededError(
+                    f"process-tree memory {breach_bytes[0]} bytes exceeded ceiling {ceiling} bytes"
+                ) from None
+            raise
+        finally:
+            stop_event.set()
+            monitor_thread.join(timeout=2.0)
+
+    if breach_bytes:
+        raise MemoryCeilingExceededError(
+            f"process-tree memory {breach_bytes[0]} bytes exceeded ceiling {ceiling} bytes"
+        )
+
+    results = tuple(env[0] for env in envelopes)
+    worker_pids = tuple(sorted({env[1] for env in envelopes}))
+    intervals = [(env[1], env[2], env[3]) for env in envelopes]
+
+    return ProcessParallelReport(
+        results=results,
+        execution_mode="spawn_process_pool",
+        requested_workers=workers,
+        worker_pids=worker_pids,
+        peak_tree_memory_bytes=peak_bytes,
+        memory_ceiling_bytes=ceiling,
+        memory_sample_count=sample_count,
+        overlapped_execution_verified=_intervals_overlap(intervals),
+    )
 
 
 def schedule_simultaneous_two_project_runs(
     projects: Sequence[T],
     runner: Callable[[T], R],
     *,
-    total_memory_ceiling_bytes: int = _DEFAULT_MEMORY_CEILING_BYTES,
-    memory_probe: Callable[[], int] | None = None,
-) -> tuple[R, ...]:
-    """Schedule up to two simultaneous independent project runs under a shared memory ceiling (Task 19)."""
-    return run_memory_bounded_parallel(
+    total_memory_ceiling_bytes: int = DEFAULT_MEMORY_CEILING_BYTES,
+    memory_probe: Callable[[Sequence[int]], int] | None = None,
+) -> ProcessParallelReport:
+    """Schedule up to two simultaneous process-isolated project runs under a hard 6 GiB OS ceiling (Task 9)."""
+    return run_process_isolated_parallel(
         projects,
         runner,
         max_workers=2,
