@@ -1,7 +1,8 @@
+import type {CeilingEdge} from "./ceilingFeatures.ts";
 import {grabRayMotion} from "./grabRayMotion.ts";
 import {outlineArea} from "./localOutline.ts";
 import * as THREE from "three";
-import {ceilingFeatureVertices,validCeilingFeatures,featureLedSegments,ceilingProfileOffset} from "./ceilingFeatures.ts";
+import {ceilingFeatureVertices,validCeilingFeatures,featureLedSegments,ceilingProfileOffset,rakeCeilingEdge} from "./ceilingFeatures.ts";
 import {
   activeStart, aimOpening, buildGuide, MAX_DRAFT_WALLS, nearWall,
   openingFits, planLength, projectOnWall, snappedPoint, snapDraftWallPoint, validWallLength,
@@ -327,7 +328,7 @@ type DragOpening = {kind:"opening";mode:"opening-move";from:PlanPoint;
   previous:PlacedWall;openingId:string};
 export type DraftGesture = (DragDraw | (DragEdit & (
   { kind: "wall"; previous: PlacedWall } | { kind: "ceiling"; previous: CeilingDraft }
-)) | DragOpening) & { levelId: string; fromController?: PlanPoint; precisionSource?:boolean; direct?:boolean; handleY?:number; handleAxis?:"height"|"rotate"|"width"|"depth"|"thickness";handlePlanDirection?:PlanPoint;overheadHeight?:boolean; heightDirection?:-1; handleOriginY?:number; handleControllerY?:number;grabPoint?:[number,number,number];grabRayOrigin?:[number,number,number];grabRayDirection?:[number,number,number] };
+)) | DragOpening) & { levelId: string; fromController?: PlanPoint; precisionSource?:boolean; direct?:boolean; handleY?:number; handleAxis?:"height"|"rotate"|"width"|"depth"|"thickness"|"rake";ceilingEdge?:CeilingEdge;handlePlanDirection?:PlanPoint;overheadHeight?:boolean; heightDirection?:-1; handleOriginY?:number; handleControllerY?:number;grabPoint?:[number,number,number];grabRayOrigin?:[number,number,number];grabRayDirection?:[number,number,number] };
 
 function planPoint(ray: THREE.Ray) {
   const floor = ray.intersectPlane(PLAN, new THREE.Vector3());
@@ -458,6 +459,18 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
   state?: BuildState, controllerPosition?: PlanPoint, options: WallSnapOptions = {}, connected=false, dragGain=1, controllerY?:number) {
   const gain=Number.isFinite(dragGain)?Math.max(.25,Math.min(5,dragGain)):1;
   const rayMotion=gesture.grabPoint&&gesture.grabRayOrigin&&gesture.grabRayDirection?grabRayMotion(ray,gesture.grabRayOrigin,gesture.grabRayDirection,gesture.grabPoint):null;
+  if("previous" in gesture&&gesture.kind==="ceiling"&&gesture.handleAxis==="rake"&&gesture.ceilingEdge){
+    const planar=gesture.overheadHeight&&gesture.handlePlanDirection&&rayMotion?rayMotion.x*gesture.handlePlanDirection[0]+rayMotion.z*gesture.handlePlanDirection[1]:null;
+    const vertical=rayMotion?.y??(controllerY!==undefined&&gesture.handleControllerY!==undefined?controllerY-gesture.handleControllerY:0);
+    const delta=(planar!==null&&Math.abs(planar)>Math.abs(vertical)?planar:vertical)*gain;
+    if(Math.abs(delta)<.01)return null;
+    const previous=gesture.previous,ceiling=rakeCeilingEdge(previous,gesture.ceilingEdge,delta);
+    const line=ceilingEditOutline(ceiling??previous);
+    const edge=gesture.ceilingEdge,axis=edge.axis==="x"?0:1,coord=edge.side==="min"?Math.min(previous.start[axis],previous.end[axis]):Math.max(previous.start[axis],previous.end[axis]);
+    const position=gesture.anchor.slice() as PlanPoint;position[axis]=coord;
+    const height=ceiling?ceiling.heightM+ceilingProfileOffset(ceiling,...position):previous.heightM;
+    return {action:ceiling?{kind:"adjust-ceiling" as const,previous,ceiling}:null,aim:{hit:null,valid:!!ceiling,line,dimensionPosition:editDimensionPosition(line),hint:ceiling?"Edge height · "+Math.round(height*1000)+" mm":"Invalid rake; flatten first to change axis."} as Aim};
+  }
   if("previous" in gesture&&gesture.kind==="wall"&&gesture.handleAxis==="thickness"&&gesture.handlePlanDirection){
     const axis=gesture.handlePlanDirection;
     const delta=rayMotion?rayMotion.x*axis[0]+rayMotion.z*axis[1]:null;
