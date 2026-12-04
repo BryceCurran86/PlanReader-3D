@@ -3,7 +3,7 @@ import {sameFixtureFamily} from "./contextFinishes.ts";
 import {localOutline} from "./localOutline.ts";
 import {profileDetails} from "./wallProfiles.ts";
 import { catalogueGroupLabel, getCatalogueItem } from "./itemCatalogue.ts";
-import type { CatalogueItem, ItemTarget, TimberVisual } from "./itemCatalogue.ts";
+import type { CatalogueItem, ItemTarget, TimberVisual, ItemVisual } from "./itemCatalogue.ts";
 import { openingFits, planLength, validWallLength } from "./buildPlacement.ts";
 import { projectOnWall } from "./buildPlacement.ts";
 import type { CeilingDraft, PlanPoint, WallVisual } from "./buildPlacement.ts";
@@ -105,7 +105,15 @@ export function timberFitsWall(spec: TimberVisual, point: Vector, turn: number, 
       bottom < hole.top - margin && top > hole.bottom + margin);
 }
 
+/** Local rectangular fitting must fit the actual wall face, not merely its centre point. */
+export function splashbackFitsWall(spec:Extract<ItemVisual,{kind:"fixture"}>,point:Vector,turn:number,wall?:WallSection){
+ if(spec.shape!=="splashback"||!wall||!Number.isInteger(turn)||turn<0||turn>3)return false;
+ const dimensions={kind:"timber",profile:"square",mount:"face",widthM:spec.widthM,lengthM:spec.heightM,depthM:spec.depthM,color:spec.color,grain:0} as const;
+ return timberFitsWall(dimensions,point,turn,wall);
+}
+
 export function itemGuide(item: CatalogueItem) {
+  if(item.visual.kind==="fixture"&&item.visual.shape==="splashback")return "Aim at the centre of an independent splashback on a local wall.";
   if (item.visual.kind === "entry") return "Aim at an opening placed with the Door tool.";
   if (item.visual.kind === "opening-style") return item.visual.type === "door"
     ? "Aim at a draft door opening." : "Aim at a draft window opening.";
@@ -395,6 +403,7 @@ export function currentItemPlacements(
     }
     if (item.visual.kind === "timber" && !timberFitsWall(item.visual, placement.point, entry.turn, wallSections.get(entry.hostId)))
       return [];
+    if(item.visual.kind==="fixture"&&item.visual.shape==="splashback"&&(!entry.hostId.startsWith("draft-wall:")||!splashbackFitsWall(item.visual,placement.point,entry.turn,wallSections.get(entry.hostId))))return [];
     if (makesWorktop(item)) hosts.set(worktopId(entry.id), "worktop");
     return [placement];
   });
