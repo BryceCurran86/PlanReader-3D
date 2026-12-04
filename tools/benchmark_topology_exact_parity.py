@@ -12,6 +12,8 @@ from enum import Enum
 import hashlib
 import json
 import math
+import os
+from importlib import metadata
 from pathlib import Path
 import platform
 import statistics
@@ -113,6 +115,8 @@ def benchmark(style, rooms, repeats=3):
     segments = synthetic_segments(style, rooms)
     input_digest = exact_digest(segments)
     _run_once(segments)  # warmup, excluded from timing
+    if exact_digest(segments) != input_digest:
+        raise ValueError("topology mutated benchmark inputs during warmup")
     samples = []
     expected = None
     for _ in range(repeats):
@@ -130,6 +134,8 @@ def benchmark(style, rooms, repeats=3):
         _, allocation, _ = _run_once(segments, trace=True)
     finally:
         tracemalloc.stop()
+    if exact_digest(segments) != input_digest:
+        raise ValueError("topology mutated benchmark inputs during tracing")
     return {
         "style": style, "rooms": rooms, "segment_count": len(segments),
         "input_sha256": input_digest, "output_sha256": expected,
@@ -170,17 +176,30 @@ def main(argv=None):
         report = compare_reports(*(json.loads(path.read_text(encoding="utf-8")) for path in args.compare))
         print(_encode(report))
         return 0 if report["all_output_parity"] else 2
+    if any(os.environ.get(key) for key in (
+        "PB_OWNER_NATIVE_PAGE_CACHE", "PB_OWNER_NATIVE_PAGE_CACHE_APP",
+        "GPTMAX_W2_SHORT_SOURCE_AUDIT",
+    )):
+        raise ValueError("disable checkpoint and special audit controls for the cold-kernel benchmark")
     root = Path(__file__).resolve().parents[1]
     def git(*parts):
         return subprocess.check_output(("git", "-C", str(root), *parts), text=True).strip()
     if git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError("tracked checkout must be clean")
+    dependencies = {}
+    for name in ("PyMuPDF", "numpy", "shapely", "opencv-python", "opencv-python-headless"):
+        try:
+            dependencies[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            dependencies[name] = None
     report = {
         "schema": "topology_exact_benchmark.v1",
         "app_head": git("rev-parse", "HEAD"),
         "script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "environment": {"python": platform.python_version(), "platform": platform.platform(),
-                        "machine": platform.machine(), "processor": platform.processor()},
+                        "machine": platform.machine(), "processor": platform.processor(),
+                        "cpu_count": os.cpu_count(), "python_hash_seed": os.environ.get("PYTHONHASHSEED"),
+                        "dependencies": dependencies},
         "cases": [benchmark(style, args.rooms, args.repeats) for style in ("strip", "partitioned")],
         "original_source_acceptance": False,
     }
