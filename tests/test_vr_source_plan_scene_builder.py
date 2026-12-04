@@ -754,3 +754,141 @@ def test_exact_clipped_set_difference_area_reconciliation_identity():
         + inv["net_residual_m2"]
     )
     assert math.isclose(lhs, rhs, abs_tol=0.01)
+
+
+def test_mullion_clearance_trim_vs_genuine_overlap_rejection():
+    from pb_vr_source_plan_scene_builder import _project_openings_onto_walls
+
+    wall = SourceWallSegment("w-bank", "exterior", (0.0, 0.0), (5.0, 0.0), 0.14, (1,))
+    # op1=[1.00, 1.80], op2=[1.77, 2.57] (30 mm grazing bleed -> trimmed cleanly to 10 mm mullion),
+    # op3=[1.20, 1.70] (genuine nested duplicate overlap > 60 mm -> rejected as overlapping_neighbor).
+    op1 = SourceOpeningCandidate("op-1", "window", "window", (1.40, 0.0), 0.80, horizontal=True)
+    op2 = SourceOpeningCandidate("op-2", "window", "window", (2.17, 0.0), 0.80, horizontal=True)
+    op3 = SourceOpeningCandidate("op-3", "door", "external_swing", (1.45, 0.0), 0.50, horizontal=True, door_mechanism="swing")
+    unhosted: list[dict] = []
+    hosted = _project_openings_onto_walls((wall,), (op1, op2, op3), wall_height_m=2.7, unhosted_out=unhosted)
+    placed = hosted["w-bank"]
+    assert [p["openingId"] for p in placed] == ["op-1", "op-2"]
+    assert placed[1]["offsetM"] >= placed[0]["offsetM"] + placed[0]["widthM"] + 0.009
+    assert len(unhosted) == 1
+    assert unhosted[0]["openingId"] == "op-3"
+    assert unhosted[0]["reasonCode"] == "overlapping_neighbor"
+
+
+def test_bridge_opening_wall_gaps_prefers_closest_same_role_pair():
+    from pb_vr_source_plan_scene_builder import bridge_opening_wall_gaps
+
+    # Two internal jamb piers on y=2.00 flanking a 1.00m opening, plus a parallel
+    # exterior stub tied at x=3.00 on y=2.22 (must NOT cause role mismatch).
+    w_int_l = SourceWallSegment("int-l", "internal", (1.50, 2.00), (2.00, 2.00), 0.11, (1,))
+    w_int_r = SourceWallSegment("int-r", "internal", (3.00, 2.00), (3.50, 2.00), 0.11, (2,))
+    w_ext_tie = SourceWallSegment("ext-tie", "exterior", (3.00, 2.22), (3.40, 2.22), 0.14, (3,))
+    op = SourceOpeningCandidate("op-win", "window", "window", (2.50, 2.00), 1.00, horizontal=True)
+    bridged = bridge_opening_wall_gaps((w_int_l, w_int_r, w_ext_tie), (op,))
+    int_walls = [w for w in bridged if w.role == "internal"]
+    assert len(int_walls) == 1
+    assert math.isclose(int_walls[0].length_m, 2.0, abs_tol=0.02)
+
+
+def test_outlined_text_floor_plan_discovery_and_fail_closed_scale(tmp_path):
+    import fitz
+
+    from pb_source_vector_outlined_text_ocr_shadow import OcrRawToken
+    from pb_vr_source_plan_scene_builder import (
+        discover_floor_plan_page_index,
+        extract_source_plan_geometry,
+    )
+
+    pdf_path = tmp_path / "outlined_cad.pdf"
+    doc = fitz.open()
+    # Page 0: elevation (thin lines only, no thick dark walls, >500 tiny vector strokes)
+    p0 = doc.new_page(width=842, height=595)
+    s0 = p0.new_shape()
+    for k in range(520):
+        s0.draw_line((40 + (k % 50) * 10, 40 + (k // 50) * 10), (45 + (k % 50) * 10, 40 + (k // 50) * 10))
+    s0.finish(color=(0, 0, 0), width=0.5)
+    s0.commit()
+    # Page 1: outlined-text floor plan (thick solid dark orthogonal walls + >500 vector strokes, zero native text)
+    p1 = doc.new_page(width=842, height=595)
+    for rect in (
+        fitz.Rect(100, 100, 500, 108),
+        fitz.Rect(100, 380, 500, 388),
+        fitz.Rect(100, 100, 108, 388),
+        fitz.Rect(492, 100, 500, 388),
+        fitz.Rect(280, 100, 286, 260),
+        fitz.Rect(280, 310, 286, 388),
+        fitz.Rect(100, 240, 240, 246),
+    ):
+        p1.draw_rect(rect, color=(0, 0, 0), fill=(0, 0, 0))
+    # Add >500 tiny outlined-glyph strokes so detect_outlined_text_drawing_body classifies it as outlined text.
+    for k in range(520):
+        x = 60 + (k % 60) * 8
+        y = 420 + (k // 60) * 6
+        p1.draw_line((x, y), (x + 3, y + 3), color=(0, 0, 0), width=0.4)
+    doc.save(pdf_path)
+    doc.close()
+
+    # 1. Auto-discovers page 1 (floor plan) over page 0 (elevation).
+    assert discover_floor_plan_page_index(pdf_path) == 1
+
+    # 2. Fails closed when neither native text nor OCR scale is available (never fabricates 1:100).
+    with pytest.raises(ValueError, match="source_plan_outlined_text_scale_unauthenticated"):
+        extract_source_plan_geometry(pdf_path, ocr_callable=lambda _png: [])
+
+    # 3. Recovers 1:100 scale cleanly when multi-DPI OCR agrees on titleblock scale.
+    def _mock_ocr(png_bytes: bytes) -> list[OcrRawToken]:
+        # Scale pixel bbox proportionally to rendered PNG width (same physical PDF position across DPIs).
+        pix = fitz.Pixmap(png_bytes)
+        return [
+            OcrRawToken(
+                text="SCALE 1:100",
+                bbox_px=(0.10 * pix.width, 0.20 * pix.height, 0.35 * pix.width, 0.35 * pix.height),
+                confidence=0.95,
+            )
+        ]
+
+    extracted = extract_source_plan_geometry(pdf_path, ocr_callable=_mock_ocr)
+    assert extracted.page_index == 1
+    assert extracted.scale_ratio == 100.0
+    assert len(extracted.walls) >= 4
+    assert len(extracted.rooms) >= 1
+
+
+def test_cli_export_pdf_to_vr_house_stamps_git_head_and_rooms_breakdown(tmp_path):
+    import json
+
+    import fitz
+
+    from tools.export_pdf_to_vr_house import main as cli_main
+
+    pdf_path = tmp_path / "mini_house.pdf"
+    doc = fitz.open()
+    page = doc.new_page(width=842, height=595)
+    page.insert_text((40, 30), "GROUND FLOOR PLAN  SCALE 1:100  CEILING HT 2700MM", fontsize=10)
+    page.insert_text((160, 180), "LIVING", fontsize=10)
+    page.insert_text((360, 180), "BEDROOM", fontsize=10)
+    page.insert_text((160, 310), "KITCHEN", fontsize=10)
+    for rect in (
+        fitz.Rect(100, 100, 500, 108),
+        fitz.Rect(100, 380, 500, 388),
+        fitz.Rect(100, 100, 108, 388),
+        fitz.Rect(492, 100, 500, 388),
+        fitz.Rect(280, 100, 286, 388),
+    ):
+        page.draw_rect(rect, color=(0, 0, 0), fill=(0, 0, 0))
+    for k in range(20):
+        page.draw_line((40 + k * 5, 500), (43 + k * 5, 500), color=(0.5, 0.5, 0.5), width=0.4)
+    doc.save(pdf_path)
+    doc.close()
+
+    out_dir = tmp_path / "out"
+    rc = cli_main(["--pdf", str(pdf_path), "--out-dir", str(out_dir), "--git-head", "abc123456", "--dpi", "72"])
+    assert rc == 0
+    assert (out_dir / "review_scene.json").is_file()
+    assert (out_dir / "editable_design_copy.json").is_file()
+    assert (out_dir / "actual_plan_overlay.png").stat().st_size > 1000
+    inv = json.loads((out_dir / "inventory_summary.json").read_text(encoding="utf-8"))
+    assert inv["git_head"] == "abc123456"
+    assert isinstance(inv["rooms_breakdown"], list)
+    assert "opening_hosting_summary" in inv
+    assert inv["artifacts"]["editable_design_copy_written"] is True

@@ -656,20 +656,73 @@ def consolidate_wall_segments(
     return tuple(out)
 
 
-def _detect_printed_scale_ratio(page: fitz.Page) -> float:
-    """Read printed architectural drawing scale, ignoring shower/drainage fall slopes (e.g. MAX 1:80 FALL)."""
+def _detect_printed_scale_ratio(
+    page: fitz.Page,
+    *,
+    source_sha256: str = "",
+    page_index: int = 0,
+    ocr_callable: Any = None,
+) -> float:
+    """Read printed architectural drawing scale, ignoring shower/drainage fall slopes (e.g. MAX 1:80 FALL).
+
+    For outlined-text vector PDFs (no native text in the drawing body), reuses
+    ``pb_source_vector_outlined_text_ocr_shadow`` on bounded title-block clips
+    when an OCR backend is available, and fails closed with
+    ``source_plan_outlined_text_scale_unauthenticated`` otherwise (never
+    fabricating a scale ratio).
+    """
+
+    def _parse_scale_from_text(text_str: str) -> float | None:
+        explicit_matches = [
+            float(m) for m in _EXPLICIT_SCALE_RATIO_RE.findall(text_str) if 10.0 <= float(m) <= 2000.0
+        ]
+        if explicit_matches:
+            return explicit_matches[-1]
+        cleaned = _SLOPE_FALL_SCALE_RE.sub(" ", text_str)
+        bare_matches = [float(m) for m in _SCALE_RATIO_RE.findall(cleaned) if 10.0 <= float(m) <= 2000.0]
+        if bare_matches:
+            plan_scales = [s for s in bare_matches if 50.0 <= s <= 200.0]
+            return plan_scales[0] if plan_scales else bare_matches[0]
+        return None
+
     text = page.get_text("text")
-    # 1. Prefer explicit 'SCALE 1:100' / 'Scale 1 : 100' titleblock callouts.
-    explicit_matches = [float(m) for m in _EXPLICIT_SCALE_RATIO_RE.findall(text) if 10.0 <= float(m) <= 2000.0]
-    if explicit_matches:
-        return explicit_matches[-1]
-    # 2. Fall back to bare 1:N tokens after stripping drainage/shower fall ratios (e.g. MAX 1:80 FALL).
-    cleaned = _SLOPE_FALL_SCALE_RE.sub(" ", text)
-    bare_matches = [float(m) for m in _SCALE_RATIO_RE.findall(cleaned) if 10.0 <= float(m) <= 2000.0]
-    if bare_matches:
-        # Prefer standard architectural floor-plan scales (50..200) if present.
-        plan_scales = [s for s in bare_matches if 50.0 <= s <= 200.0]
-        return plan_scales[0] if plan_scales else bare_matches[0]
+    parsed = _parse_scale_from_text(text)
+    if parsed is not None:
+        return parsed
+
+    # Check if this is an outlined-text CAD sheet (reusing repo outlined-text shadow module).
+    from pb_source_vector_outlined_text_ocr_shadow import (
+        detect_outlined_text_drawing_body,
+        extract_vector_outlined_text_multi_dpi_shadow,
+    )
+
+    assessment = detect_outlined_text_drawing_body(page, page_index=page_index)
+    if assessment.outlined_text_suspected:
+        if source_sha256 and len(source_sha256) >= 16:
+            w, h = float(page.rect.width), float(page.rect.height)
+            titleblock_clips = (
+                (w * 0.65, h * 0.80, w, h),
+                (0.0, h * 0.82, w, h),
+            )
+            for clip_box in titleblock_clips:
+                try:
+                    ocr_res = extract_vector_outlined_text_multi_dpi_shadow(
+                        page=page,
+                        source_sha256=source_sha256,
+                        page_index=page_index,
+                        region_bbox_pts=clip_box,
+                        render_dpis=(216, 288),
+                        ocr_callable=ocr_callable,
+                    )
+                except (ImportError, OSError, RuntimeError):
+                    break
+                if ocr_res.agreed_tokens:
+                    joined = " ".join(t.normalized_text for t in ocr_res.agreed_tokens)
+                    ocr_scale = _parse_scale_from_text(joined)
+                    if ocr_scale is not None:
+                        return ocr_scale
+        raise ValueError("source_plan_outlined_text_scale_unauthenticated")
+
     raise ValueError("source_plan_printed_scale_ratio_not_found")
 
 
@@ -1190,8 +1243,19 @@ def _extract_walls_openings_rooms_from_masks(
             continue
         # Outer contour is largest; any child contours are interior holes.
         outer_idx = max(range(len(contours)), key=lambda c_idx: cv2.contourArea(contours[c_idx]))
-        approx = cv2.approxPolyDP(contours[outer_idx], epsilon=max(1.5, 0.025 / m_per_px), closed=True)
-        outer_pts = simplify_polygon_ring([_px_to_m(float(pt[0][0]), float(pt[0][1])) for pt in approx])
+        approx = cv2.approxPolyDP(contours[outer_idx], epsilon=max(1.0, 0.015 / m_per_px), closed=True)
+        raw_outer_m = [_px_to_m(float(pt[0][0]), float(pt[0][1])) for pt in approx]
+        # Correct OpenCV's inward 0.5-pixel contour-center bias (+0.45 px < 0.5 px so
+        # adjacent rooms across a 1-px barrier never overlap) before final simplification.
+        if len(raw_outer_m) >= 3:
+            sp_raw = ShapelyPolygon(raw_outer_m).buffer(0)
+            if not sp_raw.is_empty and sp_raw.area > 0:
+                sp_aligned = sp_raw.buffer(0.45 * m_per_px, join_style=2, mitre_limit=2.0)
+                if getattr(sp_aligned, "geom_type", "") == "MultiPolygon":
+                    sp_aligned = max(sp_aligned.geoms, key=lambda g: g.area)
+                if not sp_aligned.is_empty and hasattr(sp_aligned, "exterior"):
+                    raw_outer_m = [(round(float(x), 4), round(float(y), 4)) for x, y in list(sp_aligned.exterior.coords)[:-1]]
+        outer_pts = simplify_polygon_ring(raw_outer_m)
         if len(outer_pts) < 3:
             rejected.append(RejectedRoomDiagnostic(i, f"raster-room-{i}", area_m2, "degenerate_after_simplification"))
             continue
@@ -1201,9 +1265,9 @@ def _extract_walls_openings_rooms_from_masks(
                 if (
                     h_idx != outer_idx
                     and hierarchy[0][h_idx][3] == outer_idx
-                    and cv2.contourArea(h_cnt) * (m_per_px ** 2) >= 0.05
+                    and cv2.contourArea(h_cnt) * (m_per_px ** 2) >= 0.15
                 ):
-                    h_app = cv2.approxPolyDP(h_cnt, epsilon=max(2.0, 0.04 / m_per_px), closed=True)
+                    h_app = cv2.approxPolyDP(h_cnt, epsilon=max(1.5, 0.03 / m_per_px), closed=True)
                     hp = simplify_polygon_ring([_px_to_m(float(pt[0][0]), float(pt[0][1])) for pt in h_app])
                     if len(hp) >= 3:
                         holes_m.append(hp)
@@ -1211,6 +1275,8 @@ def _extract_walls_openings_rooms_from_masks(
         if not tris:
             rejected.append(RejectedRoomDiagnostic(i, f"raster-room-{i}", area_m2, "triangulation_failed"))
             continue
+        canonical_poly = ShapelyPolygon(outer_pts, [list(h) for h in holes_m if len(h) >= 3]).buffer(0)
+        canonical_area_m2 = float(canonical_poly.area) if (not canonical_poly.is_empty and canonical_poly.area > 0) else area_m2
         xs = [p[0] for p in outer_pts]
         ys = [p[1] for p in outer_pts]
         bbox_m = (min(xs), min(ys), max(xs), max(ys))
@@ -1235,7 +1301,7 @@ def _extract_walls_openings_rooms_from_masks(
             SourceRoomPolygon(
                 room_id=f"room-{len(rooms) + 1:03d}",
                 polygon_m=outer_pts,
-                area_m2=round(area_m2, 4),
+                area_m2=round(canonical_area_m2, 4),
                 bbox_m=bbox_m,
                 triangles_m=tris,
                 label=" ".join(hits[:5]),
@@ -1604,9 +1670,20 @@ def extract_documented_vertical_evidence(pdf_bytes: bytes) -> DocumentedVertical
 
 
 def discover_floor_plan_page_index(pdf_path: str | Path) -> int:
-    """Auto-select the primary architectural floor-plan page (zero hardcoded page numbers)."""
+    """Auto-select the primary architectural floor-plan page (zero hardcoded page numbers).
+
+    Pass 1 scores pages with native embedded room labels / floor-plan titles.
+    Pass 2 (only when Pass 1 finds no native-text floor plan) scores
+    outlined-text CAD sheets (detected via ``detect_outlined_text_drawing_body``)
+    by orthogonal dark-filled architectural wall-band geometry.
+    """
     best_idx = -1
     best_score = -1.0
+    outlined_candidates: list[tuple[float, int]] = []
+    from pb_source_vector_outlined_text_ocr_shadow import (
+        detect_outlined_text_drawing_body,
+    )
+
     with fitz.open(pdf_path) as doc:
         for i, page in enumerate(doc):
             text = page.get_text("text")
@@ -1620,20 +1697,47 @@ def discover_floor_plan_page_index(pdf_path: str | Path) -> int:
             drawings = page.get_drawings()
             drawing_count = sum(len(d.get("items") or ()) for d in drawings)
             has_raster = len(page.get_images()) > 0
-            if (room_hits < 3 and not has_fp_title) or (drawing_count < 20 and not has_raster):
+            if (room_hits >= 3 or has_fp_title) and (drawing_count >= 20 or has_raster):
+                score = (
+                    room_hits * 10.0
+                    + (35.0 if has_fp_title else 0.0)
+                    + (20.0 if has_plan_scale else 0.0)
+                    + min(drawing_count, 20000) / 1000.0
+                )
+                if score > best_score:
+                    best_score = score
+                    best_idx = i
                 continue
-            score = (
-                room_hits * 10.0
-                + (35.0 if has_fp_title else 0.0)
-                + (20.0 if has_plan_scale else 0.0)
-                + min(drawing_count, 20000) / 1000.0
-            )
-            if score > best_score:
-                best_score = score
-                best_idx = i
-    if best_idx < 0:
-        raise ValueError("source_plan_no_floor_plan_page_discovered")
-    return best_idx
+
+            # Track outlined-text CAD candidates in case the entire PDF has outlined text.
+            assessment = detect_outlined_text_drawing_body(page, page_index=i)
+            if assessment.outlined_text_suspected:
+                import cv2
+                import numpy as np
+
+                pix = page.get_pixmap(dpi=72, colorspace=fitz.csGRAY)
+                img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+                body = img[: int(pix.height * 0.82), : int(pix.width * 0.88)]
+                dark = (body < 90).astype(np.uint8) * 255
+                h_mask = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (18, 2)))
+                v_mask = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (2, 18)))
+                thick_h = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (18, 14)))
+                thick_v = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (14, 18)))
+                hp = int(np.count_nonzero(cv2.subtract(h_mask, thick_h)))
+                vp = int(np.count_nonzero(cv2.subtract(v_mask, thick_v)))
+                if hp >= 400 and vp >= 400:
+                    balance = min(hp, vp) / max(1.0, float(max(hp, vp)))
+                    geom_score = (hp + vp) * balance
+                    outlined_candidates.append((geom_score, i))
+    if best_idx >= 0:
+        return best_idx
+    if outlined_candidates:
+        max_score = max(s for s, _ in outlined_candidates)
+        # Among top-tier architectural floor plans (e.g. Ground vs First vs Electrical
+        # sharing the same structural wall layout), prefer the earliest sheet (Ground Floor).
+        top_tier = [idx for s, idx in outlined_candidates if s >= 0.65 * max_score]
+        return min(top_tier)
+    raise ValueError("source_plan_no_floor_plan_page_discovered")
 
 
 def bridge_opening_wall_gaps(
@@ -1641,7 +1745,7 @@ def bridge_opening_wall_gaps(
     openings: Sequence[SourceOpeningCandidate],
     *,
     lateral_tol_m: float = 0.28,
-    max_gap_extra_m: float = 0.45,
+    max_gap_extra_m: float = 0.60,
 ) -> tuple[SourceWallSegment, ...]:
     """Bridge collinear, corner-adjacent, or alcove wall stubs across traced openings so openings have hosts.
 
@@ -1718,38 +1822,50 @@ def bridge_opening_wall_gaps(
         left_stubs = [c for c in candidates if c[2] <= op_c + 0.35 * op.width_m]
         right_stubs = [c for c in candidates if c[1] >= op_c - 0.35 * op.width_m]
 
-        # Case 1: collinear stubs on both sides of the opening.
+        # Case 1: collinear stubs on both sides of the opening (prefer closest same-role pair).
         if left_stubs and right_stubs:
-            left = max(left_stubs, key=lambda c: c[2])
-            right = min(right_stubs, key=lambda c: c[1])
-            if left[0] != right[0]:
+            best_pair: tuple[tuple[float, float], tuple[int, float, float, float, float], tuple[int, float, float, float, float]] | None = None
+            for l_cand in left_stubs:
+                w_l = current[l_cand[0]]
+                for r_cand in right_stubs:
+                    if l_cand[0] == r_cand[0]:
+                        continue
+                    w_r = current[r_cand[0]]
+                    if w_l.role != w_r.role:
+                        continue
+                    gap = r_cand[1] - l_cand[2]
+                    if -0.10 <= gap <= op.width_m + max_gap_extra_m:
+                        perp_sum = l_cand[4] + r_cand[4]
+                        key = (round(perp_sum, 3), abs(gap - op.width_m))
+                        if best_pair is None or key < best_pair[0]:
+                            best_pair = (key, l_cand, r_cand)
+            if best_pair is not None:
+                _, left, right = best_pair
                 w_left, w_right = current[left[0]], current[right[0]]
-                gap = right[1] - left[2]
-                if w_left.role == w_right.role and -0.10 <= gap <= op.width_m + max_gap_extra_m:
-                    new_line = round(0.5 * (left[3] + right[3]), 4)
-                    new_s0 = round(min(left[1], right[1]), 4)
-                    new_s1 = round(max(left[2], right[2]), 4)
-                    p0 = (new_s0, new_line) if op.horizontal else (new_line, new_s0)
-                    p1 = (new_s1, new_line) if op.horizontal else (new_line, new_s1)
-                    bridged = SourceWallSegment(
-                        wall_id=w_left.wall_id,
-                        role=w_left.role,
-                        start_m=p0,
-                        end_m=p1,
-                        thickness_m=round(0.5 * (w_left.thickness_m + w_right.thickness_m), 4),
-                        native_path_ids=tuple(sorted(set(w_left.native_path_ids) | set(w_right.native_path_ids))),
-                        layer_name=w_left.layer_name or w_right.layer_name,
-                        height_m=w_left.height_m if w_left.height_m is not None else w_right.height_m,
-                        height_authority=(
-                            w_left.height_authority
-                            if w_left.height_authority != "unknown_height"
-                            else w_right.height_authority
-                        ),
-                    )
-                    hi, lo = max(left[0], right[0]), min(left[0], right[0])
-                    current.pop(hi)
-                    current[lo] = bridged
-                    continue
+                new_line = round(0.5 * (left[3] + right[3]), 4)
+                new_s0 = round(min(left[1], right[1]), 4)
+                new_s1 = round(max(left[2], right[2]), 4)
+                p0 = (new_s0, new_line) if op.horizontal else (new_line, new_s0)
+                p1 = (new_s1, new_line) if op.horizontal else (new_line, new_s1)
+                bridged = SourceWallSegment(
+                    wall_id=w_left.wall_id,
+                    role=w_left.role,
+                    start_m=p0,
+                    end_m=p1,
+                    thickness_m=round(0.5 * (w_left.thickness_m + w_right.thickness_m), 4),
+                    native_path_ids=tuple(sorted(set(w_left.native_path_ids) | set(w_right.native_path_ids))),
+                    layer_name=w_left.layer_name or w_right.layer_name,
+                    height_m=w_left.height_m if w_left.height_m is not None else w_right.height_m,
+                    height_authority=(
+                        w_left.height_authority
+                        if w_left.height_authority != "unknown_height"
+                        else w_right.height_authority
+                    ),
+                )
+                hi, lo = max(left[0], right[0]), min(left[0], right[0])
+                current.pop(hi)
+                current[lo] = bridged
+                continue
 
         # Case 2: corner-adjacent doorway (one collinear stub + perpendicular jamb wall on the far side).
         if left_stubs and not right_stubs:
@@ -1909,6 +2025,7 @@ def extract_source_plan_geometry(
     *,
     page_index: int | None = None,
     scale_ratio: float | None = None,
+    ocr_callable: Any = None,
 ) -> ExtractedSourcePlanGeometry:
     """Extract consolidated exterior/party/internal walls, openings, and closed room polygons."""
     path = Path(pdf_path)
@@ -1921,7 +2038,16 @@ def extract_source_plan_geometry(
         if resolved_page_index < 0 or resolved_page_index >= len(doc):
             raise ValueError(f"invalid_page_index:{resolved_page_index}")
         page = doc[resolved_page_index]
-        resolved_ratio = float(scale_ratio) if scale_ratio is not None else _detect_printed_scale_ratio(page)
+        resolved_ratio = (
+            float(scale_ratio)
+            if scale_ratio is not None
+            else _detect_printed_scale_ratio(
+                page,
+                source_sha256=sha256,
+                page_index=resolved_page_index,
+                ocr_callable=ocr_callable,
+            )
+        )
         m_per_pt = (25.4 / 72.0) * resolved_ratio / 1000.0
         drawings = page.get_drawings()
         raw_words = page.get_text("words")
@@ -2684,11 +2810,42 @@ def _project_openings_onto_walls(
         offset_m = max(0.05, min(length - width_m - 0.05, best_offset))
 
         # Reject touching/overlapping openings on the same host wall (matches vrDraftSave.ts 1e-6 check).
+        # If adjacent openings (e.g. a mullion-separated window bank) only graze by <= 60 mm due
+        # to raster/contour quantization, trim the grazing edge to maintain a 10 mm mullion gap;
+        # genuine duplicate or nested overlaps (> 60 mm) remain rejected as overlapping_neighbor.
         existing = hosted[best_wall.wall_id]
-        if any(
-            min(offset_m + width_m, e["offsetM"] + e["widthM"]) - max(offset_m, e["offsetM"]) > -0.005
-            for e in existing
+        lo_m = offset_m
+        hi_m = offset_m + width_m
+        hard_overlap = False
+        for e in existing:
+            e_lo = float(e["offsetM"])
+            e_hi = e_lo + float(e["widthM"])
+            ov = min(hi_m, e_hi) - max(lo_m, e_lo)
+            if ov <= -0.005:
+                continue
+            if ov > 0.06:
+                hard_overlap = True
+                break
+            if lo_m < e_lo and hi_m > e_lo - 0.005:
+                hi_m = e_lo - 0.010
+            elif hi_m > e_hi and lo_m < e_hi + 0.005:
+                lo_m = e_hi + 0.010
+            else:
+                hard_overlap = True
+                break
+        if (
+            not hard_overlap
+            and (hi_m - lo_m) >= 0.45
+            and lo_m >= 0.05
+            and hi_m <= length - 0.05
+            and not any(
+                min(hi_m, float(e["offsetM"]) + float(e["widthM"])) - max(lo_m, float(e["offsetM"])) > -0.005
+                for e in existing
+            )
         ):
+            offset_m = lo_m
+            width_m = hi_m - lo_m
+        else:
             if unhosted_out is not None:
                 unhosted_out.append(
                     {

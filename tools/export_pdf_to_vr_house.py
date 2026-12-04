@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -39,6 +40,20 @@ from tools.gpt3_safe_original_report_output import (
 _FROZEN_ROOT = _REPO_ROOT / "benchmarks" / "frozen_holdout" / "full_plan_v2"
 
 
+def _detect_git_head_short() -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(_REPO_ROOT),
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        )
+        return out.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--pdf", required=True, type=Path, help="Path to original architectural PDF")
@@ -55,6 +70,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Explicitly user-confirmed nominal wall/ceiling height in metres when PDF lacks documented heights",
     )
     parser.add_argument("--dpi", type=int, default=150, help="Overlay PNG resolution")
+    parser.add_argument("--git-head", default="", help="Optional git HEAD short SHA stamped onto overlay banner")
     args = parser.parse_args(argv)
 
     if not args.pdf.is_file() or args.pdf.is_symlink():
@@ -86,6 +102,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     write_new_diagnostic(review_path, review_json, protected_roots=protected)
 
     design_written = False
+    hosted_opening_ids: set[str] | None = None
+    opening_hosting_summary: dict[str, object] | None = None
     ve = extracted.vertical_evidence
     can_build_design = (
         (ve.wall_height_m is not None and ve.wall_height_authority != "unknown_height")
@@ -102,11 +120,41 @@ def main(argv: Sequence[str] | None = None) -> int:
         design_json = json.dumps(design, indent=2, sort_keys=True) + "\n"
         write_new_diagnostic(design_path, design_json, protected_roots=protected)
         design_written = True
+        hosted_opening_ids = {
+            str(o["openingId"])
+            for w in design["geometry"]["walls"]
+            for o in w.get("openings", [])
+        }
+        opening_hosting_summary = dict(design["nominalAssumptions"].get("openingHostingSummary", {}))
 
+    git_head = str(args.git_head or "").strip() or _detect_git_head_short()
     preflight_new_diagnostic(overlay_path, protected_roots=protected)
-    render_source_plan_overlay_png(args.pdf, extracted, overlay_path, dpi=args.dpi)
+    render_source_plan_overlay_png(
+        args.pdf,
+        extracted,
+        overlay_path,
+        dpi=args.dpi,
+        git_head=git_head,
+        hosted_opening_ids=hosted_opening_ids,
+    )
 
     inventory = extracted.inventory_summary()
+    inventory["git_head"] = git_head
+    inventory["rooms_breakdown"] = [
+        {
+            "roomId": r.room_id,
+            "label": r.label,
+            "spaceClass": r.space_class,
+            "ceilingProfile": r.ceiling_profile,
+            "areaM2": r.area_m2,
+            "vertexCount": len(r.polygon_m),
+            "holeCount": len(r.interior_holes_m),
+            "floorFinishHint": r.floor_finish_hint,
+        }
+        for r in extracted.rooms
+    ]
+    if opening_hosting_summary is not None:
+        inventory["opening_hosting_summary"] = opening_hosting_summary
     inventory["rejected_rooms"] = [r.to_dict() for r in extracted.rejected_rooms]
     inventory["artifacts"] = {
         "review_scene_sha256": hashlib.sha256(review_json.encode("utf-8")).hexdigest(),
