@@ -3,19 +3,20 @@ import {verandahQuantities,DEFAULT_ROOF_OPTIONS} from "./roofPresentation.ts";
 /** Shared local budget study for desktop and immersive display. No commercial authority. */
 import {localBuildingShell,DEFAULT_SHELL} from "./connectedDraftShell.ts";
 import type {ShellSettings} from "./connectedDraftShell.ts";
-import {slabVolume} from "./independentSlabs.ts";
-import type {IndependentSlab} from "./independentSlabs.ts";
+import {slabVolume,slabFinishAreas} from "./independentSlabs.ts";
+import type {IndependentSlab,SlabFinishAreas} from "./independentSlabs.ts";
 import type {BuildState} from "./buildPlacement.ts";
 import {draftAssembly,draftAssemblyCost,STUDY_PROFILE} from "./vrDraftAssembly.ts";
 import type {AssemblyProfile,AssemblyRates,ShellStudyMetrics} from "./vrDraftAssembly.ts";
 
-export type StudyGeometry=Pick<BuildState,"walls"|"ceilings">&{shellMetrics?:ShellStudyMetrics;independentSlabM3?:number;serviceLengths?:ServiceStudy["lengths"]};
+export type StudyGeometry=Pick<BuildState,"walls"|"ceilings">&{shellMetrics?:ShellStudyMetrics;independentSlabM3?:number;independentSlabFinishM2?:SlabFinishAreas;serviceLengths?:ServiceStudy["lengths"]};
 /** Use identical scope and level rules for live and captured geometry. */
 export function pricedDesignGeometry(build:StudyGeometry,sourceKey:string|null,buildLevel:string|null,level:string,slabs:readonly IndependentSlab[],settings:ShellSettings=DEFAULT_SHELL):StudyGeometry{
- const geometry={walls:build.walls,ceilings:build.ceilings,independentSlabM3:slabs.reduce((total,slab)=>level==="all"||slab.levelId===level?total+slabVolume(slab):total,0)};
+ const finishes=slabFinishAreas(slabs,level);
+ const geometry:StudyGeometry={walls:build.walls,ceilings:build.ceilings,independentSlabM3:slabs.reduce((total,slab)=>level==="all"||slab.levelId===level?total+slabVolume(slab):total,0),...(Object.keys(finishes).length?{independentSlabFinishM2:finishes}:{})};
  if(!sourceKey||!buildLevel||[...build.walls,...build.ceilings].some(o=>o.scopeKey!==sourceKey||o.levelId!==buildLevel))return geometry;
  const shell=localBuildingShell(build.walls,build.ceilings,settings);
- return shell?{...geometry,shellMetrics:{floorM2:shell.floorM2,roofM2:shell.roofM2,slabM3:shell.slabM3,ceilingM2:shell.ceilingM2,verandah:verandahQuantities(shell,settings.roofOptions??DEFAULT_ROOF_OPTIONS)}}:geometry;
+ return shell?{...geometry,shellMetrics:{floorM2:shell.floorM2,roofM2:shell.roofM2,slabM3:shell.slabM3,ceilingM2:shell.ceilingM2,...(shell.skylights?{skylights:{ceilingDeltaM2:shell.skylights.fixtures.filter(f=>!!f.ceilingId).reduce((n,f)=>n-f.ceilingAreaM2+f.shaftAreaM2,0),fixed:(settings.roofOptions?.skylights??[]).filter(s=>!s.operable).length,operable:(settings.roofOptions?.skylights??[]).filter(s=>s.operable).length}}:{}),verandah:verandahQuantities(shell,settings.roofOptions??DEFAULT_ROOF_OPTIONS)}}:geometry;
 }
 export const assemblyFields:readonly [keyof AssemblyProfile,string,number][]=[
  ["spacingMm","Stud spacing (mm)",1],["nogginRows","Noggin rows",1],
@@ -47,7 +48,7 @@ export function evaluateAssemblyStudy(build:StudyGeometry,study:AssemblyStudyCon
   if(!study.margin.trim()||!study.gst.trim())throw Error("Enter margin/markup and GST, including zero if not applicable.");
   const calculate=(geometry:StudyGeometry)=>{
    const shell=study.followShell===false?undefined:geometry.shellMetrics;
-   const rows=draftAssembly(geometry,p,shell,geometry.independentSlabM3,geometry.serviceLengths);
+   const rows=draftAssembly(geometry,p,shell,geometry.independentSlabM3,geometry.serviceLengths,geometry.independentSlabFinishM2);
    return draftAssemblyCost(rows,study.rates,Number(study.margin),Number(study.gst),study.mode);
   };
   const result=calculate(build);

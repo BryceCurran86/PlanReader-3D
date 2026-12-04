@@ -14,6 +14,9 @@ export const CONSTRUCTION_STAGES = [
 ] as const;
 
 export type ConstructionStage = typeof CONSTRUCTION_STAGES[number]["id"];
+// Keep historical ids readable for old exports, but expose only the owner's chosen lining view.
+export const VISIBLE_CONSTRUCTION_STAGES=CONSTRUCTION_STAGES.filter(s=>s.id!=="sheeted"&&s.id!=="sanded");
+export const visibleConstructionStage=(stage:ConstructionStage):ConstructionStage=>stage==="sheeted"||stage==="sanded"?"set":stage;
 export const stageDetails = (stage: ConstructionStage) => CONSTRUCTION_STAGES.find(entry => entry.id === stage)!;
 export const isLiningStage=(stage:ConstructionStage):stage is "sheeted"|"set"|"sanded"|"undercoat"=>["sheeted","set","sanded","undercoat"].includes(stage);
 export const CATALOGUE_DRAG_TYPE = "application/x-planreader-catalogue";

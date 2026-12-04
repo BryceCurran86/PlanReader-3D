@@ -223,7 +223,7 @@ try {
 
   const stage=view.locator(".stage-select select");
   const board=view.getByLabel("Preview board");
-  for(const value of ["framing","rough-in","lock-up","insulation","sheeted","set","sanded","undercoat","finished"]){
+  for(const value of ["framing","rough-in","lock-up","insulation","set","undercoat","finished"]){
     await stage.selectOption(value);
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     assert.equal(await canvas.evaluate(element=>window.testCanvas===element&&element.isConnected),true,"Construction stages must preserve the existing 3D renderer");

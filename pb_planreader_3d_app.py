@@ -6546,39 +6546,32 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
             "Live stages show original wall candidates, openings and "
             "candidate rooms; they do not produce commercial takeoffs."
         )
-        # Existing four source-authenticated 3Laurel finish issuers can
-        # deliver 22 sealed review rows independently of the provisional
-        # traced region polygons. Explicit opt-in; no inferred new area.
-        from pb_three_laurel_22_finish_combined_customer import (
-            SOURCE_SHA as _laurel_original_sha,
+        # A combined review registered for this exact original source (by its SHA-256) can deliver its sealed,
+        # independently figured finish rows without the provisional traced region polygons. Explicit opt-in; no
+        # inferred new area. The registry, not a per-project branch here, decides which sources have one.
+        from pb_source_registered_family_issuers import (
+            registered_source_customer_review as _registered_review,
         )
+        _source_review=_registered_review(native_trace.get("digest"))
         if (
-            native_trace.get("digest")==_laurel_original_sha
+            _source_review is not None
             and doc_path and doc_path.is_file()
             and not (
                 stored_sha and stored_sha!=native_trace.get("digest")
             )
         ):
-            with st.expander(
-                "3Laurel — verified floor, wall-tile and ceiling review",
-                expanded=False,
-            ):
-                st.caption(
-                    "22 independently figured original-source finish rows "
-                    "(3 vinyl floors, 4 wet floors, 8 wall-tile areas, "
-                    "7 ceiling planes). Not areas inferred from unsealed "
-                    "room outlines; customer approval is still required."
-                )
-                review_key=f"3laurel_signed_finish_review_{page['document_id']}"
+            with st.expander(_source_review.label, expanded=False):
+                st.caption(_source_review.caption)
+                review_key=f"registered_source_review_{page['document_id']}"
                 if st.button(
-                    "Verify original and prepare 22 customer review rows",
-                    key=f"3laurel_22_customer_{page['document_id']}",
+                    "Verify original and prepare the registered customer review rows",
+                    key=f"registered_source_review_issue_{page['document_id']}",
                 ):
-                    from pb_three_laurel_22_finish_combined_customer import (
-                        issue_original_three_laurel_22_finish_customer_rows,
+                    from pb_source_registered_family_issuers import (
+                        issue_registered_source_customer_review,
                     )
-                    with st.spinner("Verifying four original source seals..."):
-                        issued=issue_original_three_laurel_22_finish_customer_rows(
+                    with st.spinner("Verifying the registered original source seals..."):
+                        issued=issue_registered_source_customer_review(
                             doc_path, workspace_id=int(workspace["id"]),
                         )
                     if issued.status=="FIRM_SOURCE_CUSTOMER_TO_REVIEW":
@@ -6586,6 +6579,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                             "sha":native_trace["digest"],
                             "customer_rows":issued.customer_rows,
                             "family_counts":issued.family_counts,
+                            "expected_row_count":issued.expected_row_count,
                         }
                     else:
                         st.session_state.pop(review_key,None)
@@ -6596,7 +6590,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                 previous=st.session_state.get(review_key,{})
                 if previous.get("sha")==native_trace.get("digest"):
                     signed_rows=previous.get("customer_rows") or ()
-                    if len(signed_rows)==22:
+                    expected_rows=int(previous.get("expected_row_count") or 0)
+                    if expected_rows and len(signed_rows)==expected_rows:
                         review_df=pd.DataFrame([{
                             "Element":r["element"],
                             "Room":r["location"],
@@ -6610,11 +6605,11 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                             review_df,use_container_width=True,hide_index=True,
                         )
                         st.download_button(
-                            "Export 22 signed source review rows (CSV)",
+                            f"Export {expected_rows} signed source review rows (CSV)",
                             data=review_df.to_csv(index=False).encode("utf-8"),
-                            file_name="3laurel_22_original_source_finish_review.csv",
+                            file_name=f"{_source_review.export_file_stem}.csv",
                             mime="text/csv",
-                            key=f"3laurel_22_export_{page['document_id']}",
+                            key=f"registered_source_review_export_{page['document_id']}",
                         )
                         st.caption(
                             "Source-verified output for review; no implicit "

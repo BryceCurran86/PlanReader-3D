@@ -11,7 +11,7 @@ test("group wall selection works with exact desktop and nonmagnetic headset rays
 });
 test("live group mode blocks stale single-object drags and preserves incompatible selections",()=>{
  const source=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
- assert.ok(source.includes("return o&&!multiSelect&&interaction.current.mode"));
+ assert.ok(source.includes('if(!o||multiSelect||interaction.current.mode!=="inspect"||resize.current.enabled||resize.current.projection)return null'));
  assert.ok(source.includes("objectVisible=interaction.current.mode===\"inspect\"&&!multiSelect"));
  assert.ok(source.includes("Clear wall selection before selecting roof components."));
  assert.ok(source.includes("!renderer.xr.isPresenting||!gestures.current.settings.magnetic"));

@@ -5,6 +5,7 @@
  */
 import type {BuildState} from "./buildPlacement.ts";
 import {planLength} from "./buildPlacement.ts";
+import {outlineArea} from "./localOutline.ts";
 
 export type VrDraftTakeoff = {
   draftWalls:number; draftOpenings:number; draftDoors:number; draftWindows:number;
@@ -30,8 +31,10 @@ export function vrDraftTakeoff(state:Pick<BuildState,"walls"|"ceilings">):VrDraf
     net+=Math.max(0,length*wall.heightM-removed);
     skirting+=Math.max(0,length-baseVoid);
   }
-  const ceiling=state.ceilings.reduce((total,item)=>total+
-    Math.abs((item.end[0]-item.start[0])*(item.end[1]-item.start[1])),0);
+  const ceiling=state.ceilings.reduce((total,item)=>{
+    const polyArea=item.polygon?outlineArea(item.polygon):null;
+    return total+(polyArea??Math.abs((item.end[0]-item.start[0])*(item.end[1]-item.start[1])));
+  },0);
   return {draftWalls:state.walls.length,draftOpenings:openings,
     draftDoors:doors,draftWindows:windows,wallRunM:round(run),
     wallGrossFaceM2:round(gross),wallNetFaceM2:round(net),
