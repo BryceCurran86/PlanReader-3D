@@ -100,7 +100,7 @@ def test_enclosure_requires_edges_on_both_sides_without_light_gap():
     assert not _enclosed_without_light(edge, light, 3, axis=0)[4, 0]
 
 
-def _plan_page(tmp_path, partition_style: str, *, doorway: bool = False):
+def _plan_page(tmp_path, partition_style: str, *, doorway: bool = False, swing_arc: bool = False):
     """Two rooms split by a vertical partition drafted in ``partition_style``."""
     img = np.full((600, 800), 255, dtype=np.uint8)
     for x0, y0, x1, y1 in ((150, 120, 650, 130), (150, 470, 650, 480), (150, 120, 160, 480), (640, 120, 650, 480)):
@@ -109,6 +109,10 @@ def _plan_page(tmp_path, partition_style: str, *, doorway: bool = False):
     if doorway:
         y_spans = [(130, 265), (315, 470)]
         cv2.line(img, (400, 265), (400, 315), 40, 2)  # thin door/track ink across the doorway
+        if swing_arc:
+            # Leaf drawn open from the top jamb and its quarter-arc sweep back to the other jamb.
+            cv2.line(img, (400, 265), (450, 265), 0, 2)
+            cv2.ellipse(img, (400, 265), (50, 50), 0, 0, 90, 0, 2)
     for ya, yb in y_spans:
         if partition_style == "black":
             cv2.rectangle(img, (395, ya), (405, yb), 0, -1)
@@ -120,7 +124,7 @@ def _plan_page(tmp_path, partition_style: str, *, doorway: bool = False):
             cv2.rectangle(img, (404, ya), (405, yb), 0, -1)
         else:
             raise ValueError(partition_style)
-    png = tmp_path / f"plan_{partition_style}_{int(doorway)}.png"
+    png = tmp_path / f"plan_{partition_style}_{int(doorway)}_{int(swing_arc)}.png"
     cv2.imwrite(str(png), img)
     doc = fitz.open()
     page = doc.new_page(width=400, height=300)
@@ -176,8 +180,19 @@ def test_interior_location_alone_does_not_make_a_sliding_callout_a_robe(tmp_path
     assert doors[0].door_mechanism == "sliding"
 
 
-def test_interior_doorway_without_callout_stays_internal_swing(tmp_path):
-    doc, page = _plan_page(tmp_path, "grey_poche", doorway=True)
+@pytest.mark.parametrize("style", ["black", "grey_poche"])
+def test_interior_doorway_with_swing_arc_and_no_callout_is_internal_swing(tmp_path, style):
+    doc, page = _plan_page(tmp_path, style, doorway=True, swing_arc=True)
     _o, _e, _walls, openings, _rooms, _r = _extract(page)
     doc.close()
-    assert [o.family for o in openings if not o.horizontal] == ["internal_swing"]
+    doors = [o for o in openings if not o.horizontal]
+    assert [(o.opening_kind, o.family, o.door_mechanism) for o in doors] == [("door", "internal_swing", "swing")]
+
+
+@pytest.mark.parametrize("style", ["black", "grey_poche"])
+def test_interior_doorway_without_callout_or_arc_is_a_passage_not_a_door(tmp_path, style):
+    doc, page = _plan_page(tmp_path, style, doorway=True)
+    _o, _e, _walls, openings, _rooms, _r = _extract(page)
+    doc.close()
+    gaps = [o for o in openings if not o.horizontal]
+    assert [(o.opening_kind, o.family, o.door_mechanism) for o in gaps] == [("passage", "internal_passage", None)]
