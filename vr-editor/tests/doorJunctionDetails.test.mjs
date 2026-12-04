@@ -22,3 +22,16 @@ test("sliding/garage details do not invent swing hinges; integrated leaf retains
  assert.ok(leaf);assert.equal(leaf.children.filter(p=>p.name==="Radiused door lever").length,2);
  assert.ok(group.children.some(p=>p.name==="Door jamb stops"));
 });
+
+test("stacker panels carry their own moving recessed pulls and keep tracks fixed",()=>{
+ const opening={...d,openingId:"stacker",offsetM:.5,widthM:2.4,doorMechanism:"stacker"};
+ const wall={...w,start:[0,0],end:[6,0],openings:[opening]};
+ const group=displayWallDraft(wall),leaves=group.children.filter(n=>n.userData.catalogueDoorLeaf===opening.openingId);
+ assert.equal(leaves.length,3);
+ const moving=leaves.filter(n=>Math.hypot(...n.userData.localDoorMotion.translation)>.001);
+ assert.equal(moving.length,2);
+ assert.ok(moving.every(n=>n.children.filter(p=>p.name==="Stacker recessed pull").length===2));
+ assert.ok(moving.every(n=>n.children.every(p=>p.userData.openingComponent?.openingId===opening.openingId)));
+ const fixed=doorJunctionDetails(wall,opening);assert.ok(fixed.length>0&&fixed.length<=2);
+ assert.ok(fixed.every(n=>n.userData.nominalOpeningFrame&&!n.userData.localDoorMotion));
+});
