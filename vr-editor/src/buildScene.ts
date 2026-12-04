@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import {ceilingFeatureVertices,validCeilingFeatures} from "./ceilingFeatures.ts";
+import {ceilingFeatureVertices,validCeilingFeatures,featureLedSegments} from "./ceilingFeatures.ts";
 import {
   activeStart, aimOpening, buildGuide, MAX_DRAFT_WALLS, nearWall,
   openingFits, planLength, projectOnWall, snappedPoint, snapDraftWallPoint, validWallLength,
@@ -291,10 +291,26 @@ function rectangle(start: PlanPoint, end: PlanPoint, height: number) {
 export function displayCeilingDraft(draft: CeilingDraft) {
   const corners = draft.polygon?.map(p=>new THREE.Vector3(p[0],draft.heightM,p[1]))??rectangle(draft.start, draft.end, draft.heightM);
   const triangles=THREE.ShapeUtils.triangulateShape(corners.map(p=>new THREE.Vector2(p.x,p.z)),[]);
-  const geometry = new THREE.BufferGeometry().setFromPoints(draft.features?.length?ceilingFeatureVertices(draft).map(v=>new THREE.Vector3(...v)):triangles.flatMap(t=>t.map(i=>corners[i])));
+  const ranges:import("./ceilingFeatures.ts").FeatureMeshRange[]=[];
+  const geometry = new THREE.BufferGeometry().setFromPoints(draft.features?.length?ceilingFeatureVertices(draft,ranges).map(v=>new THREE.Vector3(...v)):triangles.flatMap(t=>t.map(i=>corners[i])));
   geometry.computeVertexNormals();
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0xf5f2eb,
-    side: THREE.DoubleSide, roughness: 0.88 }));
+  const base=new THREE.MeshStandardMaterial({color:0xf5f2eb,side:THREE.DoubleSide,roughness:.88});
+  const materials=[base];
+  if(ranges.some(r=>r.feature.finish&&r.feature.finish!=="plaster")){
+   geometry.addGroup(0,ranges[0].start,0);
+   for(const r of ranges){
+    const finish=r.feature.finish;
+    if(!finish||finish==="plaster"){geometry.addGroup(r.start,r.count,0);continue;}
+    const mat=new THREE.MeshStandardMaterial({color:finish==="timber"?0xa2784f:finish==="dark"?0x383b42:0xffffff,side:THREE.DoubleSide,roughness:finish==="timber"?.72:.88});
+    geometry.addGroup(r.start,r.count,materials.length);materials.push(mat);
+   }
+  }
+  const mesh=new THREE.Mesh(geometry,materials.length>1?materials:base);
+  for(const segment of featureLedSegments(draft)){
+   const a=new THREE.Vector3(...segment.from),b=new THREE.Vector3(...segment.to),direction=b.clone().sub(a);
+   const strip=new THREE.Mesh(new THREE.BoxGeometry(direction.length(),.016,.016),new THREE.MeshStandardMaterial({color:0xfff2da,emissive:0xffd49b,emissiveIntensity:3}));
+   strip.position.copy(a).lerp(b,.5);strip.quaternion.setFromUnitVectors(new THREE.Vector3(1,0,0),direction.normalize());strip.name="Ceiling feature LED";mesh.add(strip);
+  }
   const left=Math.min(draft.start[0],draft.end[0]),front=Math.min(draft.start[1],draft.end[1]);
   const lining=makeLiningVisual(Math.abs(draft.end[0]-draft.start[0]),Math.abs(draft.end[1]-draft.start[1]),[],(x,y,offset)=>new THREE.Vector3(left+x,draft.heightM-offset,front+y),"standard",draft.polygon?triangles.map(t=>t.map(i=>[corners[i].x-left,corners[i].z-front] as [number,number]) as [[number,number],[number,number],[number,number]]):undefined);
   if(draft.features?.length){if(lining){lining.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}}
