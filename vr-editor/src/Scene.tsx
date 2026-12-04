@@ -20,7 +20,7 @@ import {createObjectEditHandles,beginObjectDrag,beginSlabBodyDrag,objectDelta,ad
 import type {ObjectTarget,ObjectDrag} from "./objectEditHandles";
 import type {IndependentSlab} from "./independentSlabs";
 import {createSiteFence} from "./siteFence";
-import {snapSlabEdges,NO_SLAB_SNAP} from "./slabEdgeSnap";
+import {slabDragCandidate,NO_SLAB_SNAP} from "./slabEdgeSnap";
 import type {FenceSettings,SiteBounds} from "./siteFence";
 import {neutralStudioTexture} from "./neutralStudioTexture";
 import {RGBELoader} from "three/addons/loaders/RGBELoader.js";
@@ -67,7 +67,7 @@ import { buildMenuLayout, EMPTY_ITEM_BROWSER, updateItemBrowser } from "./catalo
 import type { ItemAction, MenuAction, NumericDraftField } from "./catalogueMenu";
 import { verifiedSourceWallAnchors } from "./vrDraftSourceSnaps";
 import { createVrPlanOverview } from "./vrPlanOverview";
-import { standardThumbstick, walkDelta, collisionLimitedStep, snapTurn, navigationOffset, identityNavOffset, composeNavigationOffset, navigationWallFace, flightInput, turnAxis, verticalFlightStep, hoverClearsWalls, FLIGHT_SPEED_M_S } from "./vrStationaryNavigation";
+import { standardThumbstick, walkDelta, collisionLimitedStep, snapTurn, navigationOffset, identityNavOffset, composeNavigationOffset, navigationWallFace, flightInput, turnAxis, verticalFlightStep, hoverClearsWalls, flightSpeed, thumbstickPressed, descentFloorLift, groundReturnDelta } from "./vrStationaryNavigation";
 import type { NavigationWall, NavOffset } from "./vrStationaryNavigation";
 import {doorKey,localNavigationWalls} from "./walkthroughDoors";
 import {nextDoorMechanism} from "./localDoorMotion";
@@ -575,7 +575,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       navOffset=offset;
     }
     function moveNavOffset(offset:NavOffset){setNavOffset(composeNavigationOffset(navOffset,offset));}
-    let walkSpeed=1.2, turnArmed=true, lastNavTime=0;
+    let walkSpeed=1.2, turnArmed=true, lastNavTime=0, groundReturnHeld=false;
     let ghostMode=false,openDoors=new Set<string>();
     const topEditing=()=>!!elevatedReturn||(!renderer.xr.isPresenting&&visualSettings.current.cameraRequest.mode==="plan");
     const displaySurface=(stage:ConstructionStage,kind?:"floor"|"ceiling"|"roof")=>
@@ -1252,9 +1252,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     function objectCandidate(d:ObjectDrag,delta:THREE.Vector3){
       const preview=objectPreview(d,delta);
       if(d.target.kind!=="slab"||preview.target.kind!=="slab"||!preview.valid)return preview;
-      const snapped=snapSlabEdges(d.target.slab,preview.target.slab,visualSettings.current.independentSlabs,d.slabSnap??NO_SLAB_SNAP);d.slabSnap=snapped.snap;
-      const label=(snapped.snap.x||snapped.snap.z?"Edge snapped · ":"")+preview.label+(snapped.overlaps.length?" · overlaps another slab":"");
-      return {target:{...preview.target,slab:snapped.slab},valid:true,label};
+      const c=slabDragCandidate(d.target.slab,preview.target.slab,visualSettings.current.independentSlabs,d.slabSnap??NO_SLAB_SNAP);d.slabSnap=c.snap;
+      const label=(c.snapped?"Edge snapped · ":"")+preview.label+(c.overlaps.length?" · overlaps another slab":"");
+      return {target:{...preview.target,slab:c.slab},valid:c.valid,label};
     }
     function finishObject(d:ObjectDrag,index?:number){
       clearObjectDimension();if(d.target.kind==="slab")chooseObject(d.target);const delta=objectMovement(d,index);if(!delta||delta.length()<.015)return;
@@ -2301,7 +2301,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const turn=snapTurn(turnAxis(rightStick),turnArmed);
       turnArmed=turn.armed;
       const rise=flightInput(rightStick);
-      if(!move[0]&&!move[1]&&!turn.angle&&!rise)return;
+      // Right thumbstick press: drop straight back to the walking floor (one action per press).
+      const pressed=thumbstickPressed(right),groundReturn=pressed&&!groundReturnHeld&&-navOffset.position.y>.01&&!elevatedReturn;groundReturnHeld=pressed;
+      if(!move[0]&&!move[1]&&!turn.angle&&!rise&&!groundReturn)return;
       if(automaticContext){if(Math.hypot(...move)>.25){closeTools();}else return;}
       const space=renderer.xr.getReferenceSpace();
       if(!space||typeof XRRigidTransform==="undefined")return;
@@ -2313,7 +2315,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(!box)return;
       const navWalls=cachedNavigationWalls();
       // Hover/flight for roof inspection: lift is height above the walking level, kept when the stick is released.
-      const dy=verticalFlightStep(rise,Math.max(0,-navOffset.position.y),collisionWallTop,FLIGHT_SPEED_M_S,dt);
+      const lift=Math.max(0,-navOffset.position.y);
+      const overBuilding=head.x>=box.minX&&head.x<=box.maxX&&head.z>=box.minZ&&head.z<=box.maxZ;
+      const dy=groundReturn?groundReturnDelta(lift):verticalFlightStep(rise,lift,collisionWallTop,flightSpeed(walkSpeed),dt,descentFloorLift(lift,head.y,collisionWallTop,overBuilding));
+      if(groundReturn)reportTool("Back on the floor.");
       // Local navigation only: stay within the displayed building plus a 3m perimeter.
       const bounded=(at:number,d:number,min:number,max:number)=>at<min?Math.max(0,d):at>max?Math.min(0,d):Math.max(min,Math.min(max,at+d))-at;
       delta=[bounded(head.x,delta[0],box.minX-3,box.maxX+3),bounded(head.z,delta[1],box.minZ-3,box.maxZ+3)];

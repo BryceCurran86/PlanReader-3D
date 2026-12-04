@@ -1,6 +1,6 @@
 /** Local WebXR viewer navigation. No edits to scene geometry or measurement evidence. */
 export type Xz=[number,number];
-export type StickSource={handedness?:string;targetRayMode?:string;gamepad?:{mapping?:string;axes?:readonly number[]}|null};
+export type StickSource={handedness?:string;targetRayMode?:string;gamepad?:{mapping?:string;axes?:readonly number[];buttons?:readonly ({pressed?:boolean}|null)[]}|null};
 export type NavigationWall={start:Xz;end:Xz;halfThickness?:number};
 /** A plan guide has no physical height and must never obstruct locomotion. */
 export function navigationWallFace(geometry:{kind:string;heightM?:number}|null|undefined,visible:boolean):boolean{
@@ -75,8 +75,17 @@ export function composeNavigationOffset(a:NavOffset,b:NavOffset):NavOffset{
  return {position:{x:a.position.x+c*b.position.x+s*b.position.z,y:a.position.y+b.position.y,z:a.position.z-s*b.position.x+c*b.position.z},orientation:{x:0,y:ay/n,z:0,w:aw/n}};
 }
 
-/** Vertical flight on the right stick's forward/back axis: hover anywhere between standing height and roof-inspection height. */
+/**
+ * Vertical flight on the right stick's forward/back axis: hover anywhere between the walking floor of the displayed
+ * level (the datum, lift 0) and roof-inspection height. Heights are measured from that level's floor.
+ */
 export const FLIGHT_SPEED_M_S=1.5;
+/** Flight follows the user's walk-speed choice (slow/normal/fast). */
+export function flightSpeed(walkSpeed:number){return Number.isFinite(walkSpeed)&&walkSpeed>0?Math.max(.5,Math.min(4,walkSpeed*1.25)):FLIGHT_SPEED_M_S;}
+/** xr-standard thumbstick press (button 3) on a tracked controller; unknown mappings are never guessed. */
+export function thumbstickPressed(source:StickSource|null|undefined):boolean{
+ return source?.targetRayMode==="tracked-pointer"&&source.gamepad?.mapping==="xr-standard"&&source.gamepad.buttons?.[3]?.pressed===true;
+}
 export const ROOF_INSPECTION_CLEARANCE_M=8;
 export const WALL_TOP_CLEARANCE_M=.3;
 /** Vertical input in [-1,1] (positive rises) only when the stick is clearly pushed forward/back, so it never fights snap turn. */
@@ -91,12 +100,24 @@ export function turnAxis(stick:Xz):number{return Number.isFinite(stick[0])&&Math
  * Height change for one frame. `lift` is the current height above walking level; flight never goes below it,
  * and never above the highest wall top plus the roof-inspection clearance. Releasing the stick hovers in place.
  */
-export function verticalFlightStep(input:number,lift:number,wallTopM:number,speed=FLIGHT_SPEED_M_S,dt=0):number{
- if(![input,lift,wallTopM,speed,dt].every(Number.isFinite)||!input||speed<=0||dt<=0)return 0;
+export function verticalFlightStep(input:number,lift:number,wallTopM:number,speed=FLIGHT_SPEED_M_S,dt=0,minLift=0):number{
+ if(![input,lift,wallTopM,speed,dt,minLift].every(Number.isFinite)||!input||speed<=0||dt<=0)return 0;
  const maxLift=Math.max(2.4,wallTopM)+ROOF_INSPECTION_CLEARANCE_M;
+ const floor=Math.max(0,Math.min(minLift,lift));
  // Already higher (e.g. bird's-eye): never pull the viewer down unless they descend.
- const next=Math.max(0,Math.min(Math.max(maxLift,lift),lift+input*Math.min(speed,4)*Math.min(dt,.05)));
+ const next=Math.max(floor,Math.min(Math.max(maxLift,lift),lift+input*Math.min(speed,4)*Math.min(dt,.05)));
  return next-lift;
 }
 /** Walls only block a hovering viewer whose head is still below their tops. */
 export function hoverClearsWalls(headY:number,wallTopM:number){return Number.isFinite(headY)&&Number.isFinite(wallTopM)&&headY>wallTopM+WALL_TOP_CLEARANCE_M;}
+/**
+ * Descent collision: hovering above the building, descent stops once the head is just clear of the wall tops,
+ * so the viewer cannot sink through the roof. Away from the building (or already inside it) the floor is the limit.
+ */
+export function descentFloorLift(lift:number,headY:number,wallTopM:number,overBuilding:boolean):number{
+ // Holding at the stop height (head exactly at the clearance) must keep holding, so the comparison is inclusive.
+ if(![lift,headY,wallTopM].every(Number.isFinite)||!overBuilding||headY<wallTopM+WALL_TOP_CLEARANCE_M-1e-6)return 0;
+ return Math.max(0,lift-(headY-(wallTopM+WALL_TOP_CLEARANCE_M)));
+}
+/** Offset that returns the viewer to the walking floor in one step, keeping plan position and heading. */
+export function groundReturnDelta(lift:number):number{return Number.isFinite(lift)&&lift>0?-lift:0;}

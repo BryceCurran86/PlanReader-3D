@@ -319,7 +319,7 @@ export function buildMenuLayout(
       add("Drag handles",24,448,440,66,{area:"independent-slab",action:"handles"});add(quest.deleteArmed?"Confirm remove":"Remove slab…",484,448,440,66,{area:"independent-slab",action:"remove"});
       SLAB_FINISHES.forEach((finish,i)=>add(finish,24+i%2*460,526+Math.floor(i/2)*70,440,62,{area:"independent-slab",action:"finish",finish},{active:(selected.finish??"plain")===finish}));
       addHistoryButtons(666);
-      return {buttons,title:selected.kind.toUpperCase()+" SLAB · "+selected.widthM.toFixed(2)+" × "+selected.depthM.toFixed(2)+" m · "+selected.thicknessMm+" mm",width:936,height:754,note:"Changes in mm · illustrative finish, local design only."};
+      return {buttons,title:selected.kind.toUpperCase()+" SLAB · "+selected.widthM.toFixed(2)+" × "+selected.depthM.toFixed(2)+" m · "+selected.thicknessMm+" mm",width:936,height:894,note:"Changes in mm · illustrative finish, local design only."};
     }
     const mm=quest.slabMm??0;
     add(mm?"Concrete slab · "+mm+" mm":"Add 100 mm concrete slab",24,88,900,74,{area:"slab",mm:mm||100},{active:!!mm});

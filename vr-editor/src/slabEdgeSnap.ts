@@ -1,4 +1,4 @@
-import {validSlab} from "./independentSlabs.ts";
+import {validSlab,SLAB_KINDS} from "./independentSlabs.ts";
 import type {IndependentSlab,SlabKind} from "./independentSlabs.ts";
 
 /**
@@ -7,7 +7,8 @@ import type {IndependentSlab,SlabKind} from "./independentSlabs.ts";
  */
 export const SLAB_SNAP_ENGAGE_M=.15;
 export const SLAB_SNAP_RELEASE_M=.25;
-export const SNAPPING_SLAB_KINDS:readonly SlabKind[]=["driveway"];
+/** Every slab kind adjoins its neighbours the same way. */
+export const SNAPPING_SLAB_KINDS:readonly SlabKind[]=SLAB_KINDS;
 type Edge="min"|"max";
 export type AxisSnap={targetId:string;targetEdge:Edge;edge:Edge;line:number};
 export type SlabSnapState={x:AxisSnap|null;z:AxisSnap|null};
@@ -19,10 +20,20 @@ const EPS=1e-6;
 
 function overlapLength(aMin:number,aMax:number,bMin:number,bMax:number){return Math.min(aMax,bMax)-Math.max(aMin,bMin);}
 
-/** Positive-area intersection; abutting edges (zero width) are not an overlap. */
-export function slabsOverlap(a:IndependentSlab,b:IndependentSlab){
+/** Positive-area plan intersection; abutting edges (zero width) are not an overlap. */
+export function slabsOverlapInPlan(a:IndependentSlab,b:IndependentSlab){
  const p=box(a),q=box(b);
  return overlapLength(p.min[0],p.max[0],q.min[0],q.max[0])>EPS&&overlapLength(p.min[1],p.max[1],q.min[1],q.max[1])>EPS;
+}
+/** Conflicting overlap: same level, positive plan area and intersecting concrete depth. Vertically separated slabs do not conflict. */
+export function slabsOverlap(a:IndependentSlab,b:IndependentSlab){
+ if(a.levelId!==b.levelId||!slabsOverlapInPlan(a,b))return false;
+ const aBottom=a.topM-a.thicknessMm/1000,bBottom=b.topM-b.thicknessMm/1000;
+ return Math.min(a.topM,b.topM)-Math.max(aBottom,bBottom)>EPS;
+}
+/** Overlaps an edit would add; overlaps already present before it (e.g. in older drafts) are not newly blamed on it. */
+export function newSlabOverlaps(previous:IndependentSlab|null,next:IndependentSlab,slabs:readonly IndependentSlab[]):string[]{
+ return slabs.filter(o=>o.id!==next.id&&validSlab(o)&&slabsOverlap(next,o)&&!(previous&&slabsOverlap(previous,o))).map(o=>o.id);
 }
 
 function axisSnap(axis:0|1,original:IndependentSlab,candidate:IndependentSlab,others:readonly Box[],previous:AxisSnap|null):AxisSnap|null{
@@ -68,4 +79,15 @@ export function snapSlabEdges(original:IndependentSlab,candidate:IndependentSlab
  if(z)next=applyAxis(1,original,next,z);
  if(!validSlab(next))return {slab:candidate,snap:NO_SLAB_SNAP,overlaps:overlaps(candidate)};
  return {slab:next,snap:{x,z},overlaps:overlaps(next)};
+}
+
+export type SlabDragCandidate={slab:IndependentSlab;snap:SlabSnapState;valid:boolean;overlaps:string[];snapped:boolean};
+/**
+ * The single rule used by both the live drag preview and the committed edit: snap, then reject any new conflicting
+ * overlap. Passing the previous frame's snap keeps preview and commit identical.
+ */
+export function slabDragCandidate(original:IndependentSlab,candidate:IndependentSlab,slabs:readonly IndependentSlab[],previous:SlabSnapState=NO_SLAB_SNAP):SlabDragCandidate{
+ const r=snapSlabEdges(original,candidate,slabs,previous);
+ const overlaps=newSlabOverlaps(original,r.slab,slabs);
+ return {slab:r.slab,snap:r.snap,overlaps,valid:validSlab(r.slab)&&!overlaps.length,snapped:!!(r.snap.x||r.snap.z)};
 }

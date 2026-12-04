@@ -23,6 +23,8 @@ import {readSlabs} from "./independentSlabs.ts";
 import type {IndependentSlab} from "./independentSlabs.ts";
 import {validSiteBounds,validFence,importSiteBoundary} from "./siteFence.ts";
 import type {FenceSettings,SiteBounds} from "./siteFence.ts";
+import {validAutoFence,readAutoFence} from "./siteFenceFallback.ts";
+import type {AutoFenceSettings} from "./siteFenceFallback.ts";
 
 const record=(v:unknown):v is Record<string,unknown> =>
   typeof v==="object" && v!==null && !Array.isArray(v);
@@ -121,13 +123,13 @@ function readItems(value:unknown,key:string):PlacedItem[] {
       ...(x.roofEdgeKey?{roofEdgeKey:x.roofEdgeKey}:{}),...(x.cabinet?{cabinet:{...(x.cabinet as CabinetOptions)}}:{}),...(x.fixtureSize?{fixtureSize:{...(x.fixtureSize as FixtureSize)}}:{}),...(x.rotationDeg!==undefined?{rotationDeg:x.rotationDeg}:{})} as PlacedItem;
   });
 }
-export type SavedSite={bounds:SiteBounds|null;fence:FenceSettings};
+export type SavedSite={bounds:SiteBounds|null;fence:FenceSettings;autoFence?:AutoFenceSettings};
 export type RestoredVrDraft = {build:BuildState;itemDraft:ItemDraft;site?:SavedSite;slabs:IndependentSlab[];shell?:ShellSettings;services:ServiceConnection[]};
 function readSite(raw:unknown,expectedSha:string):SavedSite|undefined{
  if(raw===undefined)return undefined;
- if(!record(raw)||!(raw.bounds===null||record(raw.bounds)&&validSiteBounds(raw.bounds as SiteBounds))||!record(raw.fence)||!validFence(raw.fence as FenceSettings))throw Error("Invalid local property settings");
+ if(!record(raw)||!(raw.bounds===null||record(raw.bounds)&&validSiteBounds(raw.bounds as SiteBounds))||!record(raw.fence)||!validFence(raw.fence as FenceSettings)||raw.autoFence!==undefined&&!validAutoFence(raw.autoFence))throw Error("Invalid local property settings");
  const b=raw.bounds as SiteBounds|null,f=raw.fence as FenceSettings;
- return {bounds:b?(b.evidence?importSiteBoundary({...b.evidence,verticesXZ:b.verticesXZ},expectedSha):{minX:b.minX,maxX:b.maxX,minZ:b.minZ,maxZ:b.maxZ,...(b.verticesXZ?{verticesXZ:b.verticesXZ.map(v=>[v[0],v[1]] as [number,number])}:{})}):null,fence:{style:f.style,heightM:f.heightM,color:f.color}};
+ return {bounds:b?(b.evidence?importSiteBoundary({...b.evidence,verticesXZ:b.verticesXZ},expectedSha):{minX:b.minX,maxX:b.maxX,minZ:b.minZ,maxZ:b.maxZ,...(b.verticesXZ?{verticesXZ:b.verticesXZ.map(v=>[v[0],v[1]] as [number,number])}:{})}):null,fence:{style:f.style,heightM:f.heightM,color:f.color},...(raw.autoFence!==undefined?{autoFence:readAutoFence(raw.autoFence as AutoFenceSettings)}:{})};
 }
 function readShell(raw:unknown):ShellSettings|undefined{
  if(raw===undefined)return undefined;

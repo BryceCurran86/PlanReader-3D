@@ -5,10 +5,12 @@ import {beginObjectDrag,beginSlabBodyDrag,objectDelta,objectPreview} from "../sr
 import {createIndependentSlabs,slabFinishAreas,slabArea,slabVolume} from "../src/independentSlabs.ts";
 import {draftAssembly,draftAssemblyCost,STUDY_PROFILE} from "../src/vrDraftAssembly.ts";
 import {pricedDesignGeometry,evaluateAssemblyStudy,newAssemblyStudy} from "../src/vrAssemblyStudy.ts";
-import {snapSlabEdges,slabsOverlap,NO_SLAB_SNAP,SLAB_SNAP_ENGAGE_M,SLAB_SNAP_RELEASE_M} from "../src/slabEdgeSnap.ts";
-import {resolveSiteFence,fallbackSiteBounds,FALLBACK_TIMBER_FENCE} from "../src/siteFenceFallback.ts";
-import {DEFAULT_FENCE,validSiteBounds} from "../src/siteFence.ts";
-import {flightInput,turnAxis,verticalFlightStep,hoverClearsWalls,ROOF_INSPECTION_CLEARANCE_M,navigationOffset,composeNavigationOffset,identityNavOffset} from "../src/vrStationaryNavigation.ts";
+import {snapSlabEdges,slabsOverlap,slabDragCandidate,newSlabOverlaps,NO_SLAB_SNAP,SLAB_SNAP_ENGAGE_M,SLAB_SNAP_RELEASE_M} from "../src/slabEdgeSnap.ts";
+import {SLAB_KINDS,SLAB_FINISHES,readSlabs} from "../src/independentSlabs.ts";
+import {saveVrReview,restoreVrReview} from "../src/vrDraftSave.ts";
+import {resolveSiteFence,fallbackSiteBounds,rectUnionOutline,FALLBACK_TIMBER_FENCE,DEFAULT_AUTO_FENCE} from "../src/siteFenceFallback.ts";
+import {DEFAULT_FENCE,validSiteBounds,siteArea} from "../src/siteFence.ts";
+import {flightInput,turnAxis,verticalFlightStep,hoverClearsWalls,flightSpeed,thumbstickPressed,descentFloorLift,groundReturnDelta,WALL_TOP_CLEARANCE_M,ROOF_INSPECTION_CLEARANCE_M,navigationOffset,composeNavigationOffset,identityNavOffset} from "../src/vrStationaryNavigation.ts";
 
 const V=(...a)=>new THREE.Vector3(...a);
 const ray=(origin,point)=>new THREE.Ray(origin.clone(),point.clone().sub(origin).normalize());
@@ -118,12 +120,11 @@ test("snap hysteresis holds through jitter and releases only beyond the release 
  // Without hysteresis state the same jitter would toggle.
  assert.equal(snapSlabEdges(drive,{...drive,z:6.2},slabs).slab.z,6.2);
 });
-test("stretching snaps only the dragged edge; other slab kinds and other levels never snap",()=>{
+test("stretching snaps only the dragged edge; every slab kind snaps; other levels never snap",()=>{
  const slabs=[garage,drive];
  const st=snapSlabEdges(drive,{...drive,z:6.1,depthM:7.9},slabs);
  close(st.slab.z,6);close(st.slab.depthM,8);close(st.slab.z+st.slab.depthM,14);
- const alfresco={...drive,kind:"alfresco"};
- assert.equal(snapSlabEdges(alfresco,{...alfresco,z:6.1},[garage,alfresco]).slab.z,6.1);
+ for(const kind of SLAB_KINDS){const k={...drive,kind};close(snapSlabEdges(k,{...k,z:6.1},[garage,k]).slab.z,6);}
  const upper={...garage,levelId:"upper"};
  assert.equal(snapSlabEdges(drive,{...drive,z:6.1},[upper,drive]).slab.z,6.1);
  // Far-away slabs along the cross axis are ignored.
@@ -134,29 +135,31 @@ test("stretching snaps only the dragged edge; other slab kinds and other levels 
 // (4) Automatic timber fence fallback
 test("with no plan boundary a timber fence sits 3 m around the building and every slab and follows resizes",()=>{
  const footprint={minX:0,maxX:10,minZ:0,maxZ:8};
- const r=resolveSiteFence({stored:null,planBoundaryAvailable:false,fence:null,footprint,slabs:[],enabled:true});
+ const r=resolveSiteFence({stored:null,planBoundaryAvailable:false,fence:null,footprint,slabs:[],auto:DEFAULT_AUTO_FENCE});
  assert.equal(r.source,"fallback");assert.deepEqual(r.fence,FALLBACK_TIMBER_FENCE);assert.equal(r.fence.style,"timber");
  assert.deepEqual([r.bounds.minX,r.bounds.maxX,r.bounds.minZ,r.bounds.maxZ],[-3,13,-3,11]);assert.ok(validSiteBounds(r.bounds));
- const withDrive=resolveSiteFence({stored:null,planBoundaryAvailable:false,fence:null,footprint,slabs:[drive],enabled:true});
+ const withDrive=resolveSiteFence({stored:null,planBoundaryAvailable:false,fence:null,footprint,slabs:[drive],auto:DEFAULT_AUTO_FENCE});
  assert.deepEqual([withDrive.bounds.minX,withDrive.bounds.maxX,withDrive.bounds.minZ,withDrive.bounds.maxZ],[-3,13,-3,17]);
- const grown=resolveSiteFence({stored:null,planBoundaryAvailable:false,fence:null,footprint:{...footprint,maxX:14},slabs:[],enabled:true,offsetM:4.5});
+ // Irregular: the fence steps in around the narrower driveway instead of boxing the whole envelope.
+ assert.ok(withDrive.bounds.verticesXZ.length>4);assert.ok(siteArea(withDrive.bounds)<16*20-1);
+ const grown=resolveSiteFence({stored:null,planBoundaryAvailable:false,fence:null,footprint:{...footprint,maxX:14},slabs:[],auto:{...DEFAULT_AUTO_FENCE,offsetM:4.5}});
  assert.deepEqual([grown.bounds.minX,grown.bounds.maxX],[-4.5,18.5]);
- // A fence style the user chose is kept on the automatic fence.
+ // The automatic fence keeps its own style, which the user may change.
  const chosen={style:"colorbond",heightM:2.1,color:"#333333"};
- assert.deepEqual(resolveSiteFence({stored:null,planBoundaryAvailable:false,fence:chosen,footprint,slabs:[],enabled:true}).fence,chosen);
+ assert.deepEqual(resolveSiteFence({stored:null,planBoundaryAvailable:false,fence:DEFAULT_FENCE,footprint,slabs:[],auto:{...DEFAULT_AUTO_FENCE,fence:chosen}}).fence,chosen);
  assert.equal(fallbackSiteBounds(null,[]),null);assert.equal(fallbackSiteBounds(footprint,[],0),null);
 });
 test("a plan boundary or a user boundary always takes priority over the automatic fence",()=>{
  const footprint={minX:0,maxX:10,minZ:0,maxZ:8};
  const plan={minX:-20,maxX:30,minZ:-20,maxZ:40,verticesXZ:[[-20,-20],[30,-20],[30,40],[-20,40]],evidence:{sourceSha256:"a".repeat(64),pageIndex:0,registration:"matched_dwelling_outline_review",status:"review_only"}};
- const p=resolveSiteFence({stored:plan,planBoundaryAvailable:true,fence:DEFAULT_FENCE,footprint,slabs:[drive],enabled:true});
+ const p=resolveSiteFence({stored:plan,planBoundaryAvailable:true,fence:DEFAULT_FENCE,footprint,slabs:[drive],auto:DEFAULT_AUTO_FENCE});
  assert.equal(p.source,"plan");assert.equal(p.bounds,plan);assert.deepEqual(p.fence,DEFAULT_FENCE);
  // Hidden plan boundary: no automatic substitute.
- assert.equal(resolveSiteFence({stored:null,planBoundaryAvailable:true,fence:null,footprint,slabs:[],enabled:true}).bounds,null);
+ assert.equal(resolveSiteFence({stored:null,planBoundaryAvailable:true,fence:null,footprint,slabs:[],auto:DEFAULT_AUTO_FENCE}).bounds,null);
  const user={minX:-1,maxX:12,minZ:-1,maxZ:9};
- const u=resolveSiteFence({stored:user,planBoundaryAvailable:false,fence:null,footprint,slabs:[],enabled:true});
+ const u=resolveSiteFence({stored:user,planBoundaryAvailable:false,fence:null,footprint,slabs:[],auto:DEFAULT_AUTO_FENCE});
  assert.equal(u.source,"user");assert.equal(u.bounds,user);assert.deepEqual(u.fence,DEFAULT_FENCE);
- assert.equal(resolveSiteFence({stored:null,planBoundaryAvailable:false,fence:null,footprint,slabs:[],enabled:false}).source,"none");
+ assert.equal(resolveSiteFence({stored:null,planBoundaryAvailable:false,fence:null,footprint,slabs:[],auto:{...DEFAULT_AUTO_FENCE,enabled:false}}).source,"none");
 });
 
 // (5) Vertical flight / hover with roof inspection
@@ -184,4 +187,60 @@ test("vertical navigation offsets compose into a stable lift",()=>{
  let nav=identityNavOffset();
  for(const dy of [.5,.5,-.25])nav=composeNavigationOffset(nav,navigationOffset({x:1,y:1.6,z:2},{x:0,y:dy,z:0},0));
  close(-nav.position.y,.75);close(nav.position.x,0);close(nav.position.z,0);
+});
+
+// Review follow-ups
+test("conflicting coplanar overlaps are rejected identically in preview and commit; vertical separation is allowed",()=>{
+ const a=slab({id:"a",kind:"alfresco",x:0,z:0,widthM:4,depthM:4}),b=slab({id:"b",kind:"garage",x:6,z:0,widthM:4,depthM:4});
+ const slabs=[a,b];
+ const deep=slabDragCandidate(a,{...a,x:4},slabs);assert.equal(deep.valid,false);assert.deepEqual(deep.overlaps,["b"]);
+ // Preview frames and the commit use the same rule and state, so they agree.
+ let state=NO_SLAB_SNAP,last;for(const x of [1.5,1.9,2.1,1.95]){last=slabDragCandidate(a,{...a,x},slabs,state);state=last.snap;}
+ const commit=slabDragCandidate(a,{...a,x:1.95},slabs,state);assert.deepEqual(commit,last);assert.equal(commit.valid,true);close(commit.slab.x,2);
+ const raised={...a,topM:1};assert.equal(slabsOverlap({...raised,x:6},b),false);
+ assert.equal(slabsOverlap({...a,x:6,levelId:"upper"},b),false);assert.equal(slabsOverlap({...a,x:6},b),true);
+ // Overlaps already present in an older draft are not blamed on an unrelated edit.
+ const legacy={...a,x:5};assert.deepEqual(newSlabOverlaps(legacy,{...legacy,thicknessMm:120},slabs),[]);
+ assert.deepEqual(newSlabOverlaps(null,{...a,id:"n",x:7},slabs),["b"]);
+});
+test("floor finishes beyond concrete render as overlays and are priced separately",()=>{
+ for(const f of ["tile","carpet","timber","vinyl"])assert.ok(SLAB_FINISHES.includes(f));
+ const slabs=[slab({id:"t",finish:"tile"}),slab({id:"c",x:4,finish:"carpet"}),slab({id:"w",x:8,finish:"timber",widthM:2}),slab({id:"v",x:11,finish:"vinyl"})];
+ assert.deepEqual(readSlabs(slabs),slabs);
+ assert.deepEqual(slabFinishAreas(slabs,"ground"),{tile:9,carpet:9,timber:6,vinyl:9});
+ const rows=draftAssembly({walls:[],ceilings:[]},STUDY_PROFILE,undefined,0,undefined,slabFinishAreas(slabs,"ground"));
+ for(const f of ["tile","carpet","timber","vinyl"])assert.ok(rows.some(r=>r.id==="independent-slab-finish-"+f));
+ const scene=new THREE.Scene(),view=createIndependentSlabs(scene);view.update(slabs,"ground");
+ assert.ok(scene.children[0].children.every(m=>m.children.length===1&&m.children[0].material.map));view.dispose();
+});
+test("the automatic fence follows an irregular stepped outline exactly and falls back to a hull for detached pieces",()=>{
+ const L=rectUnionOutline([{minX:0,maxX:10,minZ:0,maxZ:4},{minX:0,maxX:4,minZ:4,maxZ:10}]);
+ assert.equal(L.length,6);assert.equal(Math.abs(L.reduce((n,a,i)=>{const b=L[(i+1)%L.length];return n+a[0]*b[1]-b[0]*a[1];},0)/2),64);
+ assert.equal(rectUnionOutline([{minX:0,maxX:1,minZ:0,maxZ:1},{minX:5,maxX:6,minZ:0,maxZ:1}]),null);
+ const far=slab({id:"far",x:40,z:40,widthM:3,depthM:3});
+ const hull=fallbackSiteBounds({minX:0,maxX:10,minZ:0,maxZ:8},[far]);
+ assert.ok(validSiteBounds(hull));
+ const inside=(p,poly)=>{let c=false;for(let i=0,j=poly.length-1;i<poly.length;j=i++){const [xi,zi]=poly[i],[xj,zj]=poly[j];if(zi>p[1]!==zj>p[1]&&p[0]<(xj-xi)*(p[1]-zi)/(zj-zi)+xi)c=!c;}return c;};
+ for(const p of [[0,0],[10,8],[43,43],[40,40],[10,0],[0,8]])assert.ok(inside(p,hull.verticesXZ),"inside "+p);
+});
+test("automatic fence settings persist through draft save and restore",()=>{
+ const scene={scope:{workspaceId:"w",projectId:"p",documentId:"d",revisionId:"r",snapshotId:"s",sourceSha256:"f".repeat(64),modelRevision:1},objects:[{levelId:"ground"}]};
+ const autoFence={enabled:false,offsetM:4.2,fence:{style:"block",heightM:1.5,color:"#123456"}};
+ const document=JSON.parse(saveVrReview(scene,{walls:[],ceilings:[],history:[],future:[]},null,{bounds:null,fence:DEFAULT_FENCE,autoFence}));
+ assert.deepEqual(document.site.autoFence,autoFence);
+ assert.deepEqual(restoreVrReview(scene,document).site.autoFence,autoFence);
+ assert.equal("autoFence" in restoreVrReview(scene,{...document,site:{bounds:null,fence:DEFAULT_FENCE}}).site,false);
+ assert.throws(()=>restoreVrReview(scene,{...document,site:{...document.site,autoFence:{...autoFence,offsetM:0}}}));
+});
+test("flight speed follows walk speed; stick press returns to the floor; descent stops above the roof",()=>{
+ assert.equal(flightSpeed(.6),.75);assert.equal(flightSpeed(1.2),1.5);assert.equal(flightSpeed(2),2.5);assert.equal(flightSpeed(NaN),1.5);
+ const pad=pressed=>({targetRayMode:"tracked-pointer",gamepad:{mapping:"xr-standard",axes:[0,0,0,0],buttons:[null,null,null,{pressed}]}});
+ assert.equal(thumbstickPressed(pad(true)),true);assert.equal(thumbstickPressed(pad(false)),false);
+ assert.equal(thumbstickPressed({...pad(true),gamepad:{...pad(true).gamepad,mapping:""}}),false);
+ assert.equal(groundReturnDelta(6.5),-6.5);assert.equal(groundReturnDelta(0),0);
+ const wallTop=2.7,headY=9,lift=7.4;
+ close(descentFloorLift(lift,headY,wallTop,true),lift-(headY-(wallTop+WALL_TOP_CLEARANCE_M)));
+ let l=lift,h=headY;for(let i=0;i<1000;i++){const dy=verticalFlightStep(-1,l,wallTop,1.5,.05,descentFloorLift(l,h,wallTop,true));l+=dy;h+=dy;}
+ close(h,wallTop+WALL_TOP_CLEARANCE_M);
+ assert.equal(descentFloorLift(lift,headY,wallTop,false),0);
 });
