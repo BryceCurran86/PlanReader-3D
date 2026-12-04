@@ -33,7 +33,7 @@ test("object grips are meshes, never floating button sprites",()=>{
 test("overhead automatic toolbox routes stay disabled in the live scene",()=>{
  const scene=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
  assert.match(scene,/function openSelectedContext\(context:FinishContext\)\{[\s\S]*?if\(topEditing\(\)\)return;/);
- assert.match(scene,/const hoverAllowed=!topEditing\(\)&&rightPointer>=0/);
+ assert.match(scene,/const hoverAllowed=!slabPlacement&&!selectedDraftId&&!objectSelection&&!topEditing\(\)&&rightPointer>=0/);
  assert.match(scene,/if\(topEditing\(\)&&automaticContext\)closeTools\(\)/);
  assert.match(scene,/function chooseObject\(o:ObjectTarget\)[^\n]*if\(renderer.xr.isPresenting&&!topEditing\(\)\)/);
 });
