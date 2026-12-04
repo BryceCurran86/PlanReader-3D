@@ -18,6 +18,7 @@ from pb_source_rcp_closed_ceiling_region_producer import (
     drawing_scale,
     is_reflected_ceiling_plan,
     register_sheet,
+    tick_dimension_segments,
 )
 
 M2_PER_PT2_AT_50 = (25.4 / 72.0 * 50) ** 2 / 1e6
@@ -253,3 +254,57 @@ def test_nonrectangular_ring_is_not_given_a_figured_rectangle():
     regions = discover_rcp_ceiling_regions(*_style_b(), rotation_matrix=_ROT90)
     kitchen = next(f for f in bind_figured_extents(regions, []) if f.region.labels == ("KITCHEN",))
     assert (kitchen.status, kitchen.reason) == (STATUS_ABSTAINED, "ring_not_rectangular")
+
+
+# --------------------------------------------------------------------------- tick-terminated chains, scaled sheets
+
+def _ticks_at(x, y):
+    return [_stroke(x, y, x - 2.9, y - 2.9), _stroke(x, y, x + 2.9, y + 2.9)]
+
+
+def _chain(words, *, tick_right=True, extra_figure=False, rotated_text=False):
+    drawings = [_stroke(100, 50, 200, 50), *_ticks_at(100, 50)]
+    if tick_right:
+        drawings += _ticks_at(200, 50)
+    if rotated_text:
+        words.rows.append((147, 30, 153, 48, "1764", 90, 0, 0))
+    else:
+        words.line(141, 42, "1764")
+    if extra_figure:
+        words.line(141, 52, "1800")
+    return drawings
+
+
+def test_tick_dimension_segment_reads_the_centred_parallel_figure():
+    ws = _Words()
+    seg = tick_dimension_segments(ws.rows, _chain(ws))
+    assert len(seg) == 1 and seg[0].value == 1764 and seg[0].endpoints == ((100, 50), (200, 50))
+
+
+@pytest.mark.parametrize("kw", [{"tick_right": False}, {"extra_figure": True}, {"rotated_text": True}])
+def test_tick_dimension_segment_negatives(kw):
+    ws = _Words()
+    assert tick_dimension_segments(ws.rows, _chain(ws, **kw)) == ()
+
+
+def test_scaled_sheet_drawn_in_pieces_registers_and_binds():
+    regions = discover_rcp_ceiling_regions(*_style_a())
+    k = 0.5  # the other sheet is drawn at 1:25 against the RCP's 1:50
+    drawings = []
+    for r in regions:
+        ring = list(r.ring_pdf_pts) + [r.ring_pdf_pts[0]]
+        for a, b in itertools.pairwise(ring):
+            (ax, ay), (bx, by) = ((a[0] - _DX) / k, (a[1] - _DY) / k), ((b[0] - _DX) / k, (b[1] - _DY) / k)
+            mx, my = (ax + bx) / 2, (ay + by) / 2  # each face drawn in two pieces
+            drawings += [_stroke(ax, ay, mx, my), _stroke(mx, my, bx, by)]
+    obs = [SimpleNamespace(value=3190, endpoints=(((99.6 - _DX) / k, (260 - _DY) / k), ((280.4 - _DX) / k, (260 - _DY) / k)),
+                           dimension_id="w"),
+           SimpleNamespace(value=2480, endpoints=(((60 - _DX) / k, (99.5 - _DY) / k), ((60 - _DX) / k, (240.6 - _DY) / k)),
+                           dimension_id="d")]
+    sheet = OtherSheet("sheet:enlarged", drawings, obs, scale=25)
+    reg = register_sheet(regions, sheet)
+    assert reg is not None and reg.k == 0.5 and (reg.dx, reg.dy) == (_DX, _DY)
+    office = next(f for f in bind_figured_extents(regions, [sheet]) if f.region.labels == ("OFFICE",))
+    assert (office.status, office.figured_area_m2) == (STATUS_RESOLVED, Decimal("7.9112"))
+    # read at the RCP's own scale instead, the same sheet does not register
+    assert register_sheet(regions, OtherSheet("sheet:enlarged", drawings, obs)) is None

@@ -400,8 +400,8 @@ def discover_rcp_ceiling_regions(
 
 _REG_MIN_EDGE_PT = 40.0
 _REG_LEN_TOL_PT = 0.6
-_REG_MIN_SUPPORT = 12
-_REG_MIN_MARGIN = 3.0
+_REG_MIN_SUPPORT = 8
+_REG_MIN_MARGIN = 2.5
 _FIGURE_FACE_TOL_PT = 1.5
 _FIGURE_SPAN_REL_TOL = 0.01
 _NEAR_RECT_TOL_PT = 1.0
@@ -414,6 +414,7 @@ class SheetRegistration:
     dy: float
     support: int
     runner_up: int
+    k: float = 1.0  # the sheet's points times k, plus (dx, dy), are RCP points
 
 
 @dataclass(frozen=True)
@@ -431,10 +432,12 @@ class FiguredCeilingExtent:
 @dataclass(frozen=True)
 class OtherSheet:
     """Another sheet of the set, already in display space: ``drawings`` as PyMuPDF rows, ``observations`` objects
-    with ``value``, ``endpoints`` ((x, y), (x, y)) and ``dimension_id``."""
+    with ``value``, ``endpoints`` ((x, y), (x, y)) and ``dimension_id``. ``scale`` is the sheet's own
+    authenticated drawing scale (``drawing_scale``); None means it is taken to be the RCP's."""
     sheet_id: str
     drawings: Sequence[Mapping[str, Any]]
     observations: Sequence[Any]
+    scale: int | None = None
 
 
 def _axis_segments(points: Sequence[tuple[float, float]]) -> list[tuple[str, float, float, float]]:
@@ -448,15 +451,36 @@ def _axis_segments(points: Sequence[tuple[float, float]]) -> list[tuple[str, flo
 
 
 def _dark_strokes(drawings: Sequence[Mapping[str, Any]]) -> list[tuple[str, float, float, float]]:
-    out = []
+    """Axis-aligned dark strokes, each as drawn and also merged into maximal collinear runs (a wall face drawn in
+    pieces between junctions, as enlarged plans do, is one face)."""
+    pieces: dict[tuple[str, float], list[tuple[float, float]]] = {}
     for row in drawings:
         colour = row.get("color") if isinstance(row, Mapping) else None
         if not colour or len(colour) < 3 or max(float(v) for v in colour[:3]) >= 0.3:
             continue
         for it in row.get("items") or ():
-            if it and it[0] == "l":
-                out += _axis_segments([(float(it[1].x), float(it[1].y)), (float(it[2].x), float(it[2].y))])
-    return out
+            if not it or it[0] != "l":
+                continue
+            ax, ay, bx, by = float(it[1].x), float(it[1].y), float(it[2].x), float(it[2].y)
+            if abs(ax - bx) < 0.05 and abs(ay - by) >= 0.5:
+                pieces.setdefault(("v", round(ax, 1)), []).append((min(ay, by), max(ay, by)))
+            elif abs(ay - by) < 0.05 and abs(ax - bx) >= 0.5:
+                pieces.setdefault(("h", round(ay, 1)), []).append((min(ax, bx), max(ax, bx)))
+    out = set()
+    for (kind, c), spans in pieces.items():
+        for lo, hi in spans:
+            if hi - lo >= _REG_MIN_EDGE_PT:
+                out.add((kind, c, lo, hi))
+        spans.sort()
+        run_lo, run_hi = spans[0]
+        for lo, hi in spans[1:] + [(math.inf, math.inf)]:
+            if lo <= run_hi + 0.3:
+                run_hi = max(run_hi, hi)
+                continue
+            if run_hi - run_lo >= _REG_MIN_EDGE_PT:
+                out.add((kind, c, run_lo, run_hi))
+            run_lo, run_hi = lo, hi
+    return sorted(out)
 
 
 def register_sheet(regions: Sequence[RcpCeilingRegion], sheet: OtherSheet) -> SheetRegistration | None:
@@ -466,7 +490,10 @@ def register_sheet(regions: Sequence[RcpCeilingRegion], sheet: OtherSheet) -> Sh
     for r in regions:
         ring = list(r.ring_pdf_pts) + [r.ring_pdf_pts[0]]
         edges += _axis_segments(ring)
-    strokes = _dark_strokes(sheet.drawings)
+    if not regions:
+        return None
+    k = sheet.scale / regions[0].scale if sheet.scale else 1.0
+    strokes = [(kind, c * k, lo * k, hi * k) for kind, c, lo, hi in _dark_strokes(sheet.drawings)]
     by_kind: dict[str, list[tuple[str, float, float, float]]] = {"h": [], "v": []}
     for s in strokes:
         by_kind[s[0]].append(s)
@@ -494,7 +521,7 @@ def register_sheet(regions: Sequence[RcpCeilingRegion], sheet: OtherSheet) -> Sh
     near = [o for k, v in votes.items() if max(abs(k[0] - best[0]), abs(k[1] - best[1])) <= 1 for o in v]
     dx = sorted(o[0] for o in near)[len(near) // 2]
     dy = sorted(o[1] for o in near)[len(near) // 2]
-    return SheetRegistration(sheet.sheet_id, round(dx, 3), round(dy, 3), total, runner)
+    return SheetRegistration(sheet.sheet_id, round(dx, 3), round(dy, 3), total, runner, k)
 
 
 def _near_rectangle(region: RcpCeilingRegion) -> bool:
@@ -534,8 +561,8 @@ def bind_figured_extents(
                 value = getattr(obs, "value", None)
                 if not ends or value is None:
                     continue
-                (ax, ay), (bx, by) = ((float(ends[0][0]) + reg.dx, float(ends[0][1]) + reg.dy),
-                                      (float(ends[1][0]) + reg.dx, float(ends[1][1]) + reg.dy))
+                (ax, ay), (bx, by) = ((float(ends[0][0]) * reg.k + reg.dx, float(ends[0][1]) * reg.k + reg.dy),
+                                      (float(ends[1][0]) * reg.k + reg.dx, float(ends[1][1]) * reg.k + reg.dy))
                 if abs(ay - by) < 0.05:
                     axis, lo, hi = "x", min(ax, bx), max(ax, bx)
                 elif abs(ax - bx) < 0.05:
@@ -566,4 +593,71 @@ def bind_figured_extents(
         sheet_ids = tuple(sorted({s for axis in "xy" for _v, _i, s in bound[axis]}))
         out.append(FiguredCeilingExtent(STATUS_RESOLVED, "figured_dimensions_end_on_ring_faces", region, w, d, area,
                                         ids, sheet_ids))
+    return tuple(out)
+
+
+# --------------------------------------------------------------------------- tick-terminated dimension segments
+
+_FIGURE = re.compile(r"\d{1,2},?\d{3}|\d{2,3}")
+_TICK_MIN_PT, _TICK_MAX_PT = 1.5, 10.0
+_FIGURE_OFFSET_MAX_PT = 6.0
+
+
+@dataclass(frozen=True)
+class DimensionSegment:
+    """A figured dimension read from the drawing: ``value`` (mm) printed alongside one straight segment of a
+    dimension line whose two ends carry oblique ticks. ``endpoints`` are the tick points."""
+    value: float
+    endpoints: tuple[tuple[float, float], tuple[float, float]]
+    dimension_id: str
+
+
+def tick_dimension_segments(words: Sequence[Sequence[Any]], drawings: Sequence[Mapping[str, Any]]) -> tuple[DimensionSegment, ...]:
+    """Figures printed against tick-terminated segments of a dimension chain (display space).
+
+    A segment is an axis-aligned dark stroke with an oblique tick (a short stroke at roughly 45 degrees) at
+    each end. A figure belongs to it when the figure's text runs parallel to it, sits within
+    ``_FIGURE_OFFSET_MAX_PT`` of it on one side and is centred on it (within 10 % of its length, at least 3 pt).
+    A segment with no figure, or with several, yields nothing."""
+    straight, ticks = [], []
+    for index, row in enumerate(drawings):
+        colour = row.get("color") if isinstance(row, Mapping) else None
+        if not colour or len(colour) < 3 or max(float(v) for v in colour[:3]) >= 0.3:
+            continue
+        for j, it in enumerate(row.get("items") or ()):
+            if not it or it[0] != "l":
+                continue
+            ax, ay, bx, by = float(it[1].x), float(it[1].y), float(it[2].x), float(it[2].y)
+            dx, dy = abs(ax - bx), abs(ay - by)
+            if dx < 0.05 and dy > _TICK_MAX_PT:
+                straight.append(("v", ax, min(ay, by), max(ay, by), f"tick_dim:{index}:{j}"))
+            elif dy < 0.05 and dx > _TICK_MAX_PT:
+                straight.append(("h", ay, min(ax, bx), max(ax, bx), f"tick_dim:{index}:{j}"))
+            elif _TICK_MIN_PT <= math.hypot(dx, dy) <= _TICK_MAX_PT and dx > 0.3 * dy and dy > 0.3 * dx:
+                ticks.append(((ax, ay), (bx, by)))
+
+    def ticked(x: float, y: float) -> bool:
+        return any(math.dist(a, (x, y)) <= 0.3 or math.dist(b, (x, y)) <= 0.3 for a, b in ticks)
+
+    figures = []
+    for w in words:
+        text = str(w[4])
+        if _FIGURE.fullmatch(text):
+            figures.append((float(text.replace(",", "")), tuple(float(v) for v in w[:4])))
+    out = []
+    for kind, c, lo, hi, ident in straight:
+        ends = ((c, lo), (c, hi)) if kind == "v" else ((lo, c), (hi, c))
+        if not all(ticked(*e) for e in ends):
+            continue
+        mid, tol = (lo + hi) / 2.0, max(3.0, 0.1 * (hi - lo))
+        found = []
+        for value, (x0, y0, x1, y1) in figures:
+            if kind == "v":
+                parallel, along, gap = (y1 - y0) > (x1 - x0), (y0 + y1) / 2.0, min(abs(x1 - c), abs(x0 - c))
+            else:
+                parallel, along, gap = (x1 - x0) > (y1 - y0), (x0 + x1) / 2.0, min(abs(y1 - c), abs(y0 - c))
+            if parallel and abs(along - mid) <= tol and gap <= _FIGURE_OFFSET_MAX_PT:
+                found.append(value)
+        if len(found) == 1:
+            out.append(DimensionSegment(found[0], ends, ident))
     return tuple(out)
