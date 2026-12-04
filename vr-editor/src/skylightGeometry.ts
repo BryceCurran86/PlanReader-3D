@@ -1,3 +1,4 @@
+import type {FeatureMeshRange} from "./ceilingFeatures.ts";
 import {ceilingFeatureVertices} from "./ceilingFeatures.ts";
 import type {CeilingDraft} from "./buildPlacement.ts";
 import type {DraftShell} from "./connectedDraftShell.ts";
@@ -73,8 +74,8 @@ export function installSkylights(shell:DraftShell,specs:SkylightSpec[],drafts:re
  const roof=shell.surfaces.find(s=>s.kind==="roof"),ceiling=shell.surfaces.find(s=>s.kind==="ceiling");
  if(!roof||(!ceiling&&!drafts.length)||ceiling&&drafts.length)return null;
  let roofVertices=roof.vertices,ceilingVertices=ceiling?.vertices??[];
- const draftHosts=new Map(drafts.map(d=>[d.proposalId,ceilingFeatureVertices(d)]));
- const cutDrafts:Record<string,V[]>={};
+ const draftHosts=new Map(drafts.map(d=>{const ranges:FeatureMeshRange[]=[];return [d.proposalId,{vertices:ceilingFeatureVertices(d,ranges),ranges}] as const;}));
+ const cutDrafts:Record<string,V[]>=Object.create(null),cutRanges:Record<string,FeatureMeshRange[]>=Object.create(null);
  const fixtures:SkylightGeometry[]=[];
  for(const s of specs){
   const padded={...s,widthM:s.widthM+.1,depthM:s.depthM+.1};
@@ -83,9 +84,9 @@ export function installSkylights(shell:DraftShell,specs:SkylightSpec[],drafts:re
   const full=(v:V[],a:number)=>Math.abs(covered(v)-a)<1e-5;
   // A custom ceiling opening must have one unambiguous plane under its
   // entire footprint and clearance band. Overlapping ceilings abstain.
-  const hits=[...draftHosts].filter(([,v])=>covered(cut(v,padded).hole)>EPS);
+  const hits=[...draftHosts].filter(([,v])=>covered(cut(v.vertices,padded).hole)>EPS);
   if(drafts.length&&hits.length!==1)return null;
-  const host=hits[0],hostVertices=host?.[1]??ceilingVertices;
+  const host=hits[0],hostVertices=host?.[1].vertices??ceilingVertices;
   const c=cut(hostVertices,s),ceilingClearance=cut(hostVertices,padded).hole;
   const roofClearance=cut(roofVertices,padded).hole;
   const ry=plane(r.hole),cy=plane(c.hole);
@@ -102,7 +103,14 @@ export function installSkylights(shell:DraftShell,specs:SkylightSpec[],drafts:re
   }
   fixtures.push({id:s.id,...(host?{ceilingId:host[0]}:{}),glass:operableGlazing(top as [V,V,V,V],s.operable?s.openDeg??0:0),shaft,frame,roofAreaM2:area(r.hole),ceilingAreaM2:area(c.hole),shaftAreaM2:area(shaft)});
   roofVertices=r.keep;
-  if(host){draftHosts.set(host[0],c.keep);cutDrafts[host[0]]=c.keep;}else ceilingVertices=c.keep;
+  if(host){
+   const [id,source]=host,ranges:FeatureMeshRange[]=[],vertices=cut(source.vertices.slice(0,source.ranges[0]?.start??source.vertices.length),s).keep;
+   for(const range of source.ranges){
+    const start=vertices.length,part=cut(source.vertices.slice(range.start,range.start+range.count),s).keep;
+    vertices.push(...part);ranges.push({feature:range.feature,start,count:part.length});
+   }
+   draftHosts.set(id,{vertices,ranges});cutDrafts[id]=vertices;cutRanges[id]=ranges;
+  }else ceilingVertices=c.keep;
  }
- return {roofVertices,ceilingVertices,fixtures,cutDrafts};
+ return {roofVertices,ceilingVertices,fixtures,cutDrafts,cutRanges};
 }
