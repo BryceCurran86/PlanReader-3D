@@ -289,10 +289,10 @@ function rectangle(start: PlanPoint, end: PlanPoint, height: number) {
     .map(([x, z]) => new THREE.Vector3(x, height, z));
 }
 
-export function displayCeilingDraft(draft: CeilingDraft,cutVertices?:[number,number,number][],cutFixtures?:NonNullable<import('./connectedDraftShell.ts').DraftShell['skylights']>['fixtures']) {
+export function displayCeilingDraft(draft: CeilingDraft,cutVertices?:[number,number,number][],cutFixtures?:NonNullable<import('./connectedDraftShell.ts').DraftShell['skylights']>['fixtures'],cutRanges?:import('./ceilingFeatures.ts').FeatureMeshRange[]) {
   const corners = draft.polygon?.map(p=>new THREE.Vector3(p[0],draft.heightM,p[1]))??rectangle(draft.start, draft.end, draft.heightM);
   const triangles=THREE.ShapeUtils.triangulateShape(corners.map(p=>new THREE.Vector2(p.x,p.z)),[]);
-  const ranges:import("./ceilingFeatures.ts").FeatureMeshRange[]=[];
+  const ranges:import("./ceilingFeatures.ts").FeatureMeshRange[]=cutRanges?[...cutRanges]:[];
   const geometry = new THREE.BufferGeometry().setFromPoints(cutVertices?cutVertices.map(v=>new THREE.Vector3(...v)):(draft.profile||draft.features?.length)?ceilingFeatureVertices(draft,ranges).map(v=>new THREE.Vector3(...v)):triangles.flatMap(t=>t.map(i=>corners[i])));
   geometry.computeVertexNormals();
   const base=new THREE.MeshStandardMaterial({color:0xf5f2eb,side:THREE.DoubleSide,roughness:.88});
