@@ -164,7 +164,27 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
     }
     if (opening.openingKind === "door") {
       const panels=stackerPanels(wall,opening);
-      if(panels.length){for(const p of panels){const slab=nominalDoorSlab(wall,{...opening,offsetM:p.offsetM,widthM:p.widthM});if(!slab)continue;slab.position.addScaledVector(normal,p.track);slab.updateMatrix();slab.geometry.applyMatrix4(slab.matrix);slab.position.set(0,0,0);slab.quaternion.identity();slab.scale.set(1,1,1);slab.userData.catalogueDoorLeaf=opening.openingId;slab.userData.localDoorMotion={...localDoorMotion(wall,opening,0),translation:p.translation};slab.castShadow=true;slab.receiveShadow=true;group.add(slab);}continue;}
+      if(panels.length){
+        const colours={chrome:0xc4ced4,"matte-black":0x292c2e,"brushed-brass":0xb99b63,"brushed-nickel":0xaaa9a4};
+        const angle=-Math.atan2(wall.end[1]-wall.start[1],wall.end[0]-wall.start[0]);
+        for(const p of panels){
+          const slab=nominalDoorSlab(wall,{...opening,offsetM:p.offsetM,widthM:p.widthM});if(!slab)continue;
+          slab.position.addScaledVector(normal,p.track);slab.updateMatrix();slab.geometry.applyMatrix4(slab.matrix);slab.position.set(0,0,0);slab.quaternion.identity();slab.scale.set(1,1,1);
+          slab.userData.catalogueDoorLeaf=opening.openingId;slab.userData.localDoorMotion={...localDoorMotion(wall,opening,0),translation:p.translation};slab.castShadow=true;slab.receiveShadow=true;
+          if(Math.hypot(...p.translation)>.001){
+            const material=new THREE.MeshStandardMaterial({color:colours[opening.doorHardware??"chrome"],metalness:opening.doorHardware==="matte-black"?.12:.7,roughness:.36});
+            for(const side of [-1,1]){
+              const position=atOffset(wall,p.offsetM+Math.min(.075,p.widthM*.16),opening.sillHeightM+Math.min(1.02,opening.heightM*.6)).addScaledVector(normal,p.track+side*.023);
+              const pull=new THREE.Mesh(new RoundedBoxGeometry(.032,.13,.008,2,.003),material);
+              pull.name="Stacker recessed pull";pull.position.copy(position);pull.rotation.y=angle;
+              pull.userData.openingComponent={openingId:opening.openingId,part:"hardware"};slab.add(pull);
+            }
+          }
+          group.add(slab);
+        }
+        for(const detail of doorJunctionDetails(wall,opening))group.add(detail);
+        continue;
+      }
       const leaf: number[] = [];
       panel(points, leaf);
       addMesh(leaf, 0xe4e1d8, 1, false, opening.openingId);
@@ -188,6 +208,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
           plate.position.copy(position);plate.rotation.y=angle;door.add(plate);
           const lever=new THREE.Mesh(new RoundedBoxGeometry(.105,.024,.035,2,.008),material);lever.name="Radiused door lever";lever.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
           lever.position.copy(position).addScaledVector(normal,side*.025);lever.rotation.y=angle;door.add(lever);
+          const lock=new THREE.Mesh(new RoundedBoxGeometry(.027,.026,.008,2,.003),material);lock.name="Door lock escutcheon";lock.userData.openingComponent={openingId:opening.openingId,part:"hardware"};lock.position.copy(position).add(new THREE.Vector3(0,-.065,0));lock.rotation.y=angle;door.add(lock);
         }
       }
     }
