@@ -1,5 +1,5 @@
 import {installSkylights} from "./skylightGeometry";
-import {featureBounds,ceilingProfileOffset} from "./ceilingFeatures";
+import {featureBounds,ceilingProfileOffset,placeCeilingFeature,editCeilingFeatureFinish} from "./ceilingFeatures";
 import {serviceRouteStudy} from "./serviceRouteStudy";
 import type {ServiceConnection} from "./serviceRouteStudy";
 import {chooseVisibleObject} from "./objectPickPriority";
@@ -16,7 +16,7 @@ import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,r
 import {createMaterialDetailLibrary,physicalUV} from "./materialDetail";
 import {createWindowDaylight} from "./windowDaylight.ts";
 import {createIndependentSlabs,validSlab,adjustIndependentSlab} from "./independentSlabs";
-import {createObjectEditHandles,beginObjectDrag,beginSlabBodyDrag,objectDelta,adjustedObjectDelta,objectPreview,createObjectDragPreview} from "./objectEditHandles";
+import {createObjectEditHandles,objectGripModes,beginObjectDrag,beginSlabBodyDrag,objectDelta,adjustedObjectDelta,objectPreview,createObjectDragPreview} from "./objectEditHandles";
 import type {ObjectTarget,ObjectDrag} from "./objectEditHandles";
 import type {IndependentSlab} from "./independentSlabs";
 import {createSiteFence} from "./siteFence";
@@ -461,6 +461,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     // The authenticated original scene and signed quantities never change.
     let selectedDraftId: string | null = directSelection.current.id;
     let gripMode:DraftGripMode="all";
+    let objectGripMode:import("./objectEditHandles").ObjectGripMode="all";
     let lastExternalDraft=directSelection.current.id;
     let lastDeselect=directSelection.current.reset;
     let cachedMenu:ReturnType<typeof menuLayout>|null=null;
@@ -632,6 +633,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         verifiedAnchors: cachedAnchors};
     }
     function menuLayout(hint: string) {
+      const target=currentObject();const feature=target?.kind==="ceiling-feature"?target.ceiling.features?.find(f=>f.id===target.id):undefined;
       const { buildState, buildLevel } = build.current;
       const { active, canUndo, turn } = itemControls.current;
       const liveContext=finishContext&&refreshFinishContext(finishContext,itemControls.current.items);
@@ -646,7 +648,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           canRestoreOriginalFixture:!!liveContext?.entry&&itemControls.current.canRestoreOriginal(liveContext.entry.id),
           simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,finishGroup,finishPage,cabinetPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,selectedSlab:slabTools?visualSettings.current.independentSlabs.find(s=>objectSelection?.kind==="slab"&&objectSelection.slab.id===s.id):undefined,canAddSlab:!!buildLevel&&visualSettings.current.independentSlabs.length<100,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
           canResetStarter:starterReset.current.canResetStarter,confirmStarterReset,restoreStarterObjectId,
-           selectedWall: selectedDraftWall(), selectedCeiling:selectedDraftCeiling(),gripMode, rotationPivot, connectedRotation, angleTools, feedback:interaction.current.toolFeedback, gridM: snapGrid, axis: snapAxis,
+           selectedWall: selectedDraftWall(), selectedCeiling:selectedDraftCeiling(),gripMode,objectGripMode,objectGripModes:target?objectGripModes(target):undefined,objectTitle:target?target.kind.toUpperCase()+" WORKBENCH":undefined,selectedFeature:feature?{led:!!feature.led,finish:feature.finish}:undefined, rotationPivot, connectedRotation, angleTools, feedback:interaction.current.toolFeedback, gridM: snapGrid, axis: snapAxis,
           nudgeM: nudgeStep, pinned: panelPinned, help: helpOpen, deleteArmed,
           compact: compactMenu, openingTools, openingIndex, numeric: numberPad,
           canTeleport:teleportSettings.current.teleportAvailable,
@@ -662,6 +664,21 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     }
     function menuAction(choice: MenuAction) {
       reportTool("");
+      if(choice.area==="ceiling-feature"){
+        const target=currentObject(),ceiling=target?.kind==="ceiling-feature"?target.ceiling:selectedDraftCeiling();if(!ceiling)return;
+        let next:typeof ceiling|null=null;
+        if(choice.action==="bulkhead"||choice.action==="recess")next=placeCeilingFeature(ceiling,newPlacementId("feature"),choice.action==="bulkhead"?-.25:.25);
+        else if(target?.kind==="ceiling-feature"){
+          const f=ceiling.features?.find(f=>f.id===target.id);if(!f)return;
+          if(choice.action==="remove")next={...ceiling,features:ceiling.features!.filter(f=>f.id!==target.id)};
+          else if(choice.action==="led")next=editCeilingFeatureFinish(ceiling,target.id,{led:!f.led});
+          else if(choice.finish)next=editCeilingFeatureFinish(ceiling,target.id,{finish:choice.finish});
+        }
+        if(!next){reportTool("No valid feature location; select a larger clear ceiling.");return;}
+        build.current.onBuildAction({kind:"adjust-ceiling",previous:ceiling,ceiling:next});
+        closeTools();if(choice.action==="remove"){objectSelection=null;updateDraftSelection(ceiling.proposalId);}return;
+      }
+      if(choice.area==="object-grip"){const o=currentObject();if(!o||!objectGripModes(o).includes(choice.mode))return;objectGripMode=choice.mode;closeTools();reportTool("Drag the selected operation grip; release to apply.");return;}
       if(choice.area==="draft-grip"){
         const wall=selectedDraftWall(),ceiling=selectedDraftCeiling();if(!wall&&!ceiling||multiSelect)return;
         if(choice.mode==="flatten"){if(ceiling?.profile)build.current.onBuildAction({kind:"adjust-ceiling",previous:ceiling,ceiling:{...ceiling,profile:undefined}});gripMode="all";closeTools();return;}
@@ -926,7 +943,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       } else if (choice.area === "quest") {
         if(choice.action==="hide-tools"){closeTools();return;}
         if(choice.action==="more-tools"){radial=false;simpleHome=false;compactMenu=true;return;}
-        if(choice.action==="home"){simpleHome=true;radial=false;finishContext=null;finishGroup=null;updateDraftSelection(null);return;}
+        if(choice.action==="home"){simpleHome=true;radial=false;finishContext=null;finishGroup=null;objectSelection=null;objectGripMode="all";updateDraftSelection(null);return;}
         if(choice.action==="quality"){const modes:RenderQuality[]=["performance","balanced","high"];visualSettings.current.onQuality(modes[(modes.indexOf(visualSettings.current.quality)+1)%modes.length]);return;}
         if(choice.action==="environment"){visualSettings.current.onOutdoor(!visualSettings.current.outdoor);return;}
         if(choice.action==="layers"){layersOpen=!layersOpen;return;}
@@ -1240,8 +1257,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(slab&&hit)candidates.push({distance:hit.distance,target:{kind:"slab",slab},priority:construction.current.stage==="slab"?-1:1});
       return chooseVisibleObject(candidates,distance,maxDistance);
     }
-    function chooseObject(o:ObjectTarget){objectSelection=o;updateDraftSelection(null);select(null);closeTools();if(renderer.xr.isPresenting&&!topEditing()){if(o.kind==="opening"){const i=o.wall.openings.findIndex(a=>a.openingId===o.id);if(i>=0){updateDraftSelection(o.wall.proposalId);toolsOpen=true;simpleHome=false;openingTools=true;openingIndex=i;}}cachedMenu=null;lastMenuLayoutTime=-Infinity;menuPose=null;}reportTool("Object selected · edit in toolbox or drag the outline grips.");}
-    function startObject(index?:number){const o=currentObject();if(!o||multiSelect||interaction.current.mode!=="inspect"||resize.current.enabled||resize.current.projection)return null;const hand=index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3());return beginObjectDrag(o,raycaster.ray,hand,topEditing())??(o.kind==="slab"&&pickObject()?.kind==="slab"&&slabsView.pick(raycaster)?.id===o.slab.id?beginSlabBodyDrag(o,raycaster.ray,hand):null);}
+    function chooseObject(o:ObjectTarget){objectGripMode=renderer.xr.isPresenting&&objectGripModes(o).includes("move")?"move":"all";objectSelection=o;updateDraftSelection(null);select(null);closeTools();if(renderer.xr.isPresenting&&!topEditing()){if(o.kind==="opening"){const i=o.wall.openings.findIndex(a=>a.openingId===o.id);if(i>=0){updateDraftSelection(o.wall.proposalId);toolsOpen=true;simpleHome=false;openingTools=true;openingIndex=i;}}cachedMenu=null;lastMenuLayoutTime=-Infinity;menuPose=null;}reportTool("Object selected · edit in toolbox or drag the outline grips.");}
+    function startObject(index?:number){const o=currentObject();if(!o||multiSelect||interaction.current.mode!=="inspect"||resize.current.enabled||resize.current.projection)return null;const hand=index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3());return beginObjectDrag(o,raycaster.ray,hand,topEditing(),objectGripMode)??((objectGripMode==="all"||objectGripMode==="move")&&o.kind==="slab"&&pickObject()?.kind==="slab"&&slabsView.pick(raycaster)?.id===o.slab.id?beginSlabBodyDrag(o,raycaster.ray,hand):null);}
     function slabAim(){return raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),0),new THREE.Vector3());}
     function placeSlabAtAim(){const point=slabAim(),kind=slabPlacement;if(!kind||!point){reportTool("Aim down at the ground to place your slab.");return;}const slab=visualSettings.current.onIndependentSlabAdd(kind,[Math.round(point.x*100)/100,Math.round(point.z*100)/100]);if(!slab){reportTool("Slab could not be added on this level.");return;}slabPlacement=null;chooseObject({kind:"slab",slab});reportTool("Slab placed · grab the surface to move, or drag a width/depth grip.");}
     function objectMovement(d:ObjectDrag,index?:number){
@@ -2910,7 +2927,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const slabPoint=slabPlacement?slabAim():null;
       if(slabPlacement&&slabPoint&&buildLevel)objectOutline.update({kind:"slab",slab:{id:"placement-preview",kind:slabPlacement,levelId:buildLevel,x:slabPoint.x-1.5,z:slabPoint.z-1.5,widthM:3,depthM:3,topM:.01,thicknessMm:100}},true,true);
       else objectOutline.update(previewObject,previewValid,!!activeObjectDrag);
-      objectHandles.update(slabPlacement?null:previewObject,topEditing());
+      objectHandles.update(slabPlacement?null:previewObject,topEditing(),objectGripMode);
       editHandles.update(objectSelection?null:selectedHandleShape(),topEditing(),gripMode);
       // One reusable on-model dimension sprite; no per-frame texture allocation.
       let target:THREE.Object3D|undefined;

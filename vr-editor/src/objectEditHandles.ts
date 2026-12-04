@@ -15,8 +15,9 @@ import {createCatalogueFixture} from "./catalogueFixtures.ts";
 import {roofPresentationParts,DEFAULT_ROOF_OPTIONS,validRoofOptions} from "./roofPresentation.ts";
 import {exactDraftOpening} from "./vrDraftGeometry.ts";
 export type ObjectTarget={kind:"ceiling-feature";ceiling:CeilingDraft;id:string}|{kind:"skylight";shell:DraftShell;settings:ShellSettings;id:string;ceilings:readonly CeilingDraft[]}|{kind:"roof";shell:DraftShell;settings:ShellSettings}|{kind:"item";entry:PlacedItem}|{kind:"slab";slab:IndependentSlab}|{kind:"opening";wall:PlacedWall;id:string};
-type Axis="MOVE"|"WIDTH"|"DEPTH"|"HEIGHT"|"ROTATE"|"THICKNESS"|"SILL"|"PITCH"|"OVERHANG"|"FASCIA"|"GUTTER WIDTH"|"GUTTER DEPTH";
-type Tag={axis:Axis;point:THREE.Vector3;direction:THREE.Vector3;opposite?:boolean};
+export type Axis="MOVE"|"WIDTH"|"DEPTH"|"HEIGHT"|"ROTATE"|"THICKNESS"|"SILL"|"PITCH"|"OVERHANG"|"FASCIA"|"GUTTER WIDTH"|"GUTTER DEPTH";
+type Tag={axis:Axis;point:THREE.Vector3;direction:THREE.Vector3;opposite?:boolean;overheadAxis?:THREE.Vector3};
+export type ObjectGripMode="all"|"move"|"resize"|"rotate"|"vertical";
 const verticalAxes=new Set<Axis>(["HEIGHT","SILL","THICKNESS","PITCH","FASCIA","GUTTER DEPTH"]);
 const colors:Record<Axis,number>={MOVE:0x16ad83,WIDTH:0x3b82f6,DEPTH:0x3b82f6,HEIGHT:0x3b82f6,ROTATE:0xe58b29,THICKNESS:0x16ad83,SILL:0x16ad83,PITCH:0x16ad83,OVERHANG:0x3b82f6,FASCIA:0x16ad83,"GUTTER WIDTH":0x3b82f6,"GUTTER DEPTH":0x16ad83};
 export function objectTags(target:ObjectTarget):Tag[]{
@@ -65,10 +66,25 @@ export function objectTags(target:ObjectTarget):Tag[]{
   edge("HEIGHT",Y,s.heightM/2),
   edge("DEPTH",z,s.depthM/2),edge("DEPTH",z,s.depthM/2,true),tag("ROTATE",c.clone().addScaledVector(z,-s.depthM/2-.45),z)];
 }
+/** The same filtered handle set drives both drawing and picking. In plan
+ * view, vertical controls are offset from the body and use planar motion. */
+export function activeObjectTags(target:ObjectTarget,overhead=false,mode:ObjectGripMode="all"):Tag[]{
+ const all=objectTags(target),base=all.find(t=>t.axis==="MOVE")?.point;
+ const matches=(t:Tag)=>mode==="all"||mode==="move"&&t.axis==="MOVE"||mode==="rotate"&&t.axis==="ROTATE"||mode==="resize"&&!verticalAxes.has(t.axis)&&t.axis!=="MOVE"&&t.axis!=="ROTATE"||mode==="vertical"&&verticalAxes.has(t.axis);
+ return all.filter(matches).flatMap((t,i)=>{
+  if(!overhead||!verticalAxes.has(t.axis))return [t];
+  if(mode!=="vertical")return [];
+  const origin=base??t.point,axis=new THREE.Vector3(i%2?1:-1,0,0);
+  return [{...t,point:new THREE.Vector3(origin.x+axis.x*(.7+Math.floor(i/2)*.65),Math.max(origin.y,t.point.y),origin.z+.65),overheadAxis:axis}];
+ });
+}
+export function objectGripModes(target:ObjectTarget):ObjectGripMode[]{
+ const all=objectTags(target);return (["move","resize","rotate","vertical"] as const).filter(mode=>activeObjectTags(target,false,mode).length>0);
+}
 export type ObjectDrag={target:ObjectTarget;tag:Tag;origin:THREE.Vector3;plane:THREE.Plane;hand?:THREE.Vector3;rayOrigin?:[number,number,number];rayDirection?:[number,number,number];slabSnap?:import("./slabEdgeSnap.ts").SlabSnapState};
-export function beginObjectDrag(target:ObjectTarget,ray:THREE.Ray,hand?:THREE.Vector3,overhead=false):ObjectDrag|null{
- const hit=objectTags(target).filter(t=>!verticalAxes.has(t.axis)||(!overhead&&Math.hypot(ray.direction.x,ray.direction.z)>.12)).filter(t=>t.point.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(t.point)<.34**2).sort((a,b)=>ray.distanceSqToPoint(a.point)-ray.distanceSqToPoint(b.point))[0];if(!hit)return null;
- const normal=verticalAxes.has(hit.axis)?new THREE.Vector3(ray.direction.x,0,ray.direction.z).normalize():new THREE.Vector3(0,1,0);
+export function beginObjectDrag(target:ObjectTarget,ray:THREE.Ray,hand?:THREE.Vector3,overhead=false,mode:ObjectGripMode="all"):ObjectDrag|null{
+ const hit=activeObjectTags(target,overhead,mode).filter(t=>!verticalAxes.has(t.axis)||t.overheadAxis||(!overhead&&Math.hypot(ray.direction.x,ray.direction.z)>.12)).filter(t=>t.point.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(t.point)<.34**2).sort((a,b)=>ray.distanceSqToPoint(a.point)-ray.distanceSqToPoint(b.point))[0];if(!hit)return null;
+ const normal=verticalAxes.has(hit.axis)&&!hit.overheadAxis?new THREE.Vector3(ray.direction.x,0,ray.direction.z).normalize():new THREE.Vector3(0,1,0);
  if(normal.lengthSq()<.1)normal.set(0,0,1);
  const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(normal,hit.point);
  return {target,tag:hit,plane,origin:ray.intersectPlane(plane,new THREE.Vector3())??hit.point.clone(),hand:hand?.clone(),rayOrigin:ray.origin.toArray() as [number,number,number],rayDirection:ray.direction.toArray() as [number,number,number]};
@@ -113,6 +129,7 @@ export function objectDelta(d:ObjectDrag,ray:THREE.Ray,hand?:THREE.Vector3,gain=
  const physical=hand&&d.hand?hand.clone().sub(d.hand):null;
  const raw=physical?(stable&&stable.lengthSq()>1e-6?stable:physical):projected??stable;
  if(!raw||![raw.x,raw.y,raw.z].every(Number.isFinite))return null;
+ if(d.tag.overheadAxis){const amount=raw.dot(d.tag.overheadAxis);return adjustedObjectDelta(d.tag.direction.clone().multiplyScalar(amount),gain,gridM,d.tag.direction);}
  const planar=d.tag.axis==="ROTATE"||d.tag.axis==="MOVE"&&d.target.kind!=="opening";
  if(planar)raw.y=0;
  const axis=planar?undefined:d.tag.direction;
@@ -150,7 +167,7 @@ export function createObjectEditHandles(scene:THREE.Scene){
   const mesh=new THREE.Mesh(axis==="ROTATE"?ring:diamond,material);
   mesh.name="Edit "+axis;mesh.renderOrder=22;mesh.visible=false;root.add(mesh);return {axis,opposite,mesh,material};
  });
- return {update(target:ObjectTarget|null,overhead=false){const points=target?objectTags(target):[];for(const t of tags){const p=points.find(p=>p.axis===t.axis&&!!p.opposite===t.opposite);t.mesh.visible=!!p&&!(overhead&&verticalAxes.has(p.axis));if(p)t.mesh.position.copy(p.point);}},dispose(){scene.remove(root);diamond.dispose();ring.dispose();tags.forEach(t=>t.material.dispose());root.clear();}};
+ return {update(target:ObjectTarget|null,overhead=false,mode:ObjectGripMode="all"){const points=target?activeObjectTags(target,overhead,mode):[];for(const t of tags){const p=points.find(p=>p.axis===t.axis&&!!p.opposite===t.opposite);t.mesh.visible=!!p;if(p)t.mesh.position.copy(p.point);}},dispose(){scene.remove(root);diamond.dispose();ring.dispose();tags.forEach(t=>t.material.dispose());root.clear();}};
 }
 
 /** Geometry-only preview, never changes the saved design. Host collision

@@ -57,7 +57,7 @@ import type { BuildAction, BuildState, WallVisual } from "./buildPlacement";
 import {CeilingPolygonPanel} from "./CeilingPolygonPanel";
 import { LocalOutlinePanel } from "./LocalOutlinePanel";
 import {PreciseCommandPanel} from "./PreciseCommandPanel";
-import {localBuildingShell,DEFAULT_SHELL} from "./connectedDraftShell";
+import {localBuildingShell,DEFAULT_SHELL,skylightLayoutFits} from "./connectedDraftShell";
 import {starterManifest,starterBuild,starterBounds,STARTER_SHELL} from "./starterHouse";
 import {starterFurnishings} from "./starterFurnishings";
 import type {DraftPickKind} from "./buildScene";
@@ -516,6 +516,8 @@ export function App() {
   }
   function applyBuild(action: BuildAction) {
     if (!manifest) return;
+    const candidate=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
+    if((candidate.walls!==buildState.walls||candidate.ceilings!==buildState.ceilings)&&!skylightLayoutFits(candidate.walls,candidate.ceilings,shellSettings,buildLevel,scopeKey(manifest))){setToolMessage("Edit would invalidate an installed skylight. Remove or reposition it first.");return;}
     if(action.kind!=="undo"&&action.kind!=="redo"&&action.kind!=="tool"&&action.kind!=="done"&&commitJunctionEdit(updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes)))return;
     setPlaced(previous => {
       const current = previous?.scene === manifest ? previous.build : EMPTY_BUILD;
@@ -781,6 +783,7 @@ export function App() {
       if(!after){setToolMessage("Edit rejected: no collision-free position for an affected fitting.");return;}
       const integrated=next.walls!==buildState.walls&&buildLevel?subdivideLocalJunctions(next,after,scopeKey(manifest),buildLevel,buildSizes,()=>newPlacementId("wall")):null;
       const geometry=integrated?.count?{...integrated.build,history:next.history}:next;
+      if(!skylightLayoutFits(geometry.walls,geometry.ceilings,shellSettings,buildLevel,scopeKey(manifest))){setToolMessage("Edit would invalidate an installed skylight. Reposition or remove it first.");return;}
       const items=retainRoomFinishes(integrated?.count?integrated.items:after,buildState.ceilings,buildState.walls,geometry.ceilings,geometry.walls);
       if(!items){setToolMessage("Edit rejected: room finishes cannot be reconciled without losing a material choice.");return;}
       const collect=(draft:ItemDraft,g:BuildState)=>currentItemPlacements(draft.items,manifest,[...activeBatchSketches,...g.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,g.ceilings);
@@ -909,6 +912,7 @@ export function App() {
   }
   function editShellSettings(next:ShellSettings){
     if(!manifest||projection||resizeEnabled||mode!=="inspect")return false;
+    if(!skylightLayoutFits(studyGeometry.walls,studyGeometry.ceilings,next,buildLevel,scopeKey(manifest))){setToolMessage("Roof edit rejected: installed skylight would no longer fit its roof and ceiling.");return false;}
     if(!canChangeShell(shellSettings,next,hasHostedFloorItems)){setToolMessage("Shell edit rejected: invalid settings or hosted floor items.");return false;}
     if(recordShellEdit(shellHistory,next,hasHostedFloorItems)===shellHistory)return false;
     setShellStore(current=>recordShellEdit(current?.scene===manifest?current:{scene:manifest,settings:DEFAULT_SHELL},next,hasHostedFloorItems));
