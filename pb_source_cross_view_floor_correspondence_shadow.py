@@ -5159,7 +5159,7 @@ def authenticate_maryborough_food_prep_rcp_ceiling_correspondence(
             opened_doc.close()
 
 
-def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
+def _compose_authenticated_registered_ceiling_surface_and_quantity(
     *,
     correspondence: SourceCrossViewCeilingCorrespondenceRecord,
     room: Any,
@@ -5167,15 +5167,13 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
     area_evidence: Any,
     expected_finish_code: str,
     expected_support_pages: tuple[str, ...],
+    legacy_floor_ids: tuple[str, ...] = (),
+    legacy_viewport: str = "",
 ) -> tuple[Any, QuantityEvidence]:
     """Compose LiveCanonicalCeilingSurfaceObject and FIRM QuantityEvidence from authenticated correspondence."""
     from pb_live_ceiling_lining_integration import LiveCanonicalCeilingSurfaceObject
     from pb_migration_contracts import EvidenceAtom, QuantityEvidence
     from pb_cross_view_room_area_authority import get_authenticated_room_area_record
-    from pb_maryborough_customer_authority import (
-        OFFICE_PHYSICAL_FLOOR_ID,
-        FOOD_PREP_PHYSICAL_FLOOR_ID,
-    )
 
     if (
         type(correspondence) is not SourceCrossViewCeilingCorrespondenceRecord
@@ -5486,8 +5484,7 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
             },
             digest_chars=32,
         ),
-        OFFICE_PHYSICAL_FLOOR_ID,
-        FOOD_PREP_PHYSICAL_FLOOR_ID,
+        *legacy_floor_ids,
     }
     if hasattr(room, "source_room_face_record_id"):
         cand_floors.add(
@@ -5565,7 +5562,7 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
         snapshot_id=room.snapshot_id,
         room_entity_id=room.canonical_room_id,
         source_page=int(room.page_id),
-        viewport_id=room.viewport_id or "VIEWPORT_P07_A110_PLAN",
+        viewport_id=room.viewport_id or legacy_viewport,
         source_sha256=room.source_sha256,
         revision_id=room.revision_id,
         polygon_pdf_pts=room.polygon_pdf_pts,
@@ -5600,7 +5597,7 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
             "snapshot_id": room.snapshot_id,
             "source_sha256": room.source_sha256,
             "page_no": str(room.page_id),
-            "viewport_id": room.viewport_id or "VIEWPORT_P07_A110_PLAN",
+            "viewport_id": room.viewport_id or legacy_viewport,
             "canonical_ceiling_id": canonical_ceiling_id,
             "physical_ceiling_surface_id": canonical_ceiling_id,
             "canonical_room_id": room.canonical_room_id,
@@ -5684,7 +5681,7 @@ def compose_registered_ceiling_surface_and_quantity(*, correspondence, room, are
     if resolve_registered_ceiling_for_room(room=room, area_record=area_record,
                                           source=source) is not correspondence:
         raise ValueError("unique authenticated RCP correspondence required")
-    return _compose_authenticated_maryborough_ceiling_surface_and_quantity(
+    return _compose_authenticated_registered_ceiling_surface_and_quantity(
         correspondence=correspondence, room=room,
         room_area_qty_id=area_record.area_evidence.evidence_id,
         area_evidence=area_record.area_evidence,
@@ -5701,11 +5698,14 @@ def compose_authenticated_maryborough_office_ceiling_surface_and_quantity(
     area_evidence: Any,
 ) -> tuple[Any, QuantityEvidence]:
     """Compose LiveCanonicalCeilingSurfaceObject and FIRM QuantityEvidence for Maryborough Office (GRID)."""
-    return _compose_authenticated_maryborough_ceiling_surface_and_quantity(
+    from pb_maryborough_customer_authority import OFFICE_PHYSICAL_FLOOR_ID, FOOD_PREP_PHYSICAL_FLOOR_ID
+    return _compose_authenticated_registered_ceiling_surface_and_quantity(
         correspondence=correspondence,
         room=room,
         room_area_qty_id=room_area_qty_id,
         area_evidence=area_evidence,
+        legacy_floor_ids=(OFFICE_PHYSICAL_FLOOR_ID, FOOD_PREP_PHYSICAL_FLOOR_ID),
+        legacy_viewport="VIEWPORT_P07_A110_PLAN",
         expected_finish_code="GRID",
         expected_support_pages=("10", "9"),
     )
@@ -5719,11 +5719,14 @@ def compose_authenticated_maryborough_food_prep_ceiling_surface_and_quantity(
     area_evidence: Any,
 ) -> tuple[Any, QuantityEvidence]:
     """Compose LiveCanonicalCeilingSurfaceObject and FIRM QuantityEvidence for Maryborough Food Prep (FPB)."""
-    return _compose_authenticated_maryborough_ceiling_surface_and_quantity(
+    from pb_maryborough_customer_authority import OFFICE_PHYSICAL_FLOOR_ID, FOOD_PREP_PHYSICAL_FLOOR_ID
+    return _compose_authenticated_registered_ceiling_surface_and_quantity(
         correspondence=correspondence,
         room=room,
         room_area_qty_id=room_area_qty_id,
         area_evidence=area_evidence,
+        legacy_floor_ids=(OFFICE_PHYSICAL_FLOOR_ID, FOOD_PREP_PHYSICAL_FLOOR_ID),
+        legacy_viewport="VIEWPORT_P07_A110_PLAN",
         expected_finish_code="FPB",
         expected_support_pages=("9", "10"),
     )
