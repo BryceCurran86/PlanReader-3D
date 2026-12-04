@@ -58,6 +58,8 @@ import {starterManifest,starterBuild,starterBounds,STARTER_SHELL} from "./starte
 import {starterFurnishings} from "./starterFurnishings";
 import type {DraftPickKind} from "./buildScene";
 import type {ShellSettings} from "./connectedDraftShell";
+import {canChangeShell,recordShellEdit,shellHistoryDestination,stepShellHistory} from "./shellHistory";
+import type {ShellHistory} from "./shellHistory";
 import {DEFAULT_ROOF_OPTIONS,validRoofOptions} from "./roofPresentation";
 import { PcVr2SetupPanel } from "./PcVr2SetupPanel";
 import type { PcVrSessionReport } from "./PcVr2SetupPanel";
@@ -107,7 +109,7 @@ export function App() {
   const [recoveryScene,setRecoveryScene]=useState<SceneManifest|null>(null);
   const [alternativeStore,setAlternativeStore]=useState<{scene:SceneManifest;entries:DesignAlternative[]}|null>(null);
   const [allDimensions,setAllDimensions]=useState(false);
-  const [shellStore,setShellStore]=useState<{scene:SceneManifest;settings:ShellSettings}|null>(null);
+  const [shellStore,setShellStore]=useState<({scene:SceneManifest}&ShellHistory)|null>(null);
   const [toolMessage, setToolMessage] = useState("");
   const [lastEdit, setLastEdit] = useState<HistoryTarget>("source");
   const [demoScene, setDemoScene] = useState<SceneManifest | null>(null);
@@ -364,7 +366,7 @@ export function App() {
       setServiceStore({scene:manifest,connections:restored.services??[]});
       setSiteStore(restored.site?{scene:manifest,...restored.site}:null);
       setSlabStore({ scene: manifest, history: freshSlabHistory(restored.slabs) });
-      if(restored.shell)setShellStore({scene:manifest,settings:restored.shell});
+      setShellStore(restored.shell?{scene:manifest,settings:restored.shell}:null);
       setCatalogueSession({scene:manifest,itemId:null,turn:0,draft:restored.itemDraft});
       setLastEdit("draw");setRecoveryScene(manifest);
       setVrDraftStatus("Recovered local draft. Automatic local recovery enabled.");
@@ -397,7 +399,9 @@ export function App() {
   const scopedResize = resize?.scene === manifest ? resize : null;
   const projection = scopedResize?.projection ?? null;
   const studyGeometry=useMemo(()=>projection?{walls:buildState.walls.map(w=>projectWall(w,projection)),ceilings:buildState.ceilings.map(w=>projectCeiling(w,projection))}:{walls:buildState.walls,ceilings:buildState.ceilings},[projection,buildState.walls,buildState.ceilings]);
-  const shellSettings=shellStore&&shellStore.scene===manifest?shellStore.settings:DEFAULT_SHELL;
+  const shellHistory:ShellHistory=shellStore&&shellStore.scene===manifest?shellStore:{settings:DEFAULT_SHELL};
+  const shellSettings=shellHistory.settings;
+  const hasHostedFloorItems=!!catalogue?.draft.items.some(p=>p.hostId.startsWith("draft-floor:"));
   const shell=useMemo(()=>manifest&&buildLevel?localBuildingShell(studyGeometry.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest)),studyGeometry.ceilings.filter(c=>c.levelId===buildLevel&&c.scopeKey===scopeKey(manifest)),shellSettings):null,[manifest,buildLevel,studyGeometry,shellSettings]);
   const pricedStudyGeometry=useMemo(()=>pricedDesignGeometry(studyGeometry,manifest?scopeKey(manifest):null,buildLevel,level,independentSlabs,shellSettings),[manifest,buildLevel,level,studyGeometry,independentSlabs,shellSettings]);
   const resizeEnabled = scopedResize?.enabled ?? false;
@@ -478,7 +482,7 @@ export function App() {
       setServiceStore({scene:source,connections:restored.services});
       setSiteStore(restored.site?{scene:source,...restored.site}:null);
       setSlabStore({ scene: source, history: freshSlabHistory(restored.slabs) });
-      if(restored.shell)setShellStore({scene:source,settings:restored.shell});
+      setShellStore(restored.shell?{scene:source,settings:restored.shell}:null);
       setCatalogueSession({scene:source,itemId:null,turn:0,draft:restored.itemDraft});
       setLastEdit("draw");
       setVrDraftStatus("Review-only draft reopened for the exact original source snapshot. No customer records changed.");
@@ -864,10 +868,17 @@ export function App() {
   function editLocalSlab(previous: IndependentSlab, next: IndependentSlab) {
     changeIndependentSlabs(slabs => replaceSlab(slabs, previous, next));
   }
+  function editShellSettings(next:ShellSettings){
+    if(!manifest||projection||resizeEnabled||mode!=="inspect")return false;
+    if(!canChangeShell(shellSettings,next,hasHostedFloorItems)){setToolMessage("Shell edit rejected: invalid settings or hosted floor items.");return false;}
+    if(recordShellEdit(shellHistory,next,hasHostedFloorItems)===shellHistory)return false;
+    setShellStore(current=>recordShellEdit(current?.scene===manifest?current:{scene:manifest,settings:DEFAULT_SHELL},next,hasHostedFloorItems));
+    setLastEdit("shell");return true;
+  }
   function changeSlab(thickness:number){
     if(!manifest||!Number.isFinite(thickness)||thickness!==0&&(thickness<50||thickness>600))return;
     if(thickness===0&&catalogue?.draft.items.some(p=>p.hostId.startsWith("draft-floor:"))){setToolMessage("Remove or relocate hosted floor items before removing their slab.");return;}
-    setShellStore({scene:manifest,settings:{...shellSettings,slabEnabled:thickness!==0,slabMm:thickness||shellSettings.slabMm}});
+    if(!editShellSettings({...shellSettings,slabEnabled:thickness!==0,slabMm:thickness||shellSettings.slabMm}))return;
     setToolMessage(thickness?"Concrete slab · "+thickness+" mm · local design only.":"Concrete slab hidden from local design.");
   }
   function onStage(next: ConstructionStage) {
@@ -945,11 +956,13 @@ export function App() {
   const canUndo = undoTarget === "starter" ? !!starterUndo : undoTarget === "draw" ? !projection && (!!buildState.history.length || !!activeStart(buildState, buildLevel)) :
     undoTarget === "place" ? !!catalogue?.draft.history.length :
     undoTarget === "resize" ? !!scopedResize?.past.length :
-    undoTarget === "slab" ? !projection && !!slabHistory.past.length : !!movements?.past.length;
+    undoTarget === "slab" ? !projection && !!slabHistory.past.length :
+    undoTarget === "shell" ? !projection && !!shellHistoryDestination(shellHistory,"undo",hasHostedFloorItems) : !!movements?.past.length;
   const canRedo = undoTarget === "starter" ? !!starterRedo : undoTarget === "draw" ? !projection && !!buildState.future?.length :
     undoTarget === "place" ? !!catalogue?.draft.future?.length :
     undoTarget === "resize" ? !!scopedResize?.future.length :
-    undoTarget === "slab" ? !projection && !!slabHistory.future.length : !!movements?.future.length;
+    undoTarget === "slab" ? !projection && !!slabHistory.future.length :
+    undoTarget === "shell" ? !projection && !!shellHistoryDestination(shellHistory,"redo",hasHostedFloorItems) : !!movements?.future.length;
 
   function stepHistory(action: HistoryAction) {
     if (!manifest || (action === "undo" ? !canUndo : !canRedo)) return;
@@ -961,7 +974,9 @@ export function App() {
     }
     if (undoTarget === "draw") return onBuildAction({ kind: action });
     if (undoTarget === "place") return onItemAction({ kind: action });
-    if (undoTarget === "slab") {
+    if (undoTarget === "shell") {
+      setShellStore(current=>current?.scene===manifest?stepShellHistory(current,action,hasHostedFloorItems):current);
+    } else if (undoTarget === "slab") {
       setSlabStore(current => current?.scene === manifest
         ? { scene: manifest, history: stepSlabHistory(current.history, action) }
         : current);
@@ -1029,7 +1044,7 @@ export function App() {
   const unresolved = allForLevel.some(object => object.unresolvedIssues.length > 0);
   const canMoveSelected = !!selected?.geometry && selected.objectType === "wall";
   const historyLabel = { draw: "draft geometry", place: "item placement", resize: "footprint resize",
-    "wall-move": "wall position", source: "source study", slab: "independent slabs", starter: "starter house reset" }[undoTarget];
+    "wall-move": "wall position", source: "source study", slab: "independent slabs", starter: "starter house reset", shell: "roof and main slab" }[undoTarget];
   const hint = toolMessage || (mode === "resize" ? "Drag a corner or enter a size." :
     mode === "place" && activeItem ? buildHint || itemGuide(activeItem) :
     mode === "draw" ? buildHint || buildGuide(buildState, buildLevel) :
@@ -1123,16 +1138,16 @@ export function App() {
             onEdit={(expected,edit)=>{enterMode("inspect");onBuildAction({kind:"edit-local-outline",expected,edit});}} />}
           {buildState.ceilings.filter(c=>c.levelId===buildLevel&&c.scopeKey===scopeKey(manifest)).map(c=><CeilingPolygonPanel key={c.proposalId} ceiling={c} blocked={!!(projection||resizeEnabled)} onEdit={polygon=>{enterMode("inspect");onBuildAction({kind:"reshape-ceiling",proposalId:c.proposalId,polygon});}}/>)}
           {buildLevel&&<details className="footprint-tools"><summary>Connected draft building shell</summary>
-            <p>Preview only. Uses one closed, equal-height local wall ring. Flat and two-plane pitched roofs follow valid irregular rings. Set a fixed ridge angle to keep its direction while editing. Concrete slab can be enabled independently of roof generation. Does not replace source surfaces or save shell settings in draft exports.</p>
-            <label>Shell roof <select value={shellSettings.roof} onChange={e=>setShellStore({scene:manifest,settings:{...shellSettings,roof:e.currentTarget.value as ShellSettings["roof"]}})}><option value="off">Off</option><option value="flat">Flat</option><option value="gable">Two-plane pitched roof</option></select></label>
-            <label>Roof pitch (degrees) <input type="number" min="5" max="60" step=".5" value={shellSettings.pitchDeg} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=5&&n<=60)setShellStore({scene:manifest,settings:{...shellSettings,pitchDeg:n}});}}/></label>
-            {shellSettings.roof==="gable"&&<><label>Fixed ridge direction<input type="checkbox" checked={shellSettings.ridgeDeg!==undefined} onChange={e=>setShellStore({scene:manifest,settings:{...shellSettings,ridgeDeg:e.currentTarget.checked?0:undefined}})}/></label>
-            {shellSettings.ridgeDeg!==undefined&&<label>Ridge angle (degrees, +X toward +Z)<input type="number" min="0" max="360" step="1" value={shellSettings.ridgeDeg} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=0&&n<=360)setShellStore({scene:manifest,settings:{...shellSettings,ridgeDeg:n}});}}/></label>}</>}
-            {(["overhangM","fasciaM","gutterWidthM","gutterDepthM"] as const).map((field,i)=><label key={field}>{["Roof overhang","Fascia height","Gutter width","Gutter depth"][i]} (mm)<input type="number" min={i===0?50:i===3?50:75} max={[1200,350,300,250][i]} step="10" value={Math.round((shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS)[field]*1000)} onChange={e=>{const options={...(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS),[field]:e.currentTarget.valueAsNumber/1000};if(validRoofOptions(options))setShellStore({scene:manifest,settings:{...shellSettings,roofOptions:options}});}}/></label>)}
-            <label>Verandah supports <input type="checkbox" checked={!!shellSettings.roofOptions?.verandah} onChange={e=>{const options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const {verandah:_,...base}=options;setShellStore({scene:manifest,settings:{...shellSettings,roofOptions:e.currentTarget.checked?{...base,verandah:{side:"south",depthM:2,postWidthM:.14,beamHeightM:.24,beamWidthM:.14}}:base}});}}/></label>
+            <p>Preview only. Uses one closed, equal-height local wall ring. Flat and two-plane pitched roofs follow valid irregular rings. Set a fixed ridge angle to keep its direction while editing. Concrete slab can be enabled independently of roof generation. Does not replace source surfaces. Shell settings are included in local draft exports. Undo and redo apply to roof and main slab edits.</p>
+            <label>Shell roof <select value={shellSettings.roof} onChange={e=>editShellSettings({...shellSettings,roof:e.currentTarget.value as ShellSettings["roof"]})}><option value="off">Off</option><option value="flat">Flat</option><option value="gable">Two-plane pitched roof</option></select></label>
+            <label>Roof pitch (degrees) <input type="number" min="5" max="60" step=".5" value={shellSettings.pitchDeg} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=5&&n<=60)editShellSettings({...shellSettings,pitchDeg:n});}}/></label>
+            {shellSettings.roof==="gable"&&<><label>Fixed ridge direction<input type="checkbox" checked={shellSettings.ridgeDeg!==undefined} onChange={e=>editShellSettings({...shellSettings,ridgeDeg:e.currentTarget.checked?0:undefined})}/></label>
+            {shellSettings.ridgeDeg!==undefined&&<label>Ridge angle (degrees, +X toward +Z)<input type="number" min="0" max="360" step="1" value={shellSettings.ridgeDeg} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=0&&n<=360)editShellSettings({...shellSettings,ridgeDeg:n});}}/></label>}</>}
+            {(["overhangM","fasciaM","gutterWidthM","gutterDepthM"] as const).map((field,i)=><label key={field}>{["Roof overhang","Fascia height","Gutter width","Gutter depth"][i]} (mm)<input type="number" min={i===0?50:i===3?50:75} max={[1200,350,300,250][i]} step="10" value={Math.round((shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS)[field]*1000)} onChange={e=>{const options={...(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS),[field]:e.currentTarget.valueAsNumber/1000};if(validRoofOptions(options))editShellSettings({...shellSettings,roofOptions:options});}}/></label>)}
+            <label>Verandah supports <input type="checkbox" checked={!!shellSettings.roofOptions?.verandah} onChange={e=>{const options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const {verandah:_,...base}=options;editShellSettings({...shellSettings,roofOptions:e.currentTarget.checked?{...base,verandah:{side:"south",depthM:2,postWidthM:.14,beamHeightM:.24,beamWidthM:.14}}:base});}}/></label>
             {shellSettings.roofOptions?.verandah&&<fieldset><legend>Verandah support geometry (nominal)</legend>
-              <label>Side <select value={shellSettings.roofOptions.verandah.side} onChange={e=>{const options=shellSettings.roofOptions!;const side=e.currentTarget.value as NonNullable<typeof options.verandah>["side"];setShellStore({scene:manifest,settings:{...shellSettings,roofOptions:{...options,verandah:{...options.verandah!,side}}}});}}>{["north","south","east","west"].map(side=><option key={side}>{side}</option>)}</select></label>
-              {([{field:"depthM",label:"Depth",min:600,max:4000},{field:"postWidthM",label:"Post width",min:90,max:300},{field:"beamHeightM",label:"Beam height",min:140,max:450},{field:"beamWidthM",label:"Beam width",min:90,max:300}] as const).map(({field,label,min,max})=><label key={field}>{label} (mm)<input type="number" min={min} max={max} step="10" value={Math.round(shellSettings.roofOptions!.verandah![field]*1000)} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(!Number.isFinite(n)||n<min||n>max)return;const options=shellSettings.roofOptions!;setShellStore({scene:manifest,settings:{...shellSettings,roofOptions:{...options,verandah:{...options.verandah!,[field]:n/1000}}}});}}/></label>)}
+              <label>Side <select value={shellSettings.roofOptions.verandah.side} onChange={e=>{const options=shellSettings.roofOptions!;const side=e.currentTarget.value as NonNullable<typeof options.verandah>["side"];editShellSettings({...shellSettings,roofOptions:{...options,verandah:{...options.verandah!,side}}});}}>{["north","south","east","west"].map(side=><option key={side}>{side}</option>)}</select></label>
+              {([{field:"depthM",label:"Depth",min:600,max:4000},{field:"postWidthM",label:"Post width",min:90,max:300},{field:"beamHeightM",label:"Beam height",min:140,max:450},{field:"beamWidthM",label:"Beam width",min:90,max:300}] as const).map(({field,label,min,max})=><label key={field}>{label} (mm)<input type="number" min={min} max={max} step="10" value={Math.round(shellSettings.roofOptions!.verandah![field]*1000)} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(!Number.isFinite(n)||n<min||n>max)return;const options=shellSettings.roofOptions!;editShellSettings({...shellSettings,roofOptions:{...options,verandah:{...options.verandah!,[field]:n/1000}}});}}/></label>)}
               <p>Support preview only. No engineered beam span, footing or verandah roof is implied.</p>
             </fieldset>}
             <label>Concrete slab <input type="checkbox" checked={shellSettings.slabEnabled??shellSettings.roof!=="off"} onChange={e=>changeSlab(e.currentTarget.checked?shellSettings.slabMm:0)}/></label>
@@ -1192,7 +1207,7 @@ export function App() {
                 gestureSettings={gestureSettings} onGestureSettings={setGestureSettings} onDone={cancelTool}
                 moveMode={canMoveSource ? moveMode : "inspect"} wallMoveState={activeWallMoves} onMoveDelta={handleMoveDelta}
                 addedWallSketch={activeAddedWallSketch} addedWallSketches={activeBatchSketches}
-                buildState={buildState} buildLevel={buildLevel} buildSizes={buildSizes} stage={stage} onStage={onStage} liningBoard={liningBoard} onLiningBoard={setLiningBoard} layers={layers} onLayers={setLayers} allDimensions={allDimensions} onAllDimensions={setAllDimensions} shell={shell} shellSettings={shellSettings} onShellSettings={next=>{if(next.roofOptions&&!validRoofOptions(next.roofOptions))return;if(manifest)setShellStore({scene:manifest,settings:next});}} slabMm={(shellSettings.slabEnabled??shellSettings.roof!=="off")?shellSettings.slabMm:0} onSlab={changeSlab}
+                buildState={buildState} buildLevel={buildLevel} buildSizes={buildSizes} stage={stage} onStage={onStage} liningBoard={liningBoard} onLiningBoard={setLiningBoard} layers={layers} onLayers={setLayers} allDimensions={allDimensions} onAllDimensions={setAllDimensions} shell={shell} shellSettings={shellSettings} onShellSettings={editShellSettings} slabMm={(shellSettings.slabEnabled??shellSettings.roof!=="off")?shellSettings.slabMm:0} onSlab={changeSlab}
                 footprint={{ box: activeFootprint, projection, enabled: resizeEnabled, hint: scopedResize?.hint ?? "",
                   onToggle: toggleFootprint, onResize: resizeFootprint, onReset: resetFootprint }}
                 onBuildAction={onBuildAction} onBuildHint={setBuildHint} onBuildSizes={setBuildSizes} toolFeedback={toolMessage} onToolMessage={setToolMessage}
