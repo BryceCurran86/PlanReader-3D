@@ -72,7 +72,7 @@ def _stub(monkeypatch, *, hinged=(), sliders=()):
             cs_word_index=900 + j, clear_interval_pdf_pts=interval,
             band_pdf_pts=band, horizontal=horizontal,
         ))
-    monkeypatch.setattr(mod, "inspect_source_internal_door_completeness",
+    monkeypatch.setattr(mod, "_inspect_with_detections",
                         lambda *a, **k: SimpleNamespace(marks=tuple(marks)))
     monkeypatch.setattr(mod, "detect_source_internal_swing_room_barriers", lambda *a, **k: tuple(barriers))
     monkeypatch.setattr(mod, "match_source_native_cavity_sliders", lambda *a, **k: tuple(found))
@@ -194,7 +194,7 @@ def test_a_symbol_without_a_unique_detector_box_is_reported_not_dropped(monkeypa
         SimpleNamespace(kind="native_cavity_slider_callout", status="NEEDS_JAMB_WITNESS", native_path_ids=(),
                         source_word_index=12, label_width_mm=870),
     )
-    monkeypatch.setattr(mod, "inspect_source_internal_door_completeness", lambda *a, **k: SimpleNamespace(marks=marks))
+    monkeypatch.setattr(mod, "_inspect_with_detections", lambda *a, **k: SimpleNamespace(marks=marks))
     entries = _run([_inside("x")]).entries
     assert [e.state for e in entries] == [mod.STATE_NO_APERTURE_BOX, mod.STATE_NO_APERTURE_BOX]
     assert all(e.first_open_gate == mod.GATE_NO_APERTURE_BOX and e.representative_ids == () for e in entries)
@@ -222,9 +222,9 @@ def test_entries_are_sorted_by_symbol_then_box_not_by_detector_order(monkeypatch
     _stub(monkeypatch, hinged=boxes, sliders=[((900.0, 930.0), (100.0, 103.0), True)])
     no_box = SimpleNamespace(kind="native_swing_arc_leaf", status="NEEDS_HOST", native_path_ids=(9, 10),
                              source_word_index=None, label_width_mm=None)
-    original = mod.inspect_source_internal_door_completeness
+    original = mod._inspect_with_detections
     monkeypatch.setattr(
-        mod, "inspect_source_internal_door_completeness",
+        mod, "_inspect_with_detections",
         lambda *a, **k: SimpleNamespace(marks=(no_box, *original().marks)),
     )
     entries = _run([]).entries
