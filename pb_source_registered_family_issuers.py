@@ -134,6 +134,48 @@ _REGISTRY: tuple[RegisteredSourceFamilySlot, ...] = (
 )
 
 
+@dataclass(frozen=True)
+class RegisteredSourceCustomerReview:
+    """One combined customer review over registered issuers of ONE immutable original source.
+
+    ``issuer_order`` lists ``(module, function)`` pairs of issuers already registered in this source's slots, in
+    combination order (their sealed runs and customer rows are concatenated in this order). ``label`` and
+    ``caption`` are display text bound to this source, kept here so the app holds no per-project branch.
+    """
+
+    source_sha256: str
+    issuer_order: tuple[tuple[str, str], ...]
+    label: str
+    caption: str
+    export_file_stem: str
+
+
+# The original 3Laurel review: the order of the four issuers the app's review used before it was registry driven.
+_CUSTOMER_REVIEWS: tuple[RegisteredSourceCustomerReview, ...] = (
+    RegisteredSourceCustomerReview(
+        source_sha256=_THREE_LAUREL_REV3_SHA256,
+        issuer_order=(
+            ("pb_three_laurel_vinyl_floor_customer",
+             "issue_original_three_laurel_vinyl_floor_customer_quantities"),
+            ("pb_three_laurel_wet_area_floor_customer",
+             "issue_original_three_laurel_wet_area_floor_customer_quantities"),
+            ("pb_three_laurel_wall_tile_customer",
+             "issue_original_three_laurel_wall_tile_customer_quantities"),
+            ("pb_three_laurel_ceiling_customer",
+             "issue_original_three_laurel_ceiling_customer_quantities"),
+        ),
+        label="3Laurel — verified floor, wall-tile and ceiling review",
+        caption=(
+            "22 independently figured original-source finish rows "
+            "(3 vinyl floors, 4 wet floors, 8 wall-tile areas, "
+            "7 ceiling planes). Not areas inferred from unsealed "
+            "room outlines; customer approval is still required."
+        ),
+        export_file_stem="3laurel_22_original_source_finish_review",
+    ),
+)
+
+
 def validate_source_family_registry(registry: Sequence[RegisteredSourceFamilySlot]) -> None:
     """Reject a malformed registry before it can steer a handoff.
 
@@ -273,7 +315,207 @@ def preflight_registered_source_family_issuers(
     return slots
 
 
+def _review_issuers(
+    review: RegisteredSourceCustomerReview, slots: Sequence[RegisteredSourceFamilySlot],
+) -> tuple[SourceFamilyIssuerRef, ...]:
+    """The review's issuers, each resolved to exactly one issuer registered for the same source."""
+    registered = {
+        (issuer.module, issuer.function): issuer
+        for entry in slots if entry.source_sha256 == review.source_sha256
+        for issuer in entry.issuers
+    }
+    if type(review.issuer_order) is not tuple or not review.issuer_order:
+        raise ValueError("registered_source_review_issuers_required")
+    if len(set(review.issuer_order)) != len(review.issuer_order):
+        raise ValueError("registered_source_review_issuer_duplicated")
+    out = []
+    for key in review.issuer_order:
+        if key not in registered:
+            raise ValueError("registered_source_review_issuer_not_registered")
+        out.append(registered[key])
+    return tuple(out)
+
+
+def validate_source_customer_reviews(
+    reviews: Sequence[RegisteredSourceCustomerReview],
+    *, registry: Sequence[RegisteredSourceFamilySlot] | None = None,
+) -> None:
+    """One review per source; every reviewed issuer registered for that source; display text present."""
+    slots = _REGISTRY if registry is None else tuple(registry)
+    validate_source_family_registry(slots)
+    seen: set[str] = set()
+    for review in reviews:
+        if not isinstance(review, RegisteredSourceCustomerReview):
+            raise TypeError("registered_source_review_type_invalid")
+        if type(review.source_sha256) is not str or _SHA256.fullmatch(review.source_sha256) is None:
+            raise ValueError("registered_source_review_sha256_invalid")
+        if review.source_sha256 in seen:
+            raise ValueError("registered_source_review_duplicated")
+        seen.add(review.source_sha256)
+        for text in (review.label, review.caption, review.export_file_stem):
+            if type(text) is not str or not text.strip():
+                raise ValueError("registered_source_review_text_required")
+        _review_issuers(review, slots)
+
+
+def registered_source_customer_review(
+    source_sha256: str,
+    *,
+    reviews: Sequence[RegisteredSourceCustomerReview] | None = None,
+    registry: Sequence[RegisteredSourceFamilySlot] | None = None,
+) -> RegisteredSourceCustomerReview | None:
+    """The combined customer review registered for exactly this source digest, else None."""
+    entries = _CUSTOMER_REVIEWS if reviews is None else tuple(reviews)
+    validate_source_customer_reviews(entries, registry=registry)
+    if type(source_sha256) is not str or _SHA256.fullmatch(source_sha256) is None:
+        return None
+    found = [review for review in entries if review.source_sha256 == source_sha256]
+    return found[0] if found else None
+
+
+@dataclass(frozen=True)
+class RegisteredSourceCustomerReviewResult:
+    status: str
+    reason_codes: tuple[str, ...]
+    sealed_run: object | None = None
+    customer_rows: tuple[dict, ...] = ()
+    family_counts: tuple[int, ...] = ()
+    expected_row_count: int = 0
+    all_rooms_physically_authenticated: bool = False
+    frozen_benchmark_score_authorized: bool = False
+
+
+def _review_blocked(reason: str, expected: int = 0) -> RegisteredSourceCustomerReviewResult:
+    return RegisteredSourceCustomerReviewResult("ABSTAIN", (reason,), expected_row_count=expected)
+
+
+def issue_registered_source_customer_review(
+    original_pdf,
+    *,
+    workspace_id: int = 1,
+    reviews: Sequence[RegisteredSourceCustomerReview] | None = None,
+    registry: Sequence[RegisteredSourceFamilySlot] | None = None,
+) -> RegisteredSourceCustomerReviewResult:
+    """Run the registered review for the original at ``original_pdf`` and combine it into one sealed result.
+
+    The source is identified only by the SHA-256 of the bytes on disk. Every issuer must return FIRM, signed,
+    customer-verified rows of its declared family and cardinality for THIS source; entities and quantity IDs must not
+    repeat across issuers; all quantities must carry one project ID, which the strict combiner then enforces. Any
+    failure withholds the whole review (never a partial or zero result).
+    """
+    import hashlib
+    from pathlib import Path
+
+    from pb_customer_output_verification import verify_sealed_customer_output
+    from pb_source_closed_run_export import SourceClosedRunConflictError, combine_source_closed_runs
+
+    if type(workspace_id) is not int or workspace_id <= 0:
+        return _review_blocked("authenticated_workspace_unavailable")
+    try:
+        path = Path(original_pdf)
+        if path.is_symlink() or not path.is_file():
+            return _review_blocked("original_source_path_unavailable")
+        source_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+    except (OSError, TypeError, ValueError):
+        return _review_blocked("original_source_path_unavailable")
+    slots = _REGISTRY if registry is None else tuple(registry)
+    review = registered_source_customer_review(source_sha256, reviews=reviews, registry=slots)
+    if review is None:
+        return _review_blocked("no_registered_source_customer_review")
+    issuers = _review_issuers(review, slots)
+    expected_total = sum(issuer.expected_count for issuer in issuers)
+
+    original_bodies: dict = {}
+    seen_entities: set = set()
+    project_ids: set = set()
+    source_runs = []
+    all_rows: list = []
+    for issuer in issuers:
+        try:
+            part = resolve_issuer(issuer)(path, workspace_id=workspace_id)
+        except TypeError:
+            return _review_blocked("independently_dimensioned_finish_family_unavailable", expected_total)
+        count, family = issuer.expected_count, issuer.quantity_family
+        if (
+            getattr(part, "status", None) != "FIRM_SOURCE_CUSTOMER_TO_REVIEW"
+            or part.sealed_run is None
+            or len(part.quantities) != count
+            or len(part.sealed_run.quantities) != count
+            or len(part.customer_rows) != count
+        ):
+            return _review_blocked("independently_dimensioned_finish_family_unavailable", expected_total)
+        for q in part.quantities:
+            project_id = q.metadata.get("project_id")
+            if (
+                q.abstained or q.family != family
+                or q.metadata.get("source_sha256") != source_sha256
+                or type(project_id) is not str or not project_id
+                or q.metadata.get("workspace_id") != workspace_id
+                or q.metadata.get("takeoff_eligible") is not True
+                or q.metadata.get("commercial_projection_allowed") is not True
+                or not q.input_entity_ids
+                or set(q.input_entity_ids) & seen_entities
+                or q.quantity_id in original_bodies
+            ):
+                return _review_blocked("source_quantity_identity_or_finish_conflict", expected_total)
+            project_ids.add(project_id)
+            seen_entities.update(q.input_entity_ids)
+        if len(project_ids) != 1:
+            return _review_blocked("source_quantity_identity_or_finish_conflict", expected_total)
+        records = tuple(r.to_dict() for r in part.sealed_run.quantities)
+        record_by_id = {r.quantity_id: r.to_dict() for r in part.sealed_run.quantities}
+        if len(record_by_id) != count or len(records) != count:
+            return _review_blocked("source_family_seal_conflict", expected_total)
+        original_bodies.update(record_by_id)
+        try:
+            verified = verify_sealed_customer_output(part.sealed_run, part.customer_rows)
+            if (
+                verified.customer_row_count != count
+                or set(verified.verified_quantity_ids) != set(record_by_id)
+                or set(part.sealed_run.source_sha256s) != {source_sha256}
+                or len(part.sealed_run.revision_ids) != 1
+            ):
+                return _review_blocked("original_family_customer_lineage_unavailable", expected_total)
+        except (ValueError, RuntimeError, TypeError, KeyError):
+            return _review_blocked("original_family_customer_lineage_unavailable", expected_total)
+        source_runs.append(part.sealed_run)
+        all_rows.extend(part.customer_rows)
+
+    try:
+        combined = combine_source_closed_runs(tuple(source_runs), project_id=next(iter(project_ids)))
+        rows = tuple(all_rows)
+        checked = verify_sealed_customer_output(combined, rows)
+        recovered = {r.quantity_id: r.to_dict() for r in combined.quantities}
+        if (
+            len(recovered) != expected_total or len(combined.quantities) != expected_total
+            or checked.customer_row_count != expected_total
+            or set(checked.verified_quantity_ids) != set(original_bodies)
+            or recovered != original_bodies
+            or len(rows) != expected_total
+            or set(combined.source_sha256s) != {source_sha256}
+            or len(combined.revision_ids) != 1
+            or not all(r.lineage_ok and not r.abstained for r in combined.quantities)
+        ):
+            return _review_blocked("combined_finish_receipt_retention_unavailable", expected_total)
+    except (ValueError, RuntimeError, TypeError, KeyError, SourceClosedRunConflictError):
+        return _review_blocked("combined_finish_customer_seal_conflict", expected_total)
+
+    return RegisteredSourceCustomerReviewResult(
+        status="FIRM_SOURCE_CUSTOMER_TO_REVIEW",
+        reason_codes=(f"{expected_total}_independently_dimensioned_finish_rows_preserved",),
+        sealed_run=combined,
+        customer_rows=rows,
+        family_counts=tuple(issuer.expected_count for issuer in issuers),
+        expected_row_count=expected_total,
+    )
+
+
 __all__ = [
+    "RegisteredSourceCustomerReview",
+    "RegisteredSourceCustomerReviewResult",
+    "issue_registered_source_customer_review",
+    "registered_source_customer_review",
+    "validate_source_customer_reviews",
     "REGISTERED_SOURCE_FAMILY_SLOTS",
     "RegisteredSourceFamilySlot",
     "SourceFamilyIssuerRef",

@@ -49,6 +49,7 @@ SHARED_PRODUCTION_RULES = (
     # are looked up by immutable source SHA in
     # pb_source_registered_family_issuers.py, never by project here (#4594 P0).
     "tools/run_source_closed_project_handoff.py",
+    "pb_planreader_3d_app.py",
 )
 # Named, unresolved owner/P1 blocker; NOT a valid production exemption.
 KNOWN_LEGACY_UNIVERSALISATION_BLOCKERS = (
