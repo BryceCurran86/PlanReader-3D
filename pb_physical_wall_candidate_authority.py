@@ -4338,8 +4338,10 @@ class PhysicalWallCandidateProducer:
             source_bytes = store.source_bytes_by_revision.get(revision_id)
             if source_bytes is None:
                 raise RuntimeError(PHYSICAL_WALL_CANDIDATE_SOURCE_INTEGRITY_FAILURE)
-            digest = hashlib.sha256(source_bytes).hexdigest()
-            if digest != published.revision.source_sha256:
+            source_data = source_bytes if type(source_bytes) is bytes else bytes(source_bytes)
+            if not store.source_bytes_match_revision(
+                revision_id, source_data, published.revision.source_sha256
+            ):
                 raise RuntimeError(PHYSICAL_WALL_CANDIDATE_SOURCE_INTEGRITY_FAILURE)
 
             decoded_page_ids = {

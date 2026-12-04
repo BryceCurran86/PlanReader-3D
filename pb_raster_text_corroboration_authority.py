@@ -62,6 +62,7 @@ alters text-integrity trust, Item 19B, or any commercial quantity.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
 import hashlib
 import io
@@ -228,53 +229,92 @@ def _glyph_reading_cover_from_centres(claim, centres, readings):
     return tuple(sorted(evidence, key=lambda r: (r["source_glyph_indices"], r["text"], r["bbox_px"])))
 
 
+_RAWDICT_WORDS_BLOCKS_CACHE_MAX_PAGES = 8
+_RAWDICT_WORDS_BLOCKS_CACHE: OrderedDict[tuple[str, str, int], tuple[tuple[dict, ...], fitz.Matrix]] = OrderedDict()
+
+
+def _rawdict_words_blocks_cached(
+    data: bytes,
+    *,
+    revision_id: str,
+    source_sha256: str,
+    page_number: int,
+) -> tuple[tuple[dict, ...], fitz.Matrix]:
+    """Decode TEXTFLAGS_WORDS rawdict blocks + rotation_matrix once per immutable (revision, sha256, page)."""
+    key = (str(revision_id), str(source_sha256), int(page_number))
+    cached = _RAWDICT_WORDS_BLOCKS_CACHE.get(key)
+    if cached is not None:
+        _RAWDICT_WORDS_BLOCKS_CACHE.move_to_end(key)
+        return cached
+    with fitz.open(stream=data, filetype="pdf") as pdf:
+        page = pdf[int(page_number) - 1]
+        entry = (tuple(page.get_text("rawdict", flags=fitz.TEXTFLAGS_WORDS)["blocks"]), page.rotation_matrix)
+    _RAWDICT_WORDS_BLOCKS_CACHE[key] = entry
+    _RAWDICT_WORDS_BLOCKS_CACHE.move_to_end(key)
+    while len(_RAWDICT_WORDS_BLOCKS_CACHE) > _RAWDICT_WORDS_BLOCKS_CACHE_MAX_PAGES:
+        _RAWDICT_WORDS_BLOCKS_CACHE.popitem(last=False)
+    return entry
+
+
 def _source_glyph_reading_cover(source_producer, selector, receipt, *, claim,
                                raster_bbox, dpi, image_size, degrees, readings):
     """Register OCR boxes to the unique original word's native glyphs."""
-    data = source_producer._store.source_bytes_by_revision.get(selector.revision_id)
-    if data is None or hashlib.sha256(data).hexdigest() != selector.source_sha256:
+    store = source_producer._store
+    data = store.source_bytes_by_revision.get(selector.revision_id)
+    if data is None:
+        return None
+    raw_bytes = data if type(data) is bytes else bytes(data)
+    match_fn = getattr(store, "source_bytes_match_revision", None)
+    if callable(match_fn):
+        if not match_fn(selector.revision_id, raw_bytes, selector.source_sha256):
+            return None
+    elif hashlib.sha256(raw_bytes).hexdigest() != selector.source_sha256:
         return None
     try:
-        with fitz.open(stream=data, filetype="pdf") as pdf:
-            page = pdf[int(receipt.page_id)-1]
-            # Native word ordinals belong to TEXTFLAGS_WORDS. The default
-            # rawdict profile can regroup blocks and includes image blocks;
-            # borrowing those ordinals would point at a different source run.
-            line = page.get_text("rawdict", flags=fitz.TEXTFLAGS_WORDS)["blocks"][receipt.block_no]["lines"][receipt.line_no]
-            characters = [c for span in line["spans"] for c in span["chars"]]
-            runs = []
-            for start in range(len(characters)-len(claim)+1):
-                run = characters[start:start+len(claim)]
-                if "".join(c["c"] for c in run) != claim:
-                    continue
-                origins = [_point2(c.get("origin")) for c in run]
-                if all(o is not None and _bbox_contains(receipt.geometry, (*o, *o)) for o in origins):
-                    runs.append(run)
-            if len(runs) != 1:
-                return None
-            run = runs[0]
-            if any(c.get("synthetic", False) or _rect4(c.get("bbox")) is None for c in run):
-                return None
-            visual_clip = fitz.Rect(raster_bbox) * page.rotation_matrix
-            scale = dpi/72.
-            offset = (math.floor(visual_clip.x0*scale), math.floor(visual_clip.y0*scale))
-            centres = []
-            for c in run:
-                x0,y0,x1,y1 = c["bbox"]
-                point = fitz.Point((x0+x1)/2, (y0+y1)/2) * page.rotation_matrix
-                x,y = point.x*scale-offset[0], point.y*scale-offset[1]
-                # Inverse dimensions of the already losslessly rotated image.
-                w,h = image_size[::-1] if degrees in (-90,90) else image_size
-                if degrees == -90: x,y = h-y,x
-                elif degrees == 90: x,y = y,w-x
-                elif degrees == 180: x,y = w-x,h-y
-                centres.append((x,y))
-            proof = _glyph_reading_cover_from_centres(claim, centres, readings)
-            if proof is None:
-                return None
-            return {"source_observation_id": selector.observation_id, "dpi": dpi,
-                    "source_native_character_bboxes": tuple(tuple(c["bbox"]) for c in run),
-                    "source_glyph_centres_px": tuple(centres), "ocr_readings": proof}
+        blocks, rotation_matrix = _rawdict_words_blocks_cached(
+            raw_bytes,
+            revision_id=selector.revision_id,
+            source_sha256=selector.source_sha256,
+            page_number=int(receipt.page_id),
+        )
+        # Native word ordinals belong to TEXTFLAGS_WORDS. The default
+        # rawdict profile can regroup blocks and includes image blocks;
+        # borrowing those ordinals would point at a different source run.
+        line = blocks[receipt.block_no]["lines"][receipt.line_no]
+        characters = [c for span in line["spans"] for c in span["chars"]]
+        runs = []
+        for start in range(len(characters)-len(claim)+1):
+            run = characters[start:start+len(claim)]
+            if "".join(c["c"] for c in run) != claim:
+                continue
+            origins = [_point2(c.get("origin")) for c in run]
+            if all(o is not None and _bbox_contains(receipt.geometry, (*o, *o)) for o in origins):
+                runs.append(run)
+        if len(runs) != 1:
+            return None
+        run = runs[0]
+        if any(c.get("synthetic", False) or _rect4(c.get("bbox")) is None for c in run):
+            return None
+        visual_clip = fitz.Rect(raster_bbox) * rotation_matrix
+        scale = dpi/72.
+        offset = (math.floor(visual_clip.x0*scale), math.floor(visual_clip.y0*scale))
+        centres = []
+        for c in run:
+            x0,y0,x1,y1 = c["bbox"]
+            point = fitz.Point((x0+x1)/2, (y0+y1)/2) * rotation_matrix
+            x,y = point.x*scale-offset[0], point.y*scale-offset[1]
+            # Inverse dimensions of the already losslessly rotated image.
+            w,h = image_size[::-1] if degrees in (-90,90) else image_size
+            if degrees == -90: x,y = h-y,x
+            elif degrees == 90: x,y = y,w-x
+            elif degrees == 180: x,y = w-x,h-y
+            centres.append((x,y))
+        proof = _glyph_reading_cover_from_centres(claim, centres, readings)
+        if proof is None:
+            return None
+        return {"source_observation_id": selector.observation_id, "dpi": dpi,
+                "source_native_character_bboxes": tuple(tuple(c["bbox"]) for c in run),
+                "source_glyph_centres_px": tuple(centres), "ocr_readings": proof}
     except (ValueError, IndexError, KeyError, TypeError, RuntimeError):
         return None
 
