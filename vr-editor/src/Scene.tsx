@@ -1196,6 +1196,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const objectGrabs:(ObjectDrag|null)[]=[null,null];
     function currentObject():ObjectTarget|null{
       const o=objectSelection;if(!o)return null;
+      if(o.kind==="skylight"){const shell=construction.current.shell,settings=construction.current.shellSettings;return shell?.skylights?.fixtures.some(f=>f.id===o.id)?{kind:"skylight",shell,settings,id:o.id,ceilings:build.current.buildState.ceilings.filter(c=>c.levelId===shell.levelId&&c.scopeKey===sceneScope)}:null;}
       if(o.kind==="roof"){const shell=construction.current.shell;return shell&&construction.current.shellSettings.roof!=="off"?{kind:"roof",shell,settings:construction.current.shellSettings}:null;}
       if(o.kind==="item"){const entry=itemControls.current.items.find(e=>e.id===o.entry.id);return entry?{kind:"item",entry}:null;}
       if(o.kind==="slab"){const slab=visualSettings.current.independentSlabs.find(s=>s.id===o.slab.id);return slab?{kind:"slab",slab}:null;}
@@ -1207,7 +1208,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       syncItems();const ctx=itemView.contextAt(raycaster,maxDistance);
       const distance=ctx?.worldPoint?raycaster.ray.origin.distanceTo(new THREE.Vector3(...ctx.worldPoint)):Infinity;
       const candidates:{distance:number;target:ObjectTarget;priority:number}[]=[];
-      if(ctx?.hit.target==="roof"&&construction.current.shell&&construction.current.shellSettings.roof!=="off")candidates.push({distance,target:{kind:"roof",shell:construction.current.shell,settings:construction.current.shellSettings},priority:0});
+      const skyId=ctx?.component?.id.startsWith("draft-component:skylight:")?ctx.component.id.slice("draft-component:skylight:".length):null;
+      const skyShell=construction.current.shell;
+      if(skyId&&skyShell?.skylights?.fixtures.some(f=>f.id===skyId))candidates.push({distance,target:{kind:"skylight",shell:skyShell,settings:construction.current.shellSettings,id:skyId,ceilings:build.current.buildState.ceilings.filter(c=>c.levelId===skyShell.levelId&&c.scopeKey===sceneScope)},priority:0});
+      if(!skyId&&ctx?.hit.target==="roof"&&construction.current.shell&&construction.current.shellSettings.roof!=="off")candidates.push({distance,target:{kind:"roof",shell:construction.current.shell,settings:construction.current.shellSettings},priority:0});
       if(ctx?.entry&&canEditFloorFixture(ctx.entry))candidates.push({distance,target:{kind:"item",entry:ctx.entry},priority:0});
       if(ctx?.hit.target==="opening"){for(const wall of build.current.buildState.walls)for(const o of wall.openings)if(openingHostId(wall.proposalId,o.openingId)===ctx.hit.hostId)candidates.push({distance,target:{kind:"opening",wall,id:o.openingId},priority:0});}
       const hit=slabsView.pick(raycaster);const slab=visualSettings.current.independentSlabs.find(s=>s.id===hit?.id&&(interaction.current.level==="all"||s.levelId===interaction.current.level));
@@ -1224,7 +1228,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       clearObjectDimension();const delta=objectMovement(d,index);if(!delta||delta.length()<.015)return;
       const preview=objectPreview(d,delta);if(!preview.valid){reportTool(preview.label+" · edit rejected.");return;}
       const o=d.target,n=preview.target;
-      if(o.kind==="roof"&&n.kind==="roof"){construction.current.onShellSettings(n.settings);return;}
+      if(o.kind==="roof"&&n.kind==="roof"||o.kind==="skylight"&&n.kind==="skylight"){construction.current.onShellSettings(n.settings);return;}
       if(o.kind==="opening"&&n.kind==="opening"){build.current.onBuildAction({kind:"adjust",previous:o.wall,wall:n.wall});return;}
       if(o.kind==="slab"&&n.kind==="slab"){visualSettings.current.onIndependentSlabEdit(o.slab,n.slab);return;}
       if(o.kind!=="item"||n.kind!=="item")return;
