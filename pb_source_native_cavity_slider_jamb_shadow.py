@@ -12,21 +12,14 @@ import math
 import re
 from typing import Any
 
-# Architectural CAD exporters use several internal-wall layer conventions.
-# Do not accept generic annotations, furniture, external walls or text.
-_INTERNAL_WALL_LAYERS = re.compile(
-    r"^(?:Enclosure[_ .-]*WallInternal|Wall[_ .-]*Internal|"
-    r"Internal[_ .-]*Wall|building[._ -]+wall[._ -]+internal|"
-    r"A-WALL-INTR)$",
-    re.I,
-)
+from pb_source_layer_roles import WALL_ROLE_INTERNAL, source_wall_layer_role
 
 
 def _internal_wall_layer(row):
     return (
         isinstance(row, Mapping)
         and isinstance(row.get("layer"), str)
-        and bool(_INTERNAL_WALL_LAYERS.fullmatch(row["layer"]))
+        and source_wall_layer_role(row["layer"]) == WALL_ROLE_INTERNAL
     )
 _WIDTH = re.compile(r"^(?:6\d\d|7\d\d|8\d\d|9\d\d|1,?[0-4]\d\d)$")
 

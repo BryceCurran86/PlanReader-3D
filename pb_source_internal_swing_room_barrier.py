@@ -12,15 +12,25 @@ from collections.abc import Mapping, Sequence
 import re
 from typing import Any
 
+from pb_source_layer_roles import WALL_ROLE_INTERNAL, source_wall_layer_role
 from pb_source_swing_door_footprint_continuity import (
     detect_exterior_swing_door_footprint_bridges,
 )
 
-_INTERNAL_WALL_LAYER = re.compile(
-    r"^(?:Enclosure[_ .-]*WallInternal|Wall[_ .-]*Internal|"
-    r"Internal[_ .-]*Wall|building[._ -]+wall[._ -]+internal|"
-    r"A-WALL-INTR)$", re.I,
-)
+
+class _InternalWallLayerMatcher:
+    """Regex-compatible matcher delegating to general word-based internal-wall layer roles."""
+
+    @staticmethod
+    def search(text: object) -> bool:
+        return source_wall_layer_role(text) == WALL_ROLE_INTERNAL
+
+    @staticmethod
+    def fullmatch(text: object) -> bool:
+        return source_wall_layer_role(text) == WALL_ROLE_INTERNAL
+
+
+_INTERNAL_WALL_LAYER = _InternalWallLayerMatcher()
 
 
 @dataclass(frozen=True)
