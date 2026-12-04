@@ -99,6 +99,14 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       for(let i=0;i<4;i++){const x=(i-1.5)*w*.09;box(w*.055,.001,d*.012,x,h+.002,d*.43,ringMaterial).name="Cooktop touch control";}
       break;
     }
+    case "splashback": {
+      const grout=new THREE.MeshStandardMaterial({color:0x96928a,roughness:.82});
+      box(w,h,d*.45,0,0,d*.225,grout).name="Splashback backing";
+      const columns=Math.max(1,Math.min(12,count)),rows=columns===1?1:3;
+      const gap=columns===1?0:.002;
+      for(let y=0;y<rows;y++)for(let x=0;x<columns;x++)box(w/columns-gap,h/rows-gap,d*.55,(x+.5)*w/columns-w/2,(y+.5)*h/rows-h/2,d*.725).name="Splashback face";
+      break;
+    }
     case "service-box":
       box(w, h, d, 0, h / 2, d / 2);
       for (let line = -1; line <= 1; line++) {
