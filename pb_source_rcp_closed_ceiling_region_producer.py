@@ -439,6 +439,7 @@ class OtherSheet:
     drawings: Sequence[Mapping[str, Any]]
     observations: Sequence[Any]
     scale: int | None = None
+    words: Sequence[Any] = ()  # display-space word rows (x0, y0, x1, y1, text, ...): labels of reference bubbles
 
 
 def _axis_segments(points: Sequence[tuple[float, float]]) -> list[tuple[str, float, float, float]]:
@@ -568,15 +569,17 @@ def _area_m2(w: float, d: float) -> Decimal:
 def bind_figured_extents(
     regions: Sequence[RcpCeilingRegion],
     sheets: Sequence[OtherSheet],
+    rcp_datums: Sequence[tuple[str, float, str]] = (),
 ) -> tuple[FiguredCeilingExtent, ...]:
     """Figured width and depth for every resolved, (near-)rectangular RCP region from registered sheets, and
-    figured bays inside open regions that abstained on competing marks (``figured_open_plan_bays``)."""
+    figured bays inside open regions that abstained on competing marks (``figured_open_plan_bays``).
+    ``rcp_datums`` are the RCP's own cross-page reference lines (``reference_datums``)."""
     registrations = [(s, register_sheet(regions, s)) for s in sheets]
     registrations = [(s, reg) for s, reg in registrations if reg is not None]
     out = []
     for region in regions:
         if region.reason == "competing_ceiling_marks_in_region":
-            out += figured_open_plan_bays(region, registrations)
+            out += figured_open_plan_bays(region, registrations, rcp_datums)
             continue
         if region.status != STATUS_RESOLVED:
             continue
@@ -676,6 +679,26 @@ def _bubbles(drawings: Sequence[Mapping[str, Any]]) -> list[tuple[float, float, 
     return out
 
 
+def reference_datums(words: Sequence[Any], drawings: Sequence[Mapping[str, Any]]) -> list[tuple[str, float, str]]:
+    """Cross-page reference lines (grid / set-out lines) of a sheet: a dashed run headed, beyond one of its ends
+    and on its own axis, by a reference bubble that holds exactly one label word. Returns (kind, coordinate,
+    label); ``h`` runs sit at a y, ``v`` runs at an x. A datum positions drawings against each other; it is never
+    a wall or a ceiling boundary."""
+    labelled = []
+    for bx, by, br in _bubbles(drawings):
+        inside = [str(w[4]) for w in words
+                  if math.dist(((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2), (bx, by)) < br]
+        if len(inside) == 1:
+            labelled.append((bx, by, br, inside[0]))
+    found = {}
+    for kind, c, lo, hi in _dashed_runs(drawings):
+        for bx, by, _br, label in labelled:
+            across, along = (by, bx) if kind == "h" else (bx, by)
+            if abs(across - c) <= _FIGURE_FACE_TOL_PT and (along < lo or along > hi):
+                found.setdefault((kind, round(c, 1), label), (kind, c, label))
+    return sorted(found.values())
+
+
 def _bay_sides_bounded(q, poly: Polygon, ring, offset_pt: float, sections=()) -> bool:
     x0, y0, x1, y1 = q.bounds
     boundary = poly.exterior.buffer(offset_pt)
@@ -697,7 +720,8 @@ def _bay_sides_bounded(q, poly: Polygon, ring, offset_pt: float, sections=()) ->
     return closures <= 1
 
 
-def figured_open_plan_bays(region: RcpCeilingRegion, registrations) -> list[FiguredCeilingExtent]:
+def figured_open_plan_bays(region: RcpCeilingRegion, registrations,
+                           rcp_datums: Sequence[tuple[str, float, str]] = ()) -> list[FiguredCeilingExtent]:
     """Ceiling bays inside an open region that abstained on competing marks.
 
     A bay is the rectangle spanned by one horizontal and one vertical figure of a registered sheet, where:
@@ -709,7 +733,11 @@ def figured_open_plan_bays(region: RcpCeilingRegion, registrations) -> list[Figu
       figure's own sheet draws independently, never creates one: at an end beyond the RCP's face that sheet must
       draw, along that side of the bay at the figure's end, either a wall (a dark solid stroke over at least a
       third of the side) or a section boundary (a dashed run over the side that stays inside the open region,
-      ends on its walls at both ends and has no reference bubble; a grid or set-out line does not qualify);
+      ends on its walls at both ends and has no reference bubble; a grid or set-out line does not qualify), or
+      the figure is set out from a validated cross-page datum: the end lies on a reference line (``reference_datums``)
+      that the RCP carries too, under the same label and at the same registered position, and that sheet draws the
+      physical wall along that side of the bay within the offset of it (over at least a third of the side). The
+      datum positions the figure; the wall, not the datum, bounds the bay;
     * the rectangle lies inside the region widened by that offset (at least 97 %), is at least 0.5 m2 and holds exactly one distinct
       internal ceiling mark, which gives its material and height;
     * it is a bay of the drawn walls: every side runs along the region's boundary for at least a third of its
@@ -735,9 +763,18 @@ def figured_open_plan_bays(region: RcpCeilingRegion, registrations) -> list[Figu
         along = reg.dy if kind == "v" else reg.dx
         return (kind, c * reg.k + (reg.dx if kind == "v" else reg.dy), lo * reg.k + along, hi * reg.k + along)
 
-    sheet_strokes, sheet_sections = {}, {}
+    sheet_strokes, sheet_sections, sheet_datums = {}, {}, {}
     for sheet, reg in registrations:
         sheet_strokes[sheet.sheet_id] = [to_rcp(reg, *st) for st in _dark_strokes(sheet.drawings)]
+        # Positional reference: a datum of this sheet counts only where the RCP has the same label at the same
+        # registered position (the datum confirms the alignment of the two drawings, label for label).
+        validated = []
+        for kind, c, label in reference_datums(getattr(sheet, "words", ()), sheet.drawings):
+            at = c * reg.k + (reg.dx if kind == "v" else reg.dy)
+            same = [rc for rk, rc, rl in rcp_datums if rk == kind and rl == label]
+            if len(same) == 1 and abs(same[0] - at) <= _FIGURE_FACE_TOL_PT:
+                validated.append((kind, at, label))
+        sheet_datums[sheet.sheet_id] = validated
         heads = [(x * reg.k + reg.dx, y * reg.k + reg.dy, r * reg.k) for x, y, r in _bubbles(sheet.drawings)]
         sections = []
         for run in _dashed_runs(sheet.drawings):
@@ -767,10 +804,21 @@ def figured_open_plan_bays(region: RcpCeilingRegion, registrations) -> list[Figu
     # The figure's own sheet, in RCP points: a free end beyond the RCP's face is accepted only where that sheet
     # draws the wall there (the offset is then a difference between two drawn walls, not a relaxation).
 
-    def corroborated(f, q) -> bool:
+    def covered(spans, lo, hi) -> float:
+        total, reach = 0.0, lo
+        for a, b in sorted(spans):
+            a, b = max(a, reach), min(b, hi)
+            if b > a:
+                total, reach = total + b - a, b
+        return total
+
+    def corroborated(f, q) -> tuple[str, ...] | None:
+        """None when an end beyond the RCP face is not independently drawn; else the datums the figure is set
+        out from (empty when its ends are drawn walls or sections)."""
         axis, lo, hi, _value, _ident, sheet_id = f
         x0, y0, x1, y1 = q.bounds
         across = (y0, y1) if axis == "x" else (x0, x1)
+        used = []
         for end in (lo, hi):
             if min(abs(end - line) for line in lines[axis]) <= _FIGURE_FACE_TOL_PT:
                 continue
@@ -782,9 +830,17 @@ def figured_open_plan_bays(region: RcpCeilingRegion, registrations) -> list[Figu
             section = any(k == kind and abs(c - end) <= _FIGURE_FACE_TOL_PT
                           and min(b, across[1]) - max(a, across[0]) >= 0.9 * side
                           for k, c, a, b in sheet_sections.get(sheet_id, ()))
-            if not (wall or section):
-                return False
-        return True
+            if wall or section:
+                continue
+            datums = [label for k, c, label in sheet_datums.get(sheet_id, ())
+                      if k == kind and abs(c - end) <= _FIGURE_FACE_TOL_PT]
+            physical = covered([(a, b) for k, c, a, b in sheet_strokes.get(sheet_id, ())
+                                if k == kind and abs(c - end) <= offset_pt], *across)
+            if len(datums) == 1 and physical >= _BAY_SIDE_MIN_WALL_SHARE * side:
+                used.append(f"datum:{sheet_id}:{kind}:{datums[0]}")
+                continue
+            return None
+        return tuple(used)
 
     horizontal = [f for f in figures if f[0] == "x"]
     vertical = [f for f in figures if f[0] == "y"]
@@ -805,23 +861,26 @@ def figured_open_plan_bays(region: RcpCeilingRegion, registrations) -> list[Figu
             if len(distinct) != 1:
                 continue
             key = (fx[3], fy[3], round(fx[1]), round(fx[2]), round(fy[1]), round(fy[2]))
-            if not (corroborated(fx, q) and corroborated(fy, q)):
+            cx, cy = corroborated(fx, q), corroborated(fy, q)
+            if cx is None or cy is None:
                 # Reported, never resolved: the bay's boundary is not independently drawn.
                 unsupported.setdefault(key, (q, marks))
                 continue
-            entry = candidates.setdefault(key, (q, fx[3], fy[3], next(iter(distinct)), marks, set(), set()))
+            entry = candidates.setdefault(key, (q, fx[3], fy[3], next(iter(distinct)), marks, set(), set(), set()))
             entry[5].update(i for i in (fx[4], fy[4]) if i)
             entry[6].update((fx[5], fy[5]))
+            entry[7].update((*cx, *cy))
     keys = list(candidates)
     out = []
     for key in keys:
-        q, w, d, (code, height), marks, ids, sheet_ids = candidates[key]
+        q, w, d, (code, height), marks, ids, sheet_ids, datums = candidates[key]
+        resolved_reason = "figured_bay_set_out_from_cross_page_datum" if datums else "figured_bay_in_open_region"
         rivals = [k for k in keys if k != key and candidates[k][0].intersection(q).area
                   > _BAY_OVERLAP_CONFLICT * min(q.area, candidates[k][0].area)]
         x0, y0, x1, y1 = q.bounds
         bay = RcpCeilingRegion(
             STATUS_RESOLVED if not rivals else STATUS_ABSTAINED,
-            "figured_bay_in_open_region" if not rivals else "overlapping_figured_bays",
+            resolved_reason if not rivals else "overlapping_figured_bays",
             ring_pdf_pts=tuple((round(x, 3), round(y, 3)) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))),
             hole_rings_pdf_pts=(),
             edge_source_ids=region.edge_source_ids,
@@ -837,8 +896,8 @@ def figured_open_plan_bays(region: RcpCeilingRegion, registrations) -> list[Figu
         if rivals:
             out.append(FiguredCeilingExtent(STATUS_ABSTAINED, "overlapping_figured_bays", bay))
         else:
-            out.append(FiguredCeilingExtent(STATUS_RESOLVED, "figured_bay_in_open_region", bay, w, d, _area_m2(w, d),
-                                            tuple(sorted(ids)), tuple(sorted(sheet_ids)),
+            out.append(FiguredCeilingExtent(STATUS_RESOLVED, resolved_reason, bay, w, d, _area_m2(w, d),
+                                            tuple(sorted(ids | datums)), tuple(sorted(sheet_ids)),
                                             tuple(round(v, 3) for v in q.bounds)))
     for key, (q, marks) in unsupported.items():
         if key in candidates or any(c[0].intersection(q).area > _BAY_OVERLAP_CONFLICT * min(q.area, c[0].area)

@@ -31,6 +31,7 @@ from pb_source_rcp_closed_ceiling_region_producer import (
     defined_codes,
     discover_rcp_ceiling_regions,
     drawing_scale,
+    reference_datums,
     register_sheet,
     tick_dimension_segments,
     to_display_space,
@@ -91,7 +92,7 @@ def rcp_set_evidence(source_bytes: bytes) -> RcpSetEvidence:
         for no, _page, matrix, words, drawings in pages:
             regions = discover_rcp_ceiling_regions(words, drawings)
             if regions:
-                rcp.append((no, matrix, words, regions))
+                rcp.append((no, matrix, words, drawings, regions))
         by_target: dict[int, list[_Mapped]] = {}
         if rcp:
             sheets = {}
@@ -102,11 +103,11 @@ def rcp_set_evidence(source_bytes: bytes) -> RcpSetEvidence:
                         ends = tuple(tuple(fitz.Point(*e) * matrix) for e in o.endpoints)
                         obs.append(_Obs(float(o.value), ends, str(o.dimension_id)))
                 obs += list(tick_dimension_segments(words, drawings))
-                sheets[no] = (OtherSheet(f"page:{no}", drawings, tuple(obs), drawing_scale(words)), matrix)
-            for rcp_no, rcp_matrix, rcp_words, regions in rcp:
+                sheets[no] = (OtherSheet(f"page:{no}", drawings, tuple(obs), drawing_scale(words), tuple(words)), matrix)
+            for rcp_no, rcp_matrix, rcp_words, rcp_drawings, regions in rcp:
                 others = [sheet for no, (sheet, _m) in sheets.items() if no != rcp_no]
                 codes = defined_codes(rcp_words)
-                extents = [e for e in bind_figured_extents(regions, others)
+                extents = [e for e in bind_figured_extents(regions, others, reference_datums(rcp_words, rcp_drawings))
                            if e.status == STATUS_RESOLVED and e.figured_box_pdf_pts is not None]
                 for no, (sheet, matrix) in sheets.items():
                     if no == rcp_no:
@@ -122,7 +123,7 @@ def rcp_set_evidence(source_bytes: bytes) -> RcpSetEvidence:
                             e, rcp_no, _native_box(e.figured_box_pdf_pts, rcp_matrix), _native_box(on_sheet, matrix),
                             codes.get(e.region.material_code or "", ""),
                             MM_PER_PT_AT_FULL_SIZE * e.region.scale * reg.k))
-        evidence = RcpSetEvidence(sha, tuple(no for no, *_ in rcp), {k: tuple(v) for k, v in by_target.items()})
+        evidence = RcpSetEvidence(sha, tuple(r[0] for r in rcp), {k: tuple(v) for k, v in by_target.items()})
     finally:
         doc.close()
     with _LOCK:
