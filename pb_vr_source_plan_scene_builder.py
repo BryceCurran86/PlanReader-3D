@@ -630,6 +630,8 @@ def triangulate_polygon_2d(
     return tuple(tris)
 
 
+# Storage words that authenticate a sliding gap as a robe/cupboard slider.
+_STORAGE_STEMS = ("ROBE", "WARDROBE", "LINEN", "PANTRY", "CUPBOARD", "STORE")
 _CALLOUT_WORD_RE = re.compile(r"[A-Z0-9]+")
 
 
@@ -890,6 +892,74 @@ def _detect_printed_scale_ratio(
     return ratio
 
 
+# An opening candidate whose centreline is at least this fraction solid wall is rejected.
+_WALLED_GAP_COVERAGE = 0.8
+# Raster wall ink: dark poché below this grey level.
+_POCHE_DARK_MAX = 90
+# Edge strokes enclosing a poché band may be antialiased up to this grey level.
+_POCHE_EDGE_MAX = 130
+# Mid-tone poché (coloured or grey wall fill) lies in [_POCHE_DARK_MAX, this); lighter is room fill/paper.
+_POCHE_MID_MAX = 185
+# A mid-tone band counts as wall only when dark edges enclose it within this thickness.
+_MAX_POCHE_BAND_THICKNESS_M = 0.35
+
+
+def _enclosed_without_light(edge: Any, light: Any, k: int, axis: int) -> Any:
+    """True where an edge pixel lies on BOTH sides along ``axis`` within ``k`` px, with no light pixel between."""
+    import numpy as np
+
+    def _side(step: int) -> Any:
+        found = np.zeros(edge.shape, dtype=bool)
+        alive = np.ones(edge.shape, dtype=bool)
+        for d in range(1, k + 1):
+            e = np.zeros(edge.shape, dtype=bool)
+            li = np.ones(edge.shape, dtype=bool)
+            src = [slice(None)] * 2
+            dst = [slice(None)] * 2
+            if step > 0:
+                src[axis], dst[axis] = slice(d, None), slice(None, -d)
+            else:
+                src[axis], dst[axis] = slice(None, -d), slice(d, None)
+            e[tuple(dst)] = edge[tuple(src)]
+            li[tuple(dst)] = light[tuple(src)]
+            found |= alive & e
+            alive &= ~li & ~e
+            if not alive.any():
+                break
+        return found
+
+    return _side(-1) & _side(1)
+
+
+def _poche_wall_band_masks(img: Any, max_band_px: int) -> tuple[Any, Any]:
+    """Wall-ink masks for horizontal and vertical walls of a greyscale raster plan.
+
+    Dark pixels always count. A mid-tone pixel counts for a horizontal wall
+    only when edge ink (darker than ``_POCHE_EDGE_MAX``) lies both above and
+    below it within ``max_band_px`` with no light pixel in between: a solid
+    poché band between its edge strokes (and the mirror for vertical walls).
+    Hollow walls, glazing sashes with white between rails, light room fills
+    and isolated mid-tone areas never count.
+    """
+    import cv2
+    import numpy as np
+
+    dark = (img < _POCHE_DARK_MAX).astype(np.uint8) * 255
+    mid = (img >= _POCHE_DARK_MAX) & (img < _POCHE_MID_MAX)
+    if not mid.any():
+        return dark, dark.copy()
+    edge = img < _POCHE_EDGE_MAX
+    light = img >= _POCHE_MID_MAX
+    k = max(3, int(max_band_px))
+    # Poché fill is a solid area; drop 1-2 px antialias fringes beside dark strokes.
+    solid = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+    fill_h = (mid & _enclosed_without_light(edge, light, k, axis=0)).astype(np.uint8) * 255
+    fill_v = (mid & _enclosed_without_light(edge, light, k, axis=1)).astype(np.uint8) * 255
+    fill_h = cv2.morphologyEx(fill_h, cv2.MORPH_OPEN, solid)
+    fill_v = cv2.morphologyEx(fill_v, cv2.MORPH_OPEN, solid)
+    return cv2.bitwise_or(dark, fill_h), cv2.bitwise_or(dark, fill_v)
+
+
 def _extract_raster_underlay_walls_and_rooms(
     page: fitz.Page,
     raw_words: Sequence[Sequence[Any]],
@@ -913,12 +983,14 @@ def _extract_raster_underlay_walls_and_rooms(
     pt_per_px = 72.0 / float(dpi)
     m_per_px = pt_per_px * m_per_pt
 
-    dark_solid = (img < 90).astype(np.uint8) * 255
-    # Extract thick solid dark architectural walls (>= 55 mm thick, >= 200 mm long).
+    # Extract thick solid architectural walls (>= 55 mm thick, >= 200 mm long): dark poché, or a
+    # mid-tone poché band enclosed by dark edge strokes across a wall-thick span.
     t_px = max(4, round(0.055 / m_per_px))
     l_px = max(14, round(0.20 / m_per_px))
-    walls_h = cv2.morphologyEx(dark_solid, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (l_px, t_px)))
-    walls_v = cv2.morphologyEx(dark_solid, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (t_px, l_px)))
+    max_band_px = max(t_px + 2, round(_MAX_POCHE_BAND_THICKNESS_M / m_per_px))
+    band_h, band_v = _poche_wall_band_masks(img, max_band_px)
+    walls_h = cv2.morphologyEx(band_h, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (l_px, t_px)))
+    walls_v = cv2.morphologyEx(band_v, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (t_px, l_px)))
     return _extract_walls_openings_rooms_from_masks(
         img, walls_h, walls_v, raw_words, pt_per_px=pt_per_px, m_per_pt=m_per_pt
     )
@@ -1279,6 +1351,18 @@ def _extract_walls_openings_rooms_from_masks(
         span_m = span_px * m_per_px
         if span_m < 0.55 or span_m > 6.5:
             return
+        # A span that solid wall already fills along its centreline is wall, not an opening.
+        half = 0.5 * span_px
+        if horizontal:
+            line = round(cy_px)
+            strip = clean_walls[max(0, line - 1):min(h_img, line + 2), max(0, round(cx_px - half)):min(w_img, round(cx_px + half))]
+            covered = np.any(strip > 0, axis=0) if strip.size else np.zeros(0, bool)
+        else:
+            line = round(cx_px)
+            strip = clean_walls[max(0, round(cy_px - half)):min(h_img, round(cy_px + half)), max(0, line - 1):min(w_img, line + 2)]
+            covered = np.any(strip > 0, axis=1) if strip.size else np.zeros(0, bool)
+        if covered.size and float(np.mean(covered)) >= _WALLED_GAP_COVERAGE:
+            return
         raw_op_candidates.append((cx_px, cy_px, span_px, horizontal, on_perimeter))
 
     for i in range(len(h_segs)):
@@ -1462,8 +1546,13 @@ def _extract_walls_openings_rooms_from_masks(
         )
         if _callout_hit(nearby, stems=("PANEL", "LIFT", "GARAGE")) and span_m >= 2.2:
             op_kind, fam, mech = "door", "garage", "garage"
-        elif _callout_hit(nearby, codes=("SGD",), stems=("STACK", "BIFOLD", "SLID")):
-            op_kind, fam, mech = "door", "external_sliding", "sliding"
+        elif _callout_hit(nearby, codes=("SGD", "SLD"), stems=("STACK", "BIFOLD", "SLID")):
+            # Robe slider only with storage evidence beside an interior gap; exterior air or no storage
+            # word keeps the existing sliding-door family.
+            if not touches_ext and _callout_hit(nearby, codes=("WIR", "CPD"), stems=_STORAGE_STEMS):
+                op_kind, fam, mech = "door", "robe_slider", "sliding"
+            else:
+                op_kind, fam, mech = "door", "external_sliding", "sliding"
         elif _callout_hit(nearby, codes=("SGW", "AW", "FG", "DH", "OBS", "WIN"), stems=("WINDOW",)):
             op_kind, fam, mech = "window", "window", None
         elif _callout_hit(nearby, codes=("CSD",), stems=("CAVITY",)):
