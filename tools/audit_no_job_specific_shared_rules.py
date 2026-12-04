@@ -45,8 +45,29 @@ SHARED_PRODUCTION_RULES = (
     "pb_layered_wall_doorway_room_ring_shadow.py",
     "pb_source_room_trace_acceptance_runtime.py",
     "pb_new_source_trace_preview.py",
+    # Shared source-closed project handoff: registered signed-family issuers
+    # are looked up by immutable source SHA in
+    # pb_source_registered_family_issuers.py, never by project here (#4594 P0).
+    "tools/run_source_closed_project_handoff.py",
+    "pb_planreader_3d_app.py",
+    # General wall / floor-finish layer roles and the producers that read them (no template layer literals).
+    "pb_source_layer_roles.py",
+    "pb_source_room_tagged_dimension_area_shadow.py",
+    "pb_source_wall_bounded_room_dimension_shadow.py",
     "pb_source_rcp_closed_ceiling_region_producer.py",
     "pb_source_rcp_ceiling_correspondence_registrar.py",
+    "pb_source_elevation_wall_tile_shadow.py",
+    "pb_source_floor_wall_face_correspondence_shadow.py",
+    "pb_source_floor_opening_correspondence_shadow.py",
+    "pb_source_painted_wall_corner_witness.py",
+    "pb_source_shared_dwelling_envelope_shadow.py",
+    "pb_source_wall_endpoint_aperture_review_shadow.py",
+    "pb_source_room_gap_audit.py",
+    "pb_source_room_opening_review.py",
+    "pb_vr_source_plan_scene_builder.py",
+    "pb_editable_3d_inspector_panel.py",
+    "tools/export_pdf_to_vr_house.py",
+    "pb_registered_floor_finish_scope.py",
 )
 # Named, unresolved owner/P1 blocker; NOT a valid production exemption.
 KNOWN_LEGACY_UNIVERSALISATION_BLOCKERS = (
