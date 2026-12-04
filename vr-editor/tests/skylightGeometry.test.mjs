@@ -1,0 +1,34 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {connectedDraftShell,localBuildingShell,DEFAULT_SHELL} from "../src/connectedDraftShell.ts";
+import {installSkylights,validSkylights} from "../src/skylightGeometry.ts";
+import {DEFAULT_ROOF_OPTIONS} from "../src/roofPresentation.ts";
+const points=[[0,0],[8,0],[8,6],[0,6]];
+const walls=points.map((start,i)=>({proposalId:"w"+i,scopeKey:"local",levelId:"ground",start,end:points[(i+1)%4],heightM:2.7,openings:[]}));
+const spec={id:"skylight",xM:2,zM:1.5,widthM:1,depthM:1};
+const settings={...DEFAULT_SHELL,roof:"gable",ridgeDeg:0};
+const projected=v=>{let n=0;for(let i=0;i<v.length;i+=3){const [a,b,c]=v.slice(i,i+3);n+=Math.abs((b[0]-a[0])*(c[2]-a[2])-(b[2]-a[2])*(c[0]-a[0]))/2;}return n;};
+test("roof and ceiling are actually cut and shaft returns are quantified",()=>{
+ const shell=connectedDraftShell(walls,settings),result=installSkylights(shell,[spec]);
+ assert.ok(result);assert.ok(Math.abs(projected(result.roofVertices)-47)<1e-6);
+ assert.ok(Math.abs(projected(result.ceilingVertices)-47)<1e-6);
+ assert.ok(Math.abs(result.fixtures[0].roofAreaM2-1/Math.cos(Math.PI/8))<1e-6);
+ assert.equal(result.fixtures[0].glass.length,6);assert.equal(result.fixtures[0].shaft.length,24);
+ const changed=localBuildingShell(walls,[],{...settings,roofOptions:{...DEFAULT_ROOF_OPTIONS,skylights:[spec]}});
+ assert.ok(changed.skylights);assert.equal(changed.floorM2,shell.floorM2);
+ assert.ok(Math.abs(changed.roofM2-(shell.roofM2-result.fixtures[0].roofAreaM2))<1e-6);
+ assert.ok(Math.abs(changed.ceilingM2-(shell.ceilingM2-1+result.fixtures[0].shaftAreaM2))<1e-6);
+});
+test("ridge crossings, edge cuts, overlapping openings and missing ceiling are blocked",()=>{
+ const shell=connectedDraftShell(walls,settings);
+ assert.equal(installSkylights(shell,[{...spec,zM:3}]),null);
+ assert.equal(installSkylights(shell,[{...spec,xM:.2}]),null);
+ assert.equal(validSkylights([spec,{...spec,id:"other"}]),false);
+ const changed=localBuildingShell(walls,[{...walls[0],end:[8,6]}],{...settings,roofOptions:{...DEFAULT_ROOF_OPTIONS,skylights:[spec]}});
+ assert.ok(changed.skylightBlocked);assert.equal(changed.skylights,undefined);
+});
+test("flat roof aperture and multiple separated skylights preserve area",()=>{
+ const shell=connectedDraftShell(walls,{...settings,roof:"flat"});
+ const result=installSkylights(shell,[spec,{...spec,id:"two",xM:5}]);
+ assert.ok(result);assert.ok(Math.abs(projected(result.roofVertices)-46)<1e-6);assert.equal(result.fixtures.length,2);
+});
