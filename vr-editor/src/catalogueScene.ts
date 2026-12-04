@@ -12,7 +12,7 @@ import type { PlanPoint, WallVisual } from "./buildPlacement.ts";
 import { getCatalogueItem,ITEM_CATALOGUE } from "./itemCatalogue.ts";
 import type {FinishContext} from "./contextFinishes.ts";
 import type { CatalogueItem, ItemTarget, ItemVisual } from "./itemCatalogue.ts";
-import { makeItemHostId, openingFitMessage, openingHostId, timberFitsWall, worktopId } from "./itemPlacement.ts";
+import { makeItemHostId, openingFitMessage, openingHostId, timberFitsWall, splashbackFitsWall, worktopId } from "./itemPlacement.ts";
 import type { ItemHit, OpeningSize, PlacedItem, Vector, WallSection } from "./itemPlacement.ts";
 import { createCatalogueFixture,toggleCabinetFront } from "./catalogueFixtures.ts";
 import {createFixtureContactShadows} from "./fixtureContactShadows.ts";
@@ -420,6 +420,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
       if (item.visual.kind === "timber" && !timberFitsWall(item.visual, local.toArray() as Vector, turn, host.run)) {
         return { hit: null, reason: "Move the timber clear of the wall edge or opening, or rotate it." };
       }
+      if(item.visual.kind==="fixture"&&item.visual.shape==="splashback"&&(!host.id.startsWith("draft-wall:")||!splashbackFitsWall(item.visual,local.toArray() as Vector,turn,host.run)))return {hit:null,reason:"Keep the entire splashback inside one local wall face and clear of openings."};
       const normal = hit.face.normal.clone().normalize();
       const worldNormal = normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(host.mesh.matrixWorld));
       const side:1|-1 = worldNormal.dot(raycaster.ray.direction) > 0 ? -1 : 1;
