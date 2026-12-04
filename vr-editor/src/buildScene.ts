@@ -791,7 +791,7 @@ export function createBuildOverlay(scene: THREE.Scene) {
     map: dimensionTexture, depthTest: false, depthWrite: false,
   });
   const dimensionSprite = new THREE.Sprite(dimensionMaterial);
-  dimensionSprite.scale.set(1.7, 0.255, 1);
+  dimensionSprite.scale.set(.85, .13, 1);
   dimensionSprite.renderOrder = 22;
   dimensionSprite.visible = false;
   scene.add(dimensionSprite);
