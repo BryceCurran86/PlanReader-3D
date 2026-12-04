@@ -1823,7 +1823,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const before:HandleShape|null=gesture.kind==="wall"?{kind:"wall",object:gesture.previous}:gesture.kind==="ceiling"?{kind:"ceiling",object:gesture.previous}:null;
         const after:HandleShape|null=action.kind==="adjust"?{kind:"wall",object:action.wall}:action.kind==="adjust-ceiling"?{kind:"ceiling",object:action.ceiling}:null;
         if(before&&after&&before.kind===after.kind){
-          const handles=draftHandlePoints(before,true),next=draftHandlePoints(after,true);
+          const handles=draftHandlePoints(before,true,topEditing()),next=draftHandlePoints(after,true,topEditing());
           const match=handles.map((h,i)=>({h,i})).filter(({h})=>h.mode===gesture.mode&&h.axis===gesture.handleAxis&&h.stretchStart===gesture.stretchStart&&h.heightDirection===gesture.heightDirection)
             .sort((a,b)=>Math.hypot(a.h.position[0]-gesture.from[0],a.h.position[2]-gesture.from[1])-Math.hypot(b.h.position[0]-gesture.from[0],b.h.position[2]-gesture.from[1]))[0];
           const grip=match&&next[match.i];
