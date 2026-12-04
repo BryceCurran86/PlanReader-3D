@@ -18,7 +18,7 @@ from pb_source_swing_door_footprint_continuity import ExteriorSwingDoorFootprint
 from pb_source_sliding_door_footprint_continuity import (
     ExteriorSlidingDoorFootprintBridge,
 )
-from pb_three_laurel_floor_wall_face_correspondence_shadow import (
+from pb_source_floor_wall_face_correspondence_shadow import (
     FloorWallCandidateReceipt,
 )
 

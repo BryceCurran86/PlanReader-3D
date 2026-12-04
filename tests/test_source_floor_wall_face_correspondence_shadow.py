@@ -7,7 +7,7 @@ public CI does not require private originals.
 
 import fitz
 
-from pb_three_laurel_floor_wall_face_correspondence_shadow import (
+from pb_source_floor_wall_face_correspondence_shadow import (
     build_floor_to_physical_wall_candidate_receipt,
 )
 

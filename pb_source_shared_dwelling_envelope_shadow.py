@@ -19,8 +19,9 @@ from typing import Any
 
 from shapely.geometry import LineString, Polygon, box
 
+from pb_source_layer_roles import is_source_wall_layer
 
-_WALL_LAYERS = frozenset({"Enclosure_WallExternal", "Enclosure_WallInternal"})
+
 _CONDITIONED_LABELS = frozenset(
     {
         "LIVING",
@@ -165,7 +166,7 @@ def _annotations_and_rooms(source_words):
 
 
 def _painted_wall(rect, row) -> bool:
-    if str(row.get("layer") or "") not in _WALL_LAYERS:
+    if not is_source_wall_layer(row.get("layer")):
         return False
     fill = row.get("fill")
     if not isinstance(fill, (tuple, list)) or len(fill) < 3:
