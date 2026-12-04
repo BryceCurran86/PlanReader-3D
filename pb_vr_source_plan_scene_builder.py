@@ -223,6 +223,30 @@ class SourceRoomPolygon:
 
 
 @dataclass(frozen=True)
+class ClassifiedSheetInfo:
+    """Universal per-page architectural sheet classification (zero hardcoded page numbers)."""
+
+    page_index: int
+    sheet_kind: str  # "floor_plan", "roof_plan", "elevation", "section", "rcp", "structural", "site_plan", "electrical", "schedule_or_notes", "other"
+    storey_label: str = ""
+    is_outlined_text: bool = False
+    has_floor_plan_scale: bool = False
+    wall_plan_score: float = 0.0
+
+
+@dataclass(frozen=True)
+class DiscoveredFloorPlanPage:
+    """One authenticated architectural building-level floor plan discovered in a PDF."""
+
+    page_index: int
+    storey_index: int
+    level_id: str
+    storey_label: str
+    is_outlined_text: bool = False
+    wall_plan_score: float = 0.0
+
+
+@dataclass(frozen=True)
 class ExtractedSourcePlanGeometry:
     """Complete source-bound plan geometry ready for VR review & optional local design copy."""
 
@@ -239,34 +263,54 @@ class ExtractedSourcePlanGeometry:
     rejected_rooms: tuple[RejectedRoomDiagnostic, ...] = ()
     vertical_evidence: DocumentedVerticalEvidence = field(default_factory=DocumentedVerticalEvidence)
     trace_summary: Mapping[str, Any] = field(default_factory=dict)
+    scale_authority: str = "printed_text"  # "printed_text", "outlined_ocr_agreed", or "user_confirmed_override"
+    level_id: str = "level-1"
+    storey_label: str = ""
+    stair_voids: tuple[dict[str, Any], ...] = ()
 
     def inventory_summary(self) -> dict[str, Any]:
         by_role: dict[str, int] = {}
         for w in self.walls:
             by_role[w.role] = by_role.get(w.role, 0) + 1
         by_family: dict[str, int] = {}
+        by_kind: dict[str, int] = {}
+        topo_only_count = 0
+        phys_auth_count = 0
         for o in self.openings:
             by_family[o.family] = by_family.get(o.family, 0) + 1
+            by_kind[o.opening_kind] = by_kind.get(o.opening_kind, 0) + 1
+            if o.physical_opening_authenticated:
+                phys_auth_count += 1
+            if o.topology_only:
+                topo_only_count += 1
         rej_counts: dict[str, int] = {}
         for r in self.rejected_rooms:
             rej_counts[r.reason_code] = rej_counts.get(r.reason_code, 0) + 1
         internal_rooms = [r for r in self.rooms if r.space_class == "internal"]
         ext_covered = [r for r in self.rooms if r.space_class == "exterior_covered"]
         ext_uncovered = [r for r in self.rooms if r.space_class == "exterior_uncovered"]
+        flat_rooms = [r for r in internal_rooms if r.ceiling_profile == "flat"]
         raked_rooms = [r for r in internal_rooms if r.ceiling_profile == "raked"]
 
-        # Exact Shapely clipped set-difference area reconciliation (zero incompatible subtraction).
+        # Exact Shapely clipped set-difference area reconciliation & common footprint parity.
         from shapely.geometry import LineString as _LineString
         from shapely.ops import unary_union as _unary_union
 
         room_polys: list[Any] = []
         poly_area_sum = 0.0
+        outer_area_sum = 0.0
+        holes_area_sum = 0.0
         for r in internal_rooms:
             if len(r.polygon_m) >= 3:
-                sp = ShapelyPolygon(r.polygon_m, [list(h) for h in r.interior_holes_m if len(h) >= 3]).buffer(0)
+                outer_sp = ShapelyPolygon(r.polygon_m).buffer(0)
+                if not outer_sp.is_empty and outer_sp.area > 0:
+                    outer_area_sum += float(outer_sp.area)
+                valid_holes = [list(h) for h in r.interior_holes_m if len(h) >= 3]
+                sp = ShapelyPolygon(r.polygon_m, valid_holes).buffer(0)
                 if not sp.is_empty and sp.area > 0:
                     room_polys.append(sp)
                     poly_area_sum += float(sp.area)
+                    holes_area_sum += max(0.0, float(outer_sp.area) - float(sp.area))
         room_union_geom = _unary_union(room_polys) if room_polys else ShapelyPolygon()
         room_union_m2 = float(room_union_geom.area)
         room_overlap_m2 = max(0.0, poly_area_sum - room_union_m2)
@@ -283,6 +327,7 @@ class ExtractedSourcePlanGeometry:
         room_in_fp_m2: float | None = None
         wall_room_overlap_in_fp_m2: float | None = None
         net_residual_m2: float | None = None
+        residual_top_components: list[dict[str, Any]] = []
         ext_pts = self.trace_summary.get("external_wall_path_points") if isinstance(self.trace_summary, Mapping) else None
         if ext_pts and len(ext_pts) >= 4:
             ox, oy = self.origin_pdf_pts
@@ -299,36 +344,80 @@ class ExtractedSourcePlanGeometry:
                 room_in_fp_m2 = round(float(r_in.area), 3)
                 wall_room_overlap_in_fp_m2 = round(float(wr_ov.area), 3)
                 net_residual_m2 = round(float(residual.area), 3)
+                res_parts = list(residual.geoms) if hasattr(residual, "geoms") else ([residual] if not residual.is_empty else [])
+                res_parts.sort(key=lambda g: -float(g.area))
+                for part in res_parts[:5]:
+                    if float(part.area) < 0.05:
+                        continue
+                    bx0, by0, bx1, by1 = part.bounds
+                    residual_top_components.append(
+                        {
+                            "areaM2": round(float(part.area), 3),
+                            "widthM": round(float(bx1 - bx0), 3),
+                            "heightM": round(float(by1 - by0), 3),
+                        }
+                    )
 
         raw_internal_sum = sum(r.area_m2 for r in internal_rooms)
+        flat_proj_m2 = sum(r.area_m2 for r in flat_rooms)
+        raked_proj_m2 = sum(r.area_m2 for r in raked_rooms)
+        pitch = self.vertical_evidence.roof_pitch_deg
+        raked_actual_m2 = (
+            round(raked_proj_m2 / math.cos(math.radians(pitch)), 3)
+            if (raked_proj_m2 > 0.0 and pitch is not None and 0.0 < pitch < 75.0)
+            else None
+        )
         return {
             "source_sha256": self.source_sha256,
+            "level_id": self.level_id,
+            "storey_label": self.storey_label,
             "page_index": self.page_index,
             "scale_ratio": self.scale_ratio,
+            "scale_authority": self.scale_authority,
             "footprint_extent_m": [round(self.footprint_extent_m[0], 3), round(self.footprint_extent_m[1], 3)],
             "wall_count": len(self.walls),
             "walls_by_role": by_role,
             "opening_count": len(self.openings),
             "openings_by_family": by_family,
+            "opening_census": {
+                "total": len(self.openings),
+                "by_kind": by_kind,
+                "by_family": by_family,
+                "topology_only_count": topo_only_count,
+                "physical_authenticated_count": phys_auth_count,
+            },
             "room_count": len(self.rooms),
             "internal_room_count": len(internal_rooms),
             "internal_room_area_m2": round(raw_internal_sum, 3),
+            "internal_room_outer_area_m2": round(outer_area_sum, 3),
+            "internal_room_holes_area_m2": round(holes_area_sum, 3),
             "internal_room_polygon_area_m2": round(poly_area_sum, 3),
             "simplification_delta_m2": round(poly_area_sum - raw_internal_sum, 3),
             "internal_room_union_m2": round(room_union_m2, 3),
             "room_overlap_m2": round(room_overlap_m2, 3),
+            "common_footprint_summary": {
+                "outer_polygon_area_m2": round(outer_area_sum, 3),
+                "interior_holes_area_m2": round(holes_area_sum, 3),
+                "net_projected_area_m2": round(poly_area_sum, 3),
+                "flat_ceiling_projected_area_m2": round(flat_proj_m2, 3),
+                "raked_ceiling_projected_area_m2": round(raked_proj_m2, 3),
+                "raked_ceiling_actual_surface_area_m2": raked_actual_m2,
+                "roof_pitch_deg": pitch,
+            },
             "wall_union_m2": round(wall_union_m2, 3),
             "gross_footprint_m2": gross_footprint_m2,
             "wall_in_footprint_m2": wall_in_fp_m2,
             "room_in_footprint_m2": room_in_fp_m2,
             "wall_room_overlap_in_footprint_m2": wall_room_overlap_in_fp_m2,
             "net_residual_m2": net_residual_m2,
+            "residual_top_components_m2": residual_top_components,
             "raked_room_count": len(raked_rooms),
-            "raked_room_projected_area_m2": round(sum(r.area_m2 for r in raked_rooms), 3),
+            "raked_room_projected_area_m2": round(raked_proj_m2, 3),
             "exterior_covered_count": len(ext_covered),
             "exterior_covered_area_m2": round(sum(r.area_m2 for r in ext_covered), 3),
             "exterior_uncovered_count": len(ext_uncovered),
             "exterior_uncovered_area_m2": round(sum(r.area_m2 for r in ext_uncovered), 3),
+            "stair_void_count": len(self.stair_voids),
             "total_room_area_m2": round(sum(r.area_m2 for r in self.rooms), 3),
             "total_floor_triangles": sum(len(r.triangles_m) for r in self.rooms),
             "rejected_room_count": len(self.rejected_rooms),
@@ -656,16 +745,17 @@ def consolidate_wall_segments(
     return tuple(out)
 
 
-def _detect_printed_scale_ratio(
+def _detect_printed_scale_ratio_with_authority(
     page: fitz.Page,
     *,
     source_sha256: str = "",
     page_index: int = 0,
     ocr_callable: Any = None,
-) -> float:
-    """Read printed architectural drawing scale, ignoring shower/drainage fall slopes (e.g. MAX 1:80 FALL).
+) -> tuple[float, str]:
+    """Read printed architectural drawing scale and return ``(ratio, scale_authority)``.
 
-    For outlined-text vector PDFs (no native text in the drawing body), reuses
+    Ignores shower/drainage fall slopes (e.g. ``MAX 1:80 FALL``). For
+    outlined-text vector PDFs (no native text in the drawing body), reuses
     ``pb_source_vector_outlined_text_ocr_shadow`` on bounded title-block clips
     when an OCR backend is available, and fails closed with
     ``source_plan_outlined_text_scale_unauthenticated`` otherwise (never
@@ -688,7 +778,7 @@ def _detect_printed_scale_ratio(
     text = page.get_text("text")
     parsed = _parse_scale_from_text(text)
     if parsed is not None:
-        return parsed
+        return parsed, "printed_text"
 
     # Check if this is an outlined-text CAD sheet (reusing repo outlined-text shadow module).
     from pb_source_vector_outlined_text_ocr_shadow import (
@@ -720,10 +810,26 @@ def _detect_printed_scale_ratio(
                     joined = " ".join(t.normalized_text for t in ocr_res.agreed_tokens)
                     ocr_scale = _parse_scale_from_text(joined)
                     if ocr_scale is not None:
-                        return ocr_scale
+                        return ocr_scale, "outlined_ocr_agreed"
         raise ValueError("source_plan_outlined_text_scale_unauthenticated")
 
     raise ValueError("source_plan_printed_scale_ratio_not_found")
+
+
+def _detect_printed_scale_ratio(
+    page: fitz.Page,
+    *,
+    source_sha256: str = "",
+    page_index: int = 0,
+    ocr_callable: Any = None,
+) -> float:
+    ratio, _auth = _detect_printed_scale_ratio_with_authority(
+        page,
+        source_sha256=source_sha256,
+        page_index=page_index,
+        ocr_callable=ocr_callable,
+    )
+    return ratio
 
 
 def _extract_raster_underlay_walls_and_rooms(
@@ -1322,6 +1428,8 @@ def _classify_uncovered_courtyards_from_roof_plan(
     origin_pdf_pts: tuple[float, float],
     m_per_pt: float,
     rooms: Sequence[SourceRoomPolygon],
+    doc: fitz.Document | None = None,
+    page_texts: Mapping[int, str] | None = None,
 ) -> tuple[SourceRoomPolygon, ...]:
     """Reclassify open-sky / pergola-awning courtyards using an explicit same-scale Roof Plan sheet.
 
@@ -1339,15 +1447,17 @@ def _classify_uncovered_courtyards_from_roof_plan(
     ox, oy = origin_pdf_pts
     roof_h: list[Any] = []
     roof_v: list[Any] = []
-    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-        fp_rect = doc[floor_page_index].rect
+    own_doc = doc is None
+    active_doc = fitz.open(stream=pdf_bytes, filetype="pdf") if own_doc else doc
+    try:
+        fp_rect = active_doc[floor_page_index].rect
         roof_page = None
-        for idx, p in enumerate(doc):
+        for idx, p in enumerate(active_doc):
             if idx == floor_page_index:
                 continue
             if abs(p.rect.width - fp_rect.width) > 5.0 or abs(p.rect.height - fp_rect.height) > 5.0:
                 continue
-            txt = p.get_text("text")
+            txt = page_texts[idx] if (page_texts is not None and idx in page_texts) else p.get_text("text")
             if not re.search(r"\bROOF\s+PLAN\b", txt, re.IGNORECASE):
                 continue
             try:
@@ -1367,6 +1477,9 @@ def _classify_uncovered_courtyards_from_roof_plan(
                         roof_h.append(_LineString([((a.x - ox) * m_per_pt, (a.y - oy) * m_per_pt), ((b.x - ox) * m_per_pt, (b.y - oy) * m_per_pt)]))
                     elif abs(a.x - b.x) < 0.5 and abs(b.y - a.y) * m_per_pt >= 0.5:
                         roof_v.append(_LineString([((a.x - ox) * m_per_pt, (a.y - oy) * m_per_pt), ((b.x - ox) * m_per_pt, (b.y - oy) * m_per_pt)]))
+    finally:
+        if own_doc:
+            active_doc.close()
 
     if len(roof_h) + len(roof_v) < 30:
         return tuple(rooms)
@@ -1435,7 +1548,12 @@ def _parse_datum_metres(token: str) -> float:
     return val / 1000.0 if val >= 500.0 else val
 
 
-def extract_documented_vertical_evidence(pdf_bytes: bytes) -> DocumentedVerticalEvidence:
+def extract_documented_vertical_evidence(
+    pdf_bytes: bytes,
+    *,
+    doc: fitz.Document | None = None,
+    page_texts: Mapping[int, str] | None = None,
+) -> DocumentedVerticalEvidence:
     """Extract documented ceiling height, top plate, door head, roof pitch, and slab thickness.
 
     Scans all pages of the original PDF for:
@@ -1455,13 +1573,15 @@ def extract_documented_vertical_evidence(pdf_bytes: bytes) -> DocumentedVertical
     elev_degree_candidates: list[tuple[float, str]] = []
     slab_candidates: list[tuple[int, str]] = []
 
-    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-        for pi, page in enumerate(doc):
-            text = page.get_text("text")
+    own_doc = doc is None
+    active_doc = fitz.open(stream=pdf_bytes, filetype="pdf") if own_doc else doc
+    try:
+        for pi, page in enumerate(active_doc):
+            text = page_texts[pi] if (page_texts is not None and pi in page_texts) else page.get_text("text")
             if not text:
                 continue
 
-            # 1a. Inline elevation datum pairs on the same page (e.g. FSL 68560, TP 71150 -> 2.590 m).
+            # 1a. Inline elevation datum pairs on the same page (e.g. FSL 10000, TP 12590 -> 2.590 m).
             fsls: set[float] = set()
             fcls: set[float] = set()
             tps: set[float] = set()
@@ -1582,6 +1702,9 @@ def extract_documented_vertical_evidence(pdf_bytes: bytes) -> DocumentedVertical
                 mm = int(g1 or g2)
                 if 50 <= mm <= 600:
                     slab_candidates.append((mm, f"p{pi + 1}:slab={mm}mm"))
+    finally:
+        if own_doc:
+            active_doc.close()
 
     ceil_h: float | None = None
     ceil_auth = "unknown_height"
@@ -1607,7 +1730,7 @@ def extract_documented_vertical_evidence(pdf_bytes: bytes) -> DocumentedVertical
             tp_h = round(sum(tp_vals) / len(tp_vals), 4)
             tp_wit = "; ".join(dict.fromkeys(c[1] for c in top_plate_candidates))[:200]
 
-    # Precedence (owner #1083): explicit FCL/CLG clear ceiling height takes precedence;
+    # Precedence: explicit FCL/CLG clear ceiling height takes precedence;
     # when absent, TP-FSL establishes documented nominal standard wall/flat ceiling height
     # ("tp_fsl_nominal") strictly distinct from exact clear ceiling height (no blind 10mm deduction).
     nom_ceil_h: float | None = None
@@ -1669,75 +1792,330 @@ def extract_documented_vertical_evidence(pdf_bytes: bytes) -> DocumentedVertical
     )
 
 
-def discover_floor_plan_page_index(pdf_path: str | Path) -> int:
-    """Auto-select the primary architectural floor-plan page (zero hardcoded page numbers).
+_STOREY_TITLE_RE = re.compile(
+    r"\b(BASEMENT|LOWER\s+GROUND|GROUND\s+FLOOR|MAIN\s+FLOOR|LOWER\s+FLOOR|FIRST\s+FLOOR|"
+    r"SECOND\s+FLOOR|THIRD\s+FLOOR|UPPER\s+FLOOR|MEZZANINE|LEVEL\s*\d+|FLOOR\s+PLAN)\b",
+    re.IGNORECASE,
+)
+_STAIR_VOID_TOKEN_RE = re.compile(r"\b(?:STAIR(?:S|WELL)?|VOID|OPEN\s+BELOW|OPEN\s+TO\s+BELOW)\b", re.IGNORECASE)
 
-    Pass 1 scores pages with native embedded room labels / floor-plan titles.
-    Pass 2 (only when Pass 1 finds no native-text floor plan) scores
-    outlined-text CAD sheets (detected via ``detect_outlined_text_drawing_body``)
-    by orthogonal dark-filled architectural wall-band geometry.
+
+def _extract_wall_cluster_signature(page: fitz.Page) -> tuple[float, float, Any | None]:
+    """Compute a 72-DPI thick-dark-wall balance score and normalized 64x64 building silhouette.
+
+    Excludes sheet titleblocks and full-height sidebar dividers (e.g. electrical legends)
+    so duplicate electrical/slab overlay sheets sharing an identical building wall layout
+    match their architectural floor plan with high IoU (> 0.72), while distinct upper
+    storeys stay cleanly separated.
     """
-    best_idx = -1
-    best_score = -1.0
-    outlined_candidates: list[tuple[float, int]] = []
+    import cv2
+    import numpy as np
+
+    pix = page.get_pixmap(dpi=72, colorspace=fitz.csGRAY)
+    img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+    body = img[int(pix.height * 0.05) : int(pix.height * 0.82), int(pix.width * 0.05) : int(pix.width * 0.88)]
+    if body.size == 0:
+        return 0.0, 0.0, None
+    dark = (body < 90).astype(np.uint8) * 255
+    h_mask = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (18, 2)))
+    v_mask = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (2, 18)))
+    thick_h = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (18, 14)))
+    thick_v = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (14, 18)))
+    h_wall = cv2.subtract(h_mask, thick_h)
+    v_wall = cv2.subtract(v_mask, thick_v)
+    hp = int(np.count_nonzero(h_wall))
+    vp = int(np.count_nonzero(v_wall))
+    if hp < 400 or vp < 400:
+        return 0.0, 0.0, None
+    balance = min(hp, vp) / max(1.0, float(max(hp, vp)))
+    geom_score = (hp + vp) * balance
+
+    wm = cv2.bitwise_or(h_wall, v_wall)
+    n_cc, lbl, stats, _ = cv2.connectedComponentsWithStats(wm, connectivity=8)
+    clean_wm = np.zeros_like(wm)
+    for k in range(1, n_cc):
+        if stats[k, cv2.CC_STAT_HEIGHT] > body.shape[0] * 0.65 or stats[k, cv2.CC_STAT_WIDTH] > body.shape[1] * 0.80:
+            continue
+        clean_wm[lbl == k] = 255
+    dil = cv2.dilate(clean_wm, np.ones((25, 25), np.uint8))
+    n2, l2, _s2, _ = cv2.connectedComponentsWithStats(dil, connectivity=8)
+    if n2 > 1:
+        best = max(range(1, n2), key=lambda k: int(np.count_nonzero(clean_wm[l2 == k])))
+        clean_wm = np.where(l2 == best, clean_wm, 0).astype(np.uint8)
+    ys, xs = np.nonzero(clean_wm)
+    if ys.size == 0 or xs.size == 0:
+        return geom_score, 0.0, None
+    crop = clean_wm[int(ys.min()) : int(ys.max()) + 1, int(xs.min()) : int(xs.max()) + 1]
+    aspect = float(crop.shape[1]) / max(1.0, float(crop.shape[0]))
+    norm = cv2.dilate(cv2.resize(crop, (64, 64), interpolation=cv2.INTER_AREA), np.ones((3, 3), np.uint8)) > 20
+    return geom_score, aspect, norm
+
+
+def _silhouette_is_duplicate(
+    aspect: float,
+    norm: Any | None,
+    accepted: Sequence[tuple[float, Any]],
+    *,
+    iou_threshold: float = 0.72,
+    max_aspect_diff: float = 0.15,
+) -> bool:
+    if norm is None or not accepted:
+        return False
+    import numpy as np
+
+    for prev_ar, prev_norm in accepted:
+        if prev_norm is None:
+            continue
+        if abs(aspect - prev_ar) > max_aspect_diff:
+            continue
+        inter = int(np.count_nonzero(norm & prev_norm))
+        union = int(np.count_nonzero(norm | prev_norm))
+        if union > 0 and (inter / union) >= iou_threshold:
+            return True
+    return False
+
+
+def classify_pdf_sheets(
+    pdf_path: str | Path,
+    *,
+    doc: fitz.Document | None = None,
+    page_texts: Mapping[int, str] | None = None,
+) -> tuple[ClassifiedSheetInfo, ...]:
+    """Classify every page of an architectural PDF (floor/roof/elevation/section/RCP/structural/electrical)."""
     from pb_source_vector_outlined_text_ocr_shadow import (
         detect_outlined_text_drawing_body,
     )
 
-    with fitz.open(pdf_path) as doc:
-        for i, page in enumerate(doc):
-            text = page.get_text("text")
-            upper_words = set(re.findall(r"[A-Z]+", text.upper()))
+    out: list[ClassifiedSheetInfo] = []
+    own_doc = doc is None
+    active_doc = fitz.open(pdf_path) if own_doc else doc
+    try:
+        for i, page in enumerate(active_doc):
+            text = page_texts[i] if (page_texts is not None and i in page_texts) else page.get_text("text")
+            upper_text = text.upper()
+            scales = [float(m) for m in _SCALE_RATIO_RE.findall(text)]
+            has_plan_scale = any(50.0 <= s <= 125.0 for s in scales)
+            upper_words = set(re.findall(r"[A-Z]+", upper_text))
             room_hits = len(upper_words & _FLOOR_PLAN_ROOM_TOKENS)
             has_fp_title = bool(_FLOOR_PLAN_TITLE_RE.search(text)) and not bool(
                 _NON_FLOOR_PLAN_TITLE_RE.search(text)
             )
+            storey_match = _STOREY_TITLE_RE.search(text)
+            storey_lbl = re.sub(r"\s+", " ", storey_match.group(1).upper()).strip() if storey_match else ""
+
+            if re.search(r"\b(?:REFLECTED\s+CEILING|RCP)\b", upper_text):
+                kind = "rcp"
+            elif re.search(r"\bELECTRICAL\b", upper_text):
+                kind = "electrical"
+            elif re.search(r"\bROOF\s+PLAN\b", upper_text):
+                kind = "roof_plan"
+            elif re.search(r"\b(?:SLAB|FOOTING|FRAMING|BRACING|STRUCTURAL|ENGINEERING)\s+PLAN\b", upper_text):
+                kind = "structural"
+            elif re.search(r"\bSITE\s+PLAN\b", upper_text):
+                kind = "site_plan"
+            elif has_fp_title or room_hits >= 3:
+                kind = "floor_plan"
+            elif re.search(r"\bSECTION\b", upper_text) and re.search(r"\bELEVATION\b", upper_text):
+                kind = "section"
+            elif re.search(r"\bELEVATION(?:S)?\b", upper_text):
+                kind = "elevation"
+            elif re.search(r"\bSECTION(?:S)?\b", upper_text):
+                kind = "section"
+            elif re.search(r"\b(?:SCHEDULE|SPECIFICATION|GENERAL\s+NOTES|LEGEND)\b", upper_text):
+                kind = "schedule_or_notes"
+            else:
+                kind = "other"
+
+            assessment = detect_outlined_text_drawing_body(page, page_index=i)
+            wall_score = 0.0
+            if assessment.outlined_text_suspected:
+                wall_score, _ar, _norm = _extract_wall_cluster_signature(page)
+                if wall_score >= 1000.0 and kind == "other":
+                    kind = "floor_plan"
+
+            out.append(
+                ClassifiedSheetInfo(
+                    page_index=i,
+                    sheet_kind=kind,
+                    storey_label=storey_lbl,
+                    is_outlined_text=assessment.outlined_text_suspected,
+                    has_floor_plan_scale=has_plan_scale,
+                    wall_plan_score=round(wall_score, 1),
+                )
+            )
+    finally:
+        if own_doc:
+            active_doc.close()
+    return tuple(out)
+
+
+def discover_all_floor_plan_pages(
+    pdf_path: str | Path,
+    *,
+    doc: fitz.Document | None = None,
+    page_texts: Mapping[int, str] | None = None,
+) -> tuple[DiscoveredFloorPlanPage, ...]:
+    """Discover EVERY distinct architectural building-level floor plan in a PDF (zero hardcoded pages).
+
+    - Pass 1 discovers native-text floor-plan sheets (Ground, First, Second, Lower, Upper, etc.)
+      and deduplicates duplicate electrical/slab overlays via title exclusion + silhouette check.
+    - Pass 2 (only when Pass 1 finds no native-text floor plans) discovers outlined-text CAD
+      floor-plan storeys via 72-DPI orthogonal dark-wall morphology and deduplicates identical
+      wall-footprint electrical/slab overlays (building-cluster IoU >= 0.72).
+    """
+    from pb_source_vector_outlined_text_ocr_shadow import (
+        detect_outlined_text_drawing_body,
+    )
+
+    native_candidates: list[tuple[float, int, str]] = []
+    outlined_candidates: list[tuple[float, int, float, Any]] = []
+
+    own_doc = doc is None
+    active_doc = fitz.open(pdf_path) if own_doc else doc
+    try:
+        for i, page in enumerate(active_doc):
+            text = page_texts[i] if (page_texts is not None and i in page_texts) else page.get_text("text")
+            upper_words = set(re.findall(r"[A-Z]+", text.upper()))
+            room_hits = len(upper_words & _FLOOR_PLAN_ROOM_TOKENS)
+            is_non_fp = bool(_NON_FLOOR_PLAN_TITLE_RE.search(text))
+            has_fp_title = bool(_FLOOR_PLAN_TITLE_RE.search(text)) and not is_non_fp
             scales = [float(m) for m in _SCALE_RATIO_RE.findall(text)]
             has_plan_scale = any(50.0 <= s <= 125.0 for s in scales)
             drawings = page.get_drawings()
             drawing_count = sum(len(d.get("items") or ()) for d in drawings)
             has_raster = len(page.get_images()) > 0
-            if (room_hits >= 3 or has_fp_title) and (drawing_count >= 20 or has_raster):
+            if (room_hits >= 3 or has_fp_title) and not is_non_fp and (drawing_count >= 20 or has_raster):
                 score = (
                     room_hits * 10.0
                     + (35.0 if has_fp_title else 0.0)
                     + (20.0 if has_plan_scale else 0.0)
                     + min(drawing_count, 20000) / 1000.0
                 )
-                if score > best_score:
-                    best_score = score
-                    best_idx = i
+                sm = _STOREY_TITLE_RE.search(text)
+                lbl = re.sub(r"\s+", " ", sm.group(1).upper()).strip() if sm else f"LEVEL {len(native_candidates) + 1}"
+                native_candidates.append((score, i, lbl))
                 continue
 
-            # Track outlined-text CAD candidates in case the entire PDF has outlined text.
             assessment = detect_outlined_text_drawing_body(page, page_index=i)
             if assessment.outlined_text_suspected:
-                import cv2
-                import numpy as np
+                geom_score, ar, norm = _extract_wall_cluster_signature(page)
+                if geom_score > 0.0:
+                    outlined_candidates.append((geom_score, i, ar, norm))
 
-                pix = page.get_pixmap(dpi=72, colorspace=fitz.csGRAY)
-                img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
-                body = img[: int(pix.height * 0.82), : int(pix.width * 0.88)]
-                dark = (body < 90).astype(np.uint8) * 255
-                h_mask = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (18, 2)))
-                v_mask = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (2, 18)))
-                thick_h = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (18, 14)))
-                thick_v = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (14, 18)))
-                hp = int(np.count_nonzero(cv2.subtract(h_mask, thick_h)))
-                vp = int(np.count_nonzero(cv2.subtract(v_mask, thick_v)))
-                if hp >= 400 and vp >= 400:
-                    balance = min(hp, vp) / max(1.0, float(max(hp, vp)))
-                    geom_score = (hp + vp) * balance
-                    outlined_candidates.append((geom_score, i))
-    if best_idx >= 0:
-        return best_idx
-    if outlined_candidates:
-        max_score = max(s for s, _ in outlined_candidates)
-        # Among top-tier architectural floor plans (e.g. Ground vs First vs Electrical
-        # sharing the same structural wall layout), prefer the earliest sheet (Ground Floor).
-        top_tier = [idx for s, idx in outlined_candidates if s >= 0.65 * max_score]
-        return min(top_tier)
+        if native_candidates:
+            max_s = max(c[0] for c in native_candidates)
+            # Retain strong architectural floor-plan pages (>= 55% of best score) in page order,
+            # keeping the highest-scoring page per distinct storey label.
+            selected_native: list[tuple[int, str, float]] = []
+            seen_labels: dict[str, tuple[int, float]] = {}
+            for score, p_idx, lbl in sorted(native_candidates, key=lambda c: (-c[0], c[1])):
+                if score < max(45.0, 0.55 * max_s):
+                    continue
+                if lbl in seen_labels:
+                    continue
+                seen_labels[lbl] = (p_idx, score)
+                selected_native.append((p_idx, lbl, score))
+            if not selected_native:
+                best = max(native_candidates, key=lambda c: (c[0], -c[1]))
+                selected_native = [(best[1], best[2], best[0])]
+            selected_native.sort(key=lambda item: item[0])
+            return tuple(
+                DiscoveredFloorPlanPage(
+                    page_index=p_idx,
+                    storey_index=s_idx,
+                    level_id=f"level-{s_idx + 1}",
+                    storey_label=lbl,
+                    is_outlined_text=False,
+                    wall_plan_score=round(sc, 1),
+                )
+                for s_idx, (p_idx, lbl, sc) in enumerate(selected_native)
+            )
+
+        if outlined_candidates:
+            max_score = max(c[0] for c in outlined_candidates)
+            top_tier = [c for c in outlined_candidates if c[0] >= 0.55 * max_score]
+            top_tier.sort(key=lambda c: c[1])  # chronological sheet order (Ground -> First -> ...)
+            accepted_sigs: list[tuple[float, Any]] = []
+            distinct: list[DiscoveredFloorPlanPage] = []
+            for score, p_idx, ar, norm in top_tier:
+                if _silhouette_is_duplicate(ar, norm, accepted_sigs):
+                    continue
+                accepted_sigs.append((ar, norm))
+                s_idx = len(distinct)
+                distinct.append(
+                    DiscoveredFloorPlanPage(
+                        page_index=p_idx,
+                        storey_index=s_idx,
+                        level_id=f"level-{s_idx + 1}",
+                        storey_label=f"STOREY {s_idx + 1}",
+                        is_outlined_text=True,
+                        wall_plan_score=round(score, 1),
+                    )
+                )
+            if distinct:
+                return tuple(distinct)
+    finally:
+        if own_doc:
+            active_doc.close()
+
     raise ValueError("source_plan_no_floor_plan_page_discovered")
+
+
+def discover_floor_plan_page_index(
+    pdf_path: str | Path,
+    *,
+    doc: fitz.Document | None = None,
+    page_texts: Mapping[int, str] | None = None,
+) -> int:
+    """Auto-select the primary architectural floor-plan page (zero hardcoded page numbers)."""
+    pages = discover_all_floor_plan_pages(pdf_path, doc=doc, page_texts=page_texts)
+    return pages[0].page_index
+
+
+def _detect_stair_void_zones(
+    raw_words: Sequence[Sequence[Any]],
+    rooms: Sequence[SourceRoomPolygon],
+    *,
+    origin_pdf_pts: tuple[float, float],
+    m_per_pt: float,
+) -> tuple[dict[str, Any], ...]:
+    """Identify documented stair/void annotations on a floor plan without fabricating geometry."""
+    ox, oy = origin_pdf_pts
+    zones: list[dict[str, Any]] = []
+    seen_rooms: set[str] = set()
+    for r in rooms:
+        if r.space_class == "internal" and _STAIR_VOID_TOKEN_RE.search(r.label or ""):
+            seen_rooms.add(r.room_id)
+            zones.append(
+                {
+                    "kind": "void" if "VOID" in (r.label or "").upper() else "stair",
+                    "roomId": r.room_id,
+                    "label": r.label,
+                    "areaM2": r.area_m2,
+                    "bboxM": [round(v, 3) for v in r.bbox_m],
+                }
+            )
+    for w in raw_words:
+        txt = str(w[4]).strip()
+        if not _STAIR_VOID_TOKEN_RE.search(txt):
+            continue
+        cx = round((0.5 * (float(w[0]) + float(w[2])) - ox) * m_per_pt, 3)
+        cy = round((0.5 * (float(w[1]) + float(w[3])) - oy) * m_per_pt, 3)
+        if any(
+            abs(float(z["bboxM"][0]) - cx) <= 2.5 and abs(float(z["bboxM"][1]) - cy) <= 2.5
+            for z in zones
+        ):
+            continue
+        zones.append(
+            {
+                "kind": "void" if "VOID" in txt.upper() else "stair",
+                "roomId": None,
+                "label": txt.upper(),
+                "areaM2": None,
+                "bboxM": [cx, cy, cx, cy],
+            }
+        )
+    return tuple(zones)
 
 
 def bridge_opening_wall_gaps(
@@ -2026,32 +2404,97 @@ def extract_source_plan_geometry(
     page_index: int | None = None,
     scale_ratio: float | None = None,
     ocr_callable: Any = None,
+    level_id: str = "level-1",
+    storey_label: str = "",
+    _shared_doc: fitz.Document | None = None,
+    _shared_pdf_bytes: bytes | None = None,
+    _shared_sha256: str | None = None,
+    _shared_page_texts: Mapping[int, str] | None = None,
+    _shared_vertical: DocumentedVerticalEvidence | None = None,
 ) -> ExtractedSourcePlanGeometry:
     """Extract consolidated exterior/party/internal walls, openings, and closed room polygons."""
     path = Path(pdf_path)
-    pdf_bytes = path.read_bytes()
-    sha256 = hashlib.sha256(pdf_bytes).hexdigest()
-    resolved_page_index = discover_floor_plan_page_index(path) if page_index is None else int(page_index)
-    vertical = extract_documented_vertical_evidence(pdf_bytes)
-
-    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-        if resolved_page_index < 0 or resolved_page_index >= len(doc):
-            raise ValueError(f"invalid_page_index:{resolved_page_index}")
-        page = doc[resolved_page_index]
-        resolved_ratio = (
-            float(scale_ratio)
-            if scale_ratio is not None
-            else _detect_printed_scale_ratio(
-                page,
-                source_sha256=sha256,
-                page_index=resolved_page_index,
-                ocr_callable=ocr_callable,
-            )
+    pdf_bytes = _shared_pdf_bytes if _shared_pdf_bytes is not None else path.read_bytes()
+    sha256 = _shared_sha256 if _shared_sha256 is not None else hashlib.sha256(pdf_bytes).hexdigest()
+    if _shared_doc is not None:
+        return _extract_source_plan_geometry_with_doc(
+            path,
+            doc=_shared_doc,
+            pdf_bytes=pdf_bytes,
+            sha256=sha256,
+            page_index=page_index,
+            scale_ratio=scale_ratio,
+            ocr_callable=ocr_callable,
+            level_id=level_id,
+            storey_label=storey_label,
+            shared_page_texts=_shared_page_texts,
+            shared_vertical=_shared_vertical,
         )
-        m_per_pt = (25.4 / 72.0) * resolved_ratio / 1000.0
-        drawings = page.get_drawings()
-        raw_words = page.get_text("words")
-        has_raster_images = len(page.get_images()) > 0
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        return _extract_source_plan_geometry_with_doc(
+            path,
+            doc=doc,
+            pdf_bytes=pdf_bytes,
+            sha256=sha256,
+            page_index=page_index,
+            scale_ratio=scale_ratio,
+            ocr_callable=ocr_callable,
+            level_id=level_id,
+            storey_label=storey_label,
+            shared_page_texts=_shared_page_texts,
+            shared_vertical=_shared_vertical,
+        )
+
+
+def _extract_source_plan_geometry_with_doc(
+    path: Path,
+    *,
+    doc: fitz.Document,
+    pdf_bytes: bytes,
+    sha256: str,
+    page_index: int | None,
+    scale_ratio: float | None,
+    ocr_callable: Any,
+    level_id: str,
+    storey_label: str,
+    shared_page_texts: Mapping[int, str] | None,
+    shared_vertical: DocumentedVerticalEvidence | None,
+) -> ExtractedSourcePlanGeometry:
+    page_texts = (
+        shared_page_texts
+        if shared_page_texts is not None
+        else {idx: p.get_text("text") for idx, p in enumerate(doc)}
+    )
+    if page_index is None:
+        discovered = discover_all_floor_plan_pages(path, doc=doc, page_texts=page_texts)
+        resolved_page_index = discovered[0].page_index
+        if not storey_label:
+            storey_label = discovered[0].storey_label
+    else:
+        resolved_page_index = int(page_index)
+    vertical = (
+        shared_vertical
+        if shared_vertical is not None
+        else extract_documented_vertical_evidence(pdf_bytes, doc=doc, page_texts=page_texts)
+    )
+
+    if resolved_page_index < 0 or resolved_page_index >= len(doc):
+        raise ValueError(f"invalid_page_index:{resolved_page_index}")
+    page = doc[resolved_page_index]
+    if scale_ratio is not None:
+        resolved_ratio = float(scale_ratio)
+        scale_authority = "user_confirmed_override"
+    else:
+        resolved_ratio, scale_authority = _detect_printed_scale_ratio_with_authority(
+            page,
+            source_sha256=sha256,
+            page_index=resolved_page_index,
+            ocr_callable=ocr_callable,
+        )
+    m_per_pt = (25.4 / 72.0) * resolved_ratio / 1000.0
+    drawings = page.get_drawings()
+    raw_words = page.get_text("words")
+    has_raster_images = len(page.get_images()) > 0
 
     # 1. Run canonical trace preview for outer perimeter, party wall, and exterior/internal openings.
     trace, _ = source_native_trace_preview(path, page_index=resolved_page_index)
@@ -2064,12 +2507,11 @@ def extract_source_plan_geometry(
         has_raster_images and not (trace.get("external_wall_path_points") or []) and len(drawings) < 20
     )
     if is_raster_plan:
-        with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-            origin_pts, extent_m, raster_walls, raster_openings, raster_rooms, raster_rejected = (
-                _extract_raster_underlay_walls_and_rooms(
-                    doc[resolved_page_index], raw_words, m_per_pt=m_per_pt
-                )
+        origin_pts, extent_m, raster_walls, raster_openings, raster_rooms, raster_rejected = (
+            _extract_raster_underlay_walls_and_rooms(
+                page, raw_words, m_per_pt=m_per_pt
             )
+        )
         if raster_walls:
             consolidated_raster = bridge_opening_wall_gaps(
                 consolidate_wall_segments(raster_walls), raster_openings
@@ -2096,6 +2538,11 @@ def extract_source_plan_geometry(
                 origin_pdf_pts=origin_pts,
                 m_per_pt=m_per_pt,
                 rooms=raster_rooms,
+                doc=doc,
+                page_texts=page_texts,
+            )
+            stair_voids = _detect_stair_void_zones(
+                raw_words, classified_raster_rooms, origin_pdf_pts=origin_pts, m_per_pt=m_per_pt
             )
             return ExtractedSourcePlanGeometry(
                 source_sha256=sha256,
@@ -2111,6 +2558,10 @@ def extract_source_plan_geometry(
                 rejected_rooms=tuple(raster_rejected),
                 vertical_evidence=vertical,
                 trace_summary=trace,
+                scale_authority=scale_authority,
+                level_id=level_id,
+                storey_label=storey_label,
+                stair_voids=stair_voids,
             )
 
     # 2. Build source_words and temporary closure rects for authenticated exterior openings
@@ -2205,12 +2656,11 @@ def extract_source_plan_geometry(
             origin_ys.extend((y0, y1))
     if not origin_xs:
         # Fallback for unlayered hollow double-stroke CAD vector plans (e.g. paired dark wall outlines).
-        with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-            origin_pts, extent_m, stroke_walls, stroke_openings, stroke_rooms, stroke_rejected = (
-                _extract_hollow_stroke_walls_and_rooms(
-                    doc[resolved_page_index], drawings, raw_words, m_per_pt=m_per_pt
-                )
+        origin_pts, extent_m, stroke_walls, stroke_openings, stroke_rooms, stroke_rejected = (
+            _extract_hollow_stroke_walls_and_rooms(
+                page, drawings, raw_words, m_per_pt=m_per_pt
             )
+        )
         if stroke_walls:
             consolidated_stroke = bridge_opening_wall_gaps(
                 consolidate_wall_segments(stroke_walls), stroke_openings
@@ -2237,6 +2687,11 @@ def extract_source_plan_geometry(
                 origin_pdf_pts=origin_pts,
                 m_per_pt=m_per_pt,
                 rooms=stroke_rooms,
+                doc=doc,
+                page_texts=page_texts,
+            )
+            stair_voids = _detect_stair_void_zones(
+                raw_words, classified_stroke_rooms, origin_pdf_pts=origin_pts, m_per_pt=m_per_pt
             )
             return ExtractedSourcePlanGeometry(
                 source_sha256=sha256,
@@ -2252,6 +2707,10 @@ def extract_source_plan_geometry(
                 rejected_rooms=tuple(stroke_rejected),
                 vertical_evidence=vertical,
                 trace_summary=trace,
+                scale_authority=scale_authority,
+                level_id=level_id,
+                storey_label=storey_label,
+                stair_voids=stair_voids,
             )
         raise ValueError("source_plan_no_traced_wall_geometry")
 
@@ -2611,6 +3070,12 @@ def extract_source_plan_geometry(
             )
             continue
 
+        canonical_poly = ShapelyPolygon(poly_m, [list(h) for h in holes_m if len(h) >= 3]).buffer(0)
+        canonical_area_m2 = (
+            float(canonical_poly.area)
+            if (not canonical_poly.is_empty and canonical_poly.area > 0)
+            else area_m2
+        )
         xs = [p[0] for p in poly_m]
         ys = [p[1] for p in poly_m]
         bbox_m = (min(xs), min(ys), max(xs), max(ys))
@@ -2634,7 +3099,7 @@ def extract_source_plan_geometry(
             SourceRoomPolygon(
                 room_id=f"room-{r_idx:03d}",
                 polygon_m=poly_m,
-                area_m2=round(area_m2, 4),
+                area_m2=round(canonical_area_m2, 4),
                 bbox_m=bbox_m,
                 triangles_m=tris,
                 label=" ".join(inside_words[:5]),
@@ -2654,6 +3119,11 @@ def extract_source_plan_geometry(
         origin_pdf_pts=(min_x, min_y),
         m_per_pt=m_per_pt,
         rooms=rooms,
+        doc=doc,
+        page_texts=page_texts,
+    )
+    stair_voids = _detect_stair_void_zones(
+        raw_words, classified_rooms, origin_pdf_pts=(min_x, min_y), m_per_pt=m_per_pt
     )
     return ExtractedSourcePlanGeometry(
         source_sha256=sha256,
@@ -2669,6 +3139,10 @@ def extract_source_plan_geometry(
         rejected_rooms=tuple(rejected_rooms),
         vertical_evidence=vertical,
         trace_summary=trace,
+        scale_authority=scale_authority,
+        level_id=level_id,
+        storey_label=storey_label,
+        stair_voids=stair_voids,
     )
 
 
@@ -3079,11 +3553,15 @@ def build_editable_vr_design_copy(
             "nominalCeilingAuthority": ve.nominal_ceiling_authority,
             "topPlateHeightM": ve.top_plate_height_m,
             "sourceHeightAuthenticated": source_height_authenticated,
+            "scaleAuthority": extracted.scale_authority,
+            "sourceScaleAuthenticated": extracted.scale_authority in ("printed_text", "outlined_ocr_agreed"),
             "verticalEvidence": ve.to_dict(),
             "exteriorCoveredRoomCount": len(exterior_covered_rooms),
             "exteriorCoveredAreaM2": round(sum(r.area_m2 for r in exterior_covered_rooms), 3),
             "exteriorUncoveredRoomCount": len(exterior_uncovered_rooms),
             "exteriorUncoveredAreaM2": round(sum(r.area_m2 for r in exterior_uncovered_rooms), 3),
+            "stairVoidCount": len(extracted.stair_voids),
+            "stairVoids": list(extracted.stair_voids),
             "openingHostingSummary": {
                 "tracedCount": len(extracted.openings),
                 "hostedCount": hosted_count,
@@ -3221,4 +3699,205 @@ def render_source_plan_overlay_png(
         page.insert_text(fitz.Point(16, 19), banner, fontsize=7.0, color=(0.05, 0.05, 0.05))
         pix = page.get_pixmap(dpi=dpi)
         pix.save(str(out))
+    return out
+
+
+@dataclass(frozen=True)
+class ExtractedBuildingSourcePlan:
+    """Complete multi-storey building extracted from an architectural PDF (all discovered levels)."""
+
+    source_sha256: str
+    file_name: str
+    storeys: tuple[ExtractedSourcePlanGeometry, ...]
+    sheet_classifications: tuple[ClassifiedSheetInfo, ...] = ()
+
+    def inventory_summary(self) -> dict[str, Any]:
+        per_level = [s.inventory_summary() for s in self.storeys]
+        return {
+            "source_sha256": self.source_sha256,
+            "file_name": self.file_name,
+            "storey_count": len(self.storeys),
+            "total_internal_room_count": sum(lv["internal_room_count"] for lv in per_level),
+            "total_internal_room_area_m2": round(sum(lv["internal_room_area_m2"] for lv in per_level), 3),
+            "total_wall_count": sum(lv["wall_count"] for lv in per_level),
+            "total_opening_count": sum(lv["opening_count"] for lv in per_level),
+            "total_exterior_covered_area_m2": round(sum(lv["exterior_covered_area_m2"] for lv in per_level), 3),
+            "total_exterior_uncovered_area_m2": round(sum(lv["exterior_uncovered_area_m2"] for lv in per_level), 3),
+            "levels": per_level,
+            "sheet_classifications": [
+                {
+                    "pageIndex": sc.page_index,
+                    "sheetKind": sc.sheet_kind,
+                    "storeyLabel": sc.storey_label,
+                    "isOutlinedText": sc.is_outlined_text,
+                    "hasFloorPlanScale": sc.has_floor_plan_scale,
+                    "wallPlanScore": sc.wall_plan_score,
+                }
+                for sc in self.sheet_classifications
+            ],
+        }
+
+
+def extract_building_source_plan(
+    pdf_path: str | Path,
+    *,
+    scale_ratio: float | None = None,
+    ocr_callable: Any = None,
+) -> ExtractedBuildingSourcePlan:
+    """Extract every distinct architectural building storey in one shared-document pass."""
+    path = Path(pdf_path)
+    pdf_bytes = path.read_bytes()
+    sha256 = hashlib.sha256(pdf_bytes).hexdigest()
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        page_texts = {idx: p.get_text("text") for idx, p in enumerate(doc)}
+        sheets = classify_pdf_sheets(path, doc=doc, page_texts=page_texts)
+        discovered = discover_all_floor_plan_pages(path, doc=doc, page_texts=page_texts)
+        vertical = extract_documented_vertical_evidence(pdf_bytes, doc=doc, page_texts=page_texts)
+        storeys: list[ExtractedSourcePlanGeometry] = []
+        for fp in discovered:
+            storeys.append(
+                extract_source_plan_geometry(
+                    path,
+                    page_index=fp.page_index,
+                    scale_ratio=scale_ratio,
+                    ocr_callable=ocr_callable,
+                    level_id=fp.level_id,
+                    storey_label=fp.storey_label,
+                    _shared_doc=doc,
+                    _shared_pdf_bytes=pdf_bytes,
+                    _shared_sha256=sha256,
+                    _shared_page_texts=page_texts,
+                    _shared_vertical=vertical,
+                )
+            )
+    return ExtractedBuildingSourcePlan(
+        source_sha256=sha256,
+        file_name=path.name,
+        storeys=tuple(storeys),
+        sheet_classifications=sheets,
+    )
+
+
+def export_building_review_scene(
+    building: ExtractedBuildingSourcePlan,
+    *,
+    workspace_id: int = 1,
+    document_id: int = 1,
+    project_id: str = "SOURCE-PLAN-REVIEW",
+    original_pdf_bytes: bytes | None = None,
+) -> dict[str, Any]:
+    """Export one unified immutable read-only VR ``SceneManifest`` covering all storeys."""
+    objects: list[EditableGeometryObject] = []
+    for storey in building.storeys:
+        lvl = storey.level_id
+        for wall in storey.walls:
+            scoped_id = f"{lvl}-{wall.wall_id}"
+            path_ref = ",".join(str(p) for p in wall.native_path_ids[:16])
+            orig_ref = f"source-native-plan:p{storey.page_index + 1}:{lvl}:{wall.role}:{wall.wall_id}"
+            if path_ref:
+                orig_ref += f":paths[{path_ref}]"
+            coords: dict[str, Any] = {
+                "start_pt": [wall.start_m[0], wall.start_m[1]],
+                "end_pt": [wall.end_m[0], wall.end_m[1]],
+                "length": round(wall.length_m, 4),
+                "thickness": wall.thickness_m,
+                "height": wall.height_m,
+                "height_authority": wall.height_authority,
+            }
+            objects.append(
+                EditableGeometryObject(
+                    object_id=scoped_id,
+                    object_type="wall",
+                    level_id=lvl,
+                    source_page=storey.page_index + 1,
+                    source_sheet=f"page-{storey.page_index + 1}",
+                    geometry_ref=scoped_id,
+                    original_geometry_ref=orig_ref,
+                    revision_hash=building.source_sha256[:16],
+                    authority_status="review",
+                    coordinates_or_measurements=coords,
+                )
+            )
+    return export_workspace_review_scene(
+        workspace={"id": workspace_id, "job_no": project_id},
+        document={
+            "id": document_id,
+            "workspace_id": workspace_id,
+            "sha256": building.source_sha256,
+            "mime_type": "application/pdf",
+            "file_name": building.file_name,
+        },
+        objects=objects,
+        correction_count=0,
+        original_pdf_bytes=original_pdf_bytes,
+    )
+
+
+def build_building_editable_vr_design_copy(
+    review_scene: Mapping[str, Any],
+    building: ExtractedBuildingSourcePlan,
+    *,
+    user_confirmed_nominal_wall_height_m: float | None = None,
+    user_confirmed_nominal_ceiling_height_m: float | None = None,
+    inter_storey_floor_thickness_m: float = 0.30,
+) -> dict[str, Any]:
+    """Build one unified multi-storey local editable VR design copy across all discovered levels."""
+    if not building.storeys:
+        raise ValueError("building_has_no_storeys")
+    all_walls: list[dict[str, Any]] = []
+    all_ceilings: list[dict[str, Any]] = []
+    all_slabs: list[dict[str, Any]] = []
+    level_meta: list[dict[str, Any]] = []
+    per_level_hosting: dict[str, Any] = {}
+    base_design: dict[str, Any] | None = None
+    elev_m = 0.0
+    for s_idx, storey in enumerate(building.storeys):
+        lvl_design = build_editable_vr_design_copy(
+            review_scene,
+            storey,
+            user_confirmed_nominal_wall_height_m=user_confirmed_nominal_wall_height_m,
+            user_confirmed_nominal_ceiling_height_m=user_confirmed_nominal_ceiling_height_m,
+            level_id=storey.level_id,
+        )
+        if base_design is None:
+            base_design = lvl_design
+        for w in lvl_design["geometry"]["walls"]:
+            w_copy = dict(w)
+            w_copy["proposalId"] = f"{storey.level_id}-{w['proposalId']}"
+            all_walls.append(w_copy)
+        for c in lvl_design["geometry"]["ceilings"]:
+            c_copy = dict(c)
+            c_copy["proposalId"] = f"{storey.level_id}-{c['proposalId']}"
+            all_ceilings.append(c_copy)
+        for sl in lvl_design["slabs"]:
+            sl_copy = dict(sl)
+            sl_copy["id"] = f"{storey.level_id}-{sl['id']}"
+            sl_copy["topM"] = round(elev_m, 4)
+            all_slabs.append(sl_copy)
+        na = lvl_design["nominalAssumptions"]
+        per_level_hosting[storey.level_id] = na["openingHostingSummary"]
+        level_meta.append(
+            {
+                "levelId": storey.level_id,
+                "storeyIndex": s_idx,
+                "storeyLabel": storey.storey_label,
+                "pageIndex": storey.page_index,
+                "elevationM": round(elev_m, 4),
+                "wallHeightM": na["wallHeightM"],
+                "ceilingHeightM": na["ceilingHeightM"],
+                "scaleRatio": storey.scale_ratio,
+                "scaleAuthority": storey.scale_authority,
+                "stairVoidCount": len(storey.stair_voids),
+            }
+        )
+        elev_m += float(na["wallHeightM"]) + float(inter_storey_floor_thickness_m)
+
+    assert base_design is not None
+    out = dict(base_design)
+    out["geometry"] = {"walls": all_walls, "ceilings": all_ceilings}
+    out["slabs"] = all_slabs
+    out["levels"] = level_meta
+    out["nominalAssumptions"] = dict(base_design["nominalAssumptions"])
+    out["nominalAssumptions"]["storeyCount"] = len(building.storeys)
+    out["nominalAssumptions"]["openingHostingByLevel"] = per_level_hosting
     return out
