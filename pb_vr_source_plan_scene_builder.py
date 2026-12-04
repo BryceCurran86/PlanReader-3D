@@ -59,7 +59,14 @@ _SLOPE_FALL_SCALE_RE = re.compile(
     r"|\b(?:FALL|SLOPE|GRADIENT|MAX|MIN)[ \t]+1[ \t]*:[ \t]*(\d{2,4})\b",
     re.IGNORECASE,
 )
-_ELEV_DATUM_RE = re.compile(r"\b(FSL|FFL|TP|CLG|CEILING|JL|HEAD)\s*[:=@]?\s*(\d{4,6}|\d{2,3}\.\d{2,3})\b", re.IGNORECASE)
+_ELEV_DATUM_RE = re.compile(r"\b(FSL|FFL|FCL|TP|CLG|CEILING|JL|HEAD)\s*[:=@]?\s*(\d{4,6}|\d{2,3}\.\d{2,3})\b", re.IGNORECASE)
+_JOINERY_AFL_RE = re.compile(r"\bJOINERY\s+(?:HEIGHTS?\s+)?(?:TO\s+BE\s+)?(\d{4})\s*AFL\b", re.IGNORECASE)
+_DEGREE_PITCH_RE = re.compile(r"\b(\d{1,2}(?:\.\d{1,2})?)\s*°")
+_FLOOR_PLAN_TITLE_RE = re.compile(r"\b(?:GROUND\s+|MAIN\s+|LOWER\s+|UPPER\s+)?FLOOR\s+PLAN\b", re.IGNORECASE)
+_NON_FLOOR_PLAN_TITLE_RE = re.compile(
+    r"\b(?:ROOF|SITE|SLAB|FOOTING|ELECTRICAL|SETOUT|SET-OUT|REFLECTED\s+CEILING|RCP|DRAINAGE|HYDRAULIC|BRACING|FRAMING)\s+PLAN\b",
+    re.IGNORECASE,
+)
 _EXPLICIT_CEIL_H_RE = re.compile(
     r"(?:\b(?:CEILING|CLG)(?:\s+(?:HT|HEIGHT))?\s*[:=@]?\s*(\d{4}|\d\.\d{1,2})\s*(?:MM|M)?\b"
     r"|\b(\d{4}|\d\.\d{1,2})\s*(?:MM|M)?\s+(?:CEILING|CLG)(?:\s+(?:HT|HEIGHT))?\b)",
@@ -99,11 +106,17 @@ class DocumentedVerticalEvidence:
     """Source-documented heights, roof pitch, and slab thickness from PDF text/elevations.
 
     Fail-closed: absent or conflicting readings remain ``None`` / ``"unknown_height"``.
+    Ceiling height (``FCL``/``CLG``) is kept strictly distinct from top plate (``TP``).
     """
 
     wall_height_m: float | None = None
     wall_height_authority: str = "unknown_height"
     wall_height_witness: str = ""
+    ceiling_height_m: float | None = None
+    ceiling_height_authority: str = "unknown_height"
+    ceiling_height_witness: str = ""
+    top_plate_height_m: float | None = None
+    top_plate_witness: str = ""
     door_head_height_m: float | None = None
     door_head_witness: str = ""
     roof_pitch_deg: float | None = None
@@ -116,6 +129,11 @@ class DocumentedVerticalEvidence:
             "wallHeightM": self.wall_height_m,
             "wallHeightAuthority": self.wall_height_authority,
             "wallHeightWitness": self.wall_height_witness,
+            "ceilingHeightM": self.ceiling_height_m,
+            "ceilingHeightAuthority": self.ceiling_height_authority,
+            "ceilingHeightWitness": self.ceiling_height_witness,
+            "topPlateHeightM": self.top_plate_height_m,
+            "topPlateWitness": self.top_plate_witness,
             "doorHeadHeightM": self.door_head_height_m,
             "doorHeadWitness": self.door_head_witness,
             "roofPitchDeg": self.roof_pitch_deg,
@@ -227,6 +245,41 @@ class ExtractedSourcePlanGeometry:
             rej_counts[r.reason_code] = rej_counts.get(r.reason_code, 0) + 1
         internal_rooms = [r for r in self.rooms if r.space_class == "internal"]
         ext_covered = [r for r in self.rooms if r.space_class == "exterior_covered"]
+
+        # Exact Shapely area reconciliation (wall union, room union, overlap, gross footprint, residual).
+        from shapely.geometry import LineString as _LineString
+        from shapely.ops import unary_union as _unary_union
+
+        room_polys: list[Any] = []
+        poly_area_sum = 0.0
+        for r in internal_rooms:
+            if len(r.polygon_m) >= 3:
+                sp = ShapelyPolygon(r.polygon_m, [list(h) for h in r.interior_holes_m if len(h) >= 3]).buffer(0)
+                if not sp.is_empty and sp.area > 0:
+                    room_polys.append(sp)
+                    poly_area_sum += float(sp.area)
+        room_union_m2 = float(_unary_union(room_polys).area) if room_polys else 0.0
+        room_overlap_m2 = max(0.0, poly_area_sum - room_union_m2)
+
+        wall_polys: list[Any] = []
+        for w in self.walls:
+            if w.length_m >= _MIN_WALL_LENGTH_M:
+                wall_polys.append(_LineString([w.start_m, w.end_m]).buffer(0.5 * w.thickness_m, cap_style=2))
+        wall_union_m2 = float(_unary_union(wall_polys).area) if wall_polys else 0.0
+
+        gross_footprint_m2: float | None = None
+        net_residual_m2: float | None = None
+        ext_pts = self.trace_summary.get("external_wall_path_points") if isinstance(self.trace_summary, Mapping) else None
+        if ext_pts and len(ext_pts) >= 4:
+            ox, oy = self.origin_pdf_pts
+            fp_pts = [((float(p[0]) - ox) * self.m_per_pt, (float(p[1]) - oy) * self.m_per_pt) for p in ext_pts]
+            fp_poly = ShapelyPolygon(fp_pts).buffer(0)
+            if not fp_poly.is_empty and fp_poly.area > 1.0:
+                gross_footprint_m2 = round(float(fp_poly.area), 3)
+                # Compute wall area strictly inside the exterior footprint for exact net accounting.
+                wall_in_fp = float(_unary_union(wall_polys).intersection(fp_poly).area) if wall_polys else 0.0
+                net_residual_m2 = round(max(0.0, float(fp_poly.area) - wall_in_fp - room_union_m2), 3)
+
         return {
             "source_sha256": self.source_sha256,
             "page_index": self.page_index,
@@ -239,6 +292,12 @@ class ExtractedSourcePlanGeometry:
             "room_count": len(self.rooms),
             "internal_room_count": len(internal_rooms),
             "internal_room_area_m2": round(sum(r.area_m2 for r in internal_rooms), 3),
+            "internal_room_polygon_area_m2": round(poly_area_sum, 3),
+            "internal_room_union_m2": round(room_union_m2, 3),
+            "room_overlap_m2": round(room_overlap_m2, 3),
+            "wall_union_m2": round(wall_union_m2, 3),
+            "gross_footprint_m2": gross_footprint_m2,
+            "net_residual_m2": net_residual_m2,
             "exterior_covered_count": len(ext_covered),
             "exterior_covered_area_m2": round(sum(r.area_m2 for r in ext_covered), 3),
             "total_room_area_m2": round(sum(r.area_m2 for r in self.rooms), 3),
@@ -605,20 +664,131 @@ def _extract_raster_underlay_walls_and_rooms(
 
     pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY)
     img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
-    h_img, w_img = img.shape
     pt_per_px = 72.0 / float(dpi)
     m_per_px = pt_per_px * m_per_pt
 
     dark_solid = (img < 90).astype(np.uint8) * 255
-    # Real dark architectural glazing/door/window tracks (< 175) vs light-grey ceiling/hatch notes (~195-215).
-    ink_track = (img < 175).astype(np.uint8) * 255
-    ink_any = (img < 215).astype(np.uint8) * 255
-
     # Extract thick solid dark architectural walls (>= 55 mm thick, >= 200 mm long).
     t_px = max(4, round(0.055 / m_per_px))
     l_px = max(14, round(0.20 / m_per_px))
     walls_h = cv2.morphologyEx(dark_solid, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (l_px, t_px)))
     walls_v = cv2.morphologyEx(dark_solid, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (t_px, l_px)))
+    return _extract_walls_openings_rooms_from_masks(
+        img, walls_h, walls_v, raw_words, pt_per_px=pt_per_px, m_per_pt=m_per_pt
+    )
+
+
+def _extract_hollow_stroke_walls_and_rooms(
+    page: fitz.Page,
+    drawings: Sequence[Mapping[str, Any]],
+    raw_words: Sequence[Sequence[Any]],
+    *,
+    m_per_pt: float,
+    dpi: int = 200,
+) -> tuple[
+    tuple[float, float],
+    tuple[float, float],
+    list[SourceWallSegment],
+    list[SourceOpeningCandidate],
+    list[SourceRoomPolygon],
+    list[RejectedRoomDiagnostic],
+]:
+    """General hollow double-stroke wall-pair extractor for unlayered vector floor plans."""
+    import cv2
+    import numpy as np
+
+    pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY)
+    img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+    h_img, w_img = img.shape
+    pt_per_px = 72.0 / float(dpi)
+    pw, ph = float(page.rect.width), float(page.rect.height)
+
+    h_lines: list[tuple[float, float, float]] = []
+    v_lines: list[tuple[float, float, float]] = []
+    min_len_pt = 0.20 / m_per_pt
+    for d in drawings:
+        col = d.get("color")
+        if col is None or max(col) > 0.35:
+            continue
+        lw = float(d.get("width") or 0.0)
+        if lw < 0.25:
+            continue
+        for it in d.get("items") or ():
+            if it[0] == "l":
+                p0, p1 = it[1], it[2]
+                if abs(p0.y - p1.y) < 0.5 and min_len_pt <= abs(p1.x - p0.x) <= 0.68 * pw:
+                    h_lines.append((0.5 * (p0.y + p1.y), min(p0.x, p1.x), max(p0.x, p1.x)))
+                elif abs(p0.x - p1.x) < 0.5 and min_len_pt <= abs(p1.y - p0.y) <= 0.68 * ph:
+                    v_lines.append((0.5 * (p0.x + p1.x), min(p0.y, p1.y), max(p0.y, p1.y)))
+            elif it[0] == "re":
+                r = it[1]
+                if r.width <= 0.68 * pw and r.height <= 0.68 * ph:
+                    if r.width >= min_len_pt:
+                        h_lines.extend(((r.y0, r.x0, r.x1), (r.y1, r.x0, r.x1)))
+                    if r.height >= min_len_pt:
+                        v_lines.extend(((r.x0, r.y0, r.y1), (r.x1, r.y0, r.y1)))
+
+    min_t_pt, max_t_pt = 0.065 / m_per_pt, 0.36 / m_per_pt
+    walls_h = np.zeros((h_img, w_img), dtype=np.uint8)
+    walls_v = np.zeros((h_img, w_img), dtype=np.uint8)
+    for i in range(len(h_lines)):
+        ya, x0a, x1a = h_lines[i]
+        for j in range(i + 1, len(h_lines)):
+            yb, x0b, x1b = h_lines[j]
+            if min_t_pt <= abs(yb - ya) <= max_t_pt:
+                ox0, ox1 = max(x0a, x0b), min(x1a, x1b)
+                if (ox1 - ox0) * m_per_pt >= 0.22:
+                    cv2.rectangle(
+                        walls_h,
+                        (round(ox0 / pt_per_px), round(min(ya, yb) / pt_per_px)),
+                        (round(ox1 / pt_per_px), round(max(ya, yb) / pt_per_px)),
+                        255,
+                        -1,
+                    )
+    for i in range(len(v_lines)):
+        xa, y0a, y1a = v_lines[i]
+        for j in range(i + 1, len(v_lines)):
+            xb, y0b, y1b = v_lines[j]
+            if min_t_pt <= abs(xb - xa) <= max_t_pt:
+                oy0, oy1 = max(y0a, y0b), min(y1a, y1b)
+                if (oy1 - oy0) * m_per_pt >= 0.22:
+                    cv2.rectangle(
+                        walls_v,
+                        (round(min(xa, xb) / pt_per_px), round(oy0 / pt_per_px)),
+                        (round(max(xa, xb) / pt_per_px), round(oy1 / pt_per_px)),
+                        255,
+                        -1,
+                    )
+    return _extract_walls_openings_rooms_from_masks(
+        img, walls_h, walls_v, raw_words, pt_per_px=pt_per_px, m_per_pt=m_per_pt
+    )
+
+
+def _extract_walls_openings_rooms_from_masks(
+    img: Any,
+    walls_h: Any,
+    walls_v: Any,
+    raw_words: Sequence[Sequence[Any]],
+    *,
+    pt_per_px: float,
+    m_per_pt: float,
+) -> tuple[
+    tuple[float, float],
+    tuple[float, float],
+    list[SourceWallSegment],
+    list[SourceOpeningCandidate],
+    list[SourceRoomPolygon],
+    list[RejectedRoomDiagnostic],
+]:
+    """Shared mask-to-walls/openings/rooms geometry builder (raster-underlay & hollow-stroke plans)."""
+    import cv2
+    import numpy as np
+
+    h_img, w_img = img.shape
+    m_per_px = pt_per_px * m_per_pt
+    # Real dark architectural glazing/door/window tracks (< 175) vs light-grey ceiling/hatch notes (~195-215).
+    ink_track = (img < 175).astype(np.uint8) * 255
+    ink_any = (img < 215).astype(np.uint8) * 255
     raw_walls = cv2.bitwise_or(walls_h, walls_v)
 
     n_lbl, lbls, stats, _ = cv2.connectedComponentsWithStats(raw_walls, connectivity=8)
@@ -950,7 +1120,7 @@ def _extract_raster_underlay_walls_and_rooms(
             continue
         # Outer contour is largest; any child contours are interior holes.
         outer_idx = max(range(len(contours)), key=lambda c_idx: cv2.contourArea(contours[c_idx]))
-        approx = cv2.approxPolyDP(contours[outer_idx], epsilon=max(2.0, 0.04 / m_per_px), closed=True)
+        approx = cv2.approxPolyDP(contours[outer_idx], epsilon=max(1.5, 0.025 / m_per_px), closed=True)
         outer_pts = simplify_polygon_ring([_px_to_m(float(pt[0][0]), float(pt[0][1])) for pt in approx])
         if len(outer_pts) < 3:
             rejected.append(RejectedRoomDiagnostic(i, f"raster-room-{i}", area_m2, "degenerate_after_simplification"))
@@ -1019,21 +1189,28 @@ def _point_in_polygon(pt: tuple[float, float], poly: Sequence[tuple[float, float
 
 
 def _parse_datum_metres(token: str) -> float:
-    val = float(token)
+    val = float(token.replace(",", ""))
     return val / 1000.0 if val >= 500.0 else val
 
 
 def extract_documented_vertical_evidence(pdf_bytes: bytes) -> DocumentedVerticalEvidence:
-    """Extract documented wall/ceiling height, door head height, roof pitch, and slab thickness.
+    """Extract documented ceiling height, top plate, door head, roof pitch, and slab thickness.
 
-    Scans all pages of the original PDF for same-page elevation datum pairs
-    (``TP/CLG - FSL/FFL`` and ``JL/HEAD - FSL/FFL``), explicit ceiling-height
-    callouts, roof pitch degrees, and slab thickness notes. Fails closed to
-    ``None`` / ``"unknown_height"`` whenever evidence is absent or conflicting.
+    Scans all pages of the original PDF for:
+    - Inline elevation datum pairs (``FCL/CLG - FSL/FFL``, ``TP - FSL/FFL``, ``JL/HEAD - FSL/FFL``),
+    - Spatial vertical elevation datum-chain dimensions (e.g. ``FFL`` below ``FCL``/``TP``/``JOINERY``
+      with a vertical mm dimension between them),
+    - Explicit ceiling-height and joinery-AFL callouts,
+    - Documented roof pitch degrees and slab thickness notes.
+
+    Keeps ceiling height (``FCL``/``CLG``) strictly distinct from top plate (``TP``)
+    and fails closed to ``None`` / ``"unknown_height"`` when evidence is absent or conflicting.
     """
-    wall_h_candidates: list[tuple[float, str, str]] = []
+    ceiling_h_candidates: list[tuple[float, str, str]] = []
+    top_plate_candidates: list[tuple[float, str]] = []
     door_h_candidates: list[tuple[float, str]] = []
     pitch_candidates: list[tuple[float, str]] = []
+    elev_degree_candidates: list[tuple[float, str]] = []
     slab_candidates: list[tuple[int, str]] = []
 
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
@@ -1042,8 +1219,9 @@ def extract_documented_vertical_evidence(pdf_bytes: bytes) -> DocumentedVertical
             if not text:
                 continue
 
-            # 1. Elevation datum pairs on the same page (e.g. FSL 68560, TP 71150 -> 2.590 m).
+            # 1a. Inline elevation datum pairs on the same page (e.g. FSL 68560, TP 71150 -> 2.590 m).
             fsls: set[float] = set()
+            fcls: set[float] = set()
             tps: set[float] = set()
             jls: set[float] = set()
             for kind_raw, num_raw in _ELEV_DATUM_RE.findall(text):
@@ -1051,35 +1229,111 @@ def extract_documented_vertical_evidence(pdf_bytes: bytes) -> DocumentedVertical
                 val_m = _parse_datum_metres(num_raw)
                 if kind in ("FSL", "FFL"):
                     fsls.add(val_m)
-                elif kind in ("TP", "CLG", "CEILING"):
+                elif kind in ("FCL", "CLG", "CEILING"):
+                    fcls.add(val_m)
+                elif kind == "TP":
                     tps.add(val_m)
                 elif kind in ("JL", "HEAD"):
                     jls.add(val_m)
             if len(fsls) == 1:
                 fsl = next(iter(fsls))
+                if len(fcls) == 1:
+                    cdiff = round(next(iter(fcls)) - fsl, 4)
+                    if 2.0 <= cdiff <= 5.5:
+                        ceiling_h_candidates.append((cdiff, "section_derived", f"p{pi + 1}:FCL-FSL={cdiff:.3f}m"))
                 if len(tps) == 1:
                     diff = round(next(iter(tps)) - fsl, 4)
                     if 2.0 <= diff <= 5.5:
-                        wall_h_candidates.append((diff, "section_derived", f"p{pi + 1}:TP-FSL={diff:.3f}m"))
+                        top_plate_candidates.append((diff, f"p{pi + 1}:TP-FSL={diff:.3f}m"))
                 if len(jls) == 1:
                     jdiff = round(next(iter(jls)) - fsl, 4)
                     if 1.8 <= jdiff <= 3.0:
                         door_h_candidates.append((jdiff, f"p{pi + 1}:JL-FSL={jdiff:.3f}m"))
 
-            # 2. Explicit ceiling height callouts (e.g. 2700 CEILING, CEILING HEIGHT 2400).
+            # 1b. Spatial vertical elevation datum-chain dimensions (only on pages without inline RL
+            #     datum numbers, e.g. bare FFL below FCL / TP / JOINERY with rotated vertical mm
+            #     figures such as 2,700 / 2,740 / 2,100 sitting directly beside each datum label).
+            words = page.get_text("words")
+            ffl_pts: list[tuple[float, float]] = []
+            upper_lbls: list[tuple[str, float, float, float]] = []
+            dim_nums: list[tuple[float, float, float]] = []
+            if not (fsls and (fcls or tps or jls)):
+                for w in words:
+                    tok = str(w[4]).strip()
+                    tu = tok.upper().lstrip("-")
+                    x0w, y0w, x1w, y1w = float(w[0]), float(w[1]), float(w[2]), float(w[3])
+                    cx, cy = 0.5 * (x0w + x1w), 0.5 * (y0w + y1w)
+                    if tu in ("FFL", "FSL"):
+                        ffl_pts.append((cx, cy))
+                    elif tu in ("FCL", "CLG", "TP", "JOINERY", "JL"):
+                        upper_lbls.append((tu, x0w, x1w, cy))
+                    else:
+                        clean_num = tok.replace(",", "")
+                        # Require vertically oriented dimension text (bbox height > bbox width).
+                        if clean_num.isdigit() and len(clean_num) == 4 and (y1w - y0w) > (x1w - x0w):
+                            mm_v = int(clean_num)
+                            if 1800 <= mm_v <= 5500:
+                                dim_nums.append((mm_v / 1000.0, cx, cy))
+            if ffl_pts and upper_lbls and dim_nums:
+                for kind, lx0, lx1, ly in upper_lbls:
+                    lx = 0.5 * (lx0 + lx1)
+                    # Find nearest FFL/FSL strictly below this upper datum label in the same elevation column.
+                    below = [
+                        (fx, fy)
+                        for fx, fy in ffl_pts
+                        if 15.0 <= (fy - ly) <= 260.0 and abs(fx - lx) <= 65.0
+                    ]
+                    if not below:
+                        continue
+                    _fx, fy = min(below, key=lambda p: math.hypot(p[0] - lx, p[1] - ly))
+                    mid_y = 0.5 * (ly + fy)
+                    # Prefer rotated vertical dim immediately to the left of the datum label's left edge
+                    # (standard left-side elevation dimension chain); fall back to right side if none left.
+                    left_dims = [
+                        (val_m, (lx0 - dx) + 0.15 * abs(dy - mid_y))
+                        for val_m, dx, dy in dim_nums
+                        if (ly - 4.0) <= dy <= (fy + 4.0) and -2.0 <= (lx0 - dx) <= 18.0
+                    ]
+                    col_dims = left_dims or [
+                        (val_m, (dx - lx1) + 0.15 * abs(dy - mid_y))
+                        for val_m, dx, dy in dim_nums
+                        if (ly - 4.0) <= dy <= (fy + 4.0) and -2.0 <= (dx - lx1) <= 18.0
+                    ]
+                    if not col_dims:
+                        continue
+                    best_val = min(col_dims, key=lambda item: item[1])[0]
+                    if kind in ("FCL", "CLG") and 2.0 <= best_val <= 5.5:
+                        ceiling_h_candidates.append(
+                            (round(best_val, 4), "elevation_datum_chain", f"p{pi + 1}:FCL-FFL={best_val:.3f}m")
+                        )
+                    elif kind == "TP" and 2.0 <= best_val <= 5.5:
+                        top_plate_candidates.append((round(best_val, 4), f"p{pi + 1}:TP-FFL={best_val:.3f}m"))
+                    elif kind in ("JOINERY", "JL") and 1.8 <= best_val <= 2.6:
+                        door_h_candidates.append((round(best_val, 4), f"p{pi + 1}:JOINERY-FFL={best_val:.3f}m"))
+
+            # 2. Explicit ceiling height & joinery AFL callouts.
             for g1, g2 in _EXPLICIT_CEIL_H_RE.findall(text):
                 raw = g1 or g2
                 val_m = _parse_datum_metres(raw)
                 if 2.0 <= val_m <= 5.5:
-                    wall_h_candidates.append(
+                    ceiling_h_candidates.append(
                         (round(val_m, 4), "documented_ceiling_height", f"p{pi + 1}:explicit={val_m:.3f}m")
                     )
+            for j_raw in _JOINERY_AFL_RE.findall(text):
+                j_m = _parse_datum_metres(j_raw)
+                if 1.8 <= j_m <= 2.6:
+                    door_h_candidates.append((round(j_m, 4), f"p{pi + 1}:JOINERY_AFL={j_m:.3f}m"))
 
-            # 3. Documented roof pitch degrees (e.g. 22° PITCH, PITCH 25°).
+            # 3. Documented roof pitch degrees (e.g. 22° PITCH, PITCH 25°, or corroborated elevation °).
             for g1, g2 in _ROOF_PITCH_RE.findall(text):
                 pitch = float(g1 or g2)
                 if 5.0 <= pitch <= 60.0:
                     pitch_candidates.append((pitch, f"p{pi + 1}:pitch={pitch:g}deg"))
+            if ffl_pts or "PITCH" in text.upper():
+                for d_raw in _DEGREE_PITCH_RE.findall(text):
+                    deg = float(d_raw)
+                    if 5.0 <= deg <= 55.0:
+                        elev_degree_candidates.append((deg, f"p{pi + 1}:elev={deg:g}deg"))
 
             # 4. Documented slab thickness (e.g. 100MM SLAB).
             for g1, g2 in _SLAB_THICK_RE.findall(text):
@@ -1087,20 +1341,38 @@ def extract_documented_vertical_evidence(pdf_bytes: bytes) -> DocumentedVertical
                 if 50 <= mm <= 600:
                     slab_candidates.append((mm, f"p{pi + 1}:slab={mm}mm"))
 
-    wall_h: float | None = None
-    wall_auth = "unknown_height"
-    wall_wit = ""
-    if wall_h_candidates:
-        vals = [c[0] for c in wall_h_candidates]
+    ceil_h: float | None = None
+    ceil_auth = "unknown_height"
+    ceil_wit = ""
+    if ceiling_h_candidates:
+        vals = [c[0] for c in ceiling_h_candidates]
         if max(vals) - min(vals) <= 0.05:
-            wall_h = round(sum(vals) / len(vals), 4)
-            # Prefer section_derived if present, else documented_ceiling_height.
-            wall_auth = (
-                "section_derived"
-                if any(c[1] == "section_derived" for c in wall_h_candidates)
+            ceil_h = round(sum(vals) / len(vals), 4)
+            ceil_auth = (
+                "elevation_datum_chain"
+                if any(c[1] == "elevation_datum_chain" for c in ceiling_h_candidates)
+                else "section_derived"
+                if any(c[1] == "section_derived" for c in ceiling_h_candidates)
                 else "documented_ceiling_height"
             )
-            wall_wit = "; ".join(dict.fromkeys(c[2] for c in wall_h_candidates))[:200]
+            ceil_wit = "; ".join(dict.fromkeys(c[2] for c in ceiling_h_candidates))[:200]
+
+    tp_h: float | None = None
+    tp_wit = ""
+    if top_plate_candidates:
+        tp_vals = [c[0] for c in top_plate_candidates]
+        if max(tp_vals) - min(tp_vals) <= 0.05:
+            tp_h = round(sum(tp_vals) / len(tp_vals), 4)
+            tp_wit = "; ".join(dict.fromkeys(c[1] for c in top_plate_candidates))[:200]
+
+    # Prefer authenticated ceiling height (FCL/CLG) for interior wall face height; fall back to TP
+    # only when FCL/CLG is absent (and keep topPlateHeightM distinctly reported in either case).
+    if ceil_h is not None:
+        wall_h, wall_auth, wall_wit = ceil_h, ceil_auth, ceil_wit
+    elif tp_h is not None:
+        wall_h, wall_auth, wall_wit = tp_h, "section_derived", tp_wit
+    else:
+        wall_h, wall_auth, wall_wit = None, "unknown_height", ""
 
     door_h: float | None = None
     door_wit = ""
@@ -1112,11 +1384,14 @@ def extract_documented_vertical_evidence(pdf_bytes: bytes) -> DocumentedVertical
 
     roof_pitch: float | None = None
     roof_wit = ""
-    if pitch_candidates:
-        pvals = [c[0] for c in pitch_candidates]
+    effective_pitch = pitch_candidates if pitch_candidates else (
+        elev_degree_candidates if len(elev_degree_candidates) >= 2 else []
+    )
+    if effective_pitch:
+        pvals = [c[0] for c in effective_pitch]
         if max(pvals) - min(pvals) <= 1.0:
             roof_pitch = round(sum(pvals) / len(pvals), 2)
-            roof_wit = "; ".join(dict.fromkeys(c[1] for c in pitch_candidates))[:200]
+            roof_wit = "; ".join(dict.fromkeys(c[1] for c in effective_pitch))[:200]
 
     slab_mm: int | None = None
     slab_wit = ""
@@ -1130,6 +1405,11 @@ def extract_documented_vertical_evidence(pdf_bytes: bytes) -> DocumentedVertical
         wall_height_m=wall_h,
         wall_height_authority=wall_auth,
         wall_height_witness=wall_wit,
+        ceiling_height_m=ceil_h,
+        ceiling_height_authority=ceil_auth,
+        ceiling_height_witness=ceil_wit,
+        top_plate_height_m=tp_h,
+        top_plate_witness=tp_wit,
         door_head_height_m=door_h,
         door_head_witness=door_wit,
         roof_pitch_deg=roof_pitch,
@@ -1148,14 +1428,22 @@ def discover_floor_plan_page_index(pdf_path: str | Path) -> int:
             text = page.get_text("text")
             upper_words = set(re.findall(r"[A-Z]+", text.upper()))
             room_hits = len(upper_words & _FLOOR_PLAN_ROOM_TOKENS)
+            has_fp_title = bool(_FLOOR_PLAN_TITLE_RE.search(text)) and not bool(
+                _NON_FLOOR_PLAN_TITLE_RE.search(text)
+            )
             scales = [float(m) for m in _SCALE_RATIO_RE.findall(text)]
             has_plan_scale = any(50.0 <= s <= 125.0 for s in scales)
             drawings = page.get_drawings()
             drawing_count = sum(len(d.get("items") or ()) for d in drawings)
             has_raster = len(page.get_images()) > 0
-            if room_hits < 3 or (drawing_count < 20 and not has_raster):
+            if (room_hits < 3 and not has_fp_title) or (drawing_count < 20 and not has_raster):
                 continue
-            score = room_hits * 10.0 + (20.0 if has_plan_scale else 0.0) + min(drawing_count, 20000) / 1000.0
+            score = (
+                room_hits * 10.0
+                + (35.0 if has_fp_title else 0.0)
+                + (20.0 if has_plan_scale else 0.0)
+                + min(drawing_count, 20000) / 1000.0
+            )
             if score > best_score:
                 best_score = score
                 best_idx = i
@@ -1577,6 +1865,47 @@ def extract_source_plan_geometry(
             origin_xs.extend((x0, x1))
             origin_ys.extend((y0, y1))
     if not origin_xs:
+        # Fallback for unlayered hollow double-stroke CAD vector plans (e.g. paired dark wall outlines).
+        with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+            origin_pts, extent_m, stroke_walls, stroke_openings, stroke_rooms, stroke_rejected = (
+                _extract_hollow_stroke_walls_and_rooms(
+                    doc[resolved_page_index], drawings, raw_words, m_per_pt=m_per_pt
+                )
+            )
+        if stroke_walls:
+            consolidated_stroke = bridge_opening_wall_gaps(
+                consolidate_wall_segments(stroke_walls), stroke_openings
+            )
+            if vertical.wall_height_m is not None and vertical.wall_height_authority != "unknown_height":
+                consolidated_stroke = tuple(
+                    SourceWallSegment(
+                        wall_id=w.wall_id,
+                        role=w.role,
+                        start_m=w.start_m,
+                        end_m=w.end_m,
+                        thickness_m=w.thickness_m,
+                        native_path_ids=w.native_path_ids,
+                        layer_name=w.layer_name,
+                        height_m=vertical.wall_height_m,
+                        height_authority=vertical.wall_height_authority,
+                    )
+                    for w in consolidated_stroke
+                )
+            return ExtractedSourcePlanGeometry(
+                source_sha256=sha256,
+                file_name=path.name,
+                page_index=resolved_page_index,
+                scale_ratio=resolved_ratio,
+                m_per_pt=m_per_pt,
+                origin_pdf_pts=origin_pts,
+                footprint_extent_m=extent_m,
+                walls=consolidated_stroke,
+                openings=tuple(stroke_openings),
+                rooms=tuple(stroke_rooms),
+                rejected_rooms=tuple(stroke_rejected),
+                vertical_evidence=vertical,
+                trace_summary=trace,
+            )
         raise ValueError("source_plan_no_traced_wall_geometry")
 
     min_x, max_x = min(origin_xs), max(origin_xs)
@@ -2058,6 +2387,7 @@ def _project_openings_onto_walls(
     *,
     wall_height_m: float,
     max_perp_dist_m: float = 0.45,
+    unhosted_out: list[dict[str, Any]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Attach traced openings cleanly onto their nearest host wall without overlap."""
     hosted: dict[str, list[dict[str, Any]]] = {w.wall_id: [] for w in walls}
@@ -2065,12 +2395,13 @@ def _project_openings_onto_walls(
         best_wall: SourceWallSegment | None = None
         best_dist = max_perp_dist_m
         best_offset = 0.0
+        saw_short_aligned = False
         for w in walls:
             length = w.length_m
-            if length < max(0.50, op.width_m - 0.25):
-                continue
             dx = w.end_m[0] - w.start_m[0]
             dy = w.end_m[1] - w.start_m[1]
+            if length < 1e-6:
+                continue
             ux, uy = dx / length, dy / length
             # Match orientation broadly.
             w_horiz = abs(dx) >= abs(dy)
@@ -2084,15 +2415,36 @@ def _project_openings_onto_walls(
                 continue
             if along < 0.05 or along > length - 0.05:
                 continue
+            if length < max(0.50, op.width_m - 0.25):
+                saw_short_aligned = True
+                continue
             best_dist = perp
             best_wall = w
             best_offset = along - 0.5 * op.width_m
         if best_wall is None:
+            if unhosted_out is not None:
+                unhosted_out.append(
+                    {
+                        "openingId": op.opening_id,
+                        "family": op.family,
+                        "widthM": op.width_m,
+                        "reasonCode": "wall_too_short" if saw_short_aligned else "no_matching_host_wall",
+                    }
+                )
             continue
 
         length = best_wall.length_m
         width_m = min(op.width_m, length - 0.10)
         if width_m < 0.40:
+            if unhosted_out is not None:
+                unhosted_out.append(
+                    {
+                        "openingId": op.opening_id,
+                        "family": op.family,
+                        "widthM": op.width_m,
+                        "reasonCode": "width_below_min",
+                    }
+                )
             continue
         offset_m = max(0.05, min(length - width_m - 0.05, best_offset))
 
@@ -2102,6 +2454,15 @@ def _project_openings_onto_walls(
             min(offset_m + width_m, e["offsetM"] + e["widthM"]) - max(offset_m, e["offsetM"]) > -0.005
             for e in existing
         ):
+            if unhosted_out is not None:
+                unhosted_out.append(
+                    {
+                        "openingId": op.opening_id,
+                        "family": op.family,
+                        "widthM": op.width_m,
+                        "reasonCode": "overlapping_neighbor",
+                    }
+                )
             continue
 
         if op.opening_kind == "window":
@@ -2229,10 +2590,12 @@ def build_editable_vr_design_copy(
         separators=(",", ":"),
     )
 
+    unhosted_openings: list[dict[str, Any]] = []
     hosted_openings = _project_openings_onto_walls(
         extracted.walls,
         extracted.openings,
         wall_height_m=wall_h,
+        unhosted_out=unhosted_openings,
     )
     # Apply documented door head height when present and valid inside wall height.
     if ve.door_head_height_m is not None and 1.8 <= ve.door_head_height_m <= wall_h - 0.05:
@@ -2300,6 +2663,12 @@ def build_editable_vr_design_copy(
     roof_mode = "gable" if ve.roof_pitch_deg is not None else "off"
     roof_pitch = ve.roof_pitch_deg if ve.roof_pitch_deg is not None else 22
 
+    unhosted_by_reason: dict[str, int] = {}
+    for row in unhosted_openings:
+        rc = str(row["reasonCode"])
+        unhosted_by_reason[rc] = unhosted_by_reason.get(rc, 0) + 1
+    hosted_count = sum(len(v) for v in hosted_openings.values())
+
     return {
         "format": "planreader-local-vr-review",
         "schema": 1,
@@ -2309,10 +2678,18 @@ def build_editable_vr_design_copy(
         "nominalAssumptions": {
             "wallHeightM": wall_h,
             "ceilingHeightM": ceil_h,
+            "topPlateHeightM": ve.top_plate_height_m,
             "sourceHeightAuthenticated": source_height_authenticated,
             "verticalEvidence": ve.to_dict(),
             "exteriorCoveredRoomCount": len(exterior_covered_rooms),
             "exteriorCoveredAreaM2": round(sum(r.area_m2 for r in exterior_covered_rooms), 3),
+            "openingHostingSummary": {
+                "tracedCount": len(extracted.openings),
+                "hostedCount": hosted_count,
+                "unhostedCount": len(unhosted_openings),
+                "unhostedByReason": unhosted_by_reason,
+                "unhosted": unhosted_openings,
+            },
         },
         "source": scope,
         "sourceKey": source_key,
@@ -2403,12 +2780,13 @@ def render_source_plan_overlay_png(
         internal_rooms = [r for r in extracted.rooms if r.space_class == "internal"]
         ext_cov_rooms = [r for r in extracted.rooms if r.space_class == "exterior_covered"]
         banner = (
+            f"SHA {extracted.source_sha256[:12]} | "
             f"Internal: {sum(r.area_m2 for r in internal_rooms):.2f} m2 ({len(internal_rooms)} rooms) | "
             f"Ext. Covered: {sum(r.area_m2 for r in ext_cov_rooms):.2f} m2 | "
             f"Walls: {len(extracted.walls)} | Openings: {len(extracted.openings)} | "
             f"Rejected: {len(extracted.rejected_rooms)} | Scale 1:{extracted.scale_ratio:g}"
         )
-        page.draw_rect(fitz.Rect(12, 8, 520, 24), color=(0.1, 0.1, 0.1), fill=(1.0, 1.0, 1.0), fill_opacity=0.88, width=0.6)
+        page.draw_rect(fitz.Rect(12, 8, 595, 24), color=(0.1, 0.1, 0.1), fill=(1.0, 1.0, 1.0), fill_opacity=0.88, width=0.6)
         page.insert_text(fitz.Point(16, 19), banner, fontsize=7.5, color=(0.05, 0.05, 0.05))
         pix = page.get_pixmap(dpi=dpi)
         pix.save(str(out))
