@@ -27,7 +27,7 @@ export function objectTags(target:ObjectTarget):Tag[]{
   const w=target.wall,o=w.openings.find(o=>o.openingId===target.id);if(!o)return [];
   const d=new THREE.Vector3(w.end[0]-w.start[0],0,w.end[1]-w.start[1]).normalize();
   const at=(offset:number,y:number)=>new THREE.Vector3(w.start[0],y,w.start[1]).addScaledVector(d,offset);
-  return [tag("MOVE",at(o.offsetM+o.widthM/2,o.sillHeightM+o.heightM/2),d),tag("WIDTH",at(o.offsetM+o.widthM+.18,o.sillHeightM+o.heightM/2),d),tag("HEIGHT",at(o.offsetM+o.widthM/2,o.sillHeightM+o.heightM+.2),Y),...(o.openingKind==="window"?[tag("SILL",at(o.offsetM+o.widthM/2,o.sillHeightM-.18),Y)]:[])];
+  return [tag("MOVE",at(o.offsetM+o.widthM/2,o.sillHeightM+o.heightM/2),d),tag("WIDTH",at(o.offsetM+o.widthM+.18,o.sillHeightM+o.heightM/2),d),{...tag("WIDTH",at(o.offsetM-.18,o.sillHeightM+o.heightM/2),d.clone().negate()),opposite:true},tag("HEIGHT",at(o.offsetM+o.widthM/2,o.sillHeightM+o.heightM+.2),Y),...(o.openingKind==="window"?[tag("SILL",at(o.offsetM+o.widthM/2,o.sillHeightM-.18),Y)]:[])];
  }
  if(target.kind==="slab"){
   const s=target.slab,c=new THREE.Vector3(s.x+s.widthM/2,s.topM+.22,s.z+s.depthM/2);
@@ -77,7 +77,15 @@ export function openingHandleEdit(d:ObjectDrag,delta:THREE.Vector3){
  if(!["MOVE","WIDTH","HEIGHT","SILL"].includes(d.tag.axis)||d.tag.axis==="SILL"&&o.openingKind!=="window")return null;
  const field=d.tag.axis==="MOVE"?"offset":d.tag.axis==="WIDTH"?"width":d.tag.axis==="HEIGHT"?"height":"sill";
  const base=field==="offset"?o.offsetM:field==="width"?o.widthM:field==="height"?o.heightM:o.sillHeightM;
- return exactDraftOpening(wall,id,field,Math.round((base+delta.dot(d.tag.direction))*1000));
+ const amount=delta.dot(d.tag.direction);
+ if(field==="width"&&d.tag.opposite){
+  // Shrink first when moving inward, otherwise shift first; both intermediate
+  // states remain inside the final or original interval. Publish only final wall.
+  const width=Math.round((o.widthM+amount)*1000),offset=Math.round((o.offsetM-amount)*1000);
+  const first=amount<0?exactDraftOpening(wall,id,"width",width):exactDraftOpening(wall,id,"offset",offset);
+  return first?exactDraftOpening(first,id,amount<0?"offset":"width",amount<0?offset:width):null;
+ }
+ return exactDraftOpening(wall,id,field,Math.round((base+amount)*1000));
 }
 export function createObjectEditHandles(scene:THREE.Scene){
  const root=new THREE.Group();root.name="ObjectEditHandles";scene.add(root);
