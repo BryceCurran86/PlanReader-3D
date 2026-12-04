@@ -79,3 +79,45 @@ def test_prepare_source_pdf_vr_export_bundle_fails_closed_on_missing_pdf(tmp_pat
         _prepare_source_pdf_vr_export_bundle(
             tmp_path / "does_not_exist.pdf", workspace_id=1, document_id=1, project_id="MISSING"
         )
+
+
+def test_recorded_upload_revision_is_checked_before_extraction(tmp_path):
+    pdf = tmp_path / "revision.pdf"
+    _write_mini_floor_plan_pdf(pdf)
+    with pytest.raises(ValueError, match="differs from the uploaded document revision"):
+        _prepare_source_pdf_vr_export_bundle(
+            pdf, workspace_id=1, document_id=1, project_id="draft", expected_source_sha256="0" * 64,
+        )
+
+
+def test_export_whole_building_or_an_explicit_sheet_from_the_same_upload(tmp_path):
+    import hashlib
+
+    first = tmp_path / "first.pdf"
+    _write_mini_floor_plan_pdf(first)
+    pdf = tmp_path / "building.pdf"
+    with fitz.open(first) as doc:
+        doc.fullcopy_page(0)
+        upper = doc[1]
+        upper.add_redact_annot(upper.search_for("GROUND FLOOR PLAN")[0])
+        upper.apply_redactions()
+        upper.insert_text((40, 30), "UPPER FLOOR PLAN", fontsize=10)
+        doc.save(pdf)
+    digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
+    options = dict(workspace_id=1, document_id=7, project_id="building", overlay_dpi=72,
+                   expected_source_sha256=digest, confirmed_nominal_height_m=2.6)
+    bundle = _prepare_source_pdf_vr_export_bundle(pdf, all_storeys=True, **options)
+    assert [s.page_index for s in bundle["building"].storeys] == [0, 1]
+    assert set(bundle["previews"]) == {"level-1", "level-2"}
+    assert all(p["overlay_bytes"].startswith(b"\x89PNG") for p in bundle["previews"].values())
+    assert bundle["review_scene"]["scope"]["sourceSha256"] == digest
+    assert bundle["review_scene"]["readOnly"]
+    assert {w["levelId"] for w in bundle["design_copy"]["geometry"]["walls"]} == {"level-1", "level-2"}
+    assert not bundle["design_copy"]["commercialPublicationAllowed"]
+    single = _prepare_source_pdf_vr_export_bundle(pdf, page_index=1, **options)
+    assert single["extracted"].page_index == 1
+    assert single["building"] is None
+    assert len(single["previews"]) == 1
+    assert hashlib.sha256(pdf.read_bytes()).hexdigest() == digest
+    with pytest.raises(ValueError, match="single sheet or all storeys"):
+        _prepare_source_pdf_vr_export_bundle(pdf, page_index=1, all_storeys=True, **options)
