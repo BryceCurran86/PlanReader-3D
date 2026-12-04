@@ -27,7 +27,7 @@ export function createWindowTreatment(spec:OpeningStyle,width:number,height:numb
  const finish=new THREE.MeshStandardMaterial({color:spec.color,roughness:.72});
  const rail=new THREE.MeshStandardMaterial({color:0xaaa9a3,roughness:.45,metalness:.35});
  function box(x:number,y:number,z:number,sx:number,sy:number,sz:number,material=finish,name="Window treatment detail"){
-  const mesh=new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz),material);mesh.position.set(x,y,z);mesh.name=name;mesh.receiveShadow=true;group.add(mesh);return mesh;
+  const mesh=new THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>(new THREE.BoxGeometry(sx,sy,sz),material);mesh.position.set(x,y,z);mesh.name=name;mesh.receiveShadow=true;group.add(mesh);return mesh;
  }
  const head=box(0,h+.01,depth,w+.05,.025,.035,rail,"Head rail");
  const railParts:THREE.BufferGeometry[]=[head.geometry.clone()];
