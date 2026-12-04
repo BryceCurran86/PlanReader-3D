@@ -23,7 +23,7 @@ test("object grips are meshes, never floating button sprites",()=>{
  const scene=new THREE.Scene(),view=createObjectEditHandles(scene);
  view.update({kind:"slab",slab:{x:0,z:0,widthM:3,depthM:2,topM:0,thicknessMm:100}});
  const group=scene.getObjectByName("ObjectEditHandles");
- assert.equal(group.children.filter(o=>o.visible).length,4);
+ assert.equal(group.children.filter(o=>o.visible).length,6);
  assert.ok(group.children.filter(o=>o.visible).every(o=>o.isMesh&&o.geometry.type==="OctahedronGeometry"));
  view.update(null);
  assert.ok(group.children.every(o=>!o.visible));
@@ -45,7 +45,7 @@ test("opposite fitting grips resize along the rotated outline and preserve the f
  const target={kind:"item",entry}, grips=objectTags(target);
  const centre=grips.find(t=>t.axis==="MOVE").point;
  assert.deepEqual(centre.toArray(),[2,item.visual.heightM/2,3]);
- for(const axis of ["WIDTH","HEIGHT"]){
+ for(const axis of ["WIDTH","HEIGHT","DEPTH"]){
   const pair=grips.filter(t=>t.axis===axis);
   assert.equal(pair.length,2);
   assert.ok(pair[0].direction.dot(pair[1].direction)<-.999);
@@ -53,8 +53,8 @@ test("opposite fitting grips resize along the rotated outline and preserve the f
    const drag=objectPreview({target,tag},tag.direction.clone().multiplyScalar(.1));
    assert.equal(drag.valid,true);
    assert.deepEqual(drag.target.entry.point,entry.point);
-   const key=axis==="WIDTH"?"widthM":"heightM";
-   assert.ok(Math.abs(drag.target.entry.fixtureSize[key]-item.visual[key]-(axis==="WIDTH"?.2:.1))<.001);
+   const key=axis==="WIDTH"?"widthM":axis==="DEPTH"?"depthM":"heightM";
+   assert.ok(Math.abs(drag.target.entry.fixtureSize[key]-item.visual[key]-(axis==="HEIGHT"?.1:.2))<.001);
   }
  }
  const scene=new THREE.Scene(),handles=createObjectEditHandles(scene);
@@ -66,4 +66,35 @@ test("opposite fitting grips resize along the rotated outline and preserve the f
  const ray=new THREE.Ray(centre.clone().add(new THREE.Vector3(0,5,0)),new THREE.Vector3(0,-1,0));
  assert.equal(beginObjectDrag(target,ray,undefined,true)?.tag.axis,"MOVE");
  handles.dispose();
+});
+
+test("slab outline edges stretch independently and retain the opposite edge and source identity",()=>{
+ const slab={id:"drive",levelId:"ground",kind:"driveway",x:2,z:4,widthM:3,depthM:2,topM:.01,thicknessMm:100,finish:"broom"};
+ const target={kind:"slab",slab};
+ const tags=objectTags(target);
+ for(const axis of ["WIDTH","DEPTH"]){
+  const pair=tags.filter(t=>t.axis===axis);
+  assert.equal(pair.length,2);
+  const pos=axis==="WIDTH"?"x":"z",size=axis==="WIDTH"?"widthM":"depthM";
+  for(const tag of pair){
+   const result=objectPreview({target,tag},tag.direction.clone().multiplyScalar(.25));
+   assert.equal(result.valid,true);
+   const next=result.target.slab;
+   assert.equal(next[size],slab[size]+.25);
+   assert.equal(next[pos],slab[pos]-(tag.opposite?.25:0));
+   assert.equal(tag.opposite?next[pos]+next[size]:next[pos],tag.opposite?slab[pos]+slab[size]:slab[pos]);
+   assert.equal(next.id,slab.id);assert.equal(next.finish,slab.finish);assert.equal(next.thicknessMm,slab.thicknessMm);
+   assert.equal(objectPreview({target,tag},tag.direction.clone().multiplyScalar(-10)).valid,false);
+  }
+ }
+ assert.equal(slab.x,2);assert.equal(slab.z,4);
+ const scene=new THREE.Scene(),view=createObjectEditHandles(scene);
+ view.update(target,true);
+ const shown=scene.getObjectByName("ObjectEditHandles").children.filter(m=>m.visible);
+ assert.equal(shown.length,5);
+ assert.ok(!shown.some(m=>m.name==="Edit THICKNESS"));
+ const centre=tags.find(t=>t.axis==="MOVE").point;
+ const ray=new THREE.Ray(centre.clone().add(new THREE.Vector3(0,5,0)),new THREE.Vector3(0,-1,0));
+ assert.equal(beginObjectDrag(target,ray,undefined,true)?.tag.axis,"MOVE");
+ view.dispose();
 });
