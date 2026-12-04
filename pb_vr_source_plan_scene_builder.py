@@ -630,6 +630,33 @@ def triangulate_polygon_2d(
     return tuple(tris)
 
 
+_CALLOUT_WORD_RE = re.compile(r"[A-Z0-9]+")
+
+
+def _callout_words(texts: Any) -> tuple[str, ...]:
+    """Uppercase alphanumeric words of nearby plan text (never a joined substring soup)."""
+    return tuple(w for t in texts for w in _CALLOUT_WORD_RE.findall(str(t).upper()))
+
+
+def _callout_hit(
+    words: Sequence[str], *, codes: Sequence[str] = (), stems: Sequence[str] = ()
+) -> bool:
+    """True when a nearby word IS an opening callout.
+
+    ``codes`` match a whole word, optionally followed by a schedule number and
+    suffix (``AW``, ``AW1``, ``SGW02A``); ``stems`` match the start of a word
+    (``SLID`` -> ``SLIDING``). "DRAWERS" is not an ``AW`` window and
+    "WINTER" is not a ``WIN`` window.
+    """
+    for word in words:
+        for code in codes:
+            if word == code or re.fullmatch(re.escape(code) + r"\d+[A-Z]?", word):
+                return True
+        if any(word.startswith(stem) for stem in stems):
+            return True
+    return False
+
+
 def consolidate_wall_segments(
     segments: Sequence[SourceWallSegment],
     *,
@@ -1428,18 +1455,18 @@ def _extract_walls_openings_rooms_from_masks(
                 x_rt = min(w_img - 1, cxi + probe_px)
                 touches_ext = bool(ext_air[min(h_img - 1, max(0, cyi)), x_lt] or ext_air[min(h_img - 1, max(0, cyi)), x_rt])
 
-        nearby = " ".join(
+        nearby = _callout_words(
             txt
             for wx, wy, txt in word_centers_m
             if math.hypot(wx - center_m[0], wy - center_m[1]) <= max(0.95, 0.55 * span_m)
         )
-        if any(tok in nearby for tok in ("PANEL", "LIFT", "GARAGE")) and span_m >= 2.2:
+        if _callout_hit(nearby, stems=("PANEL", "LIFT", "GARAGE")) and span_m >= 2.2:
             op_kind, fam, mech = "door", "garage", "garage"
-        elif any(tok in nearby for tok in ("STACK", "BIFOLD", "SGD", "SLID")):
+        elif _callout_hit(nearby, codes=("SGD",), stems=("STACK", "BIFOLD", "SLID")):
             op_kind, fam, mech = "door", "external_sliding", "sliding"
-        elif any(tok in nearby for tok in ("SGW", "AW", "FG", "DH", "OBS", "WIN")):
+        elif _callout_hit(nearby, codes=("SGW", "AW", "FG", "DH", "OBS", "WIN"), stems=("WINDOW",)):
             op_kind, fam, mech = "window", "window", None
-        elif any(tok in nearby for tok in ("CSD", "CAVITY")):
+        elif _callout_hit(nearby, codes=("CSD",), stems=("CAVITY",)):
             op_kind, fam, mech = "door", "cavity_slider", "cavity"
         elif touches_ext and span_m >= 2.2:
             op_kind, fam, mech = "door", "external_sliding", "sliding"
