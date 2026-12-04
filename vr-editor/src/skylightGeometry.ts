@@ -1,6 +1,6 @@
 import type {DraftShell} from "./connectedDraftShell.ts";
 type V=[number,number,number];
-export type SkylightSpec={id:string;xM:number;zM:number;widthM:number;depthM:number};
+export type SkylightSpec={id:string;xM:number;zM:number;widthM:number;depthM:number;operable?:boolean;openDeg?:number};
 export type SkylightGeometry={id:string;glass:V[];shaft:V[];frame:V[];roofAreaM2:number;ceilingAreaM2:number;shaftAreaM2:number};
 const EPS=1e-7;
 export function validSkylights(value:unknown):value is SkylightSpec[]{
@@ -8,6 +8,7 @@ export function validSkylights(value:unknown):value is SkylightSpec[]{
  const ids=new Set<string>();
  for(const s of value){
   if(!s||typeof s.id!=="string"||!s.id||s.id.length>100||ids.has(s.id)||![s.xM,s.zM,s.widthM,s.depthM].every(Number.isFinite)||Math.abs(s.xM)>10000||Math.abs(s.zM)>10000||s.widthM<.3||s.widthM>3||s.depthM<.3||s.depthM>3)return false;
+  if(s.operable!==undefined&&typeof s.operable!=="boolean"||s.openDeg!==undefined&&(!Number.isFinite(s.openDeg)||s.openDeg<0||s.openDeg>45||(!s.operable&&s.openDeg!==0)))return false;
   ids.add(s.id);
  }
  return value.every((s,i)=>value.slice(i+1).every(t=>Math.abs(s.xM-t.xM)>(s.widthM+t.widthM)/2+.05||Math.abs(s.zM-t.zM)>(s.depthM+t.depthM)/2+.05));
@@ -47,6 +48,22 @@ function plane(v:V[]){
  return v.every(p=>Math.abs(y(p[0],p[2])-p[1])<1e-5)?y:null;
 }
 function quad(a:V,b:V,c:V,d:V):V[]{return [a,b,c,a,c,d];}
+// Hinge along the higher roof edge (or the north edge on flat roofs).
+// Rotate the glazing rigidly; preserve the flashing and shaft aperture.
+export function operableGlazing(corners:[V,V,V,V],degrees:number):V[]{
+ const [a,b,c,d]=corners;
+ const edges=corners.map((p,i)=>({i,y:(p[1]+corners[(i+1)%4][1])/2})).sort((a,b)=>b.y-a.y||a.i-b.i);
+ const i=edges[0].i,p=corners[i],q=corners[(i+1)%4];
+ const u=q.map((n,j)=>n-p[j]),len=Math.hypot(...u);if(len<EPS||!degrees)return quad(a,b,c,d);
+ const axis=u.map(n=>n/len),cross=(v:number[],w:number[])=>[v[1]*w[2]-v[2]*w[1],v[2]*w[0]-v[0]*w[2],v[0]*w[1]-v[1]*w[0]];
+ const far=corners[(i+2)%4].map((n,j)=>n-p[j]);
+ const theta=degrees*Math.PI/180*(cross(axis,far)[1]>=0?1:-1),cos=Math.cos(theta),sin=Math.sin(theta);
+ const rotated=corners.map(v=>{
+  const r=v.map((n,j)=>n-p[j]),k=cross(axis,r),dot=r.reduce((n,x,j)=>n+x*axis[j],0);
+  return r.map((n,j)=>p[j]+n*cos+k[j]*sin+axis[j]*dot*(1-cos)) as V;
+ }) as [V,V,V,V];
+ return quad(...rotated);
+}
 /** All-or-nothing. Reject edge/ridge crossings, missing ceiling host and
  * noncoplanar roof intersections; never silently cut an unsupported shell. */
 export function installSkylights(shell:DraftShell,specs:SkylightSpec[]){
@@ -72,7 +89,7 @@ export function installSkylights(shell:DraftShell,specs:SkylightSpec[]){
    const inner=(p:V):V=>[p[0],p[1]+.025,p[2]];
    frame.push(...quad(inner(top[i]),inner(top[j]),outer(top[j]),outer(top[i])));
   }
-  fixtures.push({id:s.id,glass:quad(...top as [V,V,V,V]),shaft,frame,roofAreaM2:area(r.hole),ceilingAreaM2:area(c.hole),shaftAreaM2:area(shaft)});
+  fixtures.push({id:s.id,glass:operableGlazing(top as [V,V,V,V],s.operable?s.openDeg??0:0),shaft,frame,roofAreaM2:area(r.hole),ceilingAreaM2:area(c.hole),shaftAreaM2:area(shaft)});
   roofVertices=r.keep;ceilingVertices=c.keep;
  }
  return {roofVertices,ceilingVertices,fixtures};
