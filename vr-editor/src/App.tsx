@@ -1,3 +1,4 @@
+import {nominalRoofTrusses} from "./nominalRoofTrusses";
 import {fixtureServiceObstacles,serviceRouteStudy,serviceEndpointKinds,sizeServiceConnection} from "./serviceRouteStudy";
 import type {ServiceConnection,ServiceKind,ServiceSpec} from "./serviceRouteStudy";
 import {subdivideLocalJunctions} from "./wallJunctionSubdivision";
@@ -24,11 +25,14 @@ import {ArchitecturalPlan} from "./ArchitecturalPlanPanel";
 import {SLAB_KINDS,SLAB_FINISHES,slabArea,slabVolume,addIndependentSlab} from "./independentSlabs";
 import type {IndependentSlab,SlabKind,SlabFinish} from "./independentSlabs";
 import { freshSlabHistory, recordSlabEdit, replaceSlab, stepSlabHistory } from "./slabHistory";
+import {newSlabOverlaps} from "./slabEdgeSnap";
 import { restoreStarterGeometry, sameStarterDesign, starterResetDestination } from "./starterReset";
 import type { StarterDesign, StarterReset } from "./starterReset";
 import type { SlabHistory } from "./slabHistory";
 import {DEFAULT_FENCE,FENCE_STYLES,validSiteBounds,validFence,importSiteBoundary,siteArea,sitePerimeter} from "./siteFence";
 import type {FenceSettings,SiteBounds,FenceStyle} from "./siteFence";
+import {resolveSiteFence,DEFAULT_AUTO_FENCE,validFallbackOffset} from "./siteFenceFallback";
+import type {AutoFenceSettings} from "./siteFenceFallback";
 import type {LiningBoard} from "./constructionLiningVisual";
 import type {LayerOverrides} from "./constructionLayers";
 import {itemLayerVisible,itemLayer} from "./constructionLayers";
@@ -139,7 +143,7 @@ export function App() {
   const [level, setLevel] = useState("all");
   const [outdoor,setOutdoor]=useState(true);
   const [slabStore,setSlabStore]=useState<{ scene: SceneManifest; history: SlabHistory } | null>(null);
-  const [siteStore,setSiteStore]=useState<{scene:SceneManifest;bounds:SiteBounds|null;fence:FenceSettings}|null>(null);
+  const [siteStore,setSiteStore]=useState<{scene:SceneManifest;bounds:SiteBounds|null;fence:FenceSettings;autoFence?:AutoFenceSettings}|null>(null);
   const [lightingMood, setLightingMood] = useState<LightingMood>("daylight");
   const [previewLights,setPreviewLights]=useState(true);
   const [renderQuality, setRenderQuality] = useState<RenderQuality>("balanced");
@@ -395,8 +399,11 @@ export function App() {
   const site=siteStore&&siteStore.scene===manifest?siteStore:null;
   const siteBounds=site?.bounds??null;
   const fence=site?.fence??DEFAULT_FENCE;
-  async function importBoundaryFile(file:File){const source=manifest;if(!source)return;try{if(file.size>1024*1024)throw Error("Boundary file too large");const data:unknown=JSON.parse(await file.text());if(latestManifest.current!==source)return;const bounds=importSiteBoundary(data,source.scope.sourceSha256);setSiteStore({scene:source,bounds,fence});setVrDraftStatus("Imported registered boundary for visual review only.");}catch(e){setVrDraftStatus(e instanceof Error?e.message:"Boundary import failed");}}
-  function editSite(bounds:SiteBounds|null,nextFence=fence){if(manifest&&(!bounds||validSiteBounds(bounds))&&validFence(nextFence))setSiteStore({scene:manifest,bounds,fence:nextFence});}
+  async function importBoundaryFile(file:File){const source=manifest;if(!source)return;try{if(file.size>1024*1024)throw Error("Boundary file too large");const data:unknown=JSON.parse(await file.text());if(latestManifest.current!==source)return;const bounds=importSiteBoundary(data,source.scope.sourceSha256);setSiteStore({scene:source,bounds,fence,...(site?.autoFence?{autoFence:site.autoFence}:{})});setVrDraftStatus("Imported registered boundary for visual review only.");}catch(e){setVrDraftStatus(e instanceof Error?e.message:"Boundary import failed");}}
+  const fallbackFence=site?.autoFence??DEFAULT_AUTO_FENCE;
+  function editSite(bounds:SiteBounds|null,nextFence=fence,autoFence=site?.autoFence){if(manifest&&(!bounds||validSiteBounds(bounds))&&validFence(nextFence))setSiteStore({scene:manifest,bounds,fence:nextFence,...(autoFence?{autoFence}:{})});}
+  /** Automatic-fence settings are kept with the site so drafts, alternatives and recovery restore them. */
+  function setFallbackFence(next:AutoFenceSettings){editSite(siteBounds,fence,next);}
   const scopedResize = resize?.scene === manifest ? resize : null;
   const projection = scopedResize?.projection ?? null;
   const studyGeometry=useMemo(()=>projection?{walls:buildState.walls.map(w=>projectWall(w,projection)),ceilings:buildState.ceilings.map(w=>projectCeiling(w,projection))}:{walls:buildState.walls,ceilings:buildState.ceilings},[projection,buildState.walls,buildState.ceilings]);
@@ -404,10 +411,13 @@ export function App() {
   const shellSettings=shellHistory.settings;
   const hasHostedFloorItems=!!catalogue?.draft.items.some(p=>p.hostId.startsWith("draft-floor:"));
   const shell=useMemo(()=>manifest&&buildLevel?localBuildingShell(studyGeometry.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest)),studyGeometry.ceilings.filter(c=>c.levelId===buildLevel&&c.scopeKey===scopeKey(manifest)),shellSettings):null,[manifest,buildLevel,studyGeometry,shellSettings]);
+  const trussPreview=useMemo(()=>shell?nominalRoofTrusses(shell):null,[shell]);
   const pricedStudyGeometry=useMemo(()=>pricedDesignGeometry(studyGeometry,manifest?scopeKey(manifest):null,buildLevel,level,independentSlabs,shellSettings),[manifest,buildLevel,level,studyGeometry,independentSlabs,shellSettings]);
   const resizeEnabled = scopedResize?.enabled ?? false;
   const activeFootprint = projection?.draft ?? baseFootprint;
   const sourceCommandsEnabled = authenticatedSource && !projection && !resizeEnabled;
+  const displayedSite=useMemo(()=>resolveSiteFence({stored:siteBounds,planBoundaryAvailable:manifest?.siteBoundary!==undefined,fence:site?.fence??null,footprint:activeFootprint??null,slabs:independentSlabs,auto:fallbackFence}),[siteBounds,manifest,site,activeFootprint,independentSlabs,fallbackFence]);
+  function editDisplayedFence(next:FenceSettings){if(!validFence(next))return;if(displayedSite.source==="fallback")setFallbackFence({...fallbackFence,fence:next});else editSite(siteBounds,next);}
   const mode = activeControl({ resize: resizeEnabled, place: !!activeItem, draw: !!buildState.tool,
     wallMove: moveMode === "move", teleport: teleportMode && sourceCommandsEnabled });
   const undoTarget = historyTarget(mode, lastEdit, !!projection);
@@ -809,7 +819,7 @@ export function App() {
         return;
       }
       enterMode("draw");
-      if (action.tool === "ceiling" && stage !== "finished") setStage("finished");
+      if ((action.tool === "ceiling"||action.tool==="ceiling-polygon") && stage !== "finished") setStage("finished");
       else if (stage === "slab") setStage("framing");
     } else {
       setBuildHint(""); setToolMessage("");
@@ -871,11 +881,20 @@ export function App() {
     setLastEdit("slab");
   }
 
-  function createLocalSlab(kind: SlabKind) {
-    if (!buildLevel) return;
+  function createLocalSlab(kind: SlabKind, centre?:[number,number]):IndependentSlab|null {
+    if (!buildLevel) return null;
     const id = newPlacementId("slab");
-    changeIndependentSlabs(slabs => addIndependentSlab(slabs, id, buildLevel, kind,
-      baseFootprint?.minX ?? 0, (baseFootprint?.minZ ?? 0) - 3));
+    const x=centre?centre[0]-1.5:baseFootprint?.minX??0;
+    let z=centre?centre[1]-1.5:(baseFootprint?.minZ??0)-3;
+    const trial=(at:number)=>addIndependentSlab(independentSlabs,id,buildLevel,kind,x,at).find(s=>s.id===id);
+    // The default spot steps forward past existing slabs; an aimed spot is the user's choice and is refused if it overlaps.
+    for(let i=0;!centre&&i<30;i++){const c=trial(z);if(!c||!newSlabOverlaps(null,c,independentSlabs).length)break;z-=3.2;}
+    const add=(slabs:IndependentSlab[])=>addIndependentSlab(slabs,id,buildLevel,kind,x,z);
+    const created=add(independentSlabs).find(s=>s.id===id);
+    if(!created)return null;
+    if(newSlabOverlaps(null,created,independentSlabs).length){setToolMessage("A new slab cannot overlap an existing slab at the same level. Aim beside it.");return null;}
+    changeIndependentSlabs(add);
+    return created;
   }
 
   function deleteLocalSlab(id: string, levelId = buildLevel) {
@@ -885,6 +904,7 @@ export function App() {
   }
 
   function editLocalSlab(previous: IndependentSlab, next: IndependentSlab) {
+    if(newSlabOverlaps(previous,next,independentSlabs).length){setToolMessage("Slab edit rejected: it would overlap another slab at the same level and depth.");return;}
     changeIndependentSlabs(slabs => replaceSlab(slabs, previous, next));
   }
   function editShellSettings(next:ShellSettings){
@@ -903,7 +923,7 @@ export function App() {
   function onStage(next: ConstructionStage) {
     if (next === stage) return;
     if ((activeItem && !itemLayerVisible(next,activeItem,layers)) || next === "slab" ||
-        buildState.tool === "ceiling" && next !== "finished") enterMode("inspect");
+        (buildState.tool === "ceiling"||buildState.tool==="ceiling-polygon") && next !== "finished") enterMode("inspect");
     setStage(next);
   }
 
@@ -1134,7 +1154,7 @@ export function App() {
             {independentSlabs.map(s=>{const edit=(patch:Partial<IndependentSlab>)=>editLocalSlab(s,{...s,...patch});return <fieldset key={s.id} disabled={resizeEnabled||!!projection}><legend>{s.kind} · {s.levelId}</legend>
               <label>Type <select value={s.kind} onChange={e=>edit({kind:e.currentTarget.value as SlabKind})}>{SLAB_KINDS.map(k=><option key={k}>{k}</option>)}</select></label>
               {([["x","X (m)"],["z","Z (m)"],["widthM","Width (m)"],["depthM","Depth (m)"],["topM","Top elevation (m)"],["thicknessMm","Thickness (mm)"]] as const).map(([k,label])=><label key={k}>{label}<input type="number" step={k==="thicknessMm"?10:.05} key={s[k]} defaultValue={s[k]} onBlur={e=>edit({[k]:e.currentTarget.valueAsNumber})}/></label>)}
-              <label>Concrete finish <select value={s.finish??"plain"} onChange={e=>edit({finish:e.currentTarget.value as SlabFinish})}>{SLAB_FINISHES.map(f=><option key={f} value={f}>{f}</option>)}</select></label>
+              <label>Slab finish <select value={s.finish??"plain"} onChange={e=>edit({finish:e.currentTarget.value as SlabFinish})}>{SLAB_FINISHES.map(f=><option key={f} value={f}>{f}</option>)}</select></label>
               <p>{slabArea(s).toFixed(2)} m² · {slabVolume(s).toFixed(3)} m³ nominal concrete</p>
               <button type="button" onClick={()=>deleteLocalSlab(s.id,s.levelId)}>Remove slab</button></fieldset>;})}
           </details>
@@ -1146,16 +1166,21 @@ export function App() {
               {!siteBounds.verticesXZ&&([["minX","Left boundary X"],["maxX","Right boundary X"],["minZ","Front boundary Z"],["maxZ","Rear boundary Z"]] as const).map(([key,label])=><label key={key}>{label} (m)<input type="number" step=".1" key={siteBounds[key]} defaultValue={siteBounds[key]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;editSite({...siteBounds,[key]:n});}}/></label>)}
               <p>Draft site: {siteArea(siteBounds).toFixed(2)} m² · {sitePerimeter(siteBounds).toFixed(2)} m perimeter · {siteBounds.verticesXZ?.length??4} edges</p>
               <button type="button" onClick={()=>editSite(null)}>Hide boundary</button></>}
-            <label>Fence style <select value={fence.style} onChange={e=>editSite(siteBounds,{...fence,style:e.currentTarget.value as FenceStyle})}>{FENCE_STYLES.map(style=><option key={style} value={style}>{({timber:"Timber",colorbond:"COLORBOND",block:"Exposed blockwork",rendered:"Rendered blockwork"})[style]}</option>)}</select></label>
-            <label>Fence height (m)<input type="number" min=".6" max="3" step=".1" key={fence.heightM} defaultValue={fence.heightM} onBlur={e=>editSite(siteBounds,{...fence,heightM:e.currentTarget.valueAsNumber})}/></label>
-            <label>Fence colour<input type="color" value={fence.color} onChange={e=>editSite(siteBounds,{...fence,color:e.currentTarget.value})}/></label>
+            {!siteBounds&&manifest.siteBoundary===undefined&&<>
+              <label><input type="checkbox" checked={fallbackFence.enabled} onChange={e=>setFallbackFence({...fallbackFence,enabled:e.currentTarget.checked})}/> Automatic fence around building and slabs when the plan has no boundary</label>
+              <label>Automatic fence offset (m)<input type="number" min=".5" max="50" step=".1" key={fallbackFence.offsetM} defaultValue={fallbackFence.offsetM} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(validFallbackOffset(n))setFallbackFence({...fallbackFence,offsetM:n});}}/></label>
+              {displayedSite.source==="fallback"&&displayedSite.bounds&&<p>Automatic {displayedSite.fence.style} fence · {sitePerimeter(displayedSite.bounds).toFixed(2)} m of fence · {displayedSite.bounds.verticesXZ?.length??4} edges · follows the building and slabs as they are resized. Illustrative only.</p>}
+            </>}
+            <label>Fence style <select value={displayedSite.fence.style} onChange={e=>editDisplayedFence({...displayedSite.fence,style:e.currentTarget.value as FenceStyle})}>{FENCE_STYLES.map(style=><option key={style} value={style}>{({timber:"Timber",colorbond:"COLORBOND",block:"Exposed blockwork",rendered:"Rendered blockwork"})[style]}</option>)}</select></label>
+            <label>Fence height (m)<input type="number" min=".6" max="3" step=".1" key={displayedSite.fence.heightM} defaultValue={displayedSite.fence.heightM} onBlur={e=>editDisplayedFence({...displayedSite.fence,heightM:e.currentTarget.valueAsNumber})}/></label>
+            <label>Fence colour<input type="color" value={displayedSite.fence.color} onChange={e=>editDisplayedFence({...displayedSite.fence,color:e.currentTarget.value})}/></label>
             <p>Visual only; no structural specification or certified quantities. Property settings are included in local draft exports and recovery.</p>
           </details>
           {buildLevel && <LocalOutlinePanel key={scopeKey(manifest)+":"+buildLevel}
             walls={buildState.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest))}
             blocked={!!(projection||resizeEnabled)}
             onEdit={(expected,edit)=>{enterMode("inspect");onBuildAction({kind:"edit-local-outline",expected,edit});}} />}
-          {buildState.ceilings.filter(c=>c.levelId===buildLevel&&c.scopeKey===scopeKey(manifest)).map(c=><CeilingPolygonPanel key={c.proposalId} ceiling={c} blocked={!!(projection||resizeEnabled)} onEdit={polygon=>{enterMode("inspect");onBuildAction({kind:"reshape-ceiling",proposalId:c.proposalId,polygon});}}/>)}
+          {buildState.ceilings.filter(c=>c.levelId===buildLevel&&c.scopeKey===scopeKey(manifest)).map(c=><CeilingPolygonPanel key={c.proposalId} ceiling={c} blocked={!!(projection||resizeEnabled)} onEdit={polygon=>{enterMode("inspect");onBuildAction({kind:"reshape-ceiling",proposalId:c.proposalId,polygon});}} onFeatures={features=>{enterMode("inspect");onBuildAction({kind:"adjust-ceiling",previous:c,ceiling:{...c,features}});}} onProfile={profile=>{enterMode("inspect");onBuildAction({kind:"adjust-ceiling",previous:c,ceiling:{...c,profile}});}}/>)}
           {buildLevel&&<details className="footprint-tools"><summary>Connected draft building shell</summary>
             <p>Preview only. Uses one closed, equal-height local wall ring. Flat and two-plane pitched roofs follow valid irregular rings. Set a fixed ridge angle to keep its direction while editing. Concrete slab can be enabled independently of roof generation. Does not replace source surfaces. Shell settings are included in local draft exports. Undo and redo apply to roof and main slab edits.</p>
             <label>Shell roof <select value={shellSettings.roof} onChange={e=>editShellSettings({...shellSettings,roof:e.currentTarget.value as ShellSettings["roof"]})}><option value="off">Off</option><option value="flat">Flat</option><option value="gable">Two-plane pitched roof</option></select></label>
@@ -1163,6 +1188,28 @@ export function App() {
             {shellSettings.roof==="gable"&&<><label>Fixed ridge direction<input type="checkbox" checked={shellSettings.ridgeDeg!==undefined} onChange={e=>editShellSettings({...shellSettings,ridgeDeg:e.currentTarget.checked?0:undefined})}/></label>
             {shellSettings.ridgeDeg!==undefined&&<label>Ridge angle (degrees, +X toward +Z)<input type="number" min="0" max="360" step="1" value={shellSettings.ridgeDeg} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=0&&n<=360)editShellSettings({...shellSettings,ridgeDeg:n});}}/></label>}</>}
             {(["overhangM","fasciaM","gutterWidthM","gutterDepthM"] as const).map((field,i)=><label key={field}>{["Roof overhang","Fascia height","Gutter width","Gutter depth"][i]} (mm)<input type="number" min={i===0?50:i===3?50:75} max={[1200,350,300,250][i]} step="10" value={Math.round((shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS)[field]*1000)} onChange={e=>{const options={...(shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS),[field]:e.currentTarget.valueAsNumber/1000};if(validRoofOptions(options))editShellSettings({...shellSettings,roofOptions:options});}}/></label>)}
+            <fieldset><legend>Skylights · generated roof and ceiling</legend>
+              <p>Position and size in millimetres. Openings must fit one roof slope and a ceiling surface with clearance.</p>
+              <form onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget),options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const skylights=[...(options.skylights??[]),{id:crypto.randomUUID(),xM:Number(data.get("sky-x"))/1000,zM:Number(data.get("sky-z"))/1000,widthM:Number(data.get("sky-width"))/1000,depthM:Number(data.get("sky-depth"))/1000,operable:data.get("sky-operable")==="on",openDeg:0}];const roofOptions={...options,skylights};if(validRoofOptions(roofOptions))editShellSettings({...shellSettings,roofOptions});else setToolMessage("Invalid skylight dimensions or overlapping opening.");}}>
+                <label>Skylight centre X (mm)<input name="sky-x" type="number" required step="1"/></label><label>Skylight centre Z (mm)<input name="sky-z" type="number" required step="1"/></label>
+                <label>Skylight width (mm)<input name="sky-width" type="number" min="300" max="3000" required defaultValue="600"/></label><label>Skylight depth (mm)<input name="sky-depth" type="number" min="300" max="3000" required defaultValue="900"/></label>
+                <label>Opening skylight<input name="sky-operable" type="checkbox"/></label>
+                <button type="submit" disabled={!shell||shellSettings.roof==="off"||(shellSettings.roofOptions?.skylights?.length??0)>=12}>Install skylight</button>
+              </form>
+              {(shellSettings.roofOptions?.skylights??[]).map((f,i)=><fieldset key={f.id}><legend>Skylight {i+1}</legend>
+                <form key={JSON.stringify(f)} onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget),options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS,operable=data.get("sky-operable")==="on";const changed={...f,xM:Number(data.get("sky-x"))/1000,zM:Number(data.get("sky-z"))/1000,widthM:Number(data.get("sky-width"))/1000,depthM:Number(data.get("sky-depth"))/1000,operable,openDeg:operable?Number(data.get("sky-angle")):0};const roofOptions={...options,skylights:(options.skylights??[]).map(s=>s.id===f.id?changed:s)};if(validRoofOptions(roofOptions))editShellSettings({...shellSettings,roofOptions});else setToolMessage("Invalid skylight edit.");}}>
+                  {([["sky-x","Centre X",f.xM],["sky-z","Centre Z",f.zM],["sky-width","Width",f.widthM],["sky-depth","Depth",f.depthM]] as const).map(([name,label,value])=><label key={name}>{label} (mm)<input name={name} type="number" required step="1" defaultValue={Math.round(value*1000)}/></label>)}
+                  <label>Opening skylight<input name="sky-operable" type="checkbox" defaultChecked={f.operable}/></label>
+                  <label>Opening angle (degrees)<input name="sky-angle" type="number" min="0" max="45" required defaultValue={f.openDeg??0}/></label>
+                  <button type="submit">Apply skylight edit</button>
+                </form>
+                {f.operable&&<button type="button" onClick={()=>{const options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;editShellSettings({...shellSettings,roofOptions:{...options,skylights:(options.skylights??[]).map(s=>s.id===f.id?{...s,openDeg:(s.openDeg??0)>0?0:30}:s)}});}}>{(f.openDeg??0)>0?"Close":"Open"} skylight</button>}
+                <button type="button" onClick={()=>{const options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;editShellSettings({...shellSettings,roofOptions:{...options,skylights:(options.skylights??[]).filter(s=>s.id!==f.id)}});}}>Remove skylight</button>
+              </fieldset>)}
+              {shell?.skylightBlocked&&<p role="alert">Skylight layout cannot be cut into this roof and ceiling. Remove or reposition the opening. No holes have been applied.</p>}
+              {shell?.skylights&&<p>{shell.skylights.fixtures.length} installed · {shell.skylights.fixtures.reduce((n,f)=>n+f.shaftAreaM2,0).toFixed(2)} m² light shaft lining.</p>}
+              <p>Concept geometry only; installation needs engineered framing and manufacturer clearance.</p>
+            </fieldset>
             <label>Verandah supports <input type="checkbox" checked={!!shellSettings.roofOptions?.verandah} onChange={e=>{const options=shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;const {verandah:_,...base}=options;editShellSettings({...shellSettings,roofOptions:e.currentTarget.checked?{...base,verandah:{side:"south",depthM:2,postWidthM:.14,beamHeightM:.24,beamWidthM:.14}}:base});}}/></label>
             {shellSettings.roofOptions?.verandah&&<fieldset><legend>Verandah support geometry (nominal)</legend>
               <label>Side <select value={shellSettings.roofOptions.verandah.side} onChange={e=>{const options=shellSettings.roofOptions!;const side=e.currentTarget.value as NonNullable<typeof options.verandah>["side"];editShellSettings({...shellSettings,roofOptions:{...options,verandah:{...options.verandah!,side}}});}}>{["north","south","east","west"].map(side=><option key={side}>{side}</option>)}</select></label>
@@ -1171,6 +1218,7 @@ export function App() {
             </fieldset>}
             <label>Concrete slab <input type="checkbox" checked={shellSettings.slabEnabled??shellSettings.roof!=="off"} onChange={e=>changeSlab(e.currentTarget.checked?shellSettings.slabMm:0)}/></label>
             <label>Slab thickness (mm) <input type="number" min="50" max="600" step="10" value={shellSettings.slabMm} onChange={e=>{const n=e.currentTarget.valueAsNumber;if(n>=50&&n<=600)changeSlab(n);}}/></label>
+            {shellSettings.roof==="gable"&&trussPreview&&<p role="status">Concept framing: {trussPreview.stations} trusses ({trussPreview.scissorStations??0} raised-ceiling profiles), {trussPreview.rods.length} indicative tie-down rods. {(trussPreview.blockedAperture??0)>0&&`${trussPreview.blockedAperture} station(s) omitted at skylights. `}{trussPreview.reason??(trussPreview.blocked?`${trussPreview.blocked} station(s) need separate engineered details.`:"")} Wind rating, timber sizes and anchorage require an approved structural design.</p>}
             {shell?<p>{shell.floorM2.toFixed(2)} m² floor · {shell.ceilingM2.toFixed(2)} m² generated ceiling · {shell.roofM2.toFixed(2)} m² roof · {shell.slabM3.toFixed(2)} m³ nominal slab. Excludes structural design and overhangs.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: resolve the exterior outline and wall heights.</p>:null}
           </details>}
           <PreciseCommandPanel key={scopeKey(manifest)} state={buildState} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
@@ -1218,7 +1266,7 @@ export function App() {
               <SceneView serviceConnections={serviceConnections} manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
-                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={siteBounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={fence} onFence={next=>editSite(siteBounds,next)} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
+                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
                 cameraRequest={cameraRequest} captureSerial={captureSerial} onCapture={setCaptureStatus}
                 mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory}
                 canResetStarter={canResetStarter} onResetStarter={resetStarterHouse}
