@@ -327,7 +327,7 @@ type DragOpening = {kind:"opening";mode:"opening-move";from:PlanPoint;
   previous:PlacedWall;openingId:string};
 export type DraftGesture = (DragDraw | (DragEdit & (
   { kind: "wall"; previous: PlacedWall } | { kind: "ceiling"; previous: CeilingDraft }
-)) | DragOpening) & { levelId: string; fromController?: PlanPoint; precisionSource?:boolean; direct?:boolean; handleY?:number; handleAxis?:"height"|"rotate"|"width"|"depth"; heightDirection?:-1; handleOriginY?:number; handleControllerY?:number;grabPoint?:[number,number,number];grabRayOrigin?:[number,number,number];grabRayDirection?:[number,number,number] };
+)) | DragOpening) & { levelId: string; fromController?: PlanPoint; precisionSource?:boolean; direct?:boolean; handleY?:number; handleAxis?:"height"|"rotate"|"width"|"depth"|"thickness";handlePlanDirection?:PlanPoint;overheadHeight?:boolean; heightDirection?:-1; handleOriginY?:number; handleControllerY?:number;grabPoint?:[number,number,number];grabRayOrigin?:[number,number,number];grabRayDirection?:[number,number,number] };
 
 function planPoint(ray: THREE.Ray) {
   const floor = ray.intersectPlane(PLAN, new THREE.Vector3());
@@ -458,8 +458,21 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
   state?: BuildState, controllerPosition?: PlanPoint, options: WallSnapOptions = {}, connected=false, dragGain=1, controllerY?:number) {
   const gain=Number.isFinite(dragGain)?Math.max(.25,Math.min(5,dragGain)):1;
   const rayMotion=gesture.grabPoint&&gesture.grabRayOrigin&&gesture.grabRayDirection?grabRayMotion(ray,gesture.grabRayOrigin,gesture.grabRayDirection,gesture.grabPoint):null;
+  if("previous" in gesture&&gesture.kind==="wall"&&gesture.handleAxis==="thickness"&&gesture.handlePlanDirection){
+    const axis=gesture.handlePlanDirection;
+    const delta=rayMotion?rayMotion.x*axis[0]+rayMotion.z*axis[1]:null;
+    if(delta===null||!Number.isFinite(delta))return null;
+    const previous=gesture.previous,assembly=wallAssembly(previous.assembly),thicknessMm=Math.round(assembly.thicknessMm+delta*gain*1000);
+    if(thicknessMm===assembly.thicknessMm)return null;
+    const wall={...previous,assembly:{...assembly,thicknessMm}};
+    const valid=thicknessMm>=50&&thicknessMm<=600&&validEditedWall(wall);
+    const line=[new THREE.Vector3(wall.start[0],wall.heightM,wall.start[1]),new THREE.Vector3(wall.end[0],wall.heightM,wall.end[1])];
+    return {action:valid?{kind:"adjust" as const,previous,wall}:null,aim:{hit:null,valid,line,dimensionPosition:editDimensionPosition(line),hint:valid?"Thickness · "+thicknessMm+" mm":"Wall thickness must be 50–600 mm."} as Aim};
+  }
   if("previous" in gesture && gesture.kind!=="opening" && gesture.handleAxis==="height"){
-    const currentY=rayMotion&&gesture.handleOriginY!==undefined?gesture.handleOriginY+rayMotion.y*gain:controllerY!==undefined&&gesture.handleControllerY!==undefined
+    const planarHeight=gesture.overheadHeight&&gesture.handlePlanDirection&&rayMotion?rayMotion.x*gesture.handlePlanDirection[0]+rayMotion.z*gesture.handlePlanDirection[1]:null;
+    const aimedHeight=rayMotion?(planarHeight!==null&&Math.abs(planarHeight)>Math.abs(rayMotion.y)?planarHeight:rayMotion.y):null;
+    const currentY=aimedHeight!==null&&gesture.handleOriginY!==undefined?gesture.handleOriginY+aimedHeight*gain:controllerY!==undefined&&gesture.handleControllerY!==undefined
       ? gesture.handleOriginY!+(controllerY-gesture.handleControllerY)*gain
       : verticalHandleY(ray,gesture.anchor);
     if(currentY===null||gesture.handleOriginY===undefined||!Number.isFinite(currentY))return null;
