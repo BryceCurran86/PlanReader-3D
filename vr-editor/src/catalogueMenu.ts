@@ -389,7 +389,7 @@ export function buildMenuLayout(
       {label:"Wall",action:{area:"build",action:{kind:"tool",tool:"wall"}},disabled:!canDraw},
       {label:"Door",action:{area:"build",action:{kind:"tool",tool:"door"}},disabled:!canDraw||!hasWall},
       {label:"Window",action:{area:"build",action:{kind:"tool",tool:"window"}},disabled:!canDraw||!hasWall},
-      {label:"Ceiling",action:{area:"build",action:{kind:"tool",tool:"ceiling"}},disabled:!canDraw},
+      {label:"Ceiling points",action:{area:"build",action:{kind:"tool",tool:"ceiling-polygon"}},disabled:!canDraw},
       {label:"Items",action:browse({kind:"groups"})},
       {label:"3D view",action:questAction("elevated-view")},
       {label:"Layers",action:questAction("layers")},
