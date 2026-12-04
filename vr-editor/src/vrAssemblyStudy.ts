@@ -19,9 +19,9 @@ export function pricedDesignGeometry(build:StudyGeometry,sourceKey:string|null,b
    const suspended=designStoreys.some(s=>s.id===id),covered=designStoreys.some(s=>s.above===id);
    const local={walls:build.walls.filter(w=>w.levelId===id),ceilings:build.ceilings.filter(c=>c.levelId===id)};
    // A covered lower storey has no independent full roof; partial coverage requires design review.
-   const localSettings:ShellSettings={...settings,...(covered?{roof:"off" as const,roofOptions:undefined}:{}),...(suspended?{slabEnabled:false}:{})};
+   const localSettings:ShellSettings={...settings,...(covered?{roof:"off" as const,roofOptions:undefined}:{}),...(suspended?{slabEnabled:true}:{})};
    const geometry=pricedDesignGeometry(local,sourceKey,id,id,slabs,localSettings);
-   return {id,geometry,suspended};
+   return {id,geometry:suspended&&geometry.shellMetrics?{...geometry,shellMetrics:{...geometry.shellMetrics,slabM3:0}}:geometry,suspended};
   });
   return {...build,storeyStudies:studies};
  }
