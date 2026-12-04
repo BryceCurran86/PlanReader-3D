@@ -156,10 +156,15 @@ def _source_bytes(
     payload = by_revision.get(str(revision_id))
     if payload is None:
         return None
-    payload = bytes(payload)
-    if hashlib.sha256(payload).hexdigest() != str(source_sha256):
+    data = payload if type(payload) is bytes else bytes(payload)
+    match_fn = getattr(store, "source_bytes_match_revision", None)
+    if callable(match_fn):
+        if not match_fn(str(revision_id), data, str(source_sha256)):
+            return None
+        return data
+    if hashlib.sha256(data).hexdigest() != str(source_sha256):
         return None
-    return payload
+    return data
 
 
 def _center(bbox: Sequence[float]) -> tuple[float, float]:

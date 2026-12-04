@@ -306,33 +306,50 @@ def _snap_geometry_indexed(
         grid.setdefault(new_cell, set()).add(node_idx)
 
     def locate(pt: Tuple[float, float]) -> int:
-        cx, cy = cell_for(pt[0], pt[1])
-        candidate_indexes: set[int] = set()
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                candidate_indexes.update(grid.get((cx + dx, cy + dy), ()))
-
+        px, py = pt[0], pt[1]
+        cx, cy = cell_for(px, py)
         best = -1
         best_d = tolerance_pt + 1.0
-        for idx in sorted(candidate_indexes):
-            node = nodes[idx]
-            d = math.hypot(node["x"] - pt[0], node["y"] - pt[1])
-            if d <= tolerance_pt and d < best_d:
-                if complete_link_snap_shadow and any(
-                    math.hypot(previous[0] - pt[0], previous[1] - pt[1])
-                    > tolerance_pt
-                    for previous in original_endpoint_samples[idx]
-                ):
-                    continue
-                best, best_d = idx, d
-
-        if complete_link_snap_shadow:
-            nonlocal rejected_running_centroid_joins
-            for idx in sorted(candidate_indexes):
+        if not complete_link_snap_shadow:
+            for dx in (-1, 0, 1):
+                gx = cx + dx
+                for dy in (-1, 0, 1):
+                    bucket = grid.get((gx, cy + dy))
+                    if not bucket:
+                        continue
+                    for idx in bucket:
+                        node = nodes[idx]
+                        nx = node["x"]
+                        ny = node["y"]
+                        if abs(nx - px) > tolerance_pt or abs(ny - py) > tolerance_pt:
+                            continue
+                        d = math.hypot(nx - px, ny - py)
+                        if d <= tolerance_pt and (d < best_d or (d == best_d and idx < best)):
+                            best, best_d = idx, d
+        else:
+            candidate_indexes: set[int] = set()
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    candidate_indexes.update(grid.get((cx + dx, cy + dy), ()))
+            ordered_candidates = sorted(candidate_indexes)
+            for idx in ordered_candidates:
                 node = nodes[idx]
-                d = math.hypot(node["x"] - pt[0], node["y"] - pt[1])
+                d = math.hypot(node["x"] - px, node["y"] - py)
+                if d <= tolerance_pt and d < best_d:
+                    if any(
+                        math.hypot(previous[0] - px, previous[1] - py)
+                        > tolerance_pt
+                        for previous in original_endpoint_samples[idx]
+                    ):
+                        continue
+                    best, best_d = idx, d
+
+            nonlocal rejected_running_centroid_joins
+            for idx in ordered_candidates:
+                node = nodes[idx]
+                d = math.hypot(node["x"] - px, node["y"] - py)
                 if d <= tolerance_pt and any(
-                    math.hypot(old[0] - pt[0], old[1] - pt[1]) > tolerance_pt
+                    math.hypot(old[0] - px, old[1] - py) > tolerance_pt
                     for old in original_endpoint_samples[idx]
                 ):
                     rejected_running_centroid_joins += 1

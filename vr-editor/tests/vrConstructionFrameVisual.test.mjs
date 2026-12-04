@@ -33,7 +33,7 @@ test("rectangular and irregular shell framing remains clipped to supported surfa
  const surface=irregular.surfaces.find(s=>s.kind==="ceiling");
  const members=clippedSurfaceMembers(surface.vertices,[1,0]);assert.ok(members.length>2);
  for(const m of members){const x=(m.a[0]+m.b[0])/2,z=(m.a[2]+m.b[2])/2;assert.ok(!(x>3+1e-6&&z>2+1e-6));if(z>2+1e-6)assert.ok(Math.max(m.a[0],m.b[0])<=3+1e-6);}
- const rotated=connectedDraftShell(ring([[0,0],[4,1],[3,5],[-1,4]]),settings);assert.ok(rotated);assert.equal(nominalShellFraming(rotated).children.length,2);
+ const rotated=connectedDraftShell(ring([[0,0],[4,1],[3,5],[-1,4]]),settings);assert.ok(rotated);assert.ok(nominalShellFraming(rotated).children.some(x=>x.userData.constructionAccessory==="roof-frame"));assert.ok(nominalShellFraming(rotated).children.some(x=>x.userData.constructionAccessory==="tie-down"));
  assert.equal(nominalCeilingFraming({start:[0,0],end:[0,4],heightM:2.7}),null);
 });
 test("new independent layers and accessible board controls fit menu bounds",()=>{

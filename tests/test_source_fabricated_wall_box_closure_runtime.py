@@ -4,6 +4,7 @@ from __future__ import annotations
 from pb_source_fabricated_wall_box_closure_runtime import (
     run_fabricated_wall_box_closure_stage,
 )
+from pb_structural_room_region_shadow import RegionLabelInput
 from pb_structural_wall_ink_shadow import OpeningGapCandidate
 
 
@@ -94,10 +95,15 @@ def test_typed_door_closes_room_false_gap_suppressed():
         wall_network_segments=scene,
         opening_gaps=(door,),
         room_labels=("LIVING", "KITCHEN"),
+        room_label_inputs=(
+            RegionLabelInput("l1", "LIVING", (140.0, 180.0, 180.0, 190.0)),
+            RegionLabelInput("l2", "KITCHEN", (300.0, 180.0, 345.0, 190.0)),
+        ),
     )
     assert r.room_region_count == 1
     assert r.doorway_closure_count == 1
     assert r.open_plan_merged is True
+    assert len(r.open_plan_region_ids) == 1
     assert r.to_dict()["doorway_closure_is_not_physical_wall"] is True
 
 

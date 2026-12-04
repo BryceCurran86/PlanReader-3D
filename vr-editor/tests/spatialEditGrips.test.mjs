@@ -10,8 +10,8 @@ test("draft wall grips render diamonds and an amber rotation ring",()=>{
  const view=createDraftEditHandles(true);
  view.update({kind:"wall",object:{start:[0,0],end:[3,0],heightM:2.4}});
  const visible=view.group.children.filter(o=>o.isMesh&&o.visible);
- assert.equal(visible.length,6);
- assert.equal(visible.filter(o=>o.geometry.type==="OctahedronGeometry").length,5);
+ assert.equal(visible.length,7);
+ assert.equal(visible.filter(o=>o.geometry.type==="OctahedronGeometry").length,6);
  const ring=visible.find(o=>o.geometry.type==="TorusGeometry");
  assert.ok(ring);
  assert.equal(ring.material.color.getHex(),0xe58b29);
@@ -33,7 +33,7 @@ test("object grips are meshes, never floating button sprites",()=>{
 test("overhead automatic toolbox routes stay disabled in the live scene",()=>{
  const scene=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
  assert.match(scene,/function openSelectedContext\(context:FinishContext\)\{[\s\S]*?if\(topEditing\(\)\)return;/);
- assert.match(scene,/const hoverAllowed=!topEditing\(\)&&rightPointer>=0/);
+ assert.match(scene,/const hoverAllowed=!slabPlacement&&!selectedDraftId&&!objectSelection&&!topEditing\(\)&&rightPointer>=0/);
  assert.match(scene,/if\(topEditing\(\)&&automaticContext\)closeTools\(\)/);
  assert.match(scene,/function chooseObject\(o:ObjectTarget\)[^\n]*if\(renderer.xr.isPresenting&&!topEditing\(\)\)/);
 });
@@ -47,14 +47,22 @@ test("opposite fitting grips resize along the rotated outline and preserve the f
  assert.deepEqual(centre.toArray(),[2,item.visual.heightM/2,3]);
  for(const axis of ["WIDTH","HEIGHT","DEPTH"]){
   const pair=grips.filter(t=>t.axis===axis);
-  assert.equal(pair.length,2);
-  assert.ok(pair[0].direction.dot(pair[1].direction)<-.999);
+  assert.equal(pair.length,axis==="HEIGHT"?1:2);
+  if(pair.length===2)assert.ok(pair[0].direction.dot(pair[1].direction)<-.999);
   for(const tag of pair){
    const drag=objectPreview({target,tag},tag.direction.clone().multiplyScalar(.1));
    assert.equal(drag.valid,true);
-   assert.deepEqual(drag.target.entry.point,entry.point);
+   const next=drag.target.entry,shift=new THREE.Vector3(...next.point).sub(new THREE.Vector3(...entry.point));
    const key=axis==="WIDTH"?"widthM":axis==="DEPTH"?"depthM":"heightM";
-   assert.ok(Math.abs(drag.target.entry.fixtureSize[key]-item.visual[key]-(axis==="HEIGHT"?.1:.2))<.001);
+   assert.ok(Math.abs(next.fixtureSize[key]-item.visual[key]-.1)<.001);
+   assert.equal(next.point[1],entry.point[1]);
+   if(axis==="HEIGHT")assert.ok(shift.length()<1e-8);
+   else{
+    assert.ok(Math.abs(shift.dot(tag.direction)-.05)<1e-8);
+    const opposite=grips.find(g=>g.axis===axis&&!!g.opposite!==!!tag.opposite);
+    const fixed=objectTags(drag.target).find(g=>g.axis===axis&&!!g.opposite!==!!tag.opposite);
+    assert.ok(opposite.point.distanceTo(fixed.point)<1e-8);
+   }
   }
  }
  const scene=new THREE.Scene(),handles=createObjectEditHandles(scene);

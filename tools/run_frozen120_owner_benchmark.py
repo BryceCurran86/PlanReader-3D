@@ -380,6 +380,45 @@ def _load_checkpoints(roots: tuple[Path, ...], projects: tuple[str, ...], contex
     return result
 
 
+def _project_concurrency_diagnostics(fresh_outcomes: list[dict], requested_workers: int) -> dict:
+    """Observe overlapping fresh project intervals; never count resumed receipts."""
+    intervals = []
+    invalid = 0
+    for row in fresh_outcomes:
+        pid = row.get("worker_pid")
+        project = row.get("project_id")
+        try:
+            if type(pid) is not int or pid <= 0 or type(project) is not str:
+                raise ValueError("missing worker identity")
+            start = datetime.fromisoformat(row["started_utc"])
+            end = datetime.fromisoformat(row["finished_utc"])
+            if start.utcoffset() is None or end.utcoffset() is None or end < start:
+                raise ValueError("invalid worker interval")
+        except (KeyError, TypeError, ValueError, OverflowError):
+            invalid += 1
+            continue
+        intervals.append((project, pid, start, end))
+
+    overlapping_pairs = [
+        [left[0], right[0]]
+        for index, left in enumerate(intervals)
+        for right in intervals[index + 1:]
+        if left[0] != right[0] and left[1] != right[1]
+        and max(left[2], right[2]) < min(left[3], right[3])
+    ]
+    return {
+        "requested_workers": requested_workers,
+        "fresh_project_count": len(fresh_outcomes),
+        "valid_timing_count": len(intervals),
+        "invalid_timing_count": invalid,
+        "overlapping_project_pairs": overlapping_pairs,
+        "two_worker_overlap_observed": (
+            True if overlapping_pairs else
+            None if invalid or len(intervals) < 2 else False
+        ),
+    }
+
+
 def run_benchmark(
     *, source_dir: Path, identity_map_dir: Path, output_dir: Path, timeout_min: int,
     saved_run_dir: Path | None = None,
@@ -456,6 +495,7 @@ def run_benchmark(
 
     total_started = perf_counter()
     outcomes = []
+    fresh_outcomes = []
     # PyMuPDF does not support concurrent threads. Spawn separate processes,
     # with at most two active projects; retain the serial default for low RAM.
     pool = (ProcessPoolExecutor(max_workers=project_workers,
@@ -520,11 +560,14 @@ def run_benchmark(
                     raise
                 outcome.update(status="ROLE_REPLAY_FAILED", failure_type=type(exc).__name__)
             outcomes.append(outcome)
+            if project not in resumed:
+                fresh_outcomes.append(outcome)
             print(json.dumps(outcome, sort_keys=True), flush=True)
             status_path = output_dir / "attempt_status.json"
             staged = status_path.with_suffix(".tmp")
             staged.write_text(
-                json.dumps({"projects": outcomes, "elapsed_seconds": round(perf_counter() - total_started, 3)},
+                json.dumps({"projects": outcomes, "elapsed_seconds": round(perf_counter() - total_started, 3),
+                            "project_concurrency": _project_concurrency_diagnostics(fresh_outcomes, project_workers)},
                            indent=2, sort_keys=True) + "\n", encoding="utf-8",
             )
             staged.replace(status_path)

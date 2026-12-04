@@ -236,3 +236,30 @@ def test_customer_review_consumes_native_connected_room_with_wall_island():
     assert review["interior_holes_pdf_pts"]==holes
     assert review["source_section_ownership"]["parent_area_pdf_pt2"]==9600
     assert not review["commercial_publishable"]
+
+
+def test_finish_sections_respect_parent_structural_exclusions():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import (
+        authenticate_marked_section_boundaries, recover_unlayered_section_boundaries)
+    owner = {"physical_room_id":"shared", "sections": (
+        {"section_id":"a","label_bounds_pdf_pts":(10,10,20,20)},
+        {"section_id":"b","label_bounds_pdf_pts":(80,10,90,20)})}
+    parent=((0,0),(100,0),(100,100),(0,100))
+    holes=(((55,40),(65,40),(65,60),(55,60)),)
+    def path(right,layer=None):
+        return {"layer":layer,"type":"s","stroke_opacity":1.,
+                "width":.5,"color":(0,0,0),"items":[("re",fitz.Rect(0,0,right,100),1)]}
+    for family in ("floor","ceiling"):
+        def named(right):
+            return authenticate_marked_section_boundaries(
+                [path(right,family+" finish boundary")],owner,parent,
+                family=family,interior_holes=holes)
+        assert len(named(50))==1
+        assert named(70)==()
+        def unnamed(right):
+            return recover_unlayered_section_boundaries(
+                [path(right)],owner,parent,family=family,interior_holes=holes,
+                native_words=((25,30,35,40,"F1",2,0,0),),finish_code="F1")
+        assert len(unnamed(50))==1
+        assert unnamed(70)==()

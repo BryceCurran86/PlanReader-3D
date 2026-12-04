@@ -156,18 +156,22 @@ def _direct_json_eligible(value: Any) -> bool:
     return False
 
 
+_CANONICAL_JSON_ENCODER = json.JSONEncoder(
+    sort_keys=True,
+    separators=(",", ":"),
+    ensure_ascii=False,
+    allow_nan=False,
+)
+
+
 def canonical_contract_json(value: Any) -> str:
     """Return a stable canonical JSON representation for hashing/artifacts."""
-    return json.dumps(
-        value if _direct_json_eligible(value) else _plain(value),
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
+    return _CANONICAL_JSON_ENCODER.encode(
+        value if _direct_json_eligible(value) else _plain(value)
     )
 
 
-_CANONICAL_ID_PREFIX = re.compile(r"[a-z0-9](?:[a-z0-9_]*[a-z0-9])?\\Z")
+_CANONICAL_ID_PREFIX = re.compile(r"[a-z0-9](?:[a-z0-9_]*[a-z0-9])?\Z")
 
 
 def stable_contract_id(prefix: str, payload: Any, *, digest_chars: int = 20) -> str:

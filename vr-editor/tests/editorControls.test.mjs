@@ -35,3 +35,39 @@ test("headset menus expose category browsing, level switching and the same histo
   assert.equal(buildMenuLayout(EMPTY_BUILD, "Ground", updateItemBrowser(groups, group),
     undefined, false, 0, "").subtitle.startsWith("Paint"), true);
 });
+
+import {readFileSync} from "node:fs";
+import {recordShellEdit,stepShellHistory,shellHistoryDestination} from "../src/shellHistory.ts";
+import {DEFAULT_SHELL} from "../src/connectedDraftShell.ts";
+import {DEFAULT_ROOF_OPTIONS} from "../src/roofPresentation.ts";
+test("roof pitch, fascia and main slab edits share one undo/redo path",()=>{
+ const original={...DEFAULT_SHELL,roof:"gable",slabEnabled:true};
+ const base={settings:original};
+ const roof=recordShellEdit(base,{...original,pitchDeg:30,roofOptions:{...DEFAULT_ROOF_OPTIONS,fasciaM:.2}});
+ const slab=recordShellEdit(roof,{...roof.settings,slabMm:150});
+ assert.equal(historyTarget("inspect","shell",false),"shell");
+ assert.equal(stepShellHistory(slab,"undo").settings,roof.settings);
+ const undone=stepShellHistory(stepShellHistory(slab,"undo"),"undo");
+ assert.equal(undone.settings,original);
+ assert.equal(stepShellHistory(stepShellHistory(undone,"redo"),"redo").settings,slab.settings);
+ assert.equal(recordShellEdit(undone,{...original,pitchDeg:40}).future.length,0);
+ assert.equal(recordShellEdit(slab,{...slab.settings}),slab);
+ assert.equal(recordShellEdit(slab,{...slab.settings,pitchDeg:NaN}),slab);
+});
+test("shell history cannot remove the slab under hosted floor items",()=>{
+ const original={...DEFAULT_SHELL,roof:"off",slabEnabled:false};
+ const start={settings:original};
+ const slab=recordShellEdit(start,{...original,slabEnabled:true});
+ assert.equal(shellHistoryDestination(slab,"undo",true),null);
+ assert.equal(stepShellHistory(slab,"undo",true),slab);
+ assert.equal(recordShellEdit(slab,original,true),slab);
+ assert.equal(stepShellHistory(slab,"undo",false).settings,original);
+});
+test("both desktop and immersive shell controls reach the shared history writer",()=>{
+ const source=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
+ assert.match(source,/onShellSettings=\{editShellSettings\}/);
+ assert.match(source,/setLastEdit\("shell"\)/);
+ assert.match(source,/stepShellHistory\(current,action,hasHostedFloorItems\)/);
+ assert.match(source,/editShellSettings\(\{\.\.\.shellSettings,slabEnabled:/);
+ assert.doesNotMatch(source,/setShellStore\(\{scene:manifest,settings:\{\.\.\.shellSettings,/);
+});

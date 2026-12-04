@@ -44,7 +44,36 @@ export function createFixtureContactShadows(scene: THREE.Scene) {
   const forward = new THREE.Vector3(), up = new THREE.Vector3(0,1,0);
   const transform = new THREE.Matrix4();
 
+  const floorRay=new THREE.Raycaster();
+  const floorSamples=new THREE.Vector3();
+  /** Grounded wall-floor contact, clipped to explicitly present local floor hosts. */
+  function addWallRun(start:readonly number[],end:readonly number[],halfThickness:number,gaps:readonly (readonly [number,number])[],floorHosts:THREE.Mesh[]){
+    if(!floorHosts.length||![...start,...end,halfThickness].every(Number.isFinite)||halfThickness<0)return;
+    const dx=end[0]-start[0],dz=end[1]-start[1],length=Math.hypot(dx,dz);
+    if(length<.05||length>200)return;
+    const ux=dx/length,uz=dz/length,spread=.12;
+    const intervals=gaps.filter(g=>g.length===2&&g.every(Number.isFinite)&&g[1]>g[0]).map(([a,b])=>[Math.max(0,a),Math.min(length,b)]).filter(([a,b])=>b>a).sort((a,b)=>a[0]-b[0]);
+    const solid:[number,number][]=[];let cursor=0;
+    for(const [a,b] of intervals){if(a>cursor)solid.push([cursor,a]);cursor=Math.max(cursor,b);}
+    if(cursor<length)solid.push([cursor,length]);
+    for(const [a,b] of solid)for(const side of [-1,1]){
+      if(mesh.count>=MAX_SHADOWS)return;
+      if(b-a<.08||b-a>20)continue;
+      const offset=side*(halfThickness+spread/2);
+      const grounded=[a+.01,(a+b)/2,b-.01].every(t=>{
+        floorSamples.set(start[0]+ux*t-uz*offset,1,start[1]+uz*t+ux*offset);
+        floorRay.set(floorSamples,new THREE.Vector3(0,-1,0));floorRay.far=1.05;
+        return floorRay.intersectObjects(floorHosts,false).some(hit=>Math.abs(hit.point.y-.002)<.015);
+      });
+      if(!grounded)continue;
+      const middle=(a+b)/2;
+      position.set(start[0]+ux*middle-uz*offset,.008,start[1]+uz*middle+ux*offset);
+      rotation.setFromAxisAngle(up,-Math.atan2(uz,ux));scale.set(b-a,1,spread);
+      mesh.setMatrixAt(mesh.count++,transform.compose(position,rotation,scale));mesh.instanceMatrix.needsUpdate=true;
+    }
+  }
   return {
+    addWallRun,
     clear() { mesh.count = 0; },
     add(node: THREE.Object3D, widthM: number, depthM: number) {
       if (mesh.count >= MAX_SHADOWS ||

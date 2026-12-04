@@ -3,7 +3,7 @@ import {sameFixtureFamily} from "./contextFinishes.ts";
 import {localOutline} from "./localOutline.ts";
 import {profileDetails} from "./wallProfiles.ts";
 import { catalogueGroupLabel, getCatalogueItem } from "./itemCatalogue.ts";
-import type { CatalogueItem, ItemTarget, TimberVisual } from "./itemCatalogue.ts";
+import type { CatalogueItem, ItemTarget, TimberVisual, ItemVisual } from "./itemCatalogue.ts";
 import { openingFits, planLength, validWallLength } from "./buildPlacement.ts";
 import { projectOnWall } from "./buildPlacement.ts";
 import type { CeilingDraft, PlanPoint, WallVisual } from "./buildPlacement.ts";
@@ -105,7 +105,15 @@ export function timberFitsWall(spec: TimberVisual, point: Vector, turn: number, 
       bottom < hole.top - margin && top > hole.bottom + margin);
 }
 
+/** Local rectangular fitting must fit the actual wall face, not merely its centre point. */
+export function splashbackFitsWall(spec:Extract<ItemVisual,{kind:"fixture"}>,point:Vector,turn:number,wall?:WallSection){
+ if(spec.shape!=="splashback"||!wall||!Number.isInteger(turn)||turn<0||turn>3)return false;
+ const dimensions={kind:"timber",profile:"square",mount:"face",widthM:spec.widthM,lengthM:spec.heightM,depthM:spec.depthM,color:spec.color,grain:0} as const;
+ return timberFitsWall(dimensions,point,turn,wall);
+}
+
 export function itemGuide(item: CatalogueItem) {
+  if(item.visual.kind==="fixture"&&item.visual.shape==="splashback")return "Aim at the centre of an independent splashback on a local wall.";
   if (item.visual.kind === "entry") return "Aim at an opening placed with the Door tool.";
   if (item.visual.kind === "opening-style") return item.visual.type === "door"
     ? "Aim at a draft door opening." : "Aim at a draft window opening.";
@@ -395,6 +403,7 @@ export function currentItemPlacements(
     }
     if (item.visual.kind === "timber" && !timberFitsWall(item.visual, placement.point, entry.turn, wallSections.get(entry.hostId)))
       return [];
+    if(item.visual.kind==="fixture"&&item.visual.shape==="splashback"&&(!entry.hostId.startsWith("draft-wall:")||!splashbackFitsWall(item.visual,placement.point,entry.turn,wallSections.get(entry.hostId))))return [];
     if (makesWorktop(item)) hosts.set(worktopId(entry.id), "worktop");
     return [placement];
   });
@@ -434,6 +443,36 @@ export function itemScheduleCsv(rows: ItemScheduleRow[]) {
 }
 
 /** Local-design fixture editing only; no modification of source-owned geometry. */
+export type FixtureEdge="WIDTH"|"DEPTH"|"HEIGHT";
+/** Side grips move one edge, not both. Height is always anchored to its floor. */
+export function fixtureEdgeResize(entry:PlacedItem,axis:FixtureEdge,opposite:boolean,amount:number):PlacedItem|null{
+ const v=getCatalogueItem(entry.itemId)?.visual;if(v?.kind!=="fixture"||!["WIDTH","DEPTH","HEIGHT"].includes(axis)||!Number.isFinite(amount)||axis==="HEIGHT"&&opposite)return null;
+ const c=cabinetOptions(entry),s=c??entry.fixtureSize??{widthM:v.widthM,heightM:v.heightM,depthM:v.depthM};
+ const key=axis==="WIDTH"?"widthM":axis==="DEPTH"?"depthM":"heightM",round=(n:number)=>Math.round(n*1000)/1000;
+ const size={...s,[key]:round(s[key]+amount)};
+ if(c?!validCabinetOptions({...c,...size}):!validFixtureSize(size))return null;
+ const angle=(entry.rotationDeg??entry.turn*90)*Math.PI/180;
+ if(!Number.isFinite(angle)||!entry.point.every(Number.isFinite))return null;
+ const change=(size[key]-s[key])*(opposite?-1:1)/2;
+ const dx=axis==="WIDTH"?Math.cos(angle)*change:axis==="DEPTH"?Math.sin(angle)*change:0;
+ const dz=axis==="WIDTH"?-Math.sin(angle)*change:axis==="DEPTH"?Math.cos(angle)*change:0;
+ const point:Vector=[entry.point[0]+dx,entry.point[1],entry.point[2]+dz];
+ return {...entry,point,...(c?{cabinet:{...c,...size}}:{fixtureSize:size})};
+}
+export function resizeLocalFixtureEdge(draft:ItemDraft,sourceKey:string,previous:PlacedItem,axis:FixtureEdge,opposite:boolean,amount:number,walls:readonly WallVisual[]):{draft:ItemDraft;reason:string}{
+ const reject=(reason:string)=>({draft,reason});
+ const old=draft.items.find(p=>p.id===previous.id);
+ if(draft.sourceKey!==sourceKey||!old||!canEditFloorFixture(old)||JSON.stringify(old)!==JSON.stringify(previous))return reject("Fitting changed during the grab; select it again.");
+ if(draft.items.some(p=>p.hostId===worktopId(old.id)))return reject("Remove attached worktop fittings before resizing.");
+ const next=fixtureEdgeResize(old,axis,opposite,amount);
+ if(!next)return reject("Fitting dimensions outside design limits.");
+ if(Math.abs(amount)<.0005||JSON.stringify(next)===JSON.stringify(old))return reject("Fitting unchanged.");
+ const {peers,ring}=localFixtureFloor(old,sourceKey,walls);
+ if(!ring)return reject("Close the local floor outline first.");
+ const clearance=floorFixtureClearance(draft,next,peers,ring.points,old.id);
+ if(clearance)return reject(clearance);
+ return {draft:checkpoint(draft,draft.items.map(p=>p===old?next:p)),reason:"Fitting edge resized; opposite edge retained."};
+}
 export type FixtureEdit="rotate"|"left"|"right"|"forward"|"back"|"duplicate"|"move-to"|"transform";
 export function canEditFloorFixture(entry:PlacedItem){
  return entry.target==="floor"&&entry.hostId.startsWith("draft-floor:")&&getCatalogueItem(entry.itemId)?.visual.kind==="fixture";

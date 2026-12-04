@@ -410,14 +410,16 @@ class InternalElevationWallFaceProducer:
             != selector.revision_id
         ):
             return None
-        source_bytes = self._source._producer._store.source_bytes_by_revision.get(
+        store = self._source._producer._store
+        source_bytes = store.source_bytes_by_revision.get(
             selector.revision_id
         )
         if source_bytes is None:
             return None
-        if hashlib.sha256(source_bytes).hexdigest() != selector.source_sha256:
+        data = source_bytes if type(source_bytes) is bytes else bytes(source_bytes)
+        if not store.source_bytes_match_revision(selector.revision_id, data, selector.source_sha256):
             raise RuntimeError(INTERNAL_ELEVATION_SOURCE_INTEGRITY_FAILURE)
-        return bytes(source_bytes)
+        return data
 
     def _wall_scope(
         self,

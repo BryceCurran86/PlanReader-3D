@@ -12,10 +12,10 @@ from pb_source_sliding_door_footprint_continuity import (
     ExteriorSlidingDoorFootprintBridge,
 )
 from pb_source_garage_door_footprint_continuity import GarageDoorFootprintBridge
-from pb_three_laurel_floor_wall_face_correspondence_shadow import (
+from pb_source_floor_wall_face_correspondence_shadow import (
     build_floor_to_physical_wall_candidate_receipt,
 )
-from pb_three_laurel_floor_opening_correspondence_shadow import (
+from pb_source_floor_opening_correspondence_shadow import (
     match_source_exterior_openings_to_floor_wall_gaps,
 )
 

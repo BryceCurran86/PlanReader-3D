@@ -22,6 +22,7 @@ from shapely.geometry import Point, box
 
 from pb_new_wall_graph_diagnostic import NativeWallGraphDiagnostic
 from pb_source_garage_door_footprint_continuity import GarageDoorFootprintBridge
+from pb_source_layer_roles import is_source_wall_layer
 from pb_source_sliding_door_footprint_continuity import (
     ExteriorSlidingDoorFootprintBridge,
 )
@@ -135,7 +136,6 @@ _TYPE_KIND_HOSTS = (
         "second_host_path_id",
     ),
 )
-_SOURCE_WALL_LAYERS = frozenset(("Enclosure_WallExternal", "Enclosure_WallInternal"))
 
 
 def _original_dark_wall_host(
@@ -143,7 +143,7 @@ def _original_dark_wall_host(
 ) -> tuple[tuple[float, float, float, float], str, str] | None:
     if (
         not isinstance(drawing, Mapping)
-        or str(drawing.get("layer") or "") not in _SOURCE_WALL_LAYERS
+        or not is_source_wall_layer(drawing.get("layer"))
     ):
         return None
     fill = drawing.get("fill")

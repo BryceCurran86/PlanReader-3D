@@ -1,4 +1,4 @@
-"""Shadow-only 3Laurel floor-to-native-wall candidate correspondence.
+"""Shadow-only floor-to-native-wall candidate correspondence.
 
 Floor finish paint may locate a room *candidate*, but can NEVER authenticate
 its physical wall enclosure or customer measurements. This module recovers
@@ -16,9 +16,10 @@ from typing import Any
 
 from shapely.geometry import Point, Polygon
 
+from pb_source_layer_roles import is_floor_finish_layer, is_source_wall_layer
 
-PHYSICAL_WALL_LAYERS = frozenset({"Enclosure_WallExternal", "Enclosure_WallInternal"})
-FLOOR_CANDIDATE_LAYER = "Finish_Floor"
+# Wall bodies and floor-finish outlines are recognised by what their layer NAME says (any layer standard), never by
+# one CAD template's literal layer names.
 
 
 @dataclass(frozen=True)
@@ -109,7 +110,7 @@ def _native_scope(row: Mapping[str, Any]) -> str:
 
 
 def _outline_polygon(row: Mapping[str, Any]) -> Polygon | None:
-    if row.get("layer") != FLOOR_CANDIDATE_LAYER or row.get("type") != "f":
+    if not is_floor_finish_layer(row.get("layer")) or row.get("type") != "f":
         return None
     if row.get("fill") is None:
         return None
@@ -234,7 +235,7 @@ def build_floor_to_physical_wall_candidate_receipt(
                     candidates.append(
                         (poly.area, path_id, poly, center, _native_scope(raw))
                     )
-        if raw.get("layer") in PHYSICAL_WALL_LAYERS:
+        if is_source_wall_layer(raw.get("layer")):
             fill = raw.get("fill")
             rect = _native_rect(raw)
             if (

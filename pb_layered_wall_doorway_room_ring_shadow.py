@@ -653,7 +653,109 @@ def _collect_dark_painted_source_wall_strips(
             candidates.append(
                 _Strip(path_index, x0, y0, x1, y1, box(*bounds))
             )
+    scale_blocks = _graphic_scale_block_paths(candidates)
+    if scale_blocks:
+        candidates = [c for c in candidates if c.path_index not in scale_blocks]
     return _attach_caps(candidates)
+
+
+_GRAPHIC_SCALE_MIN_BLOCKS = 3
+_GRAPHIC_SCALE_TOL = 0.05  # relative tolerance on block size / thickness offset
+
+
+def _graphic_scale_block_paths(strips: Sequence[_Strip]) -> set[int]:
+    """Path indices of dark bars that form an isolated graphic (checkerboard) scale bar.
+
+    A graphic scale paints equal blocks end to end, alternating between two
+    rows whose offset equals the block thickness, and does NOT connect into
+    perpendicular structural walls. Only isolated runs of at least three
+    congruent blocks, each abutting the next end to end at the opposite row
+    with no perpendicular wall connections, qualify.
+    """
+    found: set[int] = set()
+    for horizontal in (True, False):
+        def axis(s: _Strip):
+            # (start, end, row_low, row_high) along the run direction
+            return (s.x0, s.x1, s.y0, s.y1) if horizontal else (s.y0, s.y1, s.x0, s.x1)
+
+        bars = []
+        perp_bars = []
+        for strip in strips:
+            start, end, low, high = axis(strip)
+            length, thick = end - start, high - low
+            if thick > 0 and length > thick:
+                bars.append((start, end, low, high, length, thick, strip.path_index))
+            elif length > 0 and thick > length:
+                # Perpendicular strip relative to this axis (potential connected cross-wall).
+                perp_bars.append((start, end, low, high, strip.path_index))
+        bars.sort()
+        used = [False] * len(bars)
+        for i, first in enumerate(bars):
+            if used[i]:
+                continue
+            chain = [i]
+            current = first
+            while True:
+                start, end, low, high, length, thick, _ = current
+                tol_len = _GRAPHIC_SCALE_TOL * length
+                tol_thick = _GRAPHIC_SCALE_TOL * thick
+                nxt = None
+                for j in range(chain[-1] + 1, len(bars)):
+                    cand = bars[j]
+                    if cand[0] > end + tol_len:
+                        break
+                    if (
+                        not used[j]
+                        and abs(cand[0] - end) <= tol_len
+                        and abs(cand[4] - length) <= tol_len
+                        and abs(cand[5] - thick) <= tol_thick
+                        and abs(abs(cand[2] - low) - thick) <= tol_thick
+                    ):
+                        if nxt is not None:
+                            nxt = None  # competing continuations: not a regular scale
+                            break
+                        nxt = j
+                if nxt is None:
+                    break
+                chain.append(nxt)
+                current = bars[nxt]
+            if len(chain) >= _GRAPHIC_SCALE_MIN_BLOCKS:
+                # Scale-invariant alternating check: every even block aligns with row0,
+                # every odd block aligns with row1, and |row1 - row0| == thick.
+                row0 = bars[chain[0]][2]
+                row1 = bars[chain[1]][2]
+                thick0 = bars[chain[0]][5]
+                tol_row = _GRAPHIC_SCALE_TOL * thick0
+                alternates = all(
+                    abs(bars[k][2] - (row1 if idx % 2 else row0)) <= tol_row
+                    for idx, k in enumerate(chain)
+                )
+                if not alternates or abs(abs(row1 - row0) - thick0) > tol_row:
+                    continue
+                # True staggered structural walls connect to perpendicular cross/return walls;
+                # an isolated graphic checkerboard scale bar does not.
+                chain_start = bars[chain[0]][0]
+                chain_end = bars[chain[-1]][1]
+                chain_low = min(bars[k][2] for k in chain)
+                chain_high = max(bars[k][3] for k in chain)
+                has_perp_wall = any(
+                    (p_high - p_low) > 2.5 * thick0
+                    and p_end >= chain_start - tol_row
+                    and p_start <= chain_end + tol_row
+                    and p_high >= chain_low - tol_row
+                    and p_low <= chain_high + tol_row
+                    for p_start, p_end, p_low, p_high, _pid in perp_bars
+                )
+                if has_perp_wall:
+                    # Mark the entire connected staggered-wall chain as visited so a
+                    # trailing sub-run cannot be severed and misclassified as a scale.
+                    for k in chain:
+                        used[k] = True
+                    continue
+                for k in chain:
+                    used[k] = True
+                    found.add(bars[k][6])
+    return found
 
 
 def _major_structural_strips(strips: Sequence[_Strip]) -> list[_Strip]:
