@@ -270,15 +270,30 @@ export function validCeiling(start: PlanPoint, end: PlanPoint) {
 export function draftShape<T extends CeilingDraft>(
   shape: T, mode: "move" | "stretch", from: PlanPoint, to: PlanPoint, anchor: PlanPoint,
 ): T | null {
+  let start:PlanPoint|null,end:PlanPoint|null;
   if (mode === "stretch") {
-    const end = snappedPoint(to);
-    return end ? { ...shape, end, start: anchor } : null;
+    start=anchor;end=snappedPoint(to);
+  } else {
+    const delta=snappedPoint([to[0]-from[0],to[1]-from[1]]);
+    if(!delta)return null;
+    // Preserve existing exact geometry; snap the displacement, not each vertex.
+    start=millimetrePoint([shape.start[0]+delta[0],shape.start[1]+delta[1]]);
+    end=millimetrePoint([shape.end[0]+delta[0],shape.end[1]+delta[1]]);
   }
-  const delta = snappedPoint([to[0] - from[0], to[1] - from[1]]);
-  if (!delta) return null;
-  const start = snappedPoint([shape.start[0] + delta[0], shape.start[1] + delta[1]]);
-  const end = snappedPoint([shape.end[0] + delta[0], shape.end[1] + delta[1]]);
-  return start && end ? { ...shape, start, end } : null;
+  if(!start||!end)return null;
+  if(!shape.polygon)return {...shape,start,end};
+  const oldMin:PlanPoint=[Math.min(shape.start[0],shape.end[0]),Math.min(shape.start[1],shape.end[1])];
+  const oldMax:PlanPoint=[Math.max(shape.start[0],shape.end[0]),Math.max(shape.start[1],shape.end[1])];
+  const min:PlanPoint=[Math.min(start[0],end[0]),Math.min(start[1],end[1])];
+  const max:PlanPoint=[Math.max(start[0],end[0]),Math.max(start[1],end[1])];
+  if(!validCeiling(oldMin,oldMax)||!validCeiling(min,max))return null;
+  const polygon:PlanPoint[]=[];
+  for(const point of shape.polygon){
+    const mapped=millimetrePoint([min[0]+(point[0]-oldMin[0])*(max[0]-min[0])/(oldMax[0]-oldMin[0]),min[1]+(point[1]-oldMin[1])*(max[1]-min[1])/(oldMax[1]-oldMin[1])]);
+    if(!mapped)return null;
+    polygon.push(mapped);
+  }
+  return outlineArea(polygon)===null?null:{...shape,start:min,end:max,polygon};
 }
 
 export function validEditedWall(wall: PlacedWall) {
@@ -518,7 +533,8 @@ export function updateBuild(
     if (levelId !== previous.levelId || ceiling.scopeKey !== scopeKey ||
         ceiling.proposalId !== previous.proposalId || ceiling.levelId !== previous.levelId ||
         !state.ceilings.includes(previous) || sameShape(previous, ceiling) ||
-        !validCeiling(ceiling.start, ceiling.end) || !validHeight(ceiling.heightM)) return state;
+        !validCeiling(ceiling.start, ceiling.end) || !validHeight(ceiling.heightM) ||
+        (ceiling.polygon!==undefined && outlineArea(ceiling.polygon)===null)) return state;
     return checkpoint(state, { walls: state.walls,
       ceilings: state.ceilings.map(item => item === previous ? ceiling : item) });
   }
