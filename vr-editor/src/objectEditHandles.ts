@@ -1,16 +1,17 @@
+import {installSkylights} from "./skylightGeometry.ts";
 import * as THREE from "three";
 import {cabinetOptions} from "./itemPlacement.ts";
 import type {PlacedItem} from "./itemPlacement.ts";
 import type {IndependentSlab} from "./independentSlabs.ts";
 import {getCatalogueItem} from "./itemCatalogue.ts";
-import type {PlacedWall} from "./buildPlacement.ts";
+import type {PlacedWall,CeilingDraft} from "./buildPlacement.ts";
 import type {DraftShell,ShellSettings} from "./connectedDraftShell.ts";
 import {validSlab} from "./independentSlabs.ts";
 import {fixtureEdgeResize} from "./itemPlacement.ts";
 import {createCatalogueFixture} from "./catalogueFixtures.ts";
 import {roofPresentationParts,DEFAULT_ROOF_OPTIONS,validRoofOptions} from "./roofPresentation.ts";
 import {exactDraftOpening} from "./vrDraftGeometry.ts";
-export type ObjectTarget={kind:"roof";shell:DraftShell;settings:ShellSettings}|{kind:"item";entry:PlacedItem}|{kind:"slab";slab:IndependentSlab}|{kind:"opening";wall:PlacedWall;id:string};
+export type ObjectTarget={kind:"skylight";shell:DraftShell;settings:ShellSettings;id:string;ceilings:readonly CeilingDraft[]}|{kind:"roof";shell:DraftShell;settings:ShellSettings}|{kind:"item";entry:PlacedItem}|{kind:"slab";slab:IndependentSlab}|{kind:"opening";wall:PlacedWall;id:string};
 type Axis="MOVE"|"WIDTH"|"DEPTH"|"HEIGHT"|"ROTATE"|"THICKNESS"|"SILL"|"PITCH"|"OVERHANG"|"FASCIA"|"GUTTER WIDTH"|"GUTTER DEPTH";
 type Tag={axis:Axis;point:THREE.Vector3;direction:THREE.Vector3;opposite?:boolean};
 const verticalAxes=new Set<Axis>(["HEIGHT","SILL","THICKNESS","PITCH","FASCIA","GUTTER DEPTH"]);
@@ -18,6 +19,13 @@ const colors:Record<Axis,number>={MOVE:0x16ad83,WIDTH:0x3b82f6,DEPTH:0x3b82f6,HE
 export function objectTags(target:ObjectTarget):Tag[]{
  const X=new THREE.Vector3(1,0,0),Y=new THREE.Vector3(0,1,0),Z=new THREE.Vector3(0,0,1);
  const tag=(axis:Axis,p:THREE.Vector3,d:THREE.Vector3)=>({axis,point:p,direction:d});
+ if(target.kind==="skylight"){
+  const s=target.settings.roofOptions?.skylights?.find(s=>s.id===target.id),f=target.shell.skylights?.fixtures.find(f=>f.id===target.id);
+  if(!s||!f)return [];
+  const y=Math.max(...f.glass.map(p=>p[1]))+.16,c=new THREE.Vector3(s.xM,y,s.zM);
+  const edge=(axis:Axis,d:THREE.Vector3,half:number,opposite=false):Tag=>{const outward=d.clone().multiplyScalar(opposite?-1:1);return {...tag(axis,c.clone().addScaledVector(outward,half+.16),outward),opposite};};
+  return [tag("MOVE",c,X),edge("WIDTH",X,s.widthM/2),edge("WIDTH",X,s.widthM/2,true),edge("DEPTH",Z,s.depthM/2),edge("DEPTH",Z,s.depthM/2,true)];
+ }
  if(target.kind==="roof"){
   const vertices=target.shell.surfaces.find(s=>s.kind==="roof")?.vertices;if(!vertices?.length)return [];
   const box=new THREE.Box3().setFromPoints(vertices.map(v=>new THREE.Vector3(...v))),c=box.getCenter(new THREE.Vector3());
@@ -125,6 +133,18 @@ export function objectPreview(d:ObjectDrag,delta:THREE.Vector3):{target:ObjectTa
   const s=o.slab,next=axis==="MOVE"?{...s,x:round(s.x+delta.x),z:round(s.z+delta.z)}:axis==="WIDTH"?{...s,widthM:round(s.widthM+amount),x:d.tag.opposite?round(s.x+s.widthM-round(s.widthM+amount)):s.x}:axis==="DEPTH"?{...s,depthM:round(s.depthM+amount),z:d.tag.opposite?round(s.z+s.depthM-round(s.depthM+amount)):s.z}:{...s,thicknessMm:Math.round(s.thicknessMm+amount*1000)};
   return {target:{...o,slab:next},valid:validSlab(next),label:axis+" "+(axis==="MOVE"?mm(Math.hypot(delta.x,delta.z)):axis==="WIDTH"?mm(next.widthM):axis==="DEPTH"?mm(next.depthM):next.thicknessMm)+" mm"};
  }
+ if(o.kind==="skylight"){
+  const current=o.settings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS,spec=options.skylights?.find(s=>s.id===o.id);
+  if(!spec||!["MOVE","WIDTH","DEPTH"].includes(axis))return {target:o,valid:false,label:"Unsupported skylight grip"};
+  const changed={...spec};
+  if(axis==="MOVE"){changed.xM=round(spec.xM+delta.x);changed.zM=round(spec.zM+delta.z);}
+  else if(axis==="WIDTH"){changed.widthM=round(spec.widthM+amount);changed.xM=round(spec.xM+(d.tag.opposite?-1:1)*(changed.widthM-spec.widthM)/2);}
+  else if(axis==="DEPTH"){changed.depthM=round(spec.depthM+amount);changed.zM=round(spec.zM+(d.tag.opposite?-1:1)*(changed.depthM-spec.depthM)/2);}
+  const skylights=(options.skylights??[]).map(s=>s.id===o.id?changed:s);
+  const next={...options,skylights},geometry=validRoofOptions(next)?installSkylights(o.shell,skylights,o.ceilings):null;
+  const label=geometry?axis+" "+mm(axis==="WIDTH"?changed.widthM:axis==="DEPTH"?changed.depthM:Math.hypot(delta.x,delta.z))+" mm":"Skylight crosses roof or ceiling boundary";
+  return {target:geometry?{...o,shell:{...o.shell,skylights:geometry},settings:{...current,roofOptions:next}}:o,valid:!!geometry,label};
+ }
  if(o.kind==="roof"){
   const current=o.settings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS;
   if(axis==="PITCH"){const pitchDeg=Math.max(5,Math.min(60,current.pitchDeg+amount*20));const ratio=Math.tan(pitchDeg*Math.PI/180)/Math.tan(current.pitchDeg*Math.PI/180);
@@ -167,6 +187,7 @@ export function createObjectDragPreview(scene:THREE.Scene){
   if(o.kind==="item"){const e=o.entry,v=getCatalogueItem(e.itemId)?.visual;if(v?.kind!=="fixture")return;const s=cabinetOptions(e)??e.fixtureSize??v;w=s.widthM;h=s.heightM;d=s.depthM;[x,y,z]=e.point;y+=h/2;rotation=(e.rotationDeg??e.turn*90)*Math.PI/180;}
   else if(o.kind==="slab"){const s=o.slab;w=s.widthM;h=s.thicknessMm/1000;d=s.depthM;x=s.x+w/2;y=s.topM-h/2;z=s.z+d/2;}
   else if(o.kind==="opening"){const a=o.wall.openings.find(v=>v.openingId===o.id);if(!a)return;const dx=o.wall.end[0]-o.wall.start[0],dz=o.wall.end[1]-o.wall.start[1],len=Math.hypot(dx,dz);if(!len)return;w=a.widthM;h=a.heightM;d=.08;x=o.wall.start[0]+dx/len*(a.offsetM+w/2);z=o.wall.start[1]+dz/len*(a.offsetM+w/2);y=a.sillHeightM+h/2;rotation=-Math.atan2(dz,dx);}
+  else if(o.kind==="skylight"){const s=o.settings.roofOptions?.skylights?.find(s=>s.id===o.id),f=o.shell.skylights?.fixtures.find(f=>f.id===o.id);if(!s||!f)return;const box=new THREE.Box3().setFromPoints([...f.glass,...f.shaft].map(v=>new THREE.Vector3(...v))),centre=box.getCenter(new THREE.Vector3());[x,y,z]=centre.toArray();w=s.widthM;d=s.depthM;h=Math.max(.05,box.max.y-box.min.y);}
   else{const vertices=o.shell.surfaces.find(s=>s.kind==="roof")?.vertices;if(!vertices?.length)return;const box=new THREE.Box3().setFromPoints(vertices.map(p=>new THREE.Vector3(...p))),center=box.getCenter(new THREE.Vector3()),size=box.getSize(new THREE.Vector3()),overhang=o.settings.roofOptions?.overhangM??DEFAULT_ROOF_OPTIONS.overhangM;[x,y,z]=center.toArray();w=size.x+2*overhang;d=size.z+2*overhang;h=Math.max(.05,size.y);}
   if(![x,y,z,w,h,d,rotation].every(Number.isFinite))return;
   outline.position.set(x,y,z);outline.scale.set(Math.max(.01,w),Math.max(.01,h),Math.max(.01,d));outline.rotation.y=rotation;material.color.setHex(valid?0x35e5d2:0xff6559);outline.visible=true;
@@ -199,6 +220,11 @@ export function createObjectDragPreview(scene:THREE.Scene){
     else if(a.openingKind==="door"){box(1-2*t,1-t,.48,0,-t/2,0,leaf);for(const side of [-1,1])box(.11,.018,.35,.34,-.015,side*.38,hardware);}
    }
    if(model){model.position.set(x,y,z);model.rotation.y=rotation;model.scale.set(w,h,d);models.visible=true;}
+  }else if(o.kind==="skylight"){
+   const f=o.shell.skylights?.fixtures.find(f=>f.id===o.id);if(!f)return;
+   const vs=[...f.frame,...f.glass,...f.shaft],key=JSON.stringify(vs);
+   if(key!==roofKey){roofKey=key;roofGeometry.setAttribute("position",new THREE.Float32BufferAttribute(vs.flat(),3));roofGeometry.computeVertexNormals();roofGeometry.computeBoundingSphere();}
+   roofMesh.visible=vs.length>0;
   }else if(o.kind==="roof"){
    const vs=[...(o.shell.surfaces.find(s=>s.kind==="roof")?.vertices??[]),...roofPresentationParts(o.shell,o.settings.roofOptions??DEFAULT_ROOF_OPTIONS).flatMap(p=>p.vertices)];
    const key=JSON.stringify(vs);if(key!==roofKey){roofKey=key;roofGeometry.setAttribute("position",new THREE.Float32BufferAttribute(vs.flat(),3));roofGeometry.computeVertexNormals();roofGeometry.computeBoundingSphere();}
