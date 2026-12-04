@@ -11,8 +11,9 @@ Authority is fail-closed:
 """
 from __future__ import annotations
 
-import math
 import hashlib
+import math
+import threading
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -522,6 +523,7 @@ def _source_owned_description(
 
 
 _SCHEDULE_RAWDICT_BLOCKS_CACHE_MAX_PAGES = 8
+_SCHEDULE_RAWDICT_BLOCKS_CACHE_LOCK = threading.Lock()
 _SCHEDULE_RAWDICT_BLOCKS_CACHE: OrderedDict[tuple[str, str, int], tuple[dict, ...]] = OrderedDict()
 
 
@@ -546,22 +548,35 @@ def _schedule_rawdict_blocks_cached(
     revision_id: str,
     source_sha256: str,
     page_number: int,
+    store: Any = None,
 ) -> tuple[dict, ...] | None:
     import fitz
 
+    if type(payload) is not bytes:
+        return None
+    # Preserve source-bytes integrity BEFORE any cache hit, even for direct callers.
+    match_fn = getattr(store, "source_bytes_match_revision", None) if store is not None else None
+    if callable(match_fn):
+        if not match_fn(revision_id, payload, source_sha256):
+            return None
+    elif hashlib.sha256(payload).hexdigest() != str(source_sha256):
+        return None
+
     key = (str(revision_id), str(source_sha256), int(page_number))
-    cached = _SCHEDULE_RAWDICT_BLOCKS_CACHE.get(key)
-    if cached is not None:
-        _SCHEDULE_RAWDICT_BLOCKS_CACHE.move_to_end(key)
-        return cached
+    with _SCHEDULE_RAWDICT_BLOCKS_CACHE_LOCK:
+        cached = _SCHEDULE_RAWDICT_BLOCKS_CACHE.get(key)
+        if cached is not None:
+            _SCHEDULE_RAWDICT_BLOCKS_CACHE.move_to_end(key)
+            return cached
     with fitz.open(stream=payload, filetype="pdf") as document:
         if page_number < 1 or page_number > len(document):
             return None
         blocks = tuple(document[page_number - 1].get_text("rawdict", flags=fitz.TEXTFLAGS_WORDS)["blocks"])
-    _SCHEDULE_RAWDICT_BLOCKS_CACHE[key] = blocks
-    _SCHEDULE_RAWDICT_BLOCKS_CACHE.move_to_end(key)
-    while len(_SCHEDULE_RAWDICT_BLOCKS_CACHE) > _SCHEDULE_RAWDICT_BLOCKS_CACHE_MAX_PAGES:
-        _SCHEDULE_RAWDICT_BLOCKS_CACHE.popitem(last=False)
+    with _SCHEDULE_RAWDICT_BLOCKS_CACHE_LOCK:
+        _SCHEDULE_RAWDICT_BLOCKS_CACHE[key] = blocks
+        _SCHEDULE_RAWDICT_BLOCKS_CACHE.move_to_end(key)
+        while len(_SCHEDULE_RAWDICT_BLOCKS_CACHE) > _SCHEDULE_RAWDICT_BLOCKS_CACHE_MAX_PAGES:
+            _SCHEDULE_RAWDICT_BLOCKS_CACHE.popitem(last=False)
     return blocks
 
 
@@ -657,6 +672,7 @@ def _source_owned_schedule_native_text_orientation(
             revision_id=published.revision.revision_id,
             source_sha256=published.revision.source_sha256,
             page_number=page_number,
+            store=store,
         )
         if blocks is None:
             return None
