@@ -10,8 +10,8 @@ test("draft wall grips render diamonds and an amber rotation ring",()=>{
  const view=createDraftEditHandles(true);
  view.update({kind:"wall",object:{start:[0,0],end:[3,0],heightM:2.4}});
  const visible=view.group.children.filter(o=>o.isMesh&&o.visible);
- assert.equal(visible.length,6);
- assert.equal(visible.filter(o=>o.geometry.type==="OctahedronGeometry").length,5);
+ assert.equal(visible.length,7);
+ assert.equal(visible.filter(o=>o.geometry.type==="OctahedronGeometry").length,6);
  const ring=visible.find(o=>o.geometry.type==="TorusGeometry");
  assert.ok(ring);
  assert.equal(ring.material.color.getHex(),0xe58b29);
