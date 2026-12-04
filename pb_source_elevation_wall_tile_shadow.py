@@ -16,8 +16,11 @@ from the floor), ``400 NICHE`` (a niche height), ``190 TILES`` (a tiled skirting
   the one ``SHW``-tagged value under the zone when there is one (a shower zone drawn with its screen or
   bench return), otherwise the one value under the zone matching the drawn width within 2 %;
 * **niche**: deducted when a ``NICHE`` label sits inside the zone; height from the ``NICHE``-tagged
-  vertical value beside the zone, width from the set-wide niche width. Openings such as windows are not
-  deducted (stated policy, recorded on every zone);
+  vertical value beside the zone, width from the set-wide niche width;
+* **window**: deducted when a window is drawn wholly inside the zone. Its size is the set's window tag
+  (``600 - 1,210 asw``: height - width, then a type code listed in a window legend) that the drawn window
+  frame matches within 5 % on both axes; the deduction uses the tagged (figured) size. A window that
+  matches no tag, or several sizes, or crosses the zone edge makes the zone abstain;
 * **tile band without a grid** (skirting): a vertical ``TILES``-tagged dimension whose lower end sits on a
   floor line, times the horizontal dimension under that floor line that spans it and starts or ends next
   to the tagged dimension.
@@ -45,7 +48,7 @@ KIND_SHOWER = "shower_zone"
 KIND_WALL = "tiled_wall_zone"
 KIND_BAND = "tile_band"
 
-OPENING_POLICY = "niches_deducted_openings_not_deducted"
+OPENING_POLICY = "niches_and_windows_deducted"
 
 _TOL = 0.02
 _FIGURE = re.compile(r"\d{1,2},\d{3}|\d{2,4}")
@@ -156,6 +159,25 @@ def ceiling_height_from_sections(pages: Iterable[tuple[Sequence[Sequence[Any]], 
     return next(iter(values)) if len(values) == 1 else None
 
 
+_SIZE = r"(\d{1,2},\d{3}|\d{3,4})"
+_WINDOW_TAG = re.compile(_SIZE + r"\s*-\s*" + _SIZE + r"\s+([A-Za-z]{2,5})\b")
+_LEGEND_CODE = re.compile(r"^\s*([A-Za-z]{2,5})\s+-\s+\S", re.M)
+_WINDOW_MATCH_TOL = 0.05
+
+
+def window_sizes_from_set(pages_text_blocks: Iterable[Iterable[str]]) -> frozenset[tuple[float, float]]:
+    """(height, width) of every window tag in the set whose type code a window legend lists."""
+    blocks = [str(b) for page in pages_text_blocks for b in page]
+    codes = {m.group(1).upper() for b in blocks if "WINDOW" in b.upper() and "LEGEND" in b.upper()
+             for m in _LEGEND_CODE.finditer(b)}
+    sizes = set()
+    for b in blocks:
+        for m in _WINDOW_TAG.finditer(b):
+            if m.group(3).upper() in codes:
+                sizes.add((float(m.group(1).replace(",", "")), float(m.group(2).replace(",", ""))))
+    return frozenset(sizes)
+
+
 def niche_width_from_set(pages_words: Iterable[Sequence[Sequence[Any]]]) -> Optional[float]:
     """The set's single niche width: horizontal values printed over a NICHE tag, on any sheet."""
     values = set()
@@ -254,7 +276,58 @@ def _within(a: float, b: float) -> bool:
     return abs(a - b) <= _TOL * max(a, b)
 
 
-def _grid_zone_rows(lines, zones, scale, ceiling_height_mm, niche_width_mm) -> list[WallTileZone]:
+def _drawn_rects(drawings) -> list[Rect]:
+    out = []
+    for row in drawings:
+        rect = row.get("rect") if isinstance(row, Mapping) else None
+        if rect is None:
+            continue
+        r = (float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)) if hasattr(rect, "x0") else tuple(map(float, rect))
+        if r[2] - r[0] >= 8.0 and r[3] - r[1] >= 8.0:
+            out.append(r)
+    return out
+
+
+def _window_deductions(rects, zone: Rect, scale: int, window_sizes, lines) -> Optional[tuple[tuple[float, float], ...]]:
+    """Tagged sizes (width, height) of windows drawn inside ``zone``; ``None`` when a window cannot be sized."""
+    if not window_sizes:
+        return ()
+    pt_to_mm = scale / MM_TO_PT_AT_FULL_SIZE
+
+    def sizes_for(r: Rect) -> set[tuple[float, float]]:
+        w, h = (r[2] - r[0]) * pt_to_mm, (r[3] - r[1]) * pt_to_mm
+        return {(sw, sh) for sh, sw in window_sizes
+                if abs(w - sw) <= _WINDOW_MATCH_TOL * sw and abs(h - sh) <= _WINDOW_MATCH_TOL * sh}
+
+    matched = [(r, sizes_for(r)) for r in rects]
+    matched = [(r, s) for r, s in matched if s]
+    # Nested outlines of one window (trim, frame, sash) form one window.
+    windows: list[tuple[Rect, set]] = []
+    for r, s in sorted(matched, key=lambda m: -((m[0][2] - m[0][0]) * (m[0][3] - m[0][1]))):
+        host = next((w for w in windows if w[0][0] - 1 <= r[0] and r[2] <= w[0][2] + 1
+                     and w[0][1] - 1 <= r[1] and r[3] <= w[0][3] + 1), None)
+        if host is None:
+            windows.append((r, set(s)))
+        else:
+            host[1].update(s)
+    out = []
+    for r, sizes in windows:
+        overlaps = min(r[2], zone[2]) - max(r[0], zone[0]) > 0 and min(r[3], zone[3]) - max(r[1], zone[1]) > 0
+        if not overlaps:
+            continue
+        inside = zone[0] - 0.5 <= r[0] and r[2] <= zone[2] + 0.5 and zone[1] - 0.5 <= r[1] and r[3] <= zone[3] + 0.5
+        labelled_niche = any(t.text.upper() == "NICHE" and r[0] < t.centre[0] < r[2] and r[1] < t.centre[1] < r[3]
+                             for t in lines)
+        if labelled_niche:
+            continue
+        if not inside or len(sizes) != 1:
+            return None
+        out.append(next(iter(sizes)))
+    return tuple(sorted(out))
+
+
+def _grid_zone_rows(lines, zones, scale, ceiling_height_mm, niche_width_mm, drawings=(), window_sizes=frozenset()) -> list[WallTileZone]:
+    rects = _drawn_rects(drawings)
     pt_to_mm = scale / MM_TO_PT_AT_FULL_SIZE
     titles = _view_titles(lines)
     out = []
@@ -306,6 +379,12 @@ def _grid_zone_rows(lines, zones, scale, ceiling_height_mm, niche_width_mm) -> l
                 continue
             deductions = ((niche_width_mm, next(iter(heights))),)
             used += niche_texts
+        windows = _window_deductions(rects, zone, scale, window_sizes, lines)
+        if windows is None:
+            out.append(WallTileZone(STATUS_ABSTAINED, "window_in_zone_not_sized_uniquely", kind, zone, title,
+                                    width, height))
+            continue
+        deductions += windows
         reason = "shower_width_times_tile_height" if kind == KIND_SHOWER else "zone_width_times_tile_height"
         out.append(WallTileZone(STATUS_RESOLVED, reason, kind, zone, title, width, height, deductions,
                                 _area(width, height, deductions), figure_bboxes=_bboxes(used)))
@@ -388,12 +467,13 @@ def resolve_elevation_wall_tiles(
     ceiling_height_mm: Optional[float],
     niche_width_mm: Optional[float] = None,
     dimension_observations: Sequence[Any] = (),
+    window_sizes_mm: frozenset[tuple[float, float]] = frozenset(),
 ) -> tuple[WallTileZone, ...]:
     scale = sheet_scale(words)
     if scale is None:
         return ()
     lines = _lines(words)
     zones = _grid_zones(drawings)
-    out = _grid_zone_rows(lines, zones, scale, ceiling_height_mm, niche_width_mm)
+    out = _grid_zone_rows(lines, zones, scale, ceiling_height_mm, niche_width_mm, drawings, window_sizes_mm)
     out += _band_rows(lines, drawings, dimension_observations, zones)
     return tuple(sorted(out, key=lambda z: (z.zone_pdf_pts[1], z.zone_pdf_pts[0], z.kind)))

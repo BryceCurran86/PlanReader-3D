@@ -14,6 +14,7 @@ from pb_source_elevation_wall_tile_shadow import (
     STATUS_RESOLVED,
     ceiling_height_from_sections,
     niche_width_from_set,
+    window_sizes_from_set,
     resolve_elevation_wall_tiles,
 )
 from pb_source_wall_bounded_room_dimension_shadow import MM_TO_PT_AT_FULL_SIZE
@@ -120,7 +121,7 @@ def test_full_height_zones_use_the_set_ceiling_height_and_deduct_a_labelled_nich
         (KIND_SHOWER, STATUS_RESOLVED, 900.0, 2700.0, (), Decimal("2.43")),
         (KIND_WALL, STATUS_RESOLVED, 1680.0, 2700.0, ((600.0, 400.0),), Decimal("4.296")),
     ]
-    assert all(r.opening_policy == "niches_deducted_openings_not_deducted" for r in rows)
+    assert all(r.opening_policy == "niches_and_windows_deducted" for r in rows)
 
 
 def test_niche_without_a_set_width_abstains_and_no_ceiling_height_skips_full_height_zones():
@@ -205,3 +206,47 @@ def test_rows_name_their_view_and_the_figures_they_read():
     # Wall: the clear width and the niche height. Shower: the SHW width.
     assert len(by_kind[KIND_WALL].figure_bboxes) == 2 and len(by_kind[KIND_SHOWER].figure_bboxes) == 1
     assert all(r.status == STATUS_RESOLVED for r in rows)
+
+
+_LEGEND = "WINDOW LEGEND:\nASW - ALU. SLIDING\nAAW - ALU. AWNING\n"
+
+
+def test_window_sizes_come_from_tags_whose_type_a_window_legend_lists():
+    blocks = [[_LEGEND, "600 - 1,210\nasw obs\n", "1,800 - 910 AAW\n"], ["2,100 - 4,800 Panel\n", "900 - 1100 ABOVE\n"]]
+    assert window_sizes_from_set(blocks) == frozenset({(600.0, 1210.0), (1800.0, 910.0)})
+    assert window_sizes_from_set([["600 - 1,210 asw\n"]]) == frozenset()  # no legend, no window tags
+
+
+def _window(x0, y0, width_mm, height_mm, scale=50, frame_mm=40):
+    """A window drawn as nested outlines: trim, then frame; the frame is near the tagged size."""
+    out = []
+    for inset_mm in (-frame_mm, 0.0, frame_mm / 2):
+        inset = _pt(inset_mm, scale)
+        r = fitz.Rect(x0 + inset, y0 + inset, x0 + _pt(width_mm, scale) - inset, y0 + _pt(height_mm, scale) - inset)
+        out.append({"fill": (1.0, 1.0, 1.0), "color": None, "items": [("re", r, 1)], "rect": r})
+    return out
+
+
+def test_window_drawn_inside_a_tiled_zone_is_deducted_at_its_tagged_size():
+    words, drawings = _elevation_sheet_1_to_50()
+    drawn = _window(100.0 + _pt(200, 50), 100.0 + _pt(300, 50), 1195, 590)  # frame within 5 % of 1,210 x 600
+    rows = resolve_elevation_wall_tiles(words, drawings + drawn, ceiling_height_mm=2700.0, niche_width_mm=600.0,
+                                        window_sizes_mm=frozenset({(600.0, 1210.0), (600.0, 1510.0)}))
+    wall = next(r for r in rows if r.kind == KIND_WALL)
+    assert wall.status == STATUS_RESOLVED
+    assert wall.deduction_mm == ((600.0, 400.0), (1210.0, 600.0))
+    assert wall.area_m2 == Decimal("3.57")
+
+
+def test_window_that_matches_no_tag_or_crosses_the_zone_edge_abstains():
+    words, drawings = _elevation_sheet_1_to_50()
+    sizes = frozenset({(600.0, 1210.0)})
+    crossing = _window(100.0 - _pt(300, 50), 100.0 + _pt(300, 50), 1195, 590)
+    rows = resolve_elevation_wall_tiles(words, drawings + crossing, ceiling_height_mm=2700.0, niche_width_mm=600.0,
+                                        window_sizes_mm=sizes)
+    assert [r.reason for r in rows if r.kind == KIND_WALL] == ["window_in_zone_not_sized_uniquely"]
+    # A rectangle matching no tag (a fitting, a mirror) is not a window and is not deducted.
+    other = _window(100.0 + _pt(200, 50), 100.0 + _pt(300, 50), 800, 800)
+    rows = resolve_elevation_wall_tiles(words, drawings + other, ceiling_height_mm=2700.0, niche_width_mm=600.0,
+                                        window_sizes_mm=sizes)
+    assert next(r for r in rows if r.kind == KIND_WALL).area_m2 == Decimal("4.296")
