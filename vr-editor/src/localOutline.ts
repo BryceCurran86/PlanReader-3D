@@ -1,5 +1,6 @@
 /** Editable closed local wall rings only; never infer an authoritative source footprint. */
 import {profileDetails,wallAssembly} from "./wallProfiles.ts";
+import { MAX_DRAFT_WALLS, MAX_POLYGON_VERTICES } from "./buildPlacement.ts";
 import type { PlanPoint, PlacedWall } from "./buildPlacement.ts";
 export type OutlineEdit =
  | {kind:"move-point";index:number;point:PlanPoint}
@@ -19,7 +20,7 @@ function intersects(a:PlanPoint,b:PlanPoint,c:PlanPoint,d:PlanPoint){
  return ((s>EPS&&t< -EPS||s< -EPS&&t>EPS)&&(u>EPS&&v< -EPS||u< -EPS&&v>EPS))||on(a,b,c)||on(a,b,d)||on(c,d,a)||on(c,d,b);
 }
 export function outlineArea(points:readonly PlanPoint[]):number|null{
- if(points.length<3||points.length>25||points.some(p=>!point(p)))return null;
+ if(points.length<3||points.length>MAX_POLYGON_VERTICES||points.some(p=>!point(p)))return null;
  let twice=0;
  for(let i=0;i<points.length;i++){
   const a=points[i],b=points[(i+1)%points.length],c=points[(i+2)%points.length];
@@ -36,7 +37,7 @@ export function outlineArea(points:readonly PlanPoint[]):number|null{
  return Number.isFinite(area)&&area>=.0025?area:null;
 }
 export function localOutline(walls:readonly PlacedWall[]):LocalOutline|null{
- if(walls.length<3||walls.length>25||new Set(walls.map(w=>w.proposalId)).size!==walls.length)return null;
+ if(walls.length<3||walls.length>MAX_DRAFT_WALLS||new Set(walls.map(w=>w.proposalId)).size!==walls.length)return null;
  const first=walls[0];
  if(walls.some(w=>w.levelId!==first.levelId||w.scopeKey!==first.scopeKey||!point(w.start)||!point(w.end)))return null;
  const edges:Edge[]=[{wall:first,reversed:false}],points:PlanPoint[]=[first.start];
@@ -77,7 +78,7 @@ export function editLocalOutline(walls:readonly PlacedWall[],edit:OutlineEdit):P
   const b=point([points[j][0]+edit.delta[0],points[j][1]+edit.delta[1]]);
   if(!a||!b)return null;points[i]=a;points[j]=b;
  }else if(edit.kind==="insert-point"){
-  if(n>=25||!edit.newId||walls.some(w=>w.proposalId===edit.newId))return null;
+  if(n>=MAX_POLYGON_VERTICES||!edit.newId||walls.some(w=>w.proposalId===edit.newId))return null;
   const p=point(edit.point);if(!p)return null;
   const edge=edges[i],w=edge.wall;
   // Use the new corner's projection on the old run to assign each intact
