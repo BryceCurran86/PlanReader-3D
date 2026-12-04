@@ -68,6 +68,7 @@ import hashlib
 import io
 import math
 import re
+import threading
 import unicodedata
 
 import fitz
@@ -230,6 +231,7 @@ def _glyph_reading_cover_from_centres(claim, centres, readings):
 
 
 _RAWDICT_WORDS_BLOCKS_CACHE_MAX_PAGES = 8
+_RAWDICT_WORDS_BLOCKS_CACHE_LOCK = threading.Lock()
 _RAWDICT_WORDS_BLOCKS_CACHE: OrderedDict[tuple[str, str, int], tuple[tuple[dict, ...], fitz.Matrix]] = OrderedDict()
 
 
@@ -239,20 +241,33 @@ def _rawdict_words_blocks_cached(
     revision_id: str,
     source_sha256: str,
     page_number: int,
+    store: object | None = None,
 ) -> tuple[tuple[dict, ...], fitz.Matrix]:
     """Decode TEXTFLAGS_WORDS rawdict blocks + rotation_matrix once per immutable (revision, sha256, page)."""
+    if type(data) is not bytes:
+        raise ValueError("rawdict_cache_requires_immutable_bytes")
+    # Preserve source-bytes integrity BEFORE any cache hit, even for direct callers.
+    match_fn = getattr(store, "source_bytes_match_revision", None) if store is not None else None
+    if callable(match_fn):
+        if not match_fn(revision_id, data, source_sha256):
+            raise ValueError("rawdict_cache_source_bytes_integrity_mismatch")
+    elif hashlib.sha256(data).hexdigest() != str(source_sha256):
+        raise ValueError("rawdict_cache_source_bytes_integrity_mismatch")
+
     key = (str(revision_id), str(source_sha256), int(page_number))
-    cached = _RAWDICT_WORDS_BLOCKS_CACHE.get(key)
-    if cached is not None:
-        _RAWDICT_WORDS_BLOCKS_CACHE.move_to_end(key)
-        return cached
+    with _RAWDICT_WORDS_BLOCKS_CACHE_LOCK:
+        cached = _RAWDICT_WORDS_BLOCKS_CACHE.get(key)
+        if cached is not None:
+            _RAWDICT_WORDS_BLOCKS_CACHE.move_to_end(key)
+            return cached
     with fitz.open(stream=data, filetype="pdf") as pdf:
         page = pdf[int(page_number) - 1]
         entry = (tuple(page.get_text("rawdict", flags=fitz.TEXTFLAGS_WORDS)["blocks"]), page.rotation_matrix)
-    _RAWDICT_WORDS_BLOCKS_CACHE[key] = entry
-    _RAWDICT_WORDS_BLOCKS_CACHE.move_to_end(key)
-    while len(_RAWDICT_WORDS_BLOCKS_CACHE) > _RAWDICT_WORDS_BLOCKS_CACHE_MAX_PAGES:
-        _RAWDICT_WORDS_BLOCKS_CACHE.popitem(last=False)
+    with _RAWDICT_WORDS_BLOCKS_CACHE_LOCK:
+        _RAWDICT_WORDS_BLOCKS_CACHE[key] = entry
+        _RAWDICT_WORDS_BLOCKS_CACHE.move_to_end(key)
+        while len(_RAWDICT_WORDS_BLOCKS_CACHE) > _RAWDICT_WORDS_BLOCKS_CACHE_MAX_PAGES:
+            _RAWDICT_WORDS_BLOCKS_CACHE.popitem(last=False)
     return entry
 
 
@@ -276,6 +291,7 @@ def _source_glyph_reading_cover(source_producer, selector, receipt, *, claim,
             revision_id=selector.revision_id,
             source_sha256=selector.source_sha256,
             page_number=int(receipt.page_id),
+            store=store,
         )
         # Native word ordinals belong to TEXTFLAGS_WORDS. The default
         # rawdict profile can regroup blocks and includes image blocks;
