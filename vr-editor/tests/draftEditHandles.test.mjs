@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import * as THREE from "three";
 import {draftHandlePoints,pickDraftEditHandle,createDraftEditHandles} from "../src/draftEditHandles.ts";
 import {draftGesturePreview} from "../src/buildScene.ts";
@@ -146,4 +147,10 @@ test("wall drag preserves off-grid length and reports actual live dimensions",()
  const preview=draftGesturePreview(move,STARTING_SIZES,ray(2,1),state);
  assert.ok(preview?.aim.valid);assert.match(preview.aim.hint,/4000 × 2400 mm/);
  assert.ok(preview.aim.dimensionPosition.y>2.4);
+});
+
+test("dimension overlay recognizes millimetres with real regex word boundaries",()=>{
+ const source=readFileSync(new URL("../src/buildScene.ts",import.meta.url),"utf8");
+ assert.ok(source.includes(String.raw`/\bmm\b/.test(aim.hint)`));
+ assert.ok(!source.includes(String.raw`/\\bmm\\b/.test(aim.hint)`));
 });
