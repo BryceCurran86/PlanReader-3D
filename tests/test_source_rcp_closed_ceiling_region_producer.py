@@ -205,8 +205,8 @@ def _obs(value, a, b, ident):
     return SimpleNamespace(value=value, endpoints=((a[0] - _DX, a[1] - _DY), (b[0] - _DX, b[1] - _DY)), dimension_id=ident)
 
 
-def _other_sheet(regions, observations, *, strokes=True):
-    drawings = []
+def _other_sheet(regions, observations, *, strokes=True, extra_drawings=()):
+    drawings = list(extra_drawings)
     if strokes:
         for r in regions:
             ring = list(r.ring_pdf_pts) + [r.ring_pdf_pts[0]]
@@ -331,12 +331,38 @@ def _open_plan():
     return ws.rows, [_body(r) for r in walls]
 
 
-def _bays(depth_end, depth_value, extra=()):
+def _bays(depth_end, depth_value, extra=(), sheet_lines=()):
     regions = discover_rcp_ceiling_regions(*_open_plan())
     assert [r.reason for r in regions].count("competing_ceiling_marks_in_region") == 1
     figures = [_obs(2646, (100, 320), (250, 320), "bay_w"), _obs(depth_value, (90, 185), (90, depth_end), "bay_d"), *extra]
-    return [f for f in bind_figured_extents(regions, [_other_sheet(regions, figures)]) if f.reason.endswith("bays")
-            or f.reason == "figured_bay_in_open_region"]
+    sheet = _other_sheet(regions, figures, extra_drawings=[_shift(d) for d in sheet_lines])
+    return [f for f in bind_figured_extents(regions, [sheet]) if "bay" in f.reason]
+
+
+def _shift(row):  # RCP coordinates -> the other sheet's coordinates
+    items = [(it[0], SimpleNamespace(x=it[1].x - _DX, y=it[1].y - _DY), SimpleNamespace(x=it[2].x - _DX, y=it[2].y - _DY))
+             if it[0] == "l" else (it[0], *(SimpleNamespace(x=p.x - _DX, y=p.y - _DY) for p in it[1:]))
+             for it in row["items"]]
+    out = dict(row, items=items)
+    if "rect" in row:
+        r = row["rect"]
+        out["rect"] = _R(r.x0 - _DX, r.y0 - _DY, r.x1 - _DX, r.y1 - _DY)
+    return out
+
+
+def _dashed(x0, x1, y, colour=(1.0, 0.0, 0.0)):
+    out, x = [], x0
+    while x < x1:
+        out.append({"color": colour, "fill": None,
+                    "items": [("l", SimpleNamespace(x=x, y=y), SimpleNamespace(x=min(x + 20, x1), y=y))]})
+        x += 29  # 20 pt dash, 9 pt gap
+    return out
+
+
+def _bubble(cx, cy, r=10.0):
+    pts = [SimpleNamespace(x=cx + dx, y=cy + dy) for dx, dy in ((r, 0), (0, r), (-r, 0), (0, -r), (r, 0))]
+    return {"color": (0, 0, 0), "fill": None, "rect": _R(cx - r, cy - r, cx + r, cy + r),
+            "items": [("c", a, a, b, b) for a, b in itertools.pairwise(pts)]}
 
 
 def test_figured_bay_resolves_inside_an_open_plan_with_its_own_mark():
@@ -347,11 +373,31 @@ def test_figured_bay_resolves_inside_an_open_plan_with_its_own_mark():
     assert (bay.region.material_code, bay.region.ceiling_height_mm) == ("FPB", 3000)
 
 
-def test_figured_bay_accepts_a_bounded_plan_to_rcp_offset_only():
-    # the figure runs 4 pt (about 70 mm) past the RCP's wall: the figured plan size governs
-    assert [b.depth_mm for b in _bays(304, 2099) if b.status == STATUS_RESOLVED] == [2099]
-    # 12 pt (about 210 mm) is beyond the accepted drafting offset: no bay
-    assert _bays(312, 2240) == []
+def test_figured_bay_offset_reconciles_only_a_boundary_the_figure_sheet_draws():
+    # the figure runs 4 pt (about 70 mm) past the RCP's wall and the plan draws its wall there: plan size governs
+    wall = [_stroke(100, 304, 250, 304)]
+    assert [b.depth_mm for b in _bays(304, 2099, sheet_lines=wall) if b.status == STATUS_RESOLVED] == [2099]
+    # the same offset with nothing drawn at the figure's end is reported, never resolved
+    bays = _bays(304, 2099)
+    assert [(b.status, b.reason) for b in bays] == [(STATUS_ABSTAINED, "bay_boundary_not_drawn_on_figure_sheet")]
+    # 12 pt (about 210 mm) is beyond the accepted drafting offset: no bay at all
+    assert _bays(312, 2240, sheet_lines=[_stroke(100, 312, 250, 312)]) == []
+
+
+def test_dashed_section_boundary_divides_an_open_plan():
+    # a dashed line from wall to wall across the open plan, on the figure's sheet, closes the bay's south side
+    bays = _bays(250, 1147, sheet_lines=_dashed(100, 400, 250))
+    assert [(b.status, b.depth_mm, b.figured_area_m2) for b in bays] == [(STATUS_RESOLVED, 1147, Decimal("3.034962"))]
+
+
+@pytest.mark.parametrize("lines", [
+    _dashed(100, 400, 250) + [_bubble(410, 250)],        # ends in a reference bubble: a grid line
+    _dashed(40, 460, 250),                               # runs on past the open plan's walls
+    [_stroke(100, 250, 400, 250)],                       # a solid line in mid-room is not a section boundary
+])
+def test_grid_and_unrelated_lines_are_not_section_boundaries(lines):
+    bays = _bays(250, 1147, sheet_lines=lines)
+    assert all(b.status == STATUS_ABSTAINED for b in bays)
 
 
 def test_figured_bay_with_a_side_in_mid_room_is_not_a_bay():

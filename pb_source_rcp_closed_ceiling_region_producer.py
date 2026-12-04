@@ -624,7 +624,59 @@ _BAY_OVERLAP_CONFLICT = 0.05
 _BAY_SIDE_MIN_WALL_SHARE = 1.0 / 3.0
 
 
-def _bay_sides_bounded(q, poly: Polygon, ring, offset_pt: float) -> bool:
+_DASH_GAP_MAX_PT = 15.0
+_DASH_MIN_PIECES = 3
+_BUBBLE_MIN_PT, _BUBBLE_MAX_PT = 12.0, 60.0
+
+
+def _dashed_runs(drawings: Sequence[Mapping[str, Any]]) -> list[tuple[str, float, float, float]]:
+    """Axis-aligned dashed runs of any colour: at least ``_DASH_MIN_PIECES`` collinear pieces separated by gaps
+    (a solid line is a wall or an extension line, never a section boundary)."""
+    pieces: dict[tuple[str, float], list[tuple[float, float]]] = {}
+    for row in drawings:
+        if not isinstance(row, Mapping) or not row.get("color"):
+            continue
+        for it in row.get("items") or ():
+            if not it or it[0] != "l":
+                continue
+            ax, ay, bx, by = float(it[1].x), float(it[1].y), float(it[2].x), float(it[2].y)
+            if abs(ax - bx) < 0.05 and abs(ay - by) >= 0.5:
+                pieces.setdefault(("v", round(ax, 1)), []).append((min(ay, by), max(ay, by)))
+            elif abs(ay - by) < 0.05 and abs(ax - bx) >= 0.5:
+                pieces.setdefault(("h", round(ay, 1)), []).append((min(ax, bx), max(ax, bx)))
+    out = []
+    for (kind, c), spans in pieces.items():
+        spans.sort()
+        run = [spans[0]]
+        for lo, hi in [*spans[1:], (math.inf, math.inf)]:
+            gap = lo - max(h for _l, h in run)
+            if 0.3 < gap <= _DASH_GAP_MAX_PT or -0.3 <= gap <= 0.3 and lo != math.inf:
+                run.append((lo, hi))
+                continue
+            gaps = sum(1 for (_a, b), (c2, _d) in itertools.pairwise(run) if c2 - b > 0.3)
+            if len(run) >= _DASH_MIN_PIECES and gaps >= _DASH_MIN_PIECES - 1:
+                out.append((kind, c, run[0][0], max(h for _l, h in run)))
+            run = [(lo, hi)]
+    return out
+
+
+def _bubbles(drawings: Sequence[Mapping[str, Any]]) -> list[tuple[float, float, float]]:
+    """Circular reference bubbles (grid and section heads): closed curve paths with a square bounding box."""
+    out = []
+    for row in drawings:
+        if not isinstance(row, Mapping):
+            continue
+        items = row.get("items") or ()
+        r = _rect_of(row)
+        if r is None or not items or not all(it and it[0] == "c" for it in items) or len(items) < 4:
+            continue
+        w, h = r[2] - r[0], r[3] - r[1]
+        if _BUBBLE_MIN_PT <= w <= _BUBBLE_MAX_PT and abs(w - h) <= 0.1 * w:
+            out.append(((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0, w / 2.0))
+    return out
+
+
+def _bay_sides_bounded(q, poly: Polygon, ring, offset_pt: float, sections=()) -> bool:
     x0, y0, x1, y1 = q.bounds
     boundary = poly.exterior.buffer(offset_pt)
     corners = [Point(v) for v in ring]
@@ -633,6 +685,11 @@ def _bay_sides_bounded(q, poly: Polygon, ring, offset_pt: float) -> bool:
         side = LineString([a, b])
         if side.intersection(boundary).length >= _BAY_SIDE_MIN_WALL_SHARE * side.length:
             continue
+        kind, c, lo, hi = ("h", a[1], min(a[0], b[0]), max(a[0], b[0])) if a[1] == b[1] else \
+            ("v", a[0], min(a[1], b[1]), max(a[1], b[1]))
+        if any(k == kind and abs(sc - c) <= _FIGURE_FACE_TOL_PT and min(shi, hi) - max(slo, lo) >= 0.9 * (hi - lo)
+               for k, sc, slo, shi in sections):
+            continue  # a source-drawn section boundary divides the open plan here
         if any(c.distance(Point(e)) <= _FIGURE_FACE_TOL_PT for e in (a, b) for c in corners):
             closures += 1
             continue
@@ -648,12 +705,17 @@ def figured_open_plan_bays(region: RcpCeilingRegion, registrations) -> list[Figu
     * each figure agrees with its own drawn span (``_registered_figures``);
     * each figure has one end on a face line of the region (within ``_FIGURE_FACE_TOL_PT``; a face line is the
       line through any axis-aligned edge of the region's ring, so a free wall end counts) and its other end on
-      a face line within the accepted plan/RCP drafting offset;
+      a face line within the accepted plan/RCP drafting offset. The offset only reconciles a boundary the
+      figure's own sheet draws independently, never creates one: at an end beyond the RCP's face that sheet must
+      draw, along that side of the bay at the figure's end, either a wall (a dark solid stroke over at least a
+      third of the side) or a section boundary (a dashed run over the side that stays inside the open region,
+      ends on its walls at both ends and has no reference bubble; a grid or set-out line does not qualify);
     * the rectangle lies inside the region widened by that offset (at least 97 %), is at least 0.5 m2 and holds exactly one distinct
       internal ceiling mark, which gives its material and height;
     * it is a bay of the drawn walls: every side runs along the region's boundary for at least a third of its
-      length (within the accepted offset), except at most one side, which closes the bay from a free wall end
-      (a vertex of the region's ring at one end of that side).
+      length (within the accepted offset) or along a qualified section boundary of a registered sheet, except at
+      most one side, which closes the bay from a free wall end (a vertex of the region's ring at one end of that
+      side).
 
     Different candidate rectangles that overlap leave both ambiguous (abstained); figures that only read one
     bay resolve it. Labels play no part."""
@@ -669,14 +731,65 @@ def figured_open_plan_bays(region: RcpCeilingRegion, registrations) -> list[Figu
         elif abs(ay - by) < 0.05:
             lines["y"].add(ay)
 
+    def to_rcp(reg, kind, c, lo, hi):
+        along = reg.dy if kind == "v" else reg.dx
+        return (kind, c * reg.k + (reg.dx if kind == "v" else reg.dy), lo * reg.k + along, hi * reg.k + along)
+
+    sheet_strokes, sheet_sections = {}, {}
+    for sheet, reg in registrations:
+        sheet_strokes[sheet.sheet_id] = [to_rcp(reg, *st) for st in _dark_strokes(sheet.drawings)]
+        heads = [(x * reg.k + reg.dx, y * reg.k + reg.dy, r * reg.k) for x, y, r in _bubbles(sheet.drawings)]
+        sections = []
+        for run in _dashed_runs(sheet.drawings):
+            kind, c, lo, hi = to_rcp(reg, *run)
+            ends = [(c, lo), (c, hi)] if kind == "v" else [(lo, c), (hi, c)]
+            # A section boundary divides the open region: it stays inside it, ends on its walls at both ends and
+            # carries no reference bubble (a grid or set-out line runs on through the building to a bubble).
+            line = LineString(ends)
+            if allowed.intersection(line).length < 0.95 * line.length:
+                continue
+            if any(poly.exterior.distance(Point(e)) > offset_pt for e in ends):
+                continue
+            if any(math.dist(e, (bx, by)) <= br + _FIGURE_FACE_TOL_PT for e in ends for bx, by, br in heads):
+                continue
+            sections.append((kind, c, lo, hi))
+        sheet_sections[sheet.sheet_id] = sections
+    all_sections = [sec for secs in sheet_sections.values() for sec in secs]
+    # A qualified section boundary is a face of the bays it divides, as a wall is.
+    face_lines = {"x": set(lines["x"]) | {c for k, c, _lo, _hi in all_sections if k == "v"},
+                  "y": set(lines["y"]) | {c for k, c, _lo, _hi in all_sections if k == "h"}}
+
     def anchored(axis: str, lo: float, hi: float) -> bool:
-        d = sorted(min(abs(v - line) for line in lines[axis]) for v in (lo, hi))
+        d = sorted(min(abs(v - line) for line in face_lines[axis]) for v in (lo, hi))
         return d[0] <= _FIGURE_FACE_TOL_PT and d[1] <= offset_pt
 
-    figures = [f for f in _registered_figures(registrations, mm_per_pt) if lines[f[0]] and anchored(f[0], f[1], f[2])]
+    figures = [f for f in _registered_figures(registrations, mm_per_pt) if face_lines[f[0]] and anchored(f[0], f[1], f[2])]
+    # The figure's own sheet, in RCP points: a free end beyond the RCP's face is accepted only where that sheet
+    # draws the wall there (the offset is then a difference between two drawn walls, not a relaxation).
+
+    def corroborated(f, q) -> bool:
+        axis, lo, hi, _value, _ident, sheet_id = f
+        x0, y0, x1, y1 = q.bounds
+        across = (y0, y1) if axis == "x" else (x0, x1)
+        for end in (lo, hi):
+            if min(abs(end - line) for line in lines[axis]) <= _FIGURE_FACE_TOL_PT:
+                continue
+            kind = "v" if axis == "x" else "h"
+            side = across[1] - across[0]
+            wall = any(k == kind and abs(c - end) <= _FIGURE_FACE_TOL_PT
+                       and min(b, across[1]) - max(a, across[0]) >= _BAY_SIDE_MIN_WALL_SHARE * side
+                       for k, c, a, b in sheet_strokes.get(sheet_id, ()))
+            section = any(k == kind and abs(c - end) <= _FIGURE_FACE_TOL_PT
+                          and min(b, across[1]) - max(a, across[0]) >= 0.9 * side
+                          for k, c, a, b in sheet_sections.get(sheet_id, ()))
+            if not (wall or section):
+                return False
+        return True
+
     horizontal = [f for f in figures if f[0] == "x"]
     vertical = [f for f in figures if f[0] == "y"]
     candidates: dict[tuple, tuple] = {}
+    unsupported: dict[tuple, tuple] = {}
     for fx in horizontal:
         for fy in vertical:
             q = box(fx[1], fy[1], fx[2], fy[2])
@@ -684,7 +797,7 @@ def figured_open_plan_bays(region: RcpCeilingRegion, registrations) -> list[Figu
                 continue
             if allowed.intersection(q).area < _BAY_MIN_INSIDE * q.area:
                 continue
-            if not _bay_sides_bounded(q, poly, ring, offset_pt):
+            if not _bay_sides_bounded(q, poly, ring, offset_pt, all_sections):
                 continue
             marks = [m for m in region.marks if q.contains(Point((m.code_bbox[0] + m.code_bbox[2]) / 2,
                                                                  (m.code_bbox[1] + m.code_bbox[3]) / 2))]
@@ -692,6 +805,10 @@ def figured_open_plan_bays(region: RcpCeilingRegion, registrations) -> list[Figu
             if len(distinct) != 1:
                 continue
             key = (fx[3], fy[3], round(fx[1]), round(fx[2]), round(fy[1]), round(fy[2]))
+            if not (corroborated(fx, q) and corroborated(fy, q)):
+                # Reported, never resolved: the bay's boundary is not independently drawn.
+                unsupported.setdefault(key, (q, marks))
+                continue
             entry = candidates.setdefault(key, (q, fx[3], fy[3], next(iter(distinct)), marks, set(), set()))
             entry[5].update(i for i in (fx[4], fy[4]) if i)
             entry[6].update((fx[5], fy[5]))
@@ -723,6 +840,21 @@ def figured_open_plan_bays(region: RcpCeilingRegion, registrations) -> list[Figu
             out.append(FiguredCeilingExtent(STATUS_RESOLVED, "figured_bay_in_open_region", bay, w, d, _area_m2(w, d),
                                             tuple(sorted(ids)), tuple(sorted(sheet_ids)),
                                             tuple(round(v, 3) for v in q.bounds)))
+    for key, (q, marks) in unsupported.items():
+        if key in candidates or any(c[0].intersection(q).area > _BAY_OVERLAP_CONFLICT * min(q.area, c[0].area)
+                                    for c in candidates.values()):
+            continue
+        x0, y0, x1, y1 = q.bounds
+        bay = RcpCeilingRegion(
+            STATUS_ABSTAINED, "bay_boundary_not_drawn_on_figure_sheet",
+            ring_pdf_pts=tuple((round(x, 3), round(y, 3)) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))),
+            hole_rings_pdf_pts=(), edge_source_ids=region.edge_source_ids, scale=region.scale,
+            area_m2=(Decimal(str(q.area)) * Decimal(str(mm_per_pt)) ** 2 / Decimal(1_000_000)).quantize(Decimal("0.0001")).normalize(),
+            rectangular=True, side_lengths_mm=_sides_mm(q, mm_per_pt),
+            marks=tuple(sorted(marks, key=lambda m: (m.code, m.height_mm, m.code_bbox))),
+        )
+        out.append(FiguredCeilingExtent(STATUS_ABSTAINED, "bay_boundary_not_drawn_on_figure_sheet", bay,
+                                        figured_box_pdf_pts=tuple(round(v, 3) for v in q.bounds)))
     return out
 
 
