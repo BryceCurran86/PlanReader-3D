@@ -5533,7 +5533,8 @@ def _compose_authenticated_registered_ceiling_surface_and_quantity(
         raise ValueError(
             "invalid ceiling correspondence support page"
         )
-    if "RCP" not in str(correspondence.support_viewport_id):
+    if ("RCP" not in str(correspondence.support_viewport_id)
+            and correspondence.support_viewport_id != f"source_rcp_page:{correspondence.support_page_id}"):
         raise ValueError("invalid ceiling correspondence viewport; must be RCP")
 
     canonical_ceiling_id = correspondence.canonical_ceiling_id

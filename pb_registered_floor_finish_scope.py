@@ -23,7 +23,7 @@ _ISSUED = WeakValueDictionary()
 class RegisteredFloorFinishScope:
     old_floor_id: str
     old_room_id: str
-    original_quantity_id: str
+    original_quantity_id: str | None
     correspondence: object
     claim: object
     area_record: object = None
@@ -69,6 +69,44 @@ def _target_polygon(receipt, room, payload):
     return ((x0,y0),(x1,y0),(x1,y1),(x0,y1))
 
 
+def _registered_recovery_area(receipt, area_records, quantities, floor):
+    """Use independently issued room area when no prior finish was issued.
+
+    Existing finish claims must still agree exactly; a blocked or competing
+    claim is not equivalent to an absent claim.
+    """
+    from pb_cross_view_room_area_authority import get_authenticated_room_area_record
+    import math
+
+    matches = tuple(a for a in area_records
+                    if a.physical_room_id == receipt.physical_room_id
+                    and a.source_room_face_record_id == receipt.source_room_face_record_id)
+    if len(matches) != 1:
+        return None
+    record = matches[0]
+    ev = record.area_evidence
+    if (get_authenticated_room_area_record(receipt.snapshot_id, ev.evidence_id) is not record
+            or ev.status is not Status.CORROBORATED
+            or ev.kind != "explicit_room_area"
+            or ev.unit not in ("m2", "m²")
+            or type(ev.normalized_value) not in (float, int)
+            or not math.isfinite(ev.normalized_value)
+            or ev.normalized_value <= 0
+            or floor.metric_area_m2 != ev.normalized_value):
+        return None
+    if len(quantities) > 1:
+        return None
+    if quantities:
+        q = quantities[0]
+        if (q.abstained or q.blocking_reasons or q.family != "floor_finish_area"
+                or tuple(q.input_entity_ids) != (receipt.canonical_floor_id,)
+                or q.value != ev.normalized_value
+                or q.status != "firm"):
+            return None
+        return ev.normalized_value, q.quantity_id
+    return ev.normalized_value, None
+
+
 def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
                                              correspondences,quantities,diagnostics=None):
     def note(reason):
@@ -96,19 +134,23 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
     note(f"registered_receipts:{len(accepted)}")
     by_floor=defaultdict(list)
     for q in quantities:
-        if (not q.abstained and q.value is not None and not q.blocking_reasons
-                and len(q.input_entity_ids)==1):
-            by_floor[q.input_entity_ids[0]].append(q)
+        for owner in set(q.input_entity_ids):
+            by_floor[owner].append(q)
     measured={r.physical_room_id for r in room_areas.records}
     recovered=[]
     for receipt in accepted:
         old_floors=[f for f in floors.floors if f.canonical_floor_id==receipt.canonical_floor_id]
         old_rooms=[r for r in rooms.rooms if r.canonical_room_id==receipt.physical_room_id]
         qs=by_floor[receipt.canonical_floor_id]
-        if len(old_floors)!=1 or len(old_rooms)!=1 or len(qs)!=1:
-            note("nonunique_room_floor_or_quantity")
+        if len(old_floors)!=1 or len(old_rooms)!=1:
+            note("nonunique_room_or_floor")
             continue
-        old_floor,old_room,q=old_floors[0],old_rooms[0],qs[0]
+        old_floor,old_room=old_floors[0],old_rooms[0]
+        basis = _registered_recovery_area(receipt, room_areas.records, qs, old_floor)
+        if basis is None:
+            note("registered_recovery_area_or_quantity_unproven")
+            continue
+        area_value, original_quantity_id = basis
         if (old_room.wall_relationships_complete or old_floor.canonical_bounding_wall_ids
                 or old_room.source_room_face_record_id!=receipt.source_room_face_record_id
                 or old_floor.source_room_face_record_id!=receipt.source_room_face_record_id
@@ -116,7 +158,7 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
                 or old_floor.polygon_pdf_pts!=old_room.polygon_pdf_pts
                 or tuple(getattr(old_room,k) for k in ("document_id","revision_id","source_sha256","snapshot_id","page_id"))
                    != (receipt.document_id,receipt.revision_id,receipt.source_sha256,receipt.snapshot_id,receipt.target_page_id)
-                or old_floor.metric_area_m2!=q.value):
+                or old_floor.metric_area_m2!=area_value):
             note("original_scope_lineage_or_area_mismatch")
             continue
         published=source.published_snapshot_for_revision(receipt.revision_id)
@@ -185,7 +227,7 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
             local_floors=compose_live_canonical_floor_surfaces(local_rooms)
             areas=CrossViewRoomAreaProducer.from_source(source=source,rooms=local_rooms).publish()
             if (areas.status is not Status.CORROBORATED or len(areas.records)!=1
-                    or areas.records[0].area_evidence.normalized_value!=q.value):
+                    or areas.records[0].area_evidence.normalized_value!=area_value):
                 note("reissued_documented_area_mismatch")
                 continue
             validated=resolve_registered_cross_sheet_floor_correspondences(
@@ -203,7 +245,7 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
                 note("reissued_finish_unavailable")
                 continue
             new_q=finish.quantities[0]
-            if new_q.abstained or new_q.blocking_reasons or new_q.value!=q.value:
+            if new_q.abstained or new_q.blocking_reasons or new_q.value!=area_value:
                 note("reissued_finish_value_or_authority_mismatch")
                 continue
             local_floors=enrich_live_canonical_floor_finishes(local_floors,finish)
@@ -225,12 +267,12 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
                 note("local_source_trace_incomplete")
                 continue
             scope=RegisteredFloorFinishScope(old_floor.canonical_floor_id,
-                old_room.canonical_room_id,q.quantity_id,rebound,local_claim,
+                old_room.canonical_room_id,original_quantity_id,rebound,local_claim,
                 area_record=areas.records[0],original_floor=old_floor,original_room=old_room,_seal=_SEAL)
             # Exact replays reuse the first live receipt. A second caller
             # cannot invalidate an already issued scope by replacing its
             # registry entry, or give changed content the same source key.
-            key=(rebound.record_id,q.quantity_id)
+            key=(rebound.record_id,original_quantity_id)
             prior=_ISSUED.get(key)
             if prior is not None:
                 if prior != scope:
@@ -283,7 +325,10 @@ def floor_finish_scope_view(claim):
         # changed original polygon, different source revision, or owner.
         if (original_floors!=(scope.original_floor,)
                 or original_rooms!=(scope.original_room,)
-                or any(q.quantity_id==scope.original_quantity_id for q in claim.floor_finish_quantity_evidence)
+                or any(scope.old_floor_id in q.input_entity_ids
+                       or (scope.original_quantity_id is not None
+                           and q.quantity_id==scope.original_quantity_id)
+                       for q in claim.floor_finish_quantity_evidence)
                 or any(sum(q==new for q in claim.floor_finish_quantity_evidence)!=1
                        for new in scope.claim.floor_finish_quantity_evidence)):
             raise SourceClosedRunConflictError("recovered floor scope source inventory mismatch")
@@ -316,6 +361,8 @@ def recover_registered_scope_ceilings(*, scopes, source, existing_ceilings,
         compose_registered_ceiling_surface_and_quantity,
         get_authenticated_floor_correspondence,
     )
+    from pb_source_rcp_ceiling_correspondence_registrar import register_rcp_ceiling_correspondence
+    from pb_cross_view_ceiling_quantity_authority import _ceiling_id
     from pb_live_ceiling_lining_source_closed_export import build_live_ceiling_lining_source_traces
     from pb_source_green_hatch_room_exclusion import collect_native_green_hatch_exclusions
     def note(code):
@@ -342,8 +389,25 @@ def recover_registered_scope_ceilings(*, scopes, source, existing_ceilings,
             note("ceiling_source_bytes_mismatch")
             continue
         try:
+            # Hold the producer-issued receipt strongly through composition.
             receipt=resolve_registered_ceiling_for_room(
                 room=room,area_record=scope.area_record,source=source)
+            keep=None
+            if receipt is None:
+                keep=register_rcp_ceiling_correspondence(
+                    document_id=room.document_id,revision_id=room.revision_id,
+                    source_sha256=room.source_sha256,snapshot_id=room.snapshot_id,
+                    canonical_ceiling_id=_ceiling_id(room),
+                    physical_room_id=room.physical_room_id,
+                    canonical_room_id=room.canonical_room_id,
+                    source_room_face_record_id=room.source_room_face_record_id,
+                    target_page_id=str(room.page_id),target_viewport_id=room.viewport_id,
+                    room_polygon_pdf_pts=room.polygon_pdf_pts,source_bytes=payload)
+                if keep is not None:
+                    receipt=resolve_registered_ceiling_for_room(
+                        room=room,area_record=scope.area_record,source=source)
+                    if receipt is not keep:
+                        receipt=None
             if (receipt is None
                     or collect_native_green_hatch_exclusions(payload,scope.claim.canonical_floors)):
                 note("ceiling_independent_rcp_boundary_or_material_unproven")
