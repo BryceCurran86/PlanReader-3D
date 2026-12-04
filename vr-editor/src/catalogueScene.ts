@@ -12,7 +12,7 @@ import type { PlanPoint, WallVisual } from "./buildPlacement.ts";
 import { getCatalogueItem,ITEM_CATALOGUE } from "./itemCatalogue.ts";
 import type {FinishContext} from "./contextFinishes.ts";
 import type { CatalogueItem, ItemTarget, ItemVisual } from "./itemCatalogue.ts";
-import { makeItemHostId, openingFitMessage, openingHostId, timberFitsWall, worktopId } from "./itemPlacement.ts";
+import { makeItemHostId, openingFitMessage, openingHostId, timberFitsWall, splashbackFitsWall, worktopId } from "./itemPlacement.ts";
 import type { ItemHit, OpeningSize, PlacedItem, Vector, WallSection } from "./itemPlacement.ts";
 import { createCatalogueFixture,toggleCabinetFront } from "./catalogueFixtures.ts";
 import {createFixtureContactShadows} from "./fixtureContactShadows.ts";
@@ -394,6 +394,11 @@ export function createCatalogueScene(scene: THREE.Scene) {
       if(lightingRole==="light"&&visual.kind==="fixture")previewFixtures.push({id:placement.id,node,shape:visual.shape});
       if(lightingRole==="switch")previewSwitches.push(node);
     }
+    // Approximate ambient occlusion only on actual local floor surfaces and solid wall runs.
+    if(stage==="finished"){
+      const floorHosts=drafts.filter(h=>h.target==="floor"&&h.id.startsWith("draft-floor:")).map(h=>h.mesh);
+      for(const host of drafts)if(host.target==="wall"&&host.run&&host.id.startsWith("draft-wall:"))contactShadows.addWallRun(host.run.start,host.run.end,host.halfThickness??0,host.run.gaps,floorHosts);
+    }
     meshes = [...hosts.keys()];
   }
 
@@ -420,6 +425,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
       if (item.visual.kind === "timber" && !timberFitsWall(item.visual, local.toArray() as Vector, turn, host.run)) {
         return { hit: null, reason: "Move the timber clear of the wall edge or opening, or rotate it." };
       }
+      if(item.visual.kind==="fixture"&&item.visual.shape==="splashback"&&(!host.id.startsWith("draft-wall:")||!splashbackFitsWall(item.visual,local.toArray() as Vector,turn,host.run)))return {hit:null,reason:"Keep the entire splashback inside one local wall face and clear of openings."};
       const normal = hit.face.normal.clone().normalize();
       const worldNormal = normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(host.mesh.matrixWorld));
       const side:1|-1 = worldNormal.dot(raycaster.ray.direction) > 0 ? -1 : 1;
