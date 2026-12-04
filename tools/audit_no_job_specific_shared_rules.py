@@ -45,6 +45,10 @@ SHARED_PRODUCTION_RULES = (
     "pb_layered_wall_doorway_room_ring_shadow.py",
     "pb_source_room_trace_acceptance_runtime.py",
     "pb_new_source_trace_preview.py",
+    # Shared source-closed project handoff: registered signed-family issuers
+    # are looked up by immutable source SHA in
+    # pb_source_registered_family_issuers.py, never by project here (#4594 P0).
+    "tools/run_source_closed_project_handoff.py",
 )
 # Named, unresolved owner/P1 blocker; NOT a valid production exemption.
 KNOWN_LEGACY_UNIVERSALISATION_BLOCKERS = (
