@@ -883,7 +883,7 @@ export function createBuildOverlay(scene: THREE.Scene) {
     const marker = aim?.marker ?? origin;
     const position=aim?.dimensionPosition;
     const text = (position||marker) && aim?.line && aim.valid !== false &&
-      (/\\bmm\\b/.test(aim.hint)||aim.hint.includes("°")) ? aim.hint : "";
+      (/\bmm\b/.test(aim.hint)||aim.hint.includes("°")) ? aim.hint : "";
     dimensionSprite.visible = !!text;
     if (text) {
       if(position)dimensionSprite.position.copy(position);
