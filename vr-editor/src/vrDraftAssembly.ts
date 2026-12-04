@@ -1,4 +1,4 @@
-import {ceilingFeatureReturnArea,featureLedLength} from "./ceilingFeatures.ts";
+import {ceilingFeatureReturnArea,featureLedLength,ceilingSurfaceArea} from "./ceilingFeatures.ts";
 import {outlineArea} from "./localOutline.ts";
 import type {ServiceStudy} from "./serviceRouteStudy.ts";
 import type {VerandahQuantities} from "./roofPresentation.ts";
@@ -59,7 +59,7 @@ export function draftAssembly(
   if(!inRange(a,0,100000))throw Error("Invalid draft ceiling");
   const returns=ceilingFeatureReturnArea(c);
   if(!inRange(returns,0,100000))throw Error("Invalid ceiling feature returns");
-  ceiling+=a+returns;featureLedM+=featureLedLength(c);
+  ceiling+=c.profile?ceilingSurfaceArea(c):a+returns;featureLedM+=featureLedLength(c);
  }
  if(shell&&state.ceilings.length===0)ceiling=shell.ceilingM2;
  const f=1+p.wastePct/100;
