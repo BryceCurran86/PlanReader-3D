@@ -12,6 +12,7 @@ import { safeDrafts } from "./reviewDraft";
 import type { DraftHistory, WallDraft } from "./reviewDraft";
 import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,adaptiveRenderQuality,architecturalShadowExtent,xrFramebufferScale,xrQualityLimit,xrQualityWindow,indirectEnvironmentIntensity } from "./visualRealism";
 import {createMaterialDetailLibrary,physicalUV} from "./materialDetail";
+import {createWindowDaylight} from "./windowDaylight.ts";
 import {createIndependentSlabs,validSlab,adjustIndependentSlab} from "./independentSlabs";
 import {createObjectEditHandles,beginObjectDrag,objectDelta,adjustedObjectDelta,objectPreview,createObjectDragPreview} from "./objectEditHandles";
 import type {ObjectTarget,ObjectDrag} from "./objectEditHandles";
@@ -370,6 +371,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     scene.add(ambient);
     // Broad, soft secondary bounce approximates light reflected by the sky and surrounding ground.
     // No shadow pass or extra geometry: suitable for the headset budget.
+    const windowDaylight=createWindowDaylight(scene);
+    let lastWindowLightAt=-Infinity,windowLightKey:readonly unknown[]=[];
     const architecturalBounce=new THREE.DirectionalLight(0xe7efff,.22);
     architecturalBounce.position.set(-7,5,-9);scene.add(architecturalBounce);
     const sunlight = new THREE.DirectionalLight(initialPreset.sunColor, initialPreset.sunIntensity);
@@ -2842,6 +2845,13 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const photographicSky=outdoor&&activeMood==="daylight"&&activeQuality!=="performance"&&outdoorHdr!==null;
       environment.update(outdoor,activeMood==="night",lightEye.x,lightEye.z,photographicSky,gardenBounds,activeQuality!=="performance");
       const budget=realismBudget(activeQuality,renderer.xr.isPresenting);
+      const daylightActive=budget.detail&&!topEditing()&&!appliedProjection&&currentStage==="finished"&&layerVisible(construction.current.layers,"openings",true);
+      const daylightKey=[buildState.walls,buildLevel,activeMood,activeQuality,daylightActive];
+      const daylightChanged=!daylightKey.every((v,i)=>v===windowLightKey[i]);
+      if(daylightChanged||daylightActive&&now-lastWindowLightAt>=250){
+        windowLightKey=daylightKey;lastWindowLightAt=now;
+        windowDaylight.update(buildState.walls,sceneScope,buildLevel,activeMood,activeQuality,lightEye,daylightActive);
+      }
       siteFence.update(visualSettings.current.siteBounds,visualSettings.current.fence,outdoor);
       slabsView.update(visualSettings.current.independentSlabs,interaction.current.level);
       if(gardenBounds&&shadowHouseBounds!==gardenBounds){shadowHouseBounds=gardenBounds;lightCenter.set((gardenBounds.minX+gardenBounds.maxX)/2,1.2,(gardenBounds.minZ+gardenBounds.maxZ)/2);const extent=architecturalShadowExtent(gardenBounds.maxX-gardenBounds.minX,gardenBounds.maxZ-gardenBounds.minZ);const sc=sunlight.shadow.camera;sc.left=sc.bottom=-extent;sc.right=sc.top=extent;sc.near=.5;sc.far=80;sc.updateProjectionMatrix();sunlight.target.position.copy(lightCenter);scene.add(sunlight.target);sunlight.position.set(...VISUAL_PRESETS[activeMood].sunPosition).add(lightCenter);shadowKey=[];}
@@ -3091,7 +3101,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       if(draftDimension){scene.remove(draftDimension);draftDimension.material.map?.dispose();draftDimension.material.dispose();}
       clearDimensions();scene.remove(dimensionGroup);
-      itemView.dispose();
+      windowDaylight.dispose();itemView.dispose();
       editHandles.dispose();scene.remove(editHandles.group);objectHandles.dispose();objectOutline.dispose();clearObjectDimension();gizmo.dispose();
       scene.traverse((o) => {
         if (o instanceof THREE.Mesh || o instanceof THREE.Line) {

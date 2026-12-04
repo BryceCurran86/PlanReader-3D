@@ -1,5 +1,6 @@
 import * as THREE from "three";
-import {materialDetailMaps} from "./materialDetail.ts";
+import {materialDetailMaps,plankDetailMaps} from "./materialDetail.ts";
+import {PLANK_ATLAS_COLUMNS,PLANK_ATLAS_LENGTHS} from "./plankAtlas.ts";
 import {photoTexture} from "./architecturalAssets.ts";
 import type {DetailPattern} from "./materialDetail.ts";
 import type { ItemTarget, ItemVisual, Pattern, TrimProfile } from "./itemCatalogue";
@@ -156,9 +157,11 @@ function roofFinishGeometry(source: THREE.BufferGeometry, repeatX: number, repea
 export function finishMesh(
   host: THREE.Mesh, spec: FinishSpec, target: ItemTarget, normal: THREE.Vector3, side: number,
 ) {
-  const photoWood=target==="floor"&&spec.pattern==="plank"?photoTexture("wood-colour.jpg"):null;
+  const staggeredPlank=target==="floor"&&spec.pattern==="plank";
+  const photoWood=staggeredPlank?photoTexture("wood-colour.jpg",true):null;
   const photoPlaster=spec.pattern==="solid"&&(target==="wall"||target==="ceiling")?photoTexture("plaster-normal.jpg"):null;
-  const [repeatX, scaleY] = photoWood?[1.7,1.7]:photoPlaster?[1,1]:spec.repeatM ?? [0.12, 0.12];
+  const [boardWidth,boardLength]=spec.repeatM??[.19,1.8];
+  const [repeatX, scaleY] = staggeredPlank?[boardWidth*PLANK_ATLAS_COLUMNS,boardLength*PLANK_ATLAS_LENGTHS]:photoPlaster?[1,1]:spec.repeatM ?? [0.12, 0.12];
   const repeatY = spec.pattern === "masonry" ? scaleY * 2 : scaleY;
   const isRoof = target === "roof";
   const geometry = isRoof ? roofFinishGeometry(host.geometry, repeatX, repeatY) : host.geometry.clone();
@@ -173,9 +176,9 @@ export function finishMesh(
     geometry.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
   }
   const detail:DetailPattern|null=spec.pattern==="solid"&&(target==="wall"||target==="ceiling")?"plaster":(["plank","grain","tile","woven","fleck"].includes(spec.pattern)?spec.pattern as DetailPattern:null);
-  const maps=detail&&!photoWood&&!photoPlaster?materialDetailMaps(detail):null;
-  const normalMap=photoWood?photoTexture("wood-normal.jpg"):photoPlaster;
-  const roughnessMap=photoWood?photoTexture("wood-rough.jpg"):photoPlaster?photoTexture("plaster-rough.jpg"):null;
+  const maps=detail&&!photoWood&&!photoPlaster?(staggeredPlank?plankDetailMaps():materialDetailMaps(detail)):null;
+  const normalMap=photoWood?photoTexture("wood-normal.jpg",true):photoPlaster??maps?.normalMap??null;
+  const roughnessMap=photoWood?photoTexture("wood-rough.jpg",true):photoPlaster?photoTexture("plaster-rough.jpg"):maps?.roughnessMap??null;
   // Cladding relief follows the same physically scaled UV as its colour pattern.
   const profiled=["masonry","lap","rib","seam","corrugation","profiled-tile","sheet"].includes(spec.pattern);
   const patternMap=!maps&&!photoWood&&!photoPlaster&&spec.pattern!=="solid"?makePattern(spec.pattern):null;
@@ -186,7 +189,7 @@ export function finishMesh(
     side: isRoof ? THREE.FrontSide : vertical ? (side === 1 ? THREE.FrontSide : THREE.BackSide)
       : host.material instanceof THREE.Material ? host.material.side : THREE.DoubleSide,
     map: photoWood??maps?.map??patternMap,
-    normalMap,normalScale:new THREE.Vector2(photoWood ? .65 : .18,photoWood ? .65 : .18),roughnessMap,
+    normalMap,normalScale:new THREE.Vector2(staggeredPlank ? .65 : .22,staggeredPlank ? .65 : .22),roughnessMap,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -1,
   }));
   if (!isRoof) mesh.position.copy(normal).multiplyScalar(target==="wall"?.0025:.0008);
