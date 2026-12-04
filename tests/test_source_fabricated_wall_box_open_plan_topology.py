@@ -212,3 +212,56 @@ def test_footprint_entry_names_without_region_never_open_plan():
         footprint_polygon_pdf_pts=_POLY, drawings=[], source_words=words,
     )
     assert out["open_plan_merged"] is False
+
+
+# --- wall paths drawn as closed strips (every edge counts) -------------------------------------------------------
+
+
+def _strip_rows(x0, y0, x1, y1, kind="lines"):
+    p = SimpleNamespace
+    if kind == "re":
+        return [{"layer": "Enclosure_WallInternal", "fill": (0, 0, 0),
+                 "items": [("re", SimpleNamespace(x0=x0, y0=y0, x1=x1, y1=y1))]}]
+    if kind == "qu":
+        quad = SimpleNamespace(ul=p(x=x0, y=y0), ur=p(x=x1, y=y0), lr=p(x=x1, y=y1), ll=p(x=x0, y=y1))
+        return [{"layer": "Enclosure_WallInternal", "fill": (0, 0, 0), "items": [("qu", quad)]}]
+    c = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    items = [("l", p(x=c[i][0], y=c[i][1]), p(x=c[(i + 1) % 4][0], y=c[(i + 1) % 4][1])) for i in range(4)]
+    return [{"layer": "Enclosure_WallInternal", "fill": (0, 0, 0), "items": items}]
+
+
+def _strip_room(kind, divided):
+    rows = []
+    for box in ((0, 0, 100, 2), (0, 2, 2, 98), (98, 2, 100, 98), (0, 98, 100, 100)):
+        rows += _strip_rows(*box, kind=kind)
+    if divided:
+        rows += _strip_rows(49, 2, 51, 98, kind=kind)
+    return rows
+
+
+@pytest.mark.parametrize("kind", ["lines", "re", "qu"])
+@pytest.mark.parametrize("divided", [False, True])
+def test_footprint_entry_encloses_rooms_from_strip_walls(kind, divided):
+    # Main kept only the FIRST line of each wall path: a strip-walled room gave 0 regions, so room counts and
+    # open-plan topology were dead on ordinarily drawn walls.
+    words = [(20, 40, 40, 48, "LIVING", 0, 0, 0), (70, 40, 90, 48, "KITCHEN", 1, 0, 0)]
+    out = run_fabricated_wall_box_closure_from_footprint_trace(
+        footprint_polygon_pdf_pts=[(0, 0), (100, 0), (100, 100), (0, 100)],
+        drawings=_strip_room(kind, divided),
+        source_words=words,
+    )
+    assert out["room_region_count"] == (2 if divided else 1)
+    assert out["open_plan_merged"] is (not divided)
+
+
+def test_path_item_edges_rejects_malformed_items():
+    from pb_source_fabricated_wall_box_closure_runtime import _path_item_edges
+
+    p = SimpleNamespace
+    assert _path_item_edges(("c", p(x=0, y=0), p(x=1, y=1), p(x=2, y=2), p(x=3, y=3))) == ()   # curves: not walls
+    assert _path_item_edges(("l", p(x=float("nan"), y=0), p(x=1, y=1))) == ()
+    assert _path_item_edges(("l", p(x=1, y=1), p(x=1, y=1))) == ()                              # zero length
+    assert _path_item_edges(("re", "not a rect")) == ()
+    assert _path_item_edges(()) == ()
+    assert _path_item_edges(None) == ()
+    assert len(_path_item_edges(("re", p(x0=0, y0=0, x1=4, y1=2)))) == 4

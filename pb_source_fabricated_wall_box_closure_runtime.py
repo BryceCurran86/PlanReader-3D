@@ -120,6 +120,32 @@ def diagnose_unclosed_gaps(
     return tuple(out)
 
 
+def _path_item_edges(item: Any) -> tuple[tuple[float, float, float, float], ...]:
+    """Straight edges of one native path item: a line, or the four sides of a rectangle / quad. Others: none."""
+    try:
+        kind = item[0]
+        if kind == "l" and len(item) >= 3:
+            points = [(float(item[1].x), float(item[1].y)), (float(item[2].x), float(item[2].y))]
+            closed = False
+        elif kind == "re" and len(item) >= 2:
+            r = item[1]
+            x0, y0, x1, y1 = float(r.x0), float(r.y0), float(r.x1), float(r.y1)
+            points = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            closed = True
+        elif kind == "qu" and len(item) >= 2:
+            q = item[1]
+            points = [(float(p.x), float(p.y)) for p in (q.ul, q.ur, q.lr, q.ll)]
+            closed = True
+        else:
+            return ()
+    except (AttributeError, TypeError, ValueError, IndexError, OverflowError):
+        return ()
+    if not all(math.isfinite(v) for point in points for v in point):
+        return ()
+    pairs = list(zip(points, points[1:] + points[:1])) if closed else [(points[0], points[1])]
+    return tuple((a[0], a[1], b[0], b[1]) for a, b in pairs if a != b)
+
+
 def _source_word_row(word: Any) -> tuple[tuple[float, float, float, float], str, tuple[int, int] | None, int] | None:
     """(bbox, text, native (block, line) or None, word ordinal) for a PyMuPDF word tuple or a mapping row."""
     try:
@@ -281,8 +307,10 @@ def run_fabricated_wall_box_closure_from_footprint_trace(
             labels.append(token)
     label_inputs = positioned_room_label_inputs(source_words)
 
-    # Build simple wall-network segments from dark wall-layer strokes for room
-    # preview; opening gaps are left empty unless a caller supplies typed ones.
+    # Build simple wall-network segments from wall-layer paths for room preview; opening gaps are left empty
+    # unless a caller supplies typed ones. EVERY edge of a wall path counts: walls are usually drawn as closed
+    # four-line (or rectangle) strips, and keeping only a path's first line left three faces out, so no room
+    # could ever enclose.
     segments: list[dict[str, Any]] = []
     for index, row in enumerate(drawings):
         if not isinstance(row, Mapping):
@@ -290,21 +318,13 @@ def run_fabricated_wall_box_closure_from_footprint_trace(
         layer = str(row.get("layer") or "")
         if "Wall" not in layer and "WALL" not in layer:
             continue
+        edge = 0
         for item in row.get("items") or ():
-            if not item or item[0] != "l" or len(item) < 3:
-                continue
-            try:
-                a, b = item[1], item[2]
-                x1, y1 = float(a.x), float(a.y)
-                x2, y2 = float(b.x), float(b.y)
-            except (AttributeError, TypeError, ValueError):
-                continue
-            if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
-                continue
-            segments.append(
-                {"id": f"path:{index}", "x1": x1, "y1": y1, "x2": x2, "y2": y2}
-            )
-            break
+            for x1, y1, x2, y2 in _path_item_edges(item):
+                segments.append(
+                    {"id": f"path:{index}:{edge}", "x1": x1, "y1": y1, "x2": x2, "y2": y2}
+                )
+                edge += 1
 
     receipt = run_fabricated_wall_box_closure_stage(
         exterior_polygon_pdf_pts=footprint_polygon_pdf_pts,
