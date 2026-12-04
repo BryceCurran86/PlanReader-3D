@@ -892,3 +892,173 @@ def test_cli_export_pdf_to_vr_house_stamps_git_head_and_rooms_breakdown(tmp_path
     assert isinstance(inv["rooms_breakdown"], list)
     assert "opening_hosting_summary" in inv
     assert inv["artifacts"]["editable_design_copy_written"] is True
+
+
+def test_common_footprint_summary_exact_hole_and_raked_surface_accounting():
+    # Outer 10m x 5m = 50 m2 with a 1m x 2m = 2 m2 structural hole -> net = 48 m2;
+    # second room 4m x 5m = 20 m2 with raked ceiling @ 20 deg pitch -> actual = 20 / cos(20 deg).
+    outer1 = ((0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0))
+    hole1 = ((4.0, 1.5), (5.0, 1.5), (5.0, 3.5), (4.0, 3.5))
+    r1 = SourceRoomPolygon(
+        "r1", outer1, 48.0, (0.0, 0.0, 10.0, 5.0), triangulate_polygon_2d(outer1, holes=(hole1,)),
+        ceiling_profile="flat", interior_holes_m=(hole1,),
+    )
+    outer2 = ((10.2, 0.0), (14.2, 0.0), (14.2, 5.0), (10.2, 5.0))
+    r2 = SourceRoomPolygon(
+        "r2", outer2, 20.0, (10.2, 0.0, 14.2, 5.0), triangulate_polygon_2d(outer2),
+        ceiling_profile="raked",
+    )
+    extracted = ExtractedSourcePlanGeometry(
+        source_sha256="c" * 64, file_name="common_fp.pdf", page_index=0, scale_ratio=100.0,
+        m_per_pt=0.0352778, origin_pdf_pts=(0.0, 0.0), footprint_extent_m=(14.2, 5.0),
+        walls=(SourceWallSegment("w1", "exterior", (0.0, 0.0), (14.2, 0.0), 0.14, (1,)),),
+        openings=(), rooms=(r1, r2),
+        vertical_evidence=DocumentedVerticalEvidence(roof_pitch_deg=20.0, roof_pitch_witness="p2:20deg"),
+    )
+    inv = extracted.inventory_summary()
+    cf = inv["common_footprint_summary"]
+    assert cf["outer_polygon_area_m2"] == 70.0
+    assert cf["interior_holes_area_m2"] == 2.0
+    assert cf["net_projected_area_m2"] == 68.0
+    assert math.isclose(cf["outer_polygon_area_m2"] - cf["interior_holes_area_m2"], cf["net_projected_area_m2"], abs_tol=1e-3)
+    assert cf["flat_ceiling_projected_area_m2"] == 48.0
+    assert cf["raked_ceiling_projected_area_m2"] == 20.0
+    assert math.isclose(cf["raked_ceiling_actual_surface_area_m2"], 20.0 / math.cos(math.radians(20.0)), abs_tol=0.01)
+
+
+def test_negative_bridge_and_mullion_trim_reject_invalid_cases():
+    from pb_vr_source_plan_scene_builder import (
+        _project_openings_onto_walls,
+        bridge_opening_wall_gaps,
+    )
+
+    # 1. Negative bridge: mismatched roles, oversized gap (> width + 0.60m), and excessive lateral offset must NOT bridge.
+    w_ext = SourceWallSegment("ext-l", "exterior", (0.0, 0.0), (1.0, 0.0), 0.14, (1,))
+    w_int = SourceWallSegment("int-r", "internal", (2.0, 0.0), (3.0, 0.0), 0.11, (2,))
+    w_far_gap = SourceWallSegment("ext-far", "exterior", (3.0, 0.0), (4.0, 0.0), 0.14, (3,))
+    w_lat_off = SourceWallSegment("ext-lat", "exterior", (2.0, 0.50), (3.0, 0.50), 0.14, (4,))
+    op = SourceOpeningCandidate("op-1", "window", "window", (1.5, 0.0), 0.90, horizontal=True)
+    out = bridge_opening_wall_gaps((w_ext, w_int, w_far_gap, w_lat_off), (op,))
+    assert len(out) == 4  # zero false merges
+
+    # 2. Negative mullion trim: genuine >60mm overlap AND trim that leaves <0.45m width must stay rejected.
+    w_host = SourceWallSegment("host", "exterior", (0.0, 0.0), (4.0, 0.0), 0.14, (1,))
+    o_base = SourceOpeningCandidate("base", "window", "window", (1.5, 0.0), 1.00, horizontal=True)
+    o_deep_ov = SourceOpeningCandidate("deep", "window", "window", (1.90, 0.0), 0.80, horizontal=True)  # 0.50m overlap
+    o_too_narrow = SourceOpeningCandidate("narrow", "window", "window", (2.20, 0.0), 0.48, horizontal=True)  # trim leaves 0.43m < 0.45m
+    unhosted: list[dict] = []
+    hosted = _project_openings_onto_walls((w_host,), (o_base, o_deep_ov, o_too_narrow), wall_height_m=2.7, unhosted_out=unhosted)
+    assert [r["openingId"] for r in hosted["host"]] == ["base"]
+    assert {u["openingId"] for u in unhosted} == {"deep", "narrow"}
+    assert all(u["reasonCode"] == "overlapping_neighbor" for u in unhosted)
+
+
+def test_multi_storey_discovery_deduplicates_electrical_overlays_and_exports_building(tmp_path):
+    import fitz
+
+    from pb_vr_source_plan_scene_builder import (
+        build_building_editable_vr_design_copy,
+        classify_pdf_sheets,
+        discover_all_floor_plan_pages,
+        export_building_review_scene,
+        extract_building_source_plan,
+    )
+
+    pdf_path = tmp_path / "two_storey.pdf"
+    doc = fitz.open()
+
+    def _draw_walls(page, rects, extra_lines=22):
+        for r in rects:
+            page.draw_rect(r, color=(0, 0, 0), fill=(0, 0, 0))
+        for k in range(extra_lines):
+            page.draw_line((40 + k * 5, 520), (43 + k * 5, 520), color=(0.5, 0.5, 0.5), width=0.4)
+
+    # Page 0: Ground Floor Plan (wide rectangle)
+    p0 = doc.new_page(width=842, height=595)
+    p0.insert_text((40, 30), "GROUND FLOOR PLAN  SCALE 1:100  CEILING HT 2700MM", fontsize=10)
+    p0.insert_text((160, 180), "LIVING", fontsize=10)
+    p0.insert_text((360, 180), "KITCHEN", fontsize=10)
+    p0.insert_text((160, 300), "GARAGE", fontsize=10)
+    p0.insert_text((300, 300), "STAIR", fontsize=10)
+    _draw_walls(
+        p0,
+        (
+            fitz.Rect(100, 100, 540, 108),
+            fitz.Rect(100, 380, 540, 388),
+            fitz.Rect(100, 100, 108, 388),
+            fitz.Rect(532, 100, 540, 388),
+            fitz.Rect(280, 100, 286, 388),
+        ),
+    )
+
+    # Page 1: First Floor Plan (distinct smaller footprint)
+    p1 = doc.new_page(width=842, height=595)
+    p1.insert_text((40, 30), "FIRST FLOOR PLAN  SCALE 1:100", fontsize=10)
+    p1.insert_text((160, 180), "BEDROOM", fontsize=10)
+    p1.insert_text((320, 180), "BATHROOM", fontsize=10)
+    p1.insert_text((160, 280), "ENSUITE", fontsize=10)
+    _draw_walls(
+        p1,
+        (
+            fitz.Rect(120, 120, 420, 128),
+            fitz.Rect(120, 340, 420, 348),
+            fitz.Rect(120, 120, 128, 348),
+            fitz.Rect(412, 120, 420, 348),
+            fitz.Rect(260, 120, 266, 348),
+        ),
+    )
+
+    # Page 2: Electrical Ground Floor Plan (must be classified electrical and excluded from architectural storeys)
+    p2 = doc.new_page(width=842, height=595)
+    p2.insert_text((40, 30), "ELECTRICAL GROUND FLOOR PLAN  SCALE 1:100", fontsize=10)
+    p2.insert_text((160, 180), "LIVING", fontsize=10)
+    p2.insert_text((360, 180), "KITCHEN", fontsize=10)
+    p2.insert_text((160, 300), "GARAGE", fontsize=10)
+    _draw_walls(
+        p2,
+        (
+            fitz.Rect(100, 100, 540, 108),
+            fitz.Rect(100, 380, 540, 388),
+            fitz.Rect(100, 100, 108, 388),
+            fitz.Rect(532, 100, 540, 388),
+            fitz.Rect(280, 100, 286, 388),
+        ),
+    )
+
+    # Page 3: Elevations
+    p3 = doc.new_page(width=842, height=595)
+    p3.insert_text((40, 30), "ELEVATIONS  SCALE 1:100  22.5° ROOF PITCH", fontsize=10)
+    doc.save(pdf_path)
+    doc.close()
+
+    sheets = classify_pdf_sheets(pdf_path)
+    assert [s.sheet_kind for s in sheets] == ["floor_plan", "floor_plan", "electrical", "elevation"]
+
+    pages = discover_all_floor_plan_pages(pdf_path)
+    assert [(p.page_index, p.level_id) for p in pages] == [(0, "level-1"), (1, "level-2")]
+
+    building = extract_building_source_plan(pdf_path)
+    assert len(building.storeys) == 2
+    assert building.storeys[0].scale_authority == "printed_text"
+    assert len(building.storeys[0].stair_voids) >= 1
+
+    review = export_building_review_scene(building, project_id="TWO-STOREY")
+    assert review["readOnly"] is True
+    assert {obj["levelId"] for obj in review["objects"]} == {"level-1", "level-2"}
+
+    design = build_building_editable_vr_design_copy(review, building)
+    assert design["nominalAssumptions"]["storeyCount"] == 2
+    assert design["nominalAssumptions"]["scaleAuthority"] == "printed_text"
+    assert design["nominalAssumptions"]["sourceScaleAuthenticated"] is True
+    assert [lv["levelId"] for lv in design["levels"]] == ["level-1", "level-2"]
+    assert design["levels"][0]["elevationM"] == 0.0
+    assert design["levels"][1]["elevationM"] == 3.0  # 2.7m wall + 0.3m inter-storey floor
+    assert {w["levelId"] for w in design["geometry"]["walls"]} == {"level-1", "level-2"}
+    assert {c["levelId"] for c in design["geometry"]["ceilings"]} == {"level-1", "level-2"}
+
+    # Confirm user override scale is strictly marked non-authoritative ("user_confirmed_override").
+    override_b = extract_building_source_plan(pdf_path, scale_ratio=100.0)
+    assert override_b.storeys[0].scale_authority == "user_confirmed_override"
+    override_d = build_building_editable_vr_design_copy(export_building_review_scene(override_b), override_b)
+    assert override_d["nominalAssumptions"]["scaleAuthority"] == "user_confirmed_override"
+    assert override_d["nominalAssumptions"]["sourceScaleAuthenticated"] is False
