@@ -420,7 +420,7 @@ export function App() {
   const hasHostedFloorItems=!!catalogue?.draft.items.some(p=>p.hostId.startsWith("draft-floor:"));
   const shell=useMemo(()=>manifest&&buildLevel?localBuildingShell(studyGeometry.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest)),studyGeometry.ceilings.filter(c=>c.levelId===buildLevel&&c.scopeKey===scopeKey(manifest)),shellSettings):null,[manifest,buildLevel,studyGeometry,shellSettings]);
   const trussPreview=useMemo(()=>shell?nominalRoofTrusses(shell):null,[shell]);
-  const pricedStudyGeometry=useMemo(()=>pricedDesignGeometry(studyGeometry,manifest?scopeKey(manifest):null,buildLevel,level,independentSlabs,shellSettings),[manifest,buildLevel,level,studyGeometry,independentSlabs,shellSettings]);
+  const pricedStudyGeometry=useMemo(()=>pricedDesignGeometry(studyGeometry,manifest?scopeKey(manifest):null,buildLevel,level,independentSlabs,shellSettings,buildState.designStoreys),[manifest,buildLevel,level,studyGeometry,independentSlabs,shellSettings,buildState.designStoreys]);
   const resizeEnabled = scopedResize?.enabled ?? false;
   const activeFootprint = projection?.draft ?? baseFootprint;
   const sourceCommandsEnabled = authenticatedSource && !projection && !resizeEnabled;
