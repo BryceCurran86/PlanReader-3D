@@ -186,3 +186,22 @@ test("roof finishes follow the pitch and accept hits on the top of the roof", ()
   catalogue.sync(hosts, [], []);
   assert.equal(mesh.children.length, 0);
 });
+
+
+test("styled local windows replace only their nominal pane and frame, retain tint and restore on removal",()=>{
+ const scene=new Scene(),catalogue=createCatalogueScene(scene);
+ const wall={proposalId:"w",scopeKey:"project",levelId:"ground",start:[0,0],end:[5,0],heightM:2.7,openings:[{openingId:"a",openingKind:"window",offsetM:.5,widthM:1.5,heightM:1.2,sillHeightM:.9,glassFinish:"frosted",frameColor:0x363a3d},{openingId:"b",openingKind:"window",offsetM:3,widthM:1.2,heightM:1.2,sillHeightM:.9}]};
+ const group=displayWallDraft(wall);scene.add(group);const targets=draftCatalogueHosts(wall,group);scene.updateMatrixWorld(true);
+ const a=targets.find(h=>h.id.startsWith("opening:")&&h.opening?.localOpening?.openingId==="a"),b=targets.find(h=>h.id.startsWith("opening:")&&h.opening?.localOpening?.openingId==="b");
+ assert.ok(a&&b&&a.opening.reviewWindowParts.length>0);
+ const style=choice("sliding window");assert.equal(style.visual.type,"window");
+ const hit={hostId:a.id,target:"opening",point:[1.25,1.5,0],normal:[0,0,1],side:1,opening:a.opening.size};
+ const draft=assign(start(),"window-style",style,hit);assert.equal(draft.items.length,1);
+ catalogue.sync([],targets,draft.items);scene.updateMatrixWorld(true);
+ assert.ok(a.opening.reviewWindowParts.every(p=>!p.visible));assert.ok(b.opening.reviewWindowParts.every(p=>p.visible));
+ const panes=[];a.mesh.children[0].traverse(n=>{if(n.material?.userData.architecturalGlazing)panes.push(n);});
+ assert.ok(panes.length>0&&panes.every(p=>p.material.userData.architecturalGlazing==="frosted"));
+ const context=catalogue.contextAt(ray([1.0,1.5,2],[0,0,-1]));assert.equal(context.component.label,"Window glass");assert.equal(JSON.parse(context.component.id.slice("opening-component:".length))[1],"a");
+ catalogue.sync([],targets,undoItem(draft).items);assert.ok(a.opening.reviewWindowParts.every(p=>p.visible));assert.equal(a.mesh.children.length,0);
+ catalogue.dispose();
+});
