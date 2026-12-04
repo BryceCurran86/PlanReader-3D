@@ -179,6 +179,22 @@ export function nominalCutCeilingFraming(vertices:Point[],fixtures:NonNullable<D
  }));
  return memberMesh([...(ceiling.profile||ceiling.features?.length?featureCeilingMembers(ceiling,vertices):[...clippedSurfaceMembers(vertices,direction,.6,.07),...ceilingPerimeterMembers(ceiling)]),...trim],0xc99c65,"ceiling-frame");
 }
+/** Quantities from exactly the conceptual truss and rod preview, not a
+ * supplier's engineered schedule. Blocked stations remain unquantified. */
+export function structuralPreviewMetrics(shell:DraftShell){
+ const t=nominalRoofTrusses(shell),length=(m:Member)=>Math.hypot(m.b[0]-m.a[0],m.b[1]-m.a[1],m.b[2]-m.a[2]);
+ const roof=shell.surfaces.find(s=>s.kind==="roof"),ceiling=shell.surfaces.find(s=>s.kind==="ceiling");
+ const roofVertices=shell.skylights?.roofVertices??roof?.vertices??[],ceilingVertices=shell.skylights?.ceilingVertices??ceiling?.vertices??[];
+ const reference=roofVertices.length?roofVertices:ceilingVertices;
+ const x=reference.map(p=>p[0]),z=reference.map(p=>p[2]);
+ let direction:[number,number]=Math.max(...x)-Math.min(...x)<=Math.max(...z)-Math.min(...z)?[1,0]:[0,1];
+ for(let i=0;i<roofVertices.length;i+=3){
+  const [a,b,c]=roofVertices.slice(i,i+3),ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2],ny=uz*vx-ux*vz,nx=uy*vz-uz*vy,nz=ux*vy-uy*vx;
+  if(Math.abs(ny)>1e-8&&Math.hypot(nx,nz)>1e-8){direction=[nx,nz];break;}
+ }
+ const roofBattenM=clippedSurfaceMembers(roofVertices,[-direction[1],direction[0]],.6,-.025).reduce((n,m)=>n+length(m),0);
+ return {trusses:t.stations,scissorTrusses:t.scissorStations??0,blockedStations:t.blocked,trussTimberM:t.members.reduce((n,m)=>n+length(m),0),rodM:t.rods.reduce((n,m)=>n+length(m),0),rods:t.rods.length,plates:t.plates.length,roofBattenM,roofTrimM:skylightTrimMembers(shell,true).reduce((n,m)=>n+length(m),0),supportedGable:shell.roofKind==="gable"&&!t.reason&&!t.blocked&&t.stations>0};
+}
 export function nominalShellFraming(shell:DraftShell){
  const group=new THREE.Group(),ceiling=shell.surfaces.find(s=>s.kind==="ceiling"),roof=shell.surfaces.find(s=>s.kind==="roof");
  if(!roof?.vertices.length)return group;
