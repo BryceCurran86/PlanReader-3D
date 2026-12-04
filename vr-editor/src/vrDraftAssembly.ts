@@ -8,7 +8,7 @@ import {profileDetails,wallAssembly} from "./wallProfiles.ts";
 export type AssemblyProfile={spacingMm:number;nogginRows:number;wastePct:number;sheetM2:number;paintCoverage:number;paintCoats:number;paintPackL:number;floorM2:number|null;floorPackM2:number;slabMm:number;roofPlanM2:number|null;roofPitchDeg:number;electricalPoints:number|null;plumbingPoints:number|null};
 export const STUDY_PROFILE:AssemblyProfile={spacingMm:450,nogginRows:1,wastePct:10,sheetM2:2.88,paintCoverage:16,paintCoats:2,paintPackL:4,floorM2:null,floorPackM2:1.44,slabMm:100,roofPlanM2:null,roofPitchDeg:22.5,electricalPoints:null,plumbingPoints:null};
 export type AssemblyLine={id:string;trade:string;label:string;unit:string;quantity:number|null;purchase:number|null};
-export type ShellStudyMetrics={floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;verandah?:VerandahQuantities};
+export type ShellStudyMetrics={floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;skylights?:{fixed:number;operable:number};verandah?:VerandahQuantities};
 export type AssemblyRates=Record<string,{material?:string;labour?:string}>;
 const round=(n:number)=>Math.round(n*1000)/1000;
 const pack=(n:number,size:number)=>Math.ceil(n/size-1e-9);
@@ -95,6 +95,12 @@ export function draftAssembly(
  add("slab","Concrete",shell?"Local draft shell slab volume":"Entered floor area × slab thickness","m³",shell?shell.slabM3:p.floorM2===null?null:p.floorM2*p.slabMm/1000);
  if(independentSlabM3>0)add("independent-slabs","Concrete","Independent slabs (nominal, overlap not deducted)","m³",independentSlabM3);
  add("roof","Roofing",shell?"Local draft shell roof area":"Entered projected area × pitch factor","m²",shell?shell.roofM2:p.roofPlanM2===null?null:p.roofPlanM2/Math.cos(p.roofPitchDeg*Math.PI/180));
+ if(shell?.skylights){
+  const {fixed,operable}=shell.skylights;
+  if(![fixed,operable].every(n=>Number.isInteger(n)&&inRange(n,0,12))||fixed+operable>12)throw Error("Invalid skylight takeoff");
+  if(fixed)add("skylight-fixed","Roofing","Fixed skylight supply and installation","each",fixed,fixed);
+  if(operable)add("skylight-operable","Roofing","Opening skylight supply and installation","each",operable,operable);
+ }
  if(shell?.verandah){
   const v=shell.verandah;
   if(![v.posts,v.postLm,v.beamLm,v.roofM2,v.connections].every(n=>inRange(n,0,100000)))throw Error("Invalid verandah takeoff");
