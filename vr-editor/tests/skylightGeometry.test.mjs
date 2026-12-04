@@ -1,3 +1,4 @@
+import {displayCeilingDraft} from "../src/buildScene.ts";
 import * as THREE from "three";
 import {objectTags,beginObjectDrag,objectPreview} from "../src/objectEditHandles.ts";
 import test from "node:test";
@@ -80,4 +81,23 @@ test("skylight grips move and stretch with opposite edge fixed and invalid ridge
  const moveDrag=beginObjectDrag(target,moveRay,undefined,true);
  assert.equal(objectPreview(moveDrag,new THREE.Vector3(0,0,1.5)).valid,false);
  assert.equal(target.settings.roofOptions.skylights[0].widthM,1);
+});
+
+test("cutout preserves independent feature material, LED strips and nominal step framing",()=>{
+ const ceiling={proposalId:"custom",scopeKey:"local",levelId:"ground",start:[0,0],end:[8,6],heightM:2.5,features:[{id:"raised",u0:.125,v0:.125,u1:.375,v1:.375,offsetM:.15,finish:"dark",led:true}]};
+ const shell=localBuildingShell(walls,[ceiling],{...settings,roofOptions:{...DEFAULT_ROOF_OPTIONS,skylights:[spec]}});
+ assert.ok(shell.skylights);
+ const cut=shell.skylights.cutDrafts.custom,ranges=shell.skylights.cutRanges.custom;
+ assert.ok(ranges.length===1);assert.equal(ranges[0].feature.finish,"dark");
+ assert.equal(ranges[0].start+ranges[0].count,cut.length);
+ const mesh=displayCeilingDraft(ceiling,cut,shell.skylights.fixtures,ranges);
+ assert.equal(mesh.material.length,2);
+ assert.equal(mesh.children.filter(o=>o.name==="Ceiling feature LED").length,4);
+ assert.ok(mesh.children.some(o=>o.userData.constructionAccessory==="ceiling-frame"));
+ mesh.traverse(o=>{if(o.isMesh){o.geometry.dispose();for(const m of Array.isArray(o.material)?o.material:[o.material])m.dispose();}});
+});
+test("skylight can be hosted by a single raked ceiling plane",()=>{
+ const ceiling={proposalId:"raked",scopeKey:"local",levelId:"ground",start:[0,0],end:[8,6],heightM:2.4,profile:{kind:"raked",axis:"z",riseM:.4}};
+ const shell=localBuildingShell(walls,[ceiling],{...settings,roofOptions:{...DEFAULT_ROOF_OPTIONS,skylights:[spec]}});
+ assert.ok(shell.skylights);assert.ok(shell.skylights.fixtures[0].ceilingAreaM2>1);
 });
