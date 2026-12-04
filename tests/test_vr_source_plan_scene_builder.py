@@ -170,7 +170,9 @@ def test_documented_vertical_evidence_extraction_and_fail_closed_conflict():
 
     ve = extract_documented_vertical_evidence(raw)
     assert math.isclose(ve.wall_height_m, 2.59, abs_tol=1e-4)
-    assert ve.wall_height_authority == "section_derived"
+    assert ve.wall_height_authority == "tp_fsl_nominal"
+    assert ve.nominal_ceiling_height_m == 2.59
+    assert ve.ceiling_height_m is None
     assert math.isclose(ve.door_head_height_m, 2.10, abs_tol=1e-4)
     assert math.isclose(ve.roof_pitch_deg, 22.5, abs_tol=1e-4)
     assert ve.slab_thickness_mm == 125
@@ -632,3 +634,123 @@ def test_unhosted_openings_and_area_reconciliation_diagnostics():
     assert summary["hostedCount"] == 1
     assert summary["unhostedCount"] == 2
     assert summary["unhostedByReason"] == {"overlapping_neighbor": 1, "no_matching_host_wall": 1}
+
+
+def test_tp_fsl_nominal_height_authority_distinct_from_exact_fcl_clear_height():
+    # Lot16-style TP-FSL only (no FCL): establishes tp_fsl_nominal = 2.59m while exact FCL remains None.
+    doc = fitz.open()
+    p = doc.new_page(width=400, height=400)
+    p.insert_text((20, 40), "ELEVATION\nFSL 68560\nTP 71150\nJL 70660")
+    ve = extract_documented_vertical_evidence(doc.tobytes())
+    doc.close()
+    assert ve.ceiling_height_m is None
+    assert ve.ceiling_height_authority == "unknown_height"
+    assert ve.nominal_ceiling_height_m == 2.59
+    assert ve.nominal_ceiling_authority == "tp_fsl_nominal"
+    assert ve.top_plate_height_m == 2.59
+    assert ve.wall_height_m == 2.59
+    assert ve.wall_height_authority == "tp_fsl_nominal"
+    assert ve.door_head_height_m == 2.1
+
+    # When explicit FCL IS present alongside TP, exact FCL takes precedence over TP-derived nominal.
+    doc2 = fitz.open()
+    p2 = doc2.new_page(width=400, height=400)
+    p2.insert_text((20, 40), "ELEVATION\nFSL 10000\nFCL 12700\nTP 12740")
+    ve2 = extract_documented_vertical_evidence(doc2.tobytes())
+    doc2.close()
+    assert ve2.ceiling_height_m == 2.7
+    assert ve2.top_plate_height_m == 2.74
+    assert ve2.nominal_ceiling_height_m is None
+    assert ve2.wall_height_m == 2.7
+
+
+def test_roof_plan_reclassifies_open_pergola_courtyard_as_exterior_uncovered():
+    from pb_vr_source_plan_scene_builder import (
+        _classify_uncovered_courtyards_from_roof_plan,
+    )
+
+    doc = fitz.open()
+    # Page 0: Floor Plan (600x400, 1:100)
+    p_fp = doc.new_page(width=600, height=400)
+    p_fp.insert_text((20, 20), "FLOOR PLAN  SCALE 1:100")
+    # Page 1: Roof Plan (600x400, 1:100) with vertical roof sheeting over rooms 1..3 (x=0..300)
+    # and dense horizontal pergola slats over courtyard room 4 (x=320..500, y=50..250).
+    p_rf = doc.new_page(width=600, height=400)
+    p_rf.insert_text((20, 20), "ROOF PLAN  SCALE 1:100")
+    sh = p_rf.new_shape()
+    for x in range(10, 300, 5):
+        sh.draw_line((x, 40), (x, 340))
+    for y in range(52, 248, 3):
+        sh.draw_line((322, y), (498, y))
+    sh.finish(color=(0.4, 0.4, 0.4), width=0.5)
+    sh.commit()
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    m_per_pt = (25.4 / 72.0) * 100.0 / 1000.0
+
+    def _mk_room(rid: str, x0: float, y0: float, x1: float, y1: float) -> SourceRoomPolygon:
+        pts = ((x0 * m_per_pt, y0 * m_per_pt), (x1 * m_per_pt, y0 * m_per_pt), (x1 * m_per_pt, y1 * m_per_pt), (x0 * m_per_pt, y1 * m_per_pt))
+        area = (x1 - x0) * (y1 - y0) * (m_per_pt ** 2)
+        return SourceRoomPolygon(rid, pts, area, (pts[0][0], pts[0][1], pts[2][0], pts[2][1]), triangulate_polygon_2d(pts))
+
+    rooms = [
+        _mk_room("r1", 20, 50, 110, 250),
+        _mk_room("r2", 115, 50, 205, 250),
+        _mk_room("r3", 210, 50, 295, 250),
+        _mk_room("r4-court", 320, 50, 500, 250),
+    ]
+    out = _classify_uncovered_courtyards_from_roof_plan(
+        pdf_bytes, floor_page_index=0, scale_ratio=100.0, origin_pdf_pts=(0.0, 0.0), m_per_pt=m_per_pt, rooms=rooms
+    )
+    by_id = {r.room_id: r for r in out}
+    assert by_id["r1"].space_class == "internal"
+    assert by_id["r2"].space_class == "internal"
+    assert by_id["r3"].space_class == "internal"
+    assert by_id["r4-court"].space_class == "exterior_uncovered"
+    assert by_id["r4-court"].ceiling_profile == "none"
+
+    extracted = ExtractedSourcePlanGeometry(
+        source_sha256="a" * 64, file_name="court.pdf", page_index=0, scale_ratio=100.0, m_per_pt=m_per_pt,
+        origin_pdf_pts=(0.0, 0.0), footprint_extent_m=(18.0, 10.0),
+        walls=(SourceWallSegment("w1", "exterior", (0.0, 0.0), (18.0, 0.0), 0.14, (1,)),),
+        openings=(), rooms=out,
+    )
+    review = export_source_plan_review_scene(extracted)
+    design = build_editable_vr_design_copy(review, extracted, user_confirmed_nominal_wall_height_m=2.7)
+    # Only the 3 internal rooms get flat ceilings — open courtyard gets NO ceiling over open sky!
+    assert len(design["geometry"]["ceilings"]) == 3
+    assert design["nominalAssumptions"]["exteriorUncoveredRoomCount"] == 1
+    assert design["nominalAssumptions"]["exteriorUncoveredAreaM2"] > 10.0
+
+
+def test_exact_clipped_set_difference_area_reconciliation_identity():
+    # 10m x 10m gross footprint (100 m2) with a 0.2m wide wall across the middle and two 4.8m x 9.6m rooms.
+    m_per_pt = 0.05
+    ext_pts = [(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0), (0.0, 0.0)]
+    r1 = SourceRoomPolygon(
+        "r1", ((0.2, 0.2), (4.9, 0.2), (4.9, 9.8), (0.2, 9.8)), 45.12,
+        (0.2, 0.2, 4.9, 9.8), triangulate_polygon_2d(((0.2, 0.2), (4.9, 0.2), (4.9, 9.8), (0.2, 9.8))),
+    )
+    r2 = SourceRoomPolygon(
+        "r2", ((5.1, 0.2), (9.8, 0.2), (9.8, 9.8), (5.1, 9.8)), 45.12,
+        (5.1, 0.2, 9.8, 9.8), triangulate_polygon_2d(((5.1, 0.2), (9.8, 0.2), (9.8, 9.8), (5.1, 9.8))),
+    )
+    w_mid = SourceWallSegment("w-mid", "internal", (5.0, 0.0), (5.0, 10.0), 0.20, (1,))
+    extracted = ExtractedSourcePlanGeometry(
+        source_sha256="b" * 64, file_name="fp.pdf", page_index=0, scale_ratio=100.0, m_per_pt=m_per_pt,
+        origin_pdf_pts=(0.0, 0.0), footprint_extent_m=(10.0, 10.0),
+        walls=(w_mid,), openings=(), rooms=(r1, r2),
+        trace_summary={"external_wall_path_points": ext_pts},
+    )
+    inv = extracted.inventory_summary()
+    assert inv["gross_footprint_m2"] == 100.0
+    # Exact clipped set-difference identity: gross == wall_in_fp + room_in_fp - overlap + residual.
+    lhs = inv["gross_footprint_m2"]
+    rhs = (
+        inv["wall_in_footprint_m2"]
+        + inv["room_in_footprint_m2"]
+        - inv["wall_room_overlap_in_footprint_m2"]
+        + inv["net_residual_m2"]
+    )
+    assert math.isclose(lhs, rhs, abs_tol=0.01)
