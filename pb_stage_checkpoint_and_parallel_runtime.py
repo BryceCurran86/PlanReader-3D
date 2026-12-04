@@ -509,3 +509,80 @@ def schedule_simultaneous_two_project_runs(
         memory_ceiling_bytes=total_memory_ceiling_bytes,
         memory_probe=memory_probe,
     )
+
+
+def run_checkpointed_topology_pipeline(
+    segments: Sequence[dict[str, Any]],
+    *,
+    store: AuthenticatedStageCheckpointStore,
+    source_sha256: str,
+    document_id: str,
+    page_id: str,
+    viewport_id: str,
+    on_stage_hook: Callable[[str], None] | None = None,
+) -> tuple[dict[str, Any], StageCheckpointStats]:
+    """Run production W2/W3/W4 topology stages with authenticated mid-project checkpoints (Task 8).
+
+    Checkpoints the pure Stage-A wall graph (using ``_stage_pack``/``_stage_object_hook``
+    for exact tuple/int-key preservation) and deterministically executes W3 junction
+    classification and W4 wall assembly on resumption without altering any authority gate.
+    """
+    from pb_wall_room_topology_junction_classifier import classify_junctions
+    from pb_wall_room_topology_stage_a import build_wall_graph_for_viewport
+    from pb_wall_room_topology_wall_assembly import assemble_wall_topology
+
+    resumed = 0
+    computed = 0
+    rejected = 0
+
+    def _compute_stage_a() -> dict[str, Any]:
+        if on_stage_hook is not None:
+            on_stage_hook("stage_a_wall_graph")
+        return build_wall_graph_for_viewport(segments)
+
+    graph, status_a = store.load_or_compute(
+        stage_name="prod_stage_a_wall_graph",
+        source_sha256=source_sha256,
+        input_payload=list(segments),
+        compute=_compute_stage_a,
+    )
+    if status_a == "resumed":
+        resumed += 1
+    elif status_a == "recomputed_after_reject":
+        computed += 1
+        rejected += 1
+    else:
+        computed += 1
+
+    if on_stage_hook is not None:
+        on_stage_hook("w3_junction_classification")
+    junctions, relationships = classify_junctions(
+        graph,
+        document_id=document_id,
+        page_id=page_id,
+        viewport_id=viewport_id,
+    )
+    computed += 1
+
+    if on_stage_hook is not None:
+        on_stage_hook("w4_wall_assembly")
+    walls, rekeyed_junctions = assemble_wall_topology(
+        graph,
+        junctions,
+        relationships,
+        viewport_id=viewport_id,
+    )
+    computed += 1
+
+    stats = StageCheckpointStats(
+        stages_total=3,
+        stages_resumed_from_checkpoint=resumed,
+        stages_computed=computed,
+        tampered_or_stale_rejected=rejected,
+    )
+    return {
+        "graph": graph,
+        "junctions": rekeyed_junctions,
+        "relationships": relationships,
+        "walls": walls,
+    }, stats

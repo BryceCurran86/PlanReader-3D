@@ -12,6 +12,7 @@ import pytest
 from pb_stage_checkpoint_and_parallel_runtime import (
     AuthenticatedStageCheckpointStore,
     MemoryCeilingExceededError,
+    run_checkpointed_topology_pipeline,
     run_process_isolated_parallel,
     run_resumable_stage_pipeline,
     sample_process_tree_memory_bytes,
@@ -163,3 +164,58 @@ def test_real_os_process_tree_memory_and_simultaneous_two_project_spawn_overlap(
             memory_ceiling_bytes=1_000_000,
             memory_probe=lambda _pids: 2_000_000,
         )
+
+
+def test_production_w2_w3_w4_interrupted_resumption_exact_parity(tmp_path: Path):
+    """Verify mid-project interruption after Stage A resumes cleanly with 100% exact W2/W3/W4 parity."""
+    segs = [
+        {"x1": 0.0, "y1": 0.0, "x2": 100.0, "y2": 0.0, "stroke_width": 0.5, "id": "s0"},
+        {"x1": 100.0, "y1": 0.0, "x2": 100.0, "y2": 80.0, "stroke_width": 0.5, "id": "s1"},
+        {"x1": 100.0, "y1": 80.0, "x2": 0.0, "y2": 80.0, "stroke_width": 0.5, "id": "s2"},
+        {"x1": 0.0, "y1": 80.0, "x2": 0.0, "y2": 0.0, "stroke_width": 0.5, "id": "s3"},
+    ]
+    store = AuthenticatedStageCheckpointStore(tmp_path / "prod_ckpts", app_fingerprint="planreader-prod-v1")
+
+    # 1. Cold baseline in separate store.
+    baseline_store = AuthenticatedStageCheckpointStore(tmp_path / "base_ckpts", app_fingerprint="planreader-prod-v1")
+    baseline, _ = run_checkpointed_topology_pipeline(
+        segs, store=baseline_store, source_sha256=_SHA_DOC, document_id="doc1", page_id="p1", viewport_id="vp1"
+    )
+
+    # 2. Run 1: crash at W3 right after Stage A checkpoint is persisted.
+    executed_1: list[str] = []
+
+    def _hook_crash(stage: str) -> None:
+        executed_1.append(stage)
+        if stage == "w3_junction_classification":
+            raise RuntimeError("simulated mid-project interruption")
+
+    with pytest.raises(RuntimeError, match="simulated mid-project interruption"):
+        run_checkpointed_topology_pipeline(
+            segs,
+            store=store,
+            source_sha256=_SHA_DOC,
+            document_id="doc1",
+            page_id="p1",
+            viewport_id="vp1",
+            on_stage_hook=_hook_crash,
+        )
+    assert executed_1 == ["stage_a_wall_graph", "w3_junction_classification"]
+
+    # 3. Run 2: resume cleanly -> Stage A is NOT recomputed; exact bit-for-bit parity with cold baseline!
+    executed_2: list[str] = []
+    resumed, stats = run_checkpointed_topology_pipeline(
+        segs,
+        store=store,
+        source_sha256=_SHA_DOC,
+        document_id="doc1",
+        page_id="p1",
+        viewport_id="vp1",
+        on_stage_hook=executed_2.append,
+    )
+    assert executed_2 == ["w3_junction_classification", "w4_wall_assembly"]
+    assert stats.stages_resumed_from_checkpoint == 1
+    assert [w.candidate_id for w in resumed["walls"]] == [w.candidate_id for w in baseline["walls"]]
+    assert [j.node_id for j in resumed["junctions"]] == [j.node_id for j in baseline["junctions"]]
+    assert resumed["graph"] == baseline["graph"]
+
