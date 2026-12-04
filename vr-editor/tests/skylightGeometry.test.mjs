@@ -24,7 +24,7 @@ test("ridge crossings, edge cuts, overlapping openings and missing ceiling are b
  assert.equal(installSkylights(shell,[{...spec,zM:3}]),null);
  assert.equal(installSkylights(shell,[{...spec,xM:.2}]),null);
  assert.equal(validSkylights([spec,{...spec,id:"other"}]),false);
- const changed=localBuildingShell(walls,[{...walls[0],end:[8,6]}],{...settings,roofOptions:{...DEFAULT_ROOF_OPTIONS,skylights:[spec]}});
+ const changed=localBuildingShell(walls,[{...walls[0],start:[5,4],end:[8,6]}],{...settings,roofOptions:{...DEFAULT_ROOF_OPTIONS,skylights:[spec]}});
  assert.ok(changed.skylightBlocked);assert.equal(changed.skylights,undefined);
 });
 test("flat roof aperture and multiple separated skylights preserve area",()=>{
@@ -45,4 +45,19 @@ test("operable skylight rotates rigidly about upper edge; quantities and cutout 
  for(let i=0;i<a.length;i++)for(let j=0;j<i;j++)assert.ok(Math.abs(Math.hypot(...a[i].map((n,k)=>n-a[j][k]))-Math.hypot(...b[i].map((n,k)=>n-b[j][k])))<1e-6);
  assert.equal(validSkylights([{...spec,openDeg:30}]),false);
  assert.equal(validSkylights([{...spec,operable:true,openDeg:90}]),false);
+});
+
+test("custom stepped ceiling accepts a skylight within one feature and rejects crossings",()=>{
+ const ceiling={proposalId:"custom",scopeKey:"local",levelId:"ground",start:[0,0],end:[8,6],heightM:2.5,features:[{id:"raised",u0:.125,v0:.125,u1:.375,v1:.375,offsetM:.15}]};
+ const opts=skylights=>({...settings,roofOptions:{...DEFAULT_ROOF_OPTIONS,skylights}});
+ const shell=localBuildingShell(walls,[ceiling],opts([spec]));
+ assert.ok(shell.skylights);assert.equal(shell.skylights.fixtures[0].ceilingId,"custom");
+ const vertices=shell.skylights.cutDrafts.custom;
+ assert.ok(Math.abs(projected(vertices)-47)<1e-6);
+ assert.equal(shell.ceilingM2,0);
+ assert.ok(shell.skylights.fixtures[0].shaft.every(v=>v[1]>=2.65-1e-6));
+ const crossing=localBuildingShell(walls,[ceiling],opts([{...spec,xM:1}]));
+ assert.ok(crossing.skylightBlocked);assert.equal(crossing.skylights,undefined);
+ const overlap=localBuildingShell(walls,[ceiling,{...ceiling,proposalId:"overlap"}],opts([spec]));
+ assert.ok(overlap.skylightBlocked);
 });
