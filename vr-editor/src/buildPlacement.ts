@@ -1,3 +1,5 @@
+import {validCeilingFeatures} from "./ceilingFeatures.ts";
+import type {CeilingFeature} from "./ceilingFeatures.ts";
 import {validLocalDoorMechanisms} from "./localDoorMotion.ts";
 import type { DoorHardwareFinish, DoorMechanism, WallAdditionOpening, WallAdditionSketch } from "./wallAdditionProtocol.ts";
 import { exactDraftOpening, exactDraftWall } from "./vrDraftGeometry.ts";
@@ -30,7 +32,7 @@ export type PlacedWall = WallAdditionSketch & { openings: WallAdditionOpening[];
 export type WallVisual = WallAdditionSketch & { openings?: WallAdditionOpening[]; assembly?:WallAssembly };
 export type CeilingDraft = {
   proposalId: string; scopeKey: string; levelId: string;
-  start: PlanPoint; end: PlanPoint; heightM: number; polygon?:PlanPoint[];
+  start: PlanPoint; end: PlanPoint; heightM: number; polygon?:PlanPoint[]; features?:CeilingFeature[];
 };
 type DraftGeometry = { walls: PlacedWall[]; ceilings: CeilingDraft[] };
 type StartPoint = { levelId: string; point: PlanPoint };
@@ -358,10 +360,11 @@ export function rotatedDraftWall(wall: PlacedWall): PlacedWall | null {
 
 function sameShape(a: CeilingDraft, b: CeilingDraft) {
   return a.start[0] === b.start[0] && a.start[1] === b.start[1] &&
-    a.end[0] === b.end[0] && a.end[1] === b.end[1] && a.heightM === b.heightM;
+    a.end[0] === b.end[0] && a.end[1] === b.end[1] && a.heightM === b.heightM && JSON.stringify(a.features??[])===JSON.stringify(b.features??[]);
 }
 
 function checkpoint(state: BuildState, geometry: DraftGeometry): BuildState {
+  if(geometry.ceilings.some(c=>!validCeilingFeatures(c)))return state;
   return { ...state, ...geometry, start: null,
     history: [...state.history, { walls: state.walls, ceilings: state.ceilings }].slice(-50), future: [] };
 }
