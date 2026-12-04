@@ -2630,11 +2630,13 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       for (const shape of wallAdditionLayer.children) {
         shape.visible = true;
-        if (shape instanceof THREE.Mesh && shape.material instanceof THREE.MeshStandardMaterial) {
-          shape.material.visible = displaySurface(currentStage, "ceiling");
+        if (shape instanceof THREE.Mesh && (shape.material instanceof THREE.MeshStandardMaterial||Array.isArray(shape.material))) {
+          const ceilingVisible=displaySurface(currentStage,"ceiling");
+          for(const material of Array.isArray(shape.material)?shape.material:[shape.material])material.visible=ceilingVisible;
           for(const child of shape.children)if(child instanceof THREE.Mesh){
-            if(child.userData.illustrativeLining){child.visible=!!liningStage&&shape.material.visible&&layerVisible(construction.current.layers,"lining",true);if(liningStage)setLiningAppearance(child,liningStage,construction.current.liningBoard);}
+            if(child.userData.illustrativeLining){child.visible=!!liningStage&&ceilingVisible&&layerVisible(construction.current.layers,"lining",true);if(liningStage)setLiningAppearance(child,liningStage,construction.current.liningBoard);}
             else if(child.userData.constructionAccessory==="ceiling-frame")child.visible=!topEditing()&&layerVisible(construction.current.layers,"ceiling-frame",currentStage==="framing");
+            else if(child.userData.ceilingFeatureLed)child.visible=ceilingVisible&&currentStage==="finished"&&layerVisible(construction.current.layers,"finishes",true);
           }
         } else {
           const inspect=inspectedWall!==null&&shape.userData.proposalId===inspectedWall&&!shape.userData.masonryAssembly&&currentStage!=="slab";
