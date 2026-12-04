@@ -83,7 +83,7 @@ export function createDraftEditHandles(advanced=false){
   if(!shape){previous=null;return;}
   if(previous?.object===shape.object&&previous.kind===shape.kind&&previousOverhead===overhead&&previousMode===mode)return;
   previous=shape;previousOverhead=overhead;previousMode=mode;
-  const points=draftHandlePoints(shape,advanced);
+  const points=activeDraftHandles(shape,advanced,overhead,mode);
   meshes.forEach((m,i)=>{m.visible=!!points[i]&&!(overhead&&points[i].axis==="height"&&!points[i].overheadHeight);if(points[i]){const h=points[i];m.position.set(...h.position);m.geometry=h.axis==="rotate"?rotationGeometry:geometry;m.material=materials[h.axis==="height"||h.axis==="rake"?2:h.axis==="rotate"?3:h.mode==="move"&&!h.axis?0:1];}});
  }};
 }
