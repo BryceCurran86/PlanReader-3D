@@ -152,15 +152,27 @@ def test_hollow_thin_partition_is_unchanged_single_room(tmp_path):
     assert len([r for r in rooms if r.area_m2 > 5.0]) == 1
 
 
+_SLD_WORDS = [(196.0, 138.0, 206.0, 142.0, "2"), (207.0, 138.0, 214.0, 142.0, "sld"), (215.0, 138.0, 222.0, 142.0, "drs")]
+
+
 @pytest.mark.parametrize("style", ["black", "grey_poche"])
-def test_interior_sliding_callout_is_a_robe_slider(tmp_path, style):
+def test_interior_sliding_callout_with_storage_word_is_a_robe_slider(tmp_path, style):
     doc, page = _plan_page(tmp_path, style, doorway=True)
     # Page pt ~ image px / 2; the doorway is centred near (200, 145) pt.
-    words = [(196.0, 138.0, 206.0, 142.0, "2"), (207.0, 138.0, 214.0, 142.0, "sld"), (215.0, 138.0, 222.0, 142.0, "drs")]
+    words = _SLD_WORDS + [(205.0, 148.0, 220.0, 153.0, "ROBE")]
     _o, _e, _walls, openings, _rooms, _r = _extract(page, words)
     doc.close()
     doors = [o for o in openings if not o.horizontal]
     assert [o.family for o in doors] == ["robe_slider"]
+    assert doors[0].door_mechanism == "sliding"
+
+
+def test_interior_location_alone_does_not_make_a_sliding_callout_a_robe(tmp_path):
+    doc, page = _plan_page(tmp_path, "grey_poche", doorway=True)
+    _o, _e, _walls, openings, _rooms, _r = _extract(page, _SLD_WORDS)
+    doc.close()
+    doors = [o for o in openings if not o.horizontal]
+    assert [o.family for o in doors] == ["external_sliding"]
     assert doors[0].door_mechanism == "sliding"
 
 

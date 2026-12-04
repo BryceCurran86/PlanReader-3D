@@ -630,6 +630,8 @@ def triangulate_polygon_2d(
     return tuple(tris)
 
 
+# Storage words that authenticate a sliding gap as a robe/cupboard slider.
+_STORAGE_STEMS = ("ROBE", "WARDROBE", "LINEN", "PANTRY", "CUPBOARD", "STORE")
 _CALLOUT_WORD_RE = re.compile(r"[A-Z0-9]+")
 
 
@@ -1545,11 +1547,12 @@ def _extract_walls_openings_rooms_from_masks(
         if _callout_hit(nearby, stems=("PANEL", "LIFT", "GARAGE")) and span_m >= 2.2:
             op_kind, fam, mech = "door", "garage", "garage"
         elif _callout_hit(nearby, codes=("SGD", "SLD"), stems=("STACK", "BIFOLD", "SLID")):
-            # A sliding callout on a gap with no exterior air is an internal (robe/wardrobe) slider.
-            if touches_ext:
-                op_kind, fam, mech = "door", "external_sliding", "sliding"
-            else:
+            # Robe slider only with storage evidence beside an interior gap; exterior air or no storage
+            # word keeps the existing sliding-door family.
+            if not touches_ext and _callout_hit(nearby, codes=("WIR", "CPD"), stems=_STORAGE_STEMS):
                 op_kind, fam, mech = "door", "robe_slider", "sliding"
+            else:
+                op_kind, fam, mech = "door", "external_sliding", "sliding"
         elif _callout_hit(nearby, codes=("SGW", "AW", "FG", "DH", "OBS", "WIN"), stems=("WINDOW",)):
             op_kind, fam, mech = "window", "window", None
         elif _callout_hit(nearby, codes=("CSD",), stems=("CAVITY",)):
