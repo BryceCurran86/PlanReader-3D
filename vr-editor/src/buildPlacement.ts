@@ -403,35 +403,62 @@ export function followDraftCeilingEdges(ceilings:CeilingDraft[],before:PlacedWal
 
 /** Move points attached to changed wall segments using the original segment
  * fraction. Unattached vertices stay fixed; ambiguous junctions reject. */
-export function followCeilingOutline(ceilings:CeilingDraft[],before:readonly PlacedWall[],after:readonly PlacedWall[]):CeilingDraft[]|null{
+export function followCeilingOutline(ceilings:CeilingDraft[],before:readonly PlacedWall[],after:readonly PlacedWall[],preserveRectangle=false):CeilingDraft[]|null{
+ const eps=1e-6,same=(a:PlanPoint,b:PlanPoint)=>planLength(a,b)<=eps;
+ const fraction=(p:PlanPoint,a:PlanPoint,b:PlanPoint)=>{
+  const dx=b[0]-a[0],dz=b[1]-a[1],l=dx*dx+dz*dz;
+  if(l<eps*eps)return null;
+  const t=((p[0]-a[0])*dx+(p[1]-a[1])*dz)/l;
+  return t>=-eps&&t<=1+eps&&Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dz)<=eps?t:null;
+ };
  const result:CeilingDraft[]=[];
+ let anyChanged=false;
  for(const c of ceilings){
   const x0=Math.min(c.start[0],c.end[0]),x1=Math.max(c.start[0],c.end[0]),z0=Math.min(c.start[1],c.end[1]),z1=Math.max(c.start[1],c.end[1]);
   const original=c.polygon??[[x0,z0],[x1,z0],[x1,z1],[x0,z1]] as PlanPoint[];
+  const hosts=before.filter(w=>w.scopeKey===c.scopeKey&&w.levelId===c.levelId).flatMap(w=>{
+   const next=after.find(q=>q.proposalId===w.proposalId&&q.scopeKey===w.scopeKey&&q.levelId===w.levelId);
+   return next?[{w,next}]:[];
+  });
+  if(!hosts.some(({w,next})=>!same(w.start,next.start)||!same(w.end,next.end))){result.push(c);continue;}
+  const vertices:PlanPoint[]=[];
+  // Include hosted wall junctions along the ceiling edge, so split perimeter
+  // segments can introduce a real corner without losing the adjoining room.
+  for(let i=0;i<original.length;i++){
+   const p=original[i],q=original[(i+1)%original.length];
+   vertices.push(p);
+   const extra=hosts.flatMap(({w})=>[w.start,w.end]).map(v=>({v,t:fraction(v,p,q)})).filter(e=>e.t!==null&&e.t>eps&&e.t<1-eps).sort((a,b)=>a.t!-b.t!);
+   for(const {v} of extra)if(!same(vertices[vertices.length-1],v))vertices.push(v);
+  }
   let changed=false;
   const polygon:PlanPoint[]=[];
-  for(const p of original){
-   const candidates:PlanPoint[]=[];
-   for(const w of before){
-    if(w.scopeKey!==c.scopeKey||w.levelId!==c.levelId)continue;
-    const next=after.find(q=>q.proposalId===w.proposalId&&q.scopeKey===w.scopeKey&&q.levelId===w.levelId);
-    if(!next)continue;
-    const dx=w.end[0]-w.start[0],dz=w.end[1]-w.start[1],l=dx*dx+dz*dz;
-    if(l<1e-8)continue;
-    const t=((p[0]-w.start[0])*dx+(p[1]-w.start[1])*dz)/l;
-    if(t< -1e-7||t>1+1e-7||Math.hypot(p[0]-w.start[0]-t*dx,p[1]-w.start[1]-t*dz)>1e-6)continue;
-    candidates.push([next.start[0]+t*(next.end[0]-next.start[0]),next.start[1]+t*(next.end[1]-next.start[1])]);
-   }
-   const q=candidates[0]??p;
-   if(candidates.some(v=>Math.hypot(v[0]-q[0],v[1]-q[1])>1e-5))return null;
-   if(Math.hypot(q[0]-p[0],q[1]-p[1])>1e-7)changed=true;
-   polygon.push(q);
+  for(const p of vertices){
+   const attached=hosts.flatMap(({w,next})=>{
+    const t=fraction(p,w.start,w.end);if(t===null)return [];
+    const endpoint=t<=eps?next.start:t>=1-eps?next.end:null;
+    // Preserve the physical location along a lengthened straight wall rather
+    // than shifting stationary partition junctions by a proportional factor.
+    const dx=next.end[0]-next.start[0],dz=next.end[1]-next.start[1],l=dx*dx+dz*dz;
+    const parallel=Math.abs((w.end[0]-w.start[0])*dz-(w.end[1]-w.start[1])*dx)<=eps;
+    const translated=parallel&&l>eps?Math.max(0,Math.min(1,((p[0]-next.start[0])*dx+(p[1]-next.start[1])*dz)/l)):t;
+    return [{next,endpoint,point:[next.start[0]+translated*dx,next.start[1]+translated*dz] as PlanPoint}];
+   });
+   const endpoints=attached.flatMap(a=>a.endpoint?[a.endpoint]:[]);
+   const q=endpoints[0]??attached[0]?.point??p;
+   if(endpoints.some(v=>!same(v,q))||attached.some(({next})=>fraction(q,next.start,next.end)===null))return null;
+   if(!same(q,p))changed=true;
+   polygon.push([...q]);
   }
   if(!changed){result.push(c);continue;}
-  if(outlineArea(polygon)===null)return null;
-  result.push({...c,polygon,start:[Math.min(...polygon.map(p=>p[0])),Math.min(...polygon.map(p=>p[1]))],end:[Math.max(...polygon.map(p=>p[0])),Math.max(...polygon.map(p=>p[1]))]});
+  const clean=polygon.filter((p,i)=>fraction(p,polygon[(i+polygon.length-1)%polygon.length],polygon[(i+1)%polygon.length])===null);
+  if(outlineArea(clean)===null)return null;
+  const start:PlanPoint=[Math.min(...clean.map(p=>p[0])),Math.min(...clean.map(p=>p[1]))],end:PlanPoint=[Math.max(...clean.map(p=>p[0])),Math.max(...clean.map(p=>p[1]))];
+  const rect=clean.length===4&&clean.every(p=>(Math.abs(p[0]-start[0])<=eps||Math.abs(p[0]-end[0])<=eps)&&(Math.abs(p[1]-start[1])<=eps||Math.abs(p[1]-end[1])<=eps));
+  const next={...c,start,end,polygon:preserveRectangle&&!c.polygon&&rect?undefined:clean};
+  if(!validCeiling(start,end)||!validCeilingFeatures(next))return null;
+  result.push(next);anyChanged=true;
  }
- return result;
+ return anyChanged?result:ceilings;
 }
 /** A wall ID is not a stable ceiling attachment when the perimeter is split or joined.
  * Preserve the original ceiling on a collinear edit. A changed footprint may
@@ -505,7 +532,9 @@ export function updateBuild(
     if(!next||Math.hypot(next.start[0]-wall.start[0],next.start[1]-wall.start[1])<1e-8&&Math.hypot(next.end[0]-wall.end[0],next.end[1]-wall.end[1])<1e-8)return state;
     const walls=action.connected?connectedWallEdit(state.walls,wall,next):state.walls.map(w=>w===wall?next:w);
     if(!walls||walls.some(w=>!validEditedWall(w)))return state;
-    return checkpoint(state,{walls,ceilings:state.ceilings});
+    const ceilings=action.connected?followCeilingOutline(state.ceilings,state.walls,walls,true):state.ceilings;
+    if(!ceilings)return state;
+    return checkpoint(state,{walls,ceilings});
   }
   if (action.kind === "adjust") {
     const { previous, wall } = action;
@@ -517,16 +546,8 @@ export function updateBuild(
       ? connectedWallEdit(state.walls,previous,wall,action.allowTJunctions)
       : state.walls.map(item => item === previous ? wall : item);
     if (!walls || walls.some(w => !validEditedWall(w))) return state;
-    let ceilings=state.ceilings;
-    if(action.connected&&action.allowTJunctions){
-      for(const before of state.walls){
-        const after=walls.find(w=>w.proposalId===before.proposalId&&w.scopeKey===before.scopeKey&&w.levelId===before.levelId);
-        if(!after||after===before)continue;
-        const followed=followDraftCeilingEdges(ceilings,before,after);
-        if(!followed)return state;
-        ceilings=followed;
-      }
-    }
+    const ceilings=action.connected?followCeilingOutline(state.ceilings,state.walls,walls,true):state.ceilings;
+    if(!ceilings)return state;
     return checkpoint(state, { walls, ceilings });
   }
   if(action.kind==="reshape-ceiling"){
