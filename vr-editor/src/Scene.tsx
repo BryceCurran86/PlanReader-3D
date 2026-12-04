@@ -1295,7 +1295,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if(surface.kind==="ceiling"&&!next?.skylights){const lining=makeShellCeilingLining(surface.vertices);if(lining)shellGroup.add(lining); }
         }
         if(next){
-          if(!next.skylights)for(const accessory of nominalShellFraming(next).children.slice())shellGroup.add(accessory);
+          for(const accessory of nominalShellFraming(next).children.slice())shellGroup.add(accessory);
           for(const f of next.skylights?.fixtures??[]){
             for(const [kind,vertices] of [["glass",f.glass],["shaft",f.shaft],["frame",f.frame]] as const){
               const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();
@@ -1413,7 +1413,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const previous=draftMeshes.get(key);
         // Only ceiling entries are meshes; check before narrowing for the host.
         const mesh=previous?.signature===signature && previous.object instanceof THREE.Mesh
-          ? previous.object : displayCeilingDraft(ceiling,cutVertices);
+          ? previous.object : displayCeilingDraft(ceiling,cutVertices,ceilingCutouts?.fixtures);
         if(mesh!==previous?.object){
           mesh.userData.surfaceKind = "ceiling";
           mesh.userData.proposalId=ceiling.proposalId;
