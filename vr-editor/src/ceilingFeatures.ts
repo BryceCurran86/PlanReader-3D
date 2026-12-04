@@ -173,3 +173,19 @@ export function featureLedSegments(c:CeilingDraft){
 export function featureLedLength(c:CeilingDraft){
  return featureLedSegments(c).reduce((n,s)=>n+Math.hypot(s.to[0]-s.from[0],s.to[1]-s.from[1],s.to[2]-s.from[2]),0);
 }
+
+/** Place a real feature in a free interior cell; never cross a concave edge
+ * or overlap an existing feature. The selected feature can then be resized. */
+export function placeCeilingFeature(c:CeilingDraft,id:string,offsetM:number):CeilingDraft|null{
+ for(const size of [.5,.35,.25])for(const [u,v] of [[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75]]){
+  const f:CeilingFeature={id,u0:u-size/2,v0:v-size/2,u1:u+size/2,v1:v+size/2,offsetM,finish:"plaster"};
+  const next={...c,features:[...(c.features??[]),f]};
+  if(validCeilingFeatures(next))return next;
+ }
+ return null;
+}
+export function editCeilingFeatureFinish(c:CeilingDraft,id:string,edit:Pick<CeilingFeature,"finish">|Pick<CeilingFeature,"led">):CeilingDraft|null{
+ if(!c.features?.some(f=>f.id===id))return null;
+ const next={...c,features:c.features.map(f=>f.id===id?{...f,...edit}:f)};
+ return validCeilingFeatures(next)?next:null;
+}
