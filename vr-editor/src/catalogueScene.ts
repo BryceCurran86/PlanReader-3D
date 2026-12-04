@@ -394,6 +394,11 @@ export function createCatalogueScene(scene: THREE.Scene) {
       if(lightingRole==="light"&&visual.kind==="fixture")previewFixtures.push({id:placement.id,node,shape:visual.shape});
       if(lightingRole==="switch")previewSwitches.push(node);
     }
+    // Approximate ambient occlusion only on actual local floor surfaces and solid wall runs.
+    if(stage==="finished"){
+      const floorHosts=drafts.filter(h=>h.target==="floor"&&h.id.startsWith("draft-floor:")).map(h=>h.mesh);
+      for(const host of drafts)if(host.target==="wall"&&host.run&&host.id.startsWith("draft-wall:"))contactShadows.addWallRun(host.run.start,host.run.end,host.halfThickness??0,host.run.gaps,floorHosts);
+    }
     meshes = [...hosts.keys()];
   }
 
