@@ -495,7 +495,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const id=context.component?.id;
       if(fixtureGroup.size||doorGroup.size)return false;
       if(!id||!roofPartOptions(id)||!shellFloorHosts.some(h=>h.id===id&&h.mesh.visible))return false;
-      selectedGroup.clear();
+      if(selectedGroup.size){reportTool("Clear wall selection before selecting roof components.");return true;}
       const existing=roofGroupContext();
       if(existing&&roofPartOptions(existing.component!.id)!==roofPartOptions(id)){
         reportTool("Select matching component types, or clear selection first.");return true;
@@ -901,8 +901,15 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(choice.action==="multi-select"){
           if(resize.current.enabled||resize.current.projection)return;
           multiSelect=!multiSelect;selectedGroup.clear();roofGroup.clear();fixtureGroup.clear();doorGroup.clear();
-          if(multiSelect&&selectedDraftId)selectedGroup.add(selectedDraftId);
-          selectedDraftId=null;openingTools=false;numberPad=null;deleteArmed=false;
+          if(multiSelect){
+            const selected=currentObject();
+            if(selected?.kind==="item"&&canEditFloorFixture(selected.entry))fixtureGroup.add(selected.entry.id);
+            else if(selected?.kind==="opening"&&selected.wall.openings.some(o=>o.openingId===selected.id&&o.openingKind==="door"))doorGroup.set(JSON.stringify([selected.wall.proposalId,selected.id]),{proposalId:selected.wall.proposalId,openingId:selected.id});
+            else if(selectedDraftId&&selectedDraftWall())selectedGroup.add(selectedDraftId);
+          }
+          objectSelection=null;objectHandles.update(null);objectOutline.update(null);clearObjectDimension();
+          updateDraftSelection(null);finishContext=null;finishGroup=null;wallLock=null;
+          openingTools=false;numberPad=null;deleteArmed=false;
           if(multiSelect){build.current.onBuildAction({kind:"done"});select(null);}
           return;
         }
@@ -1176,7 +1183,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       return chooseVisibleObject(candidates,distance,maxDistance);
     }
     function chooseObject(o:ObjectTarget){objectSelection=o;updateDraftSelection(null);select(null);closeTools();if(renderer.xr.isPresenting&&!topEditing()){if(o.kind==="slab"){toolsOpen=true;slabTools=true;}else if(o.kind==="opening"){const i=o.wall.openings.findIndex(a=>a.openingId===o.id);if(i>=0){updateDraftSelection(o.wall.proposalId);toolsOpen=true;simpleHome=false;openingTools=true;openingIndex=i;}}cachedMenu=null;lastMenuLayoutTime=-Infinity;menuPose=null;}reportTool("Object selected · edit in toolbox or drag the outline grips.");}
-    function startObject(index?:number){const o=currentObject();return o&&interaction.current.mode==="inspect"&&!resize.current.enabled&&!resize.current.projection?beginObjectDrag(o,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3()),topEditing()):null;}
+    function startObject(index?:number){const o=currentObject();return o&&!multiSelect&&interaction.current.mode==="inspect"&&!resize.current.enabled&&!resize.current.projection?beginObjectDrag(o,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3()),topEditing()):null;}
     function objectMovement(d:ObjectDrag,index?:number){
       const {dragGain,magnetic} = gestures.current.settings;
       return objectDelta(d,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3()),dragGain,magnetic?objectGrid:0);
@@ -1609,7 +1616,17 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       return true;
     }
     function selectAtRay(pressedKey?:string|null) {
-      if(multiSelect){syncItems();const context=itemView.contextAt(raycaster,topEditing()?60:4);if(context&&(toggleDoorGroup(context)||toggleFixtureGroup(context)||toggleRoofGroup(context)))return;if(fixtureGroup.size||doorGroup.size)return;if(roofGroup.size){reportTool("Clear roof selection before selecting walls.");return;}}
+      if(multiSelect){
+        syncItems();const context=itemView.contextAt(raycaster,topEditing()||!renderer.xr.isPresenting?60:4);
+        if(context&&(toggleDoorGroup(context)||toggleFixtureGroup(context)||toggleRoofGroup(context)))return;
+        if(fixtureGroup.size||doorGroup.size||roofGroup.size){reportTool("Clear other component selections before selecting walls.");return;}
+        // The same visible draft-wall ray targets serve desktop and XR. With magnet off use exact intersections only.
+        if(!renderer.xr.isPresenting||!gestures.current.settings.magnetic){
+          const aimed=chooseWallAim(raycaster.ray,visibleWallTargets().filter(t=>t.kind==="draft"),null,false);
+          if(aimed){const id=aimed.target.id;if(selectedGroup.has(id))selectedGroup.delete(id);else selectedGroup.add(id);cachedMenu=null;lastMenuLayoutTime=-Infinity;reportTool(groupIds().length+" draft walls selected.");}
+          return;
+        }
+      }
       const {magnetic,magnetDistance} = gestures.current.settings;
       if(renderer.xr.isPresenting&&magnetic&&!resize.current.enabled){
         const target=pressedKey?visibleWallTargets().find(t=>t.key===pressedKey):null;
@@ -2767,7 +2784,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           } else material.color.setHex(selected ? 0x40eed8 : hovered ? 0xf2dc80 : base);
         }
       }
-      const objectVisible=interaction.current.mode==="inspect"&&!toolsOpen&&!resize.current.enabled&&!resize.current.projection;
+      const objectVisible=interaction.current.mode==="inspect"&&!multiSelect&&!toolsOpen&&!resize.current.enabled&&!resize.current.projection;
       const heldObject=objectGrabs.findIndex(g=>g!==null);
       const activeObjectDrag=objectVisible?(renderer.xr.isPresenting?(heldObject>=0&&xrPress[heldObject]&&samePointerContext(xrPress[heldObject]!.context)?objectGrabs[heldObject]:null):startPointer?.object??null):null;
       let previewObject=objectVisible?currentObject():null,previewValid=true;
