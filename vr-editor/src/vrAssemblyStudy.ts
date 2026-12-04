@@ -1,3 +1,5 @@
+import {ceilingFinishAreas} from "./ceilingFeatures.ts";
+import {structuralPreviewMetrics,ceilingFramingMetres} from "./constructionFrameVisual.ts";
 import type {ServiceStudy} from "./serviceRouteStudy.ts";
 import {verandahQuantities,DEFAULT_ROOF_OPTIONS} from "./roofPresentation.ts";
 /** Shared local budget study for desktop and immersive display. No commercial authority. */
@@ -16,7 +18,7 @@ export function pricedDesignGeometry(build:StudyGeometry,sourceKey:string|null,b
  const geometry:StudyGeometry={walls:build.walls,ceilings:build.ceilings,independentSlabM3:slabs.reduce((total,slab)=>level==="all"||slab.levelId===level?total+slabVolume(slab):total,0),...(Object.keys(finishes).length?{independentSlabFinishM2:finishes}:{})};
  if(!sourceKey||!buildLevel||[...build.walls,...build.ceilings].some(o=>o.scopeKey!==sourceKey||o.levelId!==buildLevel))return geometry;
  const shell=localBuildingShell(build.walls,build.ceilings,settings);
- return shell?{...geometry,shellMetrics:{floorM2:shell.floorM2,roofM2:shell.roofM2,slabM3:shell.slabM3,ceilingM2:shell.ceilingM2,...(shell.skylights?{skylights:{ceilingDeltaM2:shell.skylights.fixtures.filter(f=>!!f.ceilingId).reduce((n,f)=>n-f.ceilingAreaM2+f.shaftAreaM2,0),fixed:(settings.roofOptions?.skylights??[]).filter(s=>!s.operable).length,operable:(settings.roofOptions?.skylights??[]).filter(s=>s.operable).length}}:{}),verandah:verandahQuantities(shell,settings.roofOptions??DEFAULT_ROOF_OPTIONS)}}:geometry;
+ return shell?{...geometry,shellMetrics:{floorM2:shell.floorM2,roofM2:shell.roofM2,slabM3:shell.slabM3,ceilingM2:shell.ceilingM2,ceilingFrameM:ceilingFramingMetres(shell),timberCeilingM2:build.ceilings.reduce((n,c)=>n+ceilingFinishAreas(c,shell.skylights?.cutDrafts[c.proposalId],shell.skylights?.cutRanges[c.proposalId]).timber,0),...(settings.roof!=="off"?{structure:structuralPreviewMetrics(shell)}:{}),...(shell.skylights?{skylights:{ceilingDeltaM2:shell.skylights.fixtures.filter(f=>!!f.ceilingId).reduce((n,f)=>n-f.ceilingAreaM2+f.shaftAreaM2,0),fixed:(settings.roofOptions?.skylights??[]).filter(s=>!s.operable).length,operable:(settings.roofOptions?.skylights??[]).filter(s=>s.operable).length}}:{}),verandah:verandahQuantities(shell,settings.roofOptions??DEFAULT_ROOF_OPTIONS)}}:geometry;
 }
 export const assemblyFields:readonly [keyof AssemblyProfile,string,number][]=[
  ["spacingMm","Stud spacing (mm)",1],["nogginRows","Noggin rows",1],
@@ -61,6 +63,13 @@ export function hasPricedWork(cost:Cost){
  return cost.rows.some(row=>row.quantity!==null&&row.quantity>0&&(row.material!==null||row.labour!==null));
 }
 export type ImmersiveBudget={status:"disabled"|"invalid"|"unpriced"|"partial"|"priced";total:number|null;material:number|null;labour:number|null;delta:number|null;walls:number;ceilings:number;hasBaseline:boolean;trades:{trade:string;cents:number|null;partial:boolean}[]};
+/** A partial study delta is comparable only if the same positive cost components are priced on both sides. */
+export function comparableCostCoverage(a:Cost,b:Cost){
+ const positive=(c:Cost)=>new Map(c.rows.filter(r=>r.quantity!==null&&r.quantity>0).map(r=>[r.id,r]));
+ const x=positive(a),y=positive(b);
+ for(const id of new Set([...x.keys(),...y.keys()])){const p=x.get(id),q=y.get(id);if(p&&q&&((p.material===null)!==(q.material===null)||(p.labour===null)!==(q.labour===null)))return false;if(!p&&q&&(q.material===null||q.labour===null)||p&&!q&&(p.material===null||p.labour===null))return false;}
+ return true;
+}
 export function immersiveBudget(build:StudyGeometry,study:AssemblyStudyConfig,evaluation:StudyEvaluation):ImmersiveBudget{
  const {result,prior}=evaluation;
  const summary:ImmersiveBudget={status:study.enabled?"invalid":"disabled",total:null,material:null,labour:null,delta:null,walls:build.walls.length,ceilings:build.ceilings.length,hasBaseline:!!study.baseline,trades:[]};
@@ -70,7 +79,7 @@ export function immersiveBudget(build:StudyGeometry,study:AssemblyStudyConfig,ev
  summary.total=priced?result.total:null;
  summary.material=result.rows.some(r=>r.quantity!==null&&r.quantity>0&&r.material!==null)?result.material:null;
  summary.labour=result.rows.some(r=>r.quantity!==null&&r.quantity>0&&r.labour!==null)?result.labour:null;
- summary.delta=priced&&prior&&hasPricedWork(prior)?result.total-prior.total:null;
+ summary.delta=priced&&prior&&hasPricedWork(prior)&&comparableCostCoverage(result,prior)?result.total-prior.total:null;
  const pricedTrades=new Set(result.rows.filter(r=>r.quantity!==null&&r.quantity>0&&(r.material!==null||r.labour!==null)).map(r=>r.trade));
  summary.trades=result.trades.map(t=>({trade:t.trade,cents:pricedTrades.has(t.trade)?t.cents:null,partial:t.partial}));
  return summary;
