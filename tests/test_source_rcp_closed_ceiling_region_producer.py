@@ -308,3 +308,11 @@ def test_scaled_sheet_drawn_in_pieces_registers_and_binds():
     assert (office.status, office.figured_area_m2) == (STATUS_RESOLVED, Decimal("7.9112"))
     # read at the RCP's own scale instead, the same sheet does not register
     assert register_sheet(regions, OtherSheet("sheet:enlarged", drawings, obs)) is None
+
+
+def test_tick_dimension_segment_ignores_overshoot_past_the_end_ticks():
+    ws = _Words()
+    ws.line(141, 42, "1764")
+    drawings = [_stroke(94, 50, 206, 50), *_ticks_at(100, 50), *_ticks_at(200, 50)]  # line runs 6 pt past each tick
+    seg = tick_dimension_segments(ws.rows, drawings)
+    assert len(seg) == 1 and seg[0].endpoints == ((100, 50), (200, 50))

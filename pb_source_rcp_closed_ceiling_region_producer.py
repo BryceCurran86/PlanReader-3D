@@ -615,8 +615,8 @@ class DimensionSegment:
 def tick_dimension_segments(words: Sequence[Sequence[Any]], drawings: Sequence[Mapping[str, Any]]) -> tuple[DimensionSegment, ...]:
     """Figures printed against tick-terminated segments of a dimension chain (display space).
 
-    A segment is an axis-aligned dark stroke with an oblique tick (a short stroke at roughly 45 degrees) at
-    each end. A figure belongs to it when the figure's text runs parallel to it, sits within
+    A segment is the span of an axis-aligned dark stroke between two consecutive oblique ticks (short strokes
+    at roughly 45 degrees pivoted on it); the stroke may overshoot its end ticks. A figure belongs to it when the figure's text runs parallel to it, sits within
     ``_FIGURE_OFFSET_MAX_PT`` of it on one side and is centred on it (within 10 % of its length, at least 3 pt).
     A segment with no figure, or with several, yields nothing."""
     straight, ticks = [], []
@@ -636,28 +636,44 @@ def tick_dimension_segments(words: Sequence[Sequence[Any]], drawings: Sequence[M
             elif _TICK_MIN_PT <= math.hypot(dx, dy) <= _TICK_MAX_PT and dx > 0.3 * dy and dy > 0.3 * dx:
                 ticks.append(((ax, ay), (bx, by)))
 
-    def ticked(x: float, y: float) -> bool:
-        return any(math.dist(a, (x, y)) <= 0.3 or math.dist(b, (x, y)) <= 0.3 for a, b in ticks)
+    def ticks_on(kind: str, c: float, lo: float, hi: float) -> list[float]:
+        """Positions along the line where an oblique tick is pivoted on it (a dimension line may run on past
+        its end ticks as an overshoot)."""
+        out = set()
+        for a, b in ticks:
+            for x, y in (a, b):
+                along, across = (y, x) if kind == "v" else (x, y)
+                if abs(across - c) <= 0.3 and lo - 0.3 <= along <= hi + 0.3:
+                    out.add(round(along, 2))
+        return sorted(out)
 
     figures = []
     for w in words:
         text = str(w[4])
         if _FIGURE.fullmatch(text):
             figures.append((float(text.replace(",", "")), tuple(float(v) for v in w[:4])))
-    out = []
-    for kind, c, lo, hi, ident in straight:
-        ends = ((c, lo), (c, hi)) if kind == "v" else ((lo, c), (hi, c))
-        if not all(ticked(*e) for e in ends):
-            continue
-        mid, tol = (lo + hi) / 2.0, max(3.0, 0.1 * (hi - lo))
-        found = []
-        for value, (x0, y0, x1, y1) in figures:
-            if kind == "v":
-                parallel, along, gap = (y1 - y0) > (x1 - x0), (y0 + y1) / 2.0, min(abs(x1 - c), abs(x0 - c))
-            else:
-                parallel, along, gap = (x1 - x0) > (y1 - y0), (x0 + x1) / 2.0, min(abs(y1 - c), abs(y0 - c))
-            if parallel and abs(along - mid) <= tol and gap <= _FIGURE_OFFSET_MAX_PT:
-                found.append(value)
-        if len(found) == 1:
-            out.append(DimensionSegment(found[0], ends, ident))
-    return tuple(out)
+    out: dict[tuple, DimensionSegment] = {}
+    for kind, c, line_lo, line_hi, ident in straight:
+        stops = ticks_on(kind, c, line_lo, line_hi)
+        for lo, hi in itertools.pairwise(stops):
+            if hi - lo <= _TICK_MAX_PT:
+                continue
+            ends = ((c, lo), (c, hi)) if kind == "v" else ((lo, c), (hi, c))
+            seg = _figure_for(kind, c, lo, hi, figures)
+            if seg is not None:
+                out.setdefault((kind, round(c, 2), lo, hi), DimensionSegment(seg, ends, ident))
+    return tuple(out[k] for k in sorted(out))
+
+
+def _figure_for(kind: str, c: float, lo: float, hi: float, figures) -> float | None:
+    """The one figure printed parallel to, beside and centred on the span ``lo..hi`` of the line at ``c``."""
+    mid, tol = (lo + hi) / 2.0, max(3.0, 0.1 * (hi - lo))
+    found = []
+    for value, (x0, y0, x1, y1) in figures:
+        if kind == "v":
+            parallel, along, gap = (y1 - y0) > (x1 - x0), (y0 + y1) / 2.0, min(abs(x1 - c), abs(x0 - c))
+        else:
+            parallel, along, gap = (x1 - x0) > (y1 - y0), (x0 + x1) / 2.0, min(abs(y1 - c), abs(y0 - c))
+        if parallel and abs(along - mid) <= tol and gap <= _FIGURE_OFFSET_MAX_PT:
+            found.append(value)
+    return found[0] if len(found) == 1 else None
