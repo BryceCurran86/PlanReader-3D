@@ -65,7 +65,7 @@ export function objectTags(target:ObjectTarget):Tag[]{
   edge("HEIGHT",Y,s.heightM/2),
   edge("DEPTH",z,s.depthM/2),edge("DEPTH",z,s.depthM/2,true),tag("ROTATE",c.clone().addScaledVector(z,-s.depthM/2-.45),z)];
 }
-export type ObjectDrag={target:ObjectTarget;tag:Tag;origin:THREE.Vector3;plane:THREE.Plane;hand?:THREE.Vector3;rayOrigin?:[number,number,number];rayDirection?:[number,number,number]};
+export type ObjectDrag={target:ObjectTarget;tag:Tag;origin:THREE.Vector3;plane:THREE.Plane;hand?:THREE.Vector3;rayOrigin?:[number,number,number];rayDirection?:[number,number,number];slabSnap?:import("./slabEdgeSnap.ts").SlabSnapState};
 export function beginObjectDrag(target:ObjectTarget,ray:THREE.Ray,hand?:THREE.Vector3,overhead=false):ObjectDrag|null{
  const hit=objectTags(target).filter(t=>!verticalAxes.has(t.axis)||(!overhead&&Math.hypot(ray.direction.x,ray.direction.z)>.12)).filter(t=>t.point.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(t.point)<.34**2).sort((a,b)=>ray.distanceSqToPoint(a.point)-ray.distanceSqToPoint(b.point))[0];if(!hit)return null;
  const normal=verticalAxes.has(hit.axis)?new THREE.Vector3(ray.direction.x,0,ray.direction.z).normalize():new THREE.Vector3(0,1,0);
@@ -73,13 +73,24 @@ export function beginObjectDrag(target:ObjectTarget,ray:THREE.Ray,hand?:THREE.Ve
  const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(normal,hit.point);
  return {target,tag:hit,plane,origin:ray.intersectPlane(plane,new THREE.Vector3())??hit.point.clone(),hand:hand?.clone(),rayOrigin:ray.origin.toArray() as [number,number,number],rayDirection:ray.direction.toArray() as [number,number,number]};
 }
-/** A slab body can be grabbed anywhere on its visible face, not just at the centre diamond. */
+/** Slab edge lip that stretches the slab when grabbed from any viewpoint (outside margin, inside depth), metres. */
+export const SLAB_LIP_OUTSIDE_M=.15,SLAB_LIP_INSIDE_M=.12;
+/** A slab body can be grabbed anywhere on its visible face, not just at the centre diamond; its edge lip stretches that edge. */
 export function beginSlabBodyDrag(target:Extract<ObjectTarget,{kind:"slab"}>,ray:THREE.Ray,hand?:THREE.Vector3):ObjectDrag|null{
  const s=target.slab,plane=new THREE.Plane(new THREE.Vector3(0,1,0),-s.topM);
  const origin=ray.intersectPlane(plane,new THREE.Vector3());
- if(!origin||origin.x<s.x-.15||origin.x>s.x+s.widthM+.15||origin.z<s.z-.15||origin.z>s.z+s.depthM+.15)return null;
- return {target,tag:{axis:"MOVE",point:origin.clone(),direction:new THREE.Vector3(1,0,0)},origin,plane,hand:hand?.clone(),rayOrigin:ray.origin.toArray() as [number,number,number],rayDirection:ray.direction.toArray() as [number,number,number]};
+ if(!origin||origin.x<s.x-SLAB_LIP_OUTSIDE_M||origin.x>s.x+s.widthM+SLAB_LIP_OUTSIDE_M||origin.z<s.z-SLAB_LIP_OUTSIDE_M||origin.z>s.z+s.depthM+SLAB_LIP_OUTSIDE_M)return null;
+ const rayParts={hand:hand?.clone(),rayOrigin:ray.origin.toArray() as [number,number,number],rayDirection:ray.direction.toArray() as [number,number,number]};
+ const lips:[Axis,number,THREE.Vector3,boolean][]=[["WIDTH",s.x+s.widthM-origin.x,new THREE.Vector3(1,0,0),false],["WIDTH",origin.x-s.x,new THREE.Vector3(-1,0,0),true],["DEPTH",s.z+s.depthM-origin.z,new THREE.Vector3(0,0,1),false],["DEPTH",origin.z-s.z,new THREE.Vector3(0,0,-1),true]];
+ const lip=lips.filter(([,inside])=>inside<=SLAB_LIP_INSIDE_M).sort((a,b)=>a[1]-b[1])[0];
+ if(lip){const [axis,,direction,opposite]=lip;return {target,tag:{axis,point:origin.clone(),direction,opposite},origin,plane,...rayParts};}
+ return {target,tag:{axis:"MOVE",point:origin.clone(),direction:new THREE.Vector3(1,0,0)},origin,plane,...rayParts};
 }
+/**
+ * A horizontal drag plane seen from standing height is grazed by the ray, so tiny aim changes would throw the
+ * hit far away. Beyond this multiple of the grab depth the fixed-depth ray motion is used, as bird's-eye does implicitly.
+ */
+export const SHALLOW_PLANE_REACH=3;
 export function adjustedObjectDelta(delta:THREE.Vector3,gain=1,gridM=0,axis?:THREE.Vector3){
  const factor=Number.isFinite(gain)?Math.max(.25,Math.min(5,gain)):1;
  const v=delta.clone().multiplyScalar(factor);
@@ -94,8 +105,11 @@ export function adjustedObjectDelta(delta:THREE.Vector3,gain=1,gridM=0,axis?:THR
  return v;
 }
 export function objectDelta(d:ObjectDrag,ray:THREE.Ray,hand?:THREE.Vector3,gain=1,gridM=0){
- const projected=ray.intersectPlane(d.plane,new THREE.Vector3())?.sub(d.origin)??null;
+ const hit=ray.intersectPlane(d.plane,new THREE.Vector3());
+ const grabDepth=d.rayOrigin?d.tag.point.distanceTo(new THREE.Vector3(...d.rayOrigin)):Infinity;
+ const grazing=hit&&Math.abs(d.plane.normal.y)>.9&&hit.distanceTo(ray.origin)>SHALLOW_PLANE_REACH*Math.max(grabDepth,.5);
  const stable=d.rayOrigin&&d.rayDirection?grabRayMotion(ray,d.rayOrigin,d.rayDirection,d.tag.point.toArray() as [number,number,number]):null;
+ const projected=hit&&!(grazing&&stable)?hit.sub(d.origin):null;
  const physical=hand&&d.hand?hand.clone().sub(d.hand):null;
  const raw=physical?(stable&&stable.lengthSq()>1e-6?stable:physical):projected??stable;
  if(!raw||![raw.x,raw.y,raw.z].every(Number.isFinite))return null;
