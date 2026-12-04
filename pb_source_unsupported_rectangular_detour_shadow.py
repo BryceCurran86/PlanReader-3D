@@ -205,6 +205,30 @@ def wall_ink_segments_from_drawings(
     return tuple(out)
 
 
+def _collinear_through(prev_p: Point, curr_p: Point, next_p: Point, *, tol: float) -> bool:
+    """True when ``curr_p`` only splits one straight axis-aligned run ``prev_p -> next_p``.
+
+    The point must lie on the shared horizontal or vertical line (within ``tol``) and between its neighbours along
+    that line, so a backtracking spike or a jog wider than ``tol`` is never treated as a split.
+    """
+    if abs(prev_p[0] - curr_p[0]) <= tol and abs(curr_p[0] - next_p[0]) <= tol:
+        low, high = sorted((prev_p[1], next_p[1]))
+        return low - tol <= curr_p[1] <= high + tol and high - low > tol
+    if abs(prev_p[1] - curr_p[1]) <= tol and abs(curr_p[1] - next_p[1]) <= tol:
+        low, high = sorted((prev_p[0], next_p[0]))
+        return low - tol <= curr_p[0] <= high + tol and high - low > tol
+    return False
+
+
+def _corner_vertex_indices(pts: Sequence[Point], *, tol: float) -> list[int]:
+    """Indices of vertices that change direction; collinear splits of one straight run are skipped."""
+    n = len(pts)
+    return [
+        i for i in range(n)
+        if not _collinear_through(pts[(i - 1) % n], pts[i], pts[(i + 1) % n], tol=tol)
+    ]
+
+
 def _polygon_bbox(pts: Sequence[Point]) -> tuple[float, float, float, float]:
     xs = [p[0] for p in pts]
     ys = [p[1] for p in pts]
@@ -212,11 +236,22 @@ def _polygon_bbox(pts: Sequence[Point]) -> tuple[float, float, float, float]:
 
 
 def _orthogonal_corner(a: Point, b: Point, c: Point, d: Point, *, snap_pt: float) -> Point | None:
-    """Intersection of axis-aligned AB and CD when they are perpendicular faces."""
-    ab_horiz = abs(a[1] - b[1]) <= snap_pt
-    ab_vert = abs(a[0] - b[0]) <= snap_pt
-    cd_horiz = abs(c[1] - d[1]) <= snap_pt
-    cd_vert = abs(c[0] - d[0]) <= snap_pt
+    """Intersection of axis-aligned AB and CD when they are perpendicular faces.
+
+    A face's axis is its DOMINANT direction: within ``snap_pt`` across and longer along. A piece shorter than the
+    snap in both axes (for example a collinear split of a recess return) is not also read as the perpendicular face,
+    which used to fabricate an orthogonal corner and cut a painted recess's far corner into a diagonal.
+    """
+    def horizontal(p: Point, q: Point) -> bool:
+        return abs(p[1] - q[1]) <= snap_pt and abs(p[0] - q[0]) > abs(p[1] - q[1])
+
+    def vertical(p: Point, q: Point) -> bool:
+        return abs(p[0] - q[0]) <= snap_pt and abs(p[1] - q[1]) > abs(p[0] - q[0])
+
+    ab_horiz = horizontal(a, b)
+    ab_vert = vertical(a, b)
+    cd_horiz = horizontal(c, d)
+    cd_vert = vertical(c, d)
     if ab_horiz and cd_vert:
         return (c[0], a[1])
     if ab_vert and cd_horiz:
@@ -444,6 +479,58 @@ def collapse_unsupported_rectangular_detours(
             reasons.append("collapsed_unsupported_rectangular_detour")
             changed = True
             break
+        if changed:
+            continue
+        # Pass 2b: the same unsupported U-detour whose returns or far face are
+        # split by collinear vertices (a contour chained from wall pieces keeps
+        # a vertex at every piece joint). Pass 2 only sees four consecutive
+        # vertices, so such a box survived. Corners are found on a collinear-
+        # reduced view; every gate above is applied unchanged to the corner
+        # quadruple, and only the box's own vertices strictly between its two
+        # base corners are removed. Runs only when pass 2 found nothing, so any
+        # polygon pass 2 already handled is repaired exactly as before.
+        corner_indices = _corner_vertex_indices(pts, tol=alignment_tolerance_pt)
+        m = len(corner_indices)
+        n = len(pts)
+        if m >= 6 and m < n:
+            for j in range(m):
+                ia, ib, ic, i_d = (corner_indices[(j + k) % m] for k in range(4))
+                span = (i_d - ia) % n
+                if span <= 3:
+                    continue                   # an unsplit box is pass 2's case
+                a, b, c, d = pts[ia], pts[ib], pts[ic], pts[i_d]
+                if not _is_axis_aligned_u_detour(
+                    a, b, c, d,
+                    snap_pt=snap_tolerance_pt,
+                    min_depth_pt=min_depth_pt,
+                    min_width_pt=min_width_pt,
+                ):
+                    continue
+                depth = max(
+                    abs(((b[0] + c[0]) * 0.5) - ((a[0] + d[0]) * 0.5)),
+                    abs(((b[1] + c[1]) * 0.5) - ((a[1] + d[1]) * 0.5)),
+                )
+                width = max(abs(a[0] - d[0]), abs(a[1] - d[1]))
+                if depth > max_depth_fraction * max(bbox_w, bbox_h):
+                    continue
+                if width > max_width_fraction * max(bbox_w, bbox_h):
+                    continue
+                if not _segment_covered_by_wall_ink(
+                    a, d, wall_segments,
+                    alignment_tolerance_pt=alignment_tolerance_pt,
+                ):
+                    continue
+                if _detour_supported_by_wall_ink(
+                    a, b, c, d, wall_segments,
+                    alignment_tolerance_pt=alignment_tolerance_pt,
+                ):
+                    continue
+                removed = {(ia + k) % n for k in range(1, span)}
+                pts = [point for index, point in enumerate(pts) if index not in removed]
+                collapsed += 1
+                reasons.append("collapsed_unsupported_rectangular_detour_with_split_faces")
+                changed = True
+                break
 
     if collapsed and "exterior_contour_candidate_only" not in reasons:
         reasons.append("exterior_contour_candidate_only")
