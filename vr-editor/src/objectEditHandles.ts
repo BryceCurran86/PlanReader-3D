@@ -28,7 +28,7 @@ export function objectTags(target:ObjectTarget):Tag[]{
   const w=target.wall,o=w.openings.find(o=>o.openingId===target.id);if(!o)return [];
   const d=new THREE.Vector3(w.end[0]-w.start[0],0,w.end[1]-w.start[1]).normalize();
   const at=(offset:number,y:number)=>new THREE.Vector3(w.start[0],y,w.start[1]).addScaledVector(d,offset);
-  return [tag("MOVE",at(o.offsetM+o.widthM/2,o.sillHeightM+o.heightM/2),d),tag("WIDTH",at(o.offsetM+o.widthM+.18,o.sillHeightM+o.heightM/2),d),{...tag("WIDTH",at(o.offsetM-.18,o.sillHeightM+o.heightM/2),d.clone().negate()),opposite:true},tag("HEIGHT",at(o.offsetM+o.widthM/2,o.sillHeightM+o.heightM+.2),Y),...(o.openingKind==="window"?[tag("SILL",at(o.offsetM+o.widthM/2,o.sillHeightM-.18),Y)]:[])];
+  return [tag("MOVE",at(o.offsetM+o.widthM/2,o.sillHeightM+o.heightM/2),d),tag("WIDTH",at(o.offsetM+o.widthM+.18,o.sillHeightM+o.heightM/2),d),{...tag("WIDTH",at(o.offsetM-.18,o.sillHeightM+o.heightM/2),d.clone().negate()),opposite:true},tag("HEIGHT",at(o.offsetM+o.widthM/2,o.sillHeightM+o.heightM+.2),Y),...(o.openingKind==="window"?[{...tag("HEIGHT",at(o.offsetM+o.widthM/2,o.sillHeightM-.2),Y.clone().negate()),opposite:true},tag("SILL",at(o.offsetM+o.widthM/2+.38,o.sillHeightM-.18),Y)]:[])];
  }
  if(target.kind==="slab"){
   const s=target.slab,c=new THREE.Vector3(s.x+s.widthM/2,s.topM+.22,s.z+s.depthM/2);
@@ -71,7 +71,9 @@ export function adjustedObjectDelta(delta:THREE.Vector3,gain=1,gridM=0,axis?:THR
 export function objectDelta(d:ObjectDrag,ray:THREE.Ray,hand?:THREE.Vector3,gain=1,gridM=0){
  const raw=hand&&d.hand?hand.clone().sub(d.hand):ray.intersectPlane(d.plane,new THREE.Vector3())?.sub(d.origin)??null;
  if(!raw||![raw.x,raw.y,raw.z].every(Number.isFinite))return null;
- const axis=d.tag.axis==="ROTATE"||d.tag.axis==="MOVE"&&d.target.kind!=="opening"?undefined:d.tag.direction;
+ const planar=d.tag.axis==="ROTATE"||d.tag.axis==="MOVE"&&d.target.kind!=="opening";
+ if(planar)raw.y=0;
+ const axis=planar?undefined:d.tag.direction;
  return adjustedObjectDelta(raw,gain,d.tag.axis==="ROTATE"?0:gridM,axis);
 }
 export function openingHandleEdit(d:ObjectDrag,delta:THREE.Vector3){
@@ -80,6 +82,12 @@ export function openingHandleEdit(d:ObjectDrag,delta:THREE.Vector3){
  const field=d.tag.axis==="MOVE"?"offset":d.tag.axis==="WIDTH"?"width":d.tag.axis==="HEIGHT"?"height":"sill";
  const base=field==="offset"?o.offsetM:field==="width"?o.widthM:field==="height"?o.heightM:o.sillHeightM;
  const amount=delta.dot(d.tag.direction);
+ if(field==="height"&&d.tag.opposite){
+  if(o.openingKind!=="window")return null;
+  const height=Math.round((o.heightM+amount)*1000),sill=Math.round((o.sillHeightM-amount)*1000);
+  const first=amount<0?exactDraftOpening(wall,id,"height",height):exactDraftOpening(wall,id,"sill",sill);
+  return first?exactDraftOpening(first,id,amount<0?"sill":"height",amount<0?sill:height):null;
+ }
  if(field==="width"&&d.tag.opposite){
   // Shrink first when moving inward, otherwise shift first; both intermediate
   // states remain inside the final or original interval. Publish only final wall.
@@ -130,8 +138,10 @@ export function objectPreview(d:ObjectDrag,delta:THREE.Vector3):{target:ObjectTa
  if(v?.kind!=="fixture")return {target:o,valid:false,label:"Unsupported fitting"};
  if(axis==="MOVE")return {target:{...o,entry:{...e,point:[e.point[0]+delta.x,e.point[1],e.point[2]+delta.z]}},valid:true,label:"MOVE "+mm(Math.hypot(delta.x,delta.z))+" mm"};
  if(axis==="ROTATE"){
-  const x=d.tag.point.x-e.point[0],z=d.tag.point.z-e.point[2],angle=Math.atan2(z+delta.z,x+delta.x)-Math.atan2(z,x);
-  const rotationDeg=(e.rotationDeg??e.turn*90)-angle*180/Math.PI;
+  const x=d.tag.point.x-e.point[0],z=d.tag.point.z-e.point[2];
+  if(Math.hypot(x,z)<.02||Math.hypot(x+delta.x,z+delta.z)<.02)return {target:o,valid:false,label:"Move away from rotation centre"};
+  const angle=Math.atan2(z+delta.z,x+delta.x)-Math.atan2(z,x);
+  const rotationDeg=(((e.rotationDeg??e.turn*90)-angle*180/Math.PI)%360+360)%360;
   return {target:{...o,entry:{...e,rotationDeg}},valid:Number.isFinite(rotationDeg),label:"ROTATE "+((rotationDeg%360+360)%360).toFixed(1)+"°"};
  }
  const size=c??e.fixtureSize??{widthM:v.widthM,heightM:v.heightM,depthM:v.depthM};
