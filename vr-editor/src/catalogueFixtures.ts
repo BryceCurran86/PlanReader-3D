@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
+import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 import {applyFixtureFabric} from "./fixtureFabric.ts";
 import type { ItemTarget, ItemVisual } from "./itemCatalogue";
 
@@ -45,6 +46,16 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
     const part = mesh(new THREE.SphereGeometry(1, 18, 12), x, y, z, material);
     part.scale.set(w / 2, h / 2, d / 2);
     return part;
+  }
+  // Batch only stationary, same-material pieces. Keep moving fronts and worktop
+  // meshes independent for picking, animation and hosted fittings.
+  function batchParts(parts:THREE.Mesh[],name:string,material:THREE.MeshStandardMaterial){
+    const geometries=parts.map(part=>{part.updateMatrix();const g=part.geometry.index?part.geometry.toNonIndexed():part.geometry.clone();return g.applyMatrix4(part.matrix);});
+    const merged=mergeGeometries(geometries,false);geometries.forEach(g=>g.dispose());
+    if(!merged)return null;
+    const detailNames=parts.map(part=>part.name);
+    for(const part of parts){group.remove(part);part.geometry.dispose();}
+    const result=mesh(merged,0,0,0,material);result.name=name;result.userData.detailParts=detailNames;return result;
   }
   function pipe(points: [number, number, number][], radius: number, smooth = true) {
     if (smooth) {
@@ -240,10 +251,12 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       oval(w*.72,h*.38,d*.62,0,h*.19,d*.09);
       const bowl=mesh(ceramicBowlGeometry(w,h*.38,d*.76),0,h*.25,d*.10,body);bowl.name="Recessed toilet bowl";
       const seat=mesh(new THREE.TorusGeometry(1,.10,8,40),0,h*.64,d*.10,white);seat.rotation.x=-Math.PI/2;seat.scale.set(w*.43,d*.33,h*.20);seat.name="Open toilet seat";
-      softBox(w*.89,h*.43,d*.31,0,h*.78,-d*.27);
-      cylinder(Math.min(.018,w*.05),.004,0,h,-d*.27,detail).name="Flush button";
+      const cistern=softBox(w*.89,h*.43,d*.31,0,h*.78,-d*.27);cistern.name="Toilet cistern";
+      const hinges=[-1,1].map(sign=>{const m=box(w*.09,h*.024,d*.045,sign*w*.25,h*.63,-d*.14);m.name="Seat hinge cover";return m;});
+      batchParts([cistern,...hinges],"Toilet cistern",body);
+      const flush=cylinder(Math.min(.018,w*.05),.004,0,h,-d*.27,detail);flush.name="Flush button";
       const drain=cylinder(Math.min(.028,w*.065),.003,0,h*.25+h*.38*.19+.003,d*.10,detail);drain.name="Toilet water trap";
-      for(const sign of [-1,1])box(w*.09,h*.024,d*.045,sign*w*.25,h*.63,-d*.14,white).name="Seat hinge cover";
+      batchParts([flush,drain],"Flush button",detail);
       break;
     case "rail":
       for (let index = 0; index < count; index++) {
@@ -276,6 +289,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
     case "bench":
       const plinth=box(w*.91,h*.085,d*.80,0,h*.0425,-d*.06,detail);plinth.name="Recessed cabinet plinth";
       // Hollow joinery: an opened front reveals actual sides, back and shelves.
+      const carcassStart=group.children.length;
       const board=Math.min(.018,w*.07,d*.08,h*.045),base=h*.085,top=h*.953,inner=top-base;
       for(const sign of [-1,1])box(board,inner,d*.91,sign*(w-board)/2,base+inner/2,-d*.035).name="Cabinet side panel";
       box(w-2*board,inner,board,0,base+inner/2,-d*.49+board/2).name="Cabinet back panel";
@@ -285,6 +299,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         box(w-2*board,board,d*.80,0,base+inner*.48,-d*.065).name="Interior shelf";
         if(count>1)for(let i=1;i<count;i++)box(board,inner-2*board,d*.84,(i/count-.5)*w,base+inner/2,-d*.07).name="Cabinet divider";
       }
+      batchParts(group.children.slice(carcassStart).filter((node):node is THREE.Mesh=>node instanceof THREE.Mesh),"Cabinet carcass",body);
       const topMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.topColor,roughness:.48}):h<1.3?white:body;
       const frontMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.frontColor,roughness:.55}):body;
       const hardware=cabinet?new THREE.MeshStandardMaterial({color:cabinet.handleColor,roughness:.34,metalness:.65}):detail;
