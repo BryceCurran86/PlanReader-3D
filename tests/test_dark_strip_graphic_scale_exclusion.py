@@ -7,10 +7,12 @@ offset steps not equal to the thickness, two-block pairs) must still be admitted
 from __future__ import annotations
 
 import fitz
+from shapely.geometry import box
 
 from pb_layered_wall_doorway_room_ring_shadow import (
     _collect_dark_painted_source_wall_strips,
     _graphic_scale_block_paths,
+    _Strip,
 )
 
 
@@ -87,9 +89,46 @@ def test_unequal_block_lengths_are_not_a_scale():
     assert _paths(rows) == {0, 1, 2}
 
 
-def test_detector_is_input_order_invariant():
-    rows = _checkerboard(_re_row, (10.0, 10.0), 30.0, 3.0, 7)
-    strips = _collect_dark_painted_source_wall_strips(rows + [_re_row(0, 300, 300, 306)])
-    forward = _graphic_scale_block_paths(strips)
-    backward = _graphic_scale_block_paths(list(reversed(strips)))
-    assert forward == backward
+def test_staggered_wall_connected_to_perpendicular_wall_is_kept():
+    """True staggered-wall negative: alternating thickness-offset wall runs connected
+    to a perpendicular room wall must NOT be misclassified as a graphic scale bar."""
+    staggered = _checkerboard(_re_row, (100.0, 200.0), 40.0, 4.0, 4)
+    perp_return = _re_row(100.0, 200.0, 104.0, 320.0)
+    rows = staggered + [perp_return]
+    assert _paths(rows) == set(range(len(rows)))
+
+
+def test_detector_is_non_vacuously_input_order_invariant():
+    """Non-vacuous input-order invariance on unfiltered mixed strips (scale + wall)."""
+    scale_strips = [
+        _Strip(
+            i,
+            10.0 + i * 30.0,
+            10.0 + (3.0 if i % 2 else 0.0),
+            10.0 + (i + 1) * 30.0,
+            10.0 + (6.0 if i % 2 else 3.0),
+            box(
+                10.0 + i * 30.0,
+                10.0 + (3.0 if i % 2 else 0.0),
+                10.0 + (i + 1) * 30.0,
+                10.0 + (6.0 if i % 2 else 3.0),
+            ),
+        )
+        for i in range(7)
+    ]
+    wall_strip = _Strip(99, 0.0, 300.0, 300.0, 306.0, box(0.0, 300.0, 300.0, 306.0))
+    unfiltered = scale_strips + [wall_strip]
+
+    forward = _graphic_scale_block_paths(unfiltered)
+    backward = _graphic_scale_block_paths(list(reversed(unfiltered)))
+    interleaved = _graphic_scale_block_paths(unfiltered[::2] + unfiltered[1::2])
+
+    assert forward == set(range(7))  # non-vacuous: all 7 scale blocks detected, wall 99 kept
+    assert forward == backward == interleaved
+
+    # End-to-end collector order invariance on raw drawing rows.
+    raw_rows = _checkerboard(_re_row, (10.0, 10.0), 30.0, 3.0, 7) + [_re_row(0.0, 300.0, 300.0, 306.0)]
+    kept_fwd = [(s.x0, s.y0, s.x1, s.y1) for s in _collect_dark_painted_source_wall_strips(raw_rows)]
+    kept_rev = [(s.x0, s.y0, s.x1, s.y1) for s in _collect_dark_painted_source_wall_strips(list(reversed(raw_rows)))]
+    assert kept_fwd == [(0.0, 300.0, 300.0, 306.0)]
+    assert kept_rev == kept_fwd
