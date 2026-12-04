@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import {createArchitecturalGlass} from "./architecturalGlazing.ts";
 import {createWindowTreatment} from "./windowTreatmentGeometry.ts";
 import type { DesignAssembly, OpeningStyle } from "./itemCatalogue.ts";
 
@@ -13,8 +14,7 @@ export function toggleOpeningPanel(object:THREE.Object3D){
 export function createOpeningStyle(spec: OpeningStyle, width: number, height: number, finishColor?: number) {
   const group = new THREE.Group();
   const material = new THREE.MeshStandardMaterial({ color: finishColor ?? spec.color, roughness: 0.38, metalness: .32 });
-  const glass = new THREE.MeshStandardMaterial({ color: 0xe2f0ed, metalness: 0.08, roughness: 0.065,
-    envMapIntensity: 1.3, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide });
+  const glass = createArchitecturalGlass();
   const bar = Math.min(0.044, width * 0.075, height * 0.075);
   function box(w: number, h: number, d: number, x: number, y: number, z: number, surface = material) {
     const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), surface);

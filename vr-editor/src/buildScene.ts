@@ -21,6 +21,7 @@ import {fineTrimMesh} from "./fineConstructionTrim.ts";
 import type {WallCornerJoins} from "./wallCornerJoin.ts";
 import {MENU_ATLAS_SIZE,menuAtlasScale} from "./menuAtlas.ts";
 import {openingFrameVisual,nominalDoorSlab,windowDetailVisual,openingTrimVisual} from "./openingFinishVisual.ts";
+import {createArchitecturalGlass} from "./architecturalGlazing.ts";
 import {doorJunctionDetails} from "./doorJunctionDetails.ts";
 import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
@@ -160,7 +161,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
       const glazing=[atOffset(wall,a,lo),atOffset(wall,a,hi),atOffset(wall,b,hi),atOffset(wall,b,lo)];
       const glass:number[]=[];panel(glazing,glass);addMesh(glass,0xb5d0d9,.42);
       const pane=group.children[group.children.length-1];pane.userData.catalogueWindow=true;pane.userData.openingComponent={openingId:opening.openingId,part:"glass"};
-      if(pane instanceof THREE.Mesh&&pane.material instanceof THREE.MeshStandardMaterial){pane.material.color.setHex(opening.glassFinish==="tinted"?0x526e78:0xdbe5e7);pane.material.opacity=opening.glassFinish==="frosted"?.82:opening.glassFinish==="tinted"?.48:.18;pane.material.roughness=opening.glassFinish==="frosted"?.85:.065;pane.material.metalness=.12;pane.material.envMapIntensity=1.5;pane.material.depthWrite=false;pane.castShadow=false;}
+      if(pane instanceof THREE.Mesh&&pane.material instanceof THREE.MeshStandardMaterial){pane.material.dispose();pane.material=createArchitecturalGlass(opening.glassFinish??"clear");pane.castShadow=false;}
       for(const detail of windowDetailVisual(wall,opening))group.add(detail);
     }
     if (opening.openingKind === "door") {
