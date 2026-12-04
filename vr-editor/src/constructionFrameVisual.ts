@@ -169,15 +169,29 @@ function skylightTrimMembers(shell:DraftShell,roof:boolean):Member[]{
  }
  return out;
 }
-export function nominalCutCeilingFraming(vertices:Point[],fixtures:NonNullable<DraftShell["skylights"]>["fixtures"],ceiling:CeilingDraft){
- if(!vertices.length)return null;
+export function cutCeilingMembers(vertices:Point[],fixtures:NonNullable<DraftShell["skylights"]>["fixtures"],ceiling:CeilingDraft){
+ if(!vertices.length)return [];
  const xs=vertices.map(v=>v[0]),zs=vertices.map(v=>v[2]);
  const direction:[number,number]=Math.max(...xs)-Math.min(...xs)<=Math.max(...zs)-Math.min(...zs)?[1,0]:[0,1];
  const trim=fixtures.filter(f=>f.ceilingId===ceiling.proposalId).flatMap(f=>Array.from({length:4},(_,i)=>{
   const q=f.shaft.slice(i*6,i*6+6),a=q[0],b=q[1];
   return {a:[a[0],a[1]+.07,a[2]] as Point,b:[b[0],b[1]+.07,b[2]] as Point,width:.045,depth:.14};
  }));
- return memberMesh([...(ceiling.profile||ceiling.features?.length?featureCeilingMembers(ceiling,vertices):[...clippedSurfaceMembers(vertices,direction,.6,.07),...ceilingPerimeterMembers(ceiling)]),...trim],0xc99c65,"ceiling-frame");
+ return [...(ceiling.profile||ceiling.features?.length?featureCeilingMembers(ceiling,vertices):[...clippedSurfaceMembers(vertices,direction,.6,.07),...ceilingPerimeterMembers(ceiling)]),...trim];
+}
+export function nominalCutCeilingFraming(vertices:Point[],fixtures:NonNullable<DraftShell["skylights"]>["fixtures"],ceiling:CeilingDraft){
+ return memberMesh(cutCeilingMembers(vertices,fixtures,ceiling),0xc99c65,"ceiling-frame");
+}
+export function ceilingFramingMetres(shell:DraftShell){
+ const length=(m:Member)=>Math.hypot(m.b[0]-m.a[0],m.b[1]-m.a[1],m.b[2]-m.a[2]);
+ if(shell.explicitCeilings?.length)return shell.explicitCeilings.reduce((sum,c)=>{
+  const cut=shell.skylights?.cutDrafts[c.proposalId];
+  return sum+(cut?cutCeilingMembers(cut,shell.skylights!.fixtures,c):featureCeilingMembers(c)).reduce((n,m)=>n+length(m),0);
+ },0);
+ const vertices=shell.skylights?.ceilingVertices??shell.surfaces.find(s=>s.kind==="ceiling")?.vertices??[];
+ if(!vertices.length)return 0;
+ const x=vertices.map(p=>p[0]),z=vertices.map(p=>p[2]),direction:[number,number]=Math.max(...x)-Math.min(...x)<=Math.max(...z)-Math.min(...z)?[1,0]:[0,1];
+ return clippedSurfaceMembers(vertices,direction,.6,.07).reduce((n,m)=>n+length(m),0)+(shell.bearingWalls??[]).reduce((n,w)=>n+planLength(w.start,w.end),0)+skylightTrimMembers(shell,false).reduce((n,m)=>n+length(m),0);
 }
 /** Quantities from exactly the conceptual truss and rod preview, not a
  * supplier's engineered schedule. Blocked stations remain unquantified. */
