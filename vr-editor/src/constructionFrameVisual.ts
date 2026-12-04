@@ -177,7 +177,7 @@ export function nominalCutCeilingFraming(vertices:Point[],fixtures:NonNullable<D
   const q=f.shaft.slice(i*6,i*6+6),a=q[0],b=q[1];
   return {a:[a[0],a[1]+.07,a[2]] as Point,b:[b[0],b[1]+.07,b[2]] as Point,width:.045,depth:.14};
  }));
- return memberMesh([...(ceiling.profile||ceiling.features?.length?featureCeilingMembers(ceiling,vertices):clippedSurfaceMembers(vertices,direction,.6,.07)),...trim],0xc99c65,"ceiling-frame");
+ return memberMesh([...(ceiling.profile||ceiling.features?.length?featureCeilingMembers(ceiling,vertices):[...clippedSurfaceMembers(vertices,direction,.6,.07),...ceilingPerimeterMembers(ceiling)]),...trim],0xc99c65,"ceiling-frame");
 }
 export function nominalShellFraming(shell:DraftShell){
  const group=new THREE.Group(),ceiling=shell.surfaces.find(s=>s.kind==="ceiling"),roof=shell.surfaces.find(s=>s.kind==="roof");
@@ -195,9 +195,9 @@ export function nominalShellFraming(shell:DraftShell){
   if(Math.abs(ny)>1e-8&&Math.hypot(nx,nz)>1e-8){roofDirection=[nx,nz];break;}
  }
  const truss=nominalRoofTrusses(shell);
- group.userData.trussPreview={stations:truss.stations,blocked:truss.blocked,reason:truss.reason,certified:false};
+ group.userData.trussPreview={stations:truss.stations,scissorStations:truss.scissorStations??0,blocked:truss.blocked,blockedClearance:truss.blockedClearance??0,blockedAperture:truss.blockedAperture??0,reason:truss.reason,certified:false};
  const frame=memberMesh([...clippedSurfaceMembers(ceilingVertices,direction,.6,.07),...(ceilingVertices.length?(shell.bearingWalls??[]).map(w=>({a:[w.start[0],shell.heightM+.058,w.start[1]] as Point,b:[w.end[0],shell.heightM+.058,w.end[1]] as Point,width:.045,depth:.09})):[]),...skylightTrimMembers(shell,false)],0xc99c65,"ceiling-frame");
- const rafters=memberMesh([...(truss.stations?truss.members:clippedSurfaceMembers(roofVertices,roofDirection,.6,-.07)),...clippedSurfaceMembers(roofVertices,[-roofDirection[1],roofDirection[0]],.6,-.025).map(m=>({...m,width:.045,depth:.045})),...skylightTrimMembers(shell,true)],0xc99c65,"roof-frame");
+ const rafters=memberMesh([...(truss.stations||truss.blocked?truss.members:clippedSurfaceMembers(roofVertices,roofDirection,.6,-.07)),...clippedSurfaceMembers(roofVertices,[-roofDirection[1],roofDirection[0]],.6,-.025).map(m=>({...m,width:.045,depth:.045})),...skylightTrimMembers(shell,true)],0xc99c65,"roof-frame");
  if(frame)group.add(frame);if(rafters)group.add(rafters);
  const rods=memberMesh(truss.rods,0x91989c,"tie-down",true),plates=memberMesh(truss.plates,0x91989c,"tie-down");
  if(rods)group.add(rods);if(plates)group.add(plates);
