@@ -8,9 +8,12 @@ thickness.
 
 Thickness comes from the original source only when a native exterior wall
 fill runs flush with the traced face on the inside of that edge
-(``source_wall_band``). Otherwise the caller's default is used and marked
-``provisional_default_vr_only``: VR geometry, never measurement authority.
-No coordinates, names or expected values of any job are used.
+(``source_wall_band``). Without it, a consistent clearance between the traced
+face and the adjacent traced room edge may set the depth
+(``room_clearance_vr_only``); otherwise the caller's default is used and marked
+``provisional_default_vr_only``. Neither is source or measurement authority:
+both are VR geometry only. No coordinates, names or expected values of any job
+are used.
 """
 from __future__ import annotations
 
@@ -21,7 +24,9 @@ THICKNESS_SOURCE_WALL_BAND = "source_wall_band"
 THICKNESS_SOURCE_APERTURE_SPAN = "source_wall_band_across_aperture"
 THICKNESS_PROVISIONAL_DEFAULT = "provisional_default_vr_only"
 THICKNESS_MIXED = "mixed_source_and_provisional_vr_only"
+THICKNESS_ROOM_CLEARANCE = "room_clearance_vr_only"
 SOURCE_THICKNESS_AUTHORITIES = frozenset({THICKNESS_SOURCE_WALL_BAND, THICKNESS_SOURCE_APERTURE_SPAN})
+VR_ONLY_THICKNESS_AUTHORITIES = frozenset({THICKNESS_PROVISIONAL_DEFAULT, THICKNESS_ROOM_CLEARANCE, THICKNESS_MIXED})
 
 # A band face must lie on the traced face to within this (pt).
 _FACE_TOL_PT = 0.6
@@ -35,6 +40,12 @@ _APERTURE_DEPTH_AGREEMENT = 0.1
 _PARALLEL_SIN = 0.05
 # A mitre point further than this multiple of the offset is discarded.
 _MITRE_LIMIT = 3.0
+# Room-clearance sampling: edge-end share skipped (corners), samples per edge,
+# minimum share of samples that must reach a room, trimmed spread allowed (m).
+_CLEARANCE_END_SKIP = 0.15
+_CLEARANCE_SAMPLES = 15
+_CLEARANCE_MIN_HIT = 0.5
+_CLEARANCE_MAX_SPREAD_M = 0.03
 
 Point = tuple[float, float]
 
@@ -259,8 +270,73 @@ def merged_thickness_authority(values: Sequence[str]) -> str:
         return THICKNESS_SOURCE_WALL_BAND if THICKNESS_SOURCE_WALL_BAND in vals else THICKNESS_SOURCE_APERTURE_SPAN
     if vals == {THICKNESS_PROVISIONAL_DEFAULT}:
         return THICKNESS_PROVISIONAL_DEFAULT
-    if vals & SOURCE_THICKNESS_AUTHORITIES and THICKNESS_PROVISIONAL_DEFAULT in vals:
+    if vals == {THICKNESS_ROOM_CLEARANCE}:
+        return THICKNESS_ROOM_CLEARANCE
+    if vals & SOURCE_THICKNESS_AUTHORITIES and vals & VR_ONLY_THICKNESS_AUTHORITIES:
         return THICKNESS_MIXED
     if THICKNESS_MIXED in vals:
         return THICKNESS_MIXED
+    if vals <= {THICKNESS_PROVISIONAL_DEFAULT, THICKNESS_ROOM_CLEARANCE}:
+        # No source piece: the conservative VR-only label.
+        return THICKNESS_PROVISIONAL_DEFAULT
     return sorted(vals)[0]
+
+
+def room_clearance_edge_thickness_pt(
+    p0: Point,
+    p1: Point,
+    inward: Point,
+    room_rings: Sequence[Sequence[Point]],
+    *,
+    min_pt: float,
+    max_pt: float,
+    m_per_pt: float,
+) -> float | None:
+    """Depth from the traced face to the adjacent room edge, or ``None``.
+
+    Rays are cast inward from ``_CLEARANCE_SAMPLES`` points along the edge,
+    skipping ``_CLEARANCE_END_SKIP`` at each end so corners never decide. A
+    ray's clearance is its distance to the first room boundary it meets within
+    ``max_pt``. Abstains when fewer than ``_CLEARANCE_MIN_HIT`` of the samples
+    reach a room (missing room, openings), when the middle of the hits spreads
+    more than ``_CLEARANCE_MAX_SPREAD_M`` (ambiguous room edge), or when the
+    median clearance falls outside ``[min_pt, max_pt]``. VR geometry only.
+    """
+    from shapely.geometry import LineString, Polygon
+    from shapely.ops import unary_union
+
+    length = math.dist(p0, p1)
+    if length <= 1e-9 or not room_rings or m_per_pt <= 0:
+        return None
+    polys = []
+    for ring in room_rings:
+        if len(ring) >= 3:
+            poly = Polygon(ring).buffer(0)
+            if not poly.is_empty:
+                polys.append(poly)
+    if not polys:
+        return None
+    boundary = unary_union(polys).boundary
+    ux, uy = (p1[0] - p0[0]) / length, (p1[1] - p0[1]) / length
+    hits: list[float] = []
+    for k in range(_CLEARANCE_SAMPLES):
+        t = _CLEARANCE_END_SKIP + (1.0 - 2.0 * _CLEARANCE_END_SKIP) * k / max(1, _CLEARANCE_SAMPLES - 1)
+        sx, sy = p0[0] + ux * length * t, p0[1] + uy * length * t
+        ray = LineString([(sx, sy), (sx + inward[0] * max_pt * 1.5, sy + inward[1] * max_pt * 1.5)])
+        cut = ray.intersection(boundary)
+        if cut.is_empty:
+            continue
+        pts = list(getattr(cut, "geoms", [cut]))
+        d = min(math.dist((sx, sy), (q.coords[0][0], q.coords[0][1])) for q in pts)
+        hits.append(d)
+    if len(hits) < _CLEARANCE_MIN_HIT * _CLEARANCE_SAMPLES:
+        return None
+    hits.sort()
+    trim = len(hits) // 5
+    core = hits[trim:len(hits) - trim] if len(hits) - 2 * trim >= 3 else hits
+    if (core[-1] - core[0]) * m_per_pt > _CLEARANCE_MAX_SPREAD_M:
+        return None
+    depth = core[len(core) // 2]
+    if not (min_pt <= depth <= max_pt):
+        return None
+    return depth

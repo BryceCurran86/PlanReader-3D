@@ -53,7 +53,9 @@ from pb_user_assisted_review_topology import BarrierRecorder
 from pb_vr_editor_workspace_review_export import export_workspace_review_scene
 from pb_vr_exterior_wall_inward_offset import (
     THICKNESS_PROVISIONAL_DEFAULT,
+    THICKNESS_ROOM_CLEARANCE,
     THICKNESS_SOURCE_WALL_BAND,
+    room_clearance_edge_thickness_pt,
     dark_fill_rect,
     inherit_aperture_span_thickness,
     merged_thickness_authority,
@@ -109,6 +111,8 @@ _DEFAULT_INTERNAL_THICKNESS_MM = 116
 _DEFAULT_EXTERNAL_THICKNESS_MM = 140
 _DEFAULT_PARTY_THICKNESS_MM = 190
 _MIN_ROOM_AREA_M2 = 0.40
+# VR-only exterior depth from room clearance is accepted only from this (m) up to the provisional default.
+_ROOM_CLEARANCE_MIN_M = 0.07
 _MAX_POLYGON_VERTICES = 128
 
 
@@ -2552,10 +2556,15 @@ def _exterior_wall_centrelines_m(
     trace: Mapping[str, Any],
     to_m: Any,
     m_per_pt: float,
+    room_rings_pt: Sequence[Sequence[tuple[float, float]]] = (),
 ) -> list[tuple[Any, Any, float, str]]:
     """One ``(start_m, end_m, thickness_m, thickness_authority)`` per traced edge ``i -> i+1``.
 
     The traced outer face is preserved; centrelines sit half a thickness inside it.
+    Source wall bands (and aperture spans between them) are never overridden. An
+    edge without source thickness may take a consistent clearance to the adjacent
+    traced room edge (``room_clearance_vr_only``, VR geometry only), else the
+    provisional default.
     """
     pts = [(float(p[0]), float(p[1])) for p in ext_pts]
     n_edges = len(pts) - 1
@@ -2589,6 +2598,24 @@ def _exterior_wall_centrelines_m(
         if t_pt is not None and auth is not None:
             thick_pt[i] = t_pt
             authority[i] = auth
+    if room_rings_pt:
+        min_clear_pt = _ROOM_CLEARANCE_MIN_M / m_per_pt
+        max_clear_pt = _DEFAULT_EXTERNAL_THICKNESS_MM / 1000.0 / m_per_pt
+        for i in range(len(ring)):
+            if thick_pt[i] is not None:
+                continue
+            a, b = ring[i], ring[(i + 1) % len(ring)]
+            if math.dist(a, b) < min_len_pt:
+                continue
+            normal = inward_normal(a, b, orientation)
+            if normal is None:
+                continue
+            c_pt = room_clearance_edge_thickness_pt(
+                a, b, normal, room_rings_pt, min_pt=min_clear_pt, max_pt=max_clear_pt, m_per_pt=m_per_pt
+            )
+            if c_pt is not None:
+                thick_pt[i] = c_pt
+                authority[i] = THICKNESS_ROOM_CLEARANCE
     default_pt = default_m / m_per_pt
     # Sub-wall jogs carry the thickness of the nearest preceding full edge.
     resolved = [t if t is not None else default_pt for t in thick_pt]
@@ -3225,7 +3252,18 @@ def _extract_source_plan_geometry_with_doc(
     #     inward by half the wall thickness (source band when authenticated,
     #     otherwise a provisional VR-only default).
     for i, (p0, p1, thick_m, thick_authority) in enumerate(
-        _exterior_wall_centrelines_m(ext_pts, drawings, trace, _to_m, m_per_pt)
+        _exterior_wall_centrelines_m(
+            ext_pts,
+            drawings,
+            trace,
+            _to_m,
+            m_per_pt,
+            room_rings_pt=[
+                [(float(x), float(y)) for x, y in r.polygon_pdf_pts]
+                for r in ring_result.rings
+                if float(r.area_pt2) * (m_per_pt ** 2) >= _MIN_ROOM_AREA_M2
+            ],
+        )
     ):
         if p0 is None or math.hypot(p1[0] - p0[0], p1[1] - p0[1]) < _MIN_WALL_LENGTH_M:
             continue
