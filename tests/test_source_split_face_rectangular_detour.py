@@ -191,3 +191,25 @@ def test_orthogonal_corner_uses_dominant_direction():
     assert _orthogonal_corner((0, 0), (2, 0), (5, 3), (5, 20), snap_pt=2.5) == (5, 0)
     assert _orthogonal_corner((0, 0), (0, 2), (3, 5), (20, 5), snap_pt=2.5) == (0, 5)
     assert _orthogonal_corner((0, 0), (1, 1), (5, 3), (5, 20), snap_pt=2.5) is None
+
+
+def test_genuine_short_face_at_ring_start_is_not_dropped_as_a_closing_duplicate():
+    # A painted 2 pt face step (wall thickness change). On main the same ring returned 19996, 20098, 20196 or
+    # 20200 pt^2 depending only on the start vertex and direction: a real vertex within the 2.5 pt snap of the
+    # start was dropped as a "closing duplicate", sometimes then cutting the step as a corner stub.
+    ring = [(0.0, 0.0), (200.0, 0.0), (200.0, 100.0), (-2.0, 100.0), (-2.0, 2.0), (0.0, 2.0)]
+    ink = tuple((*ring[i], *ring[(i + 1) % len(ring)]) for i in range(len(ring)))
+    assert _area(ring) == pytest.approx(20196.0)
+    for k in range(len(ring)):
+        for candidate in (ring[k:] + ring[:k], list(reversed(ring[k:] + ring[:k]))):
+            out = collapse_unsupported_rectangular_detours(candidate, ink)
+            assert _area(out.polygon_pdf_pts) == pytest.approx(20196.0)
+            assert out.collapsed_detour_count == 0
+
+
+@pytest.mark.parametrize("noise", [0.0, 1e-9, 5e-4])
+def test_repeated_closing_vertex_is_still_dropped(noise):
+    ring = [(0.0, 0.0), (200.0, 0.0), (200.0, 100.0), (0.0, 100.0), (noise, -noise)]
+    out = collapse_unsupported_rectangular_detours(ring, ((0, 0, 200, 0), (200, 0, 200, 100), (200, 100, 0, 100), (0, 100, 0, 0)))
+    assert out.original_vertex_count == 4
+    assert len(out.polygon_pdf_pts) == 4

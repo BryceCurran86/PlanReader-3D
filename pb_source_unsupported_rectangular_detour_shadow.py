@@ -41,6 +41,10 @@ class RectangularDetourCollapseReceipt:
         }
 
 
+# A closed ring may repeat its first vertex at the end; anything farther apart is a real edge.
+_CLOSING_DUPLICATE_PT = 1e-3
+
+
 def _dist(a: Point, b: Point) -> float:
     return math.hypot(b[0] - a[0], b[1] - a[1])
 
@@ -314,7 +318,10 @@ def collapse_unsupported_rectangular_detours(
     Does not invent walls; does not authorize measurement.
     """
     pts = [(float(x), float(y)) for x, y in vertices]
-    if len(pts) > 1 and _dist(pts[0], pts[-1]) <= snap_tolerance_pt:
+    # Only a repeated closing vertex (float noise) is dropped. A genuine short
+    # face within the snap of the ring start used to be dropped too, so the
+    # result depended on which vertex the caller's ring started at.
+    if len(pts) > 1 and _dist(pts[0], pts[-1]) <= _CLOSING_DUPLICATE_PT:
         pts = pts[:-1]
     original = len(pts)
     if original < 4:
