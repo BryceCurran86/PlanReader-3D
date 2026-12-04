@@ -220,6 +220,8 @@ class SourceRoomPolygon:
     wall_path_ids: tuple[int, ...] = ()
     closure_ids: tuple[str, ...] = ()
     interior_holes_m: tuple[tuple[tuple[float, float], ...], ...] = ()
+    # Area of the traced ring before polygon simplification; ``area_m2`` is the exported polygon's own area.
+    traced_area_m2: float | None = None
 
 
 @dataclass(frozen=True)
@@ -389,6 +391,12 @@ class ExtractedSourcePlanGeometry:
             "room_count": len(self.rooms),
             "internal_room_count": len(internal_rooms),
             "internal_room_area_m2": round(raw_internal_sum, 3),
+            # Exported-polygon area vs. traced-ring area, so a change of area definition stays visible.
+            "internal_room_traced_area_m2": (
+                round(sum(r.traced_area_m2 for r in internal_rooms), 3)
+                if internal_rooms and all(r.traced_area_m2 is not None for r in internal_rooms)
+                else None
+            ),
             "internal_room_outer_area_m2": round(outer_area_sum, 3),
             "internal_room_holes_area_m2": round(holes_area_sum, 3),
             "internal_room_polygon_area_m2": round(poly_area_sum, 3),
@@ -1408,6 +1416,7 @@ def _extract_walls_openings_rooms_from_masks(
                 room_id=f"room-{len(rooms) + 1:03d}",
                 polygon_m=outer_pts,
                 area_m2=round(canonical_area_m2, 4),
+                traced_area_m2=round(area_m2, 4),
                 bbox_m=bbox_m,
                 triangles_m=tris,
                 label=" ".join(hits[:5]),
@@ -1524,6 +1533,7 @@ def _classify_uncovered_courtyards_from_roof_plan(
                         wall_path_ids=r.wall_path_ids,
                         closure_ids=r.closure_ids,
                         interior_holes_m=r.interior_holes_m,
+                        traced_area_m2=r.traced_area_m2,
                     )
                 )
                 continue
@@ -1900,8 +1910,7 @@ def classify_pdf_sheets(
             has_fp_title = bool(_FLOOR_PLAN_TITLE_RE.search(text)) and not bool(
                 _NON_FLOOR_PLAN_TITLE_RE.search(text)
             )
-            storey_match = _STOREY_TITLE_RE.search(text)
-            storey_lbl = re.sub(r"\s+", " ", storey_match.group(1).upper()).strip() if storey_match else ""
+            storey_lbl = _page_storey_label(text)
 
             if re.search(r"\b(?:REFLECTED\s+CEILING|RCP)\b", upper_text):
                 kind = "rcp"
@@ -1984,16 +1993,20 @@ def discover_all_floor_plan_pages(
             drawings = page.get_drawings()
             drawing_count = sum(len(d.get("items") or ()) for d in drawings)
             has_raster = len(page.get_images()) > 0
-            if (room_hits >= 3 or has_fp_title) and not is_non_fp and (drawing_count >= 20 or has_raster):
+            # Same qualification as the primary rule: a floor plan that merely cross-references a
+            # slab/electrical plan in its notes is still a floor plan.
+            if (room_hits >= 3 or has_fp_title) and (drawing_count >= 20 or has_raster):
                 score = (
                     room_hits * 10.0
                     + (35.0 if has_fp_title else 0.0)
                     + (20.0 if has_plan_scale else 0.0)
                     + min(drawing_count, 20000) / 1000.0
                 )
-                sm = _STOREY_TITLE_RE.search(text)
-                lbl = re.sub(r"\s+", " ", sm.group(1).upper()).strip() if sm else f"LEVEL {len(native_candidates) + 1}"
-                native_candidates.append((score, i, lbl))
+                # A further storey needs its own short plan title line (e.g. "FIRST FLOOR PLAN").
+                # Room words, numbered notes ("REFER TO FLOOR PLAN"), schedules' group headings and
+                # title-block addresses ("LEVEL 1, 12 SOME RD") never create a level.
+                explicit, lbl = _page_storey_title(text)
+                native_candidates.append((score, i, lbl, explicit))
                 continue
 
             assessment = detect_outlined_text_drawing_body(page, page_index=i)
@@ -2004,20 +2017,18 @@ def discover_all_floor_plan_pages(
 
         if native_candidates:
             max_s = max(c[0] for c in native_candidates)
-            # Retain strong architectural floor-plan pages (>= 55% of best score) in page order,
-            # keeping the highest-scoring page per distinct storey label.
-            selected_native: list[tuple[int, str, float]] = []
-            seen_labels: dict[str, tuple[int, float]] = {}
-            for score, p_idx, lbl in sorted(native_candidates, key=lambda c: (-c[0], c[1])):
-                if score < max(45.0, 0.55 * max_s):
+            # The primary level is always the unchanged single-storey choice (highest score).
+            best = max(native_candidates, key=lambda c: (c[0], -c[1]))
+            selected_native: list[tuple[int, str, float]] = [(best[1], best[2] or "FLOOR PLAN", best[0])]
+            seen_labels: set[str] = {best[2]} if best[2] else set()
+            # Further storeys: strong (>= 55% of best), explicitly titled, one page per distinct label.
+            for score, p_idx, lbl, explicit in sorted(native_candidates, key=lambda c: (-c[0], c[1])):
+                if p_idx == best[1] or not explicit or not lbl or score < max(45.0, 0.55 * max_s):
                     continue
                 if lbl in seen_labels:
                     continue
-                seen_labels[lbl] = (p_idx, score)
+                seen_labels.add(lbl)
                 selected_native.append((p_idx, lbl, score))
-            if not selected_native:
-                best = max(native_candidates, key=lambda c: (c[0], -c[1]))
-                selected_native = [(best[1], best[2], best[0])]
             selected_native.sort(key=lambda item: item[0])
             return tuple(
                 DiscoveredFloorPlanPage(
@@ -2061,6 +2072,90 @@ def discover_all_floor_plan_pages(
     raise ValueError("source_plan_no_floor_plan_page_discovered")
 
 
+def _primary_floor_plan_page_index(
+    pdf_path: str | Path,
+    *,
+    doc: fitz.Document | None = None,
+    page_texts: Mapping[int, str] | None = None,
+) -> int:
+    """Primary floor-plan page: the unchanged single-storey selection rule (highest-scoring native sheet,
+    else the earliest top-tier outlined-text sheet). Kept identical so single-level imports do not move.
+
+    Auto-select the primary architectural floor-plan page (zero hardcoded page numbers).
+
+    Pass 1 scores pages with native embedded room labels / floor-plan titles.
+    Pass 2 (only when Pass 1 finds no native-text floor plan) scores
+    outlined-text CAD sheets (detected via ``detect_outlined_text_drawing_body``)
+    by orthogonal dark-filled architectural wall-band geometry.
+    """
+    best_idx = -1
+    best_score = -1.0
+    outlined_candidates: list[tuple[float, int]] = []
+    from pb_source_vector_outlined_text_ocr_shadow import (
+        detect_outlined_text_drawing_body,
+    )
+
+    own_doc = doc is None
+    active_doc = fitz.open(pdf_path) if own_doc else doc
+    try:
+        for i, page in enumerate(active_doc):
+            text = page_texts[i] if (page_texts is not None and i in page_texts) else page.get_text("text")
+            upper_words = set(re.findall(r"[A-Z]+", text.upper()))
+            room_hits = len(upper_words & _FLOOR_PLAN_ROOM_TOKENS)
+            has_fp_title = bool(_FLOOR_PLAN_TITLE_RE.search(text)) and not bool(
+                _NON_FLOOR_PLAN_TITLE_RE.search(text)
+            )
+            scales = [float(m) for m in _SCALE_RATIO_RE.findall(text)]
+            has_plan_scale = any(50.0 <= s <= 125.0 for s in scales)
+            drawings = page.get_drawings()
+            drawing_count = sum(len(d.get("items") or ()) for d in drawings)
+            has_raster = len(page.get_images()) > 0
+            if (room_hits >= 3 or has_fp_title) and (drawing_count >= 20 or has_raster):
+                score = (
+                    room_hits * 10.0
+                    + (35.0 if has_fp_title else 0.0)
+                    + (20.0 if has_plan_scale else 0.0)
+                    + min(drawing_count, 20000) / 1000.0
+                )
+                if score > best_score:
+                    best_score = score
+                    best_idx = i
+                continue
+
+            # Track outlined-text CAD candidates in case the entire PDF has outlined text.
+            assessment = detect_outlined_text_drawing_body(page, page_index=i)
+            if assessment.outlined_text_suspected:
+                import cv2
+                import numpy as np
+
+                pix = page.get_pixmap(dpi=72, colorspace=fitz.csGRAY)
+                img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+                body = img[: int(pix.height * 0.82), : int(pix.width * 0.88)]
+                dark = (body < 90).astype(np.uint8) * 255
+                h_mask = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (18, 2)))
+                v_mask = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (2, 18)))
+                thick_h = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (18, 14)))
+                thick_v = cv2.morphologyEx(dark, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (14, 18)))
+                hp = int(np.count_nonzero(cv2.subtract(h_mask, thick_h)))
+                vp = int(np.count_nonzero(cv2.subtract(v_mask, thick_v)))
+                if hp >= 400 and vp >= 400:
+                    balance = min(hp, vp) / max(1.0, float(max(hp, vp)))
+                    geom_score = (hp + vp) * balance
+                    outlined_candidates.append((geom_score, i))
+    finally:
+        if own_doc:
+            active_doc.close()
+    if best_idx >= 0:
+        return best_idx
+    if outlined_candidates:
+        max_score = max(s for s, _ in outlined_candidates)
+        # Among top-tier architectural floor plans (e.g. Ground vs First vs Electrical
+        # sharing the same structural wall layout), prefer the earliest sheet (Ground Floor).
+        top_tier = [idx for s, idx in outlined_candidates if s >= 0.65 * max_score]
+        return min(top_tier)
+    raise ValueError("source_plan_no_floor_plan_page_discovered")
+
+
 def discover_floor_plan_page_index(
     pdf_path: str | Path,
     *,
@@ -2068,8 +2163,46 @@ def discover_floor_plan_page_index(
     page_texts: Mapping[int, str] | None = None,
 ) -> int:
     """Auto-select the primary architectural floor-plan page (zero hardcoded page numbers)."""
-    pages = discover_all_floor_plan_pages(pdf_path, doc=doc, page_texts=page_texts)
-    return pages[0].page_index
+    return _primary_floor_plan_page_index(pdf_path, doc=doc, page_texts=page_texts)
+
+
+_TITLE_LINE_MAX_CHARS = 48
+_NUMBERED_NOTE_RE = re.compile(r"^\s*(?:\d+|[A-Z])[.)]\s")
+# Services/discipline overlays reuse the architectural outline but are not building levels.
+_DISCIPLINE_TITLE_RE = re.compile(
+    r"\b(?:ELECTRICAL|LIGHTING|POWER|DATA|COMMUNICATIONS|MECHANICAL|HYDRAULIC|PLUMBING|DRAINAGE|"
+    r"FIRE|SLAB|FOOTING|STRUCTURAL|FRAMING|BRACING|SETOUT|SET-OUT|DEMOLITION|FURNITURE|LANDSCAPE)\b",
+    re.IGNORECASE,
+)
+
+
+def _plan_title_lines(text: str) -> list[str]:
+    """Short drawing-title lines that name a plan; never numbered notes, addresses or long prose."""
+    out: list[str] = []
+    for raw in text.splitlines():
+        line = re.sub(r"\s+", " ", raw).strip()
+        if not line or len(line) > _TITLE_LINE_MAX_CHARS or _NUMBERED_NOTE_RE.match(line) or "," in line:
+            continue
+        if (
+            re.search(r"\bPLAN\b", line, re.IGNORECASE)
+            and not _NON_FLOOR_PLAN_TITLE_RE.search(line)
+            and not _DISCIPLINE_TITLE_RE.search(line)
+        ):
+            out.append(line)
+    return out
+
+
+def _page_storey_title(text: str) -> tuple[bool, str]:
+    """``(has_floor_plan_title_line, storey_label)`` from drawing-title lines only."""
+    for line in _plan_title_lines(text):
+        sm = _STOREY_TITLE_RE.search(line)
+        if sm:
+            return True, re.sub(r"\s+", " ", sm.group(1).upper()).strip()
+    return False, ""
+
+
+def _page_storey_label(text: str) -> str:
+    return _page_storey_title(text)[1]
 
 
 def _detect_stair_void_zones(
@@ -2466,10 +2599,9 @@ def _extract_source_plan_geometry_with_doc(
         else {idx: p.get_text("text") for idx, p in enumerate(doc)}
     )
     if page_index is None:
-        discovered = discover_all_floor_plan_pages(path, doc=doc, page_texts=page_texts)
-        resolved_page_index = discovered[0].page_index
+        resolved_page_index = _primary_floor_plan_page_index(path, doc=doc, page_texts=page_texts)
         if not storey_label:
-            storey_label = discovered[0].storey_label
+            storey_label = _page_storey_label(page_texts.get(resolved_page_index, ""))
     else:
         resolved_page_index = int(page_index)
     vertical = (
@@ -3100,6 +3232,7 @@ def _extract_source_plan_geometry_with_doc(
                 room_id=f"room-{r_idx:03d}",
                 polygon_m=poly_m,
                 area_m2=round(canonical_area_m2, 4),
+                traced_area_m2=round(area_m2, 4),
                 bbox_m=bbox_m,
                 triangles_m=tris,
                 label=" ".join(inside_words[:5]),
@@ -3872,7 +4005,9 @@ def build_building_editable_vr_design_copy(
         for sl in lvl_design["slabs"]:
             sl_copy = dict(sl)
             sl_copy["id"] = f"{storey.level_id}-{sl['id']}"
-            sl_copy["topM"] = round(elev_m, 4)
+            # Walls, ceilings and slabs of a level share that level's own floor datum (the editor
+            # draws each level from its own floor). The stacked elevation is carried as level
+            # metadata only, so an upper slab never floats above its own walls.
             all_slabs.append(sl_copy)
         na = lvl_design["nominalAssumptions"]
         per_level_hosting[storey.level_id] = na["openingHostingSummary"]
@@ -3883,6 +4018,8 @@ def build_building_editable_vr_design_copy(
                 "storeyLabel": storey.storey_label,
                 "pageIndex": storey.page_index,
                 "elevationM": round(elev_m, 4),
+                # Stacked from nominal wall height + an assumed inter-storey floor depth; not source evidence.
+                "elevationAuthority": "ground_datum" if s_idx == 0 else "provisional_nominal_stack",
                 "wallHeightM": na["wallHeightM"],
                 "ceilingHeightM": na["ceilingHeightM"],
                 "scaleRatio": storey.scale_ratio,
@@ -3900,4 +4037,6 @@ def build_building_editable_vr_design_copy(
     out["nominalAssumptions"] = dict(base_design["nominalAssumptions"])
     out["nominalAssumptions"]["storeyCount"] = len(building.storeys)
     out["nominalAssumptions"]["openingHostingByLevel"] = per_level_hosting
+    out["nominalAssumptions"]["interStoreyFloorThicknessM"] = float(inter_storey_floor_thickness_m)
+    out["nominalAssumptions"]["interStoreyFloorThicknessAuthority"] = "provisional_nominal_assumption"
     return out
