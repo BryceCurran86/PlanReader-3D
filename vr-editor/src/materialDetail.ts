@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import {photoTexture} from "./architecturalAssets.ts";
+import {plankAtlasPixels} from "./plankAtlas.ts";
 export type DetailPattern="plaster"|"plank"|"grain"|"tile"|"woven"|"fleck"|"stone"|"roof"|"roof-tile"|"concrete";
 const SIZE=256;
 const noise=(x:number,y:number)=>((Math.imul(x+197,374761393)^Math.imul(y+123,668265263))>>>0)%1021/1020;
@@ -51,8 +52,8 @@ export function detailPixels(pattern:DetailPattern,size=SIZE){
  }
  return {albedo,relief};
 }
-function texture(bytes:Uint8Array,colorSpace:THREE.ColorSpace){
- const t=new THREE.DataTexture(bytes,SIZE,SIZE);t.colorSpace=colorSpace;
+function texture(bytes:Uint8Array,colorSpace:THREE.ColorSpace,size=SIZE){
+ const t=new THREE.DataTexture(bytes,size,size);t.colorSpace=colorSpace;
  t.wrapS=t.wrapT=THREE.RepeatWrapping;t.magFilter=THREE.LinearFilter;
  t.minFilter=THREE.LinearMipmapLinearFilter;t.generateMipmaps=true;t.anisotropy=8;t.needsUpdate=true;return t;
 }
@@ -79,6 +80,15 @@ export function materialDetailMaps(pattern:DetailPattern):DetailMaps{
  const p=detailPixels(pattern),m=microSurfaceFromRelief(pattern,SIZE,p.relief);
  return {map:texture(p.albedo,THREE.SRGBColorSpace),bumpMap:texture(p.relief,THREE.NoColorSpace),
   normalMap:texture(m.normal,THREE.NoColorSpace),roughnessMap:texture(m.roughness,THREE.NoColorSpace)};
+}
+/** Fallback retains the very same board dimensions and stagger as photo atlases. */
+export function plankDetailMaps():DetailMaps{
+ const p=detailPixels("grain"),m=microSurfaceFromRelief("grain",SIZE,p.relief);
+ const size=512;
+ return {map:texture(plankAtlasPixels(p.albedo,SIZE,SIZE,"colour",size),THREE.SRGBColorSpace,size),
+ bumpMap:texture(plankAtlasPixels(p.relief,SIZE,SIZE,"relief",size),THREE.NoColorSpace,size),
+ normalMap:texture(plankAtlasPixels(m.normal,SIZE,SIZE,"normal",size),THREE.NoColorSpace,size),
+ roughnessMap:texture(plankAtlasPixels(m.roughness,SIZE,SIZE,"roughness",size),THREE.NoColorSpace,size)};
 }
 export function createMaterialDetailLibrary(){
  const cache=new Map<DetailPattern,DetailMaps>();
