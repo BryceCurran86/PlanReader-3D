@@ -1,3 +1,4 @@
+import {ceilingFeatureVertices,featureBounds,ceilingProfileOffset} from "./ceilingFeatures.ts";
 import * as THREE from "three";
 import type {WallVisual,CeilingDraft} from "./buildPlacement.ts";
 import {planLength,openingFits} from "./buildPlacement.ts";
@@ -61,6 +62,34 @@ export function nominalCeilingFraming(ceiling:Pick<CeilingDraft,"start"|"end"|"h
   members.push({a:alongX?[x0,h+.07,z0+offset]:[x0+offset,h+.07,z0],b:alongX?[x1,h+.07,z0+offset]:[x0+offset,h+.07,z1],width:.045,depth:.14});
  }
  return memberMesh(members,0xc99c65,"ceiling-frame");
+}
+/** Visual-only battens and step-edge rails/studs follow the actual
+ * ceiling geometry. No member spans an aperture or unsupported recess. */
+export function featureCeilingMembers(ceiling:CeilingDraft,cutVertices?:Point[]){
+ const vertices=cutVertices??ceilingFeatureVertices(ceiling);
+ const dx=Math.abs(ceiling.end[0]-ceiling.start[0]),dz=Math.abs(ceiling.end[1]-ceiling.start[1]);
+ const members=clippedSurfaceMembers(vertices,dx<=dz?[1,0]:[0,1],.6,.07);
+ for(const f of ceiling.features??[]){
+  const [x0,z0,x1,z1]=featureBounds(ceiling,f),corners:[[number,number],[number,number],[number,number],[number,number]]=[[x0,z0],[x1,z0],[x1,z1],[x0,z1]];
+  const edges=[f.v0>1e-7,f.u1<1-1e-7,f.v1<1-1e-7,f.u0>1e-7];
+  for(let i=0;i<4;i++){
+   if(!ceiling.polygon&&!edges[i])continue;
+   const p=corners[i],q=corners[(i+1)%4],len=Math.hypot(q[0]-p[0],q[1]-p[1]),n=Math.ceil(len/.6);
+   const axis=ceiling.profile?.axis==="x"?0:1,ridge=(ceiling.start[axis]+ceiling.end[axis])/2;
+   const fractions=Array.from({length:n+1},(_,j)=>j/n);
+   if(ceiling.profile?.kind==="vaulted"&&(p[axis]-ridge)*(q[axis]-ridge)<0)fractions.push((ridge-p[axis])/(q[axis]-p[axis]));
+   const unique=[...new Set(fractions)].sort((a,b)=>a-b);
+   const at=(t:number,offset:number):Point=>{const x=p[0]+(q[0]-p[0])*t,z=p[1]+(q[1]-p[1])*t;return [x,ceiling.heightM+ceilingProfileOffset(ceiling,x,z)+offset,z];};
+   for(let j=0;j<unique.length;j++){
+    const t=unique[j];members.push({a:at(t,0),b:at(t,f.offsetM),width:.045,depth:.07});
+    if(j+1<unique.length)for(const offset of [0,f.offsetM])members.push({a:at(t,offset),b:at(unique[j+1],offset),width:.045,depth:.07});
+   }
+  }
+ }
+ return members;
+}
+export function nominalFeatureCeilingFraming(ceiling:CeilingDraft,cutVertices?:Point[]){
+ return memberMesh(featureCeilingMembers(ceiling,cutVertices),0xc99c65,"ceiling-frame");
 }
 /** Nominal parallel members clipped to explicit draft surface triangles.
  * Vertical roof closures are excluded. Never bridge a recess or imply a designed truss. */

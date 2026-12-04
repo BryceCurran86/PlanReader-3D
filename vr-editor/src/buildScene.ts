@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import {ceilingFeatureVertices,validCeilingFeatures} from "./ceilingFeatures.ts";
+import {ceilingFeatureVertices,validCeilingFeatures,featureLedSegments,ceilingProfileOffset} from "./ceilingFeatures.ts";
 import {
   activeStart, aimOpening, buildGuide, MAX_DRAFT_WALLS, nearWall,
   openingFits, planLength, projectOnWall, snappedPoint, snapDraftWallPoint, validWallLength,
@@ -17,7 +17,7 @@ import type {WallTextureLibrary} from "./wallTextures.ts";
 import {menuButtonAt} from "./toolWheelInput.ts";
 import {nominalFrameLayout} from "./constructionDetailLayout.ts";
 import {makeLiningVisual} from "./constructionLiningVisual.ts";
-import {nominalWallConnections,nominalCeilingFraming,nominalCutCeilingFraming} from "./constructionFrameVisual.ts";
+import {nominalWallConnections,nominalCeilingFraming,nominalCutCeilingFraming,nominalFeatureCeilingFraming} from "./constructionFrameVisual.ts";
 import {fineTrimMesh} from "./fineConstructionTrim.ts";
 import type {WallCornerJoins} from "./wallCornerJoin.ts";
 import {MENU_ATLAS_SIZE,menuAtlasScale} from "./menuAtlas.ts";
@@ -276,6 +276,7 @@ type Aim = { hit: BuildHit | null; dimensionPosition?: THREE.Vector3; marker?: P
 
 function ceilingEditOutline(c:CeilingDraft){
  const line=c.polygon?.map(p=>new THREE.Vector3(p[0],c.heightM,p[1]))??rectangle(c.start,c.end,c.heightM);
+ if(c.profile)for(const p of line)p.y+=ceilingProfileOffset(c,p.x,p.z);
  return [...line,line[0]];
 }
 function editDimensionPosition(line:THREE.Vector3[]){
@@ -291,13 +292,29 @@ function rectangle(start: PlanPoint, end: PlanPoint, height: number) {
 export function displayCeilingDraft(draft: CeilingDraft,cutVertices?:[number,number,number][],cutFixtures?:NonNullable<import('./connectedDraftShell.ts').DraftShell['skylights']>['fixtures']) {
   const corners = draft.polygon?.map(p=>new THREE.Vector3(p[0],draft.heightM,p[1]))??rectangle(draft.start, draft.end, draft.heightM);
   const triangles=THREE.ShapeUtils.triangulateShape(corners.map(p=>new THREE.Vector2(p.x,p.z)),[]);
-  const geometry = new THREE.BufferGeometry().setFromPoints(cutVertices?cutVertices.map(v=>new THREE.Vector3(...v)):draft.features?.length?ceilingFeatureVertices(draft).map(v=>new THREE.Vector3(...v)):triangles.flatMap(t=>t.map(i=>corners[i])));
+  const ranges:import("./ceilingFeatures.ts").FeatureMeshRange[]=[];
+  const geometry = new THREE.BufferGeometry().setFromPoints(cutVertices?cutVertices.map(v=>new THREE.Vector3(...v)):(draft.profile||draft.features?.length)?ceilingFeatureVertices(draft,ranges).map(v=>new THREE.Vector3(...v)):triangles.flatMap(t=>t.map(i=>corners[i])));
   geometry.computeVertexNormals();
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0xf5f2eb,
-    side: THREE.DoubleSide, roughness: 0.88 }));
+  const base=new THREE.MeshStandardMaterial({color:0xf5f2eb,side:THREE.DoubleSide,roughness:.88});
+  const materials=[base];
+  if(ranges.some(r=>r.feature.finish&&r.feature.finish!=="plaster")){
+   geometry.addGroup(0,ranges[0].start,0);
+   for(const r of ranges){
+    const finish=r.feature.finish;
+    if(!finish||finish==="plaster"){geometry.addGroup(r.start,r.count,0);continue;}
+    const mat=new THREE.MeshStandardMaterial({color:finish==="timber"?0xa2784f:finish==="dark"?0x383b42:0xffffff,side:THREE.DoubleSide,roughness:finish==="timber"?.72:.88});
+    geometry.addGroup(r.start,r.count,materials.length);materials.push(mat);
+   }
+  }
+  const mesh=new THREE.Mesh(geometry,materials.length>1?materials:base);
+  for(const segment of featureLedSegments(draft)){
+   const a=new THREE.Vector3(...segment.from),b=new THREE.Vector3(...segment.to),direction=b.clone().sub(a);
+   const strip=new THREE.Mesh(new THREE.BoxGeometry(direction.length(),.016,.016),new THREE.MeshStandardMaterial({color:0xfff2da,emissive:0xffd49b,emissiveIntensity:3}));
+   strip.position.copy(a).lerp(b,.5);strip.quaternion.setFromUnitVectors(new THREE.Vector3(1,0,0),direction.normalize());strip.name="Ceiling feature LED";strip.userData.ceilingFeatureLed=true;mesh.add(strip);
+  }
   const left=Math.min(draft.start[0],draft.end[0]),front=Math.min(draft.start[1],draft.end[1]);
   const lining=makeLiningVisual(Math.abs(draft.end[0]-draft.start[0]),Math.abs(draft.end[1]-draft.start[1]),[],(x,y,offset)=>new THREE.Vector3(left+x,draft.heightM-offset,front+y),"standard",draft.polygon?triangles.map(t=>t.map(i=>[corners[i].x-left,corners[i].z-front] as [number,number]) as [[number,number],[number,number],[number,number]]):undefined);
-  if(cutVertices||draft.features?.length){if(lining){lining.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}if(cutVertices){const framing=nominalCutCeilingFraming(cutVertices,cutFixtures??[],draft.proposalId);if(framing)mesh.add(framing);}}
+  if(cutVertices||draft.profile||draft.features?.length){if(lining){lining.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}const framing=cutVertices?nominalCutCeilingFraming(cutVertices,cutFixtures??[],draft.proposalId):nominalFeatureCeilingFraming(draft);if(framing)mesh.add(framing);}
   else{if(lining)mesh.add(lining);const framing=nominalCeilingFraming(draft);if(framing)mesh.add(framing);}
   return mesh;
 }
@@ -319,6 +336,15 @@ function ceilingHost(ceilings: CeilingDraft[], ray: THREE.Ray, levelId: string) 
   let closest: { ceiling: CeilingDraft; hit: THREE.Vector3; distance: number } | null = null;
   for (const ceiling of ceilings) {
     if (ceiling.levelId !== levelId) continue;
+    if(ceiling.profile||ceiling.features?.length||ceiling.polygon){
+      const verts=ceilingFeatureVertices(ceiling);
+      for(let i=0;i<verts.length;i+=3){
+       const hit=ray.intersectTriangle(new THREE.Vector3(...verts[i]),new THREE.Vector3(...verts[i+1]),new THREE.Vector3(...verts[i+2]),false,new THREE.Vector3());
+       if(!hit)continue;const distance=ray.origin.distanceToSquared(hit);
+       if(!closest||distance<closest.distance)closest={ceiling,hit,distance};
+      }
+      continue;
+    }
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -ceiling.heightM);
     const hit = ray.intersectPlane(plane, new THREE.Vector3());
     if (!hit) continue;
@@ -435,7 +461,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
     const heightM=Math.round((gesture.previous.heightM+heightDelta*(gesture.heightDirection??1))*100)/100;
     if(Math.abs(heightM-gesture.previous.heightM)<.009)return null;
     const next={...gesture.previous,heightM};
-    const valid=heightM>=.1&&heightM<=20&&(gesture.kind==="wall"?validEditedWall({...gesture.previous,heightM}):validCeiling(next.start,next.end));
+    const valid=heightM>=.1&&heightM<=20&&(gesture.kind==="wall"?validEditedWall({...gesture.previous,heightM}):validCeiling(next.start,next.end)&&validCeilingFeatures(next));
     const action:BuildAction=gesture.kind==="wall"?{kind:"adjust",previous:gesture.previous,wall:{...gesture.previous,heightM}}:{kind:"adjust-ceiling",previous:gesture.previous,ceiling:{...gesture.previous,heightM}};
     const line=gesture.kind==="wall"?[new THREE.Vector3(next.start[0],heightM,next.start[1]),new THREE.Vector3(next.end[0],heightM,next.end[1])]:ceilingEditOutline(next);
     return {action:valid?action:null,aim:{hit:null,valid,line,dimensionPosition:editDimensionPosition(line),hint:valid?"Height · "+Math.round(heightM*1000)+" mm":"Height or hosted opening is invalid."} as Aim};
