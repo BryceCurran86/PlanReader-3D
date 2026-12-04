@@ -11,7 +11,7 @@ test("edge resize commits size and centre atomically, preserves floor, rejects s
  const draft={...emptyItemDraft(scope),items:[entry]};
  const result=resizeLocalFixtureEdge(draft,scope,entry,"WIDTH",false,.2,walls);
  assert.notEqual(result.draft,draft,result.reason);
- const next=result.draft.items[0];assert.equal(next.fixtureSize.widthM,item.visual.widthM+.2);
+ const next=result.draft.items[0];assert.ok(Math.abs(next.fixtureSize.widthM-item.visual.widthM-.2)<1e-9);
  assert.ok(Math.abs(next.point[0]-5.1)<1e-8);assert.equal(next.point[1],entry.point[1]);assert.equal(next.hostId,entry.hostId);
  assert.equal(result.draft.history.length,1);assert.deepEqual(undoItem(result.draft).items,draft.items);
  assert.deepEqual(redoItem(undoItem(result.draft)).items,result.draft.items);
