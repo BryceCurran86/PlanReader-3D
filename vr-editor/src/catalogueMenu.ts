@@ -41,6 +41,7 @@ type BrowseAction = { kind: "toggle" } | { kind: "groups" } | { kind: "category"
   | { kind: "choose-group"; index: number };
 export type CabinetPage="home"|"dimensions"|"movement"|"fronts"|"finishes";
 export type MenuAction =
+  | {area:"skylight";action:"install-fixed"|"install-operable"|"toggle"|"remove"|"adjust";field?:"xM"|"zM"|"widthM"|"depthM";delta?:number}
   | {area:"cabinet-page";page:CabinetPage}
   | {area:"opening-component";resize?:{field:"widthM"|"heightM";deltaMm:number};operation?:"open"|"close";frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted";hardware?:DoorHardwareFinish}
   | {area:"roof-edit";postMove?:number;roof?:ShellSettings["roof"];pitch?:number;field?:RoofDimension;delta?:number;material?:RoofMaterial;color?:number}
@@ -186,6 +187,18 @@ export function buildMenuLayout(
       add("Close",24,330,900,64,{area:"finish",action:"close"});
       return {buttons,title:label,width:936,height:430,note:"Edit this opening component independently."};
     }
+    const skyId=c.component?.id.startsWith("draft-component:skylight:")?c.component.id.slice("draft-component:skylight:".length):null;
+    const sky=quest.shellSettings?.roofOptions?.skylights?.find(s=>s.id===skyId);
+    if(sky){
+      let y=88;
+      for(const [field,label] of [["xM","X position"],["zM","Z position"],["widthM","Width"],["depthM","Depth"]] as const){
+       add(label+" −100 mm ("+Math.round(sky[field]*1000)+")",24,y,440,64,{area:"skylight",action:"adjust",field,delta:-.1});
+       add(label+" +100 mm",484,y,440,64,{area:"skylight",action:"adjust",field,delta:.1});y+=74;
+      }
+      if(sky.operable){add((sky.openDeg??0)>0?"Close skylight":"Open skylight",24,y,440,64,{area:"skylight",action:"toggle"});y+=74;}
+      add("Remove skylight",24,y,440,64,{area:"skylight",action:"remove"});add("Close toolbox",484,y,440,64,{area:"finish",action:"close"});
+      return {buttons,title:"SKYLIGHT",width:936,height:y+100,note:"Validated position and size adjustments · 100 mm increments."};
+    }
     const part=c.component&&roofPartOptions(c.component.id),settings=quest.shellSettings;
     if(part&&settings){
       const options=settings.roofOptions??DEFAULT_ROOF_OPTIONS;
@@ -203,6 +216,7 @@ export function buildMenuLayout(
         add("Pitch +2.5°",484,y,440,64,{area:"roof-edit",pitch:2.5},{disabled:settings.roof!=="gable"||pitch>=60});y+=74;
         add("Flat roof",24,y,440,64,{area:"roof-edit",roof:"flat"},{active:settings.roof==="flat"});add("Pitched gable",484,y,440,64,{area:"roof-edit",roof:"gable"},{active:settings.roof==="gable"});y+=74;
       }
+      if(part==="roof"){add("Install fixed skylight",24,y,440,64,{area:"skylight",action:"install-fixed"});add("Install opening skylight",484,y,440,64,{area:"skylight",action:"install-operable"});y+=74;}
       if(part==="roof"||part==="skin"||part==="soffit")dimension("Overhang","overhangM",.05,1.2);
       if(part==="fascia")dimension("Fascia height","fasciaM",.075,.35);
       if(part==="gutter"){dimension("Gutter width","gutterWidthM",.075,.30);dimension("Gutter depth","gutterDepthM",.05,.25);}
