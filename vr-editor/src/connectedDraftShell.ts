@@ -10,7 +10,7 @@ export type ShellSettings={roof:"off"|"flat"|"gable";pitchDeg:number;slabMm:numb
 export const DEFAULT_SHELL:ShellSettings={roof:"off",pitchDeg:22.5,slabMm:100};
 type Vertex=[number,number,number];
 export type ShellSurface={kind:"floor"|"ceiling"|"roof";vertices:Vertex[]};
-export type DraftShell={skylights?:{roofVertices:Vertex[];ceilingVertices:Vertex[];fixtures:SkylightGeometry[];cutDrafts:Record<string,Vertex[]>};skylightBlocked?:boolean;surfaces:ShellSurface[];floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;heightM:number;levelId:string};
+export type DraftShell={skylights?:{roofVertices:Vertex[];ceilingVertices:Vertex[];fixtures:SkylightGeometry[];cutDrafts:Record<string,Vertex[]>;cutRanges:Record<string,import("./ceilingFeatures.ts").FeatureMeshRange[]>};skylightBlocked?:boolean;surfaces:ShellSurface[];floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;heightM:number;levelId:string};
 const EPS=1e-6;
 /** Clip each source plan triangle independently at the ridge. This preserves
  * concave outlines without filling recesses or inventing hips/valleys. */
