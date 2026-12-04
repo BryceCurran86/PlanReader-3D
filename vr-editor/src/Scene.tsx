@@ -465,7 +465,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let cachedMenu:ReturnType<typeof menuLayout>|null=null;
     let menuModelInputs:readonly unknown[]=[];
     let lastMenuLayoutTime=-Infinity;
-    const updateDraftSelection=(id:string|null)=>{if(selectedDraftId!==id)gripMode="all";selectedDraftId=id;lastExternalDraft=id;directSelection.current.onSelect(id);};
+    const updateDraftSelection=(id:string|null)=>{if(selectedDraftId!==id)gripMode=renderer.xr.isPresenting?"move":"all";selectedDraftId=id;lastExternalDraft=id;directSelection.current.onSelect(id);};
     let inspectedWall:string|null=null;
     let hoveredDraftId: string | null = null;
     let multiSelect=false;
@@ -578,7 +578,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let ghostMode=false,openDoors=new Set<string>();
     const topEditing=()=>!!elevatedReturn||(!renderer.xr.isPresenting&&visualSettings.current.cameraRequest.mode==="plan");
     const displaySurface=(stage:ConstructionStage,kind?:"floor"|"ceiling"|"roof")=>
-      editableSurfaceVisible(stage,kind,construction.current.layers,!!elevatedReturn,topEditing(),directSelection.current.kind==="ceilings");
+      editableSurfaceVisible(stage,kind,construction.current.layers,!!elevatedReturn,topEditing(),directSelection.current.kind==="ceilings"||gripMode==="rake"&&!!selectedDraftId);
     let openingTools = false;
     let openingIndex = 0;
     let numberPad: {field:NumericDraftField;digits:string}|null = null;
@@ -1785,7 +1785,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       gesture: DraftGesture | null; resize: ResizeDrag | null; object:ObjectDrag|null; target:ObjectTarget|null; context: PointerContext } | null = null;
     function syncInputSelection(){
       if(lastDeselect!==directSelection.current.reset){lastDeselect=directSelection.current.reset;deselectScene(false);}
-      if(lastExternalDraft!==directSelection.current.id){gripMode="all";lastExternalDraft=directSelection.current.id;selectedDraftId=lastExternalDraft;if(selectedDraftId)objectSelection=null;}
+      if(lastExternalDraft!==directSelection.current.id){gripMode=renderer.xr.isPresenting?"move":"all";lastExternalDraft=directSelection.current.id;selectedDraftId=lastExternalDraft;if(selectedDraftId)objectSelection=null;}
     }
     function selectedHandleShape():HandleShape|null{
       if(interaction.current.mode!=="inspect"||!selectedDraftId||toolsOpen||multiSelect||
@@ -2685,7 +2685,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       junctionLayer.visible=layerVisible(construction.current.layers,"framing",currentStage==="framing"||currentStage==="insulation");
       for(const child of junctionLayer.children)child.visible=junctionLayer.visible;
       const visibilityKey=[currentStage,construction.current.layers,interaction.current.visibleIds,
-        resize.current.projection,draftMap.current,topEditing(),directSelection.current.kind,lastAddedWall,construction.current.liningBoard,inspectedWall];
+        resize.current.projection,draftMap.current,topEditing(),directSelection.current.kind,gripMode,selectedDraftId,lastAddedWall,construction.current.liningBoard,inspectedWall];
       if(!visibilityKey.every((v,i)=>v===surfaceVisibilityKey[i])){
       surfaceVisibilityKey=visibilityKey;
       for (const obj of pickables) {
