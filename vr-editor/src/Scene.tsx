@@ -1,5 +1,5 @@
 import {installSkylights} from "./skylightGeometry";
-import {featureBounds,ceilingProfileOffset} from "./ceilingFeatures";
+import {featureBounds,ceilingProfileOffset,placeCeilingFeature,editCeilingFeatureFinish} from "./ceilingFeatures";
 import {serviceRouteStudy} from "./serviceRouteStudy";
 import type {ServiceConnection} from "./serviceRouteStudy";
 import {chooseVisibleObject} from "./objectPickPriority";
@@ -632,6 +632,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         verifiedAnchors: cachedAnchors};
     }
     function menuLayout(hint: string) {
+      const target=currentObject();const feature=target?.kind==="ceiling-feature"?target.ceiling.features?.find(f=>f.id===target.id):undefined;
       const { buildState, buildLevel } = build.current;
       const { active, canUndo, turn } = itemControls.current;
       const liveContext=finishContext&&refreshFinishContext(finishContext,itemControls.current.items);
@@ -646,7 +647,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           canRestoreOriginalFixture:!!liveContext?.entry&&itemControls.current.canRestoreOriginal(liveContext.entry.id),
           simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,finishGroup,finishPage,cabinetPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,selectedSlab:slabTools?visualSettings.current.independentSlabs.find(s=>objectSelection?.kind==="slab"&&objectSelection.slab.id===s.id):undefined,canAddSlab:!!buildLevel&&visualSettings.current.independentSlabs.length<100,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
           canResetStarter:starterReset.current.canResetStarter,confirmStarterReset,restoreStarterObjectId,
-           selectedWall: selectedDraftWall(), selectedCeiling:selectedDraftCeiling(),gripMode,objectGripMode,objectGripModes:currentObject()?objectGripModes(currentObject()!):undefined,objectTitle:currentObject()?.kind.toUpperCase()+" WORKBENCH", rotationPivot, connectedRotation, angleTools, feedback:interaction.current.toolFeedback, gridM: snapGrid, axis: snapAxis,
+           selectedWall: selectedDraftWall(), selectedCeiling:selectedDraftCeiling(),gripMode,objectGripMode,objectGripModes:target?objectGripModes(target):undefined,objectTitle:target?target.kind.toUpperCase()+" WORKBENCH":undefined,selectedFeature:feature?{led:!!feature.led,finish:feature.finish}:undefined, rotationPivot, connectedRotation, angleTools, feedback:interaction.current.toolFeedback, gridM: snapGrid, axis: snapAxis,
           nudgeM: nudgeStep, pinned: panelPinned, help: helpOpen, deleteArmed,
           compact: compactMenu, openingTools, openingIndex, numeric: numberPad,
           canTeleport:teleportSettings.current.teleportAvailable,
@@ -662,6 +663,20 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     }
     function menuAction(choice: MenuAction) {
       reportTool("");
+      if(choice.area==="ceiling-feature"){
+        const target=currentObject(),ceiling=target?.kind==="ceiling-feature"?target.ceiling:selectedDraftCeiling();if(!ceiling)return;
+        let next:typeof ceiling|null=null;
+        if(choice.action==="bulkhead"||choice.action==="recess")next=placeCeilingFeature(ceiling,newPlacementId("feature"),choice.action==="bulkhead"?-.25:.25);
+        else if(target?.kind==="ceiling-feature"){
+          const f=ceiling.features?.find(f=>f.id===target.id);if(!f)return;
+          if(choice.action==="remove")next={...ceiling,features:ceiling.features!.filter(f=>f.id!==target.id)};
+          else if(choice.action==="led")next=editCeilingFeatureFinish(ceiling,target.id,{led:!f.led});
+          else if(choice.finish)next=editCeilingFeatureFinish(ceiling,target.id,{finish:choice.finish});
+        }
+        if(!next){reportTool("No valid feature location; select a larger clear ceiling.");return;}
+        build.current.onBuildAction({kind:"adjust-ceiling",previous:ceiling,ceiling:next});
+        closeTools();if(choice.action==="remove"){objectSelection=null;updateDraftSelection(ceiling.proposalId);}return;
+      }
       if(choice.area==="object-grip"){const o=currentObject();if(!o||!objectGripModes(o).includes(choice.mode))return;objectGripMode=choice.mode;closeTools();reportTool("Drag the selected operation grip; release to apply.");return;}
       if(choice.area==="draft-grip"){
         const wall=selectedDraftWall(),ceiling=selectedDraftCeiling();if(!wall&&!ceiling||multiSelect)return;
