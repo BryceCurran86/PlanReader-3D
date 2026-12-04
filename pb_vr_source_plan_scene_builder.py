@@ -33,11 +33,17 @@ from pathlib import Path
 from typing import Any
 
 import fitz
+from shapely.geometry import Polygon as ShapelyPolygon
+from shapely.geometry import box as shapely_box
+from shapely.ops import triangulate as shapely_triangulate
 
 from pb_editable_3d_correction_model import EditableGeometryObject
 from pb_layered_wall_doorway_room_ring_shadow import KIND_SLIDING_LEAF
 from pb_new_source_trace_preview import source_native_trace_preview
-from pb_next_wall_ring_preview import build_layered_wall_doorway_room_rings
+from pb_next_wall_ring_preview import (
+    LayeredBarrierView,
+    build_layered_wall_doorway_room_rings,
+)
 from pb_source_layer_roles import (
     WALL_ROLE_EXTERNAL,
     WALL_ROLE_INTERNAL,
@@ -68,6 +74,9 @@ _FLOOR_PLAN_ROOM_TOKENS = frozenset(
 )
 _FLOOR_FINISH_TOKENS = frozenset(
     {"TILES", "TILED", "TILE", "VINYL", "CARPET", "TIMBER", "CONCRETE", "EPOXY", "LAMINATE", "HYBRID"}
+)
+_EXTERIOR_COVERED_TOKENS = frozenset(
+    {"ALFRESCO", "PORCH", "PATIO", "VERANDAH", "VERANDA", "BALCONY", "CARPORT", "DECK", "PORTICO"}
 )
 _MIN_WALL_LENGTH_M = 0.08
 _MIN_WALL_THICKNESS_M = 0.05
@@ -146,6 +155,26 @@ class SourceOpeningCandidate:
 
 
 @dataclass(frozen=True)
+class RejectedRoomDiagnostic:
+    """Explicit reason-coded diagnostic for every skipped room ring (no silent drops)."""
+
+    ring_index: int
+    record_id: str
+    area_m2: float
+    reason_code: str
+    detail: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ringIndex": self.ring_index,
+            "recordId": self.record_id,
+            "areaM2": round(self.area_m2, 4),
+            "reasonCode": self.reason_code,
+            "detail": self.detail,
+        }
+
+
+@dataclass(frozen=True)
 class SourceRoomPolygon:
     """One actual closed room polygon from traced wall rings (zero fabricated closures)."""
 
@@ -156,6 +185,7 @@ class SourceRoomPolygon:
     triangles_m: tuple[tuple[tuple[float, float], tuple[float, float], tuple[float, float]], ...]
     label: str = ""
     floor_finish_hint: str = ""
+    space_class: str = "internal"  # "internal" or "exterior_covered"
     wall_path_ids: tuple[int, ...] = ()
     closure_ids: tuple[str, ...] = ()
     interior_holes_m: tuple[tuple[tuple[float, float], ...], ...] = ()
@@ -175,6 +205,7 @@ class ExtractedSourcePlanGeometry:
     walls: tuple[SourceWallSegment, ...]
     openings: tuple[SourceOpeningCandidate, ...]
     rooms: tuple[SourceRoomPolygon, ...]
+    rejected_rooms: tuple[RejectedRoomDiagnostic, ...] = ()
     vertical_evidence: DocumentedVerticalEvidence = field(default_factory=DocumentedVerticalEvidence)
     trace_summary: Mapping[str, Any] = field(default_factory=dict)
 
@@ -185,6 +216,11 @@ class ExtractedSourcePlanGeometry:
         by_family: dict[str, int] = {}
         for o in self.openings:
             by_family[o.family] = by_family.get(o.family, 0) + 1
+        rej_counts: dict[str, int] = {}
+        for r in self.rejected_rooms:
+            rej_counts[r.reason_code] = rej_counts.get(r.reason_code, 0) + 1
+        internal_rooms = [r for r in self.rooms if r.space_class == "internal"]
+        ext_covered = [r for r in self.rooms if r.space_class == "exterior_covered"]
         return {
             "source_sha256": self.source_sha256,
             "page_index": self.page_index,
@@ -195,8 +231,14 @@ class ExtractedSourcePlanGeometry:
             "opening_count": len(self.openings),
             "openings_by_family": by_family,
             "room_count": len(self.rooms),
+            "internal_room_count": len(internal_rooms),
+            "internal_room_area_m2": round(sum(r.area_m2 for r in internal_rooms), 3),
+            "exterior_covered_count": len(ext_covered),
+            "exterior_covered_area_m2": round(sum(r.area_m2 for r in ext_covered), 3),
             "total_room_area_m2": round(sum(r.area_m2 for r in self.rooms), 3),
             "total_floor_triangles": sum(len(r.triangles_m) for r in self.rooms),
+            "rejected_room_count": len(self.rejected_rooms),
+            "rejected_room_reasons": rej_counts,
             "vertical_evidence": self.vertical_evidence.to_dict(),
         }
 
@@ -292,8 +334,43 @@ def simplify_polygon_ring(
 
 def triangulate_polygon_2d(
     pts: Sequence[tuple[float, float]],
+    holes: Sequence[Sequence[tuple[float, float]]] = (),
 ) -> tuple[tuple[tuple[float, float], tuple[float, float], tuple[float, float]], ...]:
-    """Ear-clipping triangulation for arbitrary simple (including concave/L-shaped) polygons."""
+    """Hole-aware triangulation for arbitrary simple (including concave/L-shaped) polygons.
+
+    When interior holes/structural exclusions are supplied, triangulation is
+    computed strictly on the punched polygon ``Polygon(outer, holes)`` so NO
+    triangle ever covers an excluded interior hole.
+    """
+    valid_holes = [list(h) for h in holes if len(h) >= 3]
+    if valid_holes:
+        poly = ShapelyPolygon(pts, valid_holes).buffer(0)
+        if poly.is_empty or poly.area <= 1e-6:
+            return ()
+        try:
+            from shapely import constrained_delaunay_triangles
+
+            tri_coll = constrained_delaunay_triangles(poly)
+            raw_tris = list(tri_coll.geoms) if hasattr(tri_coll, "geoms") else [tri_coll]
+        except (ImportError, ValueError, RuntimeError):
+            raw_tris = list(shapely_triangulate(poly))
+        out_tris: list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]] = []
+        for t in raw_tris:
+            if not isinstance(t, ShapelyPolygon) or t.area <= 1e-7:
+                continue
+            if not poly.contains(t.representative_point()):
+                continue
+            coords = list(t.exterior.coords)[:3]
+            if len(coords) == 3:
+                out_tris.append(
+                    (
+                        (float(coords[0][0]), float(coords[0][1])),
+                        (float(coords[1][0]), float(coords[1][1])),
+                        (float(coords[2][0]), float(coords[2][1])),
+                    )
+                )
+        return tuple(out_tris)
+
     ring = list(pts)
     if len(ring) < 3:
         return ()
@@ -767,16 +844,74 @@ def extract_source_plan_geometry(
     # 1. Run canonical trace preview for outer perimeter, party wall, and exterior/internal openings.
     trace, _ = source_native_trace_preview(path, page_index=resolved_page_index)
 
-    # 2. Run layered wall/doorway/room ring tracer with BarrierRecorder to capture ALL internal
-    #    wall strips (with native band thickness) and actual closed room polygons.
+    # 2. Build source_words and temporary closure rects for authenticated exterior openings
+    #    (windows, external swing/sliding doors, garage doors) so enclosed interior rooms
+    #    do not leak out to the infinite exterior free-space during boundary tracing.
+    source_words = tuple(
+        {
+            "text": str(w[4]),
+            "bbox_pdf_pts": tuple(float(v) for v in w[:4]),
+            "source_ref": f"source-word:p{resolved_page_index}:w{i}",
+        }
+        for i, w in enumerate(raw_words)
+    )
+    aperture_closure_rects: list[tuple[str, Any]] = []
+    for trace_key, tag in (
+        ("source_window_footprint_continuity", "window"),
+        ("source_swing_door_footprint_continuity", "ext_swing"),
+        ("source_sliding_door_footprint_continuity", "ext_sliding"),
+        ("source_garage_door_footprint_continuity", "garage"),
+    ):
+        for a_idx, bridge in enumerate(trace.get(trace_key) or ()):
+            if not isinstance(bridge, Mapping) or not bridge.get("bounds_pdf_pts"):
+                continue
+            x0, y0, x1, y1 = (float(v) for v in bridge["bounds_pdf_pts"][:4])
+            bw, bh = x1 - x0, y1 - y0
+            if bw >= bh:
+                x0 -= 1.5
+                x1 += 1.5
+                y0 -= 0.5
+                y1 += 0.5
+            else:
+                y0 -= 1.5
+                y1 += 1.5
+                x0 -= 0.5
+                x1 += 0.5
+            aperture_closure_rects.append((f"auth_{tag}_{a_idx}", shapely_box(x0, y0, x1, y1)))
+
+    # Use stroke_pair_wall_faces ONLY when the page lacks explicit named wall layers.
+    # Enabling it on layered plans injects cabinetry/joinery double-lines that shatter rooms.
+    has_explicit_wall_layers = any(
+        source_wall_layer_role(str(d.get("layer") or "")) in (WALL_ROLE_EXTERNAL, WALL_ROLE_INTERNAL)
+        for d in drawings
+    )
+
     recorder = BarrierRecorder()
+
+    def _barrier_with_authenticated_apertures(view: LayeredBarrierView) -> LayeredBarrierView:
+        recorder(view)
+        if not aperture_closure_rects:
+            return view
+        return LayeredBarrierView(
+            strips=view.strips,
+            other_fills=view.other_fills,
+            closures=view.closures,
+            closure_rects=view.closure_rects,
+            unresolved_gaps=view.unresolved_gaps,
+            extra_rects=tuple(view.extra_rects) + tuple(aperture_closure_rects),
+        )
+
     ring_result = build_layered_wall_doorway_room_rings(
         drawings,
         source_sha256=sha256,
         page_index=resolved_page_index,
         sliding_leaf_frame_closure=True,
-        stroke_pair_wall_faces=True,
-        barrier_view=recorder,
+        stroke_pair_wall_faces=not has_explicit_wall_layers,
+        source_native_cs_jamb_closure=True,
+        source_native_internal_swing_closure=True,
+        panel_lift_label_closure=True,
+        source_words=source_words,
+        barrier_view=_barrier_with_authenticated_apertures,
     )
 
     # Determine coordinate origin (min X, min Y of traced building footprint in PDF pts).
@@ -1046,16 +1181,58 @@ def extract_source_plan_geometry(
             words_m.append(((cx, cy), txt))
 
     rooms: list[SourceRoomPolygon] = []
+    rejected_rooms: list[RejectedRoomDiagnostic] = []
     for r_idx, ring in enumerate(ring_result.rings, start=1):
+        rec_id = str(getattr(ring, "record_id", f"ring-{r_idx}"))
         area_m2 = float(ring.area_pt2) * (m_per_pt ** 2)
         if area_m2 < _MIN_ROOM_AREA_M2:
+            rejected_rooms.append(
+                RejectedRoomDiagnostic(
+                    ring_index=r_idx,
+                    record_id=rec_id,
+                    area_m2=area_m2,
+                    reason_code="below_min_room_area",
+                    detail=f"area_m2={area_m2:.4f} < {_MIN_ROOM_AREA_M2}",
+                )
+            )
             continue
+
         poly_m = simplify_polygon_ring([_to_m(float(x), float(y)) for x, y in ring.polygon_pdf_pts])
         if len(poly_m) < 3:
+            rejected_rooms.append(
+                RejectedRoomDiagnostic(
+                    ring_index=r_idx,
+                    record_id=rec_id,
+                    area_m2=area_m2,
+                    reason_code="degenerate_after_simplification",
+                    detail=f"vertices={len(poly_m)}",
+                )
+            )
             continue
-        tris = triangulate_polygon_2d(poly_m)
+
+        # Collect and simplify interior holes BEFORE triangulation so excluded
+        # structural islands/holes are never covered by floor or ceiling meshes.
+        holes_m = tuple(
+            h
+            for h in (
+                simplify_polygon_ring([_to_m(float(x), float(y)) for x, y in hole])
+                for hole in (getattr(ring, "interior_hole_rings_pdf_pts", ()) or ())
+            )
+            if len(h) >= 3
+        )
+        tris = triangulate_polygon_2d(poly_m, holes=holes_m)
         if not tris:
+            rejected_rooms.append(
+                RejectedRoomDiagnostic(
+                    ring_index=r_idx,
+                    record_id=rec_id,
+                    area_m2=area_m2,
+                    reason_code="triangulation_failed",
+                    detail=f"vertices={len(poly_m)}, holes={len(holes_m)}",
+                )
+            )
             continue
+
         xs = [p[0] for p in poly_m]
         ys = [p[1] for p in poly_m]
         bbox_m = (min(xs), min(ys), max(xs), max(ys))
@@ -1064,14 +1241,16 @@ def extract_source_plan_geometry(
             if bbox_m[0] <= pt[0] <= bbox_m[2] and bbox_m[1] <= pt[1] <= bbox_m[3]
             and _point_in_polygon(pt, poly_m)
         ]
+        upper_tokens = {re.sub(r"[^A-Z]", "", w.upper()) for w in inside_words}
         finish_hint = next(
             (w.upper() for w in inside_words if re.sub(r"[^A-Z]", "", w.upper()) in _FLOOR_FINISH_TOKENS),
             "",
         )
-        holes_m = tuple(
-            simplify_polygon_ring([_to_m(float(x), float(y)) for x, y in hole])
-            for hole in (getattr(ring, "interior_hole_rings_pdf_pts", ()) or ())
+        # Classify covered outdoor areas (alfresco/porch/patio) separately from internal rooms.
+        is_ext_covered = bool(upper_tokens & _EXTERIOR_COVERED_TOKENS) and not bool(
+            upper_tokens & (_FLOOR_PLAN_ROOM_TOKENS - {"PORCH", "ALFRESCO"})
         )
+        space_class = "exterior_covered" if is_ext_covered else "internal"
         rooms.append(
             SourceRoomPolygon(
                 room_id=f"room-{r_idx:03d}",
@@ -1079,11 +1258,12 @@ def extract_source_plan_geometry(
                 area_m2=round(area_m2, 4),
                 bbox_m=bbox_m,
                 triangles_m=tris,
-                label=" ".join(inside_words[:4]),
+                label=" ".join(inside_words[:5]),
                 floor_finish_hint=finish_hint,
+                space_class=space_class,
                 wall_path_ids=tuple(int(p) for p in ring.bounding_wall_path_indices),
                 closure_ids=tuple(str(c) for c in ring.bounding_closure_ids),
-                interior_holes_m=tuple(h for h in holes_m if len(h) >= 3),
+                interior_holes_m=holes_m,
             )
         )
 
@@ -1098,6 +1278,7 @@ def extract_source_plan_geometry(
         walls=bridged_walls,
         openings=tuple(openings),
         rooms=tuple(rooms),
+        rejected_rooms=tuple(rejected_rooms),
         vertical_evidence=vertical,
         trace_summary=trace,
     )
@@ -1429,3 +1610,52 @@ def build_editable_vr_design_copy(
             "future": [],
         },
     }
+
+
+def render_source_plan_overlay_png(
+    pdf_path: str | Path,
+    extracted: ExtractedSourcePlanGeometry,
+    out_path: str | Path,
+    *,
+    dpi: int = 150,
+) -> Path:
+    """Render an actual-plan diagnostic overlay PNG showing recovered rooms, holes, and walls."""
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    ox, oy = extracted.origin_pdf_pts
+    inv_m_per_pt = 1.0 / extracted.m_per_pt
+
+    def _to_pt(p: tuple[float, float]) -> fitz.Point:
+        return fitz.Point(ox + p[0] * inv_m_per_pt, oy + p[1] * inv_m_per_pt)
+
+    palette = (
+        (0.15, 0.70, 0.35),
+        (0.20, 0.55, 0.85),
+        (0.85, 0.55, 0.15),
+        (0.65, 0.30, 0.80),
+        (0.15, 0.72, 0.72),
+        (0.82, 0.35, 0.55),
+    )
+    with fitz.open(pdf_path) as doc:
+        page = doc[extracted.page_index]
+        shape = page.new_shape()
+        for idx, room in enumerate(extracted.rooms):
+            pts = [_to_pt(p) for p in room.polygon_m]
+            if len(pts) < 3:
+                continue
+            col = (0.55, 0.55, 0.55) if room.space_class == "exterior_covered" else palette[idx % len(palette)]
+            shape.draw_polyline(pts + [pts[0]])
+            shape.finish(color=col, fill=col, fill_opacity=0.26, width=1.2)
+            for hole in room.interior_holes_m:
+                hpts = [_to_pt(p) for p in hole]
+                if len(hpts) >= 3:
+                    shape.draw_polyline(hpts + [hpts[0]])
+                    shape.finish(color=(0.95, 0.1, 0.1), fill=(1.0, 1.0, 1.0), fill_opacity=0.75, width=1.4)
+        for wall in extracted.walls:
+            wcol = (0.90, 0.10, 0.10) if wall.role == "exterior" else (0.10, 0.10, 0.90) if wall.role == "party_wall" else (0.15, 0.15, 0.15)
+            shape.draw_line(_to_pt(wall.start_m), _to_pt(wall.end_m))
+            shape.finish(color=wcol, width=1.0)
+        shape.commit()
+        pix = page.get_pixmap(dpi=dpi)
+        pix.save(str(out))
+    return out

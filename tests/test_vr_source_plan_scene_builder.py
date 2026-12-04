@@ -10,6 +10,7 @@ import pytest
 from pb_vr_source_plan_scene_builder import (
     DocumentedVerticalEvidence,
     ExtractedSourcePlanGeometry,
+    RejectedRoomDiagnostic,
     SourceOpeningCandidate,
     SourceRoomPolygon,
     SourceWallSegment,
@@ -19,6 +20,7 @@ from pb_vr_source_plan_scene_builder import (
     discover_floor_plan_page_index,
     export_source_plan_review_scene,
     extract_documented_vertical_evidence,
+    render_source_plan_overlay_png,
     simplify_polygon_ring,
     triangulate_polygon_2d,
 )
@@ -261,3 +263,59 @@ def test_discover_floor_plan_page_index_and_source_height_design_copy(tmp_path):
     assert design["shell"]["roof"] == "gable"
     assert design["shell"]["pitchDeg"] == 22.5
     assert design["slabs"][0]["thicknessMm"] == 125
+
+
+def test_hole_aware_triangulation_excludes_interior_holes_and_preserves_net_area():
+    # 10m x 10m room (100 m2) with a 2m x 2m structural island hole (4 m2) -> net area = 96 m2.
+    outer = ((0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0))
+    hole = ((4.0, 4.0), (6.0, 4.0), (6.0, 6.0), (4.0, 6.0))
+    tris = triangulate_polygon_2d(outer, holes=(hole,))
+    assert len(tris) >= 8
+    tri_area = sum(_poly_area(t) for t in tris)
+    assert math.isclose(tri_area, 96.0, abs_tol=1e-3)
+    # No triangle centroid may fall strictly inside the excluded hole!
+    for a, b, c in tris:
+        cx = (a[0] + b[0] + c[0]) / 3.0
+        cy = (a[1] + b[1] + c[1]) / 3.0
+        assert not (4.01 < cx < 5.99 and 4.01 < cy < 5.99)
+
+
+def test_inventory_tracks_rejected_rooms_exterior_covered_and_overlay_png(tmp_path):
+    pdf_file = tmp_path / "plan.pdf"
+    doc = fitz.open()
+    doc.new_page(width=400, height=400)
+    doc.save(pdf_file)
+    doc.close()
+
+    r_int = SourceRoomPolygon(
+        "room-001", ((0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0)), 12.0,
+        (0.0, 0.0, 4.0, 3.0), triangulate_polygon_2d(((0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0))),
+        label="LIVING", space_class="internal",
+    )
+    r_alf = SourceRoomPolygon(
+        "room-002", ((4.0, 0.0), (7.0, 0.0), (7.0, 3.0), (4.0, 3.0)), 9.0,
+        (4.0, 0.0, 7.0, 3.0), triangulate_polygon_2d(((4.0, 0.0), (7.0, 0.0), (7.0, 3.0), (4.0, 3.0))),
+        label="ALFRESCO", space_class="exterior_covered",
+    )
+    rej = RejectedRoomDiagnostic(3, "ring-3", 0.12, "below_min_room_area", "area_m2=0.12 < 0.4")
+    extracted = ExtractedSourcePlanGeometry(
+        source_sha256="c" * 64,
+        file_name="plan.pdf",
+        page_index=0,
+        scale_ratio=100.0,
+        m_per_pt=0.03527778,
+        origin_pdf_pts=(20.0, 20.0),
+        footprint_extent_m=(7.0, 3.0),
+        walls=(SourceWallSegment("ext-1", "exterior", (0.0, 0.0), (7.0, 0.0), 0.14, (1,)),),
+        openings=(),
+        rooms=(r_int, r_alf),
+        rejected_rooms=(rej,),
+    )
+    inv = extracted.inventory_summary()
+    assert inv["internal_room_area_m2"] == 12.0
+    assert inv["exterior_covered_area_m2"] == 9.0
+    assert inv["rejected_room_count"] == 1
+    assert inv["rejected_room_reasons"] == {"below_min_room_area": 1}
+
+    png_out = render_source_plan_overlay_png(pdf_file, extracted, tmp_path / "overlay.png", dpi=72)
+    assert png_out.is_file() and png_out.stat().st_size > 100
