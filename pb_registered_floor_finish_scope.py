@@ -325,7 +325,10 @@ def floor_finish_scope_view(claim):
         # changed original polygon, different source revision, or owner.
         if (original_floors!=(scope.original_floor,)
                 or original_rooms!=(scope.original_room,)
-                or any(q.quantity_id==scope.original_quantity_id for q in claim.floor_finish_quantity_evidence)
+                or any(scope.old_floor_id in q.input_entity_ids
+                       or (scope.original_quantity_id is not None
+                           and q.quantity_id==scope.original_quantity_id)
+                       for q in claim.floor_finish_quantity_evidence)
                 or any(sum(q==new for q in claim.floor_finish_quantity_evidence)!=1
                        for new in scope.claim.floor_finish_quantity_evidence)):
             raise SourceClosedRunConflictError("recovered floor scope source inventory mismatch")
