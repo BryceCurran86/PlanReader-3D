@@ -1,3 +1,4 @@
+import {featureBounds,ceilingProfileOffset} from "./ceilingFeatures";
 import {serviceRouteStudy} from "./serviceRouteStudy";
 import type {ServiceConnection} from "./serviceRouteStudy";
 import {chooseVisibleObject} from "./objectPickPriority";
@@ -1169,6 +1170,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const objectGrabs:(ObjectDrag|null)[]=[null,null];
     function currentObject():ObjectTarget|null{
       const o=objectSelection;if(!o)return null;
+      if(o.kind==="ceiling-feature"){const ceiling=build.current.buildState.ceilings.find(c=>c.proposalId===o.ceiling.proposalId&&c.scopeKey===o.ceiling.scopeKey&&c.levelId===o.ceiling.levelId);return ceiling?.features?.some(f=>f.id===o.id)?{kind:"ceiling-feature",ceiling,id:o.id}:null;}
       if(o.kind==="roof"){const shell=construction.current.shell;return shell&&construction.current.shellSettings.roof!=="off"?{kind:"roof",shell,settings:construction.current.shellSettings}:null;}
       if(o.kind==="item"){const entry=itemControls.current.items.find(e=>e.id===o.entry.id);return entry?{kind:"item",entry}:null;}
       if(o.kind==="slab"){const slab=visualSettings.current.independentSlabs.find(s=>s.id===o.slab.id);return slab?{kind:"slab",slab}:null;}
@@ -1180,6 +1182,15 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       syncItems();const ctx=itemView.contextAt(raycaster,maxDistance);
       const distance=ctx?.worldPoint?raycaster.ray.origin.distanceTo(new THREE.Vector3(...ctx.worldPoint)):Infinity;
       const candidates:{distance:number;target:ObjectTarget;priority:number}[]=[];
+      if(ctx?.hit.target==="ceiling"&&ctx.worldPoint){
+        const ceiling=build.current.buildState.ceilings.find(c=>ceilingDraftHostId(c.proposalId)===ctx.hit.hostId);
+        if(ceiling){const [x,y,z]=ctx.worldPoint;
+          for(const f of ceiling.features??[]){
+            const [a,b,d,e]=featureBounds(ceiling,f),h=ceiling.heightM+ceilingProfileOffset(ceiling,x,z);
+            if(x>=a-1e-6&&x<=d+1e-6&&z>=b-1e-6&&z<=e+1e-6&&y>=Math.min(h,h+f.offsetM)-.05&&y<=Math.max(h,h+f.offsetM)+.05)candidates.push({distance,target:{kind:"ceiling-feature",ceiling,id:f.id},priority:0});
+          }
+        }
+      }
       if(ctx?.hit.target==="roof"&&construction.current.shell&&construction.current.shellSettings.roof!=="off")candidates.push({distance,target:{kind:"roof",shell:construction.current.shell,settings:construction.current.shellSettings},priority:0});
       if(ctx?.entry&&canEditFloorFixture(ctx.entry))candidates.push({distance,target:{kind:"item",entry:ctx.entry},priority:0});
       if(ctx?.hit.target==="opening"){for(const wall of build.current.buildState.walls)for(const o of wall.openings)if(openingHostId(wall.proposalId,o.openingId)===ctx.hit.hostId)candidates.push({distance,target:{kind:"opening",wall,id:o.openingId},priority:0});}
@@ -1198,6 +1209,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const preview=objectPreview(d,delta);if(!preview.valid){reportTool(preview.label+" · edit rejected.");return;}
       const o=d.target,n=preview.target;
       if(o.kind==="roof"&&n.kind==="roof"){construction.current.onShellSettings(n.settings);return;}
+      if(o.kind==="ceiling-feature"&&n.kind==="ceiling-feature"){build.current.onBuildAction({kind:"adjust-ceiling",previous:o.ceiling,ceiling:n.ceiling});return;}
       if(o.kind==="opening"&&n.kind==="opening"){build.current.onBuildAction({kind:"adjust",previous:o.wall,wall:n.wall});return;}
       if(o.kind==="slab"&&n.kind==="slab"){visualSettings.current.onIndependentSlabEdit(o.slab,n.slab);return;}
       if(o.kind!=="item"||n.kind!=="item")return;
