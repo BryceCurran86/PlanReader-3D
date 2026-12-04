@@ -369,7 +369,7 @@ function sameShape(a: CeilingDraft, b: CeilingDraft) {
 function checkpoint(state: BuildState, geometry: DraftGeometry): BuildState {
   if(geometry.ceilings.some(c=>!validCeilingFeatures(c)))return state;
   return { ...state, ...geometry, start: null,
-    history: [...state.history, { walls: state.walls, ceilings: state.ceilings }].slice(-50), future: [] };
+    history: [...state.history, { walls: state.walls, ceilings: state.ceilings, designStoreys:state.designStoreys??[] }].slice(-50), future: [] };
 }
 
 /** Follow a directly translated axis-aligned wall edge only for same-scope
