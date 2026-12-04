@@ -177,7 +177,7 @@ export function featureLedLength(c:CeilingDraft){
 /** Place a real feature in a free interior cell; never cross a concave edge
  * or overlap an existing feature. The selected feature can then be resized. */
 export function placeCeilingFeature(c:CeilingDraft,id:string,offsetM:number):CeilingDraft|null{
- for(const size of [.5,.35,.25])for(const [u,v] of [[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75]]){
+ for(const size of [.5,.35,.25,.2,.15])for(const [u,v] of [[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75],[.125,.125],[.875,.125],[.125,.875],[.875,.875],[.125,.5],[.875,.5],[.5,.125],[.5,.875]]){
   const f:CeilingFeature={id,u0:u-size/2,v0:v-size/2,u1:u+size/2,v1:v+size/2,offsetM,finish:"plaster"};
   const next={...c,features:[...(c.features??[]),f]};
   if(validCeilingFeatures(next))return next;
