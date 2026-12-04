@@ -189,7 +189,7 @@ class SourceOpeningCandidate:
 
     opening_id: str
     opening_kind: str  # "door", "window", or "passage"
-    family: str  # "external_swing", "external_sliding", "garage", "internal_swing", "cavity_slider", "robe_slider", "window"
+    family: str  # "external_swing", "external_sliding", "garage", "internal_swing", "internal_passage", "cavity_slider", "robe_slider", "window"
     center_m: tuple[float, float]
     width_m: float
     horizontal: bool
@@ -904,6 +904,52 @@ _POCHE_MID_MAX = 185
 _MAX_POCHE_BAND_THICKNESS_M = 0.35
 
 
+# Door-swing arc evidence: sampled angles (deg) along the quarter arc, the radial band (fractions of
+# the gap, tolerating the hinge sitting on a wall face rather than the centreline) and the share of
+# angles that must find ink inside that band.
+_SWING_ARC_ANGLES_DEG = tuple(range(15, 80, 5))
+_SWING_ARC_RADIUS_FRACTIONS = (0.90, 0.93, 0.96, 0.99, 1.02, 1.05, 1.08)
+_SWING_ARC_MIN_HIT = 0.75
+
+
+def _raster_swing_arc_evidence(ink: Any, cx_px: float, cy_px: float, span_px: float, *, horizontal: bool) -> bool:
+    """True when a quarter-circle of ink pivots on either jamb of a gap, on either side.
+
+    A drafted swing door shows its leaf sweep as an arc of radius about the
+    leaf width, centred on the hinge jamb, from the closed position (along the
+    wall towards the other jamb) to fully open (perpendicular to the wall).
+    For each sampled angle the arc counts as present when ink lies anywhere in
+    the radial band ``_SWING_ARC_RADIUS_FRACTIONS``. ``ink`` is a binary raster
+    of dark ink (non-zero = ink), dilated by the caller to tolerate thin
+    antialiased strokes; light hatch must be excluded by the caller's
+    threshold. No arc on any of the four hinge/side combinations means the
+    gap has no swing-door evidence.
+    """
+    import numpy as np
+
+    h_img, w_img = ink.shape[:2]
+    half = 0.5 * span_px
+    if horizontal:
+        hinges = (((cx_px - half, cy_px), (1.0, 0.0)), ((cx_px + half, cy_px), (-1.0, 0.0)))
+        normals = ((0.0, 1.0), (0.0, -1.0))
+    else:
+        hinges = (((cx_px, cy_px - half), (0.0, 1.0)), ((cx_px, cy_px + half), (0.0, -1.0)))
+        normals = ((1.0, 0.0), (-1.0, 0.0))
+    angles = np.radians(np.asarray(_SWING_ARC_ANGLES_DEG, dtype=float))
+    radii = span_px * np.asarray(_SWING_ARC_RADIUS_FRACTIONS, dtype=float)
+    cos_a, sin_a = np.cos(angles)[:, None], np.sin(angles)[:, None]
+    for (hx, hy), (ax, ay) in hinges:
+        for nx, ny in normals:
+            xs = np.rint(hx + radii[None, :] * (cos_a * ax + sin_a * nx)).astype(int)
+            ys = np.rint(hy + radii[None, :] * (cos_a * ay + sin_a * ny)).astype(int)
+            if xs.min() < 0 or ys.min() < 0 or xs.max() >= w_img or ys.max() >= h_img:
+                continue
+            per_angle = (ink[ys, xs] > 0).any(axis=1)
+            if float(np.mean(per_angle)) >= _SWING_ARC_MIN_HIT:
+                return True
+    return False
+
+
 def _enclosed_without_light(edge: Any, light: Any, k: int, axis: int) -> Any:
     """True where an edge pixel lies on BOTH sides along ``axis`` within ``k`` px, with no light pixel between."""
     import numpy as np
@@ -1504,6 +1550,8 @@ def _extract_walls_openings_rooms_from_masks(
     # Sort shorter/tighter spans first so exact doorway/window gaps win over wide composite spans.
     raw_op_candidates.sort(key=lambda item: item[2])
     probe_px = max(12, round(0.28 / m_per_px))
+    # Dark ink only: light floor hatch (~195-215) would otherwise fake an arc in every radial band.
+    arc_ink = cv2.dilate(ink_track, np.ones((3, 3), np.uint8))
     for cx_px, cy_px, span_px, horizontal, on_perim_bbox in raw_op_candidates:
         span_m = span_px * m_per_px
         center_m = _px_to_m(cx_px, cy_px)
@@ -1563,8 +1611,11 @@ def _extract_walls_openings_rooms_from_masks(
             op_kind, fam, mech = "window", "window", None
         elif touches_ext:
             op_kind, fam, mech = "door", "external_swing", "swing"
-        else:
+        elif _raster_swing_arc_evidence(arc_ink, cx_px, cy_px, span_px, horizontal=horizontal):
             op_kind, fam, mech = "door", "internal_swing", "swing"
+        else:
+            # No callout, no exterior air and no swing arc: keep the gap as an open passage, never a door.
+            op_kind, fam, mech = "passage", "internal_passage", None
         raster_openings.append(
             SourceOpeningCandidate(
                 opening_id=f"op-raster-{fam}-{len(raster_openings) + 1:03d}",
@@ -2765,7 +2816,7 @@ def bridge_opening_wall_gaps(
         # Case 3b: jamb-authenticated internal closure opening (swing door, cavity slider, or
         # robe slider whose jamb-to-jamb threshold was directly proven by wall-ring closure)
         # where neither Case 1/2/3 bridged a collinear host yet — emit its exact jamb header wall.
-        if op.family in ("internal_swing", "cavity_slider", "robe_slider") and not already_hosted:
+        if op.family in ("internal_swing", "internal_passage", "cavity_slider", "robe_slider") and not already_hosted:
             new_line = round(op_line, 4)
             new_s0 = round(op_lo - 0.06, 4)
             new_s1 = round(op_hi + 0.06, 4)
@@ -3799,7 +3850,7 @@ def _project_openings_onto_walls(
             op_h = min(2.04, max(1.80, wall_height_m - 0.20))
             row = {
                 "openingId": op.opening_id,
-                "openingKind": "door",
+                "openingKind": "passage" if op.opening_kind == "passage" else "door",
                 "offsetM": round(offset_m, 4),
                 "widthM": round(width_m, 4),
                 "heightM": round(op_h, 4),
