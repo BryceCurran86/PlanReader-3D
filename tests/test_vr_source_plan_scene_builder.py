@@ -4,16 +4,21 @@ from __future__ import annotations
 import copy
 import math
 
+import fitz
 import pytest
 
 from pb_vr_source_plan_scene_builder import (
+    DocumentedVerticalEvidence,
     ExtractedSourcePlanGeometry,
     SourceOpeningCandidate,
     SourceRoomPolygon,
     SourceWallSegment,
+    bridge_opening_wall_gaps,
     build_editable_vr_design_copy,
     consolidate_wall_segments,
+    discover_floor_plan_page_index,
     export_source_plan_review_scene,
+    extract_documented_vertical_evidence,
     simplify_polygon_ring,
     triangulate_polygon_2d,
 )
@@ -152,3 +157,107 @@ def test_review_scene_is_immutable_and_design_copy_is_explicitly_separated():
     assert len(design["slabs"]) == 1
     total_hosted_openings = sum(len(w["openings"]) for w in design["geometry"]["walls"])
     assert total_hosted_openings == 2
+
+
+def test_documented_vertical_evidence_extraction_and_fail_closed_conflict():
+    doc = fitz.open()
+    p1 = doc.new_page(width=400, height=400)
+    p1.insert_text((20, 40), "ELEVATION NORTH\nFSL 68560\nTP 71150\nJL 70660\n22.5° PITCH\n125MM SLAB")
+    raw = doc.tobytes()
+    doc.close()
+
+    ve = extract_documented_vertical_evidence(raw)
+    assert math.isclose(ve.wall_height_m, 2.59, abs_tol=1e-4)
+    assert ve.wall_height_authority == "section_derived"
+    assert math.isclose(ve.door_head_height_m, 2.10, abs_tol=1e-4)
+    assert math.isclose(ve.roof_pitch_deg, 22.5, abs_tol=1e-4)
+    assert ve.slab_thickness_mm == 125
+
+    # Conflicting heights across two pages MUST fail closed to None / unknown_height.
+    doc2 = fitz.open()
+    a = doc2.new_page(width=400, height=400)
+    a.insert_text((20, 40), "2700 CEILING HEIGHT")
+    b = doc2.new_page(width=400, height=400)
+    b.insert_text((20, 40), "2400 CEILING HEIGHT")
+    raw2 = doc2.tobytes()
+    doc2.close()
+
+    ve2 = extract_documented_vertical_evidence(raw2)
+    assert ve2.wall_height_m is None
+    assert ve2.wall_height_authority == "unknown_height"
+
+
+def test_bridge_opening_wall_gaps_creates_host_only_for_traced_openings():
+    walls = (
+        SourceWallSegment("int-1", "internal", (0.0, 2.0), (1.5, 2.0), 0.11, (10,)),
+        SourceWallSegment("int-2", "internal", (2.4, 2.0), (4.0, 2.0), 0.11, (11,)),
+        # Untraced 1.0m gap on y=5.0 — MUST NOT be bridged!
+        SourceWallSegment("int-3", "internal", (0.0, 5.0), (1.5, 5.0), 0.11, (20,)),
+        SourceWallSegment("int-4", "internal", (2.5, 5.0), (4.0, 5.0), 0.11, (21,)),
+    )
+    openings = (
+        SourceOpeningCandidate("op-door-1", "door", "internal_swing", (1.95, 2.0), 0.88, True, door_mechanism="swing"),
+    )
+    bridged = bridge_opening_wall_gaps(walls, openings)
+    assert len(bridged) == 3
+    y2_walls = [w for w in bridged if math.isclose(w.start_m[1], 2.0, abs_tol=0.05)]
+    y5_walls = [w for w in bridged if math.isclose(w.start_m[1], 5.0, abs_tol=0.05)]
+    assert len(y2_walls) == 1
+    assert math.isclose(y2_walls[0].length_m, 4.0, abs_tol=0.02)
+    assert y2_walls[0].native_path_ids == (10, 11)
+    assert len(y5_walls) == 2  # untraced gap preserved
+
+
+def test_discover_floor_plan_page_index_and_source_height_design_copy(tmp_path):
+    pdf_file = tmp_path / "multi_sheet.pdf"
+    doc = fitz.open()
+    p0 = doc.new_page(width=400, height=400)
+    p0.insert_text((20, 40), "COVER SHEET PROJECT NOTES")
+    p1 = doc.new_page(width=400, height=400)
+    p1.insert_text((20, 40), "FLOOR PLAN 1:100\nKITCHEN LIVING BED BATH GARAGE LAUNDRY")
+    shape = p1.new_shape()
+    for i in range(60):
+        shape.draw_line((10 + i * 3, 100), (10 + i * 3, 250))
+    shape.finish(color=(0, 0, 0), width=1)
+    shape.commit()
+    doc.save(pdf_file)
+    doc.close()
+
+    assert discover_floor_plan_page_index(pdf_file) == 1
+
+    # When vertical evidence carries a documented wall height, design copy uses it without nominal override.
+    sha = "b" * 64
+    ve = DocumentedVerticalEvidence(
+        wall_height_m=2.59,
+        wall_height_authority="section_derived",
+        wall_height_witness="p4:TP-FSL=2.590m",
+        door_head_height_m=2.10,
+        roof_pitch_deg=22.5,
+        slab_thickness_mm=125,
+    )
+    wall = SourceWallSegment("ext-1", "exterior", (0.0, 0.0), (5.0, 0.0), 0.14, (1,), height_m=2.59, height_authority="section_derived")
+    opening = SourceOpeningCandidate("op-1", "door", "external_swing", (2.5, 0.0), 0.9, True, door_mechanism="swing")
+    extracted = ExtractedSourcePlanGeometry(
+        source_sha256=sha,
+        file_name="multi_sheet.pdf",
+        page_index=1,
+        scale_ratio=100.0,
+        m_per_pt=0.03527778,
+        origin_pdf_pts=(0.0, 0.0),
+        footprint_extent_m=(5.0, 4.0),
+        walls=(wall,),
+        openings=(opening,),
+        rooms=(),
+        vertical_evidence=ve,
+    )
+    review = export_source_plan_review_scene(extracted)
+    assert review["objects"][0]["geometry"]["kind"] == "wallFace"
+    assert math.isclose(review["objects"][0]["geometry"]["heightM"], 2.59, abs_tol=1e-4)
+
+    design = build_editable_vr_design_copy(review, extracted)
+    assert design["nominalAssumptions"]["sourceHeightAuthenticated"] is True
+    assert design["geometry"]["walls"][0]["heightM"] == 2.59
+    assert design["geometry"]["walls"][0]["openings"][0]["heightM"] == 2.10
+    assert design["shell"]["roof"] == "gable"
+    assert design["shell"]["pitchDeg"] == 22.5
+    assert design["slabs"][0]["thicknessMm"] == 125

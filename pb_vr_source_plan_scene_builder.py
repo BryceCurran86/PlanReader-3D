@@ -47,6 +47,28 @@ from pb_user_assisted_review_topology import BarrierRecorder
 from pb_vr_editor_workspace_review_export import export_workspace_review_scene
 
 _SCALE_RATIO_RE = re.compile(r"\b1\s*:\s*(\d{2,4})\b")
+_ELEV_DATUM_RE = re.compile(r"\b(FSL|FFL|TP|CLG|CEILING|JL|HEAD)\s*[:=@]?\s*(\d{4,6}|\d{2,3}\.\d{2,3})\b", re.IGNORECASE)
+_EXPLICIT_CEIL_H_RE = re.compile(
+    r"(?:\b(?:CEILING|CLG)(?:\s+(?:HT|HEIGHT))?\s*[:=@]?\s*(\d{4}|\d\.\d{1,2})\s*(?:MM|M)?\b"
+    r"|\b(\d{4}|\d\.\d{1,2})\s*(?:MM|M)?\s+(?:CEILING|CLG)(?:\s+(?:HT|HEIGHT))?\b)",
+    re.IGNORECASE,
+)
+_ROOF_PITCH_RE = re.compile(
+    r"(?:\b(\d{1,2}(?:\.\d)?)\s*°\s*(?:ROOF\s*)?PITCH\b"
+    r"|\b(?:ROOF\s*)?PITCH\s*[:=@]?\s*(\d{1,2}(?:\.\d)?)\s*°)",
+    re.IGNORECASE,
+)
+_SLAB_THICK_RE = re.compile(
+    r"(?:\b(\d{2,3})\s*MM\s*(?:CONC(?:RETE)?\s*)?SLAB\b"
+    r"|\bSLAB\s*(?:THICKNESS)?\s*[:=@]?\s*(\d{2,3})\s*MM\b)",
+    re.IGNORECASE,
+)
+_FLOOR_PLAN_ROOM_TOKENS = frozenset(
+    {"BED", "BEDROOM", "KITCHEN", "BATH", "BATHROOM", "LIVING", "GARAGE", "LAUNDRY", "ENSUITE", "DINING", "WC", "ROBE", "PORCH", "ALFRESCO", "MEDIA", "STUDY", "WIR", "PANTRY"}
+)
+_FLOOR_FINISH_TOKENS = frozenset(
+    {"TILES", "TILED", "TILE", "VINYL", "CARPET", "TIMBER", "CONCRETE", "EPOXY", "LAMINATE", "HYBRID"}
+)
 _MIN_WALL_LENGTH_M = 0.08
 _MIN_WALL_THICKNESS_M = 0.05
 _MAX_WALL_THICKNESS_M = 0.60
@@ -55,6 +77,37 @@ _DEFAULT_EXTERNAL_THICKNESS_MM = 140
 _DEFAULT_PARTY_THICKNESS_MM = 190
 _MIN_ROOM_AREA_M2 = 0.40
 _MAX_POLYGON_VERTICES = 128
+
+
+@dataclass(frozen=True)
+class DocumentedVerticalEvidence:
+    """Source-documented heights, roof pitch, and slab thickness from PDF text/elevations.
+
+    Fail-closed: absent or conflicting readings remain ``None`` / ``"unknown_height"``.
+    """
+
+    wall_height_m: float | None = None
+    wall_height_authority: str = "unknown_height"
+    wall_height_witness: str = ""
+    door_head_height_m: float | None = None
+    door_head_witness: str = ""
+    roof_pitch_deg: float | None = None
+    roof_pitch_witness: str = ""
+    slab_thickness_mm: int | None = None
+    slab_witness: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "wallHeightM": self.wall_height_m,
+            "wallHeightAuthority": self.wall_height_authority,
+            "wallHeightWitness": self.wall_height_witness,
+            "doorHeadHeightM": self.door_head_height_m,
+            "doorHeadWitness": self.door_head_witness,
+            "roofPitchDeg": self.roof_pitch_deg,
+            "roofPitchWitness": self.roof_pitch_witness,
+            "slabThicknessMm": self.slab_thickness_mm,
+            "slabWitness": self.slab_witness,
+        }
 
 
 @dataclass(frozen=True)
@@ -102,6 +155,7 @@ class SourceRoomPolygon:
     bbox_m: tuple[float, float, float, float]
     triangles_m: tuple[tuple[tuple[float, float], tuple[float, float], tuple[float, float]], ...]
     label: str = ""
+    floor_finish_hint: str = ""
     wall_path_ids: tuple[int, ...] = ()
     closure_ids: tuple[str, ...] = ()
     interior_holes_m: tuple[tuple[tuple[float, float], ...], ...] = ()
@@ -121,6 +175,7 @@ class ExtractedSourcePlanGeometry:
     walls: tuple[SourceWallSegment, ...]
     openings: tuple[SourceOpeningCandidate, ...]
     rooms: tuple[SourceRoomPolygon, ...]
+    vertical_evidence: DocumentedVerticalEvidence = field(default_factory=DocumentedVerticalEvidence)
     trace_summary: Mapping[str, Any] = field(default_factory=dict)
 
     def inventory_summary(self) -> dict[str, Any]:
@@ -142,6 +197,7 @@ class ExtractedSourcePlanGeometry:
             "room_count": len(self.rooms),
             "total_room_area_m2": round(sum(r.area_m2 for r in self.rooms), 3),
             "total_floor_triangles": sum(len(r.triangles_m) for r in self.rooms),
+            "vertical_evidence": self.vertical_evidence.to_dict(),
         }
 
 
@@ -452,28 +508,264 @@ def _point_in_polygon(pt: tuple[float, float], poly: Sequence[tuple[float, float
     return inside
 
 
+def _parse_datum_metres(token: str) -> float:
+    val = float(token)
+    return val / 1000.0 if val >= 500.0 else val
+
+
+def extract_documented_vertical_evidence(pdf_bytes: bytes) -> DocumentedVerticalEvidence:
+    """Extract documented wall/ceiling height, door head height, roof pitch, and slab thickness.
+
+    Scans all pages of the original PDF for same-page elevation datum pairs
+    (``TP/CLG - FSL/FFL`` and ``JL/HEAD - FSL/FFL``), explicit ceiling-height
+    callouts, roof pitch degrees, and slab thickness notes. Fails closed to
+    ``None`` / ``"unknown_height"`` whenever evidence is absent or conflicting.
+    """
+    wall_h_candidates: list[tuple[float, str, str]] = []
+    door_h_candidates: list[tuple[float, str]] = []
+    pitch_candidates: list[tuple[float, str]] = []
+    slab_candidates: list[tuple[int, str]] = []
+
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        for pi, page in enumerate(doc):
+            text = page.get_text("text")
+            if not text:
+                continue
+
+            # 1. Elevation datum pairs on the same page (e.g. FSL 68560, TP 71150 -> 2.590 m).
+            fsls: set[float] = set()
+            tps: set[float] = set()
+            jls: set[float] = set()
+            for kind_raw, num_raw in _ELEV_DATUM_RE.findall(text):
+                kind = kind_raw.upper()
+                val_m = _parse_datum_metres(num_raw)
+                if kind in ("FSL", "FFL"):
+                    fsls.add(val_m)
+                elif kind in ("TP", "CLG", "CEILING"):
+                    tps.add(val_m)
+                elif kind in ("JL", "HEAD"):
+                    jls.add(val_m)
+            if len(fsls) == 1:
+                fsl = next(iter(fsls))
+                if len(tps) == 1:
+                    diff = round(next(iter(tps)) - fsl, 4)
+                    if 2.0 <= diff <= 5.5:
+                        wall_h_candidates.append((diff, "section_derived", f"p{pi + 1}:TP-FSL={diff:.3f}m"))
+                if len(jls) == 1:
+                    jdiff = round(next(iter(jls)) - fsl, 4)
+                    if 1.8 <= jdiff <= 3.0:
+                        door_h_candidates.append((jdiff, f"p{pi + 1}:JL-FSL={jdiff:.3f}m"))
+
+            # 2. Explicit ceiling height callouts (e.g. 2700 CEILING, CEILING HEIGHT 2400).
+            for g1, g2 in _EXPLICIT_CEIL_H_RE.findall(text):
+                raw = g1 or g2
+                val_m = _parse_datum_metres(raw)
+                if 2.0 <= val_m <= 5.5:
+                    wall_h_candidates.append(
+                        (round(val_m, 4), "documented_ceiling_height", f"p{pi + 1}:explicit={val_m:.3f}m")
+                    )
+
+            # 3. Documented roof pitch degrees (e.g. 22° PITCH, PITCH 25°).
+            for g1, g2 in _ROOF_PITCH_RE.findall(text):
+                pitch = float(g1 or g2)
+                if 5.0 <= pitch <= 60.0:
+                    pitch_candidates.append((pitch, f"p{pi + 1}:pitch={pitch:g}deg"))
+
+            # 4. Documented slab thickness (e.g. 100MM SLAB).
+            for g1, g2 in _SLAB_THICK_RE.findall(text):
+                mm = int(g1 or g2)
+                if 50 <= mm <= 600:
+                    slab_candidates.append((mm, f"p{pi + 1}:slab={mm}mm"))
+
+    wall_h: float | None = None
+    wall_auth = "unknown_height"
+    wall_wit = ""
+    if wall_h_candidates:
+        vals = [c[0] for c in wall_h_candidates]
+        if max(vals) - min(vals) <= 0.05:
+            wall_h = round(sum(vals) / len(vals), 4)
+            # Prefer section_derived if present, else documented_ceiling_height.
+            wall_auth = (
+                "section_derived"
+                if any(c[1] == "section_derived" for c in wall_h_candidates)
+                else "documented_ceiling_height"
+            )
+            wall_wit = "; ".join(dict.fromkeys(c[2] for c in wall_h_candidates))[:200]
+
+    door_h: float | None = None
+    door_wit = ""
+    if door_h_candidates:
+        dvals = [c[0] for c in door_h_candidates]
+        if max(dvals) - min(dvals) <= 0.05:
+            door_h = round(sum(dvals) / len(dvals), 4)
+            door_wit = "; ".join(dict.fromkeys(c[1] for c in door_h_candidates))[:200]
+
+    roof_pitch: float | None = None
+    roof_wit = ""
+    if pitch_candidates:
+        pvals = [c[0] for c in pitch_candidates]
+        if max(pvals) - min(pvals) <= 1.0:
+            roof_pitch = round(sum(pvals) / len(pvals), 2)
+            roof_wit = "; ".join(dict.fromkeys(c[1] for c in pitch_candidates))[:200]
+
+    slab_mm: int | None = None
+    slab_wit = ""
+    if slab_candidates:
+        svals = {c[0] for c in slab_candidates}
+        if len(svals) == 1:
+            slab_mm = next(iter(svals))
+            slab_wit = "; ".join(dict.fromkeys(c[1] for c in slab_candidates))[:200]
+
+    return DocumentedVerticalEvidence(
+        wall_height_m=wall_h,
+        wall_height_authority=wall_auth,
+        wall_height_witness=wall_wit,
+        door_head_height_m=door_h,
+        door_head_witness=door_wit,
+        roof_pitch_deg=roof_pitch,
+        roof_pitch_witness=roof_wit,
+        slab_thickness_mm=slab_mm,
+        slab_witness=slab_wit,
+    )
+
+
+def discover_floor_plan_page_index(pdf_path: str | Path) -> int:
+    """Auto-select the primary architectural floor-plan page (zero hardcoded page numbers)."""
+    best_idx = -1
+    best_score = -1.0
+    with fitz.open(pdf_path) as doc:
+        for i, page in enumerate(doc):
+            text = page.get_text("text")
+            upper_words = set(re.findall(r"[A-Z]+", text.upper()))
+            room_hits = len(upper_words & _FLOOR_PLAN_ROOM_TOKENS)
+            scales = [float(m) for m in _SCALE_RATIO_RE.findall(text)]
+            has_plan_scale = any(50.0 <= s <= 125.0 for s in scales)
+            drawings = page.get_drawings()
+            drawing_count = sum(len(d.get("items") or ()) for d in drawings)
+            if room_hits < 3 or drawing_count < 20:
+                continue
+            score = room_hits * 10.0 + (20.0 if has_plan_scale else 0.0) + min(drawing_count, 20000) / 1000.0
+            if score > best_score:
+                best_score = score
+                best_idx = i
+    if best_idx < 0:
+        raise ValueError("source_plan_no_floor_plan_page_discovered")
+    return best_idx
+
+
+def bridge_opening_wall_gaps(
+    walls: Sequence[SourceWallSegment],
+    openings: Sequence[SourceOpeningCandidate],
+    *,
+    lateral_tol_m: float = 0.28,
+    max_gap_extra_m: float = 0.45,
+) -> tuple[SourceWallSegment, ...]:
+    """Bridge two collinear wall stubs across a traced doorway/window opening so the opening has a host.
+
+    Only bridges where an actual traced opening sits inside the gap between two
+    collinear wall segments of the same role; never fabricates walls across
+    untraced open spaces.
+    """
+    current = list(walls)
+    for op in openings:
+        # Collect collinear stubs aligned with the opening orientation and lateral line.
+        candidates: list[tuple[int, float, float, float, float]] = []
+        for idx, w in enumerate(current):
+            dx = w.end_m[0] - w.start_m[0]
+            dy = w.end_m[1] - w.start_m[1]
+            length = math.hypot(dx, dy)
+            if length < _MIN_WALL_LENGTH_M:
+                continue
+            w_horiz = abs(dx) >= abs(dy)
+            if w_horiz != op.horizontal:
+                continue
+            if op.horizontal:
+                w_line = 0.5 * (w.start_m[1] + w.end_m[1])
+                op_line = op.center_m[1]
+                s0, s1 = sorted((w.start_m[0], w.end_m[0]))
+                op_c = op.center_m[0]
+            else:
+                w_line = 0.5 * (w.start_m[0] + w.end_m[0])
+                op_line = op.center_m[0]
+                s0, s1 = sorted((w.start_m[1], w.end_m[1]))
+                op_c = op.center_m[1]
+            perp = abs(w_line - op_line)
+            if perp > lateral_tol_m:
+                continue
+            # If the opening already lies comfortably inside this wall, no bridging needed!
+            if s0 + 0.05 <= op_c - 0.45 * op.width_m and op_c + 0.45 * op.width_m <= s1 - 0.05:
+                candidates = []
+                break
+            candidates.append((idx, s0, s1, w_line, perp))
+        if len(candidates) < 2:
+            continue
+
+        op_c = op.center_m[0] if op.horizontal else op.center_m[1]
+        left_stubs = [c for c in candidates if c[2] <= op_c + 0.35 * op.width_m]
+        right_stubs = [c for c in candidates if c[1] >= op_c - 0.35 * op.width_m]
+        if not left_stubs or not right_stubs:
+            continue
+        left = max(left_stubs, key=lambda c: c[2])
+        right = min(right_stubs, key=lambda c: c[1])
+        if left[0] == right[0]:
+            continue
+        w_left, w_right = current[left[0]], current[right[0]]
+        if w_left.role != w_right.role:
+            continue
+        gap = right[1] - left[2]
+        if gap < -0.10 or gap > op.width_m + max_gap_extra_m:
+            continue
+        # Merge w_left and w_right into one continuous host wall preserving both native_path_ids.
+        new_line = round(0.5 * (left[3] + right[3]), 4)
+        new_s0 = round(min(left[1], right[1]), 4)
+        new_s1 = round(max(left[2], right[2]), 4)
+        p0 = (new_s0, new_line) if op.horizontal else (new_line, new_s0)
+        p1 = (new_s1, new_line) if op.horizontal else (new_line, new_s1)
+        bridged = SourceWallSegment(
+            wall_id=w_left.wall_id,
+            role=w_left.role,
+            start_m=p0,
+            end_m=p1,
+            thickness_m=round(0.5 * (w_left.thickness_m + w_right.thickness_m), 4),
+            native_path_ids=tuple(sorted(set(w_left.native_path_ids) | set(w_right.native_path_ids))),
+            layer_name=w_left.layer_name or w_right.layer_name,
+            height_m=w_left.height_m if w_left.height_m is not None else w_right.height_m,
+            height_authority=(
+                w_left.height_authority
+                if w_left.height_authority != "unknown_height"
+                else w_right.height_authority
+            ),
+        )
+        hi, lo = max(left[0], right[0]), min(left[0], right[0])
+        current.pop(hi)
+        current[lo] = bridged
+    return tuple(current)
+
+
 def extract_source_plan_geometry(
     pdf_path: str | Path,
     *,
-    page_index: int,
+    page_index: int | None = None,
     scale_ratio: float | None = None,
 ) -> ExtractedSourcePlanGeometry:
     """Extract consolidated exterior/party/internal walls, openings, and closed room polygons."""
     path = Path(pdf_path)
     pdf_bytes = path.read_bytes()
     sha256 = hashlib.sha256(pdf_bytes).hexdigest()
+    resolved_page_index = discover_floor_plan_page_index(path) if page_index is None else int(page_index)
+    vertical = extract_documented_vertical_evidence(pdf_bytes)
 
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-        if page_index < 0 or page_index >= len(doc):
-            raise ValueError(f"invalid_page_index:{page_index}")
-        page = doc[page_index]
+        if resolved_page_index < 0 or resolved_page_index >= len(doc):
+            raise ValueError(f"invalid_page_index:{resolved_page_index}")
+        page = doc[resolved_page_index]
         resolved_ratio = float(scale_ratio) if scale_ratio is not None else _detect_printed_scale_ratio(page)
         m_per_pt = (25.4 / 72.0) * resolved_ratio / 1000.0
         drawings = page.get_drawings()
         raw_words = page.get_text("words")
 
     # 1. Run canonical trace preview for outer perimeter, party wall, and exterior/internal openings.
-    trace, _ = source_native_trace_preview(path, page_index=page_index)
+    trace, _ = source_native_trace_preview(path, page_index=resolved_page_index)
 
     # 2. Run layered wall/doorway/room ring tracer with BarrierRecorder to capture ALL internal
     #    wall strips (with native band thickness) and actual closed room polygons.
@@ -481,8 +773,9 @@ def extract_source_plan_geometry(
     ring_result = build_layered_wall_doorway_room_rings(
         drawings,
         source_sha256=sha256,
-        page_index=page_index,
+        page_index=resolved_page_index,
         sliding_leaf_frame_closure=True,
+        stroke_pair_wall_faces=True,
         barrier_view=recorder,
     )
 
@@ -724,6 +1017,26 @@ def extract_source_plan_geometry(
             native_path_ids=closure.native_path_indices,
         )
 
+    # Bridge collinear wall stubs across traced doorway/window gaps so openings have continuous hosts.
+    bridged_walls = bridge_opening_wall_gaps(consolidated_walls, openings)
+
+    # Apply source-documented wall height when corroborated across elevation/section sheets.
+    if vertical.wall_height_m is not None and vertical.wall_height_authority != "unknown_height":
+        bridged_walls = tuple(
+            SourceWallSegment(
+                wall_id=w.wall_id,
+                role=w.role,
+                start_m=w.start_m,
+                end_m=w.end_m,
+                thickness_m=w.thickness_m,
+                native_path_ids=w.native_path_ids,
+                layer_name=w.layer_name,
+                height_m=vertical.wall_height_m,
+                height_authority=vertical.wall_height_authority,
+            )
+            for w in bridged_walls
+        )
+
     # 5. Extract actual closed room polygons + triangulated floor/ceiling meshes.
     words_m: list[tuple[tuple[float, float], str]] = []
     for w in raw_words:
@@ -751,6 +1064,10 @@ def extract_source_plan_geometry(
             if bbox_m[0] <= pt[0] <= bbox_m[2] and bbox_m[1] <= pt[1] <= bbox_m[3]
             and _point_in_polygon(pt, poly_m)
         ]
+        finish_hint = next(
+            (w.upper() for w in inside_words if re.sub(r"[^A-Z]", "", w.upper()) in _FLOOR_FINISH_TOKENS),
+            "",
+        )
         holes_m = tuple(
             simplify_polygon_ring([_to_m(float(x), float(y)) for x, y in hole])
             for hole in (getattr(ring, "interior_hole_rings_pdf_pts", ()) or ())
@@ -763,6 +1080,7 @@ def extract_source_plan_geometry(
                 bbox_m=bbox_m,
                 triangles_m=tris,
                 label=" ".join(inside_words[:4]),
+                floor_finish_hint=finish_hint,
                 wall_path_ids=tuple(int(p) for p in ring.bounding_wall_path_indices),
                 closure_ids=tuple(str(c) for c in ring.bounding_closure_ids),
                 interior_holes_m=tuple(h for h in holes_m if len(h) >= 3),
@@ -772,14 +1090,15 @@ def extract_source_plan_geometry(
     return ExtractedSourcePlanGeometry(
         source_sha256=sha256,
         file_name=path.name,
-        page_index=page_index,
+        page_index=resolved_page_index,
         scale_ratio=resolved_ratio,
         m_per_pt=m_per_pt,
         origin_pdf_pts=(min_x, min_y),
         footprint_extent_m=(round((max_x - min_x) * m_per_pt, 4), round((max_y - min_y) * m_per_pt, 4)),
-        walls=consolidated_walls,
+        walls=bridged_walls,
         openings=tuple(openings),
         rooms=tuple(rooms),
+        vertical_evidence=vertical,
         trace_summary=trace,
     )
 
@@ -958,25 +1277,35 @@ def build_editable_vr_design_copy(
     review_scene: Mapping[str, Any],
     extracted: ExtractedSourcePlanGeometry,
     *,
-    user_confirmed_nominal_wall_height_m: float,
+    user_confirmed_nominal_wall_height_m: float | None = None,
     user_confirmed_nominal_ceiling_height_m: float | None = None,
     level_id: str = "level-1",
     include_footprint_slab: bool = True,
 ) -> dict[str, Any]:
     """Create an explicit, user-confirmed local editable VR draft (``planreader-local-vr-review`` v1).
 
-    The immutable ``review_scene`` is never modified. Nominal heights are
-    accepted ONLY via explicit caller confirmation and are strictly labelled as
-    non-authoritative local design assumptions (``previewOnly: True``,
-    ``commercialPublicationAllowed: False``).
+    The immutable ``review_scene`` is never modified. When source-documented
+    heights exist on ``extracted.vertical_evidence``, they are used directly;
+    otherwise an explicit ``user_confirmed_nominal_wall_height_m`` is required
+    and strictly labelled as a non-authoritative local design assumption
+    (``previewOnly: True``, ``commercialPublicationAllowed: False``).
     """
-    if (
-        type(user_confirmed_nominal_wall_height_m) not in (int, float)
-        or not math.isfinite(user_confirmed_nominal_wall_height_m)
-        or not (1.8 <= float(user_confirmed_nominal_wall_height_m) <= 6.0)
-    ):
-        raise ValueError("explicit_user_confirmed_nominal_wall_height_required")
-    wall_h = round(float(user_confirmed_nominal_wall_height_m), 4)
+    ve = extracted.vertical_evidence
+    source_height_authenticated = (
+        ve.wall_height_m is not None and ve.wall_height_authority != "unknown_height"
+    )
+    if user_confirmed_nominal_wall_height_m is None:
+        if not source_height_authenticated or ve.wall_height_m is None:
+            raise ValueError("explicit_user_confirmed_nominal_wall_height_required")
+        wall_h = round(float(ve.wall_height_m), 4)
+    else:
+        if (
+            type(user_confirmed_nominal_wall_height_m) not in (int, float)
+            or not math.isfinite(user_confirmed_nominal_wall_height_m)
+            or not (1.8 <= float(user_confirmed_nominal_wall_height_m) <= 6.0)
+        ):
+            raise ValueError("explicit_user_confirmed_nominal_wall_height_required")
+        wall_h = round(float(user_confirmed_nominal_wall_height_m), 4)
     ceil_h = (
         round(float(user_confirmed_nominal_ceiling_height_m), 4)
         if user_confirmed_nominal_ceiling_height_m is not None
@@ -1004,6 +1333,13 @@ def build_editable_vr_design_copy(
         extracted.openings,
         wall_height_m=wall_h,
     )
+    # Apply documented door head height when present and valid inside wall height.
+    if ve.door_head_height_m is not None and 1.8 <= ve.door_head_height_m <= wall_h - 0.05:
+        doc_door_h = round(float(ve.door_head_height_m), 4)
+        for op_list in hosted_openings.values():
+            for op_row in op_list:
+                if op_row["openingKind"] == "door":
+                    op_row["heightM"] = doc_door_h
 
     draft_walls: list[dict[str, Any]] = []
     for w in extracted.walls:
@@ -1038,6 +1374,7 @@ def build_editable_vr_design_copy(
             }
         )
 
+    slab_mm = ve.slab_thickness_mm if ve.slab_thickness_mm is not None else 100
     slabs: list[dict[str, Any]] = []
     if include_footprint_slab and extracted.footprint_extent_m[0] >= 0.5 and extracted.footprint_extent_m[1] >= 0.5:
         slabs.append(
@@ -1050,10 +1387,13 @@ def build_editable_vr_design_copy(
                 "widthM": round(min(100.0, extracted.footprint_extent_m[0]), 4),
                 "depthM": round(min(100.0, extracted.footprint_extent_m[1]), 4),
                 "topM": 0.0,
-                "thicknessMm": 100,
+                "thicknessMm": slab_mm,
                 "finish": "plain",
             }
         )
+
+    roof_mode = "gable" if ve.roof_pitch_deg is not None else "off"
+    roof_pitch = ve.roof_pitch_deg if ve.roof_pitch_deg is not None else 22
 
     return {
         "format": "planreader-local-vr-review",
@@ -1064,7 +1404,8 @@ def build_editable_vr_design_copy(
         "nominalAssumptions": {
             "wallHeightM": wall_h,
             "ceilingHeightM": ceil_h,
-            "sourceHeightAuthenticated": False,
+            "sourceHeightAuthenticated": source_height_authenticated,
+            "verticalEvidence": ve.to_dict(),
         },
         "source": scope,
         "sourceKey": source_key,
@@ -1075,9 +1416,9 @@ def build_editable_vr_design_copy(
         "services": [],
         "slabs": slabs,
         "shell": {
-            "roof": "off",
-            "pitchDeg": 22,
-            "slabMm": 100,
+            "roof": roof_mode,
+            "pitchDeg": roof_pitch,
+            "slabMm": slab_mm,
             "slabEnabled": True,
         },
         "history": [],
