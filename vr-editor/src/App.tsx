@@ -30,6 +30,7 @@ import type { StarterDesign, StarterReset } from "./starterReset";
 import type { SlabHistory } from "./slabHistory";
 import {DEFAULT_FENCE,FENCE_STYLES,validSiteBounds,validFence,importSiteBoundary,siteArea,sitePerimeter} from "./siteFence";
 import type {FenceSettings,SiteBounds,FenceStyle} from "./siteFence";
+import {resolveSiteFence,FALLBACK_FENCE_OFFSET_M,validFallbackOffset} from "./siteFenceFallback";
 import type {LiningBoard} from "./constructionLiningVisual";
 import type {LayerOverrides} from "./constructionLayers";
 import {itemLayerVisible,itemLayer} from "./constructionLayers";
@@ -141,6 +142,7 @@ export function App() {
   const [outdoor,setOutdoor]=useState(true);
   const [slabStore,setSlabStore]=useState<{ scene: SceneManifest; history: SlabHistory } | null>(null);
   const [siteStore,setSiteStore]=useState<{scene:SceneManifest;bounds:SiteBounds|null;fence:FenceSettings}|null>(null);
+  const [fallbackFence,setFallbackFence]=useState({enabled:true,offsetM:FALLBACK_FENCE_OFFSET_M});
   const [lightingMood, setLightingMood] = useState<LightingMood>("daylight");
   const [previewLights,setPreviewLights]=useState(true);
   const [renderQuality, setRenderQuality] = useState<RenderQuality>("balanced");
@@ -410,6 +412,7 @@ export function App() {
   const resizeEnabled = scopedResize?.enabled ?? false;
   const activeFootprint = projection?.draft ?? baseFootprint;
   const sourceCommandsEnabled = authenticatedSource && !projection && !resizeEnabled;
+  const displayedSite=useMemo(()=>resolveSiteFence({stored:siteBounds,planBoundaryAvailable:manifest?.siteBoundary!==undefined,fence:site?.fence??null,footprint:activeFootprint??null,slabs:independentSlabs,enabled:fallbackFence.enabled,offsetM:fallbackFence.offsetM}),[siteBounds,manifest,site,activeFootprint,independentSlabs,fallbackFence]);
   const mode = activeControl({ resize: resizeEnabled, place: !!activeItem, draw: !!buildState.tool,
     wallMove: moveMode === "move", teleport: teleportMode && sourceCommandsEnabled });
   const undoTarget = historyTarget(mode, lastEdit, !!projection);
@@ -1152,9 +1155,14 @@ export function App() {
               {!siteBounds.verticesXZ&&([["minX","Left boundary X"],["maxX","Right boundary X"],["minZ","Front boundary Z"],["maxZ","Rear boundary Z"]] as const).map(([key,label])=><label key={key}>{label} (m)<input type="number" step=".1" key={siteBounds[key]} defaultValue={siteBounds[key]} onBlur={e=>{const n=e.currentTarget.valueAsNumber;editSite({...siteBounds,[key]:n});}}/></label>)}
               <p>Draft site: {siteArea(siteBounds).toFixed(2)} m² · {sitePerimeter(siteBounds).toFixed(2)} m perimeter · {siteBounds.verticesXZ?.length??4} edges</p>
               <button type="button" onClick={()=>editSite(null)}>Hide boundary</button></>}
-            <label>Fence style <select value={fence.style} onChange={e=>editSite(siteBounds,{...fence,style:e.currentTarget.value as FenceStyle})}>{FENCE_STYLES.map(style=><option key={style} value={style}>{({timber:"Timber",colorbond:"COLORBOND",block:"Exposed blockwork",rendered:"Rendered blockwork"})[style]}</option>)}</select></label>
-            <label>Fence height (m)<input type="number" min=".6" max="3" step=".1" key={fence.heightM} defaultValue={fence.heightM} onBlur={e=>editSite(siteBounds,{...fence,heightM:e.currentTarget.valueAsNumber})}/></label>
-            <label>Fence colour<input type="color" value={fence.color} onChange={e=>editSite(siteBounds,{...fence,color:e.currentTarget.value})}/></label>
+            {!siteBounds&&manifest.siteBoundary===undefined&&<>
+              <label><input type="checkbox" checked={fallbackFence.enabled} onChange={e=>setFallbackFence({...fallbackFence,enabled:e.currentTarget.checked})}/> Automatic fence around building and slabs when the plan has no boundary</label>
+              <label>Automatic fence offset (m)<input type="number" min=".5" max="50" step=".1" key={fallbackFence.offsetM} defaultValue={fallbackFence.offsetM} onBlur={e=>{const n=e.currentTarget.valueAsNumber;if(validFallbackOffset(n))setFallbackFence({...fallbackFence,offsetM:n});}}/></label>
+              {displayedSite.source==="fallback"&&displayedSite.bounds&&<p>Automatic {displayedSite.fence.style} fence · {(displayedSite.bounds.maxX-displayedSite.bounds.minX).toFixed(2)} × {(displayedSite.bounds.maxZ-displayedSite.bounds.minZ).toFixed(2)} m · follows the building and slabs as they are resized. Illustrative only.</p>}
+            </>}
+            <label>Fence style <select value={displayedSite.fence.style} onChange={e=>editSite(siteBounds,{...displayedSite.fence,style:e.currentTarget.value as FenceStyle})}>{FENCE_STYLES.map(style=><option key={style} value={style}>{({timber:"Timber",colorbond:"COLORBOND",block:"Exposed blockwork",rendered:"Rendered blockwork"})[style]}</option>)}</select></label>
+            <label>Fence height (m)<input type="number" min=".6" max="3" step=".1" key={displayedSite.fence.heightM} defaultValue={displayedSite.fence.heightM} onBlur={e=>editSite(siteBounds,{...displayedSite.fence,heightM:e.currentTarget.valueAsNumber})}/></label>
+            <label>Fence colour<input type="color" value={displayedSite.fence.color} onChange={e=>editSite(siteBounds,{...displayedSite.fence,color:e.currentTarget.value})}/></label>
             <p>Visual only; no structural specification or certified quantities. Property settings are included in local draft exports and recovery.</p>
           </details>
           {buildLevel && <LocalOutlinePanel key={scopeKey(manifest)+":"+buildLevel}
@@ -1247,7 +1255,7 @@ export function App() {
               <SceneView serviceConnections={serviceConnections} manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
-                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={siteBounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={fence} onFence={next=>editSite(siteBounds,next)} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
+                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={next=>editSite(siteBounds,next)} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
                 cameraRequest={cameraRequest} captureSerial={captureSerial} onCapture={setCaptureStatus}
                 mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory}
                 canResetStarter={canResetStarter} onResetStarter={resetStarterHouse}

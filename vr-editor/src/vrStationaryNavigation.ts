@@ -74,3 +74,29 @@ export function composeNavigationOffset(a:NavOffset,b:NavOffset):NavOffset{
  const n=Math.hypot(ay,aw)||1;
  return {position:{x:a.position.x+c*b.position.x+s*b.position.z,y:a.position.y+b.position.y,z:a.position.z-s*b.position.x+c*b.position.z},orientation:{x:0,y:ay/n,z:0,w:aw/n}};
 }
+
+/** Vertical flight on the right stick's forward/back axis: hover anywhere between standing height and roof-inspection height. */
+export const FLIGHT_SPEED_M_S=1.5;
+export const ROOF_INSPECTION_CLEARANCE_M=8;
+export const WALL_TOP_CLEARANCE_M=.3;
+/** Vertical input in [-1,1] (positive rises) only when the stick is clearly pushed forward/back, so it never fights snap turn. */
+export function flightInput(stick:Xz):number{
+ const [x,y]=stick;
+ if(![x,y].every(Number.isFinite)||Math.abs(y)<.35||Math.abs(y)<Math.abs(x)*1.5)return 0;
+ return Math.max(-1,Math.min(1,-y));
+}
+/** Snap turn only reads the stick when it is mostly sideways. */
+export function turnAxis(stick:Xz):number{return Number.isFinite(stick[0])&&Math.abs(stick[0])>=Math.abs(stick[1])?stick[0]:0;}
+/**
+ * Height change for one frame. `lift` is the current height above walking level; flight never goes below it,
+ * and never above the highest wall top plus the roof-inspection clearance. Releasing the stick hovers in place.
+ */
+export function verticalFlightStep(input:number,lift:number,wallTopM:number,speed=FLIGHT_SPEED_M_S,dt=0):number{
+ if(![input,lift,wallTopM,speed,dt].every(Number.isFinite)||!input||speed<=0||dt<=0)return 0;
+ const maxLift=Math.max(2.4,wallTopM)+ROOF_INSPECTION_CLEARANCE_M;
+ // Already higher (e.g. bird's-eye): never pull the viewer down unless they descend.
+ const next=Math.max(0,Math.min(Math.max(maxLift,lift),lift+input*Math.min(speed,4)*Math.min(dt,.05)));
+ return next-lift;
+}
+/** Walls only block a hovering viewer whose head is still below their tops. */
+export function hoverClearsWalls(headY:number,wallTopM:number){return Number.isFinite(headY)&&Number.isFinite(wallTopM)&&headY>wallTopM+WALL_TOP_CLEARANCE_M;}
