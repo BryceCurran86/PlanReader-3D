@@ -1,3 +1,4 @@
+import {nominalRoofTrusses} from "./nominalRoofTrusses.ts";
 import {ceilingFeatureVertices,featureBounds,ceilingProfileOffset} from "./ceilingFeatures.ts";
 import * as THREE from "three";
 import type {WallVisual,CeilingDraft} from "./buildPlacement.ts";
@@ -7,9 +8,9 @@ import type {DraftShell} from "./connectedDraftShell.ts";
 
 type Point=[number,number,number];
 type Member={a:Point;b:Point;width:number;depth:number};
-function memberMesh(members:Member[],color:number,kind:string){
+function memberMesh(members:Member[],color:number,kind:string,round=false){
  if(!members.length)return null;
- const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color,roughness:.85}),members.length);
+ const mesh=new THREE.InstancedMesh(round?new THREE.CylinderGeometry(.5,.5,1,10):new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color,roughness:.85}),members.length);
  const a=new THREE.Vector3(),b=new THREE.Vector3(),up=new THREE.Vector3(0,1,0),dir=new THREE.Vector3(),obj=new THREE.Object3D();
  members.forEach((m,i)=>{
   a.set(...m.a);b.set(...m.b);dir.subVectors(b,a);
@@ -179,8 +180,12 @@ export function nominalShellFraming(shell:DraftShell){
   const ny=uz*vx-ux*vz,nx=uy*vz-uz*vy,nz=ux*vy-uy*vx;
   if(Math.abs(ny)>1e-8&&Math.hypot(nx,nz)>1e-8){roofDirection=[nx,nz];break;}
  }
+ const truss=nominalRoofTrusses(shell);
+ group.userData.trussPreview={stations:truss.stations,blocked:truss.blocked,reason:truss.reason,certified:false};
  const frame=memberMesh([...clippedSurfaceMembers(ceilingVertices,direction,.6,.07),...skylightTrimMembers(shell,false)],0xc99c65,"ceiling-frame");
- const rafters=memberMesh([...clippedSurfaceMembers(roofVertices,roofDirection,.6,-.07),...skylightTrimMembers(shell,true)],0xc99c65,"roof-frame");
+ const rafters=memberMesh([...(truss.stations?truss.members:clippedSurfaceMembers(roofVertices,roofDirection,.6,-.07)),...skylightTrimMembers(shell,true)],0xc99c65,"roof-frame");
  if(frame)group.add(frame);if(rafters)group.add(rafters);
+ const rods=memberMesh(truss.rods,0x91989c,"tie-down",true),plates=memberMesh(truss.plates,0x91989c,"tie-down");
+ if(rods)group.add(rods);if(plates)group.add(plates);
  return group;
 }
