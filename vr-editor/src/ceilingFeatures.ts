@@ -140,6 +140,18 @@ export function ceilingFeatureVertices(c:CeilingDraft,ranges?:FeatureMeshRange[]
  for(const r of sourceRanges){const start=out.length;append(r.start,r.count);ranges?.push({feature:r.feature,start,count:out.length-start});}
  return out;
 }
+/** Surface finish area follows the actual stepped or sloped triangles.
+ * The timber appearance selection is a separate finish allowance, not proof
+ * of an installed timber lining product. */
+export function ceilingFinishAreas(c:CeilingDraft,vertices?:V[],ranges?:FeatureMeshRange[]){
+ const ownership:FeatureMeshRange[]=ranges??[],mesh=vertices??ceilingFeatureVertices(c,ownership);
+ let timber=0,painted=0;
+ for(let i=0;i<mesh.length;i+=3){
+  const area=triangleArea(mesh[i],mesh[i+1],mesh[i+2]),owner=ownership.find(r=>i>=r.start&&i<r.start+r.count);
+  if(owner?.feature.finish==="timber")timber+=area;else painted+=area;
+ }
+ return {timber,painted};
+}
 export function ceilingSurfaceArea(c:CeilingDraft){
  const vertices=ceilingFeatureVertices(c);
  let sum=0;for(let i=0;i<vertices.length;i+=3)sum+=triangleArea(vertices[i],vertices[i+1],vertices[i+2]);
