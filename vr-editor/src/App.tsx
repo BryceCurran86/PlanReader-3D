@@ -809,7 +809,7 @@ export function App() {
         return;
       }
       enterMode("draw");
-      if (action.tool === "ceiling" && stage !== "finished") setStage("finished");
+      if ((action.tool === "ceiling"||action.tool==="ceiling-polygon") && stage !== "finished") setStage("finished");
       else if (stage === "slab") setStage("framing");
     } else {
       setBuildHint(""); setToolMessage("");
@@ -871,11 +871,15 @@ export function App() {
     setLastEdit("slab");
   }
 
-  function createLocalSlab(kind: SlabKind) {
-    if (!buildLevel) return;
+  function createLocalSlab(kind: SlabKind, centre?:[number,number]):IndependentSlab|null {
+    if (!buildLevel) return null;
     const id = newPlacementId("slab");
-    changeIndependentSlabs(slabs => addIndependentSlab(slabs, id, buildLevel, kind,
-      baseFootprint?.minX ?? 0, (baseFootprint?.minZ ?? 0) - 3));
+    const x=centre?centre[0]-1.5:baseFootprint?.minX??0,z=centre?centre[1]-1.5:(baseFootprint?.minZ??0)-3;
+    const add=(slabs:IndependentSlab[])=>addIndependentSlab(slabs,id,buildLevel,kind,x,z);
+    const created=add(independentSlabs).find(s=>s.id===id);
+    if(!created)return null;
+    changeIndependentSlabs(add);
+    return created;
   }
 
   function deleteLocalSlab(id: string, levelId = buildLevel) {
@@ -903,7 +907,7 @@ export function App() {
   function onStage(next: ConstructionStage) {
     if (next === stage) return;
     if ((activeItem && !itemLayerVisible(next,activeItem,layers)) || next === "slab" ||
-        buildState.tool === "ceiling" && next !== "finished") enterMode("inspect");
+        (buildState.tool === "ceiling"||buildState.tool==="ceiling-polygon") && next !== "finished") enterMode("inspect");
     setStage(next);
   }
 

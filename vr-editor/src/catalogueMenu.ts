@@ -14,7 +14,7 @@ import type {ShellSettings} from "./connectedDraftShell.ts";
 import {canEditFloorFixture,cabinetOptions} from "./itemPlacement.ts";
 import type {ItemHit,FixtureEdit,Vector} from "./itemPlacement.ts";
 import type {DoorHardwareFinish} from "./wallAdditionProtocol.ts";
-import { CONSTRUCTION_STAGES, stageDetails } from "./constructionStages.ts";
+import { VISIBLE_CONSTRUCTION_STAGES as CONSTRUCTION_STAGES, stageDetails } from "./constructionStages.ts";
 import type { ConstructionStage } from "./constructionStages.ts";
 import type { ControlMode, HistoryAction } from "./editorControls.ts";
 import { budgetMoney,budgetHeadline } from "./vrAssemblyStudy.ts";
@@ -389,7 +389,7 @@ export function buildMenuLayout(
       {label:"Wall",action:{area:"build",action:{kind:"tool",tool:"wall"}},disabled:!canDraw},
       {label:"Door",action:{area:"build",action:{kind:"tool",tool:"door"}},disabled:!canDraw||!hasWall},
       {label:"Window",action:{area:"build",action:{kind:"tool",tool:"window"}},disabled:!canDraw||!hasWall},
-      {label:"Ceiling",action:{area:"build",action:{kind:"tool",tool:"ceiling"}},disabled:!canDraw},
+      {label:"Ceiling points",action:{area:"build",action:{kind:"tool",tool:"ceiling-polygon"}},disabled:!canDraw},
       {label:"Items",action:browse({kind:"groups"})},
       {label:"3D view",action:questAction("elevated-view")},
       {label:"Layers",action:questAction("layers")},

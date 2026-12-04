@@ -55,7 +55,7 @@ test("construction views hide concealed fittings and keep all stages accessible 
   assert.equal(showConstructionSurface("slab"), false);
   const menu = buildMenuLayout(EMPTY_BUILD, level, EMPTY_ITEM_BROWSER, undefined, false, 0, "", "slab", true);
   assert.deepEqual(menu.buttons.map(button => button.action.stage).filter(Boolean),
-    ["finished", "slab", "framing", "rough-in", "lock-up", "insulation", "sheeted", "set", "sanded", "undercoat"]);
+    ["finished", "slab", "framing", "rough-in", "lock-up", "insulation", "set", "undercoat"]);
   for(const button of menu.buttons){assert.ok(button.x>=0&&button.y>=0&&button.x+button.w<=menu.width&&button.y+button.h<=menu.height);}
   assert.equal(showConstructionSurface("set","ceiling"),true);
 });
