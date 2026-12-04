@@ -20,11 +20,13 @@ Evidence only: no room names, coordinates, pages or expected values, and nothing
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from decimal import Decimal
+import itertools
 import math
 import re
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any
 
 from shapely.geometry import Point, Polygon, box
 from shapely.ops import unary_union
@@ -68,14 +70,14 @@ class RcpCeilingRegion:
     rectangular: bool
     side_lengths_mm: tuple[float, ...]
     marks: tuple[CeilingMark, ...]
-    material_code: Optional[str] = None
-    ceiling_height_mm: Optional[float] = None
+    material_code: str | None = None
+    ceiling_height_mm: float | None = None
     labels: tuple[str, ...] = ()
 
 
 # --------------------------------------------------------------------------- sheet qualification
 
-def drawing_scale(words: Sequence[Sequence[Any]]) -> Optional[int]:
+def drawing_scale(words: Sequence[Sequence[Any]]) -> int | None:
     """The sheet's single standard drawing scale, read from ``1:N`` or ``1 : N`` in native word order."""
     tokens = [str(w[4]) for w in sorted(words, key=lambda w: (int(w[5]), int(w[6]), int(w[7]) if len(w) > 7 else 0))]
     text = " ".join(tokens)
@@ -86,7 +88,7 @@ def drawing_scale(words: Sequence[Sequence[Any]]) -> Optional[int]:
 
 def is_reflected_ceiling_plan(words: Sequence[Sequence[Any]]) -> bool:
     upper = [str(w[4]).upper() for w in words]
-    return any(a == "REFLECTED" and b == "CEILING" for a, b in zip(upper, upper[1:]))
+    return any(a == "REFLECTED" and b == "CEILING" for a, b in itertools.pairwise(upper))
 
 
 # --------------------------------------------------------------------------- display space
@@ -203,7 +205,7 @@ def _is_external(description: str) -> bool:
 
 # --------------------------------------------------------------------------- rings
 
-def _rect_of(row: Mapping[str, Any]) -> Optional[Rect]:
+def _rect_of(row: Mapping[str, Any]) -> Rect | None:
     rect = row.get("rect") if isinstance(row, Mapping) else None
     if rect is None:
         return None
@@ -259,7 +261,7 @@ def _is_rectangle(poly: Polygon) -> bool:
 
 def _sides_mm(poly: Polygon, mm_per_pt: float) -> tuple[float, ...]:
     coords = list(poly.exterior.coords)
-    return tuple(round(math.dist(a, b) * mm_per_pt, 1) for a, b in zip(coords, coords[1:]))
+    return tuple(round(math.dist(a, b) * mm_per_pt, 1) for a, b in itertools.pairwise(coords))
 
 
 # --------------------------------------------------------------------------- marks
@@ -358,17 +360,17 @@ def discover_rcp_ceiling_regions(
             marks = _marks_in(region, words, codes)
             internal = [m for m in marks if not _is_external(codes.get(m.code, ""))]
             distinct = sorted({(m.code, m.height_mm) for m in internal})
-            common = dict(
-                ring_pdf_pts=_ring_coords(region.exterior),
-                hole_rings_pdf_pts=tuple(_ring_coords(h) for h in region.interiors),
-                edge_source_ids=_edge_ids(Polygon(region.exterior), bodies),
-                scale=scale,
-                area_m2=area.normalize(),
-                rectangular=_is_rectangle(region) and not region.interiors,
-                side_lengths_mm=_sides_mm(Polygon(region.exterior), mm_per_pt),
-                marks=tuple(sorted(marks, key=lambda m: (m.code, m.height_mm, m.code_bbox))),
-                labels=_labels_in(region, words, codes),
-            )
+            common = {
+                "ring_pdf_pts": _ring_coords(region.exterior),
+                "hole_rings_pdf_pts": tuple(_ring_coords(h) for h in region.interiors),
+                "edge_source_ids": _edge_ids(Polygon(region.exterior), bodies),
+                "scale": scale,
+                "area_m2": area.normalize(),
+                "rectangular": _is_rectangle(region) and not region.interiors,
+                "side_lengths_mm": _sides_mm(Polygon(region.exterior), mm_per_pt),
+                "marks": tuple(sorted(marks, key=lambda m: (m.code, m.height_mm, m.code_bbox))),
+                "labels": _labels_in(region, words, codes),
+            }
             if len(distinct) == 1:
                 code, height = distinct[0]
                 out.append(RcpCeilingRegion(STATUS_RESOLVED, "single_defined_ceiling_mark", material_code=code,
@@ -379,3 +381,189 @@ def discover_rcp_ceiling_regions(
             else:
                 out.append(RcpCeilingRegion(STATUS_ABSTAINED, "competing_ceiling_marks_in_region", **common))
     return tuple(sorted(out, key=lambda r: (min(p[1] for p in r.ring_pdf_pts), min(p[0] for p in r.ring_pdf_pts))))
+
+
+# --------------------------------------------------------------------------- figured extents from other sheets
+#
+# A ceiling ring drawn on the RCP is the drawn wall face; the set states room sizes as figured dimensions on its
+# plans (often to the frame face, a fraction of a point outside the drawn face). A figured size is bound to a
+# ring side only through geometry:
+#
+# * the other sheet is **registered** to the RCP by a translation that many wall strokes of that sheet support
+#   (a stroke and an RCP ring edge of the same orientation and length, offset by the same amount at both ends);
+#   the peak must be well separated from any other offset;
+# * a dimension line on the registered sheet **ends on both opposite faces** of the ring (within
+#   ``_FIGURE_FACE_TOL_PT``) and its figured value agrees with its own drawn span at the RCP's scale (within 1 %);
+# * every bound figure for an axis states **one value**; otherwise the axis abstains.
+#
+# Room names play no part: a figure is never taken because a label matches.
+
+_REG_MIN_EDGE_PT = 40.0
+_REG_LEN_TOL_PT = 0.6
+_REG_MIN_SUPPORT = 12
+_REG_MIN_MARGIN = 3.0
+_FIGURE_FACE_TOL_PT = 1.5
+_FIGURE_SPAN_REL_TOL = 0.01
+_NEAR_RECT_TOL_PT = 1.0
+
+
+@dataclass(frozen=True)
+class SheetRegistration:
+    sheet_id: str
+    dx: float
+    dy: float
+    support: int
+    runner_up: int
+
+
+@dataclass(frozen=True)
+class FiguredCeilingExtent:
+    status: str
+    reason: str
+    region: RcpCeilingRegion
+    width_mm: float | None = None   # along display x
+    depth_mm: float | None = None   # along display y
+    figured_area_m2: Decimal | None = None
+    dimension_ids: tuple[str, ...] = ()
+    sheet_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class OtherSheet:
+    """Another sheet of the set, already in display space: ``drawings`` as PyMuPDF rows, ``observations`` objects
+    with ``value``, ``endpoints`` ((x, y), (x, y)) and ``dimension_id``."""
+    sheet_id: str
+    drawings: Sequence[Mapping[str, Any]]
+    observations: Sequence[Any]
+
+
+def _axis_segments(points: Sequence[tuple[float, float]]) -> list[tuple[str, float, float, float]]:
+    out = []
+    for (ax, ay), (bx, by) in itertools.pairwise(points):
+        if abs(ax - bx) < 0.05 and abs(ay - by) >= _REG_MIN_EDGE_PT:
+            out.append(("v", ax, min(ay, by), max(ay, by)))
+        elif abs(ay - by) < 0.05 and abs(ax - bx) >= _REG_MIN_EDGE_PT:
+            out.append(("h", ay, min(ax, bx), max(ax, bx)))
+    return out
+
+
+def _dark_strokes(drawings: Sequence[Mapping[str, Any]]) -> list[tuple[str, float, float, float]]:
+    out = []
+    for row in drawings:
+        colour = row.get("color") if isinstance(row, Mapping) else None
+        if not colour or len(colour) < 3 or max(float(v) for v in colour[:3]) >= 0.3:
+            continue
+        for it in row.get("items") or ():
+            if it and it[0] == "l":
+                out += _axis_segments([(float(it[1].x), float(it[1].y)), (float(it[2].x), float(it[2].y))])
+    return out
+
+
+def register_sheet(regions: Sequence[RcpCeilingRegion], sheet: OtherSheet) -> SheetRegistration | None:
+    """The translation (display space) carrying ``sheet`` onto the RCP, or None when no offset is clearly
+    supported by matching wall strokes."""
+    edges = []
+    for r in regions:
+        ring = list(r.ring_pdf_pts) + [r.ring_pdf_pts[0]]
+        edges += _axis_segments(ring)
+    strokes = _dark_strokes(sheet.drawings)
+    by_kind: dict[str, list[tuple[str, float, float, float]]] = {"h": [], "v": []}
+    for s in strokes:
+        by_kind[s[0]].append(s)
+    votes: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    for kind, c, lo, hi in edges:
+        for _k, c2, lo2, hi2 in by_kind[kind]:
+            if abs((hi - lo) - (hi2 - lo2)) > _REG_LEN_TOL_PT or abs((lo - lo2) - (hi - hi2)) > _REG_LEN_TOL_PT:
+                continue
+            along, across = ((lo - lo2) + (hi - hi2)) / 2.0, c - c2
+            offset = (across, along) if kind == "v" else (along, across)
+            votes.setdefault((round(offset[0]), round(offset[1])), []).append(offset)
+    if not votes:
+        return None
+
+    def support(key):  # a peak and its 1 pt neighbours (sub-point offsets straddle a rounding boundary)
+        return sum(len(votes.get((key[0] + i, key[1] + j), ())) for i in (-1, 0, 1) for j in (-1, 0, 1))
+
+    ranked = sorted(votes, key=lambda k: (-support(k), k))
+    best = ranked[0]
+    rivals = [support(k) for k in ranked[1:] if max(abs(k[0] - best[0]), abs(k[1] - best[1])) > 2]
+    runner = max(rivals, default=0)
+    total = support(best)
+    if total < _REG_MIN_SUPPORT or total < _REG_MIN_MARGIN * runner:
+        return None
+    near = [o for k, v in votes.items() if max(abs(k[0] - best[0]), abs(k[1] - best[1])) <= 1 for o in v]
+    dx = sorted(o[0] for o in near)[len(near) // 2]
+    dy = sorted(o[1] for o in near)[len(near) // 2]
+    return SheetRegistration(sheet.sheet_id, round(dx, 3), round(dy, 3), total, runner)
+
+
+def _near_rectangle(region: RcpCeilingRegion) -> bool:
+    if region.hole_rings_pdf_pts:
+        return False
+    xs = [p[0] for p in region.ring_pdf_pts]
+    ys = [p[1] for p in region.ring_pdf_pts]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    # Every vertex lies on (within a fraction of a point of) the envelope: drafting jogs where walls of slightly
+    # different thickness meet, not a recess.
+    return all(min(abs(x - x0), abs(x - x1), abs(y - y0), abs(y - y1)) <= _NEAR_RECT_TOL_PT
+               for x, y in region.ring_pdf_pts)
+
+
+def bind_figured_extents(
+    regions: Sequence[RcpCeilingRegion],
+    sheets: Sequence[OtherSheet],
+) -> tuple[FiguredCeilingExtent, ...]:
+    """Figured width and depth for every resolved, (near-)rectangular RCP region from registered sheets."""
+    registrations = [(s, register_sheet(regions, s)) for s in sheets]
+    registrations = [(s, reg) for s, reg in registrations if reg is not None]
+    out = []
+    for region in regions:
+        if region.status != STATUS_RESOLVED:
+            continue
+        if not (region.rectangular or _near_rectangle(region)):
+            out.append(FiguredCeilingExtent(STATUS_ABSTAINED, "ring_not_rectangular", region))
+            continue
+        mm_per_pt = MM_PER_PT_AT_FULL_SIZE * region.scale
+        xs = [p[0] for p in region.ring_pdf_pts]
+        ys = [p[1] for p in region.ring_pdf_pts]
+        faces = {"x": (min(xs), max(xs)), "y": (min(ys), max(ys))}
+        bound: dict[str, list[tuple[float, str, str]]] = {"x": [], "y": []}
+        for sheet, reg in registrations:
+            for obs in sheet.observations:
+                ends = getattr(obs, "endpoints", None)
+                value = getattr(obs, "value", None)
+                if not ends or value is None:
+                    continue
+                (ax, ay), (bx, by) = ((float(ends[0][0]) + reg.dx, float(ends[0][1]) + reg.dy),
+                                      (float(ends[1][0]) + reg.dx, float(ends[1][1]) + reg.dy))
+                if abs(ay - by) < 0.05:
+                    axis, lo, hi = "x", min(ax, bx), max(ax, bx)
+                elif abs(ax - bx) < 0.05:
+                    axis, lo, hi = "y", min(ay, by), max(ay, by)
+                else:
+                    continue
+                f_lo, f_hi = faces[axis]
+                if abs(lo - f_lo) > _FIGURE_FACE_TOL_PT or abs(hi - f_hi) > _FIGURE_FACE_TOL_PT:
+                    continue
+                if abs(float(value) - (hi - lo) * mm_per_pt) > _FIGURE_SPAN_REL_TOL * float(value):
+                    continue
+                bound[axis].append((float(value), str(getattr(obs, "dimension_id", "")), sheet.sheet_id))
+        reason = ""
+        for axis in ("x", "y"):
+            values = {v for v, _i, _s in bound[axis]}
+            if not values:
+                reason = f"no_figured_{axis}_dimension_on_ring_faces"
+            elif len(values) > 1:
+                reason = f"competing_figured_{axis}_dimensions"
+            if reason:
+                break
+        if reason:
+            out.append(FiguredCeilingExtent(STATUS_ABSTAINED, reason, region))
+            continue
+        w, d = bound["x"][0][0], bound["y"][0][0]
+        area = (Decimal(str(w)) * Decimal(str(d)) / Decimal(1_000_000)).normalize()
+        ids = tuple(sorted({i for axis in "xy" for _v, i, _s in bound[axis] if i}))
+        sheet_ids = tuple(sorted({s for axis in "xy" for _v, _i, s in bound[axis]}))
+        out.append(FiguredCeilingExtent(STATUS_RESOLVED, "figured_dimensions_end_on_ring_faces", region, w, d, area,
+                                        ids, sheet_ids))
+    return tuple(out)

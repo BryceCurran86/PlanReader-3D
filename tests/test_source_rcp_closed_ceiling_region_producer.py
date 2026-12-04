@@ -2,6 +2,7 @@
 with an L-shaped ceiling, a column, a fitting glyph and an open plan). No real drawing data is used."""
 from __future__ import annotations
 
+import itertools
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -10,10 +11,13 @@ import pytest
 from pb_source_rcp_closed_ceiling_region_producer import (
     STATUS_ABSTAINED,
     STATUS_RESOLVED,
+    OtherSheet,
+    bind_figured_extents,
     defined_codes,
     discover_rcp_ceiling_regions,
     drawing_scale,
     is_reflected_ceiling_plan,
+    register_sheet,
 )
 
 M2_PER_PT2_AT_50 = (25.4 / 72.0 * 50) ** 2 / 1e6
@@ -127,7 +131,7 @@ def test_style_a_unqualified_sheets_yield_nothing(header):
 def test_room_without_a_mark_abstains():
     words, drawings = _style_a()
     words = [w for w in words if w[4] not in ("FPB", "2700") or w[1] > 300]
-    store = [r for r in discover_rcp_ceiling_regions(words, drawings) if r.labels == ("STORE ROOM",)][0]
+    store = next(r for r in discover_rcp_ceiling_regions(words, drawings) if r.labels == ("STORE ROOM",))
     assert (store.status, store.reason) == (STATUS_ABSTAINED, "no_ceiling_mark_in_region")
 
 
@@ -164,7 +168,7 @@ def _style_b():
 
 def test_style_b_rotated_sheet_nonrectangular_region_with_column_deducted():
     regions = discover_rcp_ceiling_regions(*_style_b(), rotation_matrix=_ROT90)
-    kitchen = [r for r in regions if r.labels == ("KITCHEN",)][0]
+    kitchen = next(r for r in regions if r.labels == ("KITCHEN",))
     assert (kitchen.status, kitchen.material_code, kitchen.ceiling_height_mm) == (STATUS_RESOLVED, "FPB", 2700)
     assert not kitchen.rectangular and len(kitchen.ring_pdf_pts) == 6
     assert len(kitchen.hole_rings_pdf_pts) == 1  # the column; the fitting glyph is not deducted
@@ -185,3 +189,67 @@ def test_style_b_without_rotation_matrix_cannot_read_the_legend():
     # in native space the legend rows are vertical text: no codes are defined, so no region resolves
     regions = discover_rcp_ceiling_regions(*_style_b())
     assert all(r.status == STATUS_ABSTAINED for r in regions)
+
+
+# --------------------------------------------------------------------------- figured extents from a registered sheet
+
+_DX, _DY = -30.0, 12.0  # the other sheet's placement relative to the RCP
+
+
+def _stroke(x0, y0, x1, y1):
+    return {"color": (0, 0, 0), "fill": None, "items": [("l", SimpleNamespace(x=x0, y=y0), SimpleNamespace(x=x1, y=y1))]}
+
+
+def _obs(value, a, b, ident):
+    return SimpleNamespace(value=value, endpoints=((a[0] - _DX, a[1] - _DY), (b[0] - _DX, b[1] - _DY)), dimension_id=ident)
+
+
+def _other_sheet(regions, observations, *, strokes=True):
+    drawings = []
+    if strokes:
+        for r in regions:
+            ring = list(r.ring_pdf_pts) + [r.ring_pdf_pts[0]]
+            drawings += [_stroke(a[0] - _DX, a[1] - _DY, b[0] - _DX, b[1] - _DY) for a, b in itertools.pairwise(ring)]
+        drawings += [_stroke(10, 10, 10, 90), _stroke(15, 700, 300, 700)]  # unrelated linework
+    return OtherSheet("sheet:floor", drawings, observations)
+
+
+def _figures():
+    return [
+        _obs(3190, (99.6, 260), (280.4, 260), "office_w"),     # office faces x 100..280 (span 3175 mm)
+        _obs(2480, (60, 99.5), (60, 240.6), "office_d"),       # office faces y 100..240
+        _obs(2040, (284.6, 260), (400.5, 260), "store_w1"),    # store faces x 285..400
+        _obs(2060, (284.5, 270), (400.6, 270), "store_w2"),    # a second, different figure on the same faces
+        _obs(2000, (100, 400), (200, 400), "wrong_scale"),     # ends on room 3's faces but disagrees with its span
+    ]
+
+
+def test_registration_recovers_the_translation_from_matching_strokes():
+    regions = discover_rcp_ceiling_regions(*_style_a())
+    reg = register_sheet(regions, _other_sheet(regions, ()))
+    assert reg is not None and (reg.dx, reg.dy) == (_DX, _DY) and reg.support >= 12
+    assert register_sheet(regions, _other_sheet(regions, (), strokes=False)) is None
+
+
+def test_figured_extents_bind_only_on_ring_faces_with_one_value_per_axis():
+    regions = discover_rcp_ceiling_regions(*_style_a())
+    by_label = {f.region.labels: f for f in bind_figured_extents(regions, [_other_sheet(regions, _figures())])}
+    office = by_label[("OFFICE",)]
+    assert (office.status, office.width_mm, office.depth_mm) == (STATUS_RESOLVED, 3190, 2480)
+    assert office.figured_area_m2 == Decimal("7.9112") and office.dimension_ids == ("office_d", "office_w")
+    store = by_label[("STORE ROOM",)]
+    assert (store.status, store.reason) == (STATUS_ABSTAINED, "competing_figured_x_dimensions")
+    # room 3 abstained on its external mark, so it is not bound at all
+    assert len(by_label) == 2
+
+
+def test_figured_extents_need_a_registered_sheet():
+    regions = discover_rcp_ceiling_regions(*_style_a())
+    out = bind_figured_extents(regions, [_other_sheet(regions, _figures(), strokes=False)])
+    assert all(f.status == STATUS_ABSTAINED and f.reason.startswith("no_figured_") for f in out)
+
+
+def test_nonrectangular_ring_is_not_given_a_figured_rectangle():
+    regions = discover_rcp_ceiling_regions(*_style_b(), rotation_matrix=_ROT90)
+    kitchen = next(f for f in bind_figured_extents(regions, []) if f.region.labels == ("KITCHEN",))
+    assert (kitchen.status, kitchen.reason) == (STATUS_ABSTAINED, "ring_not_rectangular")
