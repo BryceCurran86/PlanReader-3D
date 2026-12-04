@@ -50,14 +50,15 @@ def test_wrong_sha_types_and_empty_issuer_registry_are_rejected():
             source_sha256=SHA, issuer_receipts=(),
         )
 
-def test_unrelated_project_does_not_invoke_3laurel_source_issuer():
-    _preflight_registered_original_figure_issuers("unrelated-project", SHA)
+def test_unregistered_source_invokes_no_registered_issuer():
+    assert _preflight_registered_original_figure_issuers(SHA) == ()
 
 def test_3laurel_registered_four_source_issuers_match_opening_authority():
-    _preflight_registered_original_figure_issuers(
-        "au_qld_3laurel",
+    slots = _preflight_registered_original_figure_issuers(
         "014e9f68b377bef4fb556de61b83a94388792dfa4bfb8ea981644f9c323e9e2e",
     )
+    assert [slot.slot for slot in slots] == ["floor_finish_area", "wall_finish_area", "ceiling_area"]
+    assert sum(len(slot.issuers) for slot in slots) == 4
 
 def test_original_handoff_checks_revision_before_reading_plan_pages():
     path=Path(__file__).resolve().parents[1]/"tools/run_source_closed_project_handoff.py"

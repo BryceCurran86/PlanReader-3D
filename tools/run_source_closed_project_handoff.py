@@ -77,10 +77,17 @@ from pb_live_floor_finish_area_source_closed_export import (
     FloorFinishBoundingWallAuthorityIncompleteError,
     seal_live_floor_finish_area_run,
 )
-from pb_migration_contracts import QuantityEvidence, stable_contract_id
+from pb_migration_contracts import QuantityEvidence
 from pb_source_closed_run_export import (
     SealedSourceClosedRun,
     combine_source_closed_runs,
+)
+from pb_source_registered_family_issuers import (
+    RegisteredSourceFamilySlot,
+    preflight_registered_source_family_issuers,
+    registered_slot,
+    require_source_issuer_revision_contract,
+    resolve_issuer,
 )
 
 
@@ -176,12 +183,6 @@ def _source_topology_pages(path: Path) -> tuple[tuple[int, ...], int]:
     """Compatibility helper for diagnostics that need only topology pages."""
     topology, _support, page_count = _source_page_scopes(path)
     return topology, page_count
-
-
-_THREE_LAUREL_PROJECT_ID = "au_qld_3laurel"
-_THREE_LAUREL_SOURCE_SHA256 = (
-    "014e9f68b377bef4fb556de61b83a94388792dfa4bfb8ea981644f9c323e9e2e"
-)
 
 
 def _source_family_customers_verified(
@@ -284,193 +285,73 @@ def _verified_source_family_handoff(
 
 
 
-def require_source_issuer_revision_contract(
-    *, source_sha256: str, issuer_receipts: Iterable[tuple[str, str, str]],
-) -> None:
-    """Fail before expensive extraction if independently signed issuer inputs disagree.
-
-    The expected source revision is the SAME general immutable document+SHA
-    contract used by the original native source observation producer. The
-    caller's issuer registry provides its own metadata; benchmark truth and
-    PDF filenames never participate.
-    """
-    if type(source_sha256) is not str or re.fullmatch(r"[0-9a-f]{64}", source_sha256) is None:
-        raise ValueError("canonical_original_source_digest_required")
-    receipts = tuple(issuer_receipts)
-    if not receipts:
-        raise ValueError("independent_source_issuer_receipts_required")
-    for document_id, declared_sha, declared_revision in receipts:
-        if (
-            type(document_id) is not str or not document_id
-            or document_id != "live-source:" + source_sha256[:32]
-            or type(declared_sha) is not str or declared_sha != source_sha256
-            or type(declared_revision) is not str
-            or declared_revision != stable_contract_id(
-                "source_revision",
-                {"document_id": document_id, "source_sha256": source_sha256},
-                digest_chars=32,
-            )
-        ):
-            raise ValueError("independent_source_issuer_revision_mismatch_before_decode")
-
-
 def _preflight_registered_original_figure_issuers(
-    project_id: str, source_sha256: str,
-) -> None:
-    """Check only exact-source registered issuers that may join this producer.
+    source_sha256: str,
+) -> tuple[RegisteredSourceFamilySlot, ...]:
+    """Source-keyed signed-family issuers registered for this exact original, revision-checked before decode.
 
-    Source-owned figured finish issuers are currently registered for one
-    authenticated source; other projects retain their existing native path.
-    This is a generic revision contract, NOT a drawing-specific wall rule.
+    The registry is keyed by the immutable full source SHA-256 only (never a
+    project name, filename or benchmark receipt). An unregistered source gets
+    ``()`` and keeps its existing native path. A registered issuer whose
+    declared document/SHA/revision differs from the canonical immutable source
+    revision raises before any page is read.
     """
-    if project_id != _THREE_LAUREL_PROJECT_ID or source_sha256 != _THREE_LAUREL_SOURCE_SHA256:
-        return
-    from pb_three_laurel_vinyl_floor_customer import (
-        THREE_LAUREL_DOCUMENT_ID as vinyl_doc,
-        THREE_LAUREL_SOURCE_SHA256 as vinyl_sha,
-        THREE_LAUREL_REVISION_ID as vinyl_rev,
-    )
-    from pb_three_laurel_wet_area_floor_customer import (
-        THREE_LAUREL_DOCUMENT_ID as wet_doc,
-        THREE_LAUREL_SOURCE_SHA256 as wet_sha,
-        THREE_LAUREL_REVISION_ID as wet_rev,
-    )
-    from pb_three_laurel_wall_tile_customer import (
-        THREE_LAUREL_DOCUMENT_ID as wall_doc,
-        THREE_LAUREL_SOURCE_SHA256 as wall_sha,
-        THREE_LAUREL_REVISION_ID as wall_rev,
-    )
-    from pb_three_laurel_ceiling_customer import (
-        THREE_LAUREL_DOCUMENT_ID as ceiling_doc,
-        THREE_LAUREL_SOURCE_SHA256 as ceiling_sha,
-        THREE_LAUREL_REVISION_ID as ceiling_rev,
-    )
-    require_source_issuer_revision_contract(
-        source_sha256=source_sha256,
-        issuer_receipts=(
-            (vinyl_doc, vinyl_sha, vinyl_rev),
-            (wet_doc, wet_sha, wet_rev),
-            (wall_doc, wall_sha, wall_rev),
-            (ceiling_doc, ceiling_sha, ceiling_rev),
-        ),
-    )
+    return preflight_registered_source_family_issuers(source_sha256)
 
 
-def _original_three_laurel_family_handoff(
+def _registered_source_family_handoff(
     pdf_path: Path,
+    registration: RegisteredSourceFamilySlot,
     *,
     workspace_id: int,
     source_sha256: str,
-    issuer,
-    family: str,
-    expected_count: int,
+    project_id: str,
 ) -> tuple[tuple[QuantityEvidence, ...], SealedSourceClosedRun, tuple[dict[str, Any], ...]] | None:
-    """Legacy SHA-owned fixture adapter; never selected for other sources."""
-    if source_sha256 != _THREE_LAUREL_SOURCE_SHA256:
-        return None
-    return _verified_source_family_handoff(
-        pdf_path, workspace_id=workspace_id, source_sha256=source_sha256,
-        issuer=issuer, family=family, expected_count=expected_count,
-    )
+    """Issue and verify every signed family issuer registered for this source slot.
 
-
-def _original_three_laurel_floor_finish_handoff(
-    pdf_path: Path,
-    *,
-    workspace_id: int,
-    source_sha256: str,
-) -> tuple[tuple[QuantityEvidence, ...], SealedSourceClosedRun, tuple[dict[str, Any], ...]] | None:
-    """SHA-locked original 3Laurel figured floor-finish issuer handoff.
-
-    Reuses the existing vinyl + wet-area source customer issuers only when the
-    live claim has not already produced floor finishes. Does not invent room
-    rings, opening areas, or benchmark mappings.
+    Each issuer must independently return its declared FIRM, signed and
+    customer-verified rows (``_verified_source_family_handoff``). One issuer is
+    used as issued; several are concatenated in registration order and combined
+    by the strict ``combine_source_closed_runs`` under the caller's project ID,
+    then re-verified as one exact signed/customer bijection. Any failure is None.
     """
-    if source_sha256 != _THREE_LAUREL_SOURCE_SHA256:
+    if (not isinstance(registration, RegisteredSourceFamilySlot)
+            or registration.source_sha256 != source_sha256):
         return None
-    from pb_three_laurel_vinyl_floor_customer import (
-        issue_original_three_laurel_vinyl_floor_customer_quantities,
-    )
-    from pb_three_laurel_wet_area_floor_customer import (
-        issue_original_three_laurel_wet_area_floor_customer_quantities,
-    )
-
-    vinyl = _original_three_laurel_family_handoff(
-        pdf_path,
-        workspace_id=workspace_id,
-        source_sha256=source_sha256,
-        issuer=issue_original_three_laurel_vinyl_floor_customer_quantities,
-        family="floor_finish_area",
-        expected_count=3,
-    )
-    wet = _original_three_laurel_family_handoff(
-        pdf_path,
-        workspace_id=workspace_id,
-        source_sha256=source_sha256,
-        issuer=issue_original_three_laurel_wet_area_floor_customer_quantities,
-        family="floor_finish_area",
-        expected_count=4,
-    )
-    if vinyl is None or wet is None:
-        return None
-    wet_quantities, wet_sealed, wet_rows = wet
-    vinyl_quantities, vinyl_sealed, vinyl_rows = vinyl
-    quantities = tuple(wet_quantities) + tuple(vinyl_quantities)
+    issued = []
+    for issuer in registration.issuers:
+        try:
+            function = resolve_issuer(issuer)
+        except (ImportError, TypeError):
+            return None
+        verified = _verified_source_family_handoff(
+            pdf_path,
+            workspace_id=workspace_id,
+            source_sha256=source_sha256,
+            issuer=function,
+            family=issuer.quantity_family,
+            expected_count=issuer.expected_count,
+        )
+        if verified is None:
+            return None
+        issued.append(verified)
+    if len(issued) == 1:
+        return issued[0]
+    quantities = tuple(q for part_quantities, _sealed, _rows in issued for q in part_quantities)
+    rows = tuple(row for _quantities, _sealed, part_rows in issued for row in part_rows)
     try:
         sealed = combine_source_closed_runs(
-            (wet_sealed, vinyl_sealed),
-            project_id=_THREE_LAUREL_PROJECT_ID,
+            tuple(part_sealed for _quantities, part_sealed, _rows in issued),
+            project_id=project_id,
         )
-        rows = tuple(wet_rows) + tuple(vinyl_rows)
         if not _source_family_customers_verified(
-            quantities, sealed, rows, source_sha256=source_sha256, expected_count=7,
+            quantities, sealed, rows,
+            source_sha256=source_sha256, expected_count=registration.expected_count,
         ):
             return None
     except (ValueError, RuntimeError, TypeError, KeyError):
         return None
     return quantities, sealed, rows
-
-
-def _original_three_laurel_wall_finish_handoff(
-    pdf_path: Path,
-    *,
-    workspace_id: int,
-    source_sha256: str,
-) -> tuple[tuple[QuantityEvidence, ...], SealedSourceClosedRun, tuple[dict[str, Any], ...]] | None:
-    """SHA-locked original 3Laurel figured wall-tile issuer handoff."""
-    from pb_three_laurel_wall_tile_customer import (
-        issue_original_three_laurel_wall_tile_customer_quantities,
-    )
-
-    return _original_three_laurel_family_handoff(
-        pdf_path,
-        workspace_id=workspace_id,
-        source_sha256=source_sha256,
-        issuer=issue_original_three_laurel_wall_tile_customer_quantities,
-        family="wall_finish_area",
-        expected_count=8,
-    )
-
-
-def _original_three_laurel_ceiling_handoff(
-    pdf_path: Path,
-    *,
-    workspace_id: int,
-    source_sha256: str,
-) -> tuple[tuple[QuantityEvidence, ...], SealedSourceClosedRun, tuple[dict[str, Any], ...]] | None:
-    """SHA-locked original 3Laurel Area-Schedule ceiling-plane issuer handoff."""
-    from pb_three_laurel_ceiling_customer import (
-        issue_original_three_laurel_ceiling_customer_quantities,
-    )
-
-    return _original_three_laurel_family_handoff(
-        pdf_path,
-        workspace_id=workspace_id,
-        source_sha256=source_sha256,
-        issuer=issue_original_three_laurel_ceiling_customer_quantities,
-        family="ceiling_lining",
-        expected_count=7,
-    )
 
 
 def _non_abstained(
@@ -1061,7 +942,7 @@ def _generate_project_handoff_locked(
     source_sha256 = _sha256(pdf_path)
     # Before any source decode/18-page geometry work, reject incompatible
     # registered signed-family revisions rather than failing after 12 minutes.
-    _preflight_registered_original_figure_issuers(project_id, source_sha256)
+    registered_source_slots = _preflight_registered_original_figure_issuers(source_sha256)
     topology_pages, room_area_support_pages, page_count = _source_page_scopes(
         pdf_path
     )
@@ -1421,10 +1302,9 @@ def _generate_project_handoff_locked(
                 )
             )
 
-    registered_figure_source = (
-        _clean(project_id) == _THREE_LAUREL_PROJECT_ID
-        and source_sha256 == _THREE_LAUREL_SOURCE_SHA256
-    )
+    registered_floor_finish = registered_slot(registered_source_slots, "floor_finish_area")
+    registered_wall_finish = registered_slot(registered_source_slots, "wall_finish_area")
+    registered_ceiling = registered_slot(registered_source_slots, "ceiling_area")
     verified_floor_finish_customer_rows_from_original = None
     verified_wall_finish_customer_rows_from_original = None
     verified_ceiling_customer_rows_from_original = None
@@ -1447,17 +1327,19 @@ def _generate_project_handoff_locked(
             for quantity in original_floor_finishes
         )
         # When the live claim has no sealable floor finishes, consume the
-        # existing SHA-locked 3Laurel vinyl+wet figured-dimension issuers
-        # (7 FIRM source-closed customer rows) without inventing topology.
+        # signed floor-finish issuers registered for this exact original
+        # source (if any) without inventing topology.
         if (
             not floor_finish_quantities
             and not disputed_numeric_floor_finish
-            and registered_figure_source
+            and registered_floor_finish is not None
         ):
-            original_finish = _original_three_laurel_floor_finish_handoff(
+            original_finish = _registered_source_family_handoff(
                 pdf_path,
+                registered_floor_finish,
                 workspace_id=int(workspace_id),
                 source_sha256=source_sha256,
+                project_id=project_id,
             )
             if original_finish is not None:
                 floor_finish_quantities, finish_sealed, finish_rows = (
@@ -1467,17 +1349,19 @@ def _generate_project_handoff_locked(
                 verified_floor_finish_customer_rows_from_original = finish_rows
                 summary["claim_reason_codes"] = [
                     *summary["claim_reason_codes"],
-                    "original_three_laurel_figured_floor_finish_issuer_handoff",
+                    registered_floor_finish.handoff_reason_code,
                 ]
             else:
                 _record_registered_source_family_failure(summary, "floor_finish_area")
-        # Same SHA-locked path for wall-tile finishes (8 FIRM rows). Live claim
-        # currently has no wall-finish publisher in this handoff.
-        if registered_figure_source:
-            original_wall = _original_three_laurel_wall_finish_handoff(
+        # Same source-registered path for wall finishes. Live claim currently
+        # has no wall-finish publisher in this handoff.
+        if registered_wall_finish is not None:
+            original_wall = _registered_source_family_handoff(
                 pdf_path,
+                registered_wall_finish,
                 workspace_id=int(workspace_id),
                 source_sha256=source_sha256,
+                project_id=project_id,
             )
             if original_wall is not None:
                 wall_finish_quantities, wall_sealed, wall_rows = original_wall
@@ -1485,7 +1369,7 @@ def _generate_project_handoff_locked(
                 verified_wall_finish_customer_rows_from_original = wall_rows
                 summary["claim_reason_codes"] = [
                     *summary["claim_reason_codes"],
-                    "original_three_laurel_figured_wall_finish_issuer_handoff",
+                    registered_wall_finish.handoff_reason_code,
                 ]
             else:
                 _record_registered_source_family_failure(summary, "wall_finish_area")
@@ -1767,23 +1651,25 @@ def _generate_project_handoff_locked(
     if (
         not ceiling_quantities
         and clean_family_group in {"all", "surfaces"}
-        and registered_figure_source
+        and registered_ceiling is not None
     ):
-        original_ceiling = _original_three_laurel_ceiling_handoff(
+        original_ceiling = _registered_source_family_handoff(
             pdf_path,
+            registered_ceiling,
             workspace_id=int(workspace_id),
             source_sha256=source_sha256,
+            project_id=project_id,
         )
         if original_ceiling is not None:
             ceiling_quantities, ceiling_sealed, ceiling_rows = original_ceiling
             family_runs.append(("ceiling_area", ceiling_sealed))
             verified_ceiling_customer_rows_from_original = ceiling_rows
             summary["ceiling_authority_path"] = (
-                "original_three_laurel_area_schedule_ceiling_issuer"
+                registered_ceiling.authority_path or "registered_source_family_ceiling_issuer"
             )
             summary["claim_reason_codes"] = [
                 *summary["claim_reason_codes"],
-                "original_three_laurel_figured_ceiling_issuer_handoff",
+                registered_ceiling.handoff_reason_code,
             ]
         else:
             _record_registered_source_family_failure(summary, "ceiling_area")
@@ -2224,8 +2110,7 @@ def _generate_project_handoff_locked(
     if (
         combined is not None
         and clean_family_group == "surfaces"
-        and _clean(project_id) == _THREE_LAUREL_PROJECT_ID
-        and source_sha256 == _THREE_LAUREL_SOURCE_SHA256
+        and registered_source_slots
         and verified_partial_customer_rows is None
     ):
         try:

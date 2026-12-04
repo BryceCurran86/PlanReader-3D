@@ -25,9 +25,13 @@ def test_independent_22_family_customer_issuance_is_explicit_opt_in():
     mapper=next(x for x in tree.body
                 if isinstance(x,ast.FunctionDef) and x.name=="plan_mapper_page")
     body=ast.get_source_segment(src,mapper)
-    assert "native_trace.get(\"digest\")==_laurel_original_sha" in body
-    assert "Verify original and prepare 22 customer review rows" in body
-    assert "issue_original_three_laurel_22_finish_customer_rows" in body
-    assert "Export 22 signed source review rows (CSV)" in body
+    # Registry driven (no per-project branch): the review is looked up by the trace's source digest, issued only on
+    # an explicit button press, and displayed only when the issued row count equals the registered expectation.
+    assert "_registered_review(native_trace.get(\"digest\"))" in body
+    assert "Verify original and prepare the registered customer review rows" in body
+    assert "issue_registered_source_customer_review" in body
+    assert "len(signed_rows)==expected_rows" in body
+    assert "Export {expected_rows} signed source review rows (CSV)" in body
     assert "source-verified output for review" in body.lower()
     assert "all_rooms_physically_authenticated" not in body
+    assert "three_laurel" not in body and "3laurel" not in body.lower()
