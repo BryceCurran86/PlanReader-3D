@@ -260,6 +260,9 @@ def _source_ocr_label(page: fitz.Page, polygon, bbox, room_label: str, ocr):
         "BEDROOM", "LIVING", "FAMILY", "MEALS", "KITCHEN",
         "WIR", "GARAGE", "GUEST", "OFFICE", "ENTRY", "MPR",
     })
+    from shapely.prepared import prep as _prep_geom
+
+    prepared_polygon = _prep_geom(polygon)
     for dpi in (216, 288, 360):
         clip = fitz.Rect(*bbox) + (-2.0, -2.0, 2.0, 2.0)
         pix = page.get_pixmap(matrix=fitz.Matrix(dpi / 72, dpi / 72),
@@ -280,7 +283,7 @@ def _source_ocr_label(page: fitz.Page, polygon, bbox, room_label: str, ocr):
                 continue
             cx = clip.x0 + (line.bbox_pt[0] + line.bbox_pt[2]) / 2
             cy = clip.y0 + (line.bbox_pt[1] + line.bbox_pt[3]) / 2
-            if not polygon.contains(Point(cx, cy)):
+            if not prepared_polygon.contains(Point(cx, cy)):
                 continue
             text = _norm_room_label(line.text)
             if text != room_label and text in room_words:
