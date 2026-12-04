@@ -33,7 +33,7 @@ import type { BuildAction, BuildHit, BuildSizes, BuildState, WallVisual } from "
 import { aimBuild, beginDraftGesture, createBuildOverlay, displayCeilingDraft,
   displayWallDraft, draftGesturePreview, magneticDraftWalls, directDraftGesture } from "./buildScene";
 import type { DraftGesture, DraftPickKind } from "./buildScene";
-import {createDraftEditHandles,pickDraftEditHandle,createEditTag} from "./draftEditHandles";
+import {createDraftEditHandles,pickDraftEditHandle,createEditTag,draftHandlePoints} from "./draftEditHandles";
 import type {HandleShape} from "./draftEditHandles";
 import { roofEdges } from "./roofComponents";
 import { CATALOGUE_DRAG_TYPE, OPENING_DRAG_TYPE, CONSTRUCTION_STAGES, isLiningStage } from "./constructionStages";
@@ -535,11 +535,13 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     function openSelectedContext(context:FinishContext){
       // Overhead model manipulation never opens an unsolicited panel.
       if(topEditing())return;
+      if(modelDragActive())return;
       automaticContext=true;toolsOpen=true;finishContext=context;finishGroup=initialFinishGroup(context);finishPage=0;cabinetPage="home";simpleHome=true;radial=false;deleteArmed=false;
       displayedMenuLayout=null;cachedMenu=null;lastMenuLayoutTime=-Infinity;menuPose=null;lastMenuDraw=0;lastMenuHover=-2;menuFocus=-1;menuStickArmed=false;menuStickFocus=false;
     }
+    function modelDragActive(){return !!(startPointer?.gesture||startPointer?.object||startPointer?.resize||xrGestures.some(Boolean)||xrResize.some(Boolean)||objectGrabs.some(Boolean)||fixtureGrabs.some(Boolean)||activeGrip);}
     function toggleTools(contextual=false){
-      if(!renderer.xr.isPresenting)return;
+      if(!renderer.xr.isPresenting||modelDragActive()||xrPress.some(Boolean))return;
       toolsOpen=!toolsOpen;
       if(toolsOpen){
         for(let i=0;i<xrPress.length;i++)if(xrPress[i]||xrGestures[i]||xrResize[i]){menuConsumed[i]=true;selectEnd(i);}
@@ -1754,8 +1756,21 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if ((!gesture.direct&&buildState.tool !== gesture.mode)||(gesture.direct&&interaction.current.mode!=="inspect")||buildLevel !== gesture.levelId) return null;
       const hand = controllerIndex === undefined || (topEditing()&&gesture.handleY===undefined) ? undefined :
         controllers[controllerIndex].getWorldPosition(new THREE.Vector3());
-      return draftGesturePreview(gesture, buildSizes, raycaster.ray, buildState,
+      const preview=draftGesturePreview(gesture, buildSizes, raycaster.ray, buildState,
         hand ? [hand.x, hand.z] : undefined,snapOptions(),connectedRotation,gestures.current.settings.dragGain,hand?.y);
+      if(preview?.action&&gesture.handleY!==undefined&&"previous" in gesture){
+        const action=preview.action;
+        const before:HandleShape|null=gesture.kind==="wall"?{kind:"wall",object:gesture.previous}:gesture.kind==="ceiling"?{kind:"ceiling",object:gesture.previous}:null;
+        const after:HandleShape|null=action.kind==="adjust"?{kind:"wall",object:action.wall}:action.kind==="adjust-ceiling"?{kind:"ceiling",object:action.ceiling}:null;
+        if(before&&after&&before.kind===after.kind){
+          const handles=draftHandlePoints(before,true),next=draftHandlePoints(after,true);
+          const match=handles.map((h,i)=>({h,i})).filter(({h})=>h.mode===gesture.mode&&h.axis===gesture.handleAxis&&h.stretchStart===gesture.stretchStart&&h.heightDirection===gesture.heightDirection)
+            .sort((a,b)=>Math.hypot(a.h.position[0]-gesture.from[0],a.h.position[2]-gesture.from[1])-Math.hypot(b.h.position[0]-gesture.from[0],b.h.position[2]-gesture.from[1]))[0];
+          const grip=match&&next[match.i];
+          if(grip)preview.aim.dimensionPosition=new THREE.Vector3(...grip.position).add(new THREE.Vector3(0,.28,0));
+        }
+      }
+      return preview;
     }
     function completeDrag(gesture: DraftGesture, controllerIndex?: number) {
       const preview = previewDrag(gesture, controllerIndex);
@@ -2637,7 +2652,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
               const showBody=layerVisible(construction.current.layers,"wall",currentStage!=="slab"&&(!framing||shape.userData.masonryAssembly===true)&&!inspect);
               child.material.visible=child.userData.exteriorTexture?showBody&&layerVisible(construction.current.layers,"envelope",!framing):
                 (child.userData.catalogueDoorLeaf||child.userData.nominalOpeningFrame||child.userData.catalogueWindow)?layerVisible(construction.current.layers,"openings",currentStage!=="slab"&&!framing):showBody;
-            } else if(child instanceof THREE.Line&&!child.userData.selectionEdge)child.visible=layerVisible(construction.current.layers,"wall",currentStage!=="slab")&&(topEditing()||currentStage!=="finished"||!child.userData.draftGuide);
+            } else if(child instanceof THREE.Line&&!child.userData.selectionEdge)child.visible=layerVisible(construction.current.layers,"wall",currentStage!=="slab")&&(currentStage!=="finished"||!child.userData.draftGuide);
           }
         }
       }
@@ -2652,6 +2667,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const rightPointer=inputSources.findIndex(s=>s?.handedness==="right"&&s.targetRayMode==="tracked-pointer");
         const hoverAllowed=!topEditing()&&rightPointer>=0&&interaction.current.mode==="inspect"&&!buildState.tool&&!item&&!resize.current.enabled&&!resize.current.projection&&!multiSelect&&!teleportSettings.current.teleportMode&&!xrPress.some(Boolean)&&!activeGrip;
         if(topEditing()&&automaticContext)closeTools();
+        if(modelDragActive()&&automaticContext)closeTools();
         if(hoverAllowed&&!toolsOpen&&now-lastContextProbe>=100){
           lastContextProbe=now;aimController(controllers[rightPointer]);
           const overPanel=automaticContext&&displayedMenuLayout&&buildOverlay.menuHit(raycaster,displayedMenuLayout);
