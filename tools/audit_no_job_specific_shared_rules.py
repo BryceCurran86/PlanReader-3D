@@ -45,6 +45,8 @@ SHARED_PRODUCTION_RULES = (
     "pb_layered_wall_doorway_room_ring_shadow.py",
     "pb_source_room_trace_acceptance_runtime.py",
     "pb_new_source_trace_preview.py",
+    "pb_source_rcp_closed_ceiling_region_producer.py",
+    "pb_source_rcp_ceiling_correspondence_registrar.py",
 )
 # Named, unresolved owner/P1 blocker; NOT a valid production exemption.
 KNOWN_LEGACY_UNIVERSALISATION_BLOCKERS = (

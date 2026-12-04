@@ -5668,6 +5668,7 @@ def resolve_registered_ceiling_for_room(*, room, area_record, source):
             or receipt.source_room_face_record_id != room.source_room_face_record_id
             or receipt.canonical_ceiling_id != _ceiling_id(room)
             or receipt.target_page_id != str(room.page_id)
+            or receipt.target_viewport_id != room.viewport_id
             or not receipt.support_page_id or not receipt.support_viewport_id
             or not receipt.definition_record_id or not receipt.occurrence_record_id
             or not receipt.occurrence_evidence_id):

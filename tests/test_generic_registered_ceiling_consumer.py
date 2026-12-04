@@ -54,7 +54,8 @@ def test_generic_selection_accepts_unique_receipt(case):
     {"commercial_projection_allowed":False}, {"takeoff_eligible":False},
     {"authority_blockers":("unproved",)}, {"revision_id":"other"},
     {"source_room_face_record_id":"other"}, {"target_box_pdf_pts":(0,0,10,21)},
-    {"canonical_ceiling_id":"other"}, {"status":Status.CANDIDATE},
+    {"canonical_ceiling_id":"other"}, {"target_viewport_id":"other"},
+    {"status":Status.CANDIDATE},
 ])
 def test_rejects_ineligible_or_conflicting_receipt(case, change):
     room, area, source, receipt, registry = case
