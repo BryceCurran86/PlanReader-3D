@@ -26,7 +26,7 @@ export function nominalRoofTrusses(shell:DraftShell):TrussPreview{
  if(u1-u0<.3||v1-v0<.3||u1-u0>50||v1-v0>20||vr-v0<.1||v1-vr<.1)return empty("Unsupported span");
  const area=triangles.reduce((sum,t)=>sum+Math.abs((t[1][0]-t[0][0])*(t[2][2]-t[0][2])-(t[1][2]-t[0][2])*(t[2][0]-t[0][0]))/2,0);
  if(Math.abs(area-(u1-u0)*(v1-v0))>EPS*Math.max(1,area))return empty("Nonrectangular roof needs engineered truss layout");
- if(shell.explicitCeilings?.some(c=>ceilingFeatureVertices(c).some(p=>p[1]>h-.012+EPS)))return empty("Raised ceiling needs a compatible engineered truss");
+ if(shell.explicitCeilings?.some(c=>ceilingFeatureVertices(c).some(p=>p[1]>h+EPS)))return empty("Raised ceiling needs a compatible engineered truss");
  const at=(u:number,v:number,y:number):P=>[u*rx+v*nx,y,u*rz+v*nz];
  const result:TrussPreview={members:[],rods:[],plates:[],stations:0,blocked:0};
  const count=Math.ceil((u1-u0)/.6);
