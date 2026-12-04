@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CONSTRUCTION_STAGES, stageDetails } from "./constructionStages";
+import { VISIBLE_CONSTRUCTION_STAGES, stageDetails, visibleConstructionStage } from "./constructionStages";
 import type { ConstructionStage } from "./constructionStages";
 import { CONSTRUCTION_LAYERS } from "./constructionLayers";
 import type {LayerOverrides,LayerMode} from "./constructionLayers";
@@ -7,9 +7,9 @@ import { CONSTRUCTION_REFERENCES, NCC_ADOPTION, NCC_REFERENCES } from "./constru
 
 export function ConstructionView({ stage, onStage }: { stage: ConstructionStage; onStage: (stage: ConstructionStage) => void }) {
   return <label className="stage-select">View
-    <select value={stage} onChange={event => onStage(event.currentTarget.value as ConstructionStage)}
+    <select value={visibleConstructionStage(stage)} onChange={event => onStage(event.currentTarget.value as ConstructionStage)}
       title={stageDetails(stage).description}>
-      {CONSTRUCTION_STAGES.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+      {VISIBLE_CONSTRUCTION_STAGES.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
     </select>
   </label>;
 }

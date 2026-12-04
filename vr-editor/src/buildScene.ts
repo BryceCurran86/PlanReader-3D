@@ -1,5 +1,9 @@
+import type {CeilingEdge} from "./ceilingFeatures.ts";
+import {grabRayMotion} from "./grabRayMotion.ts";
+import {outlineArea} from "./localOutline.ts";
 import * as THREE from "three";
 import {roomFloorContains} from "./roomFloorRegions.ts";
+import {ceilingFeatureVertices,validCeilingFeatures,featureLedSegments,ceilingProfileOffset,rakeCeilingEdge} from "./ceilingFeatures.ts";
 import {
   activeStart, aimOpening, buildGuide, MAX_DRAFT_WALLS, nearWall,
   openingFits, planLength, projectOnWall, snappedPoint, snapDraftWallPoint, validWallLength,
@@ -17,7 +21,7 @@ import type {WallTextureLibrary} from "./wallTextures.ts";
 import {menuButtonAt} from "./toolWheelInput.ts";
 import {nominalFrameLayout} from "./constructionDetailLayout.ts";
 import {makeLiningVisual} from "./constructionLiningVisual.ts";
-import {nominalWallConnections,nominalCeilingFraming} from "./constructionFrameVisual.ts";
+import {nominalWallConnections,nominalCeilingFraming,nominalCutCeilingFraming,nominalFeatureCeilingFraming} from "./constructionFrameVisual.ts";
 import {fineTrimMesh} from "./fineConstructionTrim.ts";
 import type {WallCornerJoins} from "./wallCornerJoin.ts";
 import {MENU_ATLAS_SIZE,menuAtlasScale} from "./menuAtlas.ts";
@@ -276,6 +280,7 @@ type Aim = { hit: BuildHit | null; dimensionPosition?: THREE.Vector3; marker?: P
 
 function ceilingEditOutline(c:CeilingDraft){
  const line=c.polygon?.map(p=>new THREE.Vector3(p[0],c.heightM,p[1]))??rectangle(c.start,c.end,c.heightM);
+ if(c.profile)for(const p of line)p.y+=ceilingProfileOffset(c,p.x,p.z);
  return [...line,line[0]];
 }
 function editDimensionPosition(line:THREE.Vector3[]){
@@ -288,17 +293,33 @@ function rectangle(start: PlanPoint, end: PlanPoint, height: number) {
     .map(([x, z]) => new THREE.Vector3(x, height, z));
 }
 
-export function displayCeilingDraft(draft: CeilingDraft) {
+export function displayCeilingDraft(draft: CeilingDraft,cutVertices?:[number,number,number][],cutFixtures?:NonNullable<import('./connectedDraftShell.ts').DraftShell['skylights']>['fixtures'],cutRanges?:import('./ceilingFeatures.ts').FeatureMeshRange[]) {
   const corners = draft.polygon?.map(p=>new THREE.Vector3(p[0],draft.heightM,p[1]))??rectangle(draft.start, draft.end, draft.heightM);
   const triangles=THREE.ShapeUtils.triangulateShape(corners.map(p=>new THREE.Vector2(p.x,p.z)),[]);
-  const geometry = new THREE.BufferGeometry().setFromPoints(triangles.flatMap(t=>t.map(i=>corners[i])));
+  const ranges:import("./ceilingFeatures.ts").FeatureMeshRange[]=cutRanges?[...cutRanges]:[];
+  const geometry = new THREE.BufferGeometry().setFromPoints(cutVertices?cutVertices.map(v=>new THREE.Vector3(...v)):(draft.profile||draft.features?.length)?ceilingFeatureVertices(draft,ranges).map(v=>new THREE.Vector3(...v)):triangles.flatMap(t=>t.map(i=>corners[i])));
   geometry.computeVertexNormals();
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0xf5f2eb,
-    side: THREE.DoubleSide, roughness: 0.88 }));
+  const base=new THREE.MeshStandardMaterial({color:0xf5f2eb,side:THREE.DoubleSide,roughness:.88});
+  const materials=[base];
+  if(ranges.some(r=>r.feature.finish&&r.feature.finish!=="plaster")){
+   geometry.addGroup(0,ranges[0].start,0);
+   for(const r of ranges){
+    const finish=r.feature.finish;
+    if(!finish||finish==="plaster"){geometry.addGroup(r.start,r.count,0);continue;}
+    const mat=new THREE.MeshStandardMaterial({color:finish==="timber"?0xa2784f:finish==="dark"?0x383b42:0xffffff,side:THREE.DoubleSide,roughness:finish==="timber"?.72:.88});
+    geometry.addGroup(r.start,r.count,materials.length);materials.push(mat);
+   }
+  }
+  const mesh=new THREE.Mesh(geometry,materials.length>1?materials:base);
+  for(const segment of featureLedSegments(draft)){
+   const a=new THREE.Vector3(...segment.from),b=new THREE.Vector3(...segment.to),direction=b.clone().sub(a);
+   const strip=new THREE.Mesh(new THREE.BoxGeometry(direction.length(),.016,.016),new THREE.MeshStandardMaterial({color:0xfff2da,emissive:0xffd49b,emissiveIntensity:3}));
+   strip.position.copy(a).lerp(b,.5);strip.quaternion.setFromUnitVectors(new THREE.Vector3(1,0,0),direction.normalize());strip.name="Ceiling feature LED";strip.userData.ceilingFeatureLed=true;mesh.add(strip);
+  }
   const left=Math.min(draft.start[0],draft.end[0]),front=Math.min(draft.start[1],draft.end[1]);
   const lining=makeLiningVisual(Math.abs(draft.end[0]-draft.start[0]),Math.abs(draft.end[1]-draft.start[1]),[],(x,y,offset)=>new THREE.Vector3(left+x,draft.heightM-offset,front+y),"standard",draft.polygon?triangles.map(t=>t.map(i=>[corners[i].x-left,corners[i].z-front] as [number,number]) as [[number,number],[number,number],[number,number]]):undefined);
-  if(lining)mesh.add(lining);
-  const framing=nominalCeilingFraming(draft);if(framing)mesh.add(framing);
+  if(cutVertices||draft.profile||draft.features?.length){if(lining){lining.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}const framing=cutVertices?nominalCutCeilingFraming(cutVertices,cutFixtures??[],draft):nominalFeatureCeilingFraming(draft);if(framing)mesh.add(framing);}
+  else{if(lining)mesh.add(lining);const framing=nominalCeilingFraming(draft);if(framing)mesh.add(framing);}
   return mesh;
 }
 
@@ -308,7 +329,7 @@ type DragOpening = {kind:"opening";mode:"opening-move";from:PlanPoint;
   previous:PlacedWall;openingId:string};
 export type DraftGesture = (DragDraw | (DragEdit & (
   { kind: "wall"; previous: PlacedWall } | { kind: "ceiling"; previous: CeilingDraft }
-)) | DragOpening) & { levelId: string; fromController?: PlanPoint; precisionSource?:boolean; direct?:boolean; handleY?:number; handleAxis?:"height"|"rotate"|"width"|"depth"; heightDirection?:-1; handleOriginY?:number; handleControllerY?:number };
+)) | DragOpening) & { levelId: string; fromController?: PlanPoint; precisionSource?:boolean; direct?:boolean; handleY?:number; handleAxis?:"height"|"rotate"|"width"|"depth"|"thickness"|"rake";ceilingEdge?:CeilingEdge;handlePlanDirection?:PlanPoint;overheadHeight?:boolean; heightDirection?:-1; handleOriginY?:number; handleControllerY?:number;grabPoint?:[number,number,number];grabRayOrigin?:[number,number,number];grabRayDirection?:[number,number,number] };
 
 function planPoint(ray: THREE.Ray) {
   const floor = ray.intersectPlane(PLAN, new THREE.Vector3());
@@ -319,6 +340,15 @@ function ceilingHost(ceilings: CeilingDraft[], ray: THREE.Ray, levelId: string) 
   let closest: { ceiling: CeilingDraft; hit: THREE.Vector3; distance: number } | null = null;
   for (const ceiling of ceilings) {
     if (ceiling.levelId !== levelId) continue;
+    if(ceiling.profile||ceiling.features?.length||ceiling.polygon){
+      const verts=ceilingFeatureVertices(ceiling);
+      for(let i=0;i<verts.length;i+=3){
+       const hit=ray.intersectTriangle(new THREE.Vector3(...verts[i]),new THREE.Vector3(...verts[i+1]),new THREE.Vector3(...verts[i+2]),false,new THREE.Vector3());
+       if(!hit)continue;const distance=ray.origin.distanceToSquared(hit);
+       if(!closest||distance<closest.distance)closest={ceiling,hit,distance};
+      }
+      continue;
+    }
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -ceiling.heightM);
     const hit = ray.intersectPlane(plane, new THREE.Vector3());
     if (!hit) continue;
@@ -395,7 +425,10 @@ export function directDraftGesture(state:BuildState,levelId:string|null,ray:THRE
  const ceiling=()=>beginDraftGesture({...move,walls:[]},levelId,ray,options);
  const gesture=kind==="walls"?wall():top&&kind==="auto"?wall()??ceiling():kind==="ceilings"?ceiling():
    beginDraftGesture(move,levelId,ray,options);
- return gesture?{...gesture,direct:true}:null;
+ if(!gesture||!("previous" in gesture)||gesture.kind==="opening")return gesture?{...gesture,direct:true}:null;
+ const middle=new THREE.Vector3((gesture.previous.start[0]+gesture.previous.end[0])/2,gesture.kind==="wall"?gesture.previous.heightM/2:gesture.previous.heightM,(gesture.previous.start[1]+gesture.previous.end[1])/2);
+ const grabPoint=ray.closestPointToPoint(middle,new THREE.Vector3()).toArray() as [number,number,number];
+ return {...gesture,direct:true,grabPoint,grabRayOrigin:ray.origin.toArray() as [number,number,number],grabRayDirection:ray.direction.toArray() as [number,number,number]};
 }
 
 /** Closest vertical-axis coordinate to the aiming ray; parallel rays abstain. */
@@ -428,16 +461,42 @@ const CONNECTED_GESTURE_BLOCKED =
 export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ray: THREE.Ray,
   state?: BuildState, controllerPosition?: PlanPoint, options: WallSnapOptions = {}, connected=false, dragGain=1, controllerY?:number) {
   const gain=Number.isFinite(dragGain)?Math.max(.25,Math.min(5,dragGain)):1;
+  const rayMotion=gesture.grabPoint&&gesture.grabRayOrigin&&gesture.grabRayDirection?grabRayMotion(ray,gesture.grabRayOrigin,gesture.grabRayDirection,gesture.grabPoint):null;
+  if("previous" in gesture&&gesture.kind==="ceiling"&&gesture.handleAxis==="rake"&&gesture.ceilingEdge){
+    const planar=gesture.overheadHeight&&gesture.handlePlanDirection&&rayMotion?rayMotion.x*gesture.handlePlanDirection[0]+rayMotion.z*gesture.handlePlanDirection[1]:null;
+    const vertical=rayMotion?.y??(controllerY!==undefined&&gesture.handleControllerY!==undefined?controllerY-gesture.handleControllerY:0);
+    const delta=(planar!==null&&Math.abs(planar)>Math.abs(vertical)?planar:vertical)*gain;
+    if(Math.abs(delta)<.01)return null;
+    const previous=gesture.previous,ceiling=rakeCeilingEdge(previous,gesture.ceilingEdge,delta);
+    const line=ceilingEditOutline(ceiling??previous);
+    const edge=gesture.ceilingEdge,axis=edge.axis==="x"?0:1,coord=edge.side==="min"?Math.min(previous.start[axis],previous.end[axis]):Math.max(previous.start[axis],previous.end[axis]);
+    const position=gesture.anchor.slice() as PlanPoint;position[axis]=coord;
+    const height=ceiling?ceiling.heightM+ceilingProfileOffset(ceiling,...position):previous.heightM;
+    return {action:ceiling?{kind:"adjust-ceiling" as const,previous,ceiling}:null,aim:{hit:null,valid:!!ceiling,line,dimensionPosition:editDimensionPosition(line),hint:ceiling?"Edge height · "+Math.round(height*1000)+" mm":"Invalid rake; flatten first to change axis."} as Aim};
+  }
+  if("previous" in gesture&&gesture.kind==="wall"&&gesture.handleAxis==="thickness"&&gesture.handlePlanDirection){
+    const axis=gesture.handlePlanDirection;
+    const delta=rayMotion?rayMotion.x*axis[0]+rayMotion.z*axis[1]:null;
+    if(delta===null||!Number.isFinite(delta))return null;
+    const previous=gesture.previous,assembly=wallAssembly(previous.assembly),thicknessMm=Math.round(assembly.thicknessMm+delta*gain*1000);
+    if(thicknessMm===assembly.thicknessMm)return null;
+    const wall={...previous,assembly:{...assembly,thicknessMm}};
+    const valid=thicknessMm>=50&&thicknessMm<=600&&validEditedWall(wall);
+    const line=[new THREE.Vector3(wall.start[0],wall.heightM,wall.start[1]),new THREE.Vector3(wall.end[0],wall.heightM,wall.end[1])];
+    return {action:valid?{kind:"adjust" as const,previous,wall}:null,aim:{hit:null,valid,line,dimensionPosition:editDimensionPosition(line),hint:valid?"Thickness · "+thicknessMm+" mm":"Wall thickness must be 50–600 mm."} as Aim};
+  }
   if("previous" in gesture && gesture.kind!=="opening" && gesture.handleAxis==="height"){
-    const currentY=controllerY!==undefined&&gesture.handleControllerY!==undefined
+    const planarHeight=gesture.overheadHeight&&gesture.handlePlanDirection&&rayMotion?rayMotion.x*gesture.handlePlanDirection[0]+rayMotion.z*gesture.handlePlanDirection[1]:null;
+    const aimedHeight=rayMotion?(planarHeight!==null&&Math.abs(planarHeight)>Math.abs(rayMotion.y)?planarHeight:rayMotion.y):null;
+    const currentY=aimedHeight!==null&&gesture.handleOriginY!==undefined?gesture.handleOriginY+aimedHeight*gain:controllerY!==undefined&&gesture.handleControllerY!==undefined
       ? gesture.handleOriginY!+(controllerY-gesture.handleControllerY)*gain
       : verticalHandleY(ray,gesture.anchor);
     if(currentY===null||gesture.handleOriginY===undefined||!Number.isFinite(currentY))return null;
-    const heightDelta=(currentY-gesture.handleOriginY)*(controllerY!==undefined&&gesture.handleControllerY!==undefined?1:gain);
+    const heightDelta=(currentY-gesture.handleOriginY)*(rayMotion||controllerY!==undefined&&gesture.handleControllerY!==undefined?1:gain);
     const heightM=Math.round((gesture.previous.heightM+heightDelta*(gesture.heightDirection??1))*100)/100;
     if(Math.abs(heightM-gesture.previous.heightM)<.009)return null;
     const next={...gesture.previous,heightM};
-    const valid=heightM>=.1&&heightM<=20&&(gesture.kind==="wall"?validEditedWall({...gesture.previous,heightM}):validCeiling(next.start,next.end));
+    const valid=heightM>=.1&&heightM<=20&&(gesture.kind==="wall"?validEditedWall({...gesture.previous,heightM}):validCeiling(next.start,next.end)&&validCeilingFeatures(next));
     const action:BuildAction=gesture.kind==="wall"?{kind:"adjust",previous:gesture.previous,wall:{...gesture.previous,heightM}}:{kind:"adjust-ceiling",previous:gesture.previous,ceiling:{...gesture.previous,heightM}};
     const line=gesture.kind==="wall"?[new THREE.Vector3(next.start[0],heightM,next.start[1]),new THREE.Vector3(next.end[0],heightM,next.end[1])]:ceilingEditOutline(next);
     return {action:valid?action:null,aim:{hit:null,valid,line,dimensionPosition:editDimensionPosition(line),hint:valid?"Height · "+Math.round(heightM*1000)+" mm":"Height or hosted opening is invalid."} as Aim};
@@ -445,7 +504,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
   const handleHit=gesture.handleY===undefined?null:ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-gesture.handleY),new THREE.Vector3());
   if(gesture.handleAxis==="rotate"&&"previous" in gesture&&gesture.kind==="wall"){
     const centre=gesture.anchor;
-    const point:PlanPoint|null=gesture.fromController&&controllerPosition?[gesture.from[0]+(controllerPosition[0]-gesture.fromController[0])*gain,gesture.from[1]+(controllerPosition[1]-gesture.fromController[1])*gain]:handleHit?scaledDraftPointer(gesture.from,[handleHit.x,handleHit.z],gain):null;
+    const point:PlanPoint|null=rayMotion&&controllerPosition?[gesture.from[0]+rayMotion.x*gain,gesture.from[1]+rayMotion.z*gain]:gesture.fromController&&controllerPosition?[gesture.from[0]+(controllerPosition[0]-gesture.fromController[0])*gain,gesture.from[1]+(controllerPosition[1]-gesture.fromController[1])*gain]:handleHit?scaledDraftPointer(gesture.from,[handleHit.x,handleHit.z],gain):null;
     if(!point||!point.every(Number.isFinite)||planLength(point,centre)<.02||planLength(gesture.from,centre)<.02)return null;
     const delta=Math.atan2(point[1]-centre[1],point[0]-centre[0])-Math.atan2(gesture.from[1]-centre[1],gesture.from[0]-centre[0]);
     const old=Math.atan2(gesture.previous.end[1]-gesture.previous.start[1],gesture.previous.end[0]-gesture.previous.start[0])*180/Math.PI;
@@ -465,7 +524,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
   }
   // With Quest controllers, manipulation should follow the hand in X/Z, not
   // require aiming at an imaginary ground plane throughout the drag.
-  const current = "previous" in gesture && gesture.fromController && controllerPosition
+  const current = "previous" in gesture && rayMotion && (controllerPosition||!handleHit) ? snappedPoint([gesture.from[0]+rayMotion.x*gain,gesture.from[1]+rayMotion.z*gain]) : "previous" in gesture && gesture.fromController && controllerPosition
     ? snappedPoint([gesture.from[0] + (controllerPosition[0] - gesture.fromController[0])*gain,
         gesture.from[1] + (controllerPosition[1] - gesture.fromController[1])*gain])
     : handleHit ? snappedPoint("previous" in gesture?scaledDraftPointer(gesture.from,[handleHit.x,handleHit.z],gain):[handleHit.x,handleHit.z]) : gesture.handleY!==undefined ? null : (()=>{const p=planPoint(ray);return p&&"previous" in gesture?snappedPoint(scaledDraftPointer(gesture.from,p,gain)):p;})();
@@ -475,7 +534,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
     ? snapDraftWallPoint(state, gesture.levelId, [floor.x, floor.z], gesture.from, options) : null;
   const to = aligned?.point ?? current;
   const delta = planLength(gesture.from, to);
-  if (delta < 0.045) return null;
+  if (delta < ("previous" in gesture ? .01 : .045)) return null;
   let line: THREE.Vector3[], valid: boolean, action: BuildAction;
   if (!("previous" in gesture)) {
     const { from, levelId, mode } = gesture;
@@ -532,7 +591,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
     const target: PlanPoint = [corner[0] + (gesture.handleAxis==="depth"?0:to[0] - from[0]), corner[1] + (gesture.handleAxis==="width"?0:to[1] - from[1])];
     const shape = draftShape(previous, mode, from, mode === "stretch" ? target : to, anchor);
     if (!shape) return null;
-    valid = validCeiling(shape.start, shape.end);
+    valid = validCeiling(shape.start, shape.end)&&validCeilingFeatures(shape);
     line = ceilingEditOutline(shape);
     action = { kind: "adjust-ceiling", previous, ceiling: shape };
   }
@@ -648,6 +707,16 @@ export function aimBuild(state: BuildState, levelId: string | null, sizes: Build
       edit.stretchStart ? previous.start : previous.end : undefined;
     return { hit: null, marker, hint: guide };
   }
+  if(state.tool==="ceiling-polygon"){
+    const point=floor&&snappedPoint([floor.x,floor.z]);
+    const points=state.ceilingPoints?.levelId===levelId?state.ceilingPoints.points:[];
+    if(!point)return {hit:null,hint:guide};
+    const closing=points.length>=3&&planLength(point,points[0])<=.22;
+    const next=closing?points[0]:point;
+    const valid=closing?outlineArea(points)!==null:points.length<25&&!points.some(p=>planLength(p,next)<.05);
+    const line=[...points,next].map(p=>new THREE.Vector3(p[0],.045,p[1]));
+    return {hit:valid?{kind:"ceiling-polygon",levelId,point:next}:null,marker:next,line,valid,hint:closing?(valid?"Trigger to close ceiling outline":"Outline intersects itself · undo a corner"):guide};
+  }
   if (state.tool === "wall" || state.tool === "ceiling") {
     const ceiling = state.tool === "ceiling";
     if ((ceiling ? state.ceilings : state.walls).length >= MAX_DRAFT_WALLS) return { hit: null, hint: guide };
@@ -725,7 +794,7 @@ export function createBuildOverlay(scene: THREE.Scene) {
     map: dimensionTexture, depthTest: false, depthWrite: false,
   });
   const dimensionSprite = new THREE.Sprite(dimensionMaterial);
-  dimensionSprite.scale.set(1.7, 0.255, 1);
+  dimensionSprite.scale.set(.85, .13, 1);
   dimensionSprite.renderOrder = 22;
   dimensionSprite.visible = false;
   scene.add(dimensionSprite);

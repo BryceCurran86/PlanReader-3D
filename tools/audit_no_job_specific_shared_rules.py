@@ -47,6 +47,9 @@ SHARED_PRODUCTION_RULES = (
     "pb_new_source_trace_preview.py",
     # General wall / floor-finish layer roles and the producers that read them (no template layer literals).
     "pb_source_layer_roles.py",
+    "pb_source_room_tagged_dimension_area_shadow.py",
+    "pb_source_wall_bounded_room_dimension_shadow.py",
+    "pb_source_elevation_wall_tile_shadow.py",
     "pb_source_floor_wall_face_correspondence_shadow.py",
     "pb_source_floor_opening_correspondence_shadow.py",
     "pb_source_painted_wall_corner_witness.py",

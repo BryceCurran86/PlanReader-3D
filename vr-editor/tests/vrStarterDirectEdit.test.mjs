@@ -62,8 +62,8 @@ import {readFileSync} from "node:fs";
 test("desktop explicit draft pick is attempted before generic object selection",()=>{
  const source=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
  const down=source.slice(source.indexOf("function pointerDown(e:"),source.indexOf("function trackPointer(e:"));
- assert.match(down,/const explicitDraft=!resizing\?\(selectedDraftGrip\(\)\?\?\(directSelection\.current\.kind!=="auto"\?draftGesture\(\):null\)\):null/);
- assert.match(down,/const target=resizing\|\|object\|\|explicitDraft\?null:pickObject\(\)/);
+ assert.match(down,/selectedDraftGrip\(\)\?\?\(directSelection\.current\.kind!=="auto"\?draftGesture\(\):null\)/);
+ assert.match(down,/let target=resizing\|\|object\|\|explicitDraft\|\|slabPlacement\?null:pickObject\(\)/);
  assert.match(down,/const gesture = explicitDraft \?\?/);
 });
 

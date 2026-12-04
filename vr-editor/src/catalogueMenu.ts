@@ -1,9 +1,10 @@
+import type {DraftGripMode} from "./draftEditHandles.ts";
 import {SLAB_FINISHES} from "./independentSlabs.ts";
 import type {IndependentSlab,SlabKind,SlabAdjustment,SlabFinish} from "./independentSlabs.ts";
 import type {FenceSettings,FenceStyle} from "./siteFence.ts";
 import { activeStart, BUILD_TOOLS } from "./buildPlacement.ts";
 import {wallAngleDegrees} from "./buildPlacement.ts";
-import type { BuildAction, BuildState, PlacedWall, WallAxis, WallRotationPivot } from "./buildPlacement.ts";
+import type { BuildAction, BuildState, PlacedWall, CeilingDraft, WallAxis, WallRotationPivot } from "./buildPlacement.ts";
 import { CATALOGUE_GROUPS, ITEM_CATALOGUE, itemCanRotate } from "./itemCatalogue.ts";
 import type { CatalogueItem,CatalogueGroup } from "./itemCatalogue.ts";
 import {contextGroups,contextChoices,contextTitle,finishGroupLabel,localContextTarget} from "./contextFinishes.ts";
@@ -14,7 +15,7 @@ import type {ShellSettings} from "./connectedDraftShell.ts";
 import {canEditFloorFixture,cabinetOptions} from "./itemPlacement.ts";
 import type {ItemHit,FixtureEdit,Vector} from "./itemPlacement.ts";
 import type {DoorHardwareFinish} from "./wallAdditionProtocol.ts";
-import { CONSTRUCTION_STAGES, stageDetails } from "./constructionStages.ts";
+import { VISIBLE_CONSTRUCTION_STAGES as CONSTRUCTION_STAGES, stageDetails } from "./constructionStages.ts";
 import type { ConstructionStage } from "./constructionStages.ts";
 import type { ControlMode, HistoryAction } from "./editorControls.ts";
 import { budgetMoney,budgetHeadline } from "./vrAssemblyStudy.ts";
@@ -41,6 +42,8 @@ type BrowseAction = { kind: "toggle" } | { kind: "groups" } | { kind: "category"
   | { kind: "choose-group"; index: number };
 export type CabinetPage="home"|"dimensions"|"movement"|"fronts"|"finishes";
 export type MenuAction =
+  | {area:"draft-grip";mode:DraftGripMode|"flatten"}
+  | {area:"skylight";action:"install-fixed"|"install-operable"|"toggle"|"remove"|"adjust";field?:"xM"|"zM"|"widthM"|"depthM";delta?:number}
   | {area:"cabinet-page";page:CabinetPage}
   | {area:"opening-component";resize?:{field:"widthM"|"heightM";deltaMm:number};operation?:"open"|"close";frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted";hardware?:DoorHardwareFinish}
   | {area:"roof-edit";postMove?:number;roof?:ShellSettings["roof"];pitch?:number;field?:RoofDimension;delta?:number;material?:RoofMaterial;color?:number}
@@ -96,7 +99,7 @@ export type QuestMenuState = {
   fenceTools?:boolean;fence?:FenceSettings;hasSite?:boolean;
   simpleHome?:boolean;outdoor?:boolean;quality?:"performance"|"balanced"|"high";finishContext?:FinishContext|null;finishGroup?:CatalogueGroup|null;finishPage?:number;activeFinishId?:string;hoverContext?:boolean;slabMm?:number;slabTools?:boolean;selectedSlab?:IndependentSlab;canAddSlab?:boolean;
   rotationPivot?:WallRotationPivot; connectedRotation?:boolean; angleTools?:boolean; feedback?:string;
-  selectedWall: PlacedWall | null; gridM: 0.05 | 0.1 | 0.25;
+  selectedWall: PlacedWall | null; selectedCeiling?:CeilingDraft|null; gripMode?:DraftGripMode; gridM: 0.05 | 0.1 | 0.25;
   axis: WallAxis; nudgeM: 0.05 | 0.1 | 0.25;
   pinned: boolean; help: boolean; deleteArmed: boolean;
   compact?: boolean; openingTools?: boolean; openingIndex?: number;
@@ -186,6 +189,18 @@ export function buildMenuLayout(
       add("Close",24,330,900,64,{area:"finish",action:"close"});
       return {buttons,title:label,width:936,height:430,note:"Edit this opening component independently."};
     }
+    const skyId=c.component?.id.startsWith("draft-component:skylight:")?c.component.id.slice("draft-component:skylight:".length):null;
+    const sky=quest.shellSettings?.roofOptions?.skylights?.find(s=>s.id===skyId);
+    if(sky){
+      let y=88;
+      for(const [field,label] of [["xM","X position"],["zM","Z position"],["widthM","Width"],["depthM","Depth"]] as const){
+       add(label+" −100 mm ("+Math.round(sky[field]*1000)+")",24,y,440,64,{area:"skylight",action:"adjust",field,delta:-.1});
+       add(label+" +100 mm",484,y,440,64,{area:"skylight",action:"adjust",field,delta:.1});y+=74;
+      }
+      if(sky.operable){add((sky.openDeg??0)>0?"Close skylight":"Open skylight",24,y,440,64,{area:"skylight",action:"toggle"});y+=74;}
+      add("Remove skylight",24,y,440,64,{area:"skylight",action:"remove"});add("Close toolbox",484,y,440,64,{area:"finish",action:"close"});
+      return {buttons,title:"SKYLIGHT",width:936,height:y+100,note:"Validated position and size adjustments · 100 mm increments."};
+    }
     const part=c.component&&roofPartOptions(c.component.id),settings=quest.shellSettings;
     if(part&&settings){
       const options=settings.roofOptions??DEFAULT_ROOF_OPTIONS;
@@ -203,6 +218,7 @@ export function buildMenuLayout(
         add("Pitch +2.5°",484,y,440,64,{area:"roof-edit",pitch:2.5},{disabled:settings.roof!=="gable"||pitch>=60});y+=74;
         add("Flat roof",24,y,440,64,{area:"roof-edit",roof:"flat"},{active:settings.roof==="flat"});add("Pitched gable",484,y,440,64,{area:"roof-edit",roof:"gable"},{active:settings.roof==="gable"});y+=74;
       }
+      if(part==="roof"){add("Install fixed skylight",24,y,440,64,{area:"skylight",action:"install-fixed"});add("Install opening skylight",484,y,440,64,{area:"skylight",action:"install-operable"});y+=74;}
       if(part==="roof"||part==="skin"||part==="soffit")dimension("Overhang","overhangM",.05,1.2);
       if(part==="fascia")dimension("Fascia height","fasciaM",.075,.35);
       if(part==="gutter"){dimension("Gutter width","gutterWidthM",.075,.30);dimension("Gutter depth","gutterDepthM",.05,.25);}
@@ -321,17 +337,25 @@ export function buildMenuLayout(
   }
   if(quest?.simpleHome&&!quest.layersOpen&&!quest.wallProfilesOpen&&!quest.budgetOpen&&!quest.help&&!quest.numeric&&!quest.angleTools&&!quest.openingTools&&!quest.multiSelect&&!viewsOpen&&!browser.open&&!footprint.enabled){
     const selected=quest.selectedWall&&!build.tool&&!item;
+    const ceiling=quest.selectedCeiling&&!build.tool&&!item;
     const entries:{label:string;action:MenuAction;disabled?:boolean}[]=selected?[
-      {label:"Move wall",action:{area:"draft",action:"move"}},
-      {label:"Stretch wall",action:{area:"draft",action:"stretch"}},
-      {label:"Wall assembly",action:questAction("wall-profiles")},
-      {label:"Doors / windows",action:questAction("openings"),disabled:!quest.selectedWall?.openings.length},
-      {label:"Angle",action:{area:"wall-angle",action:"panel"}},
+      {label:"Move wall",action:{area:"draft-grip",mode:"move"}},
+      {label:"Stretch wall",action:{area:"draft-grip",mode:"stretch"}},
+      {label:"Rotate wall",action:{area:"draft-grip",mode:"rotate"}},
+      {label:"Height",action:{area:"draft-grip",mode:"height"}},
+      {label:"Thickness",action:{area:"draft-grip",mode:"thickness"}},
       {label:"More tools",action:questAction("more-tools")},
-      {label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")},
+      ...(!quest.restoreStarterObjectId?[{label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")}]:[]),
       {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
       ...(quest.restoreStarterObjectId&&quest.restoreStarterObjectId===quest.selectedWall?.proposalId?[{label:"Return to original geometry",
         action:{area:"starter-object-reset",id:quest.restoreStarterObjectId} as const}]:[]),
+    ]:ceiling?[
+      {label:"Move ceiling",action:{area:"draft-grip",mode:"move"}},
+      {label:"Stretch ceiling",action:{area:"draft-grip",mode:"stretch"}},
+      {label:"Raise one side / rake",action:{area:"draft-grip",mode:"rake"},disabled:quest.selectedCeiling?.profile?.kind==="vaulted"},
+      {label:"Flatten ceiling",action:{area:"draft-grip",mode:"flatten"},disabled:!quest.selectedCeiling?.profile},
+      {label:"Whole ceiling height",action:{area:"draft-grip",mode:"height"}},
+      {label:"More tools",action:questAction("more-tools")},
     ]:[
       {label:"Build / edit",action:questAction("more-tools")},
       {label:"Materials & fixtures",action:browse({kind:"groups"})},
@@ -343,13 +367,13 @@ export function buildMenuLayout(
       {label:quest.slabMm?"Concrete slab · "+quest.slabMm+" mm":"Concrete slabs",action:{area:"slab"}},
       ...(quest.canResetStarter?[{label:"Reset starter house…",action:{area:"starter-reset",action:"ask"} as const}]:[]),
     ];
-    entries.forEach((e,i)=>add(e.label,24+(i%2)*460,88+Math.floor(i/2)*86,440,76,e.action,{disabled:e.disabled}));
+    entries.forEach((e,i)=>add(e.label,24+(i%2)*460,88+Math.floor(i/2)*86,440,76,e.action,{disabled:e.disabled,active:e.action.area==="draft-grip"&&e.action.mode===quest.gripMode}));
     const footer=98+Math.ceil(entries.length/2)*86;
     add("Undo",24,footer,210,70,{area:"history",action:"undo"},{disabled:!interaction?.canUndo});
     add("Redo",250,footer,210,70,{area:"history",action:"redo"},{disabled:!interaction?.canRedo});
-    add(selected?"Home":quest.quality==="performance"?"Performance":quest.quality==="high"?"Ultra":"Realistic",476,footer,210,70,questAction(selected?"home":"quality"));
+    add(selected||ceiling?"Home":quest.quality==="performance"?"Performance":quest.quality==="high"?"Ultra":"Realistic",476,footer,210,70,questAction(selected||ceiling?"home":"quality"));
     add("Close",702,footer,210,70,questAction("hide-tools"));
-    return {buttons,title:selected?"WALL WORKBENCH":"PLANREADER · TOOL TRAY",width:936,height:footer+122,note:"Left grip: tools · Right grip on an object: finishes · Trigger: choose"};
+    return {buttons,title:selected?"WALL WORKBENCH":ceiling?"CEILING WORKBENCH":"PLANREADER · TOOL TRAY",width:936,height:footer+122,note:selected||ceiling?"Choose an operation, then drag its small grips. Right grip: finishes.":"Left grip: tools · Right grip on an object: finishes · Trigger: choose"};
   }
   if(quest?.layersOpen){
     CONSTRUCTION_LAYERS.forEach(([id,label],i)=>add(label+" · "+(quest.layers?.[id]??"auto").toUpperCase(),20+(i%2)*475,85+Math.floor(i/2)*67,455,58,{area:"layer",layer:id},{active:quest.layers?.[id]==="show"}));
@@ -375,7 +399,7 @@ export function buildMenuLayout(
       {label:"Wall",action:{area:"build",action:{kind:"tool",tool:"wall"}},disabled:!canDraw},
       {label:"Door",action:{area:"build",action:{kind:"tool",tool:"door"}},disabled:!canDraw||!hasWall},
       {label:"Window",action:{area:"build",action:{kind:"tool",tool:"window"}},disabled:!canDraw||!hasWall},
-      {label:"Ceiling",action:{area:"build",action:{kind:"tool",tool:"ceiling"}},disabled:!canDraw},
+      {label:"Ceiling points",action:{area:"build",action:{kind:"tool",tool:"ceiling-polygon"}},disabled:!canDraw},
       {label:"Items",action:browse({kind:"groups"})},
       {label:"3D view",action:questAction("elevated-view")},
       {label:"Layers",action:questAction("layers")},

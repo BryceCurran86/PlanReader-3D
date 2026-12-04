@@ -1,0 +1,449 @@
+"""Tests for pb_vr_source_plan_scene_builder (Tasks 3-7, 9-16, 18, 26)."""
+from __future__ import annotations
+
+import copy
+import math
+
+import fitz
+import pytest
+
+from pb_vr_source_plan_scene_builder import (
+    DocumentedVerticalEvidence,
+    ExtractedSourcePlanGeometry,
+    RejectedRoomDiagnostic,
+    SourceOpeningCandidate,
+    SourceRoomPolygon,
+    SourceWallSegment,
+    bridge_opening_wall_gaps,
+    build_editable_vr_design_copy,
+    consolidate_wall_segments,
+    discover_floor_plan_page_index,
+    export_source_plan_review_scene,
+    extract_documented_vertical_evidence,
+    render_source_plan_overlay_png,
+    simplify_polygon_ring,
+    triangulate_polygon_2d,
+)
+
+
+def _poly_area(pts):
+    return abs(
+        sum(
+            pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1]
+            for i in range(len(pts))
+        )
+    ) * 0.5
+
+
+def test_consolidate_merges_collinear_fragments_and_preserves_doorway_gaps():
+    segs = [
+        SourceWallSegment("w1", "internal", (0.0, 0.0), (1.5, 0.0), 0.11, (10,)),
+        SourceWallSegment("w2", "internal", (1.52, 0.01), (3.0, 0.0), 0.12, (11, 12)),
+        # 0.90m doorway gap — MUST NOT be bridged!
+        SourceWallSegment("w3", "internal", (3.90, 0.0), (6.0, 0.0), 0.11, (13,)),
+        # Different role at same line — MUST NOT merge with internal!
+        SourceWallSegment("w4", "party_wall", (0.0, 0.0), (1.5, 0.0), 0.19, (20,)),
+    ]
+    merged = consolidate_wall_segments(segs)
+    internals = [w for w in merged if w.role == "internal"]
+    parties = [w for w in merged if w.role == "party_wall"]
+
+    assert len(internals) == 2
+    assert len(parties) == 1
+    first = min(internals, key=lambda w: w.start_m[0])
+    second = max(internals, key=lambda w: w.start_m[0])
+    assert math.isclose(first.length_m, 3.0, abs_tol=0.02)
+    assert first.native_path_ids == (10, 11, 12)
+    assert math.isclose(second.length_m, 2.1, abs_tol=0.02)
+    assert second.native_path_ids == (13,)
+
+
+def test_irregular_concave_l_shaped_room_simplification_and_triangulation():
+    # L-shaped room with extra collinear vertices along straight walls.
+    raw_l = [
+        (0.0, 0.0),
+        (2.0, 0.0),  # collinear intermediate
+        (4.0, 0.0),
+        (4.0, 2.0),
+        (2.0, 2.0),
+        (2.0, 5.0),
+        (0.0, 5.0),
+        (0.0, 2.5),  # collinear intermediate
+    ]
+    simplified = simplify_polygon_ring(raw_l)
+    assert len(simplified) == 6
+    expected_area = 4.0 * 2.0 + 2.0 * 3.0  # 14.0 m2
+    assert math.isclose(_poly_area(simplified), expected_area, abs_tol=1e-4)
+
+    tris = triangulate_polygon_2d(simplified)
+    assert len(tris) == 4  # n - 2 triangles for 6-gon
+    tri_area = sum(_poly_area(t) for t in tris)
+    assert math.isclose(tri_area, expected_area, abs_tol=1e-4)
+
+
+def test_review_scene_is_immutable_and_design_copy_is_explicitly_separated():
+    sha = "a" * 64
+    l_room = ((0.0, 0.0), (4.0, 0.0), (4.0, 2.0), (2.0, 2.0), (2.0, 5.0), (0.0, 5.0))
+    walls = (
+        SourceWallSegment("exterior-wall-001", "exterior", (0.0, 0.0), (4.0, 0.0), 0.14, (1, 2)),
+        SourceWallSegment("party_wall-wall-002", "party_wall", (4.0, 0.0), (4.0, 5.0), 0.19, (3,)),
+        SourceWallSegment("internal-wall-003", "internal", (0.0, 2.0), (4.0, 2.0), 0.11, (4, 5)),
+    )
+    openings = (
+        SourceOpeningCandidate("op-window-001", "window", "window", (2.0, 0.0), 1.2, True),
+        SourceOpeningCandidate(
+            "op-robe_slider-002",
+            "door",
+            "robe_slider",
+            (2.0, 2.0),
+            1.5,
+            True,
+            topology_only=True,
+            physical_opening_authenticated=False,
+            door_mechanism="sliding",
+        ),
+    )
+    rooms = (
+        SourceRoomPolygon(
+            room_id="room-001",
+            polygon_m=l_room,
+            area_m2=14.0,
+            bbox_m=(0.0, 0.0, 4.0, 5.0),
+            triangles_m=triangulate_polygon_2d(l_room),
+            label="LIVING",
+        ),
+    )
+    extracted = ExtractedSourcePlanGeometry(
+        source_sha256=sha,
+        file_name="Plan.pdf",
+        page_index=2,
+        scale_ratio=100.0,
+        m_per_pt=0.03527778,
+        origin_pdf_pts=(0.0, 0.0),
+        footprint_extent_m=(4.0, 5.0),
+        walls=walls,
+        openings=openings,
+        rooms=rooms,
+    )
+
+    review = export_source_plan_review_scene(extracted, workspace_id=7, document_id=11, project_id="PROJ-7")
+    review_before = copy.deepcopy(review)
+
+    # Review scene must stay read-only, non-commercial, and never invent heights.
+    assert review["readOnly"] is True
+    assert review["commercialQuantityPublicationAllowed"] is False
+    assert len(review["objects"]) == 3
+    assert all(o["renderState"] == "review" and o["canEdit"] is False for o in review["objects"])
+    assert all(o["geometry"]["kind"] == "wallLine" and "heightM" not in o["dimensions"] for o in review["objects"])
+
+    # Invalid/missing nominal height must fail closed.
+    with pytest.raises(ValueError, match="nominal_wall_height"):
+        build_editable_vr_design_copy(review, extracted, user_confirmed_nominal_wall_height_m=0.0)
+
+    # Explicit user-confirmed local editable design copy.
+    design = build_editable_vr_design_copy(
+        review,
+        extracted,
+        user_confirmed_nominal_wall_height_m=2.7,
+        user_confirmed_nominal_ceiling_height_m=2.7,
+    )
+    # Immutable review scene untouched!
+    assert review == review_before
+    assert design["format"] == "planreader-local-vr-review"
+    assert design["previewOnly"] is True
+    assert design["commercialPublicationAllowed"] is False
+    assert design["designCopyNotice"] == "USER_CONFIRMED_LOCAL_DESIGN_COPY_NOT_SOURCE_AUTHORITY"
+    assert len(design["geometry"]["walls"]) == 3
+    assert len(design["geometry"]["ceilings"]) == 1
+    assert len(design["geometry"]["ceilings"][0]["polygon"]) == 6
+    assert len(design["slabs"]) == 1
+    total_hosted_openings = sum(len(w["openings"]) for w in design["geometry"]["walls"])
+    assert total_hosted_openings == 2
+
+
+def test_documented_vertical_evidence_extraction_and_fail_closed_conflict():
+    doc = fitz.open()
+    p1 = doc.new_page(width=400, height=400)
+    p1.insert_text((20, 40), "ELEVATION NORTH\nFSL 68560\nTP 71150\nJL 70660\n22.5° PITCH\n125MM SLAB")
+    raw = doc.tobytes()
+    doc.close()
+
+    ve = extract_documented_vertical_evidence(raw)
+    assert math.isclose(ve.wall_height_m, 2.59, abs_tol=1e-4)
+    assert ve.wall_height_authority == "section_derived"
+    assert math.isclose(ve.door_head_height_m, 2.10, abs_tol=1e-4)
+    assert math.isclose(ve.roof_pitch_deg, 22.5, abs_tol=1e-4)
+    assert ve.slab_thickness_mm == 125
+
+    # Conflicting heights across two pages MUST fail closed to None / unknown_height.
+    doc2 = fitz.open()
+    a = doc2.new_page(width=400, height=400)
+    a.insert_text((20, 40), "2700 CEILING HEIGHT")
+    b = doc2.new_page(width=400, height=400)
+    b.insert_text((20, 40), "2400 CEILING HEIGHT")
+    raw2 = doc2.tobytes()
+    doc2.close()
+
+    ve2 = extract_documented_vertical_evidence(raw2)
+    assert ve2.wall_height_m is None
+    assert ve2.wall_height_authority == "unknown_height"
+
+
+def test_bridge_opening_wall_gaps_creates_host_only_for_traced_openings():
+    walls = (
+        SourceWallSegment("int-1", "internal", (0.0, 2.0), (1.5, 2.0), 0.11, (10,)),
+        SourceWallSegment("int-2", "internal", (2.4, 2.0), (4.0, 2.0), 0.11, (11,)),
+        # Untraced 1.0m gap on y=5.0 — MUST NOT be bridged!
+        SourceWallSegment("int-3", "internal", (0.0, 5.0), (1.5, 5.0), 0.11, (20,)),
+        SourceWallSegment("int-4", "internal", (2.5, 5.0), (4.0, 5.0), 0.11, (21,)),
+    )
+    openings = (
+        SourceOpeningCandidate("op-door-1", "door", "internal_swing", (1.95, 2.0), 0.88, True, door_mechanism="swing"),
+    )
+    bridged = bridge_opening_wall_gaps(walls, openings)
+    assert len(bridged) == 3
+    y2_walls = [w for w in bridged if math.isclose(w.start_m[1], 2.0, abs_tol=0.05)]
+    y5_walls = [w for w in bridged if math.isclose(w.start_m[1], 5.0, abs_tol=0.05)]
+    assert len(y2_walls) == 1
+    assert math.isclose(y2_walls[0].length_m, 4.0, abs_tol=0.02)
+    assert y2_walls[0].native_path_ids == (10, 11)
+    assert len(y5_walls) == 2  # untraced gap preserved
+
+
+def test_discover_floor_plan_page_index_and_source_height_design_copy(tmp_path):
+    pdf_file = tmp_path / "multi_sheet.pdf"
+    doc = fitz.open()
+    p0 = doc.new_page(width=400, height=400)
+    p0.insert_text((20, 40), "COVER SHEET PROJECT NOTES")
+    p1 = doc.new_page(width=400, height=400)
+    p1.insert_text((20, 40), "FLOOR PLAN 1:100\nKITCHEN LIVING BED BATH GARAGE LAUNDRY")
+    shape = p1.new_shape()
+    for i in range(60):
+        shape.draw_line((10 + i * 3, 100), (10 + i * 3, 250))
+    shape.finish(color=(0, 0, 0), width=1)
+    shape.commit()
+    doc.save(pdf_file)
+    doc.close()
+
+    assert discover_floor_plan_page_index(pdf_file) == 1
+
+    # When vertical evidence carries a documented wall height, design copy uses it without nominal override.
+    sha = "b" * 64
+    ve = DocumentedVerticalEvidence(
+        wall_height_m=2.59,
+        wall_height_authority="section_derived",
+        wall_height_witness="p4:TP-FSL=2.590m",
+        door_head_height_m=2.10,
+        roof_pitch_deg=22.5,
+        slab_thickness_mm=125,
+    )
+    wall = SourceWallSegment("ext-1", "exterior", (0.0, 0.0), (5.0, 0.0), 0.14, (1,), height_m=2.59, height_authority="section_derived")
+    opening = SourceOpeningCandidate("op-1", "door", "external_swing", (2.5, 0.0), 0.9, True, door_mechanism="swing")
+    extracted = ExtractedSourcePlanGeometry(
+        source_sha256=sha,
+        file_name="multi_sheet.pdf",
+        page_index=1,
+        scale_ratio=100.0,
+        m_per_pt=0.03527778,
+        origin_pdf_pts=(0.0, 0.0),
+        footprint_extent_m=(5.0, 4.0),
+        walls=(wall,),
+        openings=(opening,),
+        rooms=(),
+        vertical_evidence=ve,
+    )
+    review = export_source_plan_review_scene(extracted)
+    assert review["objects"][0]["geometry"]["kind"] == "wallFace"
+    assert math.isclose(review["objects"][0]["geometry"]["heightM"], 2.59, abs_tol=1e-4)
+
+    design = build_editable_vr_design_copy(review, extracted)
+    assert design["nominalAssumptions"]["sourceHeightAuthenticated"] is True
+    assert design["geometry"]["walls"][0]["heightM"] == 2.59
+    assert design["geometry"]["walls"][0]["openings"][0]["heightM"] == 2.10
+    assert design["shell"]["roof"] == "gable"
+    assert design["shell"]["pitchDeg"] == 22.5
+    assert design["slabs"][0]["thicknessMm"] == 125
+
+
+def test_hole_aware_triangulation_excludes_interior_holes_and_preserves_net_area():
+    # 10m x 10m room (100 m2) with a 2m x 2m structural island hole (4 m2) -> net area = 96 m2.
+    outer = ((0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0))
+    hole = ((4.0, 4.0), (6.0, 4.0), (6.0, 6.0), (4.0, 6.0))
+    tris = triangulate_polygon_2d(outer, holes=(hole,))
+    assert len(tris) >= 8
+    tri_area = sum(_poly_area(t) for t in tris)
+    assert math.isclose(tri_area, 96.0, abs_tol=1e-3)
+    # No triangle centroid may fall strictly inside the excluded hole!
+    for a, b, c in tris:
+        cx = (a[0] + b[0] + c[0]) / 3.0
+        cy = (a[1] + b[1] + c[1]) / 3.0
+        assert not (4.01 < cx < 5.99 and 4.01 < cy < 5.99)
+
+
+def test_inventory_tracks_rejected_rooms_exterior_covered_and_overlay_png(tmp_path):
+    pdf_file = tmp_path / "plan.pdf"
+    doc = fitz.open()
+    doc.new_page(width=400, height=400)
+    doc.save(pdf_file)
+    doc.close()
+
+    r_int = SourceRoomPolygon(
+        "room-001", ((0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0)), 12.0,
+        (0.0, 0.0, 4.0, 3.0), triangulate_polygon_2d(((0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0))),
+        label="LIVING", space_class="internal",
+    )
+    r_alf = SourceRoomPolygon(
+        "room-002", ((4.0, 0.0), (7.0, 0.0), (7.0, 3.0), (4.0, 3.0)), 9.0,
+        (4.0, 0.0, 7.0, 3.0), triangulate_polygon_2d(((4.0, 0.0), (7.0, 0.0), (7.0, 3.0), (4.0, 3.0))),
+        label="ALFRESCO", space_class="exterior_covered",
+    )
+    rej = RejectedRoomDiagnostic(3, "ring-3", 0.12, "below_min_room_area", "area_m2=0.12 < 0.4")
+    extracted = ExtractedSourcePlanGeometry(
+        source_sha256="c" * 64,
+        file_name="plan.pdf",
+        page_index=0,
+        scale_ratio=100.0,
+        m_per_pt=0.03527778,
+        origin_pdf_pts=(20.0, 20.0),
+        footprint_extent_m=(7.0, 3.0),
+        walls=(SourceWallSegment("ext-1", "exterior", (0.0, 0.0), (7.0, 0.0), 0.14, (1,)),),
+        openings=(),
+        rooms=(r_int, r_alf),
+        rejected_rooms=(rej,),
+    )
+    inv = extracted.inventory_summary()
+    assert inv["internal_room_area_m2"] == 12.0
+    assert inv["exterior_covered_area_m2"] == 9.0
+    assert inv["rejected_room_count"] == 1
+    assert inv["rejected_room_reasons"] == {"below_min_room_area": 1}
+
+    png_out = render_source_plan_overlay_png(pdf_file, extracted, tmp_path / "overlay.png", dpi=72)
+    assert png_out.is_file() and png_out.stat().st_size > 100
+
+
+def test_detect_printed_scale_ignores_shower_fall_ratios():
+    from pb_vr_source_plan_scene_builder import _detect_printed_scale_ratio
+
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=400)
+    page.insert_text((20, 40), "SHOWER MAX 1:80 FALL\nFLOOR PLAN\nSCALE 1 : 100 @A3")
+    assert _detect_printed_scale_ratio(page) == 100.0
+
+    page2 = doc.new_page(width=400, height=400)
+    page2.insert_text((20, 40), "MAX 1:80 FALL\n1:100")
+    assert _detect_printed_scale_ratio(page2) == 100.0
+    doc.close()
+
+
+def test_bridge_opening_wall_gaps_handles_corner_and_alcove_doorways():
+    # Case 2 (corner-adjacent): horizontal stub x=[0..2.0] + doorway [2.0..2.9] + vertical wall at x=2.95.
+    stub = SourceWallSegment("w-stub", "internal", (0.0, 3.0), (2.0, 3.0), 0.116, (1,))
+    perp_r = SourceWallSegment("w-perp-r", "internal", (2.95, 0.0), (2.95, 6.0), 0.116, (2,))
+    corner_door = SourceOpeningCandidate("op-corner", "door", "internal_swing", (2.45, 3.0), 0.90, True, door_mechanism="swing")
+    bridged = bridge_opening_wall_gaps([stub, perp_r], [corner_door])
+    h_walls = [w for w in bridged if abs(w.end_m[1] - w.start_m[1]) < 0.01]
+    assert len(h_walls) == 1
+    assert h_walls[0].end_m[0] >= 2.95
+
+    # Case 3 (alcove/portal): no collinear stub, perpendicular walls at x=0.0 and x=1.5 framing a robe slider.
+    perp_l = SourceWallSegment("w-perp-l", "internal", (0.0, 0.0), (0.0, 4.0), 0.116, (3,))
+    perp_m = SourceWallSegment("w-perp-m", "internal", (1.5, 0.0), (1.5, 4.0), 0.116, (4,))
+    alcove_door = SourceOpeningCandidate("op-robe", "door", "robe_slider", (0.75, 2.0), 1.40, True, door_mechanism="sliding")
+    bridged_alcove = bridge_opening_wall_gaps([perp_l, perp_m], [alcove_door])
+    portal = [w for w in bridged_alcove if w.wall_id == "portal-header-op-robe"]
+    assert len(portal) == 1
+    assert portal[0].length_m >= 1.45
+
+
+def test_sliding_door_pocket_revalidated_against_later_neighbor_opening():
+    from pb_vr_source_plan_scene_builder import _project_openings_onto_walls
+
+    wall = SourceWallSegment("w1", "internal", (0.0, 0.0), (3.0, 0.0), 0.116, (1,))
+    # Cavity slider at x=2.2 (width=0.9 -> 1.75..2.65) placed first has left pocket (0.85..1.75) clear;
+    # later swing door at x=0.6 (width=1.0 -> 0.1..1.1) encroaches into that pocket -> must demote safely.
+    cavity = SourceOpeningCandidate("op-cs", "door", "cavity_slider", (2.2, 0.0), 0.9, True, door_mechanism="cavity")
+    swing = SourceOpeningCandidate("op-sw", "door", "internal_swing", (0.6, 0.0), 1.0, True, door_mechanism="swing")
+    hosted = _project_openings_onto_walls([wall], [cavity, swing], wall_height_m=2.59)
+    ops = {op["openingId"]: op for op in hosted["w1"]}
+    assert ops["op-cs"]["doorMechanism"] == "swing"
+    assert ops["op-sw"]["doorMechanism"] == "swing"
+
+
+def test_raster_underlay_extractor_recovers_walls_l_corner_and_closed_room_with_hole(tmp_path):
+    import cv2
+    import numpy as np
+
+    from pb_vr_source_plan_scene_builder import _extract_raster_underlay_walls_and_rooms
+
+    # Build a synthetic 1:100 raster floor plan PNG (800x600 px at 150 dpi) with:
+    # - Thick black exterior walls forming a 10m x 7m rectangle with a pillarless L-corner opening (thin track lines)
+    # - A thick black interior pillar/hole inside the room
+    img = np.full((600, 800), 255, dtype=np.uint8)
+    # Outer thick walls (10px thick) on top (x=100..550), left (y=100..450), bottom (x=100..650), right (y=240..450)
+    cv2.rectangle(img, (100, 100), (550, 110), 0, -1)
+    cv2.rectangle(img, (100, 100), (110, 450), 0, -1)
+    cv2.rectangle(img, (100, 440), (650, 450), 0, -1)
+    cv2.rectangle(img, (640, 240), (650, 450), 0, -1)
+    # Thin straight L-corner stacker tracks connecting (550, 105) -> (645, 105) -> (645, 240)
+    cv2.line(img, (550, 105), (645, 105), 40, 2)
+    cv2.line(img, (645, 105), (645, 240), 40, 2)
+    # Interior hollow structural core/island (4 walls enclosing a 1.5m x 1.5m shaft)
+    cv2.rectangle(img, (300, 220), (400, 230), 0, -1)
+    cv2.rectangle(img, (300, 310), (400, 320), 0, -1)
+    cv2.rectangle(img, (300, 220), (310, 320), 0, -1)
+    cv2.rectangle(img, (390, 220), (400, 320), 0, -1)
+
+    png_path = tmp_path / "raster_plan.png"
+    cv2.imwrite(str(png_path), img)
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_image(fitz.Rect(0, 0, 400, 300), filename=str(png_path))
+    m_per_pt = (25.4 / 72.0) * 100.0 / 1000.0
+    _origin, _ext, walls, openings, rooms, _rej = _extract_raster_underlay_walls_and_rooms(
+        page, [], m_per_pt=m_per_pt, dpi=150
+    )
+    doc.close()
+    assert len(walls) >= 8
+    assert len(openings) >= 2
+    outer_rooms = [r for r in rooms if r.area_m2 > 30.0]
+    assert len(outer_rooms) == 1
+    assert len(outer_rooms[0].interior_holes_m) == 1
+    assert len(outer_rooms[0].triangles_m) >= 6
+
+
+def test_export_pdf_to_vr_house_cli_and_create_only_guard(tmp_path):
+    # Build a synthetic vector + text floor plan PDF that triggers the raster or vector path cleanly.
+    import cv2
+    import numpy as np
+
+    from tools.export_pdf_to_vr_house import main as cli_main
+
+    img = np.full((600, 800), 255, dtype=np.uint8)
+    cv2.rectangle(img, (120, 120), (620, 130), 0, -1)
+    cv2.rectangle(img, (120, 120), (130, 440), 0, -1)
+    cv2.rectangle(img, (120, 430), (620, 440), 0, -1)
+    cv2.rectangle(img, (610, 120), (620, 440), 0, -1)
+    png_path = tmp_path / "house.png"
+    cv2.imwrite(str(png_path), img)
+
+    pdf_path = tmp_path / "house_plan.pdf"
+    doc = fitz.open()
+    p1 = doc.new_page(width=400, height=300)
+    p1.insert_image(fitz.Rect(0, 0, 400, 300), filename=str(png_path))
+    p1.insert_text((20, 20), "FLOOR PLAN  SCALE 1:100  LIVING  BED  KITCHEN  BATH")
+    p2 = doc.new_page(width=400, height=300)
+    p2.insert_text((20, 40), "ELEVATION\nFSL 10000\nTP 12590\nJL 12100")
+    doc.save(pdf_path)
+    doc.close()
+
+    out_dir = tmp_path / "out_vr"
+    rc = cli_main(["--pdf", str(pdf_path), "--out-dir", str(out_dir), "--dpi", "72"])
+    assert rc == 0
+    assert (out_dir / "review_scene.json").is_file()
+    assert (out_dir / "editable_design_copy.json").is_file()
+    assert (out_dir / "actual_plan_overlay.png").is_file()
+    assert (out_dir / "inventory_summary.json").is_file()
+
+    # Second run against the same directory MUST fail closed (create-only overwrite protection).
+    with pytest.raises((FileExistsError, SystemExit)):
+        cli_main(["--pdf", str(pdf_path), "--out-dir", str(out_dir), "--dpi", "72"])

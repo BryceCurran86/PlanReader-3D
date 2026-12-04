@@ -1,3 +1,4 @@
+import {validCeilingFeatures} from "./ceilingFeatures.ts";
 import {outlineArea} from "./localOutline.ts";
 import {readServiceConnections} from "./serviceRouteStudy.ts";
 import type {ServiceConnection} from "./serviceRouteStudy.ts";
@@ -10,7 +11,7 @@ import type {CabinetOptions,FixtureSize} from "./itemPlacement.ts";
  * This file does not contain original source documents or commercial prices.
  * It never submits a draft to an authenticated publication endpoint.
  */
-import { openingFits, validEditedWall, validCeiling, MAX_DRAFT_WALLS, EMPTY_BUILD } from "./buildPlacement.ts";
+import { openingFits, validEditedWall, validCeiling, MAX_DRAFT_WALLS, MAX_POLYGON_VERTICES, EMPTY_BUILD } from "./buildPlacement.ts";
 import type { BuildState, PlacedWall, CeilingDraft } from "./buildPlacement.ts";
 import type { ItemDraft, PlacedItem } from "./itemPlacement.ts";
 import { emptyItemDraft } from "./itemPlacement.ts";
@@ -70,9 +71,10 @@ function readCeiling(value:unknown,key:string,levels:ReadonlySet<string>):Ceilin
   const ceiling=value as unknown as CeilingDraft;
   if(ceiling.heightM<=0||ceiling.heightM>20||!validCeiling(ceiling.start,ceiling.end))
     throw Error("Invalid ceiling dimensions");
-  if(ceiling.polygon!==undefined&&(!Array.isArray(ceiling.polygon)||ceiling.polygon.length>25||ceiling.polygon.some(p=>!vector(p,2))||outlineArea(ceiling.polygon)===null))throw Error("Invalid ceiling polygon");
+  if(ceiling.polygon!==undefined&&(!Array.isArray(ceiling.polygon)||ceiling.polygon.length>MAX_POLYGON_VERTICES||ceiling.polygon.some(p=>!vector(p,2))||outlineArea(ceiling.polygon)===null))throw Error("Invalid ceiling polygon");
+  if(!validCeilingFeatures(ceiling))throw Error("Invalid ceiling features");
   return {scopeKey:key,proposalId:ceiling.proposalId,levelId:ceiling.levelId,
-    start:[...ceiling.start],end:[...ceiling.end],heightM:ceiling.heightM,...(ceiling.polygon?{polygon:ceiling.polygon.map(p=>[...p] as [number,number])}:{})};
+    start:[...ceiling.start],end:[...ceiling.end],heightM:ceiling.heightM,...(ceiling.profile?{profile:{kind:ceiling.profile.kind,axis:ceiling.profile.axis,riseM:ceiling.profile.riseM,...(ceiling.profile.highSide?{highSide:ceiling.profile.highSide}:{})}}:{}),...(ceiling.polygon?{polygon:ceiling.polygon.map(p=>[...p] as [number,number])}:{}),...(ceiling.features?{features:ceiling.features.map(f=>({id:f.id,u0:f.u0,v0:f.v0,u1:f.u1,v1:f.v1,offsetM:f.offsetM,...(f.finish!==undefined?{finish:f.finish}:{}),...(f.led!==undefined?{led:f.led}:{})}))}:{})};
 }
 function readGeometry(raw:unknown,key:string,levels:ReadonlySet<string>){
   if(!record(raw)||!Array.isArray(raw.walls)||!Array.isArray(raw.ceilings)||
@@ -85,7 +87,7 @@ function readGeometry(raw:unknown,key:string,levels:ReadonlySet<string>){
   return {walls,ceilings};
 }
 function readItems(value:unknown,key:string):PlacedItem[] {
-  if(!Array.isArray(value)||value.length>250)throw Error("Too many saved draft items");
+  if(!Array.isArray(value)||value.length>1000)throw Error("Too many saved draft items");
   const ids=new Set<string>();
   return value.map(x=>{
     if(!record(x)||!string(x.id)||ids.has(x.id)||!string(x.itemId)||

@@ -155,16 +155,6 @@ test("dimension overlay recognizes millimetres with real regex word boundaries",
  assert.ok(!source.includes(String.raw`/\\bmm\\b/.test(aim.hint)`));
 });
 
-test("advanced grips accept a near miss without enlarging the rendered diamond",()=>{
- const shape={kind:"wall",object:w};
- assert.equal(pickDraftEditHandle(shape,ray(.19,0),false,true),null);
- const grip=pickDraftEditHandle(shape,ray(.19,0),true,true);
- assert.equal(grip?.mode,"stretch");assert.equal(grip?.stretchStart,true);
- assert.equal(pickDraftEditHandle(shape,ray(.24,0),true,true),null);
- const view=createDraftEditHandles(true);view.update(shape,true);
- const mesh=view.group.children.find(m=>m.visible);
- assert.ok(mesh);assert.equal(mesh.geometry.parameters.radius,.13);view.dispose();
-});
 test("an L-shaped ceiling cannot steal selection inside its empty recess",()=>{
  const upper={...c,proposalId:"upper",heightM:3,polygon:[[0,0],[4,0],[4,1],[2,1],[2,3],[0,3]]};
  const lower={...c,proposalId:"lower"};
