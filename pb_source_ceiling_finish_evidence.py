@@ -197,6 +197,19 @@ def _page_observation_ids_for_snapshot(
     return by_page
 
 
+def _matching_word_indexes(
+    starts: tuple[int, ...],
+    ends: tuple[int, ...],
+    match_start: int,
+    match_end: int,
+) -> range:
+    """Return the same ordered overlaps as scanning every native word span."""
+    return range(
+        bisect_right(ends, match_start),
+        bisect_left(starts, match_end),
+    )
+
+
 def collect_source_owned_ceiling_finish_candidates(
     *,
     source_visibility_producer: SourceVisibilityProducer,
@@ -317,9 +330,8 @@ def collect_source_owned_ceiling_finish_candidates(
         starts = tuple(start for start, _ in spans)
         ends = tuple(end for _, end in spans)
         for raw_match, match_start, match_end in matches:
-            selected_indexes = range(
-                bisect_right(ends, match_start),
-                bisect_left(starts, match_end),
+            selected_indexes = _matching_word_indexes(
+                starts, ends, match_start, match_end,
             )
             if not selected_indexes:
                 continue
