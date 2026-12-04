@@ -3430,13 +3430,41 @@ class PhysicalOpeningAuthority:
             if record.observation_kind == OPENING_JAMB_BOUNDARY_KIND
             and _line_geometry(record) is not None
         )
+        # Spatial midpoint index for jambs: any jamb matching (a, b) within
+        # _COORD_EQ_ABS_TOL has its midpoint within _COORD_EQ_ABS_TOL of the
+        # (a, b) midpoint, so the 3x3 cell neighborhood is 100% exact.
+        jamb_cell = max(1.0, float(_COORD_EQ_ABS_TOL) * 100.0)
+        inv_jamb_cell = 1.0 / jamb_cell
+        jamb_grid: dict[tuple[int, int], list[SourceObservationRecord]] = {}
+        for j_rec in jambs:
+            j_line = _line_geometry(j_rec)
+            if j_line is None:
+                continue
+            mx = 0.5 * (j_line[0] + j_line[2])
+            my = 0.5 * (j_line[1] + j_line[3])
+            jamb_grid.setdefault((math.floor(mx * inv_jamb_cell), math.floor(my * inv_jamb_cell)), []).append(j_rec)
+
+        def _matching_jambs(pt_a: tuple[float, float], pt_b: tuple[float, float]) -> tuple[SourceObservationRecord, ...]:
+            if not jamb_grid:
+                return ()
+            cx = math.floor(0.5 * (pt_a[0] + pt_b[0]) * inv_jamb_cell)
+            cy = math.floor(0.5 * (pt_a[1] + pt_b[1]) * inv_jamb_cell)
+            out: list[SourceObservationRecord] = []
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    bucket = jamb_grid.get((cx + dx, cy + dy))
+                    if bucket:
+                        for j_rec in bucket:
+                            if _segment_matches(j_rec, pt_a, pt_b):
+                                out.append(j_rec)
+            return tuple(out)
+
         discovered: dict[tuple[object, ...], tuple[set[str], set[str]]] = {}
-        for index, first_face in enumerate(faces):
-            first_line = _line_geometry(first_face)
+        face_lines = tuple((face, _line_geometry(face)) for face in faces)
+        for index, (first_face, first_line) in enumerate(face_lines):
             if first_line is None:
                 continue
-            for second_face in faces[index + 1:]:
-                second_line = _line_geometry(second_face)
+            for second_face, second_line in face_lines[index + 1:]:
                 if second_line is None or not _parallel(first_line, second_line):
                     continue
                 orientations = (
@@ -3446,8 +3474,12 @@ class PhysicalOpeningAuthority:
                      (first_line[2], first_line[3]), (second_line[0], second_line[1])),
                 )
                 for first_a, first_b, second_a, second_b in orientations:
-                    left_jambs = tuple(j for j in jambs if _segment_matches(j, first_a, first_b))
-                    right_jambs = tuple(j for j in jambs if _segment_matches(j, second_a, second_b))
+                    left_jambs = _matching_jambs(first_a, first_b)
+                    if not left_jambs:
+                        continue
+                    right_jambs = _matching_jambs(second_a, second_b)
+                    if not right_jambs:
+                        continue
                     for left_jamb in left_jambs:
                         for right_jamb in right_jambs:
                             support = (first_face, second_face, left_jamb, right_jamb)

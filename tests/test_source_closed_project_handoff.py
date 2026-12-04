@@ -1359,35 +1359,29 @@ def test_other_project_combined_seal_prevents_mixed_project_output(tmp_path, mon
     assert not (output / "production_summary.json").exists()
     assert not (output / ".source_closed_handoff.lock").exists()
 
-def test_original_three_laurel_surface_helpers_reject_wrong_sha_without_pdf(tmp_path):
+def test_registered_source_slot_handoff_rejects_wrong_sha_without_pdf(tmp_path):
     """exact-source-safety must not require the private original PDF."""
-    from tools.run_source_closed_project_handoff import (
-        _THREE_LAUREL_SOURCE_SHA256,
-        _original_three_laurel_ceiling_handoff,
-        _original_three_laurel_floor_finish_handoff,
-        _original_three_laurel_wall_finish_handoff,
-    )
+    from pb_source_registered_family_issuers import _REGISTRY
+    from tools.run_source_closed_project_handoff import _registered_source_family_handoff
 
     missing = tmp_path / "missing.pdf"
-    assert _THREE_LAUREL_SOURCE_SHA256
-    assert (
-        _original_three_laurel_floor_finish_handoff(
-            missing, workspace_id=1, source_sha256="0" * 64,
+    assert {entry.slot for entry in _REGISTRY} == {"floor_finish_area", "wall_finish_area", "ceiling_area"}
+    for registration in _REGISTRY:
+        assert (
+            _registered_source_family_handoff(
+                missing, registration, workspace_id=1, source_sha256="0" * 64, project_id="any-project",
+            )
+            is None
         )
-        is None
-    )
-    assert (
-        _original_three_laurel_wall_finish_handoff(
-            missing, workspace_id=1, source_sha256="0" * 64,
+    # The right digest still fails closed without the PDF (the issuer re-authenticates the bytes itself).
+    for registration in _REGISTRY:
+        assert (
+            _registered_source_family_handoff(
+                missing, registration, workspace_id=1, source_sha256=registration.source_sha256,
+                project_id="any-project",
+            )
+            is None
         )
-        is None
-    )
-    assert (
-        _original_three_laurel_ceiling_handoff(
-            missing, workspace_id=1, source_sha256="0" * 64,
-        )
-        is None
-    )
 
 
 
@@ -1733,14 +1727,43 @@ def test_project_handoff_records_explicit_unemitted_families_and_completeness_st
     assert summary["completeness_status"] == "incomplete_unemitted_or_abstained_families"
 
 
+def _fake_registered_source_slots(source_sha256):
+    """Synthetic source-keyed registrations for every runner slot (issuers never resolved here)."""
+    from pb_source_registered_family_issuers import (
+        REGISTERED_SOURCE_FAMILY_SLOTS,
+        RegisteredSourceFamilySlot,
+        SourceFamilyIssuerRef,
+    )
+
+    def issuer(name):
+        return SourceFamilyIssuerRef(
+            module="synthetic_registered_issuer", function=name, quantity_family=name,
+            expected_count=1, document_id_attr="DOCUMENT_ID", source_sha256_attr="SOURCE_SHA256",
+            revision_id_attr="REVISION_ID",
+        )
+
+    return tuple(
+        RegisteredSourceFamilySlot(
+            source_sha256=source_sha256, slot=slot, issuers=(issuer(slot),),
+            handoff_reason_code=f"synthetic_registered_{slot}_handoff",
+        )
+        for slot in REGISTERED_SOURCE_FAMILY_SLOTS
+    )
+
+
 def test_missing_registered_source_family_withholds_combined_seal(tmp_path, monkeypatch):
     """A registered source family failure is not an empty successful source."""
+    from pb_source_registered_family_issuers import registered_source_family_slots
+
     pdf = tmp_path / "source.pdf"
     _three_page_pdf(pdf)
     digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
-    project = handoff._THREE_LAUREL_PROJECT_ID
-    monkeypatch.setattr(handoff, "_THREE_LAUREL_SOURCE_SHA256", digest)
-    monkeypatch.setattr(handoff, "_preflight_registered_original_figure_issuers", lambda *a: None)
+    project = "registered-source-project"
+    registry = _fake_registered_source_slots(digest)
+    monkeypatch.setattr(
+        handoff, "_preflight_registered_original_figure_issuers",
+        lambda sha: registered_source_family_slots(sha, registry=registry),
+    )
     monkeypatch.setattr(handoff, "_source_page_scopes", lambda path: ((0,), (), 3))
     opening = _quantity("q-opening", "opening_area")
     claim = SimpleNamespace(
@@ -1754,13 +1777,25 @@ def test_missing_registered_source_family_withholds_combined_seal(tmp_path, monk
     monkeypatch.setattr(handoff, "collect_live_ceiling_lining_claims", lambda *a, **k: SimpleNamespace())
     monkeypatch.setattr(handoff, "publish_live_ceiling_area_quantities", lambda *a: ())
     monkeypatch.setattr(handoff, "publish_live_floor_area_quantities", lambda *a: ())
-    monkeypatch.setattr(handoff, "seal_live_opening_area_claim_run", lambda *a, **k: _run(
-        project_id=project, source_sha256=digest, family="opening_area", quantity_id="q-opening"))
-    for name in ("floor_finish", "wall_finish", "ceiling"):
-        monkeypatch.setattr(handoff, f"_original_three_laurel_{name}_handoff", lambda *a, **k: None)
+    sealed_projects = []
+
+    def seal_opening(*a, **k):
+        sealed_projects.append(k["project_id"])
+        return _run(project_id=k["project_id"], source_sha256=digest, family="opening_area", quantity_id="q-opening")
+
+    monkeypatch.setattr(handoff, "seal_live_opening_area_claim_run", seal_opening)
+    attempted = []
+
+    def failed_registered_slot(pdf_path, registration, **kwargs):
+        attempted.append((registration.slot, kwargs["project_id"], kwargs["source_sha256"]))
+        return None
+
+    monkeypatch.setattr(handoff, "_registered_source_family_handoff", failed_registered_slot)
     out = tmp_path / "out"
     summary = handoff.generate_project_handoff(pdf_path=pdf, project_id=project, workspace_id=1, output_dir=out)
     assert summary["registered_source_family_failures"] == ["floor_finish_area", "wall_finish_area", "ceiling_area"]
+    assert [slot for slot, _project, _sha in attempted] == ["floor_finish_area", "wall_finish_area", "ceiling_area"]
+    assert {(p, sha) for _slot, p, sha in attempted} == {(project, digest)}
     assert summary["status"] == "source_attempt_recorded_unsealed"
     assert summary["full_project_customer_first_gate"] == "REGISTERED_SOURCE_FAMILY_UNVERIFIED"
     assert summary["customer_rows_verified"] is False
@@ -1769,10 +1804,20 @@ def test_missing_registered_source_family_withholds_combined_seal(tmp_path, monk
     assert not (out / f"{project}.json").exists()
     assert not (out / "verified_customer_rows.json").exists()
 
+    # The obligation follows the SOURCE, not the project label: the same
+    # registered original under any other project name is held to it too.
+    attempted.clear()
+    relabelled = handoff.generate_project_handoff(pdf_path=pdf, project_id="any-other-label", workspace_id=1,
+                                                  output_dir=tmp_path / "relabelled")
+    assert relabelled["registered_source_family_failures"] == ["floor_finish_area", "wall_finish_area", "ceiling_area"]
+    assert {p for _slot, p, _sha in attempted} == {"any-other-label"}
+
     # A different original source, even under the same project name, does not
     # acquire the registered source's family obligations.
-    monkeypatch.setattr(handoff, "_THREE_LAUREL_SOURCE_SHA256", "0" * 64)
+    registry = _fake_registered_source_slots("0" * 64)
+    attempted.clear()
     unrelated = handoff.generate_project_handoff(pdf_path=pdf, project_id=project, workspace_id=1,
                                                  output_dir=tmp_path / "unrelated")
     assert not unrelated.get("registered_source_family_failures")
+    assert attempted == []
     assert unrelated["status"] == "sealed"

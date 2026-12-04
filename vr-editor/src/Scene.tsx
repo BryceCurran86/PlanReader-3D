@@ -20,6 +20,7 @@ import {createObjectEditHandles,objectGripModes,beginObjectDrag,beginSlabBodyDra
 import type {ObjectTarget,ObjectDrag} from "./objectEditHandles";
 import type {IndependentSlab} from "./independentSlabs";
 import {createSiteFence} from "./siteFence";
+import {slabDragCandidate,NO_SLAB_SNAP} from "./slabEdgeSnap";
 import type {FenceSettings,SiteBounds} from "./siteFence";
 import {neutralStudioTexture} from "./neutralStudioTexture";
 import {RGBELoader} from "three/addons/loaders/RGBELoader.js";
@@ -66,7 +67,7 @@ import { buildMenuLayout, EMPTY_ITEM_BROWSER, updateItemBrowser } from "./catalo
 import type { ItemAction, MenuAction, NumericDraftField } from "./catalogueMenu";
 import { verifiedSourceWallAnchors } from "./vrDraftSourceSnaps";
 import { createVrPlanOverview } from "./vrPlanOverview";
-import { standardThumbstick, walkDelta, collisionLimitedStep, snapTurn, navigationOffset, identityNavOffset, composeNavigationOffset, navigationWallFace } from "./vrStationaryNavigation";
+import { standardThumbstick, walkDelta, collisionLimitedStep, snapTurn, navigationOffset, identityNavOffset, composeNavigationOffset, navigationWallFace, flightInput, turnAxis, verticalFlightStep, hoverClearsWalls, flightSpeed, thumbstickPressed, descentFloorLift, groundReturnDelta } from "./vrStationaryNavigation";
 import type { NavigationWall, NavOffset } from "./vrStationaryNavigation";
 import {doorKey,localNavigationWalls} from "./walkthroughDoors";
 import {nextDoorMechanism} from "./localDoorMotion";
@@ -575,7 +576,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       navOffset=offset;
     }
     function moveNavOffset(offset:NavOffset){setNavOffset(composeNavigationOffset(navOffset,offset));}
-    let walkSpeed=1.2, turnArmed=true, lastNavTime=0;
+    let walkSpeed=1.2, turnArmed=true, lastNavTime=0, groundReturnHeld=false;
     let ghostMode=false,openDoors=new Set<string>();
     const topEditing=()=>!!elevatedReturn||(!renderer.xr.isPresenting&&visualSettings.current.cameraRequest.mode==="plan");
     const displaySurface=(stage:ConstructionStage,kind?:"floor"|"ceiling"|"roof")=>
@@ -1264,9 +1265,17 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const {dragGain,magnetic} = gestures.current.settings;
       return objectDelta(d,raycaster.ray,index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3()),dragGain,magnetic?objectGrid:0);
     }
+    /** Same candidate for live preview and commit; slab edge snaps keep their state on the drag to avoid flicker. */
+    function objectCandidate(d:ObjectDrag,delta:THREE.Vector3){
+      const preview=objectPreview(d,delta);
+      if(d.target.kind!=="slab"||preview.target.kind!=="slab"||!preview.valid)return preview;
+      const c=slabDragCandidate(d.target.slab,preview.target.slab,visualSettings.current.independentSlabs,d.slabSnap??NO_SLAB_SNAP);d.slabSnap=c.snap;
+      const label=(c.snapped?"Edge snapped · ":"")+preview.label+(c.overlaps.length?" · overlaps another slab":"");
+      return {target:{...preview.target,slab:c.slab},valid:c.valid,label};
+    }
     function finishObject(d:ObjectDrag,index?:number){
       clearObjectDimension();if(d.target.kind==="slab")chooseObject(d.target);const delta=objectMovement(d,index);if(!delta||delta.length()<.015)return;
-      const preview=objectPreview(d,delta);if(!preview.valid){reportTool(preview.label+" · edit rejected.");return;}
+      const preview=objectCandidate(d,delta);if(!preview.valid){reportTool(preview.label+" · edit rejected.");return;}
       const o=d.target,n=preview.target;
       if(o.kind==="roof"&&n.kind==="roof"||o.kind==="skylight"&&n.kind==="skylight"){construction.current.onShellSettings(n.settings);return;}
       if(o.kind==="ceiling-feature"&&n.kind==="ceiling-feature"){build.current.onBuildAction({kind:"adjust-ceiling",previous:o.ceiling,ceiling:n.ceiling});return;}
@@ -2271,12 +2280,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         reportTool("Bird’s-eye editing: aim at a wall, hold trigger and drag. Left stick pans. Walkthrough restores your position.");
       }catch{reportTool("The XR runtime declined the view change.");}
     }
-    let collisionKey:readonly unknown[]=[];let collisionWalls:NavigationWall[]=[];
+    let collisionKey:readonly unknown[]=[];let collisionWalls:NavigationWall[]=[];let collisionWallTop=0;
     function cachedNavigationWalls(){
       const stage=construction.current.stage,layers=construction.current.layers;
       const key=[interaction.current.visibleIds,resize.current.projection,build.current.buildState.walls,build.current.buildLevel,moveSettings.current.wallMoveState,stage,layers,openDoors];
       if(key.every((v,i)=>v===collisionKey[i]))return collisionWalls;
-      collisionKey=key;collisionWalls=[];
+      collisionKey=key;collisionWalls=[];collisionWallTop=0;
       const walls=collisionWalls;
       const sourceMoves=new Map((moveSettings.current.wallMoveState?safeWallMoves(moveSettings.current.wallMoveState,manifest):[]).map(m=>[m.objectId,m]));
         for(const row of manifest.objects){
@@ -2286,6 +2295,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const w=projection?{start:projectPlan(g.start,projection),end:projectPlan(g.end,projection)}:g;
           const move=sourceMoves.get(row.objectId);
           const dx=(move?.dx??0)*(projection?.scaleX??1),dz=(move?.dz??0)*(projection?.scaleZ??1);
+          if(g.kind==="wallFace")collisionWallTop=Math.max(collisionWallTop,g.heightM);
           walls.push({start:[w.start[0]+dx,w.start[1]+dz],end:[w.end[0]+dx,w.end[1]+dz]});
         }
         for(const raw of build.current.buildState.walls){
@@ -2293,6 +2303,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if(!draftWallLayerVisible(stage,layers,profileDetails(raw.assembly).core==="masonry"))continue;
           const w=resize.current.projection?projectWall(raw,resize.current.projection):raw;
           const showDoors=layerVisible(layers,"openings",stage!=="slab"&&stage!=="framing"&&stage!=="rough-in"&&stage!=="insulation");
+          if(Number.isFinite(raw.heightM))collisionWallTop=Math.max(collisionWallTop,raw.heightM);
           walls.push(...localNavigationWalls(w,openDoors,showDoors));
         }
       return walls;
@@ -2304,9 +2315,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const left=inputSources.find(s=>s?.handedness==="left"),right=inputSources.find(s=>s?.handedness==="right");
       const move=standardThumbstick(left),rightStick=standardThumbstick(right);
       if(stickNeedsNeutral){if(Math.hypot(...rightStick)<.2)stickNeedsNeutral=false;else return;}
-      const turn=snapTurn(rightStick[0],turnArmed);
+      const turn=snapTurn(turnAxis(rightStick),turnArmed);
       turnArmed=turn.armed;
-      if(!move[0]&&!move[1]&&!turn.angle)return;
+      const rise=flightInput(rightStick);
+      // Right thumbstick press: drop straight back to the walking floor (one action per press).
+      const pressed=thumbstickPressed(right),groundReturn=pressed&&!groundReturnHeld&&-navOffset.position.y>.01&&!elevatedReturn;groundReturnHeld=pressed;
+      if(!move[0]&&!move[1]&&!turn.angle&&!rise&&!groundReturn)return;
       if(automaticContext){if(Math.hypot(...move)>.25){closeTools();}else return;}
       const space=renderer.xr.getReferenceSpace();
       if(!space||typeof XRRigidTransform==="undefined")return;
@@ -2316,15 +2330,21 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       let delta=walkDelta(move,forward,walkSpeed,dt);
       const box=resize.current.box;
       if(!box)return;
+      const navWalls=cachedNavigationWalls();
+      // Hover/flight for roof inspection: lift is height above the walking level, kept when the stick is released.
+      const lift=Math.max(0,-navOffset.position.y);
+      const overBuilding=head.x>=box.minX&&head.x<=box.maxX&&head.z>=box.minZ&&head.z<=box.maxZ;
+      const dy=groundReturn?groundReturnDelta(lift):verticalFlightStep(rise,lift,collisionWallTop,flightSpeed(walkSpeed),dt,descentFloorLift(lift,head.y,collisionWallTop,overBuilding));
+      if(groundReturn)reportTool("Back on the floor.");
       // Local navigation only: stay within the displayed building plus a 3m perimeter.
       const bounded=(at:number,d:number,min:number,max:number)=>at<min?Math.max(0,d):at>max?Math.min(0,d):Math.max(min,Math.min(max,at+d))-at;
       delta=[bounded(head.x,delta[0],box.minX-3,box.maxX+3),bounded(head.z,delta[1],box.minZ-3,box.maxZ+3)];
-      if(!elevatedReturn&&!ghostMode){
-        delta=collisionLimitedStep([head.x,head.z],delta,cachedNavigationWalls());
+      if(!elevatedReturn&&!ghostMode&&!hoverClearsWalls(head.y+dy,collisionWallTop)){
+        delta=collisionLimitedStep([head.x,head.z],delta,navWalls);
       }
-      if(!delta[0]&&!delta[1]&&!turn.angle)return;
+      if(!delta[0]&&!delta[1]&&!turn.angle&&!dy)return;
       try{
-        const offset=navigationOffset(head,{x:delta[0],y:0,z:delta[1]},turn.angle);
+        const offset=navigationOffset(head,{x:delta[0],y:dy,z:delta[1]},turn.angle);
         moveNavOffset(offset);
       }catch{lastNavTime=0;}
     }
@@ -2901,7 +2921,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(activeObjectDrag){
         if(renderer.xr.isPresenting)aimController(controllers[heldObject]);else{camera.updateMatrixWorld(true);raycaster.setFromCamera(mouse,camera);}
         const delta=objectMovement(activeObjectDrag,renderer.xr.isPresenting?heldObject:undefined);
-        if(delta){const candidate=objectPreview(activeObjectDrag,delta);previewObject=candidate.target;previewValid=candidate.valid;showObjectDimension(candidate.label,activeObjectDrag.tag.point.clone().add(delta),candidate.valid);}
+        if(delta){const candidate=objectCandidate(activeObjectDrag,delta);previewObject=candidate.target;previewValid=candidate.valid;showObjectDimension(candidate.label,activeObjectDrag.tag.point.clone().add(delta),candidate.valid);}
         else clearObjectDimension();
       }else clearObjectDimension();
       const slabPoint=slabPlacement?slabAim():null;

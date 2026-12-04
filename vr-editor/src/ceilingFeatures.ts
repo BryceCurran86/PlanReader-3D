@@ -29,7 +29,7 @@ export function validCeilingFeatures(c:CeilingDraft):boolean{
   if(!f||typeof f.id!=="string"||!f.id.length||f.id.length>100||ids.has(f.id)||![f.u0,f.u1,f.v0,f.v1,f.offsetM].every(Number.isFinite))return false;
   if(f.finish!==undefined&&!["plaster","timber","dark","white"].includes(f.finish)||f.led!==undefined&&typeof f.led!=="boolean")return false;
   ids.add(f.id);
-  if(f.u0<0||f.v0<0||f.u1>1||f.v1>1||f.u0>=f.u1||f.v0>=f.v1||Math.abs(f.offsetM)<.05||Math.abs(f.offsetM)>3||c.heightM+f.offsetM<.1||c.heightM+f.offsetM+(c.profile?.riseM??0)>20)return false;
+  if(f.u0<0||f.v0<0||f.u1>1||f.v1>1||f.u0>=f.u1||f.v0>=f.v1||(f.offsetM===0?(!f.finish||f.led===true):Math.abs(f.offsetM)<.05)||Math.abs(f.offsetM)>3||c.heightM+f.offsetM<.1||c.heightM+f.offsetM+(c.profile?.riseM??0)>20)return false;
   const [x0,z0,x1,z1]=featureBounds(c,f);
   if(x1-x0<.1-eps||z1-z0<.1-eps)return false;
   if(c.polygon){
@@ -78,7 +78,7 @@ function flatFeatureVertices(c:CeilingDraft,ranges?:FeatureMeshRange[]):V[]{
   const h=c.heightM,t=h+f.offsetM;rect(a,b,d,e,t);
   const corners:PlanPoint[]=[[a,b],[d,b],[d,e],[a,e]];
   const edges=[f.v0>eps,f.u1<1-eps,f.v1<1-eps,f.u0>eps];
-  corners.forEach((p,i)=>{if(c.polygon||edges[i]){const q=corners[(i+1)%4];quad(at(p,h),at(q,h),at(q,t),at(p,t));}});
+  corners.forEach((p,i)=>{if(f.offsetM!==0&&(c.polygon||edges[i])){const q=corners[(i+1)%4];quad(at(p,h),at(q,h),at(q,t),at(p,t));}});
   ranges?.push({feature:f,start,count:out.length-start});
  }
  return out;
@@ -156,6 +156,18 @@ export function ceilingSurfaceArea(c:CeilingDraft){
  const vertices=ceilingFeatureVertices(c);
  let sum=0;for(let i=0;i<vertices.length;i+=3)sum+=triangleArea(vertices[i],vertices[i+1],vertices[i+2]);
  return sum;
+}
+/** Partition the actual mesh area by finish region, including rakes and returns.
+ * Base and feature areas are mutually exclusive; these are design quantities. */
+export function ceilingFinishAreas(c:CeilingDraft){
+ const ranges:FeatureMeshRange[]=[],vertices=ceilingFeatureVertices(c,ranges);
+ const area=(start:number,count:number)=>{
+  let sum=0;
+  for(let i=start;i<start+count;i+=3)sum+=triangleArea(vertices[i],vertices[i+1],vertices[i+2]);
+  return sum;
+ };
+ return {baseAreaM2:area(0,ranges[0]?.start??vertices.length),
+  features:ranges.map(r=>({id:r.feature.id,finish:r.feature.finish??"plaster",areaM2:area(r.start,r.count)}))};
 }
 /** Lighting follows exposed step edges only; perimeter against a wall is
  * deliberately excluded. A thin emissive strip sits on the vertical return. */

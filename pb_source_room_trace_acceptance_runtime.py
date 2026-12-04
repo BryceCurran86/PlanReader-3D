@@ -453,7 +453,7 @@ def measure_open_plan_section_finishes(ownership, *, floor_parent=None,
     return result
 
 
-def authenticate_marked_section_boundaries(drawings, ownership, parent_ring, *, family):
+def authenticate_marked_section_boundaries(drawings, ownership, parent_ring, *, family, interior_holes=()):
     """Resolve explicit, closed native finish-zone ink within its physical parent.
 
     Only named finish-boundary layers qualify. Never extend a partial divider
@@ -463,7 +463,7 @@ def authenticate_marked_section_boundaries(drawings, ownership, parent_ring, *, 
     from pb_gpt1_figured_metric_plane_shadow import OriginalInternalSourceSection
     from pb_migration_contracts import stable_contract_id
     import math
-    parent = Polygon(parent_ring)
+    parent = Polygon(parent_ring, holes=interior_holes)
     if not parent.is_valid or parent.area <= 0 or family not in ("floor", "ceiling"):
         return ()
     labels = {row["section_id"]: box(*row["label_bounds_pdf_pts"])
@@ -527,7 +527,7 @@ def authenticate_marked_section_boundaries(drawings, ownership, parent_ring, *, 
 
 
 def recover_unlayered_section_boundaries(drawings, ownership, parent_ring, *,
-                                         family, native_words, finish_code):
+                                         family, native_words, finish_code, interior_holes=()):
     """Native unlayered section candidates; preserve actual linework only.
 
     Exact closed cycles must own a unique label and one complete source finish
@@ -541,7 +541,7 @@ def recover_unlayered_section_boundaries(drawings, ownership, parent_ring, *,
     from pb_migration_contracts import stable_contract_id
     if family not in ("floor", "ceiling") or not finish_code:
         return ()
-    parent = Polygon(parent_ring)
+    parent = Polygon(parent_ring, holes=interior_holes)
     if not parent.is_valid or parent.area <= 0:
         return ()
     labels = {row["section_id"]: box(*row["label_bounds_pdf_pts"])
@@ -671,7 +671,7 @@ def recover_bounded_section_parent(drawings, native_words, *, label, labels,
             if not any(row["label"]==label for row in owner["sections"]):
                 continue
             ring = next(r for r in result.rings if r.record_id==owner["physical_room_id"])
-            poly = Polygon(ring.polygon_pdf_pts)
+            poly = Polygon(ring.polygon_pdf_pts, holes=getattr(ring, 'interior_hole_rings_pdf_pts', ()))
             if not viewport.contains(poly) or poly.distance(viewport.boundary)<=0.75:
                 continue
             # Any closure must have both native opening ink and native host ink.
@@ -754,12 +754,16 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
         holes = getattr(parent, "interior_hole_rings_pdf_pts", ())
         result["parent_polygon_pdf_pts"] = parent.polygon_pdf_pts
         result["interior_holes_pdf_pts"] = holes
-        sections = () if holes else authenticate_marked_section_boundaries(
-            drawings, matches[0], parent.polygon_pdf_pts, family=family)
-        if not holes and not sections and finish_code:
+        # A section disjoint from structural exclusions is still valid.
+        # Reject any simple section polygon covering a hole; the section
+        # receipt cannot yet encode interior rings.
+        sections = authenticate_marked_section_boundaries(
+            drawings, matches[0], parent.polygon_pdf_pts, family=family,
+            interior_holes=holes)
+        if not sections and finish_code:
             sections = recover_unlayered_section_boundaries(
                 drawings, matches[0], parent.polygon_pdf_pts, family=family,
-                native_words=words, finish_code=finish_code)
+                native_words=words, finish_code=finish_code, interior_holes=holes)
         result["section_boundaries"] = tuple({
             "section_id": section.source_section_id,
             "polygon_pdf_pts": section.source_pdf_ring,

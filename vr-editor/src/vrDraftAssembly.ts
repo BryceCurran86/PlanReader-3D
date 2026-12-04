@@ -3,6 +3,8 @@ import {ceilingFeatureReturnArea,featureLedLength,ceilingSurfaceArea,ceilingFini
 import {outlineArea} from "./localOutline.ts";
 import type {ServiceStudy} from "./serviceRouteStudy.ts";
 import type {VerandahQuantities} from "./roofPresentation.ts";
+import {COSTED_SLAB_FINISHES,SLAB_FINISH_LABELS} from "./independentSlabs.ts";
+import type {SlabFinishAreas} from "./independentSlabs.ts";
 /** Local opt-in budgeting only; no source or structural authority. */
 import type {BuildState} from "./buildPlacement.ts";
 import {planLength,openingFits} from "./buildPlacement.ts";
@@ -16,9 +18,10 @@ const round=(n:number)=>Math.round(n*1000)/1000;
 const pack=(n:number,size:number)=>Math.ceil(n/size-1e-9);
 const inRange=(n:number,min:number,max:number)=>Number.isFinite(n)&&n>=min&&n<=max;
 export function draftAssembly(
- state:Pick<BuildState,"walls"|"ceilings">,p:AssemblyProfile,shell?:ShellStudyMetrics,independentSlabM3=0,serviceLengths?:ServiceStudy["lengths"],
+ state:Pick<BuildState,"walls"|"ceilings">,p:AssemblyProfile,shell?:ShellStudyMetrics,independentSlabM3=0,serviceLengths?:ServiceStudy["lengths"],slabFinishM2:SlabFinishAreas={},
 ):AssemblyLine[] {
  if(!inRange(independentSlabM3,0,600000))throw Error("Invalid independent slab volume");
+ if(!slabFinishM2||typeof slabFinishM2!=="object"||Object.entries(slabFinishM2).some(([k,v])=>!(COSTED_SLAB_FINISHES as readonly string[]).includes(k)||!inRange(v as number,0,100000)))throw Error("Invalid slab finish area");
  if(!inRange(p.spacingMm,100,1200)||!Number.isInteger(p.nogginRows)||!inRange(p.nogginRows,0,10)||!inRange(p.wastePct,0,100)||!inRange(p.sheetM2,.1,20)||!inRange(p.paintCoverage,.1,100)||!Number.isInteger(p.paintCoats)||!inRange(p.paintCoats,1,10)||!inRange(p.paintPackL,.1,100)||!inRange(p.floorPackM2,.01,100)||!inRange(p.slabMm,20,1000)||!inRange(p.roofPitchDeg,0,75))throw Error("Invalid study assumptions");
  for(const n of [p.floorM2,p.roofPlanM2])if(n!==null&&!inRange(n,0,100000))throw Error("Invalid surface area");
  for(const n of [p.electricalPoints,p.plumbingPoints])if(n!==null&&(!Number.isInteger(n)||!inRange(n,0,100000)))throw Error("Invalid point count");
@@ -107,6 +110,7 @@ export function draftAssembly(
  add("floor","Flooring",shell?"Local draft shell floor coverage":"Entered floor coverage","m²",floor,floor===null?null:pack(floor*f,p.floorPackM2)*p.floorPackM2);
  add("slab","Concrete",shell?"Local draft shell slab volume":"Entered floor area × slab thickness","m³",shell?shell.slabM3:p.floorM2===null?null:p.floorM2*p.slabMm/1000);
  if(independentSlabM3>0)add("independent-slabs","Concrete","Independent slabs (nominal, overlap not deducted)","m³",independentSlabM3);
+ for(const finish of COSTED_SLAB_FINISHES){const area=slabFinishM2[finish]??0;if(area>0)add("independent-slab-finish-"+finish,"Concrete",SLAB_FINISH_LABELS[finish]+" (top face, overlap not deducted)","m²",area);}
  add("roof","Roofing",shell?"Local draft shell roof area":"Entered projected area × pitch factor","m²",shell?shell.roofM2:p.roofPlanM2===null?null:p.roofPlanM2/Math.cos(p.roofPitchDeg*Math.PI/180));
  if(shell?.skylights){
   const {fixed,operable}=shell.skylights;
