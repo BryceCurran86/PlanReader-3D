@@ -71,6 +71,8 @@ class WallTileZone:
     deduction_mm: tuple[tuple[float, float], ...] = ()
     area_m2: Optional[Decimal] = None
     opening_policy: str = OPENING_POLICY
+    # Source identity: the printed figures this row read (PDF points on its sheet), besides ``zone_pdf_pts``.
+    figure_bboxes: tuple[Rect, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -221,12 +223,25 @@ def _nearest(zones: Sequence[Rect], zone: Rect, text: _Text, *, side: bool) -> b
     return math.isfinite(mine) and all(distance(other) > mine for other in zones if other != zone)
 
 
-def _title(lines: Sequence[_Text], zone: Rect) -> str:
+def _view_titles(lines: Sequence[_Text]) -> list[_Text]:
+    """View titles: horizontal non-figure text set clearly larger than the sheet's ordinary text."""
+    horizontal = [t for t in lines if not t.vertical]
+    if not horizontal:
+        return []
+    typical = median(t.bbox[3] - t.bbox[1] for t in horizontal)
+    return [t for t in horizontal if t.value is None and (t.bbox[3] - t.bbox[1]) >= 1.5 * typical]
+
+
+def _title(titles: Sequence[_Text], zone: Rect) -> str:
+    """The view a zone belongs to: on the nearest title row under the zone, the last title starting left of the
+    zone's right edge (view titles sit under their view, aligned to its left)."""
     x0, _y0, x1, y1 = zone
-    below = [t for t in lines if not t.vertical and y1 + 20 < t.centre[1] <= y1 + 140
-             and x0 - 60 <= t.centre[0] <= x1 + 60 and t.value is None and "SCALE" not in t.text.upper()
-             and not any(v.value is not None and not v.vertical and _tag(lines, v) == t.text.upper() for v in lines)]
-    return max(below, key=lambda t: (t.bbox[3] - t.bbox[1], -t.bbox[1])).text if below else ""
+    below = [t for t in titles if 0 < t.bbox[1] - y1 <= 140.0 and t.bbox[0] <= x1]
+    if not below:
+        return ""
+    row_top = min(t.bbox[1] for t in below)
+    row = [t for t in below if t.bbox[1] - row_top <= 3.0]
+    return max(row, key=lambda t: (t.bbox[0], t.text)).text
 
 
 def _area(width: float, height: float, deductions: Sequence[tuple[float, float]]) -> Decimal:
@@ -241,33 +256,41 @@ def _within(a: float, b: float) -> bool:
 
 def _grid_zone_rows(lines, zones, scale, ceiling_height_mm, niche_width_mm) -> list[WallTileZone]:
     pt_to_mm = scale / MM_TO_PT_AT_FULL_SIZE
+    titles = _view_titles(lines)
     out = []
     for zone in zones:
         drawn_w = (zone[2] - zone[0]) * pt_to_mm
         drawn_h = (zone[3] - zone[1]) * pt_to_mm
         side = [t for t in lines if t.vertical and t.value is not None and _nearest(zones, zone, t, side=True)]
         below = [t for t in lines if not t.vertical and t.value is not None and _nearest(zones, zone, t, side=False)]
-        title = _title(lines, zone)
+        title = _title(titles, zone)
+        used: list[_Text] = []
         if ceiling_height_mm is not None and _within(drawn_h, ceiling_height_mm):
             height = ceiling_height_mm
         else:
-            fits = {t.value for t in side if _tag(lines, t) == "TILES" and _within(drawn_h, t.value)}
+            fitting = [t for t in side if _tag(lines, t) == "TILES" and _within(drawn_h, t.value)]
+            fits = {t.value for t in fitting}
             if len(fits) != 1:
                 continue  # not a wall tile zone with a figured height
             height = next(iter(fits))
-        shower = {t.value for t in below if _tag(lines, t) == "SHW"}
+            used += fitting
+        shower_texts = [t for t in below if _tag(lines, t) == "SHW"]
+        shower = {t.value for t in shower_texts}
         if len(shower) > 1:
             out.append(WallTileZone(STATUS_ABSTAINED, "several_shower_widths", KIND_SHOWER, zone, title))
             continue
         if shower:
             kind, width = KIND_SHOWER, next(iter(shower))
+            used += shower_texts
         else:
-            fits = {t.value for t in below if _within(drawn_w, t.value)}
+            fitting = [t for t in below if _within(drawn_w, t.value)]
+            fits = {t.value for t in fitting}
             if len(fits) != 1:
                 out.append(WallTileZone(STATUS_ABSTAINED, "zone_width_not_figured_uniquely", KIND_WALL, zone, title,
                                         None, height))
                 continue
             kind, width = KIND_WALL, next(iter(fits))
+            used += fitting
         deductions: tuple[tuple[float, float], ...] = ()
         niche_inside = any(
             t.text.upper() == "NICHE" and not t.vertical
@@ -275,15 +298,17 @@ def _grid_zone_rows(lines, zones, scale, ceiling_height_mm, niche_width_mm) -> l
             for t in lines
         )
         if niche_inside:
-            heights = {t.value for t in side if _tag(lines, t) == "NICHE"}
+            niche_texts = [t for t in side if _tag(lines, t) == "NICHE"]
+            heights = {t.value for t in niche_texts}
             if len(heights) != 1 or niche_width_mm is None:
                 out.append(WallTileZone(STATUS_ABSTAINED, "niche_dimensions_not_unique", kind, zone, title,
                                         width, height))
                 continue
             deductions = ((niche_width_mm, next(iter(heights))),)
+            used += niche_texts
         reason = "shower_width_times_tile_height" if kind == KIND_SHOWER else "zone_width_times_tile_height"
         out.append(WallTileZone(STATUS_RESOLVED, reason, kind, zone, title, width, height, deductions,
-                                _area(width, height, deductions)))
+                                _area(width, height, deductions), figure_bboxes=_bboxes(used)))
     return out
 
 
@@ -306,7 +331,12 @@ def _floor_strokes(drawings) -> list[tuple[float, float, float]]:
     return out
 
 
+def _bboxes(texts) -> tuple[Rect, ...]:
+    return tuple(sorted({tuple(round(float(v), 2) for v in t.bbox) for t in texts}))
+
+
 def _band_rows(lines, drawings, observations, zones) -> list[WallTileZone]:
+    titles = _view_titles(lines)
     strokes = _floor_strokes(drawings)
     horizontal = [o for o in observations
                   if getattr(o, "orientation", "") == "horizontal" and getattr(o, "endpoints", None)]
@@ -327,7 +357,7 @@ def _band_rows(lines, drawings, observations, zones) -> list[WallTileZone]:
         if not any(abs(y - floor_y) <= 1.5 and min(abs(x0 - line_x), abs(x1 - line_x)) <= 30.0
                    for x0, x1, y in strokes):
             continue  # the band does not start at a floor line
-        spans = set()
+        spans: dict[float, list[Any]] = {}
         for h in horizontal:
             (hx0, hy), (hx1, _hy) = sorted((tuple(map(float, h.endpoints[0])), tuple(map(float, h.endpoints[1]))))
             if not (0 < hy - floor_y <= _BELOW_REACH_PT) or hx0 <= line_x <= hx1:
@@ -335,16 +365,19 @@ def _band_rows(lines, drawings, observations, zones) -> list[WallTileZone]:
             if min(abs(hx0 - line_x), abs(hx1 - line_x)) > 30.0:
                 continue
             if any(abs(y - floor_y) <= 1.5 and x0 <= hx0 + 2 and x1 >= hx1 - 2 for x0, x1, y in strokes):
-                spans.add(float(h.value))
+                spans.setdefault(float(h.value), []).append((hx0, hx1, h))
         bbox = tuple(map(float, obs.bbox))
         if len(spans) != 1:
             if spans:
                 out.append(WallTileZone(STATUS_ABSTAINED, "band_length_not_unique", KIND_BAND, bbox, "", None,
                                         float(obs.value)))
             continue
-        width = next(iter(spans))
-        out.append(WallTileZone(STATUS_RESOLVED, "floor_length_times_tile_band", KIND_BAND, bbox, "",
-                                width, float(obs.value), (), _area(width, float(obs.value), ())))
+        width, ((hx0, hx1, h), *_rest) = next(iter(spans.items()))
+        top = min(float(ends[0][1]), float(ends[1][1]))
+        zone = (hx0, top, hx1, floor_y)
+        out.append(WallTileZone(STATUS_RESOLVED, "floor_length_times_tile_band", KIND_BAND, zone, _title(titles, zone),
+                                width, float(obs.value), (), _area(width, float(obs.value), ()),
+                                figure_bboxes=_bboxes([text, *(_Text("", tuple(map(float, h.bbox)), False),)])))
     return out
 
 

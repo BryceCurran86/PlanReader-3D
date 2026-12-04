@@ -184,3 +184,24 @@ def test_input_order_does_not_change_results():
     a = resolve_elevation_wall_tiles(words, drawings, ceiling_height_mm=2700.0, niche_width_mm=600.0)
     b = resolve_elevation_wall_tiles(words[::-1], drawings[::-1], ceiling_height_mm=2700.0, niche_width_mm=600.0)
     assert a == b
+
+
+def _title(x, y, text):
+    block = next(_blocks)
+    out, cursor = [], x
+    for n, word in enumerate(text.split()):
+        out.append((cursor, y, cursor + 9.0 * len(word), y + 17.0, word, block, 0, n))
+        cursor += 9.0 * len(word) + 5.0
+    return out
+
+
+def test_rows_name_their_view_and_the_figures_they_read():
+    words, drawings = _elevation_sheet_1_to_50()
+    # Two views side by side, titles under each view aligned to its left, larger than the dimension text.
+    words += _title(95, 330, "Ensuite A") + _title(395, 330, "Ensuite B")
+    rows = resolve_elevation_wall_tiles(words, drawings, ceiling_height_mm=2700.0, niche_width_mm=600.0)
+    by_kind = {r.kind: r for r in rows}
+    assert by_kind[KIND_WALL].title == "Ensuite A" and by_kind[KIND_SHOWER].title == "Ensuite B"
+    # Wall: the clear width and the niche height. Shower: the SHW width.
+    assert len(by_kind[KIND_WALL].figure_bboxes) == 2 and len(by_kind[KIND_SHOWER].figure_bboxes) == 1
+    assert all(r.status == STATUS_RESOLVED for r in rows)
