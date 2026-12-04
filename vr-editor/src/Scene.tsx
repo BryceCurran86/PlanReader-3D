@@ -1380,7 +1380,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const active = [...byId.values()].map(wall => appliedProjection ? projectWall(wall, appliedProjection) : wall);
       const ceilings = buildState.ceilings.filter(ceiling => ceiling.scopeKey===sceneScope&&(!buildLevel || ceiling.levelId === buildLevel))
         .map(ceiling => appliedProjection ? projectCeiling(ceiling, appliedProjection) : ceiling);
-      const signature = JSON.stringify([active, ceilings,ceilingCutouts?.cutDrafts]);
+      const signature = JSON.stringify([active, ceilings,ceilingCutouts?.cutDrafts,ceilingCutouts?.cutRanges]);
       if (lastAddedWall === signature) return;
       lastAddedWall = signature;
       // Separate adjacency mesh: rebuilding junctions must not reset unchanged door poses.
@@ -1425,7 +1425,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const previous=draftMeshes.get(key);
         // Only ceiling entries are meshes; check before narrowing for the host.
         const mesh=previous?.signature===signature && previous.object instanceof THREE.Mesh
-          ? previous.object : displayCeilingDraft(ceiling,cutVertices,ceilingCutouts?.fixtures);
+          ? previous.object : displayCeilingDraft(ceiling,cutVertices,ceilingCutouts?.fixtures,ceilingCutouts?.cutRanges[ceiling.proposalId]);
         if(mesh!==previous?.object){
           mesh.userData.surfaceKind = "ceiling";
           mesh.userData.proposalId=ceiling.proposalId;
