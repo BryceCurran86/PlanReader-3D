@@ -4,7 +4,7 @@ import * as THREE from "three";
 import {readFileSync} from "node:fs";
 import {createDraftEditHandles} from "../src/draftEditHandles.ts";
 import {ITEM_CATALOGUE} from "../src/itemCatalogue.ts";
-import {createObjectEditHandles,objectTags,objectPreview,beginObjectDrag} from "../src/objectEditHandles.ts";
+import {createObjectEditHandles,objectTags,objectPreview,beginObjectDrag,objectDelta} from "../src/objectEditHandles.ts";
 
 test("draft wall grips render diamonds and an amber rotation ring",()=>{
  const view=createDraftEditHandles(true);
@@ -97,4 +97,32 @@ test("slab outline edges stretch independently and retain the opposite edge and 
  const ray=new THREE.Ray(centre.clone().add(new THREE.Vector3(0,5,0)),new THREE.Vector3(0,-1,0));
  assert.equal(beginObjectDrag(target,ray,undefined,true)?.tag.axis,"MOVE");
  view.dispose();
+});
+
+import {freshSlabHistory,recordSlabEdit,replaceSlab,stepSlabHistory} from "../src/slabHistory.ts";
+test("desktop ray and Quest hand resize the same slab edge with gain, snap and one undo step",()=>{
+ const slab={id:"s",kind:"garage",levelId:"ground",x:2,z:4,widthM:3,depthM:2,topM:.01,thicknessMm:100,finish:"exposed"};
+ const target={kind:"slab",slab};
+ const tag=objectTags(target).find(t=>t.axis==="WIDTH"&&t.opposite);
+ const rayAt=p=>new THREE.Ray(p.clone().add(new THREE.Vector3(0,5,0)),new THREE.Vector3(0,-1,0));
+ const initialRay=rayAt(tag.point);
+ const hand=new THREE.Vector3(0,1,0);
+ const desktop=beginObjectDrag(target,initialRay,undefined,true);
+ const quest=beginObjectDrag(target,initialRay,hand,true);
+ assert.equal(desktop.tag.axis,"WIDTH");assert.equal(desktop.tag.opposite,true);
+ assert.equal(quest.tag.opposite,true);
+ const displacement=new THREE.Vector3(-.2,0,.13);
+ const endRay=rayAt(tag.point.clone().add(displacement));
+ const d=objectDelta(desktop,endRay,undefined,2,.1);
+ const q=objectDelta(quest,initialRay,hand.clone().add(displacement).add(new THREE.Vector3(0,.5,0)),2,.1);
+ assert.deepEqual(d.toArray(),q.toArray());
+ const result=objectPreview(desktop,d);
+ assert.equal(result.valid,true);assert.equal(result.target.slab.widthM,3.4);
+ assert.equal(result.target.slab.x,1.6);
+ const other={...slab,id:"other",levelId:"upper"};
+ const history=freshSlabHistory([slab,other]);
+ const next=recordSlabEdit(history,replaceSlab(history.slabs,slab,result.target.slab));
+ assert.equal(next.slabs[1],other);
+ assert.deepEqual(stepSlabHistory(next,"undo").slabs,history.slabs);
+ assert.deepEqual(stepSlabHistory(stepSlabHistory(next,"undo"),"redo").slabs,next.slabs);
 });

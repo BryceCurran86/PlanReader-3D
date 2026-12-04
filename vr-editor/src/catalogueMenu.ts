@@ -328,7 +328,7 @@ export function buildMenuLayout(
       {label:"Angle",action:{area:"wall-angle",action:"panel"}},
       {label:"More tools",action:questAction("more-tools")},
       {label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")},
-      {label:"Object snap: "+(quest.objectGrid===0?"off":Math.round((quest.objectGrid??.01)*1000)+"mm"),action:questAction("object-grid")},
+      {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
       ...(quest.restoreStarterObjectId&&quest.restoreStarterObjectId===quest.selectedWall?.proposalId?[{label:"Return to original geometry",
         action:{area:"starter-object-reset",id:quest.restoreStarterObjectId} as const}]:[]),
     ]:[
@@ -682,6 +682,7 @@ export function buildMenuLayout(
       ...(quest.budget?[{label:"Live budget",target:questAction("budget")}]:[]),
       {label:"Multi-select",target:questAction("multi-select"),disabled:!hasWall||footprint.enabled||footprint.changed},
       {label:"Magnetic "+(quest.magnetic===false?"off":"on"),target:questAction("magnetic")},
+      {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",target:questAction("magnet-distance")},
       {label:quest.teleport?"Exit teleport":"Teleport",target:questAction("teleport"),
         disabled:!quest.canTeleport},
       {label:"Save draft",target:questAction("save")},

@@ -50,6 +50,9 @@ PRODUCER_INTEGRITY_FAILURE = "producer_integrity_failure"
 # They preserve repeated-page performance within one authority run without
 # leaking decoded observations or cache state across independent producers.
 _NATIVE_PAGE_DECODE_CACHE_MAX_PAGES = 24
+# Bound retained decoded primitives as well as page count. A single complex
+# architectural sheet can contain hundreds of thousands of native primitives.
+_NATIVE_PAGE_DECODE_CACHE_MAX_ITEMS = 100_000
 _NATIVE_PAGE_COUNT_CACHE_MAX_DOCUMENTS = 16
 _NATIVE_IMAGE_PLACEMENT_CACHE_MAX_PAGES = 3
 _NATIVE_CLIP_DISPLAY_LIST_CACHE_MAX_PAGES = 2
@@ -974,7 +977,11 @@ class SourceObservationProducer:
         key = (str(source_sha256), int(page_number))
         self._native_page_decode_cache[key] = entry
         self._native_page_decode_cache.move_to_end(key)
-        while len(self._native_page_decode_cache) > _NATIVE_PAGE_DECODE_CACHE_MAX_PAGES:
+        while (
+            len(self._native_page_decode_cache) > _NATIVE_PAGE_DECODE_CACHE_MAX_PAGES
+            or sum(len(cached.pending_items) for cached in self._native_page_decode_cache.values())
+            > _NATIVE_PAGE_DECODE_CACHE_MAX_ITEMS
+        ):
             self._native_page_decode_cache.popitem(last=False)
 
     def _decode_producer_page(self, pdf: fitz.Document, page_number: int, digest: str) -> _NativePageDecodeCacheEntry:

@@ -427,7 +427,7 @@ export function App() {
     if(alternatives.length>=8){setVrDraftStatus("Maximum eight alternatives per open scene.");return;}
     try{
       const entry=captureAlternative(manifest,buildState,catalogue?.draft??null,name,newPlacementId("alternative"),
-        {site:savedSite,slabs:independentSlabs,shell:shellSettings});
+        {site:savedSite,slabs:independentSlabs,shell:shellSettings,services:serviceConnections});
       setAlternativeStore({scene:manifest,entries:[...alternatives,entry]});
       setVrDraftStatus("Alternative captured with site, slab and shell settings.");
     }catch(e){setVrDraftStatus(e instanceof Error?e.message:"Cannot capture alternative.");}
@@ -1275,7 +1275,7 @@ export function App() {
             <button type="button" onClick={restoreRecovery}>Restore saved draft</button>
             <button type="button" onClick={discardRecovery}>Discard recovery</button>
           </div>
-          <DesignReviewPanel scene={manifest} build={buildState} geometry={routedStudyGeometry} level={level} buildLevel={buildLevel} items={catalogue?.draft.items.length??0} slabs={independentSlabs.length} alternatives={alternatives} blocked={!!projection||resizeEnabled} onSave={saveAlternative} onRestore={loadAlternative} onRemove={id=>setAlternativeStore({scene:manifest,entries:alternatives.filter(a=>a.id!==id)})} study={assemblyStudy.study} status={vrDraftStatus}/>
+          <DesignReviewPanel scene={manifest} demo={isDemo} build={buildState} geometry={routedStudyGeometry} level={level} buildLevel={buildLevel} items={catalogue?.draft.items.length??0} slabs={independentSlabs.length} alternatives={alternatives} blocked={!!projection||resizeEnabled} onSave={saveAlternative} onRestore={loadAlternative} onRemove={id=>setAlternativeStore({scene:manifest,entries:alternatives.filter(a=>a.id!==id)})} study={assemblyStudy.study} status={vrDraftStatus}/>
           <details className="section-block"><summary>Service connections · review only</summary>
             <p>Place rough-in points first, then explicitly link matching endpoints. Lines show coordination lengths only, not engineered cable circuits or pipe falls.</p>
             <label>Service <select value={serviceKind} onChange={e=>{setServiceKind(e.currentTarget.value as ServiceKind);setServiceFrom("");setServiceTo("");}}><option value="electrical">Electrical</option><option value="water">Water</option><option value="drainage">Drainage</option></select></label>

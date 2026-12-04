@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {sceneCoverage,reviewDimensions,captureAlternative,restoreAlternative} from "../src/vrDesignReview.ts";
+import {sceneCoverage,reviewDimensions,captureAlternative,restoreAlternative,pricedAlternativeGeometry} from "../src/vrDesignReview.ts";
 import {EMPTY_BUILD} from "../src/buildPlacement.ts";
 import {scopeKey} from "../src/reviewDraft.ts";
 const scene=JSON.parse(readFileSync(new URL("../public/synthetic-review-scene.json",import.meta.url),"utf8"));
@@ -57,4 +57,22 @@ test("alternative costing uses captured slab size and level rather than the live
  assert.equal(current.independentSlabM3,3);
  assert.equal(pricedDesignGeometry(saved.build,scopeKey(scene),level,"different",saved.slabs).independentSlabM3,0);
  assert.equal(pricedDesignGeometry(saved.build,"other",level,"all",saved.slabs).shellMetrics,undefined);
+});
+
+test("alternatives preserve explicit service links and never price missing endpoints as zero-length work",()=>{
+ const links=[{id:"circuit",kind:"electrical",from:"board",to:"outlet",waypoints:[[1,2,3]],spec:{circuitId:"C1",cableMm2:2.5}}];
+ const captured=captureAlternative(scene,build,null,"Services","services",{services:links});
+ links[0].waypoints[0][0]=8;
+ assert.equal(restoreAlternative(scene,captured).services[0].waypoints[0][0],1);
+ assert.equal(restoreAlternative(scene,captured).services[0].spec.cableMm2,2.5);
+ assert.deepEqual(pricedAlternativeGeometry(scene,captured,level,"all").serviceLengths,{electrical:null,water:null,drainage:null});
+ const baseline=captureAlternative(scene,build,null,"Empty","empty");
+ assert.deepEqual(restoreAlternative(scene,baseline).services,[]);
+ assert.equal(pricedAlternativeGeometry(scene,baseline,level,"all").serviceLengths,undefined);
+ assert.throws(()=>captureAlternative(scene,build,null,"Bad","bad",{services:[{...links[0],to:"board"}]}));
+});
+test("polygon ceiling review shows actual area, not bounding rectangle",()=>{
+ const ceiling={proposalId:"c",scopeKey:scopeKey(scene),levelId:level,start:[0,0],end:[4,3],heightM:2.4,polygon:[[0,0],[4,0],[4,1],[2,1],[2,3],[0,3]]};
+ const dims=reviewDimensions(scene,{...build,ceilings:[ceiling]},level,new Set());
+ assert.match(dims.find(d=>d.key==="ceiling:c").label,/^8\.00 m²/);
 });
