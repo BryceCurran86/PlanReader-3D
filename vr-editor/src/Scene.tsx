@@ -710,7 +710,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           }else return;
         }
         const roofOptions={...options,skylights};
-        if(!validRoofOptions(roofOptions)||skylights.length&&!installSkylights(shell,skylights)){reportTool("Skylight does not fit a single roof slope and ceiling with clearance.");return;}
+        if(!validRoofOptions(roofOptions)||skylights.length&&!installSkylights(shell,skylights,build.current.buildState.ceilings.filter(c=>c.levelId===shell.levelId&&c.scopeKey===sceneScope))){reportTool("Skylight does not fit a single roof slope and ceiling with clearance.");return;}
         construction.current.onShellSettings({...current,roofOptions});
         if(choice.action==="remove"||choice.action.startsWith("install"))closeTools();
         return;
@@ -1333,14 +1333,17 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let lastBuildWalls = build.current.buildState.walls;
     let lastBuildCeilings = build.current.buildState.ceilings;
     let lastBuildLevel = build.current.buildLevel;
+    let lastCeilingCutouts:DraftShell["skylights"]|undefined;
     let lastDraftProjection: FootprintProjection | null = null;
     let lastReviewSketch: WallVisual | null | undefined;
     let lastReviewWalls: WallVisual[] | undefined;
     function refreshWallAddition() {
       const { buildState, buildLevel } = build.current;
-      if (lastBuildWalls === buildState.walls && lastBuildCeilings === buildState.ceilings &&
+      const ceilingCutouts=appliedProjection?undefined:construction.current.shell?.skylights;
+      if (lastCeilingCutouts===ceilingCutouts&&lastBuildWalls === buildState.walls && lastBuildCeilings === buildState.ceilings &&
           lastBuildLevel === buildLevel && lastDraftProjection === appliedProjection &&
           lastReviewSketch === addedWallRef.current && lastReviewWalls === addedWallsRef.current) return;
+      lastCeilingCutouts=ceilingCutouts;
       lastDraftProjection = appliedProjection;
       lastBuildWalls = buildState.walls;
       lastBuildCeilings = buildState.ceilings;
@@ -1361,7 +1364,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const active = [...byId.values()].map(wall => appliedProjection ? projectWall(wall, appliedProjection) : wall);
       const ceilings = buildState.ceilings.filter(ceiling => ceiling.scopeKey===sceneScope&&(!buildLevel || ceiling.levelId === buildLevel))
         .map(ceiling => appliedProjection ? projectCeiling(ceiling, appliedProjection) : ceiling);
-      const signature = JSON.stringify([active, ceilings]);
+      const signature = JSON.stringify([active, ceilings,ceilingCutouts?.cutDrafts]);
       if (lastAddedWall === signature) return;
       lastAddedWall = signature;
       // Separate adjacency mesh: rebuilding junctions must not reset unchanged door poses.
@@ -1401,11 +1404,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         draftItemHosts.push(...hosts);
       }
       for (const ceiling of ceilings) {
-        const key="ceiling:"+ceiling.proposalId,signature=JSON.stringify(ceiling);
+        const cutVertices=ceilingCutouts?.cutDrafts[ceiling.proposalId];
+        const key="ceiling:"+ceiling.proposalId,signature=JSON.stringify([ceiling,cutVertices]);
         const previous=draftMeshes.get(key);
         // Only ceiling entries are meshes; check before narrowing for the host.
         const mesh=previous?.signature===signature && previous.object instanceof THREE.Mesh
-          ? previous.object : displayCeilingDraft(ceiling);
+          ? previous.object : displayCeilingDraft(ceiling,cutVertices);
         if(mesh!==previous?.object){
           mesh.userData.surfaceKind = "ceiling";
           mesh.userData.proposalId=ceiling.proposalId;
