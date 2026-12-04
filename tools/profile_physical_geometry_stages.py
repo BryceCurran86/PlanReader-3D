@@ -99,12 +99,72 @@ def profile_geometry_stages(segments: list[dict[str, Any]], *, top_n: int = 20) 
     t3 = time.perf_counter()
 
     parity_payload = {
-        "wall_ids": [w.candidate_id for w in walls],
-        "junction_ids": [j.node_id for j in rekeyed_junctions],
-        "relationship_count": len(rels),
+        "graph_nodes": [
+            {
+                "id": n.get("id"),
+                "x": n.get("x"),
+                "y": n.get("y"),
+                "degree": n.get("degree"),
+                "merged_into_edge": n.get("merged_into_edge"),
+            }
+            for n in graph.get("nodes", ())
+        ],
+        "graph_edges": [
+            {
+                "id": e.get("id"),
+                "a": e.get("a"),
+                "b": e.get("b"),
+                "x1": e.get("x1"),
+                "y1": e.get("y1"),
+                "x2": e.get("x2"),
+                "y2": e.get("y2"),
+                "primitive_lineage": e.get("primitive_lineage"),
+            }
+            for e in graph.get("edges", ())
+        ],
+        "walls": [
+            {
+                "candidate_id": w.candidate_id,
+                "viewport_id": w.viewport_id,
+                "centerline_pts": [list(p) for p in w.centerline_pts],
+                "face_a_segment_ids": list(w.face_a_segment_ids),
+                "face_b_segment_ids": list(w.face_b_segment_ids) if w.face_b_segment_ids is not None else None,
+                "end_node_ids": list(w.end_node_ids),
+                "junction_types": [jt.value for jt in w.junction_types],
+                "length_m": w.length_m,
+                "thickness_m": w.thickness_m,
+                "confidence": w.confidence,
+                "status": w.status.value,
+                "reason_codes": list(w.reason_codes),
+            }
+            for w in walls
+        ],
+        "junctions": [
+            {
+                "node_id": j.node_id,
+                "position_pt": list(j.position_pt),
+                "junction_type": j.junction_type.value,
+                "incident_wall_candidate_ids": list(j.incident_wall_candidate_ids),
+                "status": j.status.value,
+                "confidence": j.confidence,
+                "reason_codes": list(j.reason_codes),
+            }
+            for j in rekeyed_junctions
+        ],
+        "relationships": [
+            {
+                "relationship_id": r.relationship_id,
+                "from_edge_id": r.from_edge_id,
+                "to_edge_id": r.to_edge_id,
+                "relationship_type": r.relationship_type.value,
+                "via_junction_id": r.via_junction_id,
+                "confidence": r.confidence,
+            }
+            for r in rels
+        ],
     }
     parity_sha256 = hashlib.sha256(
-        json.dumps(parity_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        json.dumps(parity_payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     ).hexdigest()
 
     # 2. Traced peak memory.

@@ -422,23 +422,36 @@ def detect_near_miss_node_pairs(
     ]
     review_band = snap_tolerance_pt * review_multiplier
     pairs: List[Tuple[int, int, float]] = []
-    # Preserve the legacy behavior for non-finite or unusual inputs. Native
-    # geometry is finite float/int coordinates and a positive review radius.
-    # For those inputs, range search on the narrower axis avoids scanning
-    # every unrelated dangling end, including long vertical/horizontal runs.
-    indexed = (type(review_band) in (int, float) and 0 < review_band <= 2**54 and snap_tolerance_pt >= 0
-               and all(type(n[k]) in (int, float) and -2**52 <= n[k] <= 2**52
-                       for n in nodes for k in ("x", "y")))
+    # Preserve the legacy behavior for non-finite, subnormal/tiny, or extreme inputs.
+    # Guard cell_size >= 1e-12 and verify division cannot overflow float/int floor.
+    cell_size = (
+        math.nextafter(float(review_band), math.inf)
+        if type(review_band) in (int, float) and math.isfinite(float(review_band)) and float(review_band) >= 1e-12
+        else 0.0
+    )
+    indexed = (
+        type(review_band) in (int, float)
+        and 1e-12 <= float(review_band) <= 2**54
+        and cell_size >= 1e-12
+        and math.isfinite(cell_size)
+        and snap_tolerance_pt >= 0
+        and all(
+            type(n[k]) in (int, float)
+            and -2**52 <= n[k] <= 2**52
+            and math.isfinite(float(n[k]) / cell_size)
+            for n in nodes
+            for k in ("x", "y")
+        )
+    )
     if indexed:
-        # 2D uniform spatial hash grid with cell size >= review_band so any pair
-        # within review_band lies in the 3x3 cell neighborhood. Preserves exact
-        # original (i, j) ascending emission order and exact hypot predicate.
-        cell_size = math.nextafter(float(review_band), math.inf)
-        inv_cell = 1.0 / cell_size
+        # 2D uniform spatial hash grid with cell size >= review_band using exact
+        # division (never reciprocal multiplication) so any pair within review_band
+        # lies in the 3x3 cell neighborhood. Preserves exact original (i, j)
+        # ascending emission order and exact hypot predicate.
         grid: Dict[Tuple[int, int], List[int]] = {}
         node_cells: List[Tuple[int, int]] = []
         for idx, n in enumerate(nodes):
-            cell = (math.floor(n["x"] * inv_cell), math.floor(n["y"] * inv_cell))
+            cell = (math.floor(float(n["x"]) / cell_size), math.floor(float(n["y"]) / cell_size))
             node_cells.append(cell)
             grid.setdefault(cell, []).append(idx)
 

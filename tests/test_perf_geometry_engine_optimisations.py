@@ -62,6 +62,25 @@ def test_detect_near_miss_node_pairs_2d_grid_exact_parity_with_bruteforce():
     assert actual == expected
 
 
+def test_detect_near_miss_tiny_subnormal_radius_no_overflow():
+    """Regression for GPT1 review: tiny positive review_band must never overflow grid division."""
+    nodes = [
+        {"id": 0, "x": 1e6, "y": 1e6, "degree": 1},
+        {"id": 1, "x": 1e6 + 1e-320, "y": 1e6, "degree": 1},
+        {"id": 2, "x": 0.0, "y": 0.0, "degree": 1},
+    ]
+    # Subnormal positive radius must fall back cleanly without OverflowError / ValueError.
+    res = detect_near_miss_node_pairs({"nodes": nodes}, snap_tolerance_pt=1e-322, review_multiplier=2.0)
+    assert isinstance(res, list)
+    # Very small but finite radius (1e-13) also handled cleanly with exact brute-force parity.
+    tiny_nodes = [
+        {"id": 0, "x": 0.0, "y": 0.0, "degree": 1},
+        {"id": 1, "x": 1.5e-13, "y": 0.0, "degree": 1},
+    ]
+    res_tiny = detect_near_miss_node_pairs({"nodes": tiny_nodes}, snap_tolerance_pt=1e-13, review_multiplier=2.0)
+    assert res_tiny == [(0, 1, 1.5e-13)]
+
+
 def test_box_prefilter_and_attach_lineage_exact_parity():
     sources = [
         {"x1": 0.0, "y1": 0.0, "x2": 100.0, "y2": 0.0, "id": "s1", "width": 0.5},
