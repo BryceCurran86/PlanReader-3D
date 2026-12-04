@@ -430,29 +430,35 @@ def detect_near_miss_node_pairs(
                and all(type(n[k]) in (int, float) and -2**52 <= n[k] <= 2**52
                        for n in nodes for k in ("x", "y")))
     if indexed:
-        x_order = sorted((n["x"], i) for i, n in enumerate(nodes))
-        y_order = sorted((n["y"], i) for i, n in enumerate(nodes))
-        x_values = [v for v, _ in x_order]
-        y_values = [v for v, _ in y_order]
-
-        def bounds(values, center):
-            # Widen the radius before addition/subtraction to account for
-            # rounded distance even if cancellation leaves an endpoint near
-            # zero. Widen the bounds again, then use the unchanged hypot test.
-            radius = math.nextafter(review_band, math.inf)
-            low = math.nextafter(center - radius, -math.inf)
-            high = math.nextafter(center + radius, math.inf)
-            return bisect_left(values, low), bisect_right(values, high)
+        # 2D uniform spatial hash grid with cell size >= review_band so any pair
+        # within review_band lies in the 3x3 cell neighborhood. Preserves exact
+        # original (i, j) ascending emission order and exact hypot predicate.
+        cell_size = math.nextafter(float(review_band), math.inf)
+        inv_cell = 1.0 / cell_size
+        grid: Dict[Tuple[int, int], List[int]] = {}
+        node_cells: List[Tuple[int, int]] = []
+        for idx, n in enumerate(nodes):
+            cell = (math.floor(n["x"] * inv_cell), math.floor(n["y"] * inv_cell))
+            node_cells.append(cell)
+            grid.setdefault(cell, []).append(idx)
 
     for i, a in enumerate(nodes):
         if indexed:
-            xl, xh = bounds(x_values, a["x"])
-            yl, yh = bounds(y_values, a["y"])
-            order, lo, hi = ((x_order, xl, xh) if xh - xl <= yh - yl
-                             else (y_order, yl, yh))
-            # The old loop emitted in original node order, not spatial order.
-            # Keep it: the last matching partner determines near-miss reasons.
-            candidates = (nodes[j] for j in sorted(j for _, j in order[lo:hi] if j > i))
+            ax, ay = a["x"], a["y"]
+            cx, cy = node_cells[i]
+            nearby: List[int] = []
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    bucket = grid.get((cx + dx, cy + dy))
+                    if bucket:
+                        for j in bucket:
+                            if j > i:
+                                b = nodes[j]
+                                if abs(ax - b["x"]) <= cell_size and abs(ay - b["y"]) <= cell_size:
+                                    nearby.append(j)
+            if len(nearby) > 1:
+                nearby.sort()
+            candidates = (nodes[j] for j in nearby)
         else:
             candidates = iter(nodes[i + 1 :])
         for b in candidates:

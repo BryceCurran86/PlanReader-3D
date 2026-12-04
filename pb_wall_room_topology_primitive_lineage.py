@@ -58,8 +58,15 @@ def _json_default(value: Any) -> Any:
     return str(value)
 
 
+_DEDUPE_JSON_ENCODER = json.JSONEncoder(
+    sort_keys=True,
+    default=_json_default,
+    separators=(",", ":"),
+)
+
+
 def _record_dedupe_key(record: Mapping[str, Any]) -> str:
-    return json.dumps(dict(record), sort_keys=True, default=_json_default, separators=(",", ":"))
+    return _DEDUPE_JSON_ENCODER.encode(record if type(record) is dict else dict(record))
 
 
 def _finite_rect(value: Any) -> Optional[Tuple[float, float, float, float]]:
@@ -205,6 +212,15 @@ def source_record_from_segment(
 
 
 def _attribute_status_from_records(records: Sequence[Mapping[str, Any]]) -> Tuple[Dict[str, str], List[str]]:
+    if len(records) == 1:
+        rec = records[0]
+        return (
+            {
+                field: _ATTRIBUTE_AGREED if rec.get(f"{field}_present") else _ATTRIBUTE_UNKNOWN
+                for field in _ATTRIBUTE_FIELDS
+            },
+            [],
+        )
     status = {}
     conflicts: List[str] = []
     for field in _ATTRIBUTE_FIELDS:
@@ -540,54 +556,64 @@ _PREFILTER_SAFE_ABS_PT = math.sqrt(sys.float_info.max) / 16.0
 class _BoxPrefilter:
     """Axis-aligned, margin-expanded boxes for one candidate list; ``select`` keeps list order."""
 
-    __slots__ = ("_segments", "_bounds")
+    __slots__ = ("_segments", "_boxes")
 
     def __init__(self, segments: Sequence[Mapping[str, Any]]) -> None:
         self._segments = segments
-        self._bounds = None
+        self._boxes: Optional[List[Tuple[float, float, float, float]]] = None
 
-    def _build(self):
-        import numpy as np
-
-        count = len(self._segments)
-        columns = [
-            np.fromiter((float(segment[field]) for segment in self._segments), dtype=float, count=count)
-            for field in _PAGE_COORD_FIELDS
-        ]
-        x1, y1, x2, y2 = columns
-        finite = np.isfinite(x1) & np.isfinite(y1) & np.isfinite(x2) & np.isfinite(y2)
-        # A finite endpoint can still overflow the unchanged exact predicate's
-        # subtraction, hypot, cross, dot or squared-length arithmetic. Those
-        # parents must stay candidates, NEVER be AABB-pruned.
+    def _build(self) -> List[Tuple[float, float, float, float]]:
         safe = _PREFILTER_SAFE_ABS_PT
-        finite &= (np.abs(x1) <= safe) & (np.abs(y1) <= safe)
-        finite &= (np.abs(x2) <= safe) & (np.abs(y2) <= safe)
         margin = _PREFILTER_MARGIN_PT
-        # a source with a non-finite coordinate is never discarded; the exact predicate decides
-        self._bounds = (
-            np.where(finite, np.minimum(x1, x2) - margin, -np.inf),
-            np.where(finite, np.maximum(x1, x2) + margin, np.inf),
-            np.where(finite, np.minimum(y1, y2) - margin, -np.inf),
-            np.where(finite, np.maximum(y1, y2) + margin, np.inf),
-        )
-        return self._bounds
+        inf = math.inf
+        neg_inf = -math.inf
+        boxes: List[Tuple[float, float, float, float]] = []
+        for segment in self._segments:
+            x1 = float(segment["x1"])
+            y1 = float(segment["y1"])
+            x2 = float(segment["x2"])
+            y2 = float(segment["y2"])
+            if (
+                math.isfinite(x1)
+                and math.isfinite(y1)
+                and math.isfinite(x2)
+                and math.isfinite(y2)
+                and abs(x1) <= safe
+                and abs(y1) <= safe
+                and abs(x2) <= safe
+                and abs(y2) <= safe
+            ):
+                boxes.append(
+                    (
+                        (x1 if x1 < x2 else x2) - margin,
+                        (x2 if x1 < x2 else x1) + margin,
+                        (y1 if y1 < y2 else y2) - margin,
+                        (y2 if y1 < y2 else y1) + margin,
+                    )
+                )
+            else:
+                boxes.append((neg_inf, inf, neg_inf, inf))
+        self._boxes = boxes
+        return boxes
 
     def select(self, lo_x: float, hi_x: float, lo_y: float, hi_y: float) -> List[Mapping[str, Any]]:
-        import numpy as np
-
-        xmin, xmax, ymin, ymax = self._bounds or self._build()
-        keep = (xmin <= lo_x) & (xmax >= hi_x) & (ymin <= lo_y) & (ymax >= hi_y)
+        boxes = self._boxes or self._build()
         segments = self._segments
-        return [segments[i] for i in np.flatnonzero(keep).tolist()]
+        return [
+            segments[i]
+            for i, (xmin, xmax, ymin, ymax) in enumerate(boxes)
+            if xmin <= lo_x and xmax >= hi_x and ymin <= lo_y and ymax >= hi_y
+        ]
 
     def select_indexes(self, indexes: Sequence[int], lo_x: float, hi_x: float, lo_y: float, hi_y: float) -> List[int]:
         """The members of ``indexes`` (positions in this prefilter's segment list) that may contain the fragment box, in order."""
-        import numpy as np
-
-        xmin, xmax, ymin, ymax = self._bounds or self._build()
-        chosen = np.asarray(indexes, dtype=np.intp)
-        keep = (xmin[chosen] <= lo_x) & (xmax[chosen] >= hi_x) & (ymin[chosen] <= lo_y) & (ymax[chosen] >= hi_y)
-        return chosen[keep].tolist()
+        boxes = self._boxes or self._build()
+        out: List[int] = []
+        for idx in indexes:
+            xmin, xmax, ymin, ymax = boxes[idx]
+            if xmin <= lo_x and xmax >= hi_x and ymin <= lo_y and ymax >= hi_y:
+                out.append(idx)
+        return out
 
 
 def _containment_grid_candidate_indexes(
@@ -655,6 +681,7 @@ class _ParentLineageBuilder:
             raise TypeError("retain_native_clip_sequence_shadow must be an explicit boolean")
         self._retain_native_clip_sequence_shadow = retain_native_clip_sequence_shadow
         self._source: Dict[int, Tuple[Dict[str, Any], str]] = {}
+        self._single_payload: Dict[int, Dict[str, Any]] = {}
         self._payload: Dict[frozenset, Dict[str, Any]] = {}
 
     def _record(self, segment: Mapping[str, Any]) -> Tuple[Dict[str, Any], str]:
@@ -669,6 +696,23 @@ class _ParentLineageBuilder:
         return entry
 
     def payload(self, parents: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+        if len(parents) == 1:
+            seg = parents[0]
+            sid = id(seg)
+            cached = self._single_payload.get(sid)
+            if cached is not None:
+                return cached
+            record, _key = self._record(seg)
+            source_id = record.get("id")
+            status, conflicts = _attribute_status_from_records((record,))
+            built = {
+                "source_primitive_ids": [source_id] if source_id else [],
+                "source_records": [record],
+                "attribute_status": status,
+                "attribute_conflicts": conflicts,
+            }
+            self._single_payload[sid] = built
+            return built
         entries = [self._record(segment) for segment in parents]
         signature = frozenset(id(segment) for segment in parents)
         cached = self._payload.get(signature)
