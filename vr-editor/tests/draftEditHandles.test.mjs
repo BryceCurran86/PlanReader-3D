@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import * as THREE from "three";
 import {draftHandlePoints,pickDraftEditHandle,createDraftEditHandles} from "../src/draftEditHandles.ts";
-import {draftGesturePreview} from "../src/buildScene.ts";
+import {draftGesturePreview,directDraftGesture} from "../src/buildScene.ts";
 import {EMPTY_BUILD,STARTING_SIZES,updateBuild,draftShape} from "../src/buildPlacement.ts";
 const w={proposalId:"w",scopeKey:"scope",levelId:"ground",start:[0,0],end:[4,0],heightM:2.4,openings:[]};
 const c={proposalId:"c",scopeKey:"scope",levelId:"ground",start:[0,0],end:[4,3],heightM:2.4};
@@ -153,4 +153,24 @@ test("dimension overlay recognizes millimetres with real regex word boundaries",
  const source=readFileSync(new URL("../src/buildScene.ts",import.meta.url),"utf8");
  assert.ok(source.includes(String.raw`/\bmm\b/.test(aim.hint)`));
  assert.ok(!source.includes(String.raw`/\\bmm\\b/.test(aim.hint)`));
+});
+
+test("an L-shaped ceiling cannot steal selection inside its empty recess",()=>{
+ const upper={...c,proposalId:"upper",heightM:3,polygon:[[0,0],[4,0],[4,1],[2,1],[2,3],[0,3]]};
+ const lower={...c,proposalId:"lower"};
+ const state={...EMPTY_BUILD,ceilings:[upper,lower]};
+ const pick=(x,z)=>directDraftGesture(state,"ground",ray(x,z),"ceilings",true);
+ assert.equal(pick(3,2)?.previous.proposalId,"lower");
+ assert.equal(pick(1,2)?.previous.proposalId,"upper");
+ assert.equal(directDraftGesture({...state,ceilings:[upper]},"ground",ray(3,2),"ceilings",true),null);
+});
+test("visible selected grips precede ordinary object-body selection in both input routes",()=>{
+ const scene=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
+ const desktop=scene.slice(scene.indexOf("function pointerDown("),scene.indexOf("function trackPointer("));
+ const vr=scene.slice(scene.indexOf("function beginXrGesture("),scene.indexOf("const selectStart0"));
+ for(const route of [desktop,vr]){
+  assert.ok(route.indexOf("selectedDraftGrip()")>=0);
+  assert.ok(route.indexOf("selectedDraftGrip()")<route.indexOf("pickObject()"));
+  assert.match(route,/explicitDraft[^\n]*\?null:startObject\(/);
+ }
 });
