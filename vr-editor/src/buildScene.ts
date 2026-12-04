@@ -23,6 +23,7 @@ import {MENU_ATLAS_SIZE,menuAtlasScale} from "./menuAtlas.ts";
 import {openingFrameVisual,nominalDoorSlab,windowDetailVisual,openingTrimVisual} from "./openingFinishVisual.ts";
 import {doorJunctionDetails} from "./doorJunctionDetails.ts";
 import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
+import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 import {physicalUV} from "./materialDetail.ts";
 import type {MaterialDetailLibrary} from "./materialDetail.ts";
 
@@ -208,7 +209,9 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
           plate.position.copy(position);plate.rotation.y=angle;door.add(plate);
           const lever=new THREE.Mesh(new RoundedBoxGeometry(.105,.024,.035,2,.008),material);lever.name="Radiused door lever";lever.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
           lever.position.copy(position).addScaledVector(normal,side*.025);lever.rotation.y=angle;door.add(lever);
-          const lock=new THREE.Mesh(new RoundedBoxGeometry(.027,.026,.008,2,.003),material);lock.name="Door lock escutcheon";lock.userData.openingComponent={openingId:opening.openingId,part:"hardware"};lock.position.copy(position).add(new THREE.Vector3(0,-.065,0));lock.rotation.y=angle;door.add(lock);
+          const escutcheon=new RoundedBoxGeometry(.027,.026,.008,2,.003).translate(0,-.065,0);
+          const combinedPlate=mergeGeometries([plate.geometry,escutcheon],false);escutcheon.dispose();
+          if(combinedPlate){plate.geometry.dispose();plate.geometry=combinedPlate;plate.userData.detailParts=["Backplate","Door lock escutcheon"];}
         }
       }
     }
