@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import {roomFloorContains} from "./roomFloorRegions.ts";
 import {
   activeStart, aimOpening, buildGuide, MAX_DRAFT_WALLS, nearWall,
   openingFits, planLength, projectOnWall, snappedPoint, snapDraftWallPoint, validWallLength,
@@ -321,6 +322,8 @@ function ceilingHost(ceilings: CeilingDraft[], ray: THREE.Ray, levelId: string) 
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -ceiling.heightM);
     const hit = ray.intersectPlane(plane, new THREE.Vector3());
     if (!hit) continue;
+    // Polygon ceiling recesses are empty space, not selectable ceiling bodies.
+    if(ceiling.polygon&&!roomFloorContains(ceiling,hit.x,hit.z))continue;
     const points = rectangle(ceiling.start, ceiling.end, ceiling.heightM);
     if (hit.x < points[0].x - .2 || hit.x > points[2].x + .2 ||
         hit.z < points[0].z - .2 || hit.z > points[2].z + .2) continue;
