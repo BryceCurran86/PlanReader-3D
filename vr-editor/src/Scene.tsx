@@ -1,3 +1,5 @@
+import {installSkylights} from "./skylightGeometry";
+import {featureBounds,ceilingProfileOffset} from "./ceilingFeatures";
 import {serviceRouteStudy} from "./serviceRouteStudy";
 import type {ServiceConnection} from "./serviceRouteStudy";
 import {chooseVisibleObject} from "./objectPickPriority";
@@ -688,6 +690,32 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }catch{/* ignore invalid component identity */}
         return;
       }
+      if(choice.area==="skylight"){
+        if(multiSelect){reportTool("Select one roof face or skylight.");return;}
+        const current=construction.current.shellSettings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS,shell=construction.current.shell;
+        const specs=options.skylights??[],component=finishContext?.component?.id;
+        if(!shell||!component)return;
+        let skylights=specs;
+        if(choice.action==="install-fixed"||choice.action==="install-operable"){
+          if(roofPartOptions(component)!=="roof"||!finishContext?.worldPoint)return;
+          const [x,,z]=finishContext.worldPoint;
+          skylights=[...specs,{id:crypto.randomUUID(),xM:Math.round(x*1000)/1000,zM:Math.round(z*1000)/1000,widthM:.6,depthM:.9,operable:choice.action==="install-operable",openDeg:0}];
+        }else{
+          const id=component.startsWith("draft-component:skylight:")?component.slice("draft-component:skylight:".length):"";
+          const selected=specs.find(s=>s.id===id);if(!selected)return;
+          if(choice.action==="remove")skylights=specs.filter(s=>s.id!==id);
+          else if(choice.action==="toggle"&&selected.operable)skylights=specs.map(s=>s.id===id?{...s,openDeg:(s.openDeg??0)>0?0:30}:s);
+          else if(choice.action==="adjust"&&choice.field&&choice.delta!==undefined){
+            const field=choice.field,delta=choice.delta;
+            skylights=specs.map(s=>s.id===id?{...s,[field]:Math.round((s[field]+delta)*1000)/1000}:s);
+          }else return;
+        }
+        const roofOptions={...options,skylights};
+        if(!validRoofOptions(roofOptions)||skylights.length&&!installSkylights(shell,skylights,build.current.buildState.ceilings.filter(c=>c.levelId===shell.levelId&&c.scopeKey===sceneScope))){reportTool("Skylight does not fit a single roof slope and ceiling with clearance.");return;}
+        construction.current.onShellSettings({...current,roofOptions});
+        if(choice.action==="remove"||choice.action.startsWith("install"))closeTools();
+        return;
+      }
       if(choice.area==="roof-edit"){
         const current=construction.current.shellSettings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS;
         const part=finishContext?.component&&roofPartOptions(finishContext.component.id);if(!part)return;
@@ -1169,6 +1197,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const objectGrabs:(ObjectDrag|null)[]=[null,null];
     function currentObject():ObjectTarget|null{
       const o=objectSelection;if(!o)return null;
+      if(o.kind==="skylight"){const shell=construction.current.shell,settings=construction.current.shellSettings;return shell?.skylights?.fixtures.some(f=>f.id===o.id)?{kind:"skylight",shell,settings,id:o.id,ceilings:build.current.buildState.ceilings.filter(c=>c.levelId===shell.levelId&&c.scopeKey===sceneScope)}:null;}
+      if(o.kind==="ceiling-feature"){const ceiling=build.current.buildState.ceilings.find(c=>c.proposalId===o.ceiling.proposalId&&c.scopeKey===o.ceiling.scopeKey&&c.levelId===o.ceiling.levelId);return ceiling?.features?.some(f=>f.id===o.id)?{kind:"ceiling-feature",ceiling,id:o.id}:null;}
       if(o.kind==="roof"){const shell=construction.current.shell;return shell&&construction.current.shellSettings.roof!=="off"?{kind:"roof",shell,settings:construction.current.shellSettings}:null;}
       if(o.kind==="item"){const entry=itemControls.current.items.find(e=>e.id===o.entry.id);return entry?{kind:"item",entry}:null;}
       if(o.kind==="slab"){const slab=visualSettings.current.independentSlabs.find(s=>s.id===o.slab.id);return slab?{kind:"slab",slab}:null;}
@@ -1180,7 +1210,19 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       syncItems();const ctx=itemView.contextAt(raycaster,maxDistance);
       const distance=ctx?.worldPoint?raycaster.ray.origin.distanceTo(new THREE.Vector3(...ctx.worldPoint)):Infinity;
       const candidates:{distance:number;target:ObjectTarget;priority:number}[]=[];
-      if(ctx?.hit.target==="roof"&&construction.current.shell&&construction.current.shellSettings.roof!=="off")candidates.push({distance,target:{kind:"roof",shell:construction.current.shell,settings:construction.current.shellSettings},priority:0});
+      if(ctx?.hit.target==="ceiling"&&ctx.worldPoint){
+        const ceiling=build.current.buildState.ceilings.find(c=>ceilingDraftHostId(c.proposalId)===ctx.hit.hostId);
+        if(ceiling){const [x,y,z]=ctx.worldPoint;
+          for(const f of ceiling.features??[]){
+            const [a,b,d,e]=featureBounds(ceiling,f),h=ceiling.heightM+ceilingProfileOffset(ceiling,x,z);
+            if(x>=a-1e-6&&x<=d+1e-6&&z>=b-1e-6&&z<=e+1e-6&&y>=Math.min(h,h+f.offsetM)-.05&&y<=Math.max(h,h+f.offsetM)+.05)candidates.push({distance,target:{kind:"ceiling-feature",ceiling,id:f.id},priority:0});
+          }
+        }
+      }
+      const skyId=ctx?.component?.id.startsWith("draft-component:skylight:")?ctx.component.id.slice("draft-component:skylight:".length):null;
+      const skyShell=construction.current.shell;
+      if(skyId&&skyShell?.skylights?.fixtures.some(f=>f.id===skyId))candidates.push({distance,target:{kind:"skylight",shell:skyShell,settings:construction.current.shellSettings,id:skyId,ceilings:build.current.buildState.ceilings.filter(c=>c.levelId===skyShell.levelId&&c.scopeKey===sceneScope)},priority:0});
+      if(!skyId&&ctx?.hit.target==="roof"&&construction.current.shell&&construction.current.shellSettings.roof!=="off")candidates.push({distance,target:{kind:"roof",shell:construction.current.shell,settings:construction.current.shellSettings},priority:0});
       if(ctx?.entry&&canEditFloorFixture(ctx.entry))candidates.push({distance,target:{kind:"item",entry:ctx.entry},priority:0});
       if(ctx?.hit.target==="opening"){for(const wall of build.current.buildState.walls)for(const o of wall.openings)if(openingHostId(wall.proposalId,o.openingId)===ctx.hit.hostId)candidates.push({distance,target:{kind:"opening",wall,id:o.openingId},priority:0});}
       const hit=slabsView.pick(raycaster);const slab=visualSettings.current.independentSlabs.find(s=>s.id===hit?.id&&(interaction.current.level==="all"||s.levelId===interaction.current.level));
@@ -1197,7 +1239,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       clearObjectDimension();const delta=objectMovement(d,index);if(!delta||delta.length()<.015)return;
       const preview=objectPreview(d,delta);if(!preview.valid){reportTool(preview.label+" · edit rejected.");return;}
       const o=d.target,n=preview.target;
-      if(o.kind==="roof"&&n.kind==="roof"){construction.current.onShellSettings(n.settings);return;}
+      if(o.kind==="roof"&&n.kind==="roof"||o.kind==="skylight"&&n.kind==="skylight"){construction.current.onShellSettings(n.settings);return;}
+      if(o.kind==="ceiling-feature"&&n.kind==="ceiling-feature"){build.current.onBuildAction({kind:"adjust-ceiling",previous:o.ceiling,ceiling:n.ceiling});return;}
       if(o.kind==="opening"&&n.kind==="opening"){build.current.onBuildAction({kind:"adjust",previous:o.wall,wall:n.wall});return;}
       if(o.kind==="slab"&&n.kind==="slab"){visualSettings.current.onIndependentSlabEdit(o.slab,n.slab);return;}
       if(o.kind!=="item"||n.kind!=="item")return;
@@ -1237,7 +1280,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(manifest.scope.workspaceId==="starter-house-local"&&next){const vertices=next.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices);if(vertices.length)gardenBounds={minX:Math.min(...vertices.map(v=>v[0])),maxX:Math.max(...vertices.map(v=>v[0])),minZ:Math.min(...vertices.map(v=>v[2])),maxZ:Math.max(...vertices.map(v=>v[2]))};}
         for(const child of [...shellGroup.children]){shellGroup.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
         for(const surface of next?.surfaces??[]){
-          const split=surface.kind==="roof"?roofSkinAndGables(surface.vertices):null;
+          const split=surface.kind==="roof"?roofSkinAndGables(next?.skylights?.roofVertices??surface.vertices):null;
           if(surface.kind==="roof"&&next&&split){
           if(split?.gables.length)for(const component of gableComponents(split.gables)){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);registerShellComponent(m,next!.levelId+":"+component.id,"Gable end "+(component.id.split("@")[1]??""));}
             for(const face of roofFaceComponents(split.skin)){
@@ -1252,7 +1295,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
             }
             continue;
           }
-          const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(surface.vertices.flat(),3));geometry.computeVertexNormals();
+          const surfaceVertices=surface.kind==="ceiling"?next?.skylights?.ceilingVertices??surface.vertices:surface.vertices;
+          const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(surfaceVertices.flat(),3));geometry.computeVertexNormals();
           const material=new THREE.MeshStandardMaterial({color:surface.kind==="floor"?0xb4b1a8:0xf4f0e6,roughness:.85,side:THREE.DoubleSide});
           physicalUV(geometry,.5,.5);
           if(surface.kind==="floor"){const maps=details.get("concrete");material.color.setHex(0xc8c5bc);material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.0015;material.roughness=.87;material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;}
@@ -1260,10 +1304,18 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind=surface.kind;mesh.receiveShadow=true;mesh.castShadow=surface.kind!=="floor";shellGroup.add(mesh);
           if(next&&surface.kind==="ceiling")registerShellComponent(mesh,next.levelId+":ceiling","Ceiling","ceiling");
           if(surface.kind==="floor"&&next){const vertices=surface.vertices.flatMap((_,i)=>i%3===0&&surface.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?surface.vertices.slice(i,i+3):[]);if(vertices.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();const host=new THREE.Mesh(g,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));host.userData.surfaceKind="floor";shellGroup.add(host);shellFloorHosts.push({id:localFloorHostId(next.levelId),target:"floor",mesh:host});for(const c of regions.filter(c=>c.levelId===next.levelId)){const room=roomFloorVertices(vertices,c);if(!room.length)continue;const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(room.flat(),3));geometry.computeVertexNormals();const region=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));region.userData.surfaceKind="floor";shellGroup.add(region);shellFloorHosts.push({id:roomFloorHostId(c.proposalId),target:"floor",mesh:region});}}}
-          if(surface.kind==="ceiling"){const lining=makeShellCeilingLining(surface.vertices);if(lining)shellGroup.add(lining); }
+          if(surface.kind==="ceiling"&&!next?.skylights){const lining=makeShellCeilingLining(surface.vertices);if(lining)shellGroup.add(lining); }
         }
         if(next){
           for(const accessory of nominalShellFraming(next).children.slice())shellGroup.add(accessory);
+          for(const f of next.skylights?.fixtures??[]){
+            for(const [kind,vertices] of [["glass",f.glass],["shaft",f.shaft],["frame",f.frame]] as const){
+              const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();
+              const material=new THREE.MeshStandardMaterial({color:kind==="glass"?0xcce9f5:kind==="shaft"?0xf4f0e6:0x555d63,side:THREE.DoubleSide,transparent:kind==="glass",opacity:kind==="glass"?.22:1,depthWrite:kind!=="glass",roughness:kind==="glass"?.1:.8});
+              const mesh=new THREE.Mesh(g,material);mesh.name="Skylight "+kind;mesh.userData.surfaceKind=kind==="shaft"?"ceiling":"roof";mesh.castShadow=kind!=="glass";mesh.receiveShadow=true;shellGroup.add(mesh);
+              if(kind!=="frame")registerShellComponent(mesh,"skylight:"+f.id,"Skylight",kind==="shaft"?"ceiling":"roof");
+            }
+          }
           for(const part of roofPresentationParts(next,roofOptions)){
             const selectedMaterial=(roofComponentMaterial(roofOptions,part.id)??roofOptions.materials.roof)?.material;
             const profiled=part.kind==="skin"&&(!selectedMaterial||selectedMaterial==="steel")?corrugatedRoofGeometry(part.vertices):null;
@@ -1297,14 +1349,17 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let lastBuildWalls = build.current.buildState.walls;
     let lastBuildCeilings = build.current.buildState.ceilings;
     let lastBuildLevel = build.current.buildLevel;
+    let lastCeilingCutouts:DraftShell["skylights"]|undefined;
     let lastDraftProjection: FootprintProjection | null = null;
     let lastReviewSketch: WallVisual | null | undefined;
     let lastReviewWalls: WallVisual[] | undefined;
     function refreshWallAddition() {
       const { buildState, buildLevel } = build.current;
-      if (lastBuildWalls === buildState.walls && lastBuildCeilings === buildState.ceilings &&
+      const ceilingCutouts=appliedProjection?undefined:construction.current.shell?.skylights;
+      if (lastCeilingCutouts===ceilingCutouts&&lastBuildWalls === buildState.walls && lastBuildCeilings === buildState.ceilings &&
           lastBuildLevel === buildLevel && lastDraftProjection === appliedProjection &&
           lastReviewSketch === addedWallRef.current && lastReviewWalls === addedWallsRef.current) return;
+      lastCeilingCutouts=ceilingCutouts;
       lastDraftProjection = appliedProjection;
       lastBuildWalls = buildState.walls;
       lastBuildCeilings = buildState.ceilings;
@@ -1325,7 +1380,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const active = [...byId.values()].map(wall => appliedProjection ? projectWall(wall, appliedProjection) : wall);
       const ceilings = buildState.ceilings.filter(ceiling => ceiling.scopeKey===sceneScope&&(!buildLevel || ceiling.levelId === buildLevel))
         .map(ceiling => appliedProjection ? projectCeiling(ceiling, appliedProjection) : ceiling);
-      const signature = JSON.stringify([active, ceilings]);
+      const signature = JSON.stringify([active, ceilings,ceilingCutouts?.cutDrafts,ceilingCutouts?.cutRanges]);
       if (lastAddedWall === signature) return;
       lastAddedWall = signature;
       // Separate adjacency mesh: rebuilding junctions must not reset unchanged door poses.
@@ -1365,11 +1420,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         draftItemHosts.push(...hosts);
       }
       for (const ceiling of ceilings) {
-        const key="ceiling:"+ceiling.proposalId,signature=JSON.stringify(ceiling);
+        const cutVertices=ceilingCutouts?.cutDrafts[ceiling.proposalId];
+        const key="ceiling:"+ceiling.proposalId,signature=JSON.stringify([ceiling,cutVertices]);
         const previous=draftMeshes.get(key);
         // Only ceiling entries are meshes; check before narrowing for the host.
         const mesh=previous?.signature===signature && previous.object instanceof THREE.Mesh
-          ? previous.object : displayCeilingDraft(ceiling);
+          ? previous.object : displayCeilingDraft(ceiling,cutVertices,ceilingCutouts?.fixtures,ceilingCutouts?.cutRanges[ceiling.proposalId]);
         if(mesh!==previous?.object){
           mesh.userData.surfaceKind = "ceiling";
           mesh.userData.proposalId=ceiling.proposalId;
@@ -2630,11 +2686,13 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       for (const shape of wallAdditionLayer.children) {
         shape.visible = true;
-        if (shape instanceof THREE.Mesh && shape.material instanceof THREE.MeshStandardMaterial) {
-          shape.material.visible = displaySurface(currentStage, "ceiling");
+        if (shape instanceof THREE.Mesh && (shape.material instanceof THREE.MeshStandardMaterial||Array.isArray(shape.material))) {
+          const ceilingVisible=displaySurface(currentStage,"ceiling");
+          for(const material of Array.isArray(shape.material)?shape.material:[shape.material])material.visible=ceilingVisible;
           for(const child of shape.children)if(child instanceof THREE.Mesh){
-            if(child.userData.illustrativeLining){child.visible=!!liningStage&&shape.material.visible&&layerVisible(construction.current.layers,"lining",true);if(liningStage)setLiningAppearance(child,liningStage,construction.current.liningBoard);}
+            if(child.userData.illustrativeLining){child.visible=!!liningStage&&ceilingVisible&&layerVisible(construction.current.layers,"lining",true);if(liningStage)setLiningAppearance(child,liningStage,construction.current.liningBoard);}
             else if(child.userData.constructionAccessory==="ceiling-frame")child.visible=!topEditing()&&layerVisible(construction.current.layers,"ceiling-frame",currentStage==="framing");
+            else if(child.userData.ceilingFeatureLed)child.visible=ceilingVisible&&currentStage==="finished"&&layerVisible(construction.current.layers,"finishes",true);
           }
         } else {
           const inspect=inspectedWall!==null&&shape.userData.proposalId===inspectedWall&&!shape.userData.masonryAssembly&&currentStage!=="slab";

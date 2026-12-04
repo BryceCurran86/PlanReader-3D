@@ -1,3 +1,4 @@
+import {ceilingFeatureVertices,featureBounds,ceilingProfileOffset} from "./ceilingFeatures.ts";
 import * as THREE from "three";
 import type {WallVisual,CeilingDraft} from "./buildPlacement.ts";
 import {planLength,openingFits} from "./buildPlacement.ts";
@@ -62,6 +63,34 @@ export function nominalCeilingFraming(ceiling:Pick<CeilingDraft,"start"|"end"|"h
  }
  return memberMesh(members,0xc99c65,"ceiling-frame");
 }
+/** Visual-only battens and step-edge rails/studs follow the actual
+ * ceiling geometry. No member spans an aperture or unsupported recess. */
+export function featureCeilingMembers(ceiling:CeilingDraft,cutVertices?:Point[]){
+ const vertices=cutVertices??ceilingFeatureVertices(ceiling);
+ const dx=Math.abs(ceiling.end[0]-ceiling.start[0]),dz=Math.abs(ceiling.end[1]-ceiling.start[1]);
+ const members=clippedSurfaceMembers(vertices,dx<=dz?[1,0]:[0,1],.6,.07);
+ for(const f of ceiling.features??[]){
+  const [x0,z0,x1,z1]=featureBounds(ceiling,f),corners:[[number,number],[number,number],[number,number],[number,number]]=[[x0,z0],[x1,z0],[x1,z1],[x0,z1]];
+  const edges=[f.v0>1e-7,f.u1<1-1e-7,f.v1<1-1e-7,f.u0>1e-7];
+  for(let i=0;i<4;i++){
+   if(!ceiling.polygon&&!edges[i])continue;
+   const p=corners[i],q=corners[(i+1)%4],len=Math.hypot(q[0]-p[0],q[1]-p[1]),n=Math.ceil(len/.6);
+   const axis=ceiling.profile?.axis==="x"?0:1,ridge=(ceiling.start[axis]+ceiling.end[axis])/2;
+   const fractions=Array.from({length:n+1},(_,j)=>j/n);
+   if(ceiling.profile?.kind==="vaulted"&&(p[axis]-ridge)*(q[axis]-ridge)<0)fractions.push((ridge-p[axis])/(q[axis]-p[axis]));
+   const unique=[...new Set(fractions)].sort((a,b)=>a-b);
+   const at=(t:number,offset:number):Point=>{const x=p[0]+(q[0]-p[0])*t,z=p[1]+(q[1]-p[1])*t;return [x,ceiling.heightM+ceilingProfileOffset(ceiling,x,z)+offset,z];};
+   for(let j=0;j<unique.length;j++){
+    const t=unique[j];members.push({a:at(t,0),b:at(t,f.offsetM),width:.045,depth:.07});
+    if(j+1<unique.length)for(const offset of [0,f.offsetM])members.push({a:at(t,offset),b:at(unique[j+1],offset),width:.045,depth:.07});
+   }
+  }
+ }
+ return members;
+}
+export function nominalFeatureCeilingFraming(ceiling:CeilingDraft,cutVertices?:Point[]){
+ return memberMesh(featureCeilingMembers(ceiling,cutVertices),0xc99c65,"ceiling-frame");
+}
 /** Nominal parallel members clipped to explicit draft surface triangles.
  * Vertical roof closures are excluded. Never bridge a recess or imply a designed truss. */
 export function clippedSurfaceMembers(vertices:readonly Point[],direction:[number,number],spacing=.6,verticalOffset=0):Member[]{
@@ -106,21 +135,52 @@ export function clippedSurfaceMembers(vertices:readonly Point[],direction:[numbe
  }
  return result;
 }
+/** Aperture trimming is nominal visual framing only. Member sizing,
+ * load transfer and roof waterproofing require project-specific engineering. */
+function skylightTrimMembers(shell:DraftShell,roof:boolean):Member[]{
+ const out:Member[]=[];
+ for(const f of shell.skylights?.fixtures??[]){
+  if(!roof&&f.ceilingId)continue;
+  for(let i=0;i<4;i++){
+   const q=f.shaft.slice(i*6,i*6+6),a=roof?q[5]:q[0],b=roof?q[2]:q[1];
+   if(!a||!b)continue;
+   const x=(a[0]+b[0])/2,z=(a[2]+b[2])/2;
+   const center=f.shaft.filter((_,j)=>j%6===0).reduce((p,v)=>[p[0]+v[0]/4,p[1]+v[1]/4,p[2]+v[2]/4] as Point,[0,0,0] as Point);
+   const dx=x-center[0],dz=z-center[2],length=Math.hypot(dx,dz);
+   if(length<.01)continue;
+   const shift=(p:Point):Point=>[p[0]+dx/length*.035,p[1]+(roof?-.07:.07),p[2]+dz/length*.035];
+   out.push({a:shift(a),b:shift(b),width:.045,depth:.14});
+  }
+ }
+ return out;
+}
+export function nominalCutCeilingFraming(vertices:Point[],fixtures:NonNullable<DraftShell["skylights"]>["fixtures"],ceiling:CeilingDraft){
+ if(!vertices.length)return null;
+ const xs=vertices.map(v=>v[0]),zs=vertices.map(v=>v[2]);
+ const direction:[number,number]=Math.max(...xs)-Math.min(...xs)<=Math.max(...zs)-Math.min(...zs)?[1,0]:[0,1];
+ const trim=fixtures.filter(f=>f.ceilingId===ceiling.proposalId).flatMap(f=>Array.from({length:4},(_,i)=>{
+  const q=f.shaft.slice(i*6,i*6+6),a=q[0],b=q[1];
+  return {a:[a[0],a[1]+.07,a[2]] as Point,b:[b[0],b[1]+.07,b[2]] as Point,width:.045,depth:.14};
+ }));
+ return memberMesh([...(ceiling.profile||ceiling.features?.length?featureCeilingMembers(ceiling,vertices):clippedSurfaceMembers(vertices,direction,.6,.07)),...trim],0xc99c65,"ceiling-frame");
+}
 export function nominalShellFraming(shell:DraftShell){
  const group=new THREE.Group(),ceiling=shell.surfaces.find(s=>s.kind==="ceiling"),roof=shell.surfaces.find(s=>s.kind==="roof");
- if(!ceiling||!roof||!ceiling.vertices.length||!roof.vertices.length)return group;
- const xs=ceiling.vertices.map(p=>p[0]),zs=ceiling.vertices.map(p=>p[2]);
+ if(!roof?.vertices.length)return group;
+ const ceilingVertices=shell.skylights?.ceilingVertices??ceiling?.vertices??[],roofVertices=shell.skylights?.roofVertices??roof.vertices;
+ const reference=ceilingVertices.length?ceilingVertices:roofVertices;
+ const xs=reference.map(p=>p[0]),zs=reference.map(p=>p[2]);
  const xSpan=Math.max(...xs)-Math.min(...xs),zSpan=Math.max(...zs)-Math.min(...zs);
  const direction:[number,number]=xSpan<=zSpan?[1,0]:[0,1];
  let roofDirection=direction;
- for(let i=0;i<roof.vertices.length;i+=3){
-  const [a,b,c]=roof.vertices.slice(i,i+3);
+ for(let i=0;i<roofVertices.length;i+=3){
+  const [a,b,c]=roofVertices.slice(i,i+3);
   const ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2];
   const ny=uz*vx-ux*vz,nx=uy*vz-uz*vy,nz=ux*vy-uy*vx;
   if(Math.abs(ny)>1e-8&&Math.hypot(nx,nz)>1e-8){roofDirection=[nx,nz];break;}
  }
- const frame=memberMesh(clippedSurfaceMembers(ceiling.vertices,direction,.6,.07),0xc99c65,"ceiling-frame");
- const rafters=memberMesh(clippedSurfaceMembers(roof.vertices,roofDirection,.6,-.07),0xc99c65,"roof-frame");
+ const frame=memberMesh([...clippedSurfaceMembers(ceilingVertices,direction,.6,.07),...skylightTrimMembers(shell,false)],0xc99c65,"ceiling-frame");
+ const rafters=memberMesh([...clippedSurfaceMembers(roofVertices,roofDirection,.6,-.07),...skylightTrimMembers(shell,true)],0xc99c65,"roof-frame");
  if(frame)group.add(frame);if(rafters)group.add(rafters);
  return group;
 }
