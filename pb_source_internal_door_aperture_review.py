@@ -27,7 +27,7 @@ from typing import Any
 from pb_live_physical_opening_void_composition import LiveCanonicalOpeningObject
 from pb_migration_contracts import stable_contract_id
 from pb_source_internal_door_completeness_shadow import (
-    inspect_source_internal_door_completeness,
+    _inspect_with_detections,
 )
 from pb_source_internal_swing_room_barrier import (
     detect_source_internal_swing_room_barriers,
@@ -315,15 +315,14 @@ def review_internal_door_apertures(
             in_scope_record_count=len(in_scope), out_of_scope_record_count=out_of_scope,
         )
 
-    inspection = inspect_source_internal_door_completeness(
+    # Reuse the exact same page detections for inventory and aperture review.
+    barriers = tuple(detect_source_internal_swing_room_barriers(
         drawings, source_words, page_index=page_index,
-    )
-    barriers = detect_source_internal_swing_room_barriers(
+    ))
+    sliders = tuple(match_source_native_cavity_sliders(
         drawings, source_words, page_index=page_index,
-    )
-    sliders = match_source_native_cavity_sliders(
-        drawings, source_words, page_index=page_index,
-    )
+    ))
+    inspection = _inspect_with_detections(drawings, source_words, barriers, sliders)
     barrier_by_arc: dict[int, list[Any]] = {}
     for barrier in barriers:
         barrier_by_arc.setdefault(barrier.swing_arc_path_id, []).append(barrier)
