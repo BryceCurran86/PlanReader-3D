@@ -1237,7 +1237,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(manifest.scope.workspaceId==="starter-house-local"&&next){const vertices=next.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices);if(vertices.length)gardenBounds={minX:Math.min(...vertices.map(v=>v[0])),maxX:Math.max(...vertices.map(v=>v[0])),minZ:Math.min(...vertices.map(v=>v[2])),maxZ:Math.max(...vertices.map(v=>v[2]))};}
         for(const child of [...shellGroup.children]){shellGroup.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
         for(const surface of next?.surfaces??[]){
-          const split=surface.kind==="roof"?roofSkinAndGables(surface.vertices):null;
+          const split=surface.kind==="roof"?roofSkinAndGables(next?.skylights?.roofVertices??surface.vertices):null;
           if(surface.kind==="roof"&&next&&split){
           if(split?.gables.length)for(const component of gableComponents(split.gables)){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);registerShellComponent(m,next!.levelId+":"+component.id,"Gable end "+(component.id.split("@")[1]??""));}
             for(const face of roofFaceComponents(split.skin)){
@@ -1252,7 +1252,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
             }
             continue;
           }
-          const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(surface.vertices.flat(),3));geometry.computeVertexNormals();
+          const surfaceVertices=surface.kind==="ceiling"?next?.skylights?.ceilingVertices??surface.vertices:surface.vertices;
+          const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(surfaceVertices.flat(),3));geometry.computeVertexNormals();
           const material=new THREE.MeshStandardMaterial({color:surface.kind==="floor"?0xb4b1a8:0xf4f0e6,roughness:.85,side:THREE.DoubleSide});
           physicalUV(geometry,.5,.5);
           if(surface.kind==="floor"){const maps=details.get("concrete");material.color.setHex(0xc8c5bc);material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.0015;material.roughness=.87;material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;}
@@ -1260,10 +1261,17 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind=surface.kind;mesh.receiveShadow=true;mesh.castShadow=surface.kind!=="floor";shellGroup.add(mesh);
           if(next&&surface.kind==="ceiling")registerShellComponent(mesh,next.levelId+":ceiling","Ceiling","ceiling");
           if(surface.kind==="floor"&&next){const vertices=surface.vertices.flatMap((_,i)=>i%3===0&&surface.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?surface.vertices.slice(i,i+3):[]);if(vertices.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();const host=new THREE.Mesh(g,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));host.userData.surfaceKind="floor";shellGroup.add(host);shellFloorHosts.push({id:localFloorHostId(next.levelId),target:"floor",mesh:host});for(const c of regions.filter(c=>c.levelId===next.levelId)){const room=roomFloorVertices(vertices,c);if(!room.length)continue;const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(room.flat(),3));geometry.computeVertexNormals();const region=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));region.userData.surfaceKind="floor";shellGroup.add(region);shellFloorHosts.push({id:roomFloorHostId(c.proposalId),target:"floor",mesh:region});}}}
-          if(surface.kind==="ceiling"){const lining=makeShellCeilingLining(surface.vertices);if(lining)shellGroup.add(lining); }
+          if(surface.kind==="ceiling"&&!next?.skylights){const lining=makeShellCeilingLining(surface.vertices);if(lining)shellGroup.add(lining); }
         }
         if(next){
-          for(const accessory of nominalShellFraming(next).children.slice())shellGroup.add(accessory);
+          if(!next.skylights)for(const accessory of nominalShellFraming(next).children.slice())shellGroup.add(accessory);
+          for(const f of next.skylights?.fixtures??[]){
+            for(const [kind,vertices] of [["glass",f.glass],["shaft",f.shaft],["frame",f.frame]] as const){
+              const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();
+              const material=new THREE.MeshStandardMaterial({color:kind==="glass"?0xcce9f5:kind==="shaft"?0xf4f0e6:0x555d63,side:THREE.DoubleSide,transparent:kind==="glass",opacity:kind==="glass"?.22:1,depthWrite:kind!=="glass",roughness:kind==="glass"?.1:.8});
+              const mesh=new THREE.Mesh(g,material);mesh.name="Skylight "+kind;mesh.userData.surfaceKind=kind==="shaft"?"ceiling":"roof";mesh.castShadow=kind!=="glass";mesh.receiveShadow=true;shellGroup.add(mesh);
+            }
+          }
           for(const part of roofPresentationParts(next,roofOptions)){
             const selectedMaterial=(roofComponentMaterial(roofOptions,part.id)??roofOptions.materials.roof)?.material;
             const profiled=part.kind==="skin"&&(!selectedMaterial||selectedMaterial==="steel")?corrugatedRoofGeometry(part.vertices):null;
