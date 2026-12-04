@@ -35,7 +35,7 @@ export type CeilingDraft = {
   proposalId: string; scopeKey: string; levelId: string;
   start: PlanPoint; end: PlanPoint; heightM: number; polygon?:PlanPoint[]; features?:CeilingFeature[]; profile?:CeilingProfile;
 };
-type DraftGeometry = { walls: PlacedWall[]; ceilings: CeilingDraft[] };
+type DraftGeometry = { walls: PlacedWall[]; ceilings: CeilingDraft[]; designStoreys?:import("./designStoreys.ts").DesignStorey[] };
 type StartPoint = { levelId: string; point: PlanPoint };
 export type BuildState = DraftGeometry & {
   tool: BuildTool | null;
@@ -476,8 +476,8 @@ export function updateBuild(
     if(state.tool==="ceiling-polygon"&&state.ceilingPoints?.points.length)return {...state,ceilingPoints:{...state.ceilingPoints,points:state.ceilingPoints.points.slice(0,-1)}};
     if (activeStart(state, levelId)) return { ...state, start: null };
     const previous = state.history.at(-1);
-    const current = { walls: state.walls, ceilings: state.ceilings };
-    return previous ? { ...state, ...previous, history: state.history.slice(0, -1),
+    const current = { walls: state.walls, ceilings: state.ceilings, designStoreys:state.designStoreys??[] };
+    return previous ? { ...state, ...previous, designStoreys:previous.designStoreys??[], history: state.history.slice(0, -1),
       future: [...(state.future ?? []), current].slice(-50) } : state;
   }
   if (action.kind === "redo") {
