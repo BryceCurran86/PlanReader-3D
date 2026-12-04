@@ -147,15 +147,20 @@ export function ceilingSurfaceArea(c:CeilingDraft){
 }
 /** Partition the actual mesh area by finish region, including rakes and returns.
  * Base and feature areas are mutually exclusive; these are design quantities. */
-export function ceilingFinishAreas(c:CeilingDraft){
- const ranges:FeatureMeshRange[]=[],vertices=ceilingFeatureVertices(c,ranges);
+export function ceilingFinishAreas(c:CeilingDraft,vertices?:V[],ranges?:FeatureMeshRange[]){
+ const ownership:FeatureMeshRange[]=ranges??[];
+ const mesh=vertices??ceilingFeatureVertices(c,ownership);
+ if(vertices&&!ranges)throw Error("Ceiling finish ownership required for a cut mesh");
  const area=(start:number,count:number)=>{
   let sum=0;
-  for(let i=start;i<start+count;i+=3)sum+=triangleArea(vertices[i],vertices[i+1],vertices[i+2]);
+  for(let i=start;i<start+count;i+=3)sum+=triangleArea(mesh[i],mesh[i+1],mesh[i+2]);
   return sum;
  };
- return {baseAreaM2:area(0,ranges[0]?.start??vertices.length),
-  features:ranges.map(r=>({id:r.feature.id,finish:r.feature.finish??"plaster",areaM2:area(r.start,r.count)}))};
+ const features=ownership.map(r=>({id:r.feature.id,finish:r.feature.finish??"plaster",areaM2:area(r.start,r.count)}));
+ const total=area(0,mesh.length);
+ const baseAreaM2=total-features.reduce((n,f)=>n+f.areaM2,0);
+ const timber=features.filter(f=>f.finish==="timber").reduce((n,f)=>n+f.areaM2,0);
+ return {baseAreaM2,features,timber,painted:total-timber};
 }
 /** Lighting follows exposed step edges only; perimeter against a wall is
  * deliberately excluded. A thin emissive strip sits on the vertical return. */
@@ -172,4 +177,20 @@ export function featureLedSegments(c:CeilingDraft){
 }
 export function featureLedLength(c:CeilingDraft){
  return featureLedSegments(c).reduce((n,s)=>n+Math.hypot(s.to[0]-s.from[0],s.to[1]-s.from[1],s.to[2]-s.from[2]),0);
+}
+
+/** Place a real feature in a free interior cell; never cross a concave edge
+ * or overlap an existing feature. The selected feature can then be resized. */
+export function placeCeilingFeature(c:CeilingDraft,id:string,offsetM:number):CeilingDraft|null{
+ for(const size of [.5,.35,.25,.2,.15])for(const [u,v] of [[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75],[.125,.125],[.875,.125],[.125,.875],[.875,.875],[.125,.5],[.875,.5],[.5,.125],[.5,.875]]){
+  const f:CeilingFeature={id,u0:u-size/2,v0:v-size/2,u1:u+size/2,v1:v+size/2,offsetM,finish:"plaster"};
+  const next={...c,features:[...(c.features??[]),f]};
+  if(validCeilingFeatures(next))return next;
+ }
+ return null;
+}
+export function editCeilingFeatureFinish(c:CeilingDraft,id:string,edit:Pick<CeilingFeature,"finish">|Pick<CeilingFeature,"led">):CeilingDraft|null{
+ if(!c.features?.some(f=>f.id===id))return null;
+ const next={...c,features:c.features.map(f=>f.id===id?{...f,...edit}:f)};
+ return validCeilingFeatures(next)?next:null;
 }
