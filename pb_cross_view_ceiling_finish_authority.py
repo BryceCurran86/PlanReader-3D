@@ -28,6 +28,8 @@ from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass
 import hashlib
 import math
+import threading
+from weakref import WeakKeyDictionary
 import re
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence
@@ -399,7 +401,14 @@ def _trusted_room_labels_for_pages(
 
 _LOWER_WORD_RE = re.compile(r"[a-z]+")
 _RCP_VIEWPORTS_CACHE_MAX = 16
-_RCP_VIEWPORTS_CACHE: OrderedDict[tuple[str, str, tuple[int, ...]], Mapping[tuple[str, str], tuple[float, float, float, float]]] = OrderedDict()
+_RCP_VIEWPORTS_CACHE_LOCK = threading.Lock()
+_RCP_VIEWPORTS_CACHE: WeakKeyDictionary[
+    object,
+    OrderedDict[
+        tuple[str, str, str, tuple[int, ...]],
+        Mapping[tuple[str, str], tuple[float, float, float, float]],
+    ],
+] = WeakKeyDictionary()
 
 
 def _source_bytes(
@@ -430,11 +439,19 @@ def _rcp_viewports(
         return MappingProxyType({})
 
     decoded = tuple(sorted({int(value) for value in published.coverage.decoded_pages}))
-    cache_key = (str(revision_id), str(published.revision.source_sha256), decoded)
-    cached = _RCP_VIEWPORTS_CACHE.get(cache_key)
-    if cached is not None:
-        _RCP_VIEWPORTS_CACHE.move_to_end(cache_key)
-        return cached
+    cache_key = (
+        str(published.revision.document_id),
+        str(revision_id),
+        str(published.revision.source_sha256),
+        decoded,
+    )
+    with _RCP_VIEWPORTS_CACHE_LOCK:
+        source_cache = _RCP_VIEWPORTS_CACHE.get(source)
+        if source_cache is not None:
+            cached = source_cache.get(cache_key)
+            if cached is not None:
+                source_cache.move_to_end(cache_key)
+                return cached
     output: dict[tuple[str, str], tuple[float, float, float, float]] = {}
     pdf = fitz.open(stream=payload, filetype="pdf")
     try:
@@ -473,10 +490,15 @@ def _rcp_viewports(
     finally:
         pdf.close()
     result = MappingProxyType(output)
-    _RCP_VIEWPORTS_CACHE[cache_key] = result
-    _RCP_VIEWPORTS_CACHE.move_to_end(cache_key)
-    while len(_RCP_VIEWPORTS_CACHE) > _RCP_VIEWPORTS_CACHE_MAX:
-        _RCP_VIEWPORTS_CACHE.popitem(last=False)
+    with _RCP_VIEWPORTS_CACHE_LOCK:
+        source_cache = _RCP_VIEWPORTS_CACHE.get(source)
+        if source_cache is None:
+            source_cache = OrderedDict()
+            _RCP_VIEWPORTS_CACHE[source] = source_cache
+        source_cache[cache_key] = result
+        source_cache.move_to_end(cache_key)
+        while len(source_cache) > _RCP_VIEWPORTS_CACHE_MAX:
+            source_cache.popitem(last=False)
     return result
 
 

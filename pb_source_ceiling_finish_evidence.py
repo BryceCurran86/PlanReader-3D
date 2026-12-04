@@ -19,7 +19,10 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import replace
+import hashlib
+import threading
 from typing import Optional
+from weakref import WeakKeyDictionary
 
 from pb_ceiling_lining_finish_evidence import (
     collect_unscoped_ceiling_finish_candidates,
@@ -71,31 +74,94 @@ def _bbox(value: object) -> Optional[tuple[float, float, float, float]]:
     return (x0, y0, x1, y1)
 
 
-_TEXT_LINES_BY_PAGE_CACHE_MAX = 8
-_TEXT_LINES_BY_PAGE_CACHE: OrderedDict[
-    tuple[int, str, str, tuple[str, ...]],
-    dict[str, dict[tuple[str, int, int], list[tuple[int, object, object]]]],
-] = OrderedDict()
+_PAGE_OBS_INDEX_CACHE_MAX = 8
+_PAGE_OBS_INDEX_CACHE_LOCK = threading.Lock()
+_PAGE_OBS_INDEX_CACHE: WeakKeyDictionary[
+    object,
+    OrderedDict[
+        tuple[str, str, str, str, tuple[str, ...]],
+        tuple[int, dict[str, tuple[str, ...]]],
+    ],
+] = WeakKeyDictionary()
 
 
-def _text_lines_by_page_for_snapshot(
+def _receipts_fingerprint(authority: object, snapshot_id: str, obs_ids: tuple[str, ...]) -> int:
+    """Cheap fingerprint of the authority's receipt objects for this snapshot.
+
+    Detects in-place receipt upgrades (e.g. upgrade_glyph_only_text) or tamper
+    so cached page partitions can never outlive the current receipt map.
+    """
+    receipts = getattr(authority, "_receipts", None)
+    if not isinstance(receipts, dict):
+        return -1
+    return hash(
+        (
+            len(receipts),
+            tuple(id(receipts.get((snapshot_id, oid))) for oid in obs_ids),
+        )
+    )
+
+
+def _source_bytes_still_intact(
+    source_visibility_producer: SourceVisibilityProducer,
+    published: object,
+) -> bool:
+    """Re-verify source bytes integrity against the published revision before any cache hit."""
+    producer = getattr(source_visibility_producer, "_producer", None)
+    store = getattr(producer, "_store", None)
+    if store is None:
+        return True
+    rev_id = str(published.revision.revision_id)
+    expected_sha = str(published.revision.source_sha256)
+    source_map = getattr(store, "source_bytes_by_revision", None)
+    if not isinstance(source_map, dict) or rev_id not in source_map:
+        return True
+    payload = source_map.get(rev_id)
+    if payload is None:
+        return False
+    data = payload if type(payload) is bytes else bytes(payload)
+    match_fn = getattr(store, "source_bytes_match_revision", None)
+    if callable(match_fn):
+        return bool(match_fn(rev_id, data, expected_sha))
+    return hashlib.sha256(data).hexdigest() == expected_sha
+
+
+def _page_observation_ids_for_snapshot(
+    source_visibility_producer: SourceVisibilityProducer,
     authority: object,
     published: object,
-) -> dict[str, dict[tuple[str, int, int], list[tuple[int, object, object]]]]:
-    """Index immutable snapshot text observations by page once across multi-viewport calls."""
+) -> dict[str, tuple[str, ...]]:
+    """Partition snapshot text observation IDs by page once per producer lifecycle.
+
+    The cache is strictly owned by ``source_visibility_producer`` via a
+    ``WeakKeyDictionary`` (no ``id()`` recycling, automatic GC eviction) and
+    stores only the page-to-observation-ID partition — never cached trust
+    results. Callers still resolve every observation on the requested page
+    freshly via ``authority.resolve_text(selector)`` so tamper or integrity
+    failures can never return a stale receipt.
+    """
     obs_ids = tuple(published.text_observation_ids)
+    snapshot_id = str(published.snapshot.snapshot_id)
     cache_key = (
-        id(authority),
-        str(published.snapshot.snapshot_id),
+        str(published.revision.document_id),
+        str(published.revision.revision_id),
         str(published.revision.source_sha256),
+        snapshot_id,
         obs_ids,
     )
-    cached = _TEXT_LINES_BY_PAGE_CACHE.get(cache_key)
-    if cached is not None:
-        _TEXT_LINES_BY_PAGE_CACHE.move_to_end(cache_key)
-        return cached
+    fingerprint = _receipts_fingerprint(authority, snapshot_id, obs_ids)
+    intact = _source_bytes_still_intact(source_visibility_producer, published)
 
-    by_page: dict[str, dict[tuple[str, int, int], list[tuple[int, object, object]]]] = {}
+    if intact and fingerprint != -1:
+        with _PAGE_OBS_INDEX_CACHE_LOCK:
+            producer_cache = _PAGE_OBS_INDEX_CACHE.get(source_visibility_producer)
+            if producer_cache is not None:
+                entry = producer_cache.get(cache_key)
+                if entry is not None and entry[0] == fingerprint:
+                    producer_cache.move_to_end(cache_key)
+                    return entry[1]
+
+    by_page_lists: dict[str, list[str]] = {}
     for observation_id in obs_ids:
         selector = ObservationSelector(
             document_id=published.revision.document_id,
@@ -114,16 +180,19 @@ def _text_lines_by_page_for_snapshot(
             or receipt.word_no is None
         ):
             continue
-        page_bucket = by_page.setdefault(receipt.page_id, {})
-        key = (receipt.page_id, int(receipt.block_no), int(receipt.line_no))
-        page_bucket.setdefault(key, []).append(
-            (int(receipt.word_no), result, receipt)
-        )
+        by_page_lists.setdefault(receipt.page_id, []).append(observation_id)
 
-    _TEXT_LINES_BY_PAGE_CACHE[cache_key] = by_page
-    _TEXT_LINES_BY_PAGE_CACHE.move_to_end(cache_key)
-    while len(_TEXT_LINES_BY_PAGE_CACHE) > _TEXT_LINES_BY_PAGE_CACHE_MAX:
-        _TEXT_LINES_BY_PAGE_CACHE.popitem(last=False)
+    by_page = {pid: tuple(oids) for pid, oids in by_page_lists.items()}
+    if intact and fingerprint != -1:
+        with _PAGE_OBS_INDEX_CACHE_LOCK:
+            producer_cache = _PAGE_OBS_INDEX_CACHE.get(source_visibility_producer)
+            if producer_cache is None:
+                producer_cache = OrderedDict()
+                _PAGE_OBS_INDEX_CACHE[source_visibility_producer] = producer_cache
+            producer_cache[cache_key] = (fingerprint, by_page)
+            producer_cache.move_to_end(cache_key)
+            while len(producer_cache) > _PAGE_OBS_INDEX_CACHE_MAX:
+                producer_cache.popitem(last=False)
     return by_page
 
 
@@ -166,11 +235,36 @@ def collect_source_owned_ceiling_finish_candidates(
         return ()
 
     authority = source_visibility_producer.text_integrity_authority()
-    # Index the complete producer-owned text universe once per immutable snapshot
-    # so multi-viewport sheets do not re-resolve observations on other pages.
-    line_results = _text_lines_by_page_for_snapshot(authority, published).get(
-        viewport.page_id, {}
-    )
+    # Partition observation IDs by page once per producer lifecycle, then
+    # resolve every observation on the target page freshly via resolve_text
+    # so integrity checks always execute against live authority/store state.
+    page_obs_ids = _page_observation_ids_for_snapshot(
+        source_visibility_producer, authority, published
+    ).get(viewport.page_id, ())
+
+    line_results: dict[tuple[str, int, int], list[tuple[int, object, object]]] = {}
+    for observation_id in page_obs_ids:
+        selector = ObservationSelector(
+            document_id=published.revision.document_id,
+            revision_id=published.revision.revision_id,
+            source_sha256=published.revision.source_sha256,
+            snapshot_id=published.snapshot.snapshot_id,
+            observation_id=observation_id,
+        )
+        result = authority.resolve_text(selector)
+        receipt = result.receipt
+        if receipt is None or receipt.page_id != viewport.page_id:
+            continue
+        if (
+            receipt.block_no is None
+            or receipt.line_no is None
+            or receipt.word_no is None
+        ):
+            continue
+        key = (receipt.page_id, int(receipt.block_no), int(receipt.line_no))
+        line_results.setdefault(key, []).append(
+            (int(receipt.word_no), result, receipt)
+        )
 
     atoms: list[EvidenceAtom] = []
     viewport_bbox = tuple(float(value) for value in viewport.bbox)
