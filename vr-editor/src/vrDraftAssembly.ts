@@ -1,5 +1,5 @@
 import {featureCeilingMembers,structuralPreviewMetrics} from "./constructionFrameVisual.ts";
-import {ceilingFeatureReturnArea,featureLedLength,ceilingSurfaceArea} from "./ceilingFeatures.ts";
+import {ceilingFeatureReturnArea,featureLedLength,ceilingSurfaceArea,ceilingFinishAreas} from "./ceilingFeatures.ts";
 import {outlineArea} from "./localOutline.ts";
 import type {ServiceStudy} from "./serviceRouteStudy.ts";
 import type {VerandahQuantities} from "./roofPresentation.ts";
@@ -10,7 +10,7 @@ import {profileDetails,wallAssembly} from "./wallProfiles.ts";
 export type AssemblyProfile={spacingMm:number;nogginRows:number;wastePct:number;sheetM2:number;paintCoverage:number;paintCoats:number;paintPackL:number;floorM2:number|null;floorPackM2:number;slabMm:number;roofPlanM2:number|null;roofPitchDeg:number;electricalPoints:number|null;plumbingPoints:number|null};
 export const STUDY_PROFILE:AssemblyProfile={spacingMm:450,nogginRows:1,wastePct:10,sheetM2:2.88,paintCoverage:16,paintCoats:2,paintPackL:4,floorM2:null,floorPackM2:1.44,slabMm:100,roofPlanM2:null,roofPitchDeg:22.5,electricalPoints:null,plumbingPoints:null};
 export type AssemblyLine={id:string;trade:string;label:string;unit:string;quantity:number|null;purchase:number|null};
-export type ShellStudyMetrics={floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;skylights?:{fixed:number;operable:number;ceilingDeltaM2?:number};verandah?:VerandahQuantities;structure?:ReturnType<typeof structuralPreviewMetrics>;ceilingFrameM?:number};
+export type ShellStudyMetrics={floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;skylights?:{fixed:number;operable:number;ceilingDeltaM2?:number};verandah?:VerandahQuantities;structure?:ReturnType<typeof structuralPreviewMetrics>;ceilingFrameM?:number;timberCeilingM2?:number};
 export type AssemblyRates=Record<string,{material?:string;labour?:string}>;
 const round=(n:number)=>Math.round(n*1000)/1000;
 const pack=(n:number,size:number)=>Math.ceil(n/size-1e-9);
@@ -23,7 +23,7 @@ export function draftAssembly(
  for(const n of [p.floorM2,p.roofPlanM2])if(n!==null&&!inRange(n,0,100000))throw Error("Invalid surface area");
  for(const n of [p.electricalPoints,p.plumbingPoints])if(n!==null&&(!Number.isInteger(n)||!inRange(n,0,100000)))throw Error("Invalid point count");
  if(shell&&![shell.floorM2,shell.roofM2,shell.slabM3,shell.ceilingM2].every(n=>inRange(n,0,100000)))throw Error("Invalid local shell metrics");
- let featureLedM=0,featureFrameM=0;
+ let featureLedM=0,featureFrameM=0,timberM2=0;
  let studs=0,plates=0,noggins=0,jambs=0,headers=0,sills=0,net=0,skirting=0,trim=0,doors=0,windows=0,ceiling=0;
  let steelStuds=0,steelTracks=0,steelNoggins=0,steelJambs=0,steelHeads=0,steelSills=0,liningArea=0,brick=0,doubleBrick=0,block=0,concrete=0,cladding=0;
  for(const w of state.walls){
@@ -60,7 +60,7 @@ export function draftAssembly(
   if(!inRange(a,0,100000))throw Error("Invalid draft ceiling");
   const returns=ceilingFeatureReturnArea(c);
   if(!inRange(returns,0,100000))throw Error("Invalid ceiling feature returns");
-  ceiling+=c.profile?ceilingSurfaceArea(c):a+returns;featureLedM+=featureLedLength(c);
+  ceiling+=c.profile?ceilingSurfaceArea(c):a+returns;featureLedM+=featureLedLength(c);if(shell?.timberCeilingM2===undefined)timberM2+=ceilingFinishAreas(c).timber;
   if(!shell?.ceilingFrameM)featureFrameM+=featureCeilingMembers(c).reduce((n,m)=>n+Math.hypot(m.b[0]-m.a[0],m.b[1]-m.a[1],m.b[2]-m.a[2]),0);
  }
  if(shell&&state.ceilings.length===0)ceiling=shell.ceilingM2;
@@ -94,7 +94,10 @@ export function draftAssembly(
  add("insulation","Lining","Single cavity area","m²",net);
  add("skirting","Finishes","Both wall faces skirting","lm",skirting);
  add("architraves","Finishes","Both faces opening trim allowance","lm",trim);
- const paint=(liningArea+ceiling)*p.paintCoats/p.paintCoverage;
+ timberM2=shell?.timberCeilingM2??timberM2;
+ if(!inRange(timberM2,0,ceiling+1e-6))throw Error("Invalid ceiling finish areas");
+ const paint=(liningArea+Math.max(0,ceiling-timberM2))*p.paintCoats/p.paintCoverage;
+ if(timberM2>0)add("ceiling-timber-appearance","Finishes","Timber appearance ceiling finish allowance","m²",timberM2);
  add("paint","Painting","Wall and ceiling paint","L",paint,pack(paint*f,p.paintPackL)*p.paintPackL);
  add("ceiling","Lining",shell&&state.ceilings.length===0?"Generated shell ceiling boards":"Ceiling boards (draft area sum)","sheet",ceiling/p.sheetM2,pack(ceiling*f,p.sheetM2));
  const ceilingFrameM=shell?.ceilingFrameM??featureFrameM;
