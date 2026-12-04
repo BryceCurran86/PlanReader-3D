@@ -11,13 +11,14 @@ test("a confirmed starter reset can undo and redo the same complete design", () 
   const scene = starterManifest();
   const original = {
     build: starterBuild(scene), items: starterFurnishings(scene), slabs: freshSlabHistory(),
-    shell: STARTER_SHELL, site: null,
+    shell: STARTER_SHELL, site: null, services: [],
   };
   const before = {
     build: { ...original.build, walls: original.build.walls.slice(1) },
     items: { ...original.items, items: original.items.items.slice(1) },
     slabs: freshSlabHistory(addIndependentSlab([], "drive", "ground", "driveway", 0, 0)),
     shell: { ...original.shell, roof: "flat" },
+    services: [{id:"water-link",kind:"water",from:"supply",to:"tap"}],
     site: { bounds: { minX: -5, minZ: -5, maxX: 15, maxZ: 15 },
       fence: { style: "colorbond", heightM: 1.8, color: "#626c68" } },
   };
@@ -61,4 +62,20 @@ test("selected geometry restores through the same level and connection guards", 
     {kind:"adjust-ceiling",previous:editedCeiling,ceiling});
   assert.equal(restoreStarterGeometry(current,original,wall.proposalId,"upper"),null);
   assert.equal(restoreStarterGeometry(original,original,wall.proposalId,wall.levelId),null);
+});
+
+import {readFileSync} from "node:fs";
+test("a service-only edit enables starter reset and undo retains links",()=>{
+ const scene=starterManifest();
+ const original={build:starterBuild(scene),items:starterFurnishings(scene),slabs:freshSlabHistory(),shell:STARTER_SHELL,site:null,services:[]};
+ const before={...original,services:[{id:"link",kind:"electrical",from:"board",to:"socket",spec:{circuitId:"A",cableMm2:2.5}}]};
+ assert.equal(sameStarterDesign(before,original),false);
+ assert.equal(sameStarterDesign({...original,services:[]},original),true);
+ const reset={before,original};
+ assert.deepEqual(starterResetDestination(reset,original,"undo").services,before.services);
+ assert.deepEqual(starterResetDestination(reset,before,"redo").services,[]);
+ assert.equal(starterResetDestination(reset,{...before,services:[...before.services,{id:"new",kind:"water",from:"a",to:"b"}]},"redo"),null);
+ const source=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
+ assert.ok(source.includes("services:serviceConnections"));
+ assert.ok(source.includes("setServiceStore({scene:manifest,connections:design.services})"));
 });
