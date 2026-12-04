@@ -1,0 +1,381 @@
+"""Closed ceiling regions discovered from a reflected ceiling plan (RCP) sheet (boundary producer B).
+
+Nothing here is told where a ceiling is. On an RCP sheet the walls are drawn as dark filled bodies that run
+through door heads, so every ceiling the walls enclose is a hole in the union of those bodies. This module:
+
+* **qualifies the sheet**: its text names a reflected ceiling plan, and it carries exactly one standard drawing
+  scale (``1 : 50``, ``1:100``; spaced or not; ratios that are not drawing scales such as ``1:8`` are ignored);
+* **builds rings** from the union of the dark wall bodies (white fills drawn over a wall are its core and never
+  open a ring), and keeps, for every ring, the source drawing indices of the wall bodies whose faces form it
+  (``edge_source_ids``). Islands inside a ring (a column, a duct) are holes of the region. Grid lines,
+  annotation, viewport frames and fixtures are strokes or text, never wall bodies, so they cannot close a ring;
+* **binds marks**: a ceiling mark is a material code printed with a height (``GRID`` over ``2400``) inside the
+  region, where the code is defined in the sheet's material legend or finishes schedule. A region with exactly
+  one distinct mark resolves to that material and height; several distinct marks (an open plan crossing material
+  or bulkhead zones that are not drawn as walls) abstain; no mark abstains. Codes the legend describes as
+  cladding, soffit or signage are external and never resolve as an internal ceiling;
+* **measures** the region at the authenticated scale (polygon area, any shape, holes deducted).
+
+Evidence only: no room names, coordinates, pages or expected values, and nothing is published or sealed here.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+import math
+import re
+from typing import Any, Iterable, Mapping, Optional, Sequence
+
+from shapely.geometry import Point, Polygon, box
+from shapely.ops import unary_union
+
+STATUS_RESOLVED = "RESOLVED"
+STATUS_ABSTAINED = "ABSTAINED"
+
+MM_PER_PT_AT_FULL_SIZE = 25.4 / 72.0
+STANDARD_DRAWING_SCALES = frozenset({1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 1250, 2000, 2500, 5000})
+
+_MIN_REGION_M2 = 0.5
+_MIN_ISLAND_M2 = 0.1
+_HEIGHT = re.compile(r"\d{4}")
+_CODE = re.compile(r"[A-Z][A-Z0-9]{1,5}")
+_EXTERNAL_WORDS = ("CLADDING", "SOFFIT", "SIGNAGE", "EAVE", "EAVES", "CANOPY", "FASCIA")
+_LEGEND_WORDS = ("MATERIAL", "MATERIALS", "SCHEDULE", "LEGEND", "FINISHES")
+_FACE_TOL_PT = 0.6
+_LEGEND_ROW_GAP_PT = 40.0
+_MARK_PAIR_PT = 22.0
+
+Rect = tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class CeilingMark:
+    code: str
+    height_mm: float
+    code_bbox: Rect
+    height_bbox: Rect
+
+
+@dataclass(frozen=True)
+class RcpCeilingRegion:
+    status: str
+    reason: str
+    ring_pdf_pts: tuple[tuple[float, float], ...]
+    hole_rings_pdf_pts: tuple[tuple[tuple[float, float], ...], ...]
+    edge_source_ids: tuple[str, ...]
+    scale: int
+    area_m2: Decimal
+    rectangular: bool
+    side_lengths_mm: tuple[float, ...]
+    marks: tuple[CeilingMark, ...]
+    material_code: Optional[str] = None
+    ceiling_height_mm: Optional[float] = None
+    labels: tuple[str, ...] = ()
+
+
+# --------------------------------------------------------------------------- sheet qualification
+
+def drawing_scale(words: Sequence[Sequence[Any]]) -> Optional[int]:
+    """The sheet's single standard drawing scale, read from ``1:N`` or ``1 : N`` in native word order."""
+    tokens = [str(w[4]) for w in sorted(words, key=lambda w: (int(w[5]), int(w[6]), int(w[7]) if len(w) > 7 else 0))]
+    text = " ".join(tokens)
+    found = {int(n) for n in re.findall(r"(?<![\d.])1\s*:\s*(\d{1,4})(?![\d.])", text)}
+    scales = found & STANDARD_DRAWING_SCALES
+    return next(iter(scales)) if len(scales) == 1 else None
+
+
+def is_reflected_ceiling_plan(words: Sequence[Sequence[Any]]) -> bool:
+    upper = [str(w[4]).upper() for w in words]
+    return any(a == "REFLECTED" and b == "CEILING" for a, b in zip(upper, upper[1:]))
+
+
+# --------------------------------------------------------------------------- display space
+
+def to_display_space(words, drawings, matrix):
+    """Words and drawings mapped by a page's rotation matrix, so rows and columns read as printed. ``matrix``
+    is any object with ``a, b, c, d, e, f`` (e.g. ``fitz.Page.rotation_matrix``)."""
+    a, b, c, d, e, f = (float(getattr(matrix, k)) for k in "abcdef")
+
+    def pt(x, y):
+        return (a * x + c * y + e, b * x + d * y + f)
+
+    def rect(x0, y0, x1, y1):
+        xs, ys = zip(pt(x0, y0), pt(x1, y1))
+        return (min(xs), min(ys), max(xs), max(ys))
+
+    out_words = [(*rect(*map(float, w[:4])), *w[4:]) for w in words]
+    out_drawings = []
+    for row in drawings:
+        row = dict(row)
+        r = _rect_of(row)
+        if r is not None:
+            row["rect"] = rect(*r)
+        items = []
+        for it in row.get("items") or ():
+            if it and it[0] == "l":
+                items.append(("l", _P(*pt(float(it[1].x), float(it[1].y))), _P(*pt(float(it[2].x), float(it[2].y)))))
+            elif it and it[0] == "re":
+                rr = it[1]
+                items.append(("re", rect(float(rr.x0), float(rr.y0), float(rr.x1), float(rr.y1)), *it[2:]))
+            else:
+                items.append(it)
+        row["items"] = items
+        out_drawings.append(row)
+    return out_words, out_drawings
+
+
+@dataclass(frozen=True)
+class _P:
+    x: float
+    y: float
+
+
+# --------------------------------------------------------------------------- legend
+
+def _text_lines(words: Sequence[Sequence[Any]]) -> list[tuple[str, Rect, int]]:
+    groups: dict[tuple[int, int], list[Sequence[Any]]] = {}
+    for w in words:
+        groups.setdefault((int(w[5]), int(w[6])), []).append(w)
+    out = []
+    for (block, _line), ws in groups.items():
+        ws = sorted(ws, key=lambda w: int(w[7]) if len(w) > 7 else 0)
+        bbox = (min(float(w[0]) for w in ws), min(float(w[1]) for w in ws),
+                max(float(w[2]) for w in ws), max(float(w[3]) for w in ws))
+        out.append((" ".join(str(w[4]) for w in ws), bbox, block))
+    return out
+
+
+def _rows(words: Sequence[Sequence[Any]]) -> list[list[Sequence[Any]]]:
+    """Printed rows (display space): horizontal words grouped by baseline, split where the gap is a column."""
+    flat = sorted((w for w in words if (float(w[2]) - float(w[0])) >= (float(w[3]) - float(w[1])) * 0.6 or len(str(w[4])) == 1),
+                  key=lambda w: ((float(w[1]) + float(w[3])) / 2, float(w[0])))
+    rows: list[list[Sequence[Any]]] = []
+    for w in flat:
+        cy = (float(w[1]) + float(w[3])) / 2
+        if rows and abs(cy - (float(rows[-1][0][1]) + float(rows[-1][0][3])) / 2) <= 2.0:
+            rows[-1].append(w)
+        else:
+            rows.append([w])
+    out = []
+    for row in rows:
+        row.sort(key=lambda w: float(w[0]))
+        run = [row[0]]
+        for w in row[1:]:
+            height = float(w[3]) - float(w[1])
+            if float(w[0]) - float(run[-1][2]) > 6.0 * height:
+                out.append(run)
+                run = [w]
+            else:
+                run.append(w)
+        out.append(run)
+    return out
+
+
+def defined_codes(words: Sequence[Sequence[Any]]) -> dict[str, str]:
+    """Material codes the sheet defines: printed rows (display space) under a legend / material / schedule heading,
+    left-aligned with it (within 120 pt) and running on from it without a break (each row within
+    ``_LEGEND_ROW_GAP_PT`` of the previous one), that start with a code token and go on with at least two
+    descriptive words."""
+    rows = sorted(_rows(words), key=lambda r: (float(r[0][1]), float(r[0][0])))
+    out: dict[str, str] = {}
+    for heading in rows:
+        if not any(word in _LEGEND_WORDS for w in heading for word in str(w[4]).upper().replace(":", " ").split()):
+            continue
+        hx, last_y = float(heading[0][0]), float(heading[0][3])
+        for row in rows:
+            x0, y0 = float(row[0][0]), float(row[0][1])
+            if y0 <= float(heading[0][1]) or abs(x0 - hx) > 120.0:
+                continue
+            if y0 - last_y > _LEGEND_ROW_GAP_PT:
+                break
+            last_y = max(last_y, float(row[0][3]))
+            tokens = [str(w[4]) for w in row]
+            if len(tokens) < 3 or not _CODE.fullmatch(tokens[0].upper()) or tokens[0].isdigit():
+                continue
+            if sum(1 for t in tokens[1:] if any(ch.isalpha() for ch in t)) >= 2:
+                out.setdefault(tokens[0].upper(), " ".join(tokens[1:]).upper())
+    return out
+
+
+def _is_external(description: str) -> bool:
+    return any(word in description.split() or word in description for word in _EXTERNAL_WORDS)
+
+
+# --------------------------------------------------------------------------- rings
+
+def _rect_of(row: Mapping[str, Any]) -> Optional[Rect]:
+    rect = row.get("rect") if isinstance(row, Mapping) else None
+    if rect is None:
+        return None
+    r = (float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)) if hasattr(rect, "x0") else tuple(map(float, rect))
+    return r if r[2] > r[0] and r[3] > r[1] else None
+
+
+def _wall_bodies(drawings: Sequence[Mapping[str, Any]]) -> list[tuple[int, Rect]]:
+    bodies = []
+    for index, row in enumerate(drawings):
+        if not isinstance(row, Mapping):
+            continue
+        fill = row.get("fill")
+        if not fill or len(fill) < 3 or max(float(v) for v in fill[:3]) >= 0.3:
+            continue
+        r = _rect_of(row)
+        if r is not None and _is_solid_rect(row, r):
+            bodies.append((index, r))
+    return bodies
+
+
+def _is_solid_rect(row: Mapping[str, Any], r: Rect) -> bool:
+    """A filled body is used only when its path is its bounding rectangle (``re`` or four axis-aligned lines);
+    filled glyphs, arrows and hatching are not walls."""
+    items = row.get("items") or ()
+    if len(items) == 1 and items[0] and items[0][0] == "re":
+        return True
+    if items and all(it and it[0] == "l" for it in items) and len(items) in (3, 4):
+        pts = [(float(p.x), float(p.y)) for it in items for p in (it[1], it[2])]
+        return all(abs(x - r[0]) < 0.05 or abs(x - r[2]) < 0.05 for x, _ in pts) and \
+            all(abs(y - r[1]) < 0.05 or abs(y - r[3]) < 0.05 for _, y in pts)
+    return False
+
+
+def _ring_coords(ring) -> tuple[tuple[float, float], ...]:
+    coords = list(ring.coords)[:-1]
+    return tuple((round(x, 3), round(y, 3)) for x, y in coords)
+
+
+def _edge_ids(ring_poly: Polygon, bodies: Sequence[tuple[int, Rect]]) -> tuple[str, ...]:
+    boundary = ring_poly.exterior
+    ids = []
+    for index, r in bodies:
+        if boundary.distance(box(*r)) <= _FACE_TOL_PT and boundary.buffer(_FACE_TOL_PT).intersection(box(*r)).area > 0.5:
+            ids.append(f"drawing:{index}")
+    return tuple(sorted(ids, key=lambda s: int(s.split(":")[1])))
+
+
+def _is_rectangle(poly: Polygon) -> bool:
+    coords = list(poly.exterior.coords)[:-1]
+    return len(coords) == 4 and math.isclose(poly.area, poly.envelope.area, rel_tol=1e-4)
+
+
+def _sides_mm(poly: Polygon, mm_per_pt: float) -> tuple[float, ...]:
+    coords = list(poly.exterior.coords)
+    return tuple(round(math.dist(a, b) * mm_per_pt, 1) for a, b in zip(coords, coords[1:]))
+
+
+# --------------------------------------------------------------------------- marks
+
+def _marks_in(poly: Polygon, words: Sequence[Sequence[Any]], codes: Mapping[str, str]) -> list[CeilingMark]:
+    inside = [w for w in words if poly.contains(Point((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2))]
+    code_words = [w for w in inside if str(w[4]).upper() in codes]
+    height_words = [w for w in inside if _HEIGHT.fullmatch(str(w[4])) and 1800 <= int(str(w[4])) <= 9000]
+    marks = []
+    used_heights: set[int] = set()
+    for cw in sorted(code_words, key=lambda w: (float(w[0]), float(w[1]))):
+        cx, cy = (float(cw[0]) + float(cw[2])) / 2, (float(cw[1]) + float(cw[3])) / 2
+        # A ceiling mark prints the code directly over (or beside) its height, centred on the same axis.
+        near = []
+        for i, h in enumerate(height_words):
+            if i in used_heights:
+                continue
+            hx, hy = (float(h[0]) + float(h[2])) / 2, (float(h[1]) + float(h[3])) / 2
+            stacked = abs(hx - cx) <= 6.0 and 0.0 < hy - cy <= _MARK_PAIR_PT
+            beside = abs(hy - cy) <= 3.0 and 0.0 < hx - cx <= _MARK_PAIR_PT * 1.5
+            if stacked or beside:
+                near.append((math.hypot(hx - cx, hy - cy), i, h))
+        if not near:
+            continue
+        near.sort(key=lambda n: (n[0], n[1]))
+        if len(near) > 1 and math.isclose(near[0][0], near[1][0], abs_tol=0.5):
+            continue  # two heights equally close: not a mark
+        _d, i, hw = near[0]
+        used_heights.add(i)
+        marks.append(CeilingMark(str(cw[4]).upper(), float(str(hw[4])), tuple(map(float, cw[:4])), tuple(map(float, hw[:4]))))
+    return marks
+
+
+def _labels_in(poly: Polygon, words: Sequence[Sequence[Any]], codes: Mapping[str, str]) -> tuple[str, ...]:
+    """Room-name text inside the region: word lines not defined as codes; a single short token counts only when it
+    occurs once on the sheet (repeated short tokens are fixture symbols)."""
+    counts: dict[str, int] = {}
+    for w in words:
+        counts[str(w[4]).upper()] = counts.get(str(w[4]).upper(), 0) + 1
+    out = []
+    for text, r, _b in _text_lines(words):
+        if not poly.contains(Point((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)):
+            continue
+        tokens = text.upper().split()
+        wordlike = all(t.replace("-", "").isalpha() or t in ("&", "/") for t in tokens) if tokens else False
+        if wordlike and not any(t in codes for t in tokens) and (len(tokens) > 1 or len(tokens[0]) > 3 or counts.get(tokens[0], 0) == 1):
+            out.append(text.upper())
+    return tuple(sorted(set(out)))
+
+
+# --------------------------------------------------------------------------- producer
+
+def discover_rcp_ceiling_regions(
+    words: Sequence[Sequence[Any]],
+    drawings: Sequence[Mapping[str, Any]],
+    *,
+    rotation_matrix: Any = None,
+) -> tuple[RcpCeilingRegion, ...]:
+    """Regions in display-space PDF points (``rotation_matrix`` maps native page space to display space)."""
+    if rotation_matrix is not None:
+        words, drawings = to_display_space(words, drawings, rotation_matrix)
+    if not is_reflected_ceiling_plan(words):
+        return ()
+    scale = drawing_scale(words)
+    if scale is None:
+        return ()
+    mm_per_pt = MM_PER_PT_AT_FULL_SIZE * scale
+    m2_per_pt2 = Decimal(str(mm_per_pt)) ** 2 / Decimal(1_000_000)
+    bodies = _wall_bodies(drawings)
+    if not bodies:
+        return ()
+    # White fills drawn over walls are wall cores (two dark faces with a white centre), not openings: a wall
+    # body counts as drawn wherever it is painted, so white ink never opens a ring.
+    shapes = [box(*r) for _index, r in bodies]
+    # Close hairline gaps between abutting bodies without bridging real openings.
+    walls = unary_union(shapes).buffer(0.25, join_style=2).buffer(-0.25, join_style=2)
+    components = list(getattr(walls, "geoms", [walls]))
+    codes = defined_codes(words)
+    out = []
+    for component in components:
+        for interior in component.interiors:
+            region = Polygon(interior)
+            if not region.is_valid:
+                region = region.buffer(0)
+            # Islands deducted from a ceiling are columns, ducts or shafts; small filled glyphs (the dark quadrants
+            # of a light-fitting symbol) are not.
+            islands = [c for c in components if c is not component and region.contains(c)
+                       and Decimal(str(c.area)) * m2_per_pt2 >= Decimal(str(_MIN_ISLAND_M2))]
+            if islands:
+                region = region.difference(unary_union([Polygon(c.exterior) for c in islands]))
+            if not isinstance(region, Polygon) or region.is_empty:
+                continue
+            area = (Decimal(str(region.area)) * m2_per_pt2).quantize(Decimal("0.0001"))
+            if area < Decimal(str(_MIN_REGION_M2)):
+                continue
+            marks = _marks_in(region, words, codes)
+            internal = [m for m in marks if not _is_external(codes.get(m.code, ""))]
+            distinct = sorted({(m.code, m.height_mm) for m in internal})
+            common = dict(
+                ring_pdf_pts=_ring_coords(region.exterior),
+                hole_rings_pdf_pts=tuple(_ring_coords(h) for h in region.interiors),
+                edge_source_ids=_edge_ids(Polygon(region.exterior), bodies),
+                scale=scale,
+                area_m2=area.normalize(),
+                rectangular=_is_rectangle(region) and not region.interiors,
+                side_lengths_mm=_sides_mm(Polygon(region.exterior), mm_per_pt),
+                marks=tuple(sorted(marks, key=lambda m: (m.code, m.height_mm, m.code_bbox))),
+                labels=_labels_in(region, words, codes),
+            )
+            if len(distinct) == 1:
+                code, height = distinct[0]
+                out.append(RcpCeilingRegion(STATUS_RESOLVED, "single_defined_ceiling_mark", material_code=code,
+                                            ceiling_height_mm=height, **common))
+            elif not distinct:
+                reason = "external_marks_only" if marks else "no_ceiling_mark_in_region"
+                out.append(RcpCeilingRegion(STATUS_ABSTAINED, reason, **common))
+            else:
+                out.append(RcpCeilingRegion(STATUS_ABSTAINED, "competing_ceiling_marks_in_region", **common))
+    return tuple(sorted(out, key=lambda r: (min(p[1] for p in r.ring_pdf_pts), min(p[0] for p in r.ring_pdf_pts))))
