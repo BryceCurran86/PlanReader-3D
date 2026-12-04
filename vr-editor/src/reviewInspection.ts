@@ -17,7 +17,7 @@ export interface InspectionSettings {
 }
 export const DEFAULT_INSPECTION: Readonly<InspectionSettings> = {
   reviewFilter: "all", search: "", isolateSelected: false,
-  showGrid: true, showShadows: true, showLabels: true,
+  showGrid: true, showShadows: true, showLabels: false,
   showGhosts: true, showDimensions: false, showStatusColours: true,
 };
 export function safeQuery(input: string): string {

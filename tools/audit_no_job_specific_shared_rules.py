@@ -51,6 +51,7 @@ SHARED_PRODUCTION_RULES = (
     "pb_source_wall_bounded_room_dimension_shadow.py",
     "pb_source_rcp_closed_ceiling_region_producer.py",
     "pb_source_rcp_ceiling_correspondence_registrar.py",
+    "pb_source_elevation_wall_tile_shadow.py",
     "pb_source_floor_wall_face_correspondence_shadow.py",
     "pb_source_floor_opening_correspondence_shadow.py",
     "pb_source_painted_wall_corner_witness.py",
