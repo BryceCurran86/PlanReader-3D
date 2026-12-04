@@ -2,6 +2,7 @@ import {ShapeUtils,Vector2} from "three";
 import type {CeilingDraft,PlanPoint} from "./buildPlacement.ts";
 import {roomFloorContains} from "./roomFloorRegions.ts";
 export type CeilingFeature={id:string;u0:number;v0:number;u1:number;v1:number;offsetM:number;finish?:"plaster"|"timber"|"dark"|"white";led?:boolean};
+export type CeilingProfile={kind:"raked"|"vaulted";axis:"x"|"z";riseM:number};
 type V=[number,number,number];
 const eps=1e-7;
 export function featureBounds(c:CeilingDraft,f:CeilingFeature){
@@ -18,6 +19,8 @@ function intersects(a:PlanPoint,b:PlanPoint,x0:number,z0:number,x1:number,z1:num
  return true;
 }
 export function validCeilingFeatures(c:CeilingDraft):boolean{
+ const profile=c.profile;
+ if(profile!==undefined&&(!profile||!["raked","vaulted"].includes(profile.kind)||!["x","z"].includes(profile.axis)||!Number.isFinite(profile.riseM)||profile.riseM<.05||profile.riseM>5||c.heightM+profile.riseM>20))return false;
  const fs=c.features;if(fs===undefined)return true;
  if(!Array.isArray(fs)||fs.length>8)return false;
  const ids=new Set<string>();
@@ -25,7 +28,7 @@ export function validCeilingFeatures(c:CeilingDraft):boolean{
   if(!f||typeof f.id!=="string"||!f.id.length||f.id.length>100||ids.has(f.id)||![f.u0,f.u1,f.v0,f.v1,f.offsetM].every(Number.isFinite))return false;
   if(f.finish!==undefined&&!["plaster","timber","dark","white"].includes(f.finish)||f.led!==undefined&&typeof f.led!=="boolean")return false;
   ids.add(f.id);
-  if(f.u0<0||f.v0<0||f.u1>1||f.v1>1||f.u0>=f.u1||f.v0>=f.v1||Math.abs(f.offsetM)<.05||Math.abs(f.offsetM)>3||c.heightM+f.offsetM<.1||c.heightM+f.offsetM>20)return false;
+  if(f.u0<0||f.v0<0||f.u1>1||f.v1>1||f.u0>=f.u1||f.v0>=f.v1||Math.abs(f.offsetM)<.05||Math.abs(f.offsetM)>3||c.heightM+f.offsetM<.1||c.heightM+f.offsetM+(c.profile?.riseM??0)>20)return false;
   const [x0,z0,x1,z1]=featureBounds(c,f);
   if(x1-x0<.1-eps||z1-z0<.1-eps)return false;
   if(c.polygon){
@@ -48,7 +51,7 @@ export function ceilingFeatureReturnArea(c:CeilingDraft){
 /** Single actual surface: base plane excludes feature footprints; steps have
  * horizontal faces and vertical returns. Parent footprint remains unchanged. */
 export type FeatureMeshRange={feature:CeilingFeature;start:number;count:number};
-export function ceilingFeatureVertices(c:CeilingDraft,ranges?:FeatureMeshRange[]):V[]{
+function flatFeatureVertices(c:CeilingDraft,ranges?:FeatureMeshRange[]):V[]{
  if(!validCeilingFeatures(c))throw Error("Invalid ceiling features");
  const fs=c.features??[],out:V[]=[];
  const x0=Math.min(c.start[0],c.end[0]),z0=Math.min(c.start[1],c.end[1]),x1=Math.max(c.start[0],c.end[0]),z1=Math.max(c.start[1],c.end[1]);
@@ -80,6 +83,52 @@ export function ceilingFeatureVertices(c:CeilingDraft,ranges?:FeatureMeshRange[]
  return out;
 }
 
+export function ceilingProfileOffset(c:CeilingDraft,x:number,z:number){
+ const p=c.profile;if(!p)return 0;
+ const axis=p.axis==="x"?0:1,a=Math.min(c.start[axis],c.end[axis]),b=Math.max(c.start[axis],c.end[axis]);
+ const t=Math.max(0,Math.min(1,((axis===0?x:z)-a)/(b-a)));
+ return p.riseM*(p.kind==="raked"?t:1-Math.abs(2*t-1));
+}
+function clipProfile(poly:V[],axis:0|2,ridge:number,sign:number){
+ const out:V[]=[];
+ for(let i=0;i<poly.length;i++){
+  const a=poly[i],b=poly[(i+1)%poly.length],u=(a[axis]-ridge)*sign,v=(b[axis]-ridge)*sign;
+  if(u>=0)out.push(a);
+  if((u>=0)!==(v>=0)){const t=u/(u-v);out.push(a.map((n,j)=>n+(b[j]-n)*t) as V);}
+ }
+ return out;
+}
+function triangleArea(a:V,b:V,c:V){
+ const u=b.map((n,j)=>n-a[j]),v=c.map((n,j)=>n-a[j]);
+ return Math.hypot(u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0])/2;
+}
+/** Split vault triangles at the ridge before lifting them, avoiding a
+ * diagonal chord across the vault. Preserve material ownership ranges. */
+export function ceilingFeatureVertices(c:CeilingDraft,ranges?:FeatureMeshRange[]):V[]{
+ const sourceRanges:FeatureMeshRange[]=[],raw=flatFeatureVertices(c,sourceRanges);
+ if(!c.profile){ranges?.push(...sourceRanges);return raw;}
+ const axis=c.profile.axis==="x"?0:2,planAxis=axis===0?0:1;
+ const ridge=(c.start[planAxis]+c.end[planAxis])/2,out:V[]=[];
+ const lift=(p:V):V=>[p[0],p[1]+ceilingProfileOffset(c,p[0],p[2]),p[2]];
+ function append(start:number,count:number){
+  for(let i=start;i<start+count;i+=3){
+   const tri=raw.slice(i,i+3);
+   const sides=c.profile!.kind==="vaulted"&&tri.some(p=>p[axis]<ridge-eps)&&tri.some(p=>p[axis]>ridge+eps)?[clipProfile(tri,axis,ridge,1),clipProfile(tri,axis,ridge,-1)]:[tri];
+   for(const poly of sides)for(let j=1;j+1<poly.length;j++){
+    const [a,b,d]=[lift(poly[0]),lift(poly[j]),lift(poly[j+1])];
+    if(triangleArea(a,b,d)>eps)out.push(a,b,d);
+   }
+  }
+ }
+ append(0,sourceRanges[0]?.start??raw.length);
+ for(const r of sourceRanges){const start=out.length;append(r.start,r.count);ranges?.push({feature:r.feature,start,count:out.length-start});}
+ return out;
+}
+export function ceilingSurfaceArea(c:CeilingDraft){
+ const vertices=ceilingFeatureVertices(c);
+ let sum=0;for(let i=0;i<vertices.length;i+=3)sum+=triangleArea(vertices[i],vertices[i+1],vertices[i+2]);
+ return sum;
+}
 /** Lighting follows exposed step edges only; perimeter against a wall is
  * deliberately excluded. A thin emissive strip sits on the vertical return. */
 export function featureLedSegments(c:CeilingDraft){
@@ -89,10 +138,10 @@ export function featureLedSegments(c:CeilingDraft){
   const [a,b,d,e]=featureBounds(c,f),corners:PlanPoint[]=[[a,b],[d,b],[d,e],[a,e]];
   const edges=[f.v0>eps,f.u1<1-eps,f.v1<1-eps,f.u0>eps];
   const y=Math.min(c.heightM,c.heightM+f.offsetM)+.025;
-  corners.forEach((p,i)=>{if(!c.polygon&&!edges[i])return;const q=corners[(i+1)%4];segments.push({id:f.id,from:[p[0],y,p[1]],to:[q[0],y,q[1]]});});
+  corners.forEach((p,i)=>{if(!c.polygon&&!edges[i])return;const q=corners[(i+1)%4];const lift=(v:PlanPoint):V=>[v[0],y+ceilingProfileOffset(c,v[0],v[1]),v[1]];const axis=c.profile?.axis==="x"?0:1,ridge=(c.start[axis]+c.end[axis])/2;if(c.profile?.kind==="vaulted"&&(p[axis]-ridge)*(q[axis]-ridge)<0){const t=(ridge-p[axis])/(q[axis]-p[axis]),mid:PlanPoint=[p[0]+(q[0]-p[0])*t,p[1]+(q[1]-p[1])*t];segments.push({id:f.id,from:lift(p),to:lift(mid)},{id:f.id,from:lift(mid),to:lift(q)});}else segments.push({id:f.id,from:lift(p),to:lift(q)});});
  }
  return segments;
 }
 export function featureLedLength(c:CeilingDraft){
- return featureLedSegments(c).reduce((n,s)=>n+Math.hypot(s.to[0]-s.from[0],s.to[2]-s.from[2]),0);
+ return featureLedSegments(c).reduce((n,s)=>n+Math.hypot(s.to[0]-s.from[0],s.to[1]-s.from[1],s.to[2]-s.from[2]),0);
 }
