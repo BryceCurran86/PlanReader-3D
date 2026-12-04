@@ -32,3 +32,17 @@ test("flat roof aperture and multiple separated skylights preserve area",()=>{
  const result=installSkylights(shell,[spec,{...spec,id:"two",xM:5}]);
  assert.ok(result);assert.ok(Math.abs(projected(result.roofVertices)-46)<1e-6);assert.equal(result.fixtures.length,2);
 });
+
+test("operable skylight rotates rigidly about upper edge; quantities and cutout remain constant",()=>{
+ const shell=connectedDraftShell(walls,settings);
+ const closed=installSkylights(shell,[{...spec,operable:true,openDeg:0}]),open=installSkylights(shell,[{...spec,operable:true,openDeg:30}]);
+ assert.ok(closed&&open);
+ assert.deepEqual(open.roofVertices,closed.roofVertices);assert.deepEqual(open.ceilingVertices,closed.ceilingVertices);
+ assert.deepEqual(open.fixtures[0].frame,closed.fixtures[0].frame);
+ assert.equal(open.fixtures[0].shaftAreaM2,closed.fixtures[0].shaftAreaM2);
+ const a=closed.fixtures[0].glass,b=open.fixtures[0].glass;
+ assert.ok(b.some((v,i)=>v[1]>a[i][1]+.05));
+ for(let i=0;i<a.length;i++)for(let j=0;j<i;j++)assert.ok(Math.abs(Math.hypot(...a[i].map((n,k)=>n-a[j][k]))-Math.hypot(...b[i].map((n,k)=>n-b[j][k])))<1e-6);
+ assert.equal(validSkylights([{...spec,openDeg:30}]),false);
+ assert.equal(validSkylights([{...spec,operable:true,openDeg:90}]),false);
+});
