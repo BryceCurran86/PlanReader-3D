@@ -1,16 +1,18 @@
+import {featureBounds,ceilingProfileOffset,validCeilingFeatures,ceilingFeatureVertices} from "./ceilingFeatures.ts";
+import type {FeatureMeshRange} from "./ceilingFeatures.ts";
 import * as THREE from "three";
 import {cabinetOptions} from "./itemPlacement.ts";
 import type {PlacedItem} from "./itemPlacement.ts";
 import type {IndependentSlab} from "./independentSlabs.ts";
 import {getCatalogueItem} from "./itemCatalogue.ts";
-import type {PlacedWall} from "./buildPlacement.ts";
+import type {PlacedWall,CeilingDraft} from "./buildPlacement.ts";
 import type {DraftShell,ShellSettings} from "./connectedDraftShell.ts";
 import {validSlab} from "./independentSlabs.ts";
 import {fixtureEdgeResize} from "./itemPlacement.ts";
 import {createCatalogueFixture} from "./catalogueFixtures.ts";
 import {roofPresentationParts,DEFAULT_ROOF_OPTIONS,validRoofOptions} from "./roofPresentation.ts";
 import {exactDraftOpening} from "./vrDraftGeometry.ts";
-export type ObjectTarget={kind:"roof";shell:DraftShell;settings:ShellSettings}|{kind:"item";entry:PlacedItem}|{kind:"slab";slab:IndependentSlab}|{kind:"opening";wall:PlacedWall;id:string};
+export type ObjectTarget={kind:"ceiling-feature";ceiling:CeilingDraft;id:string}|{kind:"roof";shell:DraftShell;settings:ShellSettings}|{kind:"item";entry:PlacedItem}|{kind:"slab";slab:IndependentSlab}|{kind:"opening";wall:PlacedWall;id:string};
 type Axis="MOVE"|"WIDTH"|"DEPTH"|"HEIGHT"|"ROTATE"|"THICKNESS"|"SILL"|"PITCH"|"OVERHANG"|"FASCIA"|"GUTTER WIDTH"|"GUTTER DEPTH";
 type Tag={axis:Axis;point:THREE.Vector3;direction:THREE.Vector3;opposite?:boolean};
 const verticalAxes=new Set<Axis>(["HEIGHT","SILL","THICKNESS","PITCH","FASCIA","GUTTER DEPTH"]);
@@ -18,6 +20,13 @@ const colors:Record<Axis,number>={MOVE:0x16ad83,WIDTH:0x3b82f6,DEPTH:0x3b82f6,HE
 export function objectTags(target:ObjectTarget):Tag[]{
  const X=new THREE.Vector3(1,0,0),Y=new THREE.Vector3(0,1,0),Z=new THREE.Vector3(0,0,1);
  const tag=(axis:Axis,p:THREE.Vector3,d:THREE.Vector3)=>({axis,point:p,direction:d});
+ if(target.kind==="ceiling-feature"){
+  const c=target.ceiling,f=c.features?.find(f=>f.id===target.id);if(!f)return [];
+  const [a,b,d,e]=featureBounds(c,f),x=(a+d)/2,z=(b+e)/2;
+  const point=(x:number,z:number,offset=.14)=>new THREE.Vector3(x,c.heightM+f.offsetM+ceilingProfileOffset(c,x,z)+offset,z);
+  const edge=(axis:Axis,x:number,z:number,direction:THREE.Vector3,opposite=false):Tag=>({...tag(axis,point(x,z),direction),opposite});
+  return [tag("MOVE",point(x,z),X),edge("WIDTH",d+.12,z,X),edge("WIDTH",a-.12,z,X.clone().negate(),true),edge("DEPTH",x,e+.12,Z),edge("DEPTH",x,b-.12,Z.clone().negate(),true),tag("HEIGHT",point(x,z,.55),Y)];
+ }
  if(target.kind==="roof"){
   const vertices=target.shell.surfaces.find(s=>s.kind==="roof")?.vertices;if(!vertices?.length)return [];
   const box=new THREE.Box3().setFromPoints(vertices.map(v=>new THREE.Vector3(...v))),c=box.getCenter(new THREE.Vector3());
@@ -125,6 +134,19 @@ export function objectPreview(d:ObjectDrag,delta:THREE.Vector3):{target:ObjectTa
   const s=o.slab,next=axis==="MOVE"?{...s,x:round(s.x+delta.x),z:round(s.z+delta.z)}:axis==="WIDTH"?{...s,widthM:round(s.widthM+amount),x:d.tag.opposite?round(s.x+s.widthM-round(s.widthM+amount)):s.x}:axis==="DEPTH"?{...s,depthM:round(s.depthM+amount),z:d.tag.opposite?round(s.z+s.depthM-round(s.depthM+amount)):s.z}:{...s,thicknessMm:Math.round(s.thicknessMm+amount*1000)};
   return {target:{...o,slab:next},valid:validSlab(next),label:axis+" "+(axis==="MOVE"?mm(Math.hypot(delta.x,delta.z)):axis==="WIDTH"?mm(next.widthM):axis==="DEPTH"?mm(next.depthM):next.thicknessMm)+" mm"};
  }
+ if(o.kind==="ceiling-feature"){
+  const c=o.ceiling,f=c.features?.find(f=>f.id===o.id),w=Math.abs(c.end[0]-c.start[0]),dpth=Math.abs(c.end[1]-c.start[1]);
+  if(!f||!w||!dpth||!["MOVE","WIDTH","DEPTH","HEIGHT"].includes(axis))return {target:o,valid:false,label:"Unsupported ceiling feature grip"};
+  const n={...f};
+  if(axis==="MOVE"){n.u0+=delta.x/w;n.u1+=delta.x/w;n.v0+=delta.z/dpth;n.v1+=delta.z/dpth;}
+  else if(axis==="WIDTH"){if(d.tag.opposite)n.u0-=amount/w;else n.u1+=amount/w;}
+  else if(axis==="DEPTH"){if(d.tag.opposite)n.v0-=amount/dpth;else n.v1+=amount/dpth;}
+  else n.offsetM=round(n.offsetM+amount);
+  for(const key of ["u0","u1","v0","v1"] as const)n[key]=Math.round(n[key]*1e8)/1e8;
+  const ceiling={...c,features:c.features!.map(f=>f.id===o.id?n:f)},valid=validCeilingFeatures(ceiling);
+  const label=valid?axis+" "+mm(axis==="WIDTH"?(n.u1-n.u0)*w:axis==="DEPTH"?(n.v1-n.v0)*dpth:axis==="HEIGHT"?n.offsetM:Math.hypot(delta.x,delta.z))+" mm":"Feature exceeds ceiling or overlaps another region";
+  return {target:valid?{...o,ceiling}:o,valid,label};
+ }
  if(o.kind==="roof"){
   const current=o.settings,options=current.roofOptions??DEFAULT_ROOF_OPTIONS;
   if(axis==="PITCH"){const pitchDeg=Math.max(5,Math.min(60,current.pitchDeg+amount*20));const ratio=Math.tan(pitchDeg*Math.PI/180)/Math.tan(current.pitchDeg*Math.PI/180);
@@ -167,6 +189,7 @@ export function createObjectDragPreview(scene:THREE.Scene){
   if(o.kind==="item"){const e=o.entry,v=getCatalogueItem(e.itemId)?.visual;if(v?.kind!=="fixture")return;const s=cabinetOptions(e)??e.fixtureSize??v;w=s.widthM;h=s.heightM;d=s.depthM;[x,y,z]=e.point;y+=h/2;rotation=(e.rotationDeg??e.turn*90)*Math.PI/180;}
   else if(o.kind==="slab"){const s=o.slab;w=s.widthM;h=s.thicknessMm/1000;d=s.depthM;x=s.x+w/2;y=s.topM-h/2;z=s.z+d/2;}
   else if(o.kind==="opening"){const a=o.wall.openings.find(v=>v.openingId===o.id);if(!a)return;const dx=o.wall.end[0]-o.wall.start[0],dz=o.wall.end[1]-o.wall.start[1],len=Math.hypot(dx,dz);if(!len)return;w=a.widthM;h=a.heightM;d=.08;x=o.wall.start[0]+dx/len*(a.offsetM+w/2);z=o.wall.start[1]+dz/len*(a.offsetM+w/2);y=a.sillHeightM+h/2;rotation=-Math.atan2(dz,dx);}
+  else if(o.kind==="ceiling-feature"){const c=o.ceiling,f=c.features?.find(f=>f.id===o.id);if(!f)return;const [a,b,endX,endZ]=featureBounds(c,f);x=(a+endX)/2;z=(b+endZ)/2;w=endX-a;d=endZ-b;const ranges:FeatureMeshRange[]=[],vs=ceilingFeatureVertices(c,ranges),r=ranges.find(r=>r.feature.id===f.id);if(!r)return;const box=new THREE.Box3().setFromPoints(vs.slice(r.start,r.start+r.count).map(p=>new THREE.Vector3(...p)));y=(box.min.y+box.max.y)/2;h=Math.max(.05,box.max.y-box.min.y);}
   else{const vertices=o.shell.surfaces.find(s=>s.kind==="roof")?.vertices;if(!vertices?.length)return;const box=new THREE.Box3().setFromPoints(vertices.map(p=>new THREE.Vector3(...p))),center=box.getCenter(new THREE.Vector3()),size=box.getSize(new THREE.Vector3()),overhang=o.settings.roofOptions?.overhangM??DEFAULT_ROOF_OPTIONS.overhangM;[x,y,z]=center.toArray();w=size.x+2*overhang;d=size.z+2*overhang;h=Math.max(.05,size.y);}
   if(![x,y,z,w,h,d,rotation].every(Number.isFinite))return;
   outline.position.set(x,y,z);outline.scale.set(Math.max(.01,w),Math.max(.01,h),Math.max(.01,d));outline.rotation.y=rotation;material.color.setHex(valid?0x35e5d2:0xff6559);outline.visible=true;
@@ -199,6 +222,11 @@ export function createObjectDragPreview(scene:THREE.Scene){
     else if(a.openingKind==="door"){box(1-2*t,1-t,.48,0,-t/2,0,leaf);for(const side of [-1,1])box(.11,.018,.35,.34,-.015,side*.38,hardware);}
    }
    if(model){model.position.set(x,y,z);model.rotation.y=rotation;model.scale.set(w,h,d);models.visible=true;}
+  }else if(o.kind==="ceiling-feature"){
+   const ranges:FeatureMeshRange[]=[],vertices=ceilingFeatureVertices(o.ceiling,ranges),r=ranges.find(r=>r.feature.id===o.id);if(!r)return;
+   const vs=vertices.slice(r.start,r.start+r.count),key=JSON.stringify(vs);
+   if(key!==roofKey){roofKey=key;roofGeometry.setAttribute("position",new THREE.Float32BufferAttribute(vs.flat(),3));roofGeometry.computeVertexNormals();roofGeometry.computeBoundingSphere();}
+   roofMesh.visible=vs.length>0;
   }else if(o.kind==="roof"){
    const vs=[...(o.shell.surfaces.find(s=>s.kind==="roof")?.vertices??[]),...roofPresentationParts(o.shell,o.settings.roofOptions??DEFAULT_ROOF_OPTIONS).flatMap(p=>p.vertices)];
    const key=JSON.stringify(vs);if(key!==roofKey){roofKey=key;roofGeometry.setAttribute("position",new THREE.Float32BufferAttribute(vs.flat(),3));roofGeometry.computeVertexNormals();roofGeometry.computeBoundingSphere();}
