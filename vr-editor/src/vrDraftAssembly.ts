@@ -9,7 +9,7 @@ import {profileDetails,wallAssembly} from "./wallProfiles.ts";
 export type AssemblyProfile={spacingMm:number;nogginRows:number;wastePct:number;sheetM2:number;paintCoverage:number;paintCoats:number;paintPackL:number;floorM2:number|null;floorPackM2:number;slabMm:number;roofPlanM2:number|null;roofPitchDeg:number;electricalPoints:number|null;plumbingPoints:number|null};
 export const STUDY_PROFILE:AssemblyProfile={spacingMm:450,nogginRows:1,wastePct:10,sheetM2:2.88,paintCoverage:16,paintCoats:2,paintPackL:4,floorM2:null,floorPackM2:1.44,slabMm:100,roofPlanM2:null,roofPitchDeg:22.5,electricalPoints:null,plumbingPoints:null};
 export type AssemblyLine={id:string;trade:string;label:string;unit:string;quantity:number|null;purchase:number|null};
-export type ShellStudyMetrics={floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;skylights?:{fixed:number;operable:number};verandah?:VerandahQuantities};
+export type ShellStudyMetrics={floorM2:number;roofM2:number;slabM3:number;ceilingM2:number;skylights?:{fixed:number;operable:number;ceilingDeltaM2?:number};verandah?:VerandahQuantities};
 export type AssemblyRates=Record<string,{material?:string;labour?:string}>;
 const round=(n:number)=>Math.round(n*1000)/1000;
 const pack=(n:number,size:number)=>Math.ceil(n/size-1e-9);
@@ -61,6 +61,7 @@ export function draftAssembly(
   ceiling+=a+returns;
  }
  if(shell&&state.ceilings.length===0)ceiling=shell.ceilingM2;
+ else if(shell?.skylights?.ceilingDeltaM2!==undefined){const delta=shell.skylights.ceilingDeltaM2;if(!Number.isFinite(delta)||ceiling+delta<0||ceiling+delta>100000)throw Error("Invalid custom ceiling skylight adjustment");ceiling+=delta;}
  const f=1+p.wastePct/100;
  const lines:AssemblyLine[]=[];
  function add(id:string,trade:string,label:string,unit:string,q:number|null,buy:number|null=q===null?null:q*f){
