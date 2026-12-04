@@ -777,10 +777,14 @@ class PhysicalScaleProducer:
             or self._source._producer.current_revision_id(selector.document_id) != selector.revision_id
         ):
             return None
-        source_bytes = self._source._producer._store.source_bytes_by_revision.get(selector.revision_id)
-        if source_bytes is None or hashlib.sha256(source_bytes).hexdigest() != selector.source_sha256:
+        store = self._source._producer._store
+        source_bytes = store.source_bytes_by_revision.get(selector.revision_id)
+        if source_bytes is None:
             raise RuntimeError(PHYSICAL_SCALE_SOURCE_INTEGRITY_FAILURE)
-        return published, bytes(source_bytes)
+        data = source_bytes if type(source_bytes) is bytes else bytes(source_bytes)
+        if not store.source_bytes_match_revision(selector.revision_id, data, selector.source_sha256):
+            raise RuntimeError(PHYSICAL_SCALE_SOURCE_INTEGRITY_FAILURE)
+        return published, data
 
     @staticmethod
     def _snapshot_key(selector: PhysicalScaleSelector) -> tuple[str, str, str, str]:
