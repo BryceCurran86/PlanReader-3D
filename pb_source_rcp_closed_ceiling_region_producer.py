@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from shapely.geometry import Point, Polygon, box
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
 STATUS_RESOLVED = "RESOLVED"
@@ -536,15 +536,47 @@ def _near_rectangle(region: RcpCeilingRegion) -> bool:
                for x, y in region.ring_pdf_pts)
 
 
+def _registered_figures(registrations, mm_per_pt: float) -> list[tuple[str, float, float, float, str, str]]:
+    """Every figure of the registered sheets in RCP points as ``(axis, lo, hi, value, dimension_id, sheet_id)``,
+    kept only when the figure agrees with its own drawn span at the RCP's scale."""
+    out = []
+    for sheet, reg in registrations:
+        for obs in sheet.observations:
+            ends = getattr(obs, "endpoints", None)
+            value = getattr(obs, "value", None)
+            if not ends or value is None:
+                continue
+            (ax, ay), (bx, by) = ((float(ends[0][0]) * reg.k + reg.dx, float(ends[0][1]) * reg.k + reg.dy),
+                                  (float(ends[1][0]) * reg.k + reg.dx, float(ends[1][1]) * reg.k + reg.dy))
+            if abs(ay - by) < 0.05:
+                axis, lo, hi = "x", min(ax, bx), max(ax, bx)
+            elif abs(ax - bx) < 0.05:
+                axis, lo, hi = "y", min(ay, by), max(ay, by)
+            else:
+                continue
+            if abs(float(value) - (hi - lo) * mm_per_pt) > _FIGURE_SPAN_REL_TOL * float(value):
+                continue
+            out.append((axis, lo, hi, float(value), str(getattr(obs, "dimension_id", "")), sheet.sheet_id))
+    return out
+
+
+def _area_m2(w: float, d: float) -> Decimal:
+    return (Decimal(str(w)) * Decimal(str(d)) / Decimal(1_000_000)).normalize()
+
+
 def bind_figured_extents(
     regions: Sequence[RcpCeilingRegion],
     sheets: Sequence[OtherSheet],
 ) -> tuple[FiguredCeilingExtent, ...]:
-    """Figured width and depth for every resolved, (near-)rectangular RCP region from registered sheets."""
+    """Figured width and depth for every resolved, (near-)rectangular RCP region from registered sheets, and
+    figured bays inside open regions that abstained on competing marks (``figured_open_plan_bays``)."""
     registrations = [(s, register_sheet(regions, s)) for s in sheets]
     registrations = [(s, reg) for s, reg in registrations if reg is not None]
     out = []
     for region in regions:
+        if region.reason == "competing_ceiling_marks_in_region":
+            out += figured_open_plan_bays(region, registrations)
+            continue
         if region.status != STATUS_RESOLVED:
             continue
         if not (region.rectangular or _near_rectangle(region)):
@@ -555,26 +587,10 @@ def bind_figured_extents(
         ys = [p[1] for p in region.ring_pdf_pts]
         faces = {"x": (min(xs), max(xs)), "y": (min(ys), max(ys))}
         bound: dict[str, list[tuple[float, str, str]]] = {"x": [], "y": []}
-        for sheet, reg in registrations:
-            for obs in sheet.observations:
-                ends = getattr(obs, "endpoints", None)
-                value = getattr(obs, "value", None)
-                if not ends or value is None:
-                    continue
-                (ax, ay), (bx, by) = ((float(ends[0][0]) * reg.k + reg.dx, float(ends[0][1]) * reg.k + reg.dy),
-                                      (float(ends[1][0]) * reg.k + reg.dx, float(ends[1][1]) * reg.k + reg.dy))
-                if abs(ay - by) < 0.05:
-                    axis, lo, hi = "x", min(ax, bx), max(ax, bx)
-                elif abs(ax - bx) < 0.05:
-                    axis, lo, hi = "y", min(ay, by), max(ay, by)
-                else:
-                    continue
-                f_lo, f_hi = faces[axis]
-                if abs(lo - f_lo) > _FIGURE_FACE_TOL_PT or abs(hi - f_hi) > _FIGURE_FACE_TOL_PT:
-                    continue
-                if abs(float(value) - (hi - lo) * mm_per_pt) > _FIGURE_SPAN_REL_TOL * float(value):
-                    continue
-                bound[axis].append((float(value), str(getattr(obs, "dimension_id", "")), sheet.sheet_id))
+        for axis, lo, hi, value, ident, sheet_id in _registered_figures(registrations, mm_per_pt):
+            f_lo, f_hi = faces[axis]
+            if abs(lo - f_lo) <= _FIGURE_FACE_TOL_PT and abs(hi - f_hi) <= _FIGURE_FACE_TOL_PT:
+                bound[axis].append((value, ident, sheet_id))
         reason = ""
         for axis in ("x", "y"):
             values = {v for v, _i, _s in bound[axis]}
@@ -588,12 +604,120 @@ def bind_figured_extents(
             out.append(FiguredCeilingExtent(STATUS_ABSTAINED, reason, region))
             continue
         w, d = bound["x"][0][0], bound["y"][0][0]
-        area = (Decimal(str(w)) * Decimal(str(d)) / Decimal(1_000_000)).normalize()
         ids = tuple(sorted({i for axis in "xy" for _v, i, _s in bound[axis] if i}))
         sheet_ids = tuple(sorted({s for axis in "xy" for _v, _i, s in bound[axis]}))
-        out.append(FiguredCeilingExtent(STATUS_RESOLVED, "figured_dimensions_end_on_ring_faces", region, w, d, area,
-                                        ids, sheet_ids))
+        out.append(FiguredCeilingExtent(STATUS_RESOLVED, "figured_dimensions_end_on_ring_faces", region, w, d,
+                                        _area_m2(w, d), ids, sheet_ids))
     return tuple(out)
+
+
+# Owner ruling (4 Dec): where the plan's figured size and the RCP's drawn wall position differ by a drafting
+# offset, the figured plan size governs. The offset accepted at a figure's free end is bounded.
+_PLAN_RCP_OFFSET_MAX_MM = 150.0
+_BAY_MIN_INSIDE = 0.97
+_BAY_OVERLAP_CONFLICT = 0.05
+_BAY_SIDE_MIN_WALL_SHARE = 1.0 / 3.0
+
+
+def _bay_sides_bounded(q, poly: Polygon, ring, offset_pt: float) -> bool:
+    x0, y0, x1, y1 = q.bounds
+    boundary = poly.exterior.buffer(offset_pt)
+    corners = [Point(v) for v in ring]
+    closures = 0
+    for a, b in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
+        side = LineString([a, b])
+        if side.intersection(boundary).length >= _BAY_SIDE_MIN_WALL_SHARE * side.length:
+            continue
+        if any(c.distance(Point(e)) <= _FIGURE_FACE_TOL_PT for e in (a, b) for c in corners):
+            closures += 1
+            continue
+        return False
+    return closures <= 1
+
+
+def figured_open_plan_bays(region: RcpCeilingRegion, registrations) -> list[FiguredCeilingExtent]:
+    """Ceiling bays inside an open region that abstained on competing marks.
+
+    A bay is the rectangle spanned by one horizontal and one vertical figure of a registered sheet, where:
+
+    * each figure agrees with its own drawn span (``_registered_figures``);
+    * each figure has one end on a face line of the region (within ``_FIGURE_FACE_TOL_PT``; a face line is the
+      line through any axis-aligned edge of the region's ring, so a free wall end counts) and its other end on
+      a face line within the accepted plan/RCP drafting offset;
+    * the rectangle lies inside the region widened by that offset (at least 97 %), is at least 0.5 m2 and holds exactly one distinct
+      internal ceiling mark, which gives its material and height;
+    * it is a bay of the drawn walls: every side runs along the region's boundary for at least a third of its
+      length (within the accepted offset), except at most one side, which closes the bay from a free wall end
+      (a vertex of the region's ring at one end of that side).
+
+    Different candidate rectangles that overlap leave both ambiguous (abstained); figures that only read one
+    bay resolve it. Labels play no part."""
+    mm_per_pt = MM_PER_PT_AT_FULL_SIZE * region.scale
+    offset_pt = _PLAN_RCP_OFFSET_MAX_MM / mm_per_pt
+    poly = Polygon(region.ring_pdf_pts, region.hole_rings_pdf_pts)
+    allowed = poly.buffer(offset_pt, join_style=2)  # inside, up to the accepted drafting offset
+    ring = [*region.ring_pdf_pts, region.ring_pdf_pts[0]]
+    lines = {"x": set(), "y": set()}
+    for (ax, ay), (bx, by) in itertools.pairwise(ring):
+        if abs(ax - bx) < 0.05:
+            lines["x"].add(ax)
+        elif abs(ay - by) < 0.05:
+            lines["y"].add(ay)
+
+    def anchored(axis: str, lo: float, hi: float) -> bool:
+        d = sorted(min(abs(v - line) for line in lines[axis]) for v in (lo, hi))
+        return d[0] <= _FIGURE_FACE_TOL_PT and d[1] <= offset_pt
+
+    figures = [f for f in _registered_figures(registrations, mm_per_pt) if lines[f[0]] and anchored(f[0], f[1], f[2])]
+    horizontal = [f for f in figures if f[0] == "x"]
+    vertical = [f for f in figures if f[0] == "y"]
+    candidates: dict[tuple, tuple] = {}
+    for fx in horizontal:
+        for fy in vertical:
+            q = box(fx[1], fy[1], fx[2], fy[2])
+            if q.area * (mm_per_pt / 1000.0) ** 2 < _MIN_REGION_M2:
+                continue
+            if allowed.intersection(q).area < _BAY_MIN_INSIDE * q.area:
+                continue
+            if not _bay_sides_bounded(q, poly, ring, offset_pt):
+                continue
+            marks = [m for m in region.marks if q.contains(Point((m.code_bbox[0] + m.code_bbox[2]) / 2,
+                                                                 (m.code_bbox[1] + m.code_bbox[3]) / 2))]
+            distinct = {(m.code, m.height_mm) for m in marks}
+            if len(distinct) != 1:
+                continue
+            key = (fx[3], fy[3], round(fx[1]), round(fx[2]), round(fy[1]), round(fy[2]))
+            entry = candidates.setdefault(key, (q, fx[3], fy[3], next(iter(distinct)), marks, set(), set()))
+            entry[5].update(i for i in (fx[4], fy[4]) if i)
+            entry[6].update((fx[5], fy[5]))
+    keys = list(candidates)
+    out = []
+    for key in keys:
+        q, w, d, (code, height), marks, ids, sheet_ids = candidates[key]
+        rivals = [k for k in keys if k != key and candidates[k][0].intersection(q).area
+                  > _BAY_OVERLAP_CONFLICT * min(q.area, candidates[k][0].area)]
+        x0, y0, x1, y1 = q.bounds
+        bay = RcpCeilingRegion(
+            STATUS_RESOLVED if not rivals else STATUS_ABSTAINED,
+            "figured_bay_in_open_region" if not rivals else "overlapping_figured_bays",
+            ring_pdf_pts=tuple((round(x, 3), round(y, 3)) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))),
+            hole_rings_pdf_pts=(),
+            edge_source_ids=region.edge_source_ids,
+            scale=region.scale,
+            area_m2=(Decimal(str(q.area)) * Decimal(str(mm_per_pt)) ** 2 / Decimal(1_000_000)).quantize(Decimal("0.0001")).normalize(),
+            rectangular=True,
+            side_lengths_mm=_sides_mm(q, mm_per_pt),
+            marks=tuple(sorted(marks, key=lambda m: (m.code, m.height_mm, m.code_bbox))),
+            material_code=code if not rivals else None,
+            ceiling_height_mm=height if not rivals else None,
+            labels=(),
+        )
+        if rivals:
+            out.append(FiguredCeilingExtent(STATUS_ABSTAINED, "overlapping_figured_bays", bay))
+        else:
+            out.append(FiguredCeilingExtent(STATUS_RESOLVED, "figured_bay_in_open_region", bay, w, d, _area_m2(w, d),
+                                            tuple(sorted(ids)), tuple(sorted(sheet_ids))))
+    return out
 
 
 # --------------------------------------------------------------------------- tick-terminated dimension segments

@@ -316,3 +316,45 @@ def test_tick_dimension_segment_ignores_overshoot_past_the_end_ticks():
     drawings = [_stroke(94, 50, 206, 50), *_ticks_at(100, 50), *_ticks_at(200, 50)]  # line runs 6 pt past each tick
     seg = tick_dimension_segments(ws.rows, drawings)
     assert len(seg) == 1 and seg[0].endpoints == ((100, 50), (200, 50))
+
+
+# --------------------------------------------------------------------------- figured bays in an open plan
+
+def _open_plan():
+    ws = _Words()
+    _sheet_header(ws)
+    walls = _frame(100, 100, 400, 300) + [(100, 180, 250, 185)]  # a wall stub with a free end at x = 250
+    walls += _frame(500, 100, 600, 200)  # a closed room, so the other sheet has enough faces to register
+    _mark(ws, 170, 230, "FPB", 3000)
+    _mark(ws, 330, 250, "GRID", 3000)
+    _mark(ws, 540, 140, "GRID", 2400)
+    return ws.rows, [_body(r) for r in walls]
+
+
+def _bays(depth_end, depth_value, extra=()):
+    regions = discover_rcp_ceiling_regions(*_open_plan())
+    assert [r.reason for r in regions].count("competing_ceiling_marks_in_region") == 1
+    figures = [_obs(2646, (100, 320), (250, 320), "bay_w"), _obs(depth_value, (90, 185), (90, depth_end), "bay_d"), *extra]
+    return [f for f in bind_figured_extents(regions, [_other_sheet(regions, figures)]) if f.reason.endswith("bays")
+            or f.reason == "figured_bay_in_open_region"]
+
+
+def test_figured_bay_resolves_inside_an_open_plan_with_its_own_mark():
+    bays = _bays(300, 2030)
+    assert len(bays) == 1
+    bay = bays[0]
+    assert (bay.status, bay.width_mm, bay.depth_mm, bay.figured_area_m2) == (STATUS_RESOLVED, 2646, 2030, Decimal("5.37138"))
+    assert (bay.region.material_code, bay.region.ceiling_height_mm) == ("FPB", 3000)
+
+
+def test_figured_bay_accepts_a_bounded_plan_to_rcp_offset_only():
+    # the figure runs 4 pt (about 70 mm) past the RCP's wall: the figured plan size governs
+    assert [b.depth_mm for b in _bays(304, 2099) if b.status == STATUS_RESOLVED] == [2099]
+    # 12 pt (about 210 mm) is beyond the accepted drafting offset: no bay
+    assert _bays(312, 2240) == []
+
+
+def test_figured_bay_with_a_side_in_mid_room_is_not_a_bay():
+    # 2646 x 1147 would put the bay's south side across the open room: rejected, and the true bay still resolves
+    bays = _bays(300, 2030, extra=[_obs(1147, (80, 185), (80, 250), "short_d")])
+    assert [(b.status, b.depth_mm) for b in bays] == [(STATUS_RESOLVED, 2030)]
