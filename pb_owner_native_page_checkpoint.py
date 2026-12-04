@@ -307,6 +307,9 @@ def _geometry_dependency_versions():
     return tuple(dependencies)
 
 
+_STAGE_JSON_ENCODER = json.JSONEncoder(allow_nan=False, separators=(",", ":"))
+
+
 def cached_geometry_stage(stage, inputs, compute):
     """Reuse a pure kernel for exact typed inputs in the pinned private cache.
 
@@ -324,9 +327,10 @@ def cached_geometry_stage(stage, inputs, compute):
         # Installed dependency versions are stable within the pinned worker;
         # avoid repeated distribution metadata scans for every sweep batch.
         dependencies = list(_geometry_dependency_versions())
-        context = json.dumps(_stage_pack(("geometry-stage-v2", app, stage, sys.version,
-                            fitz.VersionBind, dependencies, os.environ.get("GPTMAX_W2_SHORT_SOURCE_AUDIT"), inputs)),
-                             allow_nan=False, separators=(",", ":")).encode()
+        context = _STAGE_JSON_ENCODER.encode(
+            _stage_pack(("geometry-stage-v2", app, stage, sys.version,
+                         fitz.VersionBind, dependencies, os.environ.get("GPTMAX_W2_SHORT_SOURCE_AUDIT"), inputs))
+        ).encode()
         if len(context) > _LIMIT:
             raise ValueError("oversized stage inputs")
         directory = _private_directory(Path(root))
@@ -345,7 +349,7 @@ def cached_geometry_stage(stage, inputs, compute):
         return compute()
     result = compute()
     try:
-        body = json.dumps(_stage_pack(result), allow_nan=False, separators=(",", ":")).encode()
+        body = _STAGE_JSON_ENCODER.encode(_stage_pack(result)).encode()
         if len(body) + 32 <= _LIMIT:
             _publish(target, hmac.digest(key, context + body, "sha256") + body, replace_invalid=True)
     except (OSError, ValueError, TypeError, RecursionError):

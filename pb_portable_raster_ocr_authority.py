@@ -555,10 +555,11 @@ class RapidOCRBackend(RasterOCRBackend):
                 getattr(engine, "box_thresh", None),
                 getattr(engine, "lang_type", None),
             )
+            contig = array if array.flags.c_contiguous else np.ascontiguousarray(array)
             cache_key = (
                 id(engine),
                 config_sig,
-                hashlib.sha256(array.tobytes()).hexdigest(),
+                hashlib.sha256(memoryview(contig)).hexdigest(),
                 tuple(array.shape),
                 float(dpi),
                 bool(detect),

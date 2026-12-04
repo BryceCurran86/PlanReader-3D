@@ -422,37 +422,56 @@ def detect_near_miss_node_pairs(
     ]
     review_band = snap_tolerance_pt * review_multiplier
     pairs: List[Tuple[int, int, float]] = []
-    # Preserve the legacy behavior for non-finite or unusual inputs. Native
-    # geometry is finite float/int coordinates and a positive review radius.
-    # For those inputs, range search on the narrower axis avoids scanning
-    # every unrelated dangling end, including long vertical/horizontal runs.
-    indexed = (type(review_band) in (int, float) and 0 < review_band <= 2**54 and snap_tolerance_pt >= 0
-               and all(type(n[k]) in (int, float) and -2**52 <= n[k] <= 2**52
-                       for n in nodes for k in ("x", "y")))
+    # Preserve the legacy behavior for non-finite, subnormal/tiny, or extreme inputs.
+    # Guard cell_size >= 1e-12 and verify division cannot overflow float/int floor.
+    cell_size = (
+        math.nextafter(float(review_band), math.inf)
+        if type(review_band) in (int, float) and math.isfinite(float(review_band)) and float(review_band) >= 1e-12
+        else 0.0
+    )
+    indexed = (
+        type(review_band) in (int, float)
+        and 1e-12 <= float(review_band) <= 2**54
+        and cell_size >= 1e-12
+        and math.isfinite(cell_size)
+        and snap_tolerance_pt >= 0
+        and all(
+            type(n[k]) in (int, float)
+            and -2**52 <= n[k] <= 2**52
+            and math.isfinite(float(n[k]) / cell_size)
+            for n in nodes
+            for k in ("x", "y")
+        )
+    )
     if indexed:
-        x_order = sorted((n["x"], i) for i, n in enumerate(nodes))
-        y_order = sorted((n["y"], i) for i, n in enumerate(nodes))
-        x_values = [v for v, _ in x_order]
-        y_values = [v for v, _ in y_order]
-
-        def bounds(values, center):
-            # Widen the radius before addition/subtraction to account for
-            # rounded distance even if cancellation leaves an endpoint near
-            # zero. Widen the bounds again, then use the unchanged hypot test.
-            radius = math.nextafter(review_band, math.inf)
-            low = math.nextafter(center - radius, -math.inf)
-            high = math.nextafter(center + radius, math.inf)
-            return bisect_left(values, low), bisect_right(values, high)
+        # 2D uniform spatial hash grid with cell size >= review_band using exact
+        # division (never reciprocal multiplication) so any pair within review_band
+        # lies in the 3x3 cell neighborhood. Preserves exact original (i, j)
+        # ascending emission order and exact hypot predicate.
+        grid: Dict[Tuple[int, int], List[int]] = {}
+        node_cells: List[Tuple[int, int]] = []
+        for idx, n in enumerate(nodes):
+            cell = (math.floor(float(n["x"]) / cell_size), math.floor(float(n["y"]) / cell_size))
+            node_cells.append(cell)
+            grid.setdefault(cell, []).append(idx)
 
     for i, a in enumerate(nodes):
         if indexed:
-            xl, xh = bounds(x_values, a["x"])
-            yl, yh = bounds(y_values, a["y"])
-            order, lo, hi = ((x_order, xl, xh) if xh - xl <= yh - yl
-                             else (y_order, yl, yh))
-            # The old loop emitted in original node order, not spatial order.
-            # Keep it: the last matching partner determines near-miss reasons.
-            candidates = (nodes[j] for j in sorted(j for _, j in order[lo:hi] if j > i))
+            ax, ay = a["x"], a["y"]
+            cx, cy = node_cells[i]
+            nearby: List[int] = []
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    bucket = grid.get((cx + dx, cy + dy))
+                    if bucket:
+                        for j in bucket:
+                            if j > i:
+                                b = nodes[j]
+                                if abs(ax - b["x"]) <= cell_size and abs(ay - b["y"]) <= cell_size:
+                                    nearby.append(j)
+            if len(nearby) > 1:
+                nearby.sort()
+            candidates = (nodes[j] for j in nearby)
         else:
             candidates = iter(nodes[i + 1 :])
         for b in candidates:
