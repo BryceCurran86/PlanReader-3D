@@ -1131,22 +1131,100 @@ def _render_vr_review_scene_export(
         )
 
 
-def _render_source_pdf_vr_house_export(workspace: dict[str, Any]) -> None:
-    """Actual uploaded PDF -> VR house export (immutable review scene + opt-in local design copy).
+def _prepare_source_pdf_vr_export_bundle(
+    source_path: Any,
+    *,
+    workspace_id: int,
+    document_id: int,
+    project_id: str,
+    page_index: Optional[int] = None,
+    scale_ratio: Optional[float] = None,
+    confirmed_nominal_height_m: Optional[float] = None,
+    overlay_dpi: int = 120,
+    git_head: str = "",
+) -> Dict[str, Any]:
+    """Pure, Streamlit-free backend helper for actual uploaded PDF -> VR export.
 
-    Extracts consolidated walls, openings, and hole-aware closed rooms directly
-    from the workspace's uploaded PDF without substituting a demo/starter house.
+    Strictly separates the immutable read-only ``SceneManifest`` from the
+    optional user-confirmed local editable VR design copy (never fabricates
+    wall/ceiling heights or grants commercial takeoff authority).
     """
     import tempfile
     from pathlib import Path
 
-    from pb_planreader_3d_app import lquery
     from pb_vr_source_plan_scene_builder import (
         build_editable_vr_design_copy,
         export_source_plan_review_scene,
         extract_source_plan_geometry,
         render_source_plan_overlay_png,
     )
+
+    path = Path(str(source_path))
+    if not path.is_file():
+        raise FileNotFoundError(f"source_pdf_missing:{path}")
+    pdf_bytes = path.read_bytes()
+    extracted = extract_source_plan_geometry(
+        path,
+        page_index=page_index,
+        scale_ratio=scale_ratio,
+    )
+    review_scene = export_source_plan_review_scene(
+        extracted,
+        workspace_id=int(workspace_id),
+        document_id=int(document_id),
+        project_id=str(project_id),
+        original_pdf_bytes=pdf_bytes,
+    )
+    ve = extracted.vertical_evidence
+    source_height_ok = ve.wall_height_m is not None and ve.wall_height_authority != "unknown_height"
+    design_copy: Optional[Dict[str, Any]] = None
+    hosted_opening_ids: Optional[set[str]] = None
+    if source_height_ok or confirmed_nominal_height_m is not None:
+        design_copy = build_editable_vr_design_copy(
+            review_scene,
+            extracted,
+            user_confirmed_nominal_wall_height_m=confirmed_nominal_height_m,
+            user_confirmed_nominal_ceiling_height_m=confirmed_nominal_height_m,
+        )
+        hosted_opening_ids = {
+            str(o["openingId"])
+            for w in design_copy["geometry"]["walls"]
+            for o in w.get("openings", [])
+        }
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp_png:
+        overlay_path = Path(tmp_png.name)
+    try:
+        render_source_plan_overlay_png(
+            path,
+            extracted,
+            overlay_path,
+            dpi=overlay_dpi,
+            git_head=git_head,
+            hosted_opening_ids=hosted_opening_ids,
+        )
+        overlay_bytes = overlay_path.read_bytes()
+    finally:
+        overlay_path.unlink(missing_ok=True)
+    return {
+        "extracted": extracted,
+        "review_scene": review_scene,
+        "design_copy": design_copy,
+        "overlay_bytes": overlay_bytes,
+        "inventory": extracted.inventory_summary(),
+        "source_height_authenticated": source_height_ok,
+    }
+
+
+def _render_source_pdf_vr_house_export(workspace: Dict[str, Any]) -> None:
+    """Actual uploaded PDF -> VR house export (immutable review scene + opt-in local design copy).
+
+    Extracts consolidated walls, openings, and hole-aware closed rooms directly
+    from the workspace's uploaded PDF without substituting a demo/starter house.
+    """
+    from pathlib import Path
+
+    from pb_planreader_3d_app import lquery
+    from pb_vr_source_plan_scene_builder import build_editable_vr_design_copy
 
     workspace_id = int(workspace["id"])
     docs = lquery(
@@ -1182,34 +1260,39 @@ def _render_source_pdf_vr_house_export(workspace: dict[str, Any]) -> None:
         )
         chosen = indexed[chosen_id]
         source_path = Path(str(chosen["path"]))
-        cache_key = f"_vr_pdf_house_extract_{workspace_id}_{chosen_id}_{chosen['sha256']}"
+        scale_override_on = st.checkbox(
+            "Override printed scale (required only for outlined-text PDFs with unauthenticated scale)",
+            value=False,
+            key=f"_vr_pdf_scale_override_on_{workspace_id}_{chosen_id}",
+        )
+        scale_override: Optional[float] = None
+        if scale_override_on:
+            scale_override = float(
+                st.number_input(
+                    "Confirmed floor-plan scale denominator (1:N)",
+                    min_value=10.0,
+                    max_value=500.0,
+                    value=100.0,
+                    step=10.0,
+                    key=f"_vr_pdf_scale_ratio_{workspace_id}_{chosen_id}",
+                )
+            )
+        cache_key = f"_vr_pdf_house_extract_{workspace_id}_{chosen_id}_{chosen['sha256']}_{scale_override}"
 
         if st.button("Extract actual house geometry from PDF", key=f"_vr_pdf_extract_btn_{workspace_id}"):
             if not source_path.is_file():
                 st.error("Recorded PDF file is missing on disk; cannot extract.")
                 return
             try:
-                pdf_bytes = source_path.read_bytes()
-                extracted = extract_source_plan_geometry(source_path)
-                review_scene = export_source_plan_review_scene(
-                    extracted,
+                bundle = _prepare_source_pdf_vr_export_bundle(
+                    source_path,
                     workspace_id=workspace_id,
                     document_id=int(chosen_id),
                     project_id=str(workspace.get("job_no") or f"WS-{workspace_id}"),
-                    original_pdf_bytes=pdf_bytes,
+                    scale_ratio=scale_override,
+                    overlay_dpi=120,
                 )
-                with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp_png:
-                    overlay_path = Path(tmp_png.name)
-                try:
-                    render_source_plan_overlay_png(source_path, extracted, overlay_path, dpi=120)
-                    overlay_bytes = overlay_path.read_bytes()
-                finally:
-                    overlay_path.unlink(missing_ok=True)
-                st.session_state[cache_key] = {
-                    "extracted": extracted,
-                    "review_scene": review_scene,
-                    "overlay_bytes": overlay_bytes,
-                }
+                st.session_state[cache_key] = bundle
             except (OSError, RuntimeError, TypeError, ValueError) as exc:
                 st.error(f"PDF house extraction failed: {exc}")
                 return
@@ -1219,13 +1302,14 @@ def _render_source_pdf_vr_house_export(workspace: dict[str, Any]) -> None:
             return
         extracted = cached["extracted"]
         review_scene = cached["review_scene"]
-        inv = extracted.inventory_summary()
+        inv = cached.get("inventory") or extracted.inventory_summary()
         ve = extracted.vertical_evidence
 
         st.markdown(
             f"**Recovered geometry (page {extracted.page_index + 1}, scale 1:{extracted.scale_ratio:g}):** "
             f"`{inv['internal_room_area_m2']:.2f} m²` internal ({inv['internal_room_count']} rooms) · "
             f"`{inv['exterior_covered_area_m2']:.2f} m²` exterior covered · "
+            f"`{inv.get('exterior_uncovered_area_m2', 0.0):.2f} m²` open-sky uncovered · "
             f"`{inv['wall_count']}` walls · `{inv['opening_count']}` openings · "
             f"`{inv['rejected_room_count']}` rejected"
         )
@@ -1243,7 +1327,13 @@ def _render_source_pdf_vr_house_export(workspace: dict[str, Any]) -> None:
 
         source_h_ok = ve.wall_height_m is not None and ve.wall_height_authority != "unknown_height"
         if source_h_ok:
-            st.success(f"Documented wall height: {ve.wall_height_m:.2f} m ({ve.wall_height_authority})")
+            if ve.ceiling_height_m is not None:
+                st.success(f"Documented clear ceiling/wall height: {ve.ceiling_height_m:.2f} m ({ve.ceiling_height_authority})")
+            else:
+                st.info(
+                    f"Documented nominal standard wall/flat-ceiling height: {ve.wall_height_m:.2f} m "
+                    f"({ve.wall_height_authority}; exact finished clear ceiling height FCL not stated)"
+                )
             confirmed = True
             nominal_h = None
         else:
@@ -1264,12 +1354,22 @@ def _render_source_pdf_vr_house_export(workspace: dict[str, Any]) -> None:
 
         if confirmed:
             try:
-                design_copy = build_editable_vr_design_copy(
-                    review_scene,
-                    extracted,
-                    user_confirmed_nominal_wall_height_m=nominal_h,
-                    user_confirmed_nominal_ceiling_height_m=nominal_h,
+                design_copy = (
+                    cached["design_copy"]
+                    if (nominal_h is None and cached.get("design_copy") is not None)
+                    else build_editable_vr_design_copy(
+                        review_scene,
+                        extracted,
+                        user_confirmed_nominal_wall_height_m=nominal_h,
+                        user_confirmed_nominal_ceiling_height_m=nominal_h,
+                    )
                 )
+                ohs = design_copy["nominalAssumptions"].get("openingHostingSummary") or {}
+                if ohs:
+                    st.caption(
+                        f"Opening hosting: `{ohs.get('hostedCount', 0)}/{ohs.get('tracedCount', 0)}` hosted "
+                        f"(`{ohs.get('unhostedCount', 0)}` unhosted)"
+                    )
                 design_bytes = json.dumps(design_copy, sort_keys=True, allow_nan=False).encode("utf-8")
                 st.download_button(
                     "Download editable VR local design copy JSON",
