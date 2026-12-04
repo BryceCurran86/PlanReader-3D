@@ -1,7 +1,7 @@
 import {fixtureServiceObstacles,serviceRouteStudy,serviceEndpointKinds,sizeServiceConnection} from "./serviceRouteStudy";
 import type {ServiceConnection,ServiceKind,ServiceSpec} from "./serviceRouteStudy";
 import {subdivideLocalJunctions} from "./wallJunctionSubdivision";
-import {retainRoomFinishes,relocateFloorFixtures,editFixtureGroup,editCabinet,rehostSplitWallItems,rehostSplitOpeningItems,rehostOutlineItems} from "./itemPlacement";
+import {retainRoomFinishes,relocateFloorFixtures,editFixtureGroup,editCabinet,resizeLocalFixtureEdge,rehostSplitWallItems,rehostSplitOpeningItems,rehostOutlineItems} from "./itemPlacement";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPreview } from "./CommandPreview";
 import { isSceneManifest } from "./types";
@@ -628,6 +628,17 @@ export function App() {
     if(action.kind==="remove-context-item"){
       if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect"||!catalogue.draft.items.some(p=>p.id===action.id)){setToolMessage("Selected placement is no longer editable.");return;}
       changeCatalogue(current=>({...current,draft:removeItem(current.draft,action.id)}));setLastEdit("place");setToolMessage("Placement removed. Undo restores it and attached items.");return;
+    }
+    if(action.kind==="resize-fixture-edge"){
+      if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect"){setToolMessage("Finish the active edit first.");return;}
+      const key=scopeKey(manifest),walls=[...activeBatchSketches,...buildState.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])];
+      const apply=(draft:ItemDraft)=>resizeLocalFixtureEdge(draft,key,action.previous,action.axis,action.opposite,action.amount,walls);
+      const result=apply(catalogue.draft);
+      if(result.draft===catalogue.draft){setToolMessage(result.reason);return;}
+      const before=currentItemPlacements(catalogue.draft.items,manifest,walls,isDemo,buildState.ceilings);
+      const after=currentItemPlacements(result.draft.items,manifest,walls,isDemo,buildState.ceilings);
+      if(!after.some(p=>p.id===action.previous.id)||before.some(p=>!after.some(q=>q.id===p.id))){setToolMessage("Resize would invalidate a hosted item.");return;}
+      setLastEdit("place");changeCatalogue(current=>({...current,draft:apply(current.draft).draft}));setToolMessage(result.reason+" · local design only.");return;
     }
     if(action.kind==="edit-cabinet"){
       if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect")return;

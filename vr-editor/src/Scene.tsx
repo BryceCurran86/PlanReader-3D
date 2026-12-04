@@ -1202,8 +1202,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const e=o.entry,next=n.entry,axis=d.tag.axis;
       if(axis==="MOVE")itemControls.current.onAction({kind:"edit-fixture",id:e.id,edit:"move-to",move:{from:e.point,to:[next.point[0],next.point[2]]}});
       else if(axis==="ROTATE")itemControls.current.onAction({kind:"edit-fixture",id:e.id,edit:"transform",transform:{rotationDeg:next.rotationDeg}});
-      else if(next.cabinet)itemControls.current.onAction({kind:"edit-cabinet",id:e.id,patch:next.cabinet});
-      else if(next.fixtureSize)itemControls.current.onAction({kind:"edit-fixture",id:e.id,edit:"transform",transform:{size:next.fixtureSize}});
+      else if(axis==="WIDTH"||axis==="DEPTH"||axis==="HEIGHT")itemControls.current.onAction({kind:"resize-fixture-edge",previous:e,axis,opposite:!!d.tag.opposite,amount:delta.dot(d.tag.direction)});
     }
     const junctionLayer=new THREE.Group();junctionLayer.name="NominalDraftJunctionBacking";scene.add(junctionLayer);
     const shellGroup=new THREE.Group();shellGroup.name="LocalDraftConnectedShell";scene.add(shellGroup);
