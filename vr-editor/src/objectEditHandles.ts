@@ -1,3 +1,4 @@
+import {grabRayMotion} from "./grabRayMotion.ts";
 import {installSkylights} from "./skylightGeometry.ts";
 import {featureBounds,ceilingProfileOffset,validCeilingFeatures,ceilingFeatureVertices} from "./ceilingFeatures.ts";
 import type {FeatureMeshRange} from "./ceilingFeatures.ts";
@@ -64,13 +65,20 @@ export function objectTags(target:ObjectTarget):Tag[]{
   edge("HEIGHT",Y,s.heightM/2),
   edge("DEPTH",z,s.depthM/2),edge("DEPTH",z,s.depthM/2,true),tag("ROTATE",c.clone().addScaledVector(z,-s.depthM/2-.45),z)];
 }
-export type ObjectDrag={target:ObjectTarget;tag:Tag;origin:THREE.Vector3;plane:THREE.Plane;hand?:THREE.Vector3};
+export type ObjectDrag={target:ObjectTarget;tag:Tag;origin:THREE.Vector3;plane:THREE.Plane;hand?:THREE.Vector3;rayOrigin?:[number,number,number];rayDirection?:[number,number,number]};
 export function beginObjectDrag(target:ObjectTarget,ray:THREE.Ray,hand?:THREE.Vector3,overhead=false):ObjectDrag|null{
- const hit=objectTags(target).filter(t=>!verticalAxes.has(t.axis)||(!overhead&&Math.hypot(ray.direction.x,ray.direction.z)>.12)).filter(t=>t.point.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(t.point)<.26**2).sort((a,b)=>ray.distanceSqToPoint(a.point)-ray.distanceSqToPoint(b.point))[0];if(!hit)return null;
+ const hit=objectTags(target).filter(t=>!verticalAxes.has(t.axis)||(!overhead&&Math.hypot(ray.direction.x,ray.direction.z)>.12)).filter(t=>t.point.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(t.point)<.34**2).sort((a,b)=>ray.distanceSqToPoint(a.point)-ray.distanceSqToPoint(b.point))[0];if(!hit)return null;
  const normal=verticalAxes.has(hit.axis)?new THREE.Vector3(ray.direction.x,0,ray.direction.z).normalize():new THREE.Vector3(0,1,0);
  if(normal.lengthSq()<.1)normal.set(0,0,1);
  const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(normal,hit.point);
- return {target,tag:hit,plane,origin:ray.intersectPlane(plane,new THREE.Vector3())??hit.point.clone(),hand:hand?.clone()};
+ return {target,tag:hit,plane,origin:ray.intersectPlane(plane,new THREE.Vector3())??hit.point.clone(),hand:hand?.clone(),rayOrigin:ray.origin.toArray() as [number,number,number],rayDirection:ray.direction.toArray() as [number,number,number]};
+}
+/** A slab body can be grabbed anywhere on its visible face, not just at the centre diamond. */
+export function beginSlabBodyDrag(target:Extract<ObjectTarget,{kind:"slab"}>,ray:THREE.Ray,hand?:THREE.Vector3):ObjectDrag|null{
+ const s=target.slab,plane=new THREE.Plane(new THREE.Vector3(0,1,0),-s.topM);
+ const origin=ray.intersectPlane(plane,new THREE.Vector3());
+ if(!origin||origin.x<s.x-.15||origin.x>s.x+s.widthM+.15||origin.z<s.z-.15||origin.z>s.z+s.depthM+.15)return null;
+ return {target,tag:{axis:"MOVE",point:origin.clone(),direction:new THREE.Vector3(1,0,0)},origin,plane,hand:hand?.clone(),rayOrigin:ray.origin.toArray() as [number,number,number],rayDirection:ray.direction.toArray() as [number,number,number]};
 }
 export function adjustedObjectDelta(delta:THREE.Vector3,gain=1,gridM=0,axis?:THREE.Vector3){
  const factor=Number.isFinite(gain)?Math.max(.25,Math.min(5,gain)):1;
@@ -86,7 +94,9 @@ export function adjustedObjectDelta(delta:THREE.Vector3,gain=1,gridM=0,axis?:THR
  return v;
 }
 export function objectDelta(d:ObjectDrag,ray:THREE.Ray,hand?:THREE.Vector3,gain=1,gridM=0){
- const raw=hand&&d.hand?hand.clone().sub(d.hand):ray.intersectPlane(d.plane,new THREE.Vector3())?.sub(d.origin)??null;
+ const projected=ray.intersectPlane(d.plane,new THREE.Vector3())?.sub(d.origin)??null;
+ const stable=d.rayOrigin&&d.rayDirection?grabRayMotion(ray,d.rayOrigin,d.rayDirection,d.tag.point.toArray() as [number,number,number]):null;
+ const raw=hand&&d.hand?stable??hand.clone().sub(d.hand):projected??stable;
  if(!raw||![raw.x,raw.y,raw.z].every(Number.isFinite))return null;
  const planar=d.tag.axis==="ROTATE"||d.tag.axis==="MOVE"&&d.target.kind!=="opening";
  if(planar)raw.y=0;
