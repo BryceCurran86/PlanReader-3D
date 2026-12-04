@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+from heapq import nsmallest
 import json
 import math
 from typing import Sequence
@@ -97,6 +98,17 @@ def _inside_bbox(inner: tuple[float, float, float, float], outer: tuple[float, f
     )
 
 
+def _nearest_two(center, room_centers):
+    """Keep the stable two closest candidates; malformed distances use old ordering."""
+    scored = [
+        (math.hypot(center[0] - rc[0], center[1] - rc[1]), room)
+        for room, rc in room_centers
+    ]
+    if any(not math.isfinite(distance) for distance, _ in scored):
+        return sorted(scored, key=lambda pair: pair[0])[:2]
+    return nsmallest(2, scored, key=lambda pair: pair[0])
+
+
 def associate_ceiling_labels_spatially_shadow(
     *,
     viewport: ViewportScopeInput,
@@ -124,6 +136,8 @@ def associate_ceiling_labels_spatially_shadow(
             if poly.is_valid and poly.area > 0.0:
                 room_polys[r.room_id] = poly
 
+    room_centers = tuple((r, _center(r.bbox_pdf_pts)) for r in valid_rooms) if not room_polys else ()
+
     vetoed_legend: list[str] = []
     vetoed_out_of_scope: list[str] = []
     vetoed_ambiguous: list[str] = []
@@ -150,10 +164,9 @@ def associate_ceiling_labels_spatially_shadow(
             continue
 
         oc = _center(obs.bbox_pdf_pts)
-        pt = Point(oc[0], oc[1])
-
         # Mode 1: Strict room polygon containment when polygons are provided
         if room_polys:
+            pt = Point(oc[0], oc[1])
             containing = [r for r in valid_rooms if r.room_id in room_polys and room_polys[r.room_id].contains(pt)]
             if len(containing) == 1:
                 owner = containing[0]
@@ -170,13 +183,7 @@ def associate_ceiling_labels_spatially_shadow(
             continue
 
         # Mode 2: Bounded nearest room label with strict ambiguity margin veto
-        scored = sorted(
-            (
-                (math.hypot(oc[0] - _center(r.bbox_pdf_pts)[0], oc[1] - _center(r.bbox_pdf_pts)[1]), r)
-                for r in valid_rooms
-            ),
-            key=lambda pair: pair[0],
-        )
+        scored = _nearest_two(oc, room_centers)
         d1, r1 = scored[0]
         if d1 > max_association_radius_pts:
             vetoed_out_of_scope.append(obs.observation_id)
