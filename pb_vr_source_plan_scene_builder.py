@@ -51,6 +51,17 @@ from pb_source_layer_roles import (
 )
 from pb_user_assisted_review_topology import BarrierRecorder
 from pb_vr_editor_workspace_review_export import export_workspace_review_scene
+from pb_vr_exterior_wall_inward_offset import (
+    THICKNESS_PROVISIONAL_DEFAULT,
+    THICKNESS_SOURCE_WALL_BAND,
+    dark_fill_rect,
+    inherit_aperture_span_thickness,
+    merged_thickness_authority,
+    inward_normal,
+    authenticated_edge_thickness_pt,
+    inward_offset_ring_edges,
+    signed_ring_area,
+)
 
 _SCALE_RATIO_RE = re.compile(r"\b1\s*:\s*(\d{2,4})\b")
 _EXPLICIT_SCALE_RATIO_RE = re.compile(r"\bSCALE\s*[:=@]?\s*1\s*:\s*(\d{2,4})\b", re.IGNORECASE)
@@ -162,6 +173,10 @@ class SourceWallSegment:
     layer_name: str = ""
     height_m: float | None = None
     height_authority: str = "unknown_height"
+    # Where thickness_m came from. "source_wall_band": a native source wall
+    # fill; "provisional_default_vr_only": a default, VR geometry only and
+    # never measurement authority; "" when not attributed (legacy rows).
+    thickness_authority: str = ""
 
     @property
     def length_m(self) -> float:
@@ -413,6 +428,10 @@ class ExtractedSourcePlanGeometry:
                 "roof_pitch_deg": pitch,
             },
             "wall_union_m2": round(wall_union_m2, 3),
+            "exterior_wall_thickness_authority_counts": {
+                k: sum(1 for w in self.walls if w.role == "exterior" and (w.thickness_authority or "unattributed") == k)
+                for k in sorted({(w.thickness_authority or "unattributed") for w in self.walls if w.role == "exterior"})
+            },
             "gross_footprint_m2": gross_footprint_m2,
             "wall_in_footprint_m2": wall_in_fp_m2,
             "room_in_footprint_m2": room_in_fp_m2,
@@ -683,6 +702,7 @@ def consolidate_wall_segments(
                     "layer_name": seg.layer_name,
                     "height_m": seg.height_m,
                     "height_authority": seg.height_authority,
+                    "thickness_authorities": [seg.thickness_authority],
                 }
             )
         else:
@@ -697,6 +717,7 @@ def consolidate_wall_segments(
             matched_group["t0"] = min(matched_group["t0"], t0)
             matched_group["t1"] = max(matched_group["t1"], t1)
             matched_group["path_ids"].update(seg.native_path_ids)
+            matched_group["thickness_authorities"].append(seg.thickness_authority)
             if not matched_group["layer_name"] and seg.layer_name:
                 matched_group["layer_name"] = seg.layer_name
 
@@ -723,6 +744,7 @@ def consolidate_wall_segments(
                     a["t0"] = min(a["t0"], b["t0"])
                     a["t1"] = max(a["t1"], b["t1"])
                     a["path_ids"].update(b["path_ids"])
+                    a["thickness_authorities"].extend(b["thickness_authorities"])
                     groups.pop(j)
                     merged = True
                     continue
@@ -748,6 +770,7 @@ def consolidate_wall_segments(
                 layer_name=g["layer_name"],
                 height_m=g["height_m"],
                 height_authority=g["height_authority"],
+                thickness_authority=merged_thickness_authority(g["thickness_authorities"]),
             )
         )
     return tuple(out)
@@ -2356,6 +2379,70 @@ def _detect_stair_void_zones(
     return tuple(zones)
 
 
+def _exterior_wall_centrelines_m(
+    ext_pts: Sequence[Sequence[float]],
+    drawings: Sequence[Any],
+    trace: Mapping[str, Any],
+    to_m: Any,
+    m_per_pt: float,
+) -> list[tuple[Any, Any, float, str]]:
+    """One ``(start_m, end_m, thickness_m, thickness_authority)`` per traced edge ``i -> i+1``.
+
+    The traced outer face is preserved; centrelines sit half a thickness inside it.
+    """
+    pts = [(float(p[0]), float(p[1])) for p in ext_pts]
+    n_edges = len(pts) - 1
+    default_m = _DEFAULT_EXTERNAL_THICKNESS_MM / 1000.0
+    fallback = [(to_m(*pts[i]), to_m(*pts[i + 1]), default_m, THICKNESS_PROVISIONAL_DEFAULT) for i in range(max(0, n_edges))]
+    ring = pts[:-1] if len(pts) > 1 and math.dist(pts[0], pts[-1]) <= 1e-6 else list(pts)
+    if n_edges < 2 or len(ring) < 3 or abs(signed_ring_area(ring)) <= 1e-9 or m_per_pt <= 0:
+        return fallback
+    band_rects = []
+    for pid in trace.get("external_wall_native_source_paths") or ():
+        if type(pid) is int and 0 <= pid < len(drawings):
+            r = dark_fill_rect(drawings[pid])
+            if r is not None:
+                band_rects.append(r)
+    orientation = signed_ring_area(ring)
+    min_len_pt = _MIN_WALL_LENGTH_M / m_per_pt
+    thick_pt: list[float | None] = []
+    authority: list[str] = []
+    for i in range(len(ring)):
+        a, b = ring[i], ring[(i + 1) % len(ring)]
+        t_pt = None
+        if math.dist(a, b) >= min_len_pt:
+            normal = inward_normal(a, b, orientation)
+            if normal is not None:
+                t_pt = authenticated_edge_thickness_pt(a, b, normal, band_rects)
+        if t_pt is not None and not (_MIN_WALL_THICKNESS_M <= t_pt * m_per_pt <= _MAX_WALL_THICKNESS_M):
+            t_pt = None
+        thick_pt.append(t_pt)
+        authority.append(THICKNESS_SOURCE_WALL_BAND if t_pt is not None else THICKNESS_PROVISIONAL_DEFAULT)
+    for i, (t_pt, auth) in enumerate(inherit_aperture_span_thickness(ring, list(thick_pt), min_len_pt)):
+        if t_pt is not None and auth is not None:
+            thick_pt[i] = t_pt
+            authority[i] = auth
+    default_pt = default_m / m_per_pt
+    # Sub-wall jogs carry the thickness of the nearest preceding full edge.
+    resolved = [t if t is not None else default_pt for t in thick_pt]
+    for i in range(len(ring)):
+        if math.dist(ring[i], ring[(i + 1) % len(ring)]) < min_len_pt:
+            for k in range(1, len(ring)):
+                j = (i - k) % len(ring)
+                if math.dist(ring[j], ring[(j + 1) % len(ring)]) >= min_len_pt:
+                    resolved[i] = resolved[j]
+                    break
+    edges = inward_offset_ring_edges(ring, [0.5 * t for t in resolved])
+    out: list[tuple[Any, Any, float, str]] = []
+    for i in range(n_edges):
+        e = edges[i] if i < len(edges) else None
+        if e is None:
+            out.append((None, None, default_m, THICKNESS_PROVISIONAL_DEFAULT))
+            continue
+        out.append((to_m(*e[0]), to_m(*e[1]), round(resolved[i] * m_per_pt, 4), authority[i]))
+    return out
+
+
 def bridge_opening_wall_gaps(
     walls: Sequence[SourceWallSegment],
     openings: Sequence[SourceOpeningCandidate],
@@ -2472,6 +2559,9 @@ def bridge_opening_wall_gaps(
                     native_path_ids=tuple(sorted(set(w_left.native_path_ids) | set(w_right.native_path_ids))),
                     layer_name=w_left.layer_name or w_right.layer_name,
                     height_m=w_left.height_m if w_left.height_m is not None else w_right.height_m,
+                    thickness_authority=merged_thickness_authority(
+                        (w_left.thickness_authority, w_right.thickness_authority)
+                    ),
                     height_authority=(
                         w_left.height_authority
                         if w_left.height_authority != "unknown_height"
@@ -2505,6 +2595,7 @@ def bridge_opening_wall_gaps(
                         layer_name=w_left.layer_name,
                         height_m=w_left.height_m,
                         height_authority=w_left.height_authority,
+                        thickness_authority=w_left.thickness_authority,
                     )
                     continue
         if right_stubs and not left_stubs:
@@ -2528,6 +2619,7 @@ def bridge_opening_wall_gaps(
                         layer_name=w_right.layer_name,
                         height_m=w_right.height_m,
                         height_authority=w_right.height_authority,
+                        thickness_authority=w_right.thickness_authority,
                     )
                     continue
 
@@ -2765,6 +2857,7 @@ def _extract_source_plan_geometry_with_doc(
                         layer_name=w.layer_name,
                         height_m=vertical.wall_height_m,
                         height_authority=vertical.wall_height_authority,
+                        thickness_authority=w.thickness_authority,
                     )
                     for w in consolidated_raster
                 )
@@ -2914,6 +3007,7 @@ def _extract_source_plan_geometry_with_doc(
                         layer_name=w.layer_name,
                         height_m=vertical.wall_height_m,
                         height_authority=vertical.wall_height_authority,
+                        thickness_authority=w.thickness_authority,
                     )
                     for w in consolidated_stroke
                 )
@@ -2960,10 +3054,13 @@ def _extract_source_plan_geometry_with_doc(
     raw_walls: list[SourceWallSegment] = []
 
     # 3a. Exterior wall perimeter from traced closed outer wall loop.
-    for i in range(len(ext_pts) - 1):
-        p0 = _to_m(float(ext_pts[i][0]), float(ext_pts[i][1]))
-        p1 = _to_m(float(ext_pts[i + 1][0]), float(ext_pts[i + 1][1]))
-        if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) < _MIN_WALL_LENGTH_M:
+    #     The trace is the OUTER face: keep it fixed and place each centreline
+    #     inward by half the wall thickness (source band when authenticated,
+    #     otherwise a provisional VR-only default).
+    for i, (p0, p1, thick_m, thick_authority) in enumerate(
+        _exterior_wall_centrelines_m(ext_pts, drawings, trace, _to_m, m_per_pt)
+    ):
+        if p0 is None or math.hypot(p1[0] - p0[0], p1[1] - p0[1]) < _MIN_WALL_LENGTH_M:
             continue
         raw_walls.append(
             SourceWallSegment(
@@ -2971,7 +3068,8 @@ def _extract_source_plan_geometry_with_doc(
                 role="exterior",
                 start_m=p0,
                 end_m=p1,
-                thickness_m=_DEFAULT_EXTERNAL_THICKNESS_MM / 1000.0,
+                thickness_m=thick_m,
+                thickness_authority=thick_authority,
             )
         )
 
@@ -3242,6 +3340,7 @@ def _extract_source_plan_geometry_with_doc(
                 layer_name=w.layer_name,
                 height_m=vertical.wall_height_m,
                 height_authority=vertical.wall_height_authority,
+                thickness_authority=w.thickness_authority,
             )
             for w in bridged_walls
         )
