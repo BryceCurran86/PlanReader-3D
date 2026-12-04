@@ -5628,6 +5628,71 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
     return canonical_ceiling, qty
 
 
+def resolve_registered_ceiling_for_room(*, room, area_record, source):
+    """Select a unique exact-source RCP correspondence, never a job or label.
+
+    The registry is a producer receipt inventory, not a geometry generator.
+    No candidate/material-only result is upgraded by this consumer.
+    """
+    from pb_cross_view_room_area_authority import get_authenticated_room_area_record
+    from shapely.geometry import Polygon, box
+    from pb_cross_view_ceiling_quantity_authority import _ceiling_id
+
+    ev = area_record.area_evidence
+    if (get_authenticated_room_area_record(room.snapshot_id, ev.evidence_id) is not area_record
+            or area_record.physical_room_id != room.physical_room_id
+            or area_record.source_room_face_record_id != room.source_room_face_record_id
+            or not room.geometry_complete or not room.viewport_id):
+        return None
+    store = getattr(source, "_store", None) or getattr(getattr(source, "_producer", None), "_store", None)
+    payload = getattr(store, "source_bytes_by_revision", {}).get(room.revision_id)
+    if type(payload) is not bytes or hashlib.sha256(payload).hexdigest() != room.source_sha256:
+        return None
+    matches = {}
+    for (snapshot, _), receipt in tuple(_REGISTERED_CEILING_CORRESPONDENCES_BY_SNAPSHOT.items()):
+        if (snapshot != room.snapshot_id
+                or type(receipt) is not SourceCrossViewCeilingCorrespondenceRecord
+                or receipt.physical_room_id != room.physical_room_id):
+            continue
+        matches[id(receipt)] = receipt
+    if len(matches) != 1:
+        return None
+    receipt = next(iter(matches.values()))
+    if (get_authenticated_ceiling_correspondence(room.snapshot_id, receipt.record_id) is not receipt
+            or receipt.status is not EvidenceResolutionStatus.CORROBORATED
+            or receipt.commercial_projection_allowed is not True
+            or receipt.takeoff_eligible is not True or receipt.authority_blockers
+            or receipt.document_id != room.document_id
+            or receipt.revision_id != room.revision_id
+            or receipt.source_sha256 != room.source_sha256
+            or receipt.snapshot_id != room.snapshot_id
+            or receipt.canonical_room_id != room.canonical_room_id
+            or receipt.source_room_face_record_id != room.source_room_face_record_id
+            or receipt.canonical_ceiling_id != _ceiling_id(room)
+            or receipt.target_page_id != str(room.page_id)
+            or not receipt.support_page_id or not receipt.support_viewport_id
+            or not receipt.definition_record_id or not receipt.occurrence_record_id
+            or not receipt.occurrence_evidence_id):
+        return None
+    if not Polygon(room.polygon_pdf_pts).equals(box(*receipt.target_box_pdf_pts)):
+        return None
+    return receipt
+
+
+def compose_registered_ceiling_surface_and_quantity(*, correspondence, room, area_record, source):
+    """General consumer of independent RCP proof, with exact area lineage."""
+    if resolve_registered_ceiling_for_room(room=room, area_record=area_record,
+                                          source=source) is not correspondence:
+        raise ValueError("unique authenticated RCP correspondence required")
+    return _compose_authenticated_maryborough_ceiling_surface_and_quantity(
+        correspondence=correspondence, room=room,
+        room_area_qty_id=area_record.area_evidence.evidence_id,
+        area_evidence=area_record.area_evidence,
+        expected_finish_code=correspondence.finish_code,
+        expected_support_pages=(correspondence.support_page_id,),
+    )
+
+
 def compose_authenticated_maryborough_office_ceiling_surface_and_quantity(
     *,
     correspondence: SourceCrossViewCeilingCorrespondenceRecord,
