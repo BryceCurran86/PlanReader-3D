@@ -6,7 +6,7 @@ import {ceilingFeatureVertices,validCeilingFeatures,featureLedSegments,ceilingPr
 import {
   activeStart, aimOpening, buildGuide, MAX_DRAFT_WALLS, nearWall,
   openingFits, planLength, projectOnWall, snappedPoint, snapDraftWallPoint, validWallLength,
-  draftShape, validCeiling, validEditedWall, followDraftCeilingEdges, rotateDraftWallTo,
+  draftShape, validCeiling, validEditedWall, followCeilingOutline, rotateDraftWallTo,
 } from "./buildPlacement.ts";
 import type { BuildAction, BuildHit, BuildSizes, BuildState, CeilingDraft, PlanPoint, PlacedWall, WallSnapOptions, WallVisual } from "./buildPlacement.ts";
 import type { WallAdditionOpening } from "./wallAdditionProtocol.ts";
@@ -449,7 +449,7 @@ function validDraftWallGesture(
   if (!state) return false;
   const joined = connectedWallEdit(state.walls, previous, wall, true);
   return joined !== null && joined.every(validEditedWall) &&
-    followDraftCeilingEdges(state.ceilings, previous, wall) !== null;
+    followCeilingOutline(state.ceilings, state.walls, joined,true) !== null;
 }
 
 const CONNECTED_GESTURE_BLOCKED =
