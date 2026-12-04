@@ -41,12 +41,37 @@ class RectangularDetourCollapseReceipt:
         }
 
 
-# A closed ring may repeat its first vertex at the end; anything farther apart is a real edge.
+# Consecutive vertices this close are float noise (a repeated closing vertex, or a sub-millipoint step in native
+# ink); anything farther apart is a real edge.
 _CLOSING_DUPLICATE_PT = 1e-3
 
 
 def _dist(a: Point, b: Point) -> float:
     return math.hypot(b[0] - a[0], b[1] - a[1])
+
+
+def _drop_near_duplicate_vertices(pts: Sequence[Point]) -> list[Point]:
+    """Merge every cyclic run of consecutive near-duplicate vertices into one vertex.
+
+    The kept vertex is the lexicographically smallest of its run, so the result does not depend on which vertex
+    the caller's ring starts at or on its direction. Dropping only a duplicate that straddles the ring start (the
+    old rule) removed a real sub-millipoint ink step for some starts and kept it for others.
+    """
+    n = len(pts)
+    if n < 2:
+        return list(pts)
+    starts = [i for i in range(n) if _dist(pts[i - 1], pts[i]) > _CLOSING_DUPLICATE_PT]
+    if not starts:
+        return [min(pts)]
+    out: list[Point] = []
+    for start in starts:
+        run = [pts[start]]
+        j = (start + 1) % n
+        while j != start and _dist(pts[j - 1], pts[j]) <= _CLOSING_DUPLICATE_PT:
+            run.append(pts[j])
+            j = (j + 1) % n
+        out.append(min(run))
+    return out
 
 
 def _axis_aligned(a: Point, b: Point, tol: float) -> bool:
@@ -318,11 +343,10 @@ def collapse_unsupported_rectangular_detours(
     Does not invent walls; does not authorize measurement.
     """
     pts = [(float(x), float(y)) for x, y in vertices]
-    # Only a repeated closing vertex (float noise) is dropped. A genuine short
-    # face within the snap of the ring start used to be dropped too, so the
+    # Only float-noise duplicates (a repeated closing vertex, a sub-millipoint ink step) are merged, wherever they
+    # sit in the ring. A genuine short face within the snap of the ring start used to be dropped too, so the
     # result depended on which vertex the caller's ring started at.
-    if len(pts) > 1 and _dist(pts[0], pts[-1]) <= _CLOSING_DUPLICATE_PT:
-        pts = pts[:-1]
+    pts = _drop_near_duplicate_vertices(pts)
     original = len(pts)
     if original < 4:
         return RectangularDetourCollapseReceipt(
@@ -366,6 +390,13 @@ def collapse_unsupported_rectangular_detours(
             d = pts[(i + 3) % n]
             stub_len = _dist(b, c)
             if stub_len <= 0.0 or stub_len >= max_tip_excursion_pt:
+                continue
+            # B-C lying on the same straight run as A-B or C-D is a split piece of that face, not a stub between
+            # two faces. Reading it as a stub made the result depend on the ring's direction: one traversal saw the
+            # split and cut a corner, the reverse traversal did not.
+            if _collinear_through(a, b, c, tol=alignment_tolerance_pt) or _collinear_through(
+                b, c, d, tol=alignment_tolerance_pt
+            ):
                 continue
             corner = _orthogonal_corner(a, b, c, d, snap_pt=snap_tolerance_pt)
             if corner is None:
