@@ -44,6 +44,7 @@ type BrowseAction = { kind: "toggle" } | { kind: "groups" } | { kind: "category"
 export type CabinetPage="home"|"dimensions"|"movement"|"fronts"|"finishes";
 export type MenuAction =
   | {area:"object-grip";mode:ObjectGripMode}
+  | {area:"ceiling-feature";action:"bulkhead"|"recess"|"led"|"finish"|"remove";finish?:"plaster"|"timber"|"dark"|"white"}
   | {area:"draft-grip";mode:DraftGripMode|"flatten"}
   | {area:"skylight";action:"install-fixed"|"install-operable"|"toggle"|"remove"|"adjust";field?:"xM"|"zM"|"widthM"|"depthM";delta?:number}
   | {area:"cabinet-page";page:CabinetPage}
@@ -101,7 +102,7 @@ export type QuestMenuState = {
   fenceTools?:boolean;fence?:FenceSettings;hasSite?:boolean;
   simpleHome?:boolean;outdoor?:boolean;quality?:"performance"|"balanced"|"high";finishContext?:FinishContext|null;finishGroup?:CatalogueGroup|null;finishPage?:number;activeFinishId?:string;hoverContext?:boolean;slabMm?:number;slabTools?:boolean;selectedSlab?:IndependentSlab;canAddSlab?:boolean;
   rotationPivot?:WallRotationPivot; connectedRotation?:boolean; angleTools?:boolean; feedback?:string;
-  selectedWall: PlacedWall | null; selectedCeiling?:CeilingDraft|null; gripMode?:DraftGripMode; objectGripModes?:ObjectGripMode[];objectGripMode?:ObjectGripMode;objectTitle?:string; gridM: 0.05 | 0.1 | 0.25;
+  selectedWall: PlacedWall | null; selectedCeiling?:CeilingDraft|null; gripMode?:DraftGripMode; objectGripModes?:ObjectGripMode[];objectGripMode?:ObjectGripMode;objectTitle?:string;selectedFeature?:{led:boolean;finish?:string}; gridM: 0.05 | 0.1 | 0.25;
   axis: WallAxis; nudgeM: 0.05 | 0.1 | 0.25;
   pinned: boolean; help: boolean; deleteArmed: boolean;
   compact?: boolean; openingTools?: boolean; openingIndex?: number;
@@ -341,7 +342,8 @@ export function buildMenuLayout(
     if(quest.objectGripModes?.length&&!build.tool&&!item){
       const labels:Record<ObjectGripMode,string>={all:"All grips",move:"Move",resize:"Stretch / resize",rotate:"Rotate",vertical:"Height / thickness"};
       quest.objectGripModes.forEach((mode,i)=>add(labels[mode],24+(i%2)*460,88+Math.floor(i/2)*86,440,76,{area:"object-grip",mode},{active:quest.objectGripMode===mode}));
-      const y=100+Math.ceil(quest.objectGripModes.length/2)*86;
+      let y=100+Math.ceil(quest.objectGripModes.length/2)*86;
+      if(quest.selectedFeature){const f=quest.selectedFeature;add(f.led?"LED strip: ON":"LED strip: OFF",24,y,440,68,{area:"ceiling-feature",action:"led"},{active:f.led});add("Remove feature",484,y,440,68,{area:"ceiling-feature",action:"remove"});y+=78;(["plaster","timber","dark","white"] as const).forEach((finish,i)=>add(finish,24+(i%2)*460,y+Math.floor(i/2)*74,440,66,{area:"ceiling-feature",action:"finish",finish},{active:(f.finish??"plaster")===finish}));y+=148;}
       add("Home",24,y,440,68,questAction("home"));add("Close",484,y,440,68,questAction("hide-tools"));
       return {buttons,title:quest.objectTitle??"OBJECT WORKBENCH",width:936,height:y+110,note:"Choose an operation, then drag. Right grip: materials and detailed controls."};
     }
@@ -364,6 +366,8 @@ export function buildMenuLayout(
       {label:"Raise one side / rake",action:{area:"draft-grip",mode:"rake"},disabled:quest.selectedCeiling?.profile?.kind==="vaulted"},
       {label:"Flatten ceiling",action:{area:"draft-grip",mode:"flatten"},disabled:!quest.selectedCeiling?.profile},
       {label:"Whole ceiling height",action:{area:"draft-grip",mode:"height"}},
+      {label:"Add dropped bulkhead",action:{area:"ceiling-feature",action:"bulkhead"},disabled:(quest.selectedCeiling?.features?.length??0)>=8},
+      {label:"Add raised feature",action:{area:"ceiling-feature",action:"recess"},disabled:(quest.selectedCeiling?.features?.length??0)>=8},
       {label:"More tools",action:questAction("more-tools")},
     ]:[
       {label:"Build / edit",action:questAction("more-tools")},
