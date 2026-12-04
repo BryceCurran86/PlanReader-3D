@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 import type {OpeningStyle} from "./itemCatalogue.ts";
 import {applyFixtureFabric} from "./fixtureFabric.ts";
 /** Continuous draped fabric, not intersecting rectangular boards. Bounds and
@@ -28,10 +29,15 @@ export function createWindowTreatment(spec:OpeningStyle,width:number,height:numb
  function box(x:number,y:number,z:number,sx:number,sy:number,sz:number,material=finish,name="Window treatment detail"){
   const mesh=new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz),material);mesh.position.set(x,y,z);mesh.name=name;mesh.receiveShadow=true;group.add(mesh);return mesh;
  }
- box(0,h+.01,depth,w+.05,.025,.035,rail,"Head rail");
+ const head=box(0,h+.01,depth,w+.05,.025,.035,rail,"Head rail");
+ const railParts:THREE.BufferGeometry[]=[head.geometry.clone()];
+ const railNames:string[]=["Head rail"];
+ function railDetail(x:number,y:number,z:number,sx:number,sy:number,sz:number,name:string){
+  railParts.push(new THREE.BoxGeometry(sx,sy,sz).translate(x,y-h-.01,z-depth));railNames.push(name);
+ }
  for(const sign of [-1,1]){
-  box(sign*(w/2-.025),h+.01,depth-.038,.034,.04,.07,rail,"Wall mounting bracket");
-  box(sign*(w/2+.018),h+.01,depth,.012,.028,.04,rail,"Head rail end cap");
+  railDetail(sign*(w/2-.025),h+.01,depth-.038,.034,.04,.07,"Wall mounting bracket");
+  railDetail(sign*(w/2+.018),h+.01,depth,.012,.028,.04,"Head rail end cap");
  }
  if(spec.style==="curtain"||spec.style==="sheer"){
   finish.roughness=.96;finish.side=THREE.DoubleSide;
@@ -41,8 +47,9 @@ export function createWindowTreatment(spec:OpeningStyle,width:number,height:numb
    const panelWidth=w*.495;
    const mesh=new THREE.Mesh(drapedCurtainGeometry(panelWidth,h,.036,Math.max(4,Math.round(panelWidth/.09))),finish);
    mesh.position.set(sign*w*.25,0,depth);mesh.name="Pleated fabric panel";mesh.receiveShadow=true;group.add(mesh);
-   const hem=new THREE.Mesh(drapedCurtainGeometry(panelWidth,.025,.035,Math.max(4,Math.round(panelWidth/.09))),finish);
-   hem.position.copy(mesh.position);hem.name="Weighted fabric hem";group.add(hem);
+   const hem=drapedCurtainGeometry(panelWidth,.025,.037,Math.max(4,Math.round(panelWidth/.09)));
+   const fabric=mergeGeometries([mesh.geometry,hem],false);hem.dispose();
+   if(fabric){mesh.geometry.dispose();mesh.geometry=fabric;mesh.userData.detailParts=["Weighted fabric hem"];}
   }
   // Same material ownership and adaptive bump relief as upholstery.
   applyFixtureFabric(group,[finish]);
@@ -52,7 +59,7 @@ export function createWindowTreatment(spec:OpeningStyle,width:number,height:numb
   const roll=new THREE.Mesh(new THREE.CylinderGeometry(.025,.025,w,16),rail);
   roll.rotation.z=Math.PI/2;roll.position.set(0,h,depth);roll.name="Roller tube";group.add(roll);
   box(0,h*.16,depth,w,.018,.018,rail,"Bottom weight");
-  box(w/2-.012,h*.67,depth+.022,.009,h*.50,.009,rail,"Blind operating wand");
+  railDetail(w/2-.012,h*.67,depth+.022,.009,h*.50,.009,"Blind operating wand");
  }else{
   const vertical=spec.style==="vertical";
   const count=vertical?Math.max(4,Math.min(80,Math.ceil(w/.095))):spec.style==="roman"?6:spec.style==="shutter"?10:Math.max(8,Math.min(80,Math.ceil(h/.055)));
@@ -64,8 +71,10 @@ export function createWindowTreatment(spec:OpeningStyle,width:number,height:numb
   }
   mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();mesh.name=vertical?"Vertical blind vanes":"Horizontal blind slats";mesh.receiveShadow=true;group.add(mesh);
   if(!vertical)box(0,.01,depth,w,.02,.025,rail,"Bottom rail");
-  if(spec.style!=="shutter")box(w/2-.015,h*.67,depth+.024,.009,h*.50,.009,rail,"Blind operating wand");
-  else for(const sign of [-1,1])box(sign*(w/2-.018),h/2,depth,.036,h,.04,rail,"Shutter side stile");
+  if(spec.style!=="shutter")railDetail(w/2-.015,h*.67,depth+.024,.009,h*.50,.009,"Blind operating wand");
+  else for(const sign of [-1,1])railDetail(sign*(w/2-.018),h/2,depth,.036,h,.04,"Shutter side stile");
  }
+ const railGeometry=mergeGeometries(railParts,false);railParts.forEach(g=>g.dispose());
+ if(railGeometry){head.geometry.dispose();head.geometry=railGeometry;head.userData.detailParts=railNames;}
  return group;
 }
