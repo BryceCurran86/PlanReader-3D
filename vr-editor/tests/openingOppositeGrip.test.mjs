@@ -25,3 +25,25 @@ test("opposite jamb rejects overlap, outside host and collapsed width",()=>{
   assert.equal(result.target,target);
  }
 });
+
+test("lower window grip changes height and sill atomically while keeping head fixed",()=>{
+ const tag=objectTags(target).find(t=>t.axis==="HEIGHT"&&t.opposite);
+ assert.ok(tag);
+ for(const amount of [.2,-.2]){
+  const result=objectPreview({target,tag},tag.direction.clone().multiplyScalar(amount));
+  assert.equal(result.valid,true);
+  const next=result.target.wall.openings[0];
+  assert.ok(Math.abs(next.heightM+next.sillHeightM-1.8)<1e-9);
+  assert.ok(Math.abs(next.heightM-1-amount)<1e-9);
+  assert.equal(result.target.wall.openings[1],wall.openings[1]);
+ }
+ for(const amount of [1,-1]){
+  const result=objectPreview({target,tag},tag.direction.clone().multiplyScalar(amount));
+  assert.equal(result.valid,false);assert.equal(result.target,target);
+ }
+ assert.equal(opening.heightM,1);assert.equal(opening.sillHeightM,.8);
+ const door={...opening,openingKind:"door",sillHeightM:0,heightM:2.04};
+ const doorTarget={...target,wall:{...wall,openings:[door]}};
+ assert.ok(!objectTags(doorTarget).some(t=>t.axis==="HEIGHT"&&t.opposite));
+ assert.equal(objectPreview({target:doorTarget,tag},tag.direction.clone().multiplyScalar(.1)).valid,false);
+});

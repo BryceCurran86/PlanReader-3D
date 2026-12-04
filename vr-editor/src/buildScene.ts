@@ -246,8 +246,15 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
 }
 
 const PLAN = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-type Aim = { hit: BuildHit | null; marker?: PlanPoint; line?: THREE.Vector3[]; valid?: boolean; hint: string };
+type Aim = { hit: BuildHit | null; dimensionPosition?: THREE.Vector3; marker?: PlanPoint; line?: THREE.Vector3[]; valid?: boolean; hint: string };
 
+function ceilingEditOutline(c:CeilingDraft){
+ const line=c.polygon?.map(p=>new THREE.Vector3(p[0],c.heightM,p[1]))??rectangle(c.start,c.end,c.heightM);
+ return [...line,line[0]];
+}
+function editDimensionPosition(line:THREE.Vector3[]){
+ return new THREE.Box3().setFromPoints(line).getCenter(new THREE.Vector3()).add(new THREE.Vector3(0,.25,0));
+}
 function rectangle(start: PlanPoint, end: PlanPoint, height: number) {
   const [left, right] = [Math.min(start[0], end[0]), Math.max(start[0], end[0])];
   const [front, back] = [Math.min(start[1], end[1]), Math.max(start[1], end[1])];
@@ -404,9 +411,8 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
     const next={...gesture.previous,heightM};
     const valid=heightM>=.1&&heightM<=20&&(gesture.kind==="wall"?validEditedWall({...gesture.previous,heightM}):validCeiling(next.start,next.end));
     const action:BuildAction=gesture.kind==="wall"?{kind:"adjust",previous:gesture.previous,wall:{...gesture.previous,heightM}}:{kind:"adjust-ceiling",previous:gesture.previous,ceiling:{...gesture.previous,heightM}};
-    const line=gesture.kind==="wall"?[new THREE.Vector3(next.start[0],heightM,next.start[1]),new THREE.Vector3(next.end[0],heightM,next.end[1])]:rectangle(next.start,next.end,heightM);
-    if(gesture.kind==="ceiling")line.push(line[0]);
-    return {action:valid?action:null,aim:{hit:null,valid,line,hint:valid?"Height · "+Math.round(heightM*1000)+" mm":"Height or hosted opening is invalid."} as Aim};
+    const line=gesture.kind==="wall"?[new THREE.Vector3(next.start[0],heightM,next.start[1]),new THREE.Vector3(next.end[0],heightM,next.end[1])]:ceilingEditOutline(next);
+    return {action:valid?action:null,aim:{hit:null,valid,line,dimensionPosition:editDimensionPosition(line),hint:valid?"Height · "+Math.round(heightM*1000)+" mm":"Height or hosted opening is invalid."} as Aim};
   }
   const handleHit=gesture.handleY===undefined?null:ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-gesture.handleY),new THREE.Vector3());
   if(gesture.handleAxis==="rotate"&&"previous" in gesture&&gesture.kind==="wall"){
@@ -427,7 +433,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
     const line=[new THREE.Vector3(wall.start[0],wall.heightM,wall.start[1]),
       new THREE.Vector3(wall.end[0],wall.heightM,wall.end[1])];
     const hint=valid?"Rotation · "+angle+"°":connected?CONNECTED_GESTURE_BLOCKED:"Rotation is invalid.";
-    return {action:valid?action:null,aim:{hit:null,valid,line,hint} as Aim};
+    return {action:valid?action:null,aim:{hit:null,valid,line,dimensionPosition:editDimensionPosition(line),hint} as Aim};
   }
   // With Quest controllers, manipulation should follow the hand in X/Z, not
   // require aiming at an imaginary ground plane throughout the drag.
@@ -499,8 +505,7 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
     const shape = draftShape(previous, mode, from, mode === "stretch" ? target : to, anchor);
     if (!shape) return null;
     valid = validCeiling(shape.start, shape.end);
-    line = rectangle(shape.start, shape.end, shape.heightM);
-    line.push(line[0]);
+    line = ceilingEditOutline(shape);
     action = { kind: "adjust-ceiling", previous, ceiling: shape };
   }
   const hint = !valid ? connected&&"previous" in gesture&&gesture.kind==="wall" ? CONNECTED_GESTURE_BLOCKED : "Size is invalid or an opening would no longer fit."
@@ -511,8 +516,11 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
       (aligned?.kind === "corner" ? " · corner snap" :
        aligned?.kind === "verified" ? " · verified source guide (draft only)" :
        aligned?.kind === "straight" ? " · straight" : "")
+    : action.kind==="adjust" ? "Wall · "+Math.round(planLength(action.wall.start,action.wall.end)*1000)+" × "+Math.round(action.wall.heightM*1000)+" mm"
+    : action.kind==="adjust-ceiling" ? "Ceiling · "+Math.round(Math.abs(action.ceiling.end[0]-action.ceiling.start[0])*1000)+" × "+Math.round(Math.abs(action.ceiling.end[1]-action.ceiling.start[1])*1000)+" mm"
     : "Release to apply to the draft.";
   const aim: Aim = { hit: null, valid, line, hint,
+    ...("previous" in gesture?{dimensionPosition:editDimensionPosition(line)}:{}),
     marker: gesture.mode === "wall" && !("previous" in gesture) ? to : undefined };
   return { action: valid ? action : null, aim };
 }
@@ -694,7 +702,7 @@ export function createBuildOverlay(scene: THREE.Scene) {
   dimensionSprite.visible = false;
   scene.add(dimensionSprite);
   let lastDimension = "";
-  const positions = new THREE.Float32BufferAttribute(new Float32Array(15), 3);
+  const positions = new THREE.Float32BufferAttribute(new Float32Array(26*3), 3);
   const geometry = new THREE.BufferGeometry().setAttribute("position", positions);
   const outline = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: 0x71f7dc }));
   outline.frustumCulled = false;
@@ -873,11 +881,13 @@ export function createBuildOverlay(scene: THREE.Scene) {
   }
   function showAim(aim: Aim | null, origin: PlanPoint | null) {
     const marker = aim?.marker ?? origin;
-    const text = marker && aim?.line && aim.valid !== false &&
-      /\\bmm\\b/.test(aim.hint) ? aim.hint : "";
+    const position=aim?.dimensionPosition;
+    const text = (position||marker) && aim?.line && aim.valid !== false &&
+      (/\bmm\b/.test(aim.hint)||aim.hint.includes("°")) ? aim.hint : "";
     dimensionSprite.visible = !!text;
-    if (text && marker) {
-      dimensionSprite.position.set(marker[0], 0.38, marker[1]);
+    if (text) {
+      if(position)dimensionSprite.position.copy(position);
+      else if(marker)dimensionSprite.position.set(marker[0], 0.38, marker[1]);
       if (text !== lastDimension && dimensionContext) {
         lastDimension = text;
         dimensionContext.clearRect(0, 0, 640, 96);
