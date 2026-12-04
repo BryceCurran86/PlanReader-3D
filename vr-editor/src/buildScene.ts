@@ -1,3 +1,4 @@
+import {outlineArea} from "./localOutline.ts";
 import * as THREE from "three";
 import {ceilingFeatureVertices,validCeilingFeatures,featureLedSegments,ceilingProfileOffset} from "./ceilingFeatures.ts";
 import {
@@ -671,6 +672,16 @@ export function aimBuild(state: BuildState, levelId: string | null, sizes: Build
       edit.from : edit.kind === "wall" ?
       edit.stretchStart ? previous.start : previous.end : undefined;
     return { hit: null, marker, hint: guide };
+  }
+  if(state.tool==="ceiling-polygon"){
+    const point=floor&&snappedPoint([floor.x,floor.z]);
+    const points=state.ceilingPoints?.levelId===levelId?state.ceilingPoints.points:[];
+    if(!point)return {hit:null,hint:guide};
+    const closing=points.length>=3&&planLength(point,points[0])<=.22;
+    const next=closing?points[0]:point;
+    const valid=closing?outlineArea(points)!==null:points.length<25&&!points.some(p=>planLength(p,next)<.05);
+    const line=[...points,next].map(p=>new THREE.Vector3(p[0],.045,p[1]));
+    return {hit:valid?{kind:"ceiling-polygon",levelId,point:next}:null,marker:next,line,valid,hint:closing?(valid?"Trigger to close ceiling outline":"Outline intersects itself · undo a corner"):guide};
   }
   if (state.tool === "wall" || state.tool === "ceiling") {
     const ceiling = state.tool === "ceiling";
