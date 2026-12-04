@@ -2,7 +2,8 @@ import {ShapeUtils,Vector2} from "three";
 import type {CeilingDraft,PlanPoint} from "./buildPlacement.ts";
 import {roomFloorContains} from "./roomFloorRegions.ts";
 export type CeilingFeature={id:string;u0:number;v0:number;u1:number;v1:number;offsetM:number;finish?:"plaster"|"timber"|"dark"|"white";led?:boolean};
-export type CeilingProfile={kind:"raked"|"vaulted";axis:"x"|"z";riseM:number};
+export type CeilingProfile={kind:"raked"|"vaulted";axis:"x"|"z";riseM:number;highSide?:"min"|"max"};
+export type CeilingEdge={axis:"x"|"z";side:"min"|"max"};
 type V=[number,number,number];
 const eps=1e-7;
 export function featureBounds(c:CeilingDraft,f:CeilingFeature){
@@ -20,7 +21,7 @@ function intersects(a:PlanPoint,b:PlanPoint,x0:number,z0:number,x1:number,z1:num
 }
 export function validCeilingFeatures(c:CeilingDraft):boolean{
  const profile=c.profile;
- if(profile!==undefined&&(!profile||!["raked","vaulted"].includes(profile.kind)||!["x","z"].includes(profile.axis)||!Number.isFinite(profile.riseM)||profile.riseM<.05||profile.riseM>5||c.heightM+profile.riseM>20))return false;
+ if(profile!==undefined&&(!profile||!["raked","vaulted"].includes(profile.kind)||!["x","z"].includes(profile.axis)||profile.highSide!==undefined&&(profile.kind!=="raked"||!["min","max"].includes(profile.highSide))||!Number.isFinite(profile.riseM)||profile.riseM<.05||profile.riseM>5||c.heightM+profile.riseM>20))return false;
  const fs=c.features;if(fs===undefined)return true;
  if(!Array.isArray(fs)||fs.length>8)return false;
  const ids=new Set<string>();
@@ -87,7 +88,22 @@ export function ceilingProfileOffset(c:CeilingDraft,x:number,z:number){
  const p=c.profile;if(!p)return 0;
  const axis=p.axis==="x"?0:1,a=Math.min(c.start[axis],c.end[axis]),b=Math.max(c.start[axis],c.end[axis]);
  const t=Math.max(0,Math.min(1,((axis===0?x:z)-a)/(b-a)));
- return p.riseM*(p.kind==="raked"?t:1-Math.abs(2*t-1));
+ return p.riseM*(p.kind==="raked"?(p.highSide==="min"?1-t:t):1-Math.abs(2*t-1));
+}
+/** Adjust only the chosen side of a flat/raked ceiling, fixing the opposite
+ * edge at its existing elevation. Switching slope axes requires flattening
+ * first; never silently distort a vaulted ceiling. */
+export function rakeCeilingEdge(c:CeilingDraft,edge:CeilingEdge,deltaM:number):CeilingDraft|null{
+ if(!Number.isFinite(deltaM)||!["x","z"].includes(edge.axis)||!["min","max"].includes(edge.side)||c.profile&&(c.profile.kind!=="raked"||c.profile.axis!==edge.axis))return null;
+ const high=c.profile?.highSide??"max",rise=c.profile?.riseM??0;
+ const current=c.heightM+(high===edge.side?rise:0),fixed=c.heightM+(high===edge.side?0:rise);
+ const changed=Math.round((current+deltaM)*1000)/1000;
+ if(changed<.1||changed>20)return null;
+ const heightM=Math.min(changed,fixed),riseM=Math.round(Math.abs(changed-fixed)*1000)/1000;
+ const profile:CeilingProfile|undefined=riseM<.05?undefined:{kind:"raked",axis:edge.axis,riseM,highSide:changed>=fixed?edge.side:edge.side==="min"?"max":"min"};
+ // Near-flat edits snap to the unchanged edge; the opposite side never drifts.
+ const next={...c,heightM:profile?heightM:fixed,profile};
+ return validCeilingFeatures(next)?next:null;
 }
 function clipProfile(poly:V[],axis:0|2,ridge:number,sign:number){
  const out:V[]=[];

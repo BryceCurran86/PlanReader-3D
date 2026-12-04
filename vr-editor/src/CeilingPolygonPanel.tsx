@@ -33,9 +33,10 @@ export function CeilingPolygonPanel({ceiling,blocked,onEdit,onFeatures,onProfile
  <button disabled={blocked||points.length<=3} type="button" onClick={()=>commit(points.filter((_,j)=>j!==i))}>Remove vertex</button>
  </form>
  <h4>Ceiling profile</h4>
- <form key={JSON.stringify(ceiling.profile??null)} onSubmit={e=>{e.preventDefault();if(blocked)return;const data=new FormData(e.currentTarget),kind=data.get("ceiling-profile");const profile=kind==="flat"?undefined:{kind:kind as CeilingProfile["kind"],axis:data.get("ceiling-axis") as CeilingProfile["axis"],riseM:Number(data.get("ceiling-rise"))/1000};if(!validCeilingFeatures({...ceiling,profile})){setMessage("Invalid ceiling profile or feature height.");return;}setMessage("");onProfile(profile);}}>
+ <form key={JSON.stringify(ceiling.profile??null)} onSubmit={e=>{e.preventDefault();if(blocked)return;const data=new FormData(e.currentTarget),kind=data.get("ceiling-profile");const profile=kind==="flat"?undefined:{kind:kind as CeilingProfile["kind"],axis:data.get("ceiling-axis") as CeilingProfile["axis"],riseM:Number(data.get("ceiling-rise"))/1000,...(kind==="raked"?{highSide:data.get("ceiling-high-side") as "min"|"max"}:{})};if(!validCeilingFeatures({...ceiling,profile})){setMessage("Invalid ceiling profile or feature height.");return;}setMessage("");onProfile(profile);}}>
   <label>Shape <select name="ceiling-profile" defaultValue={ceiling.profile?.kind??"flat"}><option value="flat">Flat</option><option value="raked">Raked / sloping</option><option value="vaulted">Vaulted / cathedral</option></select></label>
   <label>Rise axis <select name="ceiling-axis" defaultValue={ceiling.profile?.axis??"z"}><option value="x">X</option><option value="z">Z</option></select></label>
+  <label>High side (raked only) <select name="ceiling-high-side" defaultValue={ceiling.profile?.highSide??"max"}><option value="max">Maximum X/Z side</option><option value="min">Minimum X/Z side</option></select></label>
   <label>Rise (mm)<input name="ceiling-rise" type="number" min="50" max="5000" step="10" required defaultValue={Math.round((ceiling.profile?.riseM??.6)*1000)}/></label>
   <button type="submit" disabled={blocked}>Apply ceiling profile</button>
  </form>
