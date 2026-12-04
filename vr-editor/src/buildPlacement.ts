@@ -23,7 +23,8 @@ export type PlanPoint = [number, number];
 export type BuildSizes = { wallHeightM: number; widthM: number; heightM: number; ceilingHeightM?: number; windowWidthM?: number; windowHeightM?: number; windowSillM?: number; wallAssembly?:WallAssembly };
 export const STARTING_SIZES: BuildSizes = { wallHeightM: 2.4, widthM: 0.9, heightM: 2.1, ceilingHeightM: 2.4,
   windowWidthM: 1.2, windowHeightM: 1.05, windowSillM: 0.9 };
-export const MAX_DRAFT_WALLS = 25;
+export const MAX_DRAFT_WALLS = 500;
+export const MAX_POLYGON_VERTICES = 128;
 
 export type PlacedWall = WallAdditionSketch & { openings: WallAdditionOpening[]; assembly?:WallAssembly };
 export type WallVisual = WallAdditionSketch & { openings?: WallAdditionOpening[]; assembly?:WallAssembly };
