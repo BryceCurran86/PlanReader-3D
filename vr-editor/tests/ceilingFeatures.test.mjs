@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {ceilingFeatureVertices,ceilingFeatureReturnArea,validCeilingFeatures} from "../src/ceilingFeatures.ts";
+import {ceilingFeatureVertices,ceilingFeatureReturnArea,validCeilingFeatures,ceilingSurfaceArea,featureLedLength} from "../src/ceilingFeatures.ts";
 import {displayCeilingDraft} from "../src/buildScene.ts";
 import {EMPTY_BUILD,STARTING_SIZES,updateBuild} from "../src/buildPlacement.ts";
 import {draftAssembly,STUDY_PROFILE} from "../src/vrDraftAssembly.ts";
@@ -42,4 +42,31 @@ test("feature edit is undoable and changes lining/paint, not floor area",()=>{
  assert.equal(get(rows(after),"floor"),get(rows(before),"floor"));
  assert.ok(get(rows(after),"ceiling")>get(rows(before),"ceiling"));
  assert.ok(get(rows(after),"paint")>get(rows(before),"paint"));
+});
+
+test("raked and vaulted ceiling areas follow actual slope and preserve floor projection",()=>{
+ const raked={...c,profile:{kind:"raked",axis:"x",riseM:1}};
+ assert.ok(Math.abs(ceilingSurfaceArea(raked)-4*Math.hypot(4,1))<1e-6);
+ const vault={...c,profile:{kind:"vaulted",axis:"x",riseM:1}};
+ assert.ok(Math.abs(ceilingSurfaceArea(vault)-8*Math.hypot(2,1))<1e-6);
+ assert.ok(ceilingFeatureVertices(vault).some(v=>Math.abs(v[0]-2)<1e-6&&Math.abs(v[1]-3.7)<1e-6));
+ const state={...EMPTY_BUILD,ceilings:[c]},next=apply(state,{kind:"adjust-ceiling",previous:c,ceiling:vault});
+ assert.notEqual(next,state);assert.equal(apply(next,{kind:"undo"}).ceilings,state.ceilings);
+ const rows=draftAssembly(next,{...STUDY_PROFILE,floorM2:16});
+ assert.equal(rows.find(r=>r.id==="floor").quantity,16);
+ assert.ok(rows.find(r=>r.id==="ceiling").quantity>16/STUDY_PROFILE.sheetM2);
+});
+test("feature LED and separate finish geometry preserve ownership and price length",()=>{
+ const feature={...f,led:true,finish:"dark"},draft={...c,features:[feature]};
+ assert.equal(featureLedLength(draft),8);
+ const ranges=[],vertices=ceilingFeatureVertices(draft,ranges);
+ assert.equal(ranges.length,1);assert.equal(ranges[0].feature.id,feature.id);
+ assert.equal(ranges[0].start+ranges[0].count,vertices.length);
+ const mesh=displayCeilingDraft(draft);
+ assert.equal(mesh.material.length,2);
+ assert.equal(mesh.children.filter(o=>o.name==="Ceiling feature LED").length,4);
+ mesh.traverse(o=>{if(o.isMesh){o.geometry.dispose();for(const m of Array.isArray(o.material)?o.material:[o.material])m.dispose();}});
+ const rows=draftAssembly({...EMPTY_BUILD,ceilings:[draft]},STUDY_PROFILE);
+ assert.equal(rows.find(r=>r.id==="ceiling-feature-led").quantity,8);
+ assert.equal(validCeilingFeatures({...c,features:[{...feature,finish:"bad"}]}),false);
 });
