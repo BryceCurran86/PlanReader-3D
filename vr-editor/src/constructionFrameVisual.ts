@@ -154,15 +154,15 @@ function skylightTrimMembers(shell:DraftShell,roof:boolean):Member[]{
  }
  return out;
 }
-export function nominalCutCeilingFraming(vertices:Point[],fixtures:NonNullable<DraftShell["skylights"]>["fixtures"],id:string){
+export function nominalCutCeilingFraming(vertices:Point[],fixtures:NonNullable<DraftShell["skylights"]>["fixtures"],ceiling:CeilingDraft){
  if(!vertices.length)return null;
  const xs=vertices.map(v=>v[0]),zs=vertices.map(v=>v[2]);
  const direction:[number,number]=Math.max(...xs)-Math.min(...xs)<=Math.max(...zs)-Math.min(...zs)?[1,0]:[0,1];
- const trim=fixtures.filter(f=>f.ceilingId===id).flatMap(f=>Array.from({length:4},(_,i)=>{
+ const trim=fixtures.filter(f=>f.ceilingId===ceiling.proposalId).flatMap(f=>Array.from({length:4},(_,i)=>{
   const q=f.shaft.slice(i*6,i*6+6),a=q[0],b=q[1];
   return {a:[a[0],a[1]+.07,a[2]] as Point,b:[b[0],b[1]+.07,b[2]] as Point,width:.045,depth:.14};
  }));
- return memberMesh([...clippedSurfaceMembers(vertices,direction,.6,.07),...trim],0xc99c65,"ceiling-frame");
+ return memberMesh([...(ceiling.profile||ceiling.features?.length?featureCeilingMembers(ceiling,vertices):clippedSurfaceMembers(vertices,direction,.6,.07)),...trim],0xc99c65,"ceiling-frame");
 }
 export function nominalShellFraming(shell:DraftShell){
  const group=new THREE.Group(),ceiling=shell.surfaces.find(s=>s.kind==="ceiling"),roof=shell.surfaces.find(s=>s.kind==="roof");
