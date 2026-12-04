@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import {createArchitecturalGlass} from "./architecturalGlazing.ts";
+import type {ArchitecturalGlazing} from "./architecturalGlazing.ts";
 import {createWindowTreatment} from "./windowTreatmentGeometry.ts";
 import type { DesignAssembly, OpeningStyle } from "./itemCatalogue.ts";
 
@@ -11,10 +12,10 @@ export function markOpeningPanel(group:THREE.Group,start:number,pivot:THREE.Vect
 export function toggleOpeningPanel(object:THREE.Object3D){
  for(let p:THREE.Object3D|null=object;p;p=p.parent){const m=p.userData.openingMotion as OpeningMotion|undefined;if(!m)continue;const open=!m.open;const linked=(p.userData.linkedOpeningPanels as THREE.Group[]|undefined)??[p];for(const node of linked){const motion=node.userData.openingMotion as OpeningMotion;motion.open=open;node.position.fromArray(motion.closed);node.rotation.set(0,0,0);const v=open?motion.travel:0;if(motion.kind==="slide-x")node.position.x+=v;else if(motion.kind==="slide-y")node.position.y+=v;else if(motion.kind==="hinge-x")node.rotation.x=v;else node.rotation.y=v;node.updateMatrixWorld(true);}return true;}return false;
 }
-export function createOpeningStyle(spec: OpeningStyle, width: number, height: number, finishColor?: number) {
+export function createOpeningStyle(spec: OpeningStyle, width: number, height: number, finishColor?: number,glassFinish:ArchitecturalGlazing="clear") {
   const group = new THREE.Group();
   const material = new THREE.MeshStandardMaterial({ color: finishColor ?? spec.color, roughness: 0.38, metalness: .32 });
-  const glass = createArchitecturalGlass();
+  const glass = createArchitecturalGlass(glassFinish);
   const bar = Math.min(0.044, width * 0.075, height * 0.075);
   function box(w: number, h: number, d: number, x: number, y: number, z: number, surface = material) {
     const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), surface);

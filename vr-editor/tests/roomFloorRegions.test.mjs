@@ -4,7 +4,7 @@ import {roomFloorHostId,roomFloorVertices,roomFloorContains,roomFloorCentre,subd
 import {starterManifest,starterBuild} from "../src/starterHouse.ts";
 import {scopeKey} from "../src/reviewDraft.ts";
 import {ITEM_CATALOGUE} from "../src/itemCatalogue.ts";
-import {emptyItemDraft,placeItem,currentItemPlacements} from "../src/itemPlacement.ts";
+import {emptyItemDraft,placeItem,currentItemPlacements,retainRoomFinishes} from "../src/itemPlacement.ts";
 test("room regions clip to slab and preserve independent finish slots",()=>{
  const scene=starterManifest(),build=starterBuild(scene),key=scopeKey(scene);
  const top=[[0,.002,0],[10,.002,0],[10,.002,8],[0,.002,0],[10,.002,8],[0,.002,8]];
@@ -47,4 +47,17 @@ test("connected L partition makes a concave room and preserves total floor area"
  assert.ok(Math.abs(regions.reduce((sum,r)=>sum+area(roomFloorVertices(top,r)),0)-48)<1e-6);
  assert.ok(regions.every(r=>roomFloorContains(r,...roomFloorCentre(r))));
  assert.deepEqual(subdivideFloorRegions([c],[partitions[0]]),[c]);
+});
+
+test("ceiling-only resize keeps the chosen room flooring and resolves its displaced sample point",()=>{
+ const scene=starterManifest(),build=starterBuild(scene),key=scopeKey(scene);
+ const c=build.ceilings[0],item=ITEM_CATALOGUE.find(i=>i.group==="floors"&&i.visual.kind==="surface");
+ const draft=placeItem(emptyItemDraft(key),key,"retain-floor",item.id,
+  {hostId:roomFloorHostId(c.proposalId),target:"floor",point:[3,.006,3],normal:[0,1,0],side:1},0);
+ const resized={...c,start:[0,0],end:[2,2]};
+ const next=retainRoomFinishes(draft,[c],build.walls,[resized],build.walls);
+ assert.ok(next);assert.equal(next.items[0].id,"retain-floor");assert.equal(next.items[0].itemId,item.id);
+ const resolved=currentItemPlacements(next.items,scene,build.walls,false,[resized]);
+ assert.equal(resolved.length,1);assert.equal(resolved[0].itemId,item.id);
+ assert.ok(roomFloorContains(resized,resolved[0].point[0],resolved[0].point[2]));
 });

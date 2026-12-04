@@ -1,7 +1,7 @@
 import {fixtureServiceObstacles,serviceRouteStudy,serviceEndpointKinds,sizeServiceConnection} from "./serviceRouteStudy";
 import type {ServiceConnection,ServiceKind,ServiceSpec} from "./serviceRouteStudy";
 import {subdivideLocalJunctions} from "./wallJunctionSubdivision";
-import {retainRoomFinishes,relocateFloorFixtures,editFixtureGroup,editCabinet,rehostSplitWallItems,rehostSplitOpeningItems,rehostOutlineItems} from "./itemPlacement";
+import {retainRoomFinishes,relocateFloorFixtures,editFixtureGroup,editCabinet,resizeLocalFixtureEdge,rehostSplitWallItems,rehostSplitOpeningItems,rehostOutlineItems} from "./itemPlacement";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPreview } from "./CommandPreview";
 import { isSceneManifest } from "./types";
@@ -102,6 +102,7 @@ export function App() {
   const originalStarter=useRef<{scene:SceneManifest;design:StarterDesign}|null>(null);
   const [starterReset,setStarterReset]=useState<({scene:SceneManifest}&StarterReset)|null>(null);
   const resizeJournal=useRef(new WeakMap<BuildState["walls"],WeakMap<BuildState["walls"],{items:ItemDraft;otherItems:ItemDraft}>>());
+  const ceilingFinishJournal=useRef(new WeakMap<BuildState["ceilings"],WeakMap<BuildState["ceilings"],{items:ItemDraft;otherItems:ItemDraft}>>());
   const [buildSizes, setBuildSizes] = useState(STARTING_SIZES);
   const [buildHint, setBuildHint] = useState("");
   const [vrRate,setVrRate]=useState("");
@@ -629,6 +630,17 @@ export function App() {
       if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect"||!catalogue.draft.items.some(p=>p.id===action.id)){setToolMessage("Selected placement is no longer editable.");return;}
       changeCatalogue(current=>({...current,draft:removeItem(current.draft,action.id)}));setLastEdit("place");setToolMessage("Placement removed. Undo restores it and attached items.");return;
     }
+    if(action.kind==="resize-fixture-edge"){
+      if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect"){setToolMessage("Finish the active edit first.");return;}
+      const key=scopeKey(manifest),walls=[...activeBatchSketches,...buildState.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])];
+      const apply=(draft:ItemDraft)=>resizeLocalFixtureEdge(draft,key,action.previous,action.axis,action.opposite,action.amount,walls);
+      const result=apply(catalogue.draft);
+      if(result.draft===catalogue.draft){setToolMessage(result.reason);return;}
+      const before=currentItemPlacements(catalogue.draft.items,manifest,walls,isDemo,buildState.ceilings);
+      const after=currentItemPlacements(result.draft.items,manifest,walls,isDemo,buildState.ceilings);
+      if(!after.some(p=>p.id===action.previous.id)||before.some(p=>!after.some(q=>q.id===p.id))){setToolMessage("Resize would invalidate a hosted item.");return;}
+      setLastEdit("place");changeCatalogue(current=>({...current,draft:apply(current.draft).draft}));setToolMessage(result.reason+" · local design only.");return;
+    }
     if(action.kind==="edit-cabinet"){
       if(!manifest||!catalogue||projection||resizeEnabled||mode!=="inspect")return;
       const walls=[...activeBatchSketches,...buildState.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])];
@@ -727,7 +739,7 @@ export function App() {
     if (!manifest || ((projection || resizeEnabled) && action.kind !== "done" && action.kind !== "saved")) {setToolMessage("Apply or reset the footprint preview before editing walls.");return;}
     if(action.kind==="undo"||action.kind==="redo"){
       const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
-      const record=resizeJournal.current.get(buildState.walls)?.get(next.walls);
+      const record=next.walls!==buildState.walls?resizeJournal.current.get(buildState.walls)?.get(next.walls):next.ceilings!==buildState.ceilings?ceilingFinishJournal.current.get(buildState.ceilings)?.get(next.ceilings):undefined;
       if(record){
         if(catalogue?.draft.items!==record.items.items){setToolMessage("Undo later fitting edits before undoing or redoing the footprint.");return;}
         setPlaced({scene:manifest,build:next});changeCatalogue(current=>({...current,draft:record.otherItems}));return;
@@ -764,9 +776,15 @@ export function App() {
       const collect=(draft:ItemDraft,g:BuildState)=>currentItemPlacements(draft.items,manifest,[...activeBatchSketches,...g.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,g.ceilings);
       const retained=new Set(collect(items,geometry).map(p=>p.id));
       if(collect(before,buildState).some(p=>!retained.has(p.id))||items.items.some(p=>!before.items.some(q=>q.id===p.id)&&!retained.has(p.id))){setToolMessage("Edit rejected: a hosted finish or fitting cannot be retained.");return;}
-      if(items!==before&&geometry.walls!==buildState.walls){
-        const forward=resizeJournal.current.get(buildState.walls)??new WeakMap();forward.set(geometry.walls,{items:before,otherItems:items});resizeJournal.current.set(buildState.walls,forward);
-        const reverse=resizeJournal.current.get(geometry.walls)??new WeakMap();reverse.set(buildState.walls,{items,otherItems:before});resizeJournal.current.set(geometry.walls,reverse);
+      if(items!==before){
+        if(geometry.walls!==buildState.walls){
+          const forward=resizeJournal.current.get(buildState.walls)??new WeakMap();forward.set(geometry.walls,{items:before,otherItems:items});resizeJournal.current.set(buildState.walls,forward);
+          const reverse=resizeJournal.current.get(geometry.walls)??new WeakMap();reverse.set(buildState.walls,{items,otherItems:before});resizeJournal.current.set(geometry.walls,reverse);
+        }else if(geometry.ceilings!==buildState.ceilings){
+          const journal=ceilingFinishJournal.current;
+          const forward=journal.get(buildState.ceilings)??new WeakMap();forward.set(geometry.ceilings,{items:before,otherItems:items});journal.set(buildState.ceilings,forward);
+          const reverse=journal.get(geometry.ceilings)??new WeakMap();reverse.set(buildState.ceilings,{items,otherItems:before});journal.set(geometry.ceilings,reverse);
+        }
         changeCatalogue(current=>({...current,draft:items}));
       }
       setPlaced({scene:manifest,build:geometry});if(activeItem)enterMode("inspect");setLastEdit("draw");setToolMessage("Building, plan and hosted fittings updated together.");return;
