@@ -28,7 +28,7 @@ export type FixtureShape =
   | "socket" | "switch" | "port" | "isolator" | "alarm"
   | "downlight" | "batten" | "pendant" | "sconce" | "fan"
   | "basin" | "toilet" | "bath" | "vanity" | "cabinet" | "bench" | "rail" | "service-box"
-  | "sofa" | "bed" | "coffee-table" | "shower-screen" | "oven" | "fridge" | "cooktop" | "dishwasher";
+  | "sofa" | "bed" | "coffee-table" | "shower-screen" | "oven" | "fridge" | "cooktop" | "dishwasher" | "splashback";
 
 type SurfaceVisual = { kind: "surface"; slot: "finish" | "lining"; pattern: Pattern;
   color: number; roughness: number; repeatM?: readonly [number, number] };
@@ -270,6 +270,7 @@ export const ITEM_CATALOGUE: readonly CatalogueItem[] = [
   ...fixtureItems("cabinets", cabinets, [["Polar white", 0xe3dfd4], ["Pale oak", 0xad8965],
     ["Walnut", 0x705240], ["Graphite", 0x4e5154]], "cabinet kitchen vanity joinery benchtop worktop"),
   ...fixtureItems("cabinets", [["Freestanding oven 600 mm","floor","oven",[.6,.9,.6]],["Freestanding fridge 700 mm","floor","fridge",[.7,1.75,.68]],["Dishwasher 600 mm","floor","dishwasher",[.6,.85,.59]],["Induction cooktop 600 mm","worktop","cooktop",[.6,.045,.52]]], [["Stainless steel",0xa7a9a7,.65],["Matte black",0x333638,.12]], "kitchen appliance oven refrigerator fridge cooktop dishwasher"),
+  ...fixtureItems("cabinets", [["Splashback panel 1200 × 600 mm","wall","splashback",[1.2,.6,.012]],["Splashback tile panel 1800 × 600 mm","wall","splashback",[1.8,.6,.014],6]], [["Warm white",0xeeeae1],["Sage",0x9fae9b],["Charcoal",0x4e5355]], "independent kitchen splashback wall tile panel"),
   ...doorFinishes.map(([label, color, pattern]) => surface("doors", label, ["opening"], color,
     pattern, 0.55, [0.22, 1.3], "finish", "door leaf opening door finish")),
   ...EXTERIOR_CATALOGUE, ...ROOF_COMPONENTS, ...ROUGH_IN_CATALOGUE, ...EXTENSION_CATALOGUE,

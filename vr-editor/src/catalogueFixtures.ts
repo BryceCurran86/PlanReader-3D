@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
+import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 import {applyFixtureFabric} from "./fixtureFabric.ts";
 import type { ItemTarget, ItemVisual } from "./itemCatalogue";
 
@@ -46,6 +47,16 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
     part.scale.set(w / 2, h / 2, d / 2);
     return part;
   }
+  // Batch only stationary, same-material pieces. Keep moving fronts and worktop
+  // meshes independent for picking, animation and hosted fittings.
+  function batchParts(parts:THREE.Mesh[],name:string,material:THREE.MeshStandardMaterial){
+    const geometries=parts.map(part=>{part.updateMatrix();const g=part.geometry.index?part.geometry.toNonIndexed():part.geometry.clone();return g.applyMatrix4(part.matrix);});
+    const merged=mergeGeometries(geometries,false);geometries.forEach(g=>g.dispose());
+    if(!merged)return null;
+    const detailNames=parts.map(part=>part.name);
+    for(const part of parts){group.remove(part);part.geometry.dispose();}
+    const result=mesh(merged,0,0,0,material);result.name=name;result.userData.detailParts=detailNames;return result;
+  }
   function pipe(points: [number, number, number][], radius: number, smooth = true) {
     if (smooth) {
       const curve = new THREE.CatmullRomCurve3(points.map(([x, y, z]) => new THREE.Vector3(x, y, z)));
@@ -76,7 +87,9 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       const glass=new THREE.MeshStandardMaterial({color:0x20272a,metalness:.18,roughness:.12});
       box(w*.84,h*.56,.018,0,h*.47,d*.475,glass).name="Oven door glazing";
       box(w*.78,.021,.027,0,h*.765,d*.486).name="Oven handle";
-      for(let i=0;i<4;i++)disk(.017,.013,(i-1.5)*w*.18,h*.87,d*.47);
+      for(let i=0;i<4;i++)disk(Math.min(.017,w*.04,h*.027),.013,(i-1.5)*w*.18,h*.87,d*.47).name="Oven control knob";
+      box(w*.19,h*.026,.004,0,h*.92,d*.464,lens).name="Oven display";
+      box(w*.72,h*.012,.006,0,h*.135,d*.482,detail).name="Oven ventilation slot";
       break;
     }
     case "fridge":
@@ -84,13 +97,25 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       softBox(w,h,d*.92,0,h/2,-d*.04).name="Appliance carcass";
       const divisions=shape==="fridge"?[.32,.68]:[1];let bottom=.035;
       for(const fraction of divisions){const height=(h-.065)*fraction;softBox(w*.97,height-.008,d*.06,0,bottom+height/2,d*.46).name="Appliance door";box(w*.62,.019,.019,0,bottom+height-.04,d*.489,detail).name="Appliance handle";bottom+=height;}
-      box(w*.85,.035,.012,0,.0175,d*.42,detail).name="Recessed appliance plinth";
+      box(w*.85,Math.min(.035,h*.05),.012,0,.0175,d*.42,detail).name="Recessed appliance plinth";
+      const fasciaY=h-Math.min(.055,h*.07);
+      box(w*.84,Math.min(.028,h*.035),.008,0,fasciaY,d*.49,detail).name="Appliance control fascia";
+      box(w*.17,Math.min(.012,h*.018),.005,-w*.23,fasciaY,d*.496,lens).name="Appliance status display";
       break;
     }
     case "cooktop": {
       softBox(w,h,d,0,h/2,0,detail).name="Induction glass surface";
       const ringMaterial=new THREE.MeshStandardMaterial({color:0x7b8183,roughness:.5});
       for(const x of [-.24,.24])for(const z of [-.23,.23]){const radius=Math.min(w,d)*.17;const ring=mesh(new THREE.TorusGeometry(radius,.0013,4,32),x*w,h+.001,z*d,ringMaterial);ring.rotation.x=-Math.PI/2;ring.name="Induction zone";ring.castShadow=false;}
+      for(let i=0;i<4;i++){const x=(i-1.5)*w*.09;box(w*.055,.001,d*.012,x,h+.002,d*.43,ringMaterial).name="Cooktop touch control";}
+      break;
+    }
+    case "splashback": {
+      const grout=new THREE.MeshStandardMaterial({color:0x96928a,roughness:.82});
+      box(w,h,d*.45,0,0,d*.225,grout).name="Splashback backing";
+      const columns=Math.max(1,Math.min(12,count)),rows=columns===1?1:3;
+      const gap=columns===1?0:.002;
+      for(let y=0;y<rows;y++)for(let x=0;x<columns;x++)box(w/columns-gap,h/rows-gap,d*.55,(x+.5)*w/columns-w/2,(y+.5)*h/rows-h/2,d*.725).name="Splashback face";
       break;
     }
     case "service-box":
@@ -111,7 +136,8 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       cylinder(w * 0.31, h, 0, h / 2, 0);
       pipe([[0, h * 0.8, 0], [0, h * 0.8, d * 0.85], [0, h * 0.7, d]], w * 0.16);
       box(w * 0.2, 0.008, d * 0.4, 0, h, d * 0.09);
-      cylinder(w*.12,.004,0,h*.7-.005,d,detail);
+      cylinder(w*.12,.004,0,h*.7-.005,d,detail).name="Tap aerator";
+      cylinder(w*.19,.004,0,h*.7-.001,d).name="Aerator retaining collar";
       break;
     case "gooseneck":
     case "square-spout":
@@ -121,7 +147,8 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         [0, h * 0.86, d * 0.91], [0, h * 0.72, d]], w * 0.19, shape === "gooseneck");
       cylinder(w * (count > 1 ? 0.27 : 0.18), 0.025, 0, h * 0.72, d, count > 1 ? detail : body);
       box(w * 0.19, h * 0.16, 0.012, w * 0.47, h * 0.31, 0);
-      cylinder(w*.12,.004,0,h*.72-.014,d,detail);
+      cylinder(w*.12,.004,0,h*.72-.014,d,detail).name="Tap aerator";
+      cylinder(w*.19,.004,0,h*.72-.01,d).name="Aerator retaining collar";
       break;
     case "wall-spout":
     case "outdoor-tap":
@@ -162,7 +189,12 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         } else if (shape === "isolator") {
           disk(Math.min(componentWidth, componentHeight) * 0.4, 0.009, x, y, d, detail);
         } else {
-          box(componentWidth, componentHeight, 0.005, x, y, d, shape === "port" ? detail : body);
+          const rocker=box(componentWidth,componentHeight,.005,x,y,d,shape==="port"?detail:body);
+          rocker.name=shape==="port"?"Data port insert":"Switch rocker";
+          if(shape==="switch"){
+            rocker.rotation.x=-.075;
+            box(componentWidth*.58,.002,.002,x,y-componentHeight*.3,d+.003,detail).name="Switch rocker reveal";
+          }else box(componentWidth*.55,componentHeight*.40,.003,x,y,d+.003,white).name="Data port shutter";
         }
       }
       break;
@@ -171,7 +203,11 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
     case "fan":
       disk(w / 2, d * 0.65, 0, 0, d * 0.35);
       disk(w * 0.39, d * 0.28, 0, 0, d * 0.76, shape === "downlight" ? lens : detail);
-      if (shape === "alarm") disk(w * 0.055, 0.005, w * 0.25, 0, d * 0.95, lens);
+      if (shape === "alarm") {
+        disk(w*.055,.005,w*.25,0,d*.95,lens).name="Alarm indicator";
+        for(let i=0;i<6;i++){const angle=i*Math.PI/3;const vent=box(w*.13,w*.025,.003,Math.cos(angle)*w*.36,Math.sin(angle)*w*.36,d*.91,detail);vent.rotation.z=angle+Math.PI/2;vent.name="Alarm ventilation slot";}
+      }
+      if(shape==="downlight")disk(w*.43,Math.min(.003,d*.12),0,0,d*.93).name="Downlight bezel";
       if (shape === "fan") for (let index = -2; index <= 2; index++) {
         box(w * 0.62, w * 0.035, d * 0.18, 0, w * index * 0.105, d * 0.88);
       }
@@ -215,8 +251,12 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       oval(w*.72,h*.38,d*.62,0,h*.19,d*.09);
       const bowl=mesh(ceramicBowlGeometry(w,h*.38,d*.76),0,h*.25,d*.10,body);bowl.name="Recessed toilet bowl";
       const seat=mesh(new THREE.TorusGeometry(1,.10,8,40),0,h*.64,d*.10,white);seat.rotation.x=-Math.PI/2;seat.scale.set(w*.43,d*.33,h*.20);seat.name="Open toilet seat";
-      softBox(w*.89,h*.43,d*.31,0,h*.78,-d*.27);
-      cylinder(0.018, 0.004, 0, h, -d * 0.27, detail);
+      const cistern=softBox(w*.89,h*.43,d*.31,0,h*.78,-d*.27);cistern.name="Toilet cistern";
+      const hinges=[-1,1].map(sign=>{const m=box(w*.09,h*.024,d*.045,sign*w*.25,h*.63,-d*.14);m.name="Seat hinge cover";return m;});
+      batchParts([cistern,...hinges],"Toilet cistern",body);
+      const flush=cylinder(Math.min(.018,w*.05),.004,0,h,-d*.27,detail);flush.name="Flush button";
+      const drain=cylinder(Math.min(.028,w*.065),.003,0,h*.25+h*.38*.19+.003,d*.10,detail);drain.name="Toilet water trap";
+      batchParts([flush,drain],"Flush button",detail);
       break;
     case "rail":
       for (let index = 0; index < count; index++) {
@@ -248,7 +288,18 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
     case "cabinet":
     case "bench":
       const plinth=box(w*.91,h*.085,d*.80,0,h*.0425,-d*.06,detail);plinth.name="Recessed cabinet plinth";
-      const carcass=softBox(w,h*.87,d*.91,0,h*.52,-d*.035);carcass.name="Cabinet carcass";
+      // Hollow joinery: an opened front reveals actual sides, back and shelves.
+      const carcassStart=group.children.length;
+      const board=Math.min(.018,w*.07,d*.08,h*.045),base=h*.085,top=h*.953,inner=top-base;
+      for(const sign of [-1,1])box(board,inner,d*.91,sign*(w-board)/2,base+inner/2,-d*.035).name="Cabinet side panel";
+      box(w-2*board,inner,board,0,base+inner/2,-d*.49+board/2).name="Cabinet back panel";
+      for(const y of [base+board/2,top-board/2])box(w-2*board,board,d*.91,0,y,-d*.035).name="Cabinet carcass";
+      const drawerUnit=shape==="cabinet"&&count===3&&h<1.3;
+      if(!drawerUnit){
+        box(w-2*board,board,d*.80,0,base+inner*.48,-d*.065).name="Interior shelf";
+        if(count>1)for(let i=1;i<count;i++)box(board,inner-2*board,d*.84,(i/count-.5)*w,base+inner/2,-d*.07).name="Cabinet divider";
+      }
+      batchParts(group.children.slice(carcassStart).filter((node):node is THREE.Mesh=>node instanceof THREE.Mesh),"Cabinet carcass",body);
       const topMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.topColor,roughness:.48}):h<1.3?white:body;
       const frontMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.frontColor,roughness:.55}):body;
       const hardware=cabinet?new THREE.MeshStandardMaterial({color:cabinet.handleColor,roughness:.34,metalness:.65}):detail;
@@ -273,7 +324,13 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         const moving=new THREE.Group();moving.name=drawers?"Operable drawer":"Operable cabinet door";
         moving.position.set(drawers?x:x-panelWidth/2,y,d*.5);moving.userData.cabinetMotion={kind:drawers?"drawer":"door",closed:moving.position.toArray(),travel:Math.min(d*.7,.55),open:false};
         group.add(moving);group.updateMatrixWorld(true);for(const piece of group.children.slice(panelStart).filter(piece=>piece!==moving))moving.attach(piece);
-        if(drawers){const tray=new THREE.Mesh(new THREE.BoxGeometry(panelWidth*.92,.025,d*.65),body);tray.position.set(0,-panelHeight*.4,-d*.33);moving.add(tray);}
+        if(drawers){
+          const trayWidth=panelWidth*.92,trayDepth=d*.65,sideHeight=panelHeight*.65,thickness=Math.min(.012,trayWidth*.12,sideHeight*.15);
+          function trayPiece(sx:number,sy:number,sz:number,x:number,y:number,z:number,name:string){const piece=new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz),body);piece.name=name;piece.position.set(x,y,z);piece.castShadow=true;piece.receiveShadow=true;moving.add(piece);}
+          trayPiece(trayWidth,thickness,trayDepth,0,-panelHeight*.4,-trayDepth/2,"Drawer bottom");
+          for(const sign of [-1,1])trayPiece(thickness,sideHeight,trayDepth,sign*(trayWidth-thickness)/2,-panelHeight*.4+sideHeight/2,-trayDepth/2,"Drawer side");
+          trayPiece(trayWidth-2*thickness,sideHeight,thickness,0,-panelHeight*.4+sideHeight/2,-trayDepth+thickness/2,"Drawer back");
+        }
         // A recessed shadow-line behind the face, not a painted fake drawer.
         box(panelWidth*.88,.004,.003,x,drawers?y-panelHeight/2-.003:hi-.002,d*.485,detail).name="Joinery reveal";
       }
