@@ -90,6 +90,8 @@ def test_room_on_the_plan_receives_a_receipt_with_rcp_material_and_figured_area(
     assert record.target_box_pdf_pts == pytest.approx(room) and record.support_page_id == "1"
     assert record.semantic_finish.startswith("VINYL FACED")
     assert record.authority_blockers == () and record.takeoff_eligible is True
+    assert record.figured_dimension_ids == ("dim_2480", "dim_3190")
+    assert any(code.startswith("figure_source:tick_dim:") for code in record.reason_codes)
     assert _register(source, room) is record  # a replay reuses the first issuance
 
 

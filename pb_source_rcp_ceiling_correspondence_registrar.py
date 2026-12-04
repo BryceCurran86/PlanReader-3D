@@ -229,9 +229,11 @@ def register_rcp_ceiling_correspondence(
         semantic_finish=hit.material_description,
         ceiling_height_mm=float(region.ceiling_height_mm),
         area_m2=float(e.figured_area_m2),
-        figured_dimension_ids=tuple(e.dimension_ids),
+        # The consumer's contract names a figured axis by its value alias (``dim_<mm>``); the drawing's own
+        # dimension records are kept as lineage in the reason codes.
+        figured_dimension_ids=tuple(sorted({f"dim_{round(e.width_mm)}", f"dim_{round(e.depth_mm)}"})),
         status=EvidenceResolutionStatus.CORROBORATED,
-        reason_codes=(RESOLVED_REASON, e.reason),
+        reason_codes=(RESOLVED_REASON, e.reason, *(f"figure_source:{i}" for i in e.dimension_ids)),
         authority_blockers=(),
         commercial_projection_allowed=True,
         takeoff_eligible=True,
