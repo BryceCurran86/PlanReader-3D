@@ -154,6 +154,41 @@ def _window_label_already_covered(label, bounds, bridges) -> bool:
     return False
 
 
+def _solid_wall_inside_span(
+    bounds: tuple[float, float, float, float],
+    axis: str,
+    hosts: tuple[int, int],
+    layer: str | None,
+    filled_rectangles: Sequence[tuple[int, str, tuple[float, float, float, float]]],
+) -> bool:
+    """A full-thickness native wall fill inside the proposed aperture span.
+
+    ``bounds`` spans the gap along ``axis`` and the host wall band across it.
+    A same-band fill covering most of that band thickness is wall, not a sash
+    or sill, so the two hosts are not the aperture's adjoining jambs.
+    """
+    if axis == "h":
+        lo, hi, b0, b1 = bounds[0], bounds[2], bounds[1], bounds[3]
+    else:
+        lo, hi, b0, b1 = bounds[1], bounds[3], bounds[0], bounds[2]
+    band = b1 - b0
+    if band <= 0:
+        return False
+    for k, other_layer, other in filled_rectangles:
+        if k in hosts or (layer is not None and other_layer != layer):
+            continue
+        if axis == "h":
+            o_lo, o_hi, c0, c1 = other[0], other[2], other[1], other[3]
+        else:
+            o_lo, o_hi, c0, c1 = other[1], other[3], other[0], other[2]
+        if min(hi, o_hi) - max(lo, o_lo) <= .3:
+            continue
+        covered = min(b1, c1) - max(b0, c0)
+        if covered >= .8 * band and abs((c0 + c1) - (b0 + b1)) / 2 < .3:
+            return True
+    return False
+
+
 def detect_exterior_window_footprint_bridges(
     drawings: Sequence[Mapping[str, Any] | object],
     source_words: Sequence[Mapping[str, Any] | Sequence[Any]],
@@ -345,16 +380,21 @@ def detect_exterior_window_footprint_bridges(
                     # Another native wall segment inside this proposed window
                     # span means these are not the two immediately adjoining
                     # hosts. It cannot be hidden behind a longer guessed gap.
+                    # The wall band the aperture interrupts is the PARALLEL
+                    # host. When ``first`` is an orthogonal jamb wall its
+                    # band runs across the opening, so measuring against it
+                    # would let a same-band wall inside the span escape.
+                    band = second if (first_ortho and not second_ortho) else first
                     intervening = False
                     for k, other_layer, other in filled_rectangles:
                         if k in (i, j) or other_layer != a_layer:
                             continue
                         if axis=="h":
                             overlaps = min(bounds[2],other[2])-max(bounds[0],other[0])
-                            centered = abs((other[1]+other[3])-(first[1]+first[3]))/2 < .3
+                            centered = abs((other[1]+other[3])-(band[1]+band[3]))/2 < .3
                         else:
                             overlaps = min(bounds[3],other[3])-max(bounds[1],other[1])
-                            centered = abs((other[0]+other[2])-(first[0]+first[2]))/2 < .3
+                            centered = abs((other[0]+other[2])-(band[0]+band[2]))/2 < .3
                         if overlaps > .3 and centered:
                             # A native *sash* may sit inside the aperture on
                             # the same CAD layer. It is not a through-wall:
@@ -370,15 +410,15 @@ def detect_exterior_window_footprint_bridges(
                                 inset = (
                                     other[0] > bounds[0]+.1*host_span
                                     and other[2] < bounds[2]-.1*host_span
-                                    and other[1] >= first[1]-.2*host_span
-                                    and other[3] <= first[3]+.2*host_span
+                                    and other[1] >= band[1]-.2*host_span
+                                    and other[3] <= band[3]+.2*host_span
                                 )
                             else:
                                 inset = (
                                     other[1] > bounds[1]+.1*host_span
                                     and other[3] < bounds[3]-.1*host_span
-                                    and other[0] >= first[0]-.2*host_span
-                                    and other[2] <= first[2]+.2*host_span
+                                    and other[0] >= band[0]-.2*host_span
+                                    and other[2] <= band[2]+.2*host_span
                                 )
                             if cross_span < .8*host_span and inset:
                                 continue
@@ -556,6 +596,12 @@ def detect_exterior_window_footprint_bridges(
                                     and total_len >= 0.7 * gap
                                 ):
                                     marker_ids = tuple(sorted(dict.fromkeys(fl[0] for fl in flines)))[:4]
+                                    if _solid_wall_inside_span(
+                                        bounds, "h", (i, j),
+                                        layer_i if has_wall_layers else None,
+                                        filled_rectangles,
+                                    ):
+                                        continue
                                     if _compatible_window_owners(drawings, (i, j, *(fl[0] for fl in flines))):
                                         cand_list.append((i, j, bounds, label_raw, marker_ids, "h"))
                 # Vertical opening
@@ -609,6 +655,12 @@ def detect_exterior_window_footprint_bridges(
                                     and total_len >= 0.7 * gap
                                 ):
                                     marker_ids = tuple(sorted(dict.fromkeys(fl[0] for fl in flines)))[:4]
+                                    if _solid_wall_inside_span(
+                                        bounds, "v", (i, j),
+                                        layer_i if has_wall_layers else None,
+                                        filled_rectangles,
+                                    ):
+                                        continue
                                     if _compatible_window_owners(drawings, (i, j, *(fl[0] for fl in flines))):
                                         cand_list.append((i, j, bounds, label_raw, marker_ids, "v"))
 
