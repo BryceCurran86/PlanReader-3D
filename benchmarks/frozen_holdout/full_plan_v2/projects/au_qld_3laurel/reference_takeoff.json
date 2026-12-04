@@ -887,7 +887,7 @@
       "description": "Main ensuite rear shower wall flat tile face after niche opening deduction area",
       "trade_category": "tiling",
       "unit": "m2",
-      "expected_quantity": 4.296,
+      "expected_quantity": 3.57,
       "tolerance_policy_id": "relative-tolerance-v1",
       "tolerance_fraction": 0.05,
       "expected_object_refs": [
@@ -907,7 +907,7 @@
       "description": "GF ensuite rear shower wall flat tile face after niche opening deduction area",
       "trade_category": "tiling",
       "unit": "m2",
-      "expected_quantity": 4.809,
+      "expected_quantity": 4.083,
       "tolerance_policy_id": "relative-tolerance-v1",
       "tolerance_fraction": 0.05,
       "expected_object_refs": [
@@ -1390,7 +1390,7 @@
       "3laurel:surface:wall_tile:gf_ensuite_rear_flat_after_niche"
     ],
     "object_count": 8,
-    "component_sum_m2": 21.3002,
+    "component_sum_m2": 19.8482,
     "source_closed_for_promoted_faces": true,
     "complete_for_project_wet_area_tile_universe": false,
     "niche_return_depths_resolved": false,
