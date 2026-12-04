@@ -40,7 +40,7 @@ export function CeilingPolygonPanel({ceiling,blocked,onEdit,onFeatures,onProfile
   <label>Rise (mm)<input name="ceiling-rise" type="number" min="50" max="5000" step="10" required defaultValue={Math.round((ceiling.profile?.riseM??.6)*1000)}/></label>
   <button type="submit" disabled={blocked}>Apply ceiling profile</button>
  </form>
- <h4>Ceiling levels · bulkheads and raised features</h4>
+ <h4>Ceiling features · finishes, bulkheads and raised areas</h4>
  <form onSubmit={e=>{
   e.preventDefault();const data=new FormData(e.currentTarget),columns=Number(data.get("coffer-columns")),rows=Number(data.get("coffer-rows")),gap=Number(data.get("coffer-gap"))/1000,offset=Number(data.get("coffer-depth"))/1000;
   if(!Number.isInteger(columns)||!Number.isInteger(rows)||rows*columns+features.length>8||gap<.05||offset<.05||gap*(columns+1)>=w||gap*(rows+1)>=d){setMessage("Coffer grid does not fit this ceiling or exceeds eight features.");return;}
@@ -55,18 +55,18 @@ export function CeilingPolygonPanel({ceiling,blocked,onEdit,onFeatures,onProfile
  <label>LED in each coffer<input name="coffer-led" type="checkbox"/></label>
  <button type="submit" disabled={blocked||features.length>=8}>Install coffer grid</button>
  </form>
- <label>Feature <select value={featureId} onChange={e=>setFeatureId(e.target.value)}><option value="">New feature</option>{features.map((f,j)=><option key={f.id} value={f.id}>{f.offsetM<0?"Dropped bulkhead":"Raised ceiling"} {j+1}</option>)}</select></label>
+ <label>Feature <select value={featureId} onChange={e=>setFeatureId(e.target.value)}><option value="">New feature</option>{features.map((f,j)=><option key={f.id} value={f.id}>{f.offsetM===0?"Finish area":f.offsetM<0?"Dropped bulkhead":"Raised ceiling"} {j+1}</option>)}</select></label>
  <form key={JSON.stringify([featureId,feature,w,d])} onSubmit={e=>{
   e.preventDefault();const data=new FormData(e.currentTarget);
   const f:CeilingFeature={id:feature?.id??"feature-"+crypto.randomUUID(),u0:Number(data.get("left"))/1000/w,v0:Number(data.get("front"))/1000/d,u1:Number(data.get("right"))/1000/w,v1:Number(data.get("back"))/1000/d,offsetM:Number(data.get("offset"))/1000,finish:data.get("feature-finish") as CeilingFeature["finish"],led:data.get("feature-led")==="on"};
   applyFeatures(feature?features.map(old=>old.id===f.id?f:old):[...features,f]);
  }}>
- <p>Offsets are measured from the minimum X/Z of this ceiling. Negative height offset drops a bulkhead; positive raises a feature ceiling.</p>
+ <p>Offsets are measured from the minimum X/Z of this ceiling. Use zero for a finish-only area, negative to drop a bulkhead, or positive to raise a feature ceiling. LED step lighting requires a nonzero offset.</p>
  <label>Left (mm)<input name="left" type="number" step="1" required defaultValue={Math.round((feature?.u0??.25)*w*1000)}/></label>
  <label>Front (mm)<input name="front" type="number" step="1" required defaultValue={Math.round((feature?.v0??.25)*d*1000)}/></label>
  <label>Right (mm)<input name="right" type="number" step="1" required defaultValue={Math.round((feature?.u1??.75)*w*1000)}/></label>
  <label>Back (mm)<input name="back" type="number" step="1" required defaultValue={Math.round((feature?.v1??.75)*d*1000)}/></label>
- <label>Height offset (mm)<input name="offset" type="number" min="-3000" max="3000" step="10" required defaultValue={Math.round((feature?.offsetM??-.3)*1000)}/></label>
+ <label>Height offset (mm)<input name="offset" type="number" min="-3000" max="3000" step="10" required defaultValue={Math.round((feature?.offsetM??0)*1000)}/></label>
  <label>Feature finish <select name="feature-finish" defaultValue={feature?.finish??"plaster"}><option value="plaster">Standard plaster</option><option value="white">Bright white</option><option value="dark">Dark paint</option><option value="timber">Timber appearance</option></select></label>
  <label>LED step lighting <input type="checkbox" name="feature-led" defaultChecked={feature?.led??false}/></label>
  <button type="submit" disabled={blocked||(!feature&&features.length>=8)}>{feature?"Update feature":"Install feature"}</button>
