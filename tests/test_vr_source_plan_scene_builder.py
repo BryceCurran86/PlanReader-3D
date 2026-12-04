@@ -447,3 +447,86 @@ def test_export_pdf_to_vr_house_cli_and_create_only_guard(tmp_path):
     # Second run against the same directory MUST fail closed (create-only overwrite protection).
     with pytest.raises((FileExistsError, SystemExit)):
         cli_main(["--pdf", str(pdf_path), "--out-dir", str(out_dir), "--dpi", "72"])
+
+
+def test_exterior_covered_rooms_excluded_from_internal_vr_ceilings():
+    r_int = SourceRoomPolygon(
+        "room-001", ((0.0, 0.0), (5.0, 0.0), (5.0, 4.0), (0.0, 4.0)), 20.0,
+        (0.0, 0.0, 5.0, 4.0), triangulate_polygon_2d(((0.0, 0.0), (5.0, 0.0), (5.0, 4.0), (0.0, 4.0))),
+        label="LIVING", space_class="internal",
+    )
+    r_ext = SourceRoomPolygon(
+        "room-002", ((5.0, 0.0), (9.0, 0.0), (9.0, 4.0), (5.0, 4.0)), 16.0,
+        (5.0, 0.0, 9.0, 4.0), triangulate_polygon_2d(((5.0, 0.0), (9.0, 0.0), (9.0, 4.0), (5.0, 4.0))),
+        label="ALFRESCO", space_class="exterior_covered",
+    )
+    extracted = ExtractedSourcePlanGeometry(
+        source_sha256="e" * 64,
+        file_name="plan.pdf",
+        page_index=0,
+        scale_ratio=100.0,
+        m_per_pt=0.03527778,
+        origin_pdf_pts=(0.0, 0.0),
+        footprint_extent_m=(9.0, 4.0),
+        walls=(SourceWallSegment("ext-1", "exterior", (0.0, 0.0), (9.0, 0.0), 0.14, (1,)),),
+        openings=(),
+        rooms=(r_int, r_ext),
+    )
+    review = export_source_plan_review_scene(extracted)
+    design = build_editable_vr_design_copy(review, extracted, user_confirmed_nominal_wall_height_m=2.7)
+    assert len(design["geometry"]["ceilings"]) == 1
+    assert design["geometry"]["ceilings"][0]["proposalId"] == "design-ceiling-room-001"
+    assert design["nominalAssumptions"]["exteriorCoveredRoomCount"] == 1
+    assert design["nominalAssumptions"]["exteriorCoveredAreaM2"] == 16.0
+
+
+def test_corroborate_unresolved_gaps_strictly_matches_aligned_door_marks_only():
+    from types import SimpleNamespace
+
+    from pb_vr_source_plan_scene_builder import (
+        _corroborate_unresolved_gaps_with_door_marks,
+    )
+
+    m_per_pt = (25.4 / 72.0) * 100.0 / 1000.0  # ~0.03528 m/pt -> 25 pt = 0.88 m
+    # Gap 1: horizontal 0.88m doorway at y=100..102, x=200..225 with aligned swing arc [200, 102.5, 225, 127.5] -> MATCH.
+    g_match = SimpleNamespace(horizontal=True, band=(100.0, 102.0), lo=200.0, hi=225.0)
+    # Gap 2: open archway 1.0m at y=100..102, x=300..328 with no nearby door mark -> NO MATCH.
+    g_open = SimpleNamespace(horizontal=True, band=(100.0, 102.0), lo=300.0, hi=328.0)
+    # Gap 3: perpendicular corner gap at x=225..227, y=70..98 near swing arc [200, 102.5, 225, 127.5] (0 parallel overlap) -> NO MATCH.
+    g_corner = SimpleNamespace(horizontal=False, band=(225.0, 227.0), lo=70.0, hi=98.0)
+    marks = [{"kind": "native_swing_arc_leaf", "bounds_pdf_pts": [200.0, 102.5, 225.0, 127.5]}]
+    rects, ops = _corroborate_unresolved_gaps_with_door_marks([g_match, g_open, g_corner], marks, m_per_pt=m_per_pt)
+    assert len(rects) == 1
+    assert len(ops) == 1
+    assert ops[0][1] == "native_swing_arc_leaf"
+
+
+def test_raster_extractor_ignores_light_grey_ceiling_note_line_across_room(tmp_path):
+    import cv2
+    import numpy as np
+
+    from pb_vr_source_plan_scene_builder import _extract_raster_underlay_walls_and_rooms
+
+    img = np.full((600, 800), 255, dtype=np.uint8)
+    # Closed 8m x 5m bedroom with thick black walls.
+    cv2.rectangle(img, (100, 100), (600, 110), 0, -1)
+    cv2.rectangle(img, (100, 100), (110, 420), 0, -1)
+    cv2.rectangle(img, (100, 410), (600, 420), 0, -1)
+    cv2.rectangle(img, (590, 100), (600, 420), 0, -1)
+    # Add a short stub wall on the left at y=250 plus a light-grey (200) raked-ceiling note line across the room.
+    cv2.rectangle(img, (100, 245), (140, 255), 0, -1)
+    cv2.line(img, (140, 250), (590, 250), 200, 2)
+
+    png_path = tmp_path / "grey_note_room.png"
+    cv2.imwrite(str(png_path), img)
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_image(fitz.Rect(0, 0, 400, 300), filename=str(png_path))
+    m_per_pt = (25.4 / 72.0) * 100.0 / 1000.0
+    _origin, _ext, _walls, _ops, rooms, _rej = _extract_raster_underlay_walls_and_rooms(
+        page, [], m_per_pt=m_per_pt, dpi=150
+    )
+    doc.close()
+    # Bedroom must stay ONE single unified room (not bisected by the light-grey 200 note line!).
+    assert len(rooms) == 1
+    assert rooms[0].area_m2 > 35.0

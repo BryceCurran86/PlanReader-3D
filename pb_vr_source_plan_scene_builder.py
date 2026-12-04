@@ -610,6 +610,8 @@ def _extract_raster_underlay_walls_and_rooms(
     m_per_px = pt_per_px * m_per_pt
 
     dark_solid = (img < 90).astype(np.uint8) * 255
+    # Real dark architectural glazing/door/window tracks (< 175) vs light-grey ceiling/hatch notes (~195-215).
+    ink_track = (img < 175).astype(np.uint8) * 255
     ink_any = (img < 215).astype(np.uint8) * 255
 
     # Extract thick solid dark architectural walls (>= 55 mm thick, >= 200 mm long).
@@ -715,7 +717,7 @@ def _extract_raster_underlay_walls_and_rooms(
 
     # Ink-verified collinear, T-junction, and L-corner gap closure (doors/windows/garage/stackers only).
     closed_barrier = clean_walls.copy()
-    max_gap_px = round(5.5 / m_per_px)
+    max_gap_px = round(6.2 / m_per_px)
     wide_gap_px = round(1.30 / m_per_px)
     raster_openings: list[SourceOpeningCandidate] = []
 
@@ -731,13 +733,15 @@ def _extract_raster_underlay_walls_and_rooms(
         d = cv2.dilate(strip, np.ones((1, 3), np.uint8))
         return float(np.max(np.mean(d > 0, axis=0)))
 
-    def _gap_ink_ok(strip: Any, *, horizontal: bool, gap_px: int) -> bool:
-        if strip.size == 0:
-            return False
+    def _gap_ink_ok(strip_track: Any, strip_any: Any, *, horizontal: bool, gap_px: int) -> bool:
         if gap_px > wide_gap_px:
-            return (_h_line_score(strip) if horizontal else _v_line_score(strip)) >= 0.72
+            if strip_track.size == 0:
+                return False
+            return (_h_line_score(strip_track) if horizontal else _v_line_score(strip_track)) >= 0.72
+        if strip_any.size == 0:
+            return False
         axis = 0 if horizontal else 1
-        return float(np.mean(np.any(strip > 0, axis=axis))) >= 0.35
+        return float(np.mean(np.any(strip_any > 0, axis=axis))) >= 0.35
     word_centers_m: list[tuple[float, float, str]] = []
     for wd in raw_words:
         txt = str(wd[4]).strip().upper()
@@ -809,8 +813,8 @@ def _extract_raster_underlay_walls_and_rooms(
                 continue
             gap_lo, gap_hi = (x1a, x0b) if x1a < x0b else (x1b, x0a)
             if 1 <= (gap_hi - gap_lo) <= max_gap_px:
-                strip = ink_any[max(0, min(y0a, y0b) - 4):min(h_img, max(y1a, y1b) + 4), gap_lo:gap_hi]
-                if _gap_ink_ok(strip, horizontal=True, gap_px=gap_hi - gap_lo):
+                y_sl = slice(max(0, min(y0a, y0b) - 4), min(h_img, max(y1a, y1b) + 4))
+                if _gap_ink_ok(ink_track[y_sl, gap_lo:gap_hi], ink_any[y_sl, gap_lo:gap_hi], horizontal=True, gap_px=gap_hi - gap_lo):
                     cy_i = round(0.5 * (cya + cyb))
                     cv2.rectangle(closed_barrier, (gap_lo - 2, cy_i - 2), (gap_hi + 2, cy_i + 2), 255, -1)
                     on_perim = (min(y0a, y0b) <= min_y_px + 25) or (max(y1a, y1b) >= max_y_px - 25)
@@ -825,8 +829,8 @@ def _extract_raster_underlay_walls_and_rooms(
                 continue
             gap_lo, gap_hi = (y1a, y0b) if y1a < y0b else (y1b, y0a)
             if 1 <= (gap_hi - gap_lo) <= max_gap_px:
-                strip = ink_any[gap_lo:gap_hi, max(0, min(x0a, x0b) - 4):min(w_img, max(x1a, x1b) + 4)]
-                if _gap_ink_ok(strip, horizontal=False, gap_px=gap_hi - gap_lo):
+                x_sl = slice(max(0, min(x0a, x0b) - 4), min(w_img, max(x1a, x1b) + 4))
+                if _gap_ink_ok(ink_track[gap_lo:gap_hi, x_sl], ink_any[gap_lo:gap_hi, x_sl], horizontal=False, gap_px=gap_hi - gap_lo):
                     cx_i = round(0.5 * (cxa + cxb))
                     cv2.rectangle(closed_barrier, (cx_i - 2, gap_lo - 2), (cx_i + 2, gap_hi + 2), 255, -1)
                     on_perim = (min(x0a, x0b) <= min_x_px + 25) or (max(x1a, x1b) >= max_x_px - 25)
@@ -845,8 +849,8 @@ def _extract_raster_underlay_walls_and_rooms(
                     best = (x0v, x1v)
             if best is not None:
                 lo_x, hi_x = (x1a, best[0]) if is_right else (best[1], x0a)
-                strip = ink_any[max(0, y0a - 5):min(h_img, y1a + 5), lo_x:hi_x]
-                if _gap_ink_ok(strip, horizontal=True, gap_px=hi_x - lo_x):
+                y_sl = slice(max(0, y0a - 5), min(h_img, y1a + 5))
+                if _gap_ink_ok(ink_track[y_sl, lo_x:hi_x], ink_any[y_sl, lo_x:hi_x], horizontal=True, gap_px=hi_x - lo_x):
                     cv2.rectangle(closed_barrier, (min(lo_x, best[0]) - 2, cya - 2), (max(hi_x, best[1]) + 2, cya + 2), 255, -1)
                     on_perim = (y0a <= min_y_px + 25) or (y1a >= max_y_px - 25)
                     _record_raster_opening(0.5 * (lo_x + hi_x), cya, hi_x - lo_x, horizontal=True, on_perimeter=on_perim)
@@ -864,15 +868,15 @@ def _extract_raster_underlay_walls_and_rooms(
                     best = (y0h, y1h)
             if best is not None:
                 lo_y, hi_y = (y1a, best[0]) if is_down else (best[1], y0a)
-                strip = ink_any[lo_y:hi_y, max(0, x0a - 5):min(w_img, x1a + 5)]
-                if _gap_ink_ok(strip, horizontal=False, gap_px=hi_y - lo_y):
+                x_sl = slice(max(0, x0a - 5), min(w_img, x1a + 5))
+                if _gap_ink_ok(ink_track[lo_y:hi_y, x_sl], ink_any[lo_y:hi_y, x_sl], horizontal=False, gap_px=hi_y - lo_y):
                     cv2.rectangle(closed_barrier, (cxa - 2, min(lo_y, best[0]) - 2), (cxa + 2, max(hi_y, best[1]) + 2), 255, -1)
                     on_perim = (x0a <= min_x_px + 25) or (x1a >= max_x_px - 25)
                     _record_raster_opening(cxa, 0.5 * (lo_y + hi_y), hi_y - lo_y, horizontal=False, on_perimeter=on_perim)
 
     # L-corner ink-verified aperture closure (pillarless corner stackers, bifolds, corner windows):
     # Project perpendicular open wall ends to their corner (cxv, cyh) and close ONLY when BOTH legs
-    # show a continuous straight architectural line (>= 0.80) without crossing intermediate solid walls.
+    # show a continuous dark straight architectural line (>= 0.80) without crossing intermediate solid walls.
     for y0h, y1h, x0h, x1h in h_segs:
         cyh = round(0.5 * (y0h + y1h))
         for x0v, x1v, y0v, y1v in v_segs:
@@ -891,7 +895,7 @@ def _extract_raster_underlay_walls_and_rooms(
                 continue
             if (hi_x - lo_x) < 12 or (hi_y - lo_y) < 12:
                 continue
-            corner_patch = ink_any[max(0, cyh - 8):min(h_img, cyh + 9), max(0, cxv - 8):min(w_img, cxv + 9)]
+            corner_patch = ink_track[max(0, cyh - 8):min(h_img, cyh + 9), max(0, cxv - 8):min(w_img, cxv + 9)]
             if corner_patch.size == 0 or not np.any(corner_patch > 0):
                 continue
             h_wall_strip = clean_walls[max(0, cyh - 3):min(h_img, cyh + 4), lo_x + 6:max(lo_x + 7, hi_x - 6)]
@@ -900,8 +904,8 @@ def _extract_raster_underlay_walls_and_rooms(
                 v_wall_strip.size > 0 and float(np.mean(v_wall_strip > 0)) > 0.15
             ):
                 continue
-            h_ink = ink_any[max(0, y0h - 6):min(h_img, y1h + 6), lo_x:hi_x]
-            v_ink = ink_any[lo_y:hi_y, max(0, x0v - 6):min(w_img, x1v + 6)]
+            h_ink = ink_track[max(0, y0h - 6):min(h_img, y1h + 6), lo_x:hi_x]
+            v_ink = ink_track[lo_y:hi_y, max(0, x0v - 6):min(w_img, x1v + 6)]
             if _h_line_score(h_ink) >= 0.80 and _v_line_score(v_ink) >= 0.80:
                 cv2.rectangle(closed_barrier, (lo_x - 2, cyh - 2), (hi_x + 2, cyh + 2), 255, -1)
                 cv2.rectangle(closed_barrier, (cxv - 2, lo_y - 2), (cxv + 2, hi_y + 2), 255, -1)
@@ -1347,6 +1351,66 @@ def bridge_opening_wall_gaps(
     return tuple(current)
 
 
+def _corroborate_unresolved_gaps_with_door_marks(
+    unresolved_gaps: Sequence[Any],
+    idc_marks: Sequence[Mapping[str, Any]],
+    *,
+    m_per_pt: float,
+) -> tuple[list[tuple[str, Any]], list[tuple[tuple[float, float, float, float], str]]]:
+    """Match unresolved wall gaps strictly corroborated by authenticated internal door marks.
+
+    Requires strict geometric alignment along the wall band so open-plan spaces
+    and un-doored archways are never spuriously closed:
+    - ``native_swing_arc_leaf``: >= 65% parallel overlap along the gap and <= 3.5 pt perpendicular distance.
+    - ``native_cavity_slider_callout``: parallel overlap within 4.0 pt and <= 6.0 pt perpendicular distance.
+    """
+    extra_rects: list[tuple[str, Any]] = []
+    matched_openings: list[tuple[tuple[float, float, float, float], str]] = []
+    for gi, g in enumerate(unresolved_gaps):
+        span_pt = float(g.hi) - float(g.lo)
+        span_m = span_pt * m_per_pt
+        if not (0.50 <= span_m <= 1.60):
+            continue
+        b0, b1 = float(g.band[0]), float(g.band[1])
+        for mark in idc_marks:
+            bounds = mark.get("bounds_pdf_pts")
+            if not bounds or len(bounds) < 4:
+                continue
+            mx0, my0, mx1, my1 = (float(v) for v in bounds[:4])
+            kind = str(mark.get("kind") or "")
+            if kind == "native_swing_arc_leaf":
+                if g.horizontal:
+                    ov = min(float(g.hi), mx1) - max(float(g.lo), mx0)
+                    perp = min(abs(my0 - b1), abs(b0 - my1))
+                    ok = ov >= 0.65 * min(span_pt, max(1e-6, mx1 - mx0)) and perp <= 3.5
+                else:
+                    ov = min(float(g.hi), my1) - max(float(g.lo), my0)
+                    perp = min(abs(mx0 - b1), abs(b0 - mx1))
+                    ok = ov >= 0.65 * min(span_pt, max(1e-6, my1 - my0)) and perp <= 3.5
+            elif kind == "native_cavity_slider_callout":
+                if g.horizontal:
+                    ov = min(float(g.hi) + 4.0, mx1) - max(float(g.lo) - 4.0, mx0)
+                    perp = min(abs(my0 - b1), abs(b0 - my1))
+                    ok = ov > 0.0 and perp <= 6.0
+                else:
+                    ov = min(float(g.hi) + 4.0, my1) - max(float(g.lo) - 4.0, my0)
+                    perp = min(abs(mx0 - b1), abs(b0 - mx1))
+                    ok = ov > 0.0 and perp <= 6.0
+            else:
+                ok = False
+            if ok:
+                if g.horizontal:
+                    rect = shapely_box(float(g.lo) - 1.5, b0 - 0.5, float(g.hi) + 1.5, b1 + 0.5)
+                    bbox_pts = (float(g.lo), b0, float(g.hi), b1)
+                else:
+                    rect = shapely_box(b0 - 0.5, float(g.lo) - 1.5, b1 + 0.5, float(g.hi) + 1.5)
+                    bbox_pts = (b0, float(g.lo), b1, float(g.hi))
+                extra_rects.append((f"idc_corroborated_gap_{gi}", rect))
+                matched_openings.append((bbox_pts, kind))
+                break
+    return extra_rects, matched_openings
+
+
 def extract_source_plan_geometry(
     pdf_path: str | Path,
     *,
@@ -1464,11 +1528,22 @@ def extract_source_plan_geometry(
         for d in drawings
     )
 
+    idc_marks = [
+        m
+        for m in ((trace.get("source_internal_door_completeness") or {}).get("marks") or ())
+        if isinstance(m, Mapping) and m.get("bounds_pdf_pts")
+    ]
+    corroborated_gap_openings: list[tuple[tuple[float, float, float, float], str]] = []
     recorder = BarrierRecorder()
 
     def _barrier_with_authenticated_apertures(view: LayeredBarrierView) -> LayeredBarrierView:
         recorder(view)
-        if not aperture_closure_rects:
+        idc_rects, idc_ops = _corroborate_unresolved_gaps_with_door_marks(
+            view.unresolved_gaps, idc_marks, m_per_pt=m_per_pt
+        )
+        corroborated_gap_openings.extend(idc_ops)
+        added = tuple(aperture_closure_rects) + tuple(idc_rects)
+        if not added:
             return view
         return LayeredBarrierView(
             strips=view.strips,
@@ -1476,7 +1551,7 @@ def extract_source_plan_geometry(
             closures=view.closures,
             closure_rects=view.closure_rects,
             unresolved_gaps=view.unresolved_gaps,
-            extra_rects=tuple(view.extra_rects) + tuple(aperture_closure_rects),
+            extra_rects=tuple(view.extra_rects) + added,
         )
 
     ring_result = build_layered_wall_doorway_room_rings(
@@ -1728,6 +1803,29 @@ def extract_source_plan_geometry(
                 topology_only=True,
                 door_mechanism="sliding",
                 native_path_ids=closure.native_path_indices,
+            )
+
+    # Emit internal doorways recovered via strict door-mark-to-gap corroboration (deduplicated).
+    for bbox_pts, mark_kind in corroborated_gap_openings:
+        cx_m, cy_m = _to_m(0.5 * (bbox_pts[0] + bbox_pts[2]), 0.5 * (bbox_pts[1] + bbox_pts[3]))
+        if any(math.hypot(op.center_m[0] - cx_m, op.center_m[1] - cy_m) <= 0.35 for op in openings):
+            continue
+        if mark_kind == "native_swing_arc_leaf":
+            closure_internal_count += 1
+            _add_bbox_opening(
+                bbox_pts,
+                opening_kind="door",
+                family="internal_swing",
+                door_mechanism="swing",
+            )
+        elif mark_kind == "native_cavity_slider_callout":
+            closure_internal_count += 1
+            _add_bbox_opening(
+                bbox_pts,
+                opening_kind="door",
+                family="cavity_slider",
+                topology_only=True,
+                door_mechanism="cavity",
             )
 
     if closure_internal_count == 0:
@@ -2161,7 +2259,11 @@ def build_editable_vr_design_copy(
         )
 
     draft_ceilings: list[dict[str, Any]] = []
+    exterior_covered_rooms: list[SourceRoomPolygon] = []
     for room in extracted.rooms:
+        if room.space_class == "exterior_covered":
+            exterior_covered_rooms.append(room)
+            continue
         x0, y0, x1, y1 = room.bbox_m
         if (x1 - x0) < 0.30 or (y1 - y0) < 0.30:
             continue
@@ -2209,6 +2311,8 @@ def build_editable_vr_design_copy(
             "ceilingHeightM": ceil_h,
             "sourceHeightAuthenticated": source_height_authenticated,
             "verticalEvidence": ve.to_dict(),
+            "exteriorCoveredRoomCount": len(exterior_covered_rooms),
+            "exteriorCoveredAreaM2": round(sum(r.area_m2 for r in exterior_covered_rooms), 3),
         },
         "source": scope,
         "sourceKey": source_key,
