@@ -1729,12 +1729,15 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const ceiling=kind!=="walls"&&displaySurface(stage,"ceiling")?buildState.ceilings.find(c=>c.proposalId===selectedDraftId&&c.scopeKey===sceneScope&&c.levelId===buildLevel):null;
       return ceiling?{kind:"ceiling",object:ceiling}:null;
     }
+    function selectedDraftGrip(){
+      const shape=selectedHandleShape();
+      return shape&&editHandles.group.visible&&!objectSelection?pickDraftEditHandle(shape,raycaster.ray,true,topEditing()):null;
+    }
     function draftGesture() {
       const { buildState, buildLevel } = build.current;
       if (resize.current.projection||resize.current.enabled||itemControls.current.active) return null;
       if(interaction.current.mode==="inspect"&&!multiSelect&&!teleportSettings.current.teleportMode){
-        const shape=selectedHandleShape();
-        const handle=shape&&editHandles.group.visible?pickDraftEditHandle(shape,raycaster.ray,true,topEditing()):null;
+        const handle=selectedDraftGrip();
         if(handle)return handle;
         const kind=directSelection.current.kind;
         const stage=construction.current.stage;
@@ -1831,7 +1834,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       raycaster.setFromCamera(mouse, camera);
       const resizing = startResize();
       // An explicit draft pick takes precedence over stale object handles.
-      const explicitDraft=!resizing&&directSelection.current.kind!=="auto" ? draftGesture() : null;
+      const explicitDraft=!resizing?(selectedDraftGrip()??(directSelection.current.kind!=="auto"?draftGesture():null)):null;
       const object=resizing||explicitDraft?null:startObject();
       const target=resizing||object||explicitDraft?null:pickObject();
       const gesture = explicitDraft ?? (resizing||object||target ? null : draftGesture());
@@ -2043,7 +2046,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if (!xrResize[index]) {
         syncInputSelection();
         // Match desktop priority: explicit wall/ceiling intent must not be stolen by a fixture or roof.
-        const explicitDraft=directSelection.current.kind!=="auto"?draftGesture():null;
+        const explicitDraft=selectedDraftGrip()??(directSelection.current.kind!=="auto"?draftGesture():null);
         objectGrabs[index]=explicitDraft?null:startObject(index);if(objectGrabs[index])return;
         const object=explicitDraft?null:pickObject();if(object){chooseObject(object);menuConsumed[index]=true;return;}
         if(!explicitDraft&&interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled&&!multiSelect&&!itemControls.current.active&&!teleportSettings.current.teleportMode){
