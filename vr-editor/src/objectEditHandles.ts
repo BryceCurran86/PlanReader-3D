@@ -96,7 +96,8 @@ export function adjustedObjectDelta(delta:THREE.Vector3,gain=1,gridM=0,axis?:THR
 export function objectDelta(d:ObjectDrag,ray:THREE.Ray,hand?:THREE.Vector3,gain=1,gridM=0){
  const projected=ray.intersectPlane(d.plane,new THREE.Vector3())?.sub(d.origin)??null;
  const stable=d.rayOrigin&&d.rayDirection?grabRayMotion(ray,d.rayOrigin,d.rayDirection,d.tag.point.toArray() as [number,number,number]):null;
- const raw=hand&&d.hand?stable??hand.clone().sub(d.hand):projected??stable;
+ const physical=hand&&d.hand?hand.clone().sub(d.hand):null;
+ const raw=physical?(stable&&stable.lengthSq()>1e-6?stable:physical):projected??stable;
  if(!raw||![raw.x,raw.y,raw.z].every(Number.isFinite))return null;
  const planar=d.tag.axis==="ROTATE"||d.tag.axis==="MOVE"&&d.target.kind!=="opening";
  if(planar)raw.y=0;
