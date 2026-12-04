@@ -26,7 +26,7 @@ export function createOpeningStyle(spec: OpeningStyle, width: number, height: nu
   if (spec.type === "covering") {
     glass.dispose();
     material.dispose();
-    return createWindowTreatment(spec,width,height);
+    return createWindowTreatment(finishColor===undefined?spec:{...spec,color:finishColor},width,height);
   }
   box(width, bar, 0.062, 0, bar / 2, 0);
   box(width, bar, 0.062, 0, height - bar / 2, 0);
