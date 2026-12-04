@@ -145,6 +145,18 @@ export function ceilingSurfaceArea(c:CeilingDraft){
  let sum=0;for(let i=0;i<vertices.length;i+=3)sum+=triangleArea(vertices[i],vertices[i+1],vertices[i+2]);
  return sum;
 }
+/** Partition the actual mesh area by finish region, including rakes and returns.
+ * Base and feature areas are mutually exclusive; these are design quantities. */
+export function ceilingFinishAreas(c:CeilingDraft){
+ const ranges:FeatureMeshRange[]=[],vertices=ceilingFeatureVertices(c,ranges);
+ const area=(start:number,count:number)=>{
+  let sum=0;
+  for(let i=start;i<start+count;i+=3)sum+=triangleArea(vertices[i],vertices[i+1],vertices[i+2]);
+  return sum;
+ };
+ return {baseAreaM2:area(0,ranges[0]?.start??vertices.length),
+  features:ranges.map(r=>({id:r.feature.id,finish:r.feature.finish??"plaster",areaM2:area(r.start,r.count)}))};
+}
 /** Lighting follows exposed step edges only; perimeter against a wall is
  * deliberately excluded. A thin emissive strip sits on the vertical return. */
 export function featureLedSegments(c:CeilingDraft){
