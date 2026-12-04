@@ -38,6 +38,10 @@ STANDARDS = (TEMPLATE, AIA, OFFICE)
     [
         ("Enclosure_WallExternal", WALL_ROLE_EXTERNAL),
         ("Enclosure_WallInternal", WALL_ROLE_INTERNAL),
+        ("ENCLOSURE_WALLEXTERNAL", WALL_ROLE_EXTERNAL),  # no camel case to split on
+        ("enclosure_wallinternal", WALL_ROLE_INTERNAL),
+        ("FINISH_WALLTILES", None),
+        ("Wallpaper", None),
         ("A-WALL-EXTR", WALL_ROLE_EXTERNAL),
         ("A-WALL-INTR", WALL_ROLE_INTERNAL),
         ("A-WALL-PARTITION", WALL_ROLE_INTERNAL),
@@ -70,6 +74,8 @@ def test_wall_layer_role_reads_the_words_of_any_standard(name, role):
     "name, expected",
     [
         ("Finish_Floor", True),
+        ("FINISH_FLOOR", True),
+        ("FLOORFINISH", True),
         ("A-FLOR-PATT", True),
         ("Floor Finishes", True),
         ("FLOORING", True),
@@ -94,7 +100,8 @@ def test_floor_finish_layer_reads_the_words_of_any_standard(name, expected):
 def test_layer_words_split_separators_digits_and_camel_case():
     assert layer_words("Enclosure_WallExternal") == ("enclosure", "wall", "external")
     assert layer_words("A-WALL-INTR") == ("a", "wall", "intr")
-    assert layer_words("FLOORING2") == ("flooring", "2")
+    assert layer_words("FLOORING2") == ("flooring", "floor", "ing", "2")
+    assert layer_words("ENCLOSURE_WALLINTERNAL") == ("enclosure", "wallinternal", "wall", "internal")
     assert layer_words(None) == ()
 
 

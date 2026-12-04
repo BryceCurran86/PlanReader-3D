@@ -56,11 +56,26 @@ _NOT_FLOOR_FINISH_WORDS = frozenset({"wall", "walls", "ceiling", "ceilings", "cl
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 
 
+_ANCHORS = ("wall", "floor")
+
+
 def layer_words(name: Any) -> tuple[str, ...]:
-    """Lower-case words of a layer name, split at separators, digits and camel-case boundaries."""
+    """Lower-case words of a layer name, split at separators, digits and camel-case boundaries.
+
+    An all-capitals or all-lower-case compound (``WALLINTERNAL``, ``floorfinish``) has no camel-case boundary, so a
+    word containing ``wall`` or ``floor`` also contributes its pieces around that anchor; the compound itself is kept.
+    """
     if not isinstance(name, str):
         return ()
-    return tuple(word.lower() for word in _WORD.findall(name))
+    words: list[str] = []
+    for word in (w.lower() for w in _WORD.findall(name)):
+        words.append(word)
+        for anchor in _ANCHORS:
+            if anchor in word and word != anchor:
+                head, _, tail = word.partition(anchor)
+                words.extend(piece for piece in (head, anchor, tail) if piece)
+                break
+    return tuple(words)
 
 
 def source_wall_layer_role(name: Any) -> Optional[str]:
