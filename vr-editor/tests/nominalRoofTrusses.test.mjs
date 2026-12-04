@@ -1,3 +1,4 @@
+import {DEFAULT_ROOF_OPTIONS} from "../src/roofPresentation.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {connectedDraftShell,localBuildingShell} from "../src/connectedDraftShell.ts";
@@ -28,4 +29,30 @@ test("raised ceiling and concave roof do not invent standard truss support",()=>
  assert.equal(raised.stations,0);assert.match(raised.reason,/Raised ceiling/);
  const perimeter=ceilingPerimeterMembers(ceiling);assert.equal(perimeter.length,4);
  assert.ok(perimeter.some(m=>Math.abs(m.a[1]-m.b[1])>.4));
+});
+
+test("vaulted ceiling below the roof has clearance-checked scissor chord envelope",()=>{
+ const ceiling={proposalId:"c",scopeKey:"s",levelId:"ground",start:[0,0],end:[8,6],heightM:2.65,profile:{kind:"vaulted",axis:"z",riseM:.55}};
+ const shell=localBuildingShell(walls,[ceiling],settings),t=nominalRoofTrusses(shell);
+ assert.ok(t.stations>10);assert.equal(t.scissorStations,t.stations);assert.equal(t.blocked,0);
+ assert.equal(t.members.length,t.stations*9);
+ for(let i=0;i<t.members.length;i+=9){
+  const left=t.members[i+4],right=t.members[i+5];
+  assert.equal(left.a[1],2.7);assert.equal(right.b[1],2.7);
+  assert.ok(left.b[1]>=3.2+.044);assert.deepEqual(left.b,right.a);
+ }
+});
+test("skylight conflict blocks only intersecting truss stations, not other trusses",()=>{
+ const skylights=[{id:"sky",xM:2,zM:1.5,widthM:1,depthM:1}];
+ const shell=localBuildingShell(walls,[],{...settings,roofOptions:{...DEFAULT_ROOF_OPTIONS,skylights}});
+ assert.ok(shell.skylights);
+ const t=nominalRoofTrusses(shell);
+ assert.ok(t.blockedAperture>0);assert.ok(t.stations>0);
+ assert.ok(t.members.every(m=>m.a[0]<1.45||m.a[0]>2.55));
+});
+test("an excessively raised ceiling never falls back to a standard chord crossing the space",()=>{
+ const ceiling={proposalId:"c",scopeKey:"s",levelId:"ground",start:[0,0],end:[8,6],heightM:2.7,profile:{kind:"vaulted",axis:"z",riseM:2}};
+ const shell=localBuildingShell(walls,[ceiling],settings),t=nominalRoofTrusses(shell);
+ assert.equal(t.stations,0);assert.ok(t.blockedClearance>0);assert.equal(t.rods.length,0);
+ const group=nominalShellFraming(shell);assert.equal(group.userData.trussPreview.blockedClearance,t.blockedClearance);
 });
