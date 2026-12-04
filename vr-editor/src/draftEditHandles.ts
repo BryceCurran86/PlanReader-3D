@@ -5,7 +5,8 @@ import {snappedPoint} from "./buildPlacement.ts";
 import type {PlacedWall,CeilingDraft,PlanPoint} from "./buildPlacement.ts";
 export type HandleShape={kind:"wall";object:PlacedWall}|{kind:"ceiling";object:CeilingDraft};
 export type DraftHandle={position:[number,number,number];mode:"move"|"stretch";anchor:PlanPoint;stretchStart?:boolean;axis?:"height"|"rotate"|"width"|"depth";heightDirection?:-1};
-const RADIUS=.13;
+const RADIUS=.16;
+const PICK_RADIUS=.30;
 export function draftHandlePoints(shape:HandleShape,advanced=false):DraftHandle[]{
  const {start:a,end:b,heightM}=shape.object,y=advanced&&shape.kind==="wall"?heightM/2:heightM+.16;
  const centre:PlanPoint=[(a[0]+b[0])/2,(a[1]+b[1])/2];
@@ -29,14 +30,14 @@ export function pickDraftEditHandle(shape:HandleShape,ray:THREE.Ray,advanced=fal
  // A vertical/near-vertical ray cannot reliably control height; do not let
  // the height grip occlude the coincident move grip in plan view.
  const hits=points.filter(h=>h.axis!=="height"||(!overhead&&Math.hypot(ray.direction.x,ray.direction.z)>.12)).map(h=>({h,p:new THREE.Vector3(...h.position)}))
-  .filter(({p})=>p.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(p)<=RADIUS*RADIUS)
-  .sort((a,b)=>{const entry=(p:THREE.Vector3)=>p.clone().sub(ray.origin).dot(ray.direction)-Math.sqrt(Math.max(0,RADIUS*RADIUS-ray.distanceSqToPoint(p)));return entry(a.p)-entry(b.p);});
+  .filter(({p})=>p.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(p)<=PICK_RADIUS*PICK_RADIUS)
+  .sort((a,b)=>{const da=ray.distanceSqToPoint(a.p),db=ray.distanceSqToPoint(b.p);const exactA=da<=RADIUS*RADIUS,exactB=db<=RADIUS*RADIUS;if(exactA!==exactB)return exactA?-1:1;if(!exactA)return da-db;const entry=(p:THREE.Vector3)=>p.clone().sub(ray.origin).dot(ray.direction)-Math.sqrt(Math.max(0,RADIUS*RADIUS-ray.distanceSqToPoint(p)));return entry(a.p)-entry(b.p);});
  if(!hits.length)return null;
  const h=hits[0].h;
  const floor=ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),advanced?-h.position[1]:0),new THREE.Vector3());
  const from=floor?snappedPoint([floor.x,floor.z]):snappedPoint([hits[0].p.x,hits[0].p.z]);
  if(!from)return null;
- const shared={mode:h.mode,from,anchor:h.anchor,levelId:shape.object.levelId,direct:true as const,stretchStart:h.stretchStart,...(advanced?{handleY:h.position[1],handleAxis:h.axis,heightDirection:h.heightDirection,handleOriginY:verticalHandleY(ray,h.anchor)??h.position[1]}:{})};
+ const shared={mode:h.mode,from,anchor:h.anchor,levelId:shape.object.levelId,direct:true as const,stretchStart:h.stretchStart,...(advanced?{handleY:h.position[1],handleAxis:h.axis,heightDirection:h.heightDirection,handleOriginY:verticalHandleY(ray,h.anchor)??h.position[1],grabPoint:h.position,grabRayOrigin:ray.origin.toArray() as [number,number,number],grabRayDirection:ray.direction.toArray() as [number,number,number]}:{})};
  return shape.kind==="wall"?{...shared,kind:"wall",previous:shape.object}:{...shared,kind:"ceiling",previous:shape.object};
 }
 /** Reusable, camera-facing tags. Canvas textures allocated once per label, not per frame. */
