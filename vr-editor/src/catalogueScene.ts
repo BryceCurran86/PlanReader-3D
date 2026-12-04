@@ -28,7 +28,7 @@ import {wallAssembly} from "./wallProfiles.ts";
 
 type WallRun = WallSection & { gaps: [number, number][] };
 type Opening = { start: PlanPoint; end: PlanPoint; bottom: number; top: number; size: OpeningSize;
-  reviewLeaf?: THREE.Mesh };
+  reviewLeaf?: THREE.Mesh;reviewWindowParts?:THREE.Mesh[];glassFinish?:"clear"|"tinted"|"frosted";frameColor?:number;localOpening?:{proposalId:string;openingId:string} };
 type OpeningFinish = Extract<ItemVisual, { kind: "surface" }>;
 export type CatalogueHost = {
   id: string;
@@ -76,7 +76,9 @@ export function draftCatalogueHosts(wall: WallVisual, group: THREE.Group,cornerJ
     const outline: Opening = { start: [a.x, a.z], end: [b.x, b.z], bottom, top,
       size: { widthM: opening.widthM, heightM: opening.heightM, door: opening.openingKind === "door",
          window: opening.openingKind === "window" },
-      reviewLeaf: leaves.get(opening.openingId) };
+      reviewLeaf: leaves.get(opening.openingId),glassFinish:opening.glassFinish,frameColor:opening.frameColor,
+      localOpening:{proposalId:wall.proposalId,openingId:opening.openingId},
+      reviewWindowParts:opening.openingKind==="window"?group.children.filter((part):part is THREE.Mesh=>part instanceof THREE.Mesh&&part.userData.openingComponent?.openingId===opening.openingId&&["frame","glass"].includes(part.userData.openingComponent.part)):undefined };
     const points = [xy(outline.start, bottom), xy(outline.end, bottom), xy(outline.end, top),
       xy(outline.start, bottom), xy(outline.end, top), xy(outline.start, top)];
     const geometry = new THREE.BufferGeometry().setFromPoints(points);
@@ -340,14 +342,24 @@ export function createCatalogueScene(scene: THREE.Scene) {
         const frontFinish = doorFinishes.get(surfaceKey(placement));
         const rearFinish = doorFinishes.get(surfaceKey({ ...placement, side: placement.side === 1 ? -1 : 1 }));
         const assembly = visual.kind === "entry" ? createEntryAssembly(visual, widthM, heightM, frontFinish, rearFinish) :
-          createOpeningStyle(visual, widthM, heightM, visual.type === "door" ? frontFinish?.color : undefined);
+          createOpeningStyle(visual, widthM, heightM, visual.type === "door" ? frontFinish?.color : visual.type==="window"?opening.frameColor:undefined,opening.glassFinish);
         assembly.position.copy(xy(opening.start, opening.bottom).lerp(xy(opening.end, opening.bottom), 0.5));
         assembly.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
           up.clone().cross(entryFront), up, entryFront,
         ));
-        if (opening.reviewLeaf) {
-          coveredLeaves.set(opening.reviewLeaf, opening.reviewLeaf.visible);
-          opening.reviewLeaf.visible = false;
+        if (opening.reviewLeaf&&visual.kind!=="opening-style"||opening.reviewLeaf&&visual.kind==="opening-style"&&visual.type==="door") {
+          const leaf=opening.reviewLeaf;if(!coveredLeaves.has(leaf))coveredLeaves.set(leaf,leaf.visible);leaf.visible=false;
+        }
+        if(visual.kind==="opening-style"&&visual.type==="window"){
+          for(const part of opening.reviewWindowParts??[]){if(!coveredLeaves.has(part))coveredLeaves.set(part,part.visible);part.visible=false;}
+          // Bind each visible moving pane to the same exact local opening. Do not
+          // attach new geometry to source windows or silently redirect a selection.
+          if(opening.localOpening){const {proposalId,openingId}=opening.localOpening;let index=0;
+            assembly.traverse(part=>{if(!(part instanceof THREE.Mesh)||!(part.material instanceof THREE.MeshStandardMaterial)||!part.material.userData.architecturalGlazing)return;
+              const id="opening-component:"+JSON.stringify([proposalId,openingId,"glass","styled",index++]);
+              addHost({id,target:"opening",mesh:part,opening,component:{id,label:"Window glass",selectionOnly:true}});
+            });
+          }
         }
         node = assembly;
       } else if (visual.kind === "timber") {
@@ -478,7 +490,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     if(picked&&picked.distance<=(hostHits[0]?.distance??Infinity)+.10){
       for(let p:THREE.Object3D|null=picked.object;p;p=p.parent){
         const entry=mountedEntries.get(p);
-        if(entry){const preferred=preferRoomFloor(hostHits.map(hit=>({distance:hit.distance,hostId:hosts.get(hit.object)!.id,hit})));const firstHost=preferred&&hosts.get(preferred.hit.object);if(entry.target==="floor"&&entry.hostId.startsWith("draft-floor:")&&firstHost?.id.startsWith("draft-room-floor:")&&getCatalogueItem(entry.itemId)?.visual.kind==="surface")break;return {hit:entry,entry,worldPoint:picked.point.toArray() as Vector};}
+        if(entry){const componentHost=hosts.get(picked.object);if(componentHost?.component?.selectionOnly&&picked.face){const point=componentHost.mesh.worldToLocal(picked.point.clone()).toArray() as Vector;const normal=picked.face.normal.clone().normalize().toArray() as Vector;return {hit:{hostId:componentHost.id,target:"opening",point,normal,side:1,opening:componentHost.opening?.size},component:componentHost.component,worldPoint:picked.point.toArray() as Vector};}const preferred=preferRoomFloor(hostHits.map(hit=>({distance:hit.distance,hostId:hosts.get(hit.object)!.id,hit})));const firstHost=preferred&&hosts.get(preferred.hit.object);if(entry.target==="floor"&&entry.hostId.startsWith("draft-floor:")&&firstHost?.id.startsWith("draft-room-floor:")&&getCatalogueItem(entry.itemId)?.visual.kind==="surface")break;return {hit:entry,entry,worldPoint:picked.point.toArray() as Vector};}
       }
     }
     const first=preferRoomFloor(hostHits.map(hit=>({distance:hit.distance,hostId:hosts.get(hit.object)!.id,hit})))?.hit;
