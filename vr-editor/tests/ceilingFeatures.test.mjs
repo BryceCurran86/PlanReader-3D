@@ -1,0 +1,45 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {ceilingFeatureVertices,ceilingFeatureReturnArea,validCeilingFeatures} from "../src/ceilingFeatures.ts";
+import {displayCeilingDraft} from "../src/buildScene.ts";
+import {EMPTY_BUILD,STARTING_SIZES,updateBuild} from "../src/buildPlacement.ts";
+import {draftAssembly,STUDY_PROFILE} from "../src/vrDraftAssembly.ts";
+const c={proposalId:"ceiling",scopeKey:"local",levelId:"ground",start:[0,0],end:[4,4],heightM:2.7};
+const f={id:"step",u0:.25,v0:.25,u1:.75,v1:.75,offsetM:.3};
+const apply=(state,action)=>updateBuild(state,action,"local","ground",STARTING_SIZES);
+const area=(vertices)=>{
+ let result=0;for(let i=0;i<vertices.length;i+=3){
+  const [a,b,c]=vertices.slice(i,i+3),u=b.map((v,j)=>v-a[j]),v=c.map((v,j)=>v-a[j]);
+  result+=Math.hypot(u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0])/2;
+ }return result;
+};
+test("raised ceiling replaces base area and adds only vertical returns",()=>{
+ const stepped={...c,features:[f]},vertices=ceilingFeatureVertices(stepped);
+ assert.ok(validCeilingFeatures(stepped));assert.ok(Math.abs(area(vertices)-18.4)<1e-6);
+ assert.ok(Math.abs(ceilingFeatureReturnArea(stepped)-2.4)<1e-6);
+ assert.ok(vertices.some(v=>Math.abs(v[1]-3)<1e-6));
+ const mesh=displayCeilingDraft(stepped);assert.equal(mesh.geometry.getAttribute("position").count,vertices.length);mesh.geometry.dispose();mesh.material.dispose();
+});
+test("wall-edge dropped bulkhead excludes the wall contact return",()=>{
+ const stepped={...c,features:[{...f,u0:0,u1:1,v0:0,v1:.25,offsetM:-.3}]};
+ assert.ok(validCeilingFeatures(stepped));assert.ok(Math.abs(ceilingFeatureReturnArea(stepped)-1.2)<1e-6);
+ assert.ok(Math.abs(area(ceilingFeatureVertices(stepped))-17.2)<1e-6);
+});
+test("concave feature hole must stay inside the ceiling and avoid overlap",()=>{
+ const polygon=[[0,0],[4,0],[4,1],[2,1],[2,4],[0,4]];
+ const base={...c,polygon};
+ assert.equal(validCeilingFeatures({...base,features:[f]}),false);
+ const accepted={...base,features:[{...f,u0:.1,u1:.4,v0:.3,v1:.8}]};
+ assert.ok(validCeilingFeatures(accepted));
+ assert.ok(Math.abs(area(ceilingFeatureVertices(accepted))-(10+ceilingFeatureReturnArea(accepted)))<1e-6);
+ assert.equal(validCeilingFeatures({...c,features:[f,{...f,id:"other"}]}),false);
+});
+test("feature edit is undoable and changes lining/paint, not floor area",()=>{
+ const before={...EMPTY_BUILD,ceilings:[c]},after=apply(before,{kind:"adjust-ceiling",previous:c,ceiling:{...c,features:[f]}});
+ assert.notEqual(after,before);assert.equal(apply(after,{kind:"undo"}).ceilings,before.ceilings);
+ const rows=s=>draftAssembly(s,{...STUDY_PROFILE,floorM2:16});
+ const get=(r,id)=>r.find(v=>v.id===id).quantity;
+ assert.equal(get(rows(after),"floor"),get(rows(before),"floor"));
+ assert.ok(get(rows(after),"ceiling")>get(rows(before),"ceiling"));
+ assert.ok(get(rows(after),"paint")>get(rows(before),"paint"));
+});
