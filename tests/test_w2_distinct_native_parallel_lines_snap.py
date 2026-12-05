@@ -222,3 +222,87 @@ def test_exact_and_shadow_modes_keep_the_historical_single_pass_node_order(mode)
     native = line("native", (0, 0), (100, 0))
     graph = _snap_geometry_indexed([unknown, native], **mode)
     assert [(edge["id"], edge["a"], edge["b"]) for edge in graph["edges"]] == [("unknown", 0, 1), ("native", 2, 3)]
+
+
+# --- MAX 00:15 AEST: reversal, long-first placement and unknown-width bridges -----------------------------------
+
+def coordinate_partition(segments):
+    """Endpoint groups keyed by (segment id, source coordinate): independent of segment direction."""
+    graph = _snap_geometry_indexed(segments, include_endpoint_assignments=True)
+    by_id = {seg["id"]: seg for seg in segments}
+    groups = {}
+    for ident, (a, b) in graph["endpoint_snap_assignments"].items():
+        seg = by_id[ident]
+        groups.setdefault(a, set()).add((ident, round(seg["x1"], 9), round(seg["y1"], 9)))
+        groups.setdefault(b, set()).add((ident, round(seg["x2"], 9), round(seg["y2"], 9)))
+    return {frozenset(group) for group in groups.values()}
+
+
+def reversed_segment(seg):
+    out = line(seg["id"], (seg["x2"], seg["y2"]), (seg["x1"], seg["y1"]),
+               records=seg["primitive_lineage"]["source_records"]) if seg.get("primitive_lineage") else \
+        {**seg, "x1": seg["x2"], "y1": seg["y2"], "x2": seg["x1"], "y2": seg["y1"]}
+    return out
+
+
+def fill_only(ident, a, b):
+    return line(ident, a, b, records=[{"id": ident, "x1": a[0], "y1": a[1], "x2": b[0], "y2": b[1],
+                                       "width": 0.0, "stroke": None}])
+
+
+SCENARIOS["fill-bridge"] = lambda: [line("head", (0, 0), (40, 0), 0.48),
+                                    line("setout", (42.1, -0.72), (90, -0.72), 0.24),
+                                    fill_only("bridge", (40, 0), (42.1, -0.72)),
+                                    fill_only("between", (41.0, -0.36), (41.0, -40.0))]
+SCENARIOS["fill-tee"] = lambda: [line("a1", (0, 0), (50, 0)), line("a2", (50, 0), (100, 0)),
+                                 fill_only("stem", (50, 1.2), (50, 60))]
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_reversed_segment_and_permutation_invariance_of_long_first_placement(name):
+    expected = coordinate_partition(SCENARIOS[name]())
+    rng = random.Random(11)
+    for _ in range(16):
+        segments = [reversed_segment(seg) if rng.random() < 0.5 else seg for seg in SCENARIOS[name]()]
+        rng.shuffle(segments)
+        assert coordinate_partition(segments) == expected
+
+
+def test_unknown_width_fill_ends_cannot_transitively_fuse_separated_painted_bands():
+    rng = random.Random(3)
+    for _ in range(24):
+        segments = SCENARIOS["fill-bridge"]()
+        rng.shuffle(segments)
+        graph = _snap_geometry_indexed(segments, include_endpoint_assignments=True)
+        ends = graph["endpoint_snap_assignments"]
+        assert ends["head"][1] != ends["setout"][0]
+        # The fill bridge is an edge between the two nodes, never a node holding both bands.
+        assert {ends["bridge"][0], ends["bridge"][1]} == {ends["head"][1], ends["setout"][0]}
+        assert ends["between"][0] in (ends["head"][1], ends["setout"][0])
+
+
+def test_unknown_width_fill_stem_still_connects_at_a_t_junction():
+    for segments in (SCENARIOS["fill-tee"](), list(reversed(SCENARIOS["fill-tee"]()))):
+        assert together(segments, ("a1", 1), ("a2", 0), ("stem", 0))
+
+
+def test_full_pipeline_keeps_bands_apart_with_a_fill_bridge_and_stays_one_connected_component():
+    graph = build_wall_graph_for_viewport([
+        raw("head", (0, 0), (40, 0), 0.48), raw("setout", (42.1, -0.72), (90, -0.72), 0.24),
+        {**raw("bridge", (40, 0), (42.1, -0.72), 0.0), "stroke": None},
+    ])
+    by_node = {}
+    for edge in graph["edges"]:
+        for node in (edge["a"], edge["b"]):
+            by_node.setdefault(node, set()).update(
+                i for i in edge["primitive_lineage"]["source_primitive_ids"] if i != "bridge")
+    assert all(not ({"head", "setout"} <= ids) for ids in by_node.values())
+    parent = {}
+
+    def root(n):
+        while parent.setdefault(n, n) != n:
+            n = parent[n]
+        return n
+    for edge in graph["edges"]:
+        parent[root(edge["a"])] = root(edge["b"])
+    assert len({root(n) for n in by_node}) == 1
