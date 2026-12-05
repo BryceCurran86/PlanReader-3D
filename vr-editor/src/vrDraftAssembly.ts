@@ -48,9 +48,9 @@ export function draftAssembly(
    if(o.openingKind==="window")windows++;
   }
   // Gross regular stud allowance, deliberately conservative around openings.
-  const area=Math.max(0,l*w.heightM-removed),sides=spec.role==="internal"?2:1;
-  if(frame==="timber"){studs+=Math.ceil(l/(p.spacingMm/1000))+1;plates+=2*l-base;noggins+=l*p.nogginRows;}
-  if(frame==="steel"){steelStuds+=Math.ceil(l/(p.spacingMm/1000))+1;steelTracks+=2*l-base;steelNoggins+=l*p.nogginRows;}
+  const area=Math.max(0,l*(w.heightM+(w.endHeightM??w.heightM))/2-removed),sides=spec.role==="internal"?2:1;
+  if(frame==="timber"){studs+=Math.ceil(l/(p.spacingMm/1000))+1;plates+=l+Math.hypot(l,(w.endHeightM??w.heightM)-w.heightM)-base;noggins+=l*p.nogginRows;}
+  if(frame==="steel"){steelStuds+=Math.ceil(l/(p.spacingMm/1000))+1;steelTracks+=l+Math.hypot(l,(w.endHeightM??w.heightM)-w.heightM)-base;steelNoggins+=l*p.nogginRows;}
   if(frame!=="masonry"){net+=area;liningArea+=area*sides;skirting+=sides*Math.max(0,l-base);}
   if(assembly.profile.startsWith("brick-veneer"))brick+=area;
   if(assembly.profile==="double-brick")doubleBrick+=area*2;
