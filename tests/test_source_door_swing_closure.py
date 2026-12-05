@@ -203,3 +203,48 @@ def test_visible_stroke_segments_skip_fill_only_paths():
             {"color": BLACK, "width": 0.5, "items": [("l", a, b)]}]
     out = _visible_stroke_segments(rows)
     assert len(out) == 1 and out[0]["stroke"] == BLACK
+
+
+# -- typed gaps that only link two doors' hinge jambs ----------------------------------------------------------------------
+
+def _swing(cid, hinge, closed):
+    from pb_source_door_swing_closure import DoorSwingClosure
+    return DoorSwingClosure(cid, hinge, closed, (hinge[0] + 1.0, hinge[1]), 50.0, 90.0, 0, ("leaf",))
+
+
+def _gap(a, b):
+    from pb_structural_wall_ink_shadow import OpeningGapCandidate
+    return OpeningGapCandidate(a, b, math.dist(a, b), 2.4, "pa", "pb")
+
+
+def test_a_gap_across_two_facing_doors_hinges_is_a_jamb_link():
+    from pb_structural_room_region_shadow import _links_two_door_hinges
+    left = _swing("L", (100.0, 200.0), (100.0, 150.0))         # door in a vertical wall, closed leaf runs up
+    right = _swing("R", (200.0, 200.0), (200.0, 150.0))        # facing door in the opposite wall
+    assert _links_two_door_hinges(_gap((100.5, 200.0), (199.5, 200.0)), (left, right))
+
+
+@pytest.mark.parametrize("case", ["along_leaf", "one_hinge", "same_door", "no_swings", "far_end"])
+def test_genuine_openings_are_not_jamb_links(case):
+    from pb_structural_room_region_shadow import _links_two_door_hinges
+    left = _swing("L", (100.0, 200.0), (100.0, 150.0))
+    right = _swing("R", (200.0, 200.0), (200.0, 150.0))
+    if case == "along_leaf":                                   # the doorway itself: collinear with the closed leaf
+        assert not _links_two_door_hinges(_gap((100.0, 200.0), (100.0, 150.0)), (left, right))
+    elif case == "one_hinge":                                  # only one end at a hinge
+        assert not _links_two_door_hinges(_gap((100.0, 200.0), (180.0, 200.0)), (left, right))
+    elif case == "same_door":                                  # both ends near one door's hinge
+        assert not _links_two_door_hinges(_gap((100.0, 200.0), (101.0, 200.0)), (left,))
+    elif case == "no_swings":
+        assert not _links_two_door_hinges(_gap((100.0, 200.0), (200.0, 200.0)), ())
+    else:
+        assert not _links_two_door_hinges(_gap((100.0, 200.0), (200.0, 210.0)), (left, right))
+
+
+def test_jamb_link_chords_are_reported_and_not_used():
+    walls, swing, leaf_seg = _t_junction_doorway()
+    ink, part, base = build(walls)
+    from pb_structural_room_region_shadow import derive_structural_room_regions
+    report = derive_structural_room_regions(walls, ink, part, door_swings=())
+    assert report.suppressed_jamb_link_chord_ids == ()
+    assert report == base
