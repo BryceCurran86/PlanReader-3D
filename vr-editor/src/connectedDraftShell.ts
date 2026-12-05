@@ -34,7 +34,7 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
  // Preserve footprint and concrete slab through independent wall-height edits.
  // The schematic roof bears at the highest perimeter datum; closure infill below is provisional.
  if(walls.some(w=>!Number.isFinite(w.heightM)||w.heightM<.1||w.heightM>20))return null;
- const height=Math.max(...walls.map(w=>w.heightM));
+ const height=Math.max(...walls.map(w=>Math.max(w.heightM,w.endHeightM??w.heightM)));
  const pts=ring.points;
  if(settings.ridgeDeg!==undefined&&(!Number.isFinite(settings.ridgeDeg)||settings.ridgeDeg<0||settings.ridgeDeg>360))return null;
  const indices=ShapeUtils.triangulateShape(pts.map(p=>new Vector2(...p)),[]);
