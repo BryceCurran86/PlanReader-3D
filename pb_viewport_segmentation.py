@@ -76,7 +76,17 @@ def _page_parse_cache(page: Any) -> Optional[dict[str, Any]]:
 
 
 def _page_drawings(page: Any) -> tuple:
-    return shared_native_drawings(page)
+    # Preserve the original per-reader contract for synthetic page adapters;
+    # real PDF pages use the bounded shared inventory and its mutation guard.
+    if isinstance(page, fitz.Page):
+        return shared_native_drawings(page)
+    cache = _page_parse_cache(page)
+    if isinstance(cache, dict) and "drawings" in cache:
+        return cache["drawings"]
+    drawings = tuple(page.get_drawings() or ())
+    if isinstance(cache, dict):
+        cache["drawings"] = drawings
+    return drawings
 
 
 def _page_text(page: Any, mode: str):

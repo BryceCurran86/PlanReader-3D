@@ -1349,6 +1349,11 @@ class SourceObservationProducer:
                     )
                     cached_clip = self._native_clip_png_cache.get(clip_png_key) if clip_cache_ok else None
                     if cached_clip is not None:
+                        # A pixel hit is also a page access. Preserve the
+                        # display-list LRU order for subsequent uncached crops.
+                        display_key = (source_sha256, page_number)
+                        if display_key in self._native_clip_display_lists:
+                            self._native_clip_display_lists.move_to_end(display_key)
                         self._native_clip_png_cache.move_to_end(clip_png_key)
                         self._native_render_stats["clip_png_hits"] += 1
                         if include_native_frame:
@@ -1367,7 +1372,11 @@ class SourceObservationProducer:
                                 evicted = 0
                                 max_keep = max(0, _NATIVE_CLIP_DISPLAY_LIST_CACHE_MAX_PAGES - 1)
                                 while len(self._native_clip_display_lists) > max_keep:
-                                    self._native_clip_display_lists.popitem(last=False)
+                                    evicted_key, _ = self._native_clip_display_lists.popitem(last=False)
+                                    # Keep pixel-cache lifetime within the existing page LRU.
+                                    for key in tuple(self._native_clip_png_cache):
+                                        if key[:2] == evicted_key:
+                                            self._native_clip_png_cache.pop(key, None)
                                     evicted += 1
                                 if evicted:
                                     self._native_render_stats["display_list_evictions"] += evicted

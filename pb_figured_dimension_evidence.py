@@ -431,7 +431,18 @@ def _native_word_orientations(page: Any, *, word_aligned: bool = False) -> dict[
 
 
 def _native_drawings(page: Any) -> tuple:
-    return shared_native_drawings(page)
+    # Preserve the original per-reader contract for synthetic page adapters;
+    # real PDF pages use the bounded shared inventory and its mutation guard.
+    import fitz
+    if isinstance(page, fitz.Page):
+        return shared_native_drawings(page)
+    cache = _page_native_parse_cache(page)
+    if isinstance(cache, dict) and "drawings" in cache:
+        return cache["drawings"]
+    drawings = tuple(page.get_drawings() or ())
+    if isinstance(cache, dict):
+        cache["drawings"] = drawings
+    return drawings
 
 
 def calibrate_dimension_layout_from_word_heights(
