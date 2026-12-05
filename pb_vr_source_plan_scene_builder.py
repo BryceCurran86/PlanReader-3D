@@ -954,6 +954,70 @@ def _raster_swing_arc_evidence(ink: Any, cx_px: float, cy_px: float, span_px: fl
     return False
 
 
+_SWING_ARC_RING_FRACTIONS = tuple(round(0.84 + 0.02 * i, 2) for i in range(16))
+_SWING_ARC_RING_WIDTH_BINS = 3
+# Inside the sweep a door needs clear floor: at most this fraction of samples
+# in the sector (radius 25-80 % of the leaf, 10-80 degrees) may be dark ink.
+_SWING_SECTOR_MAX_INK = 0.5
+_SWING_SECTOR_RADIUS_FRACTIONS = tuple(round(0.25 + 0.05 * i, 2) for i in range(12))
+_SWING_SECTOR_ANGLES_DEG = tuple(range(10, 81, 5))
+
+
+def _raster_exterior_swing_arc_evidence(ink: Any, cx_px: float, cy_px: float, span_px: float, *, horizontal: bool) -> bool:
+    """Stricter swing evidence for a gap in the exterior wall.
+
+    An exterior gap is otherwise typed a window, so a hinged door needs more
+    than ink somewhere in the radial band: the same hinge/side must also show
+    a *concentric* sweep, with the hits at one radius (within
+    ``_SWING_ARC_RING_WIDTH_BINS`` adjacent 2 % bins) for at least
+    ``_SWING_ARC_MIN_HIT`` of the sampled angles. Straight hatch or stripe
+    edges crossing the band hit at a different radius at every angle and fail.
+    The swept sector inside the arc must also be mostly clear floor
+    (``_SWING_SECTOR_MAX_INK``), which rejects dense hatching whose lines run
+    tangent to the ring. The internal-door test (``_raster_swing_arc_evidence``) is unchanged.
+    """
+    import numpy as np
+
+    h_img, w_img = ink.shape[:2]
+    half = 0.5 * span_px
+    if horizontal:
+        hinges = (((cx_px - half, cy_px), (1.0, 0.0)), ((cx_px + half, cy_px), (-1.0, 0.0)))
+        normals = ((0.0, 1.0), (0.0, -1.0))
+    else:
+        hinges = (((cx_px, cy_px - half), (0.0, 1.0)), ((cx_px, cy_px + half), (0.0, -1.0)))
+        normals = ((1.0, 0.0), (-1.0, 0.0))
+    angles = np.radians(np.asarray(_SWING_ARC_ANGLES_DEG, dtype=float))
+    cos_a, sin_a = np.cos(angles)[:, None], np.sin(angles)[:, None]
+    band = span_px * np.asarray(_SWING_ARC_RADIUS_FRACTIONS, dtype=float)
+    ring = span_px * np.asarray(_SWING_ARC_RING_FRACTIONS, dtype=float)
+    k = _SWING_ARC_RING_WIDTH_BINS
+
+    sector = span_px * np.asarray(_SWING_SECTOR_RADIUS_FRACTIONS, dtype=float)
+    s_ang = np.radians(np.asarray(_SWING_SECTOR_ANGLES_DEG, dtype=float))
+    cos_s, sin_s = np.cos(s_ang)[:, None], np.sin(s_ang)[:, None]
+
+    def _hits(hx: float, hy: float, ax: float, ay: float, nx: float, ny: float, radii: Any, c: Any = cos_a, s: Any = sin_a) -> Any:
+        xs = np.rint(hx + radii[None, :] * (c * ax + s * nx)).astype(int)
+        ys = np.rint(hy + radii[None, :] * (c * ay + s * ny)).astype(int)
+        if xs.min() < 0 or ys.min() < 0 or xs.max() >= w_img or ys.max() >= h_img:
+            return None
+        return ink[ys, xs] > 0
+
+    for (hx, hy), (ax, ay) in hinges:
+        for nx, ny in normals:
+            base = _hits(hx, hy, ax, ay, nx, ny, band)
+            if base is None or float(np.mean(base.any(axis=1))) < _SWING_ARC_MIN_HIT:
+                continue
+            fine = _hits(hx, hy, ax, ay, nx, ny, ring)
+            inner = _hits(hx, hy, ax, ay, nx, ny, sector, cos_s, sin_s)
+            if fine is None or inner is None or float(np.mean(inner)) > _SWING_SECTOR_MAX_INK:
+                continue
+            for i in range(fine.shape[1] - k + 1):
+                if float(np.mean(fine[:, i : i + k].any(axis=1))) >= _SWING_ARC_MIN_HIT:
+                    return True
+    return False
+
+
 def _enclosed_without_light(edge: Any, light: Any, k: int, axis: int) -> Any:
     """True where an edge pixel lies on BOTH sides along ``axis`` within ``k`` px, with no light pixel between."""
     import numpy as np
@@ -1611,6 +1675,9 @@ def _extract_walls_openings_rooms_from_masks(
             op_kind, fam, mech = "door", "cavity_slider", "cavity"
         elif touches_ext and span_m >= 2.2:
             op_kind, fam, mech = "door", "external_sliding", "sliding"
+        elif touches_ext and _raster_exterior_swing_arc_evidence(arc_ink, cx_px, cy_px, span_px, horizontal=horizontal):
+            # A drawn leaf sweep on an exterior gap is a hinged door, never a window.
+            op_kind, fam, mech = "door", "external_swing", "swing"
         elif touches_ext and span_m >= 0.65:
             op_kind, fam, mech = "window", "window", None
         elif touches_ext:
