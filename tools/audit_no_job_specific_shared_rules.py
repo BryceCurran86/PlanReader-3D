@@ -64,6 +64,10 @@ SHARED_PRODUCTION_RULES = (
     "pb_source_wall_endpoint_aperture_review_shadow.py",
     "pb_source_room_gap_audit.py",
     "pb_source_room_opening_review.py",
+    "pb_vr_source_plan_scene_builder.py",
+    "pb_editable_3d_inspector_panel.py",
+    "tools/export_pdf_to_vr_house.py",
+    "pb_registered_floor_finish_scope.py",
 )
 # Named, unresolved owner/P1 blocker; NOT a valid production exemption.
 KNOWN_LEGACY_UNIVERSALISATION_BLOCKERS = (
