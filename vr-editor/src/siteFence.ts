@@ -35,16 +35,16 @@ export function validFence(s:FenceSettings){return FENCE_STYLES.includes(s.style
  * are not silently resized or subtracted; report unresolved count. */
 export function fenceLayout(bounds:SiteBounds,settings:FenceSettings){
  if(!validSiteBounds(bounds)||!validFence(settings))throw Error("Invalid fence design");
- const corners=siteCorners(bounds),segments:{a:SitePoint;b:SitePoint;gate:boolean}[]=[];
+ const corners=siteCorners(bounds),segments:{a:SitePoint;b:SitePoint;gate:boolean;edge:number;gateIndex?:number}[]=[];
  let unresolved=0;
  for(const g of settings.gates??[])if(g.edge>=corners.length)unresolved++;
  for(let i=0;i<corners.length;i++){
   const a=corners[i],b=corners[(i+1)%corners.length],len=Math.hypot(b[0]-a[0],b[1]-a[1]);
-  const gates=(settings.gates??[]).filter(g=>g.edge===i).map(g=>({lo:g.center*len-g.widthM/2,hi:g.center*len+g.widthM/2})).sort((a,b)=>a.lo-b.lo);
+  const gates=(settings.gates??[]).map((g,index)=>({...g,index})).filter(g=>g.edge===i).map(g=>({lo:g.center*len-g.widthM/2,hi:g.center*len+g.widthM/2,index:g.index})).sort((a,b)=>a.lo-b.lo);
   const at=(d:number):SitePoint=>[a[0]+(b[0]-a[0])*d/len,a[1]+(b[1]-a[1])*d/len];
   let cursor=0;
-  const add=(lo:number,hi:number,gate:boolean)=>{if(hi-lo>1e-8)segments.push({a:at(lo),b:at(hi),gate});};
-  for(const g of gates){if(g.lo<cursor+.05||g.hi>len-.05){unresolved++;continue;}add(cursor,g.lo,false);add(g.lo,g.hi,true);cursor=g.hi;}
+  const add=(lo:number,hi:number,gate:boolean,gateIndex?:number)=>{if(hi-lo>1e-8)segments.push({a:at(lo),b:at(hi),gate,edge:i,gateIndex});};
+  for(const g of gates){if(g.lo<cursor+.05||g.hi>len-.05){unresolved++;continue;}add(cursor,g.lo,false);add(g.lo,g.hi,true,g.index);cursor=g.hi;}
   add(cursor,len,false);
  }
  const length=(gate:boolean)=>segments.filter(s=>s.gate===gate).reduce((n,s)=>n+Math.hypot(s.b[0]-s.a[0],s.b[1]-s.a[1]),0);
@@ -78,10 +78,21 @@ export function createSiteFence(scene:THREE.Scene){
   group.visible=!!bounds&&visible&&validSiteBounds(bounds)&&validFence(settings);if(!group.visible||!bounds)return;
   const next=JSON.stringify([bounds,settings]);if(next===key)return;key=next;clear();texture?.dispose();texture=fenceTexture(settings.style);material.map=texture;material.color.set(settings.color);material.needsUpdate=true;
   const h=settings.heightM;
-  for(const {a,b,gate} of fenceLayout(bounds,settings).segments){const length=Math.hypot(b[0]-a[0],b[1]-a[1]);
+  for(const {a,b,gate,edge,gateIndex} of fenceLayout(bounds,settings).segments){const length=Math.hypot(b[0]-a[0],b[1]-a[1]);
    const g=new THREE.PlaneGeometry(length,h);const uv=g.getAttribute("uv");for(let j=0;j<uv.count;j++)uv.setXY(j,uv.getX(j)*length,uv.getY(j)*h);uv.needsUpdate=true;
-   const m=new THREE.Mesh(g,gate?gateMaterial:material);m.name=gate?"Provisional fence gate":"Fence panel";m.position.set((a[0]+b[0])/2,h/2,(a[1]+b[1])/2);m.rotation.y=-Math.atan2(b[1]-a[1],b[0]-a[0]);group.add(m);
+   const m=new THREE.Mesh(g,gate?gateMaterial:material);m.name=gate?"Provisional fence gate":"Fence panel";m.userData.fenceEdge=edge;m.userData.gateIndex=gateIndex;m.position.set((a[0]+b[0])/2,h/2,(a[1]+b[1])/2);m.rotation.y=-Math.atan2(b[1]-a[1],b[0]-a[0]);group.add(m);
   }
  }
- return {update,dispose(){clear();texture?.dispose();material.dispose();gateMaterial.dispose();scene.remove(group);}};
+ return {update,pick(ray:THREE.Raycaster){if(!group.visible)return null;group.updateMatrixWorld(true);const hit=ray.intersectObjects(group.children,false)[0];return hit?{edge:hit.object.userData.fenceEdge as number,gateIndex:hit.object.userData.gateIndex as number|undefined,point:[hit.point.x,hit.point.z] as SitePoint}:null;},dispose(){clear();texture?.dispose();material.dispose();gateMaterial.dispose();scene.remove(group);}};
+}
+
+/** Place or adjust one gate against the aimed fence edge. Reject unresolved or overlapping geometry. */
+export function editGateAt(bounds:SiteBounds,fence:FenceSettings,edge:number,point:SitePoint,widthM:number,index?:number):FenceSettings|null{
+ if(!validSiteBounds(bounds)||!validFence(fence)||!Number.isInteger(edge)||edge<0||edge>=siteCorners(bounds).length||!point.every(Number.isFinite))return null;
+ const p=siteCorners(bounds),a=p[edge],b=p[(edge+1)%p.length],dx=b[0]-a[0],dz=b[1]-a[1],len=Math.hypot(dx,dz);
+ const center=((point[0]-a[0])*dx+(point[1]-a[1])*dz)/(len*len);
+ const gate={edge,center,widthM},gates=[...(fence.gates??[])];
+ if(index===undefined)gates.push(gate);else if(Number.isInteger(index)&&index>=0&&index<gates.length)gates[index]=gate;else return null;
+ const next={...fence,gates};
+ return validFence(next)&&fenceLayout(bounds,next).unresolved===0?next:null;
 }
