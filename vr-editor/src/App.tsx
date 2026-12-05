@@ -1,3 +1,4 @@
+import {FloorFinishPanel} from "./FloorFinishPanel";
 import {createDesignStorey,designLevelIds,nextStoreySupport} from "./designStoreys";
 import {nominalRoofTrusses} from "./nominalRoofTrusses";
 import {fixtureServiceObstacles,serviceRouteStudy,serviceEndpointKinds,sizeServiceConnection} from "./serviceRouteStudy";
@@ -758,6 +759,11 @@ export function App() {
 
   function onBuildAction(action: BuildAction) {
     if (!manifest || ((projection || resizeEnabled) && action.kind !== "done" && action.kind !== "saved")) {setToolMessage("Apply or reset the footprint preview before editing walls.");return;}
+    if(action.kind==="floor-finish-region"||action.kind==="remove-floor-finish-region"){
+      const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
+      if(next===buildState){setToolMessage("Floor finish rejected: invalid boundary or overlap.");return;}
+      setPlaced({scene:manifest,build:next});setLastEdit("draw");setToolMessage("Floor finish region updated.");return;
+    }
     if(action.kind==="undo"||action.kind==="redo"){
       const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
       const record=next.walls!==buildState.walls?resizeJournal.current.get(buildState.walls)?.get(next.walls):next.ceilings!==buildState.ceilings?ceilingFinishJournal.current.get(buildState.ceilings)?.get(next.ceilings):undefined;
@@ -1240,6 +1246,7 @@ export function App() {
             {shell?<p>{shell.floorM2.toFixed(2)} m² floor · {shell.ceilingM2.toFixed(2)} m² generated ceiling · {shell.roofM2.toFixed(2)} m² roof · {shell.slabM3.toFixed(2)} m³ nominal slab. Excludes structural design and overhangs.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: resolve the exterior outline and wall heights.</p>:null}
           </details>}
           <details className="footprint-tools"><summary>Add another storey</summary><p>Choose the supporting level. New storeys are local design proposals, not source measurements. Copy editable walls and ceilings or start blank; floor construction depth is provisionally 300 mm.</p><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(true)}>Copy selected storey above</button><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(false)}>Add blank storey above</button></details>
+          <FloorFinishPanel key={scopeKey(manifest)+":"+buildLevel} state={buildState} scope={scopeKey(manifest)} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
           <PreciseCommandPanel key={scopeKey(manifest)} state={buildState} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
           <div className="tool-group" aria-label="Direct object editing">
             <button type="button" onClick={deselectAll}>Deselect All</button>
