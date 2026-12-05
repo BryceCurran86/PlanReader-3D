@@ -1069,6 +1069,7 @@ def _seeded_ink_checks(
 
 
 MICRO_GAP_SHORTER_THAN_WALL = "opening_gap_shorter_than_host_wall_thickness"
+MICRO_GAP_WALL_FACE_CROSSES = "opening_gap_crossed_by_continuing_wall_face"
 _MICRO_GAP_INK_SLACK = 0.25  # of the wall thickness, so it is the same share at any drawing scale
 
 
@@ -1076,18 +1077,26 @@ def _micro_gap_without_opening_ink(
     frame: _StructureFrame,
     member_ids: frozenset,
     records: Sequence[SourceObservationRecord],
+    *,
+    require_face_crossing: bool = False,
 ) -> tuple[float, float] | None:
     """(gap, wall thickness) when a jamb-bounded gap is shorter than the wall it interrupts and nothing is drawn only
     inside it (MAX 7245213898).
 
     The thickness is measured from the wall's own face lines, never from the gap, so the test is a ratio that does not
     depend on the drawing scale. Ink confined to the aperture (glazing, a leaf, a mullion) is opening evidence and keeps
-    it; wall ink running past the jambs is not. Nothing is removed: the caller abstains and keeps the candidate."""
+    it; wall ink running past the jambs is not. Nothing is removed: the caller abstains and keeps the candidate.
+
+    With ``require_face_crossing`` the gap must also carry positive non-opening evidence: a visible line on one of the
+    structure's own faces overlaps the gap (wall face continuing across it, or a face stub inside it). A clear gap with
+    no face ink across it is kept, however narrow, because nothing on the source says the wall is unbroken there."""
     gap = frame.gap_end - frame.gap_start
     thickness = max(frame.face_offsets) - min(frame.face_offsets)
     if not gap < thickness - _FRAME_TOL:
         return None
-    _stubs, interior, _continuing = _seeded_ink_checks(frame, member_ids, frozenset(), records)
+    stubs, interior, continuing = _seeded_ink_checks(frame, member_ids, frozenset(), records)
+    if require_face_crossing and not (stubs or continuing):
+        return None
     by_id = {str(record.observation_id): record for record in records}
     slack = _MICRO_GAP_INK_SLACK * thickness
     for observation_id in interior:
@@ -5625,19 +5634,25 @@ class PhysicalOpeningAuthority:
                     reason_codes=(opposition_reason,),
                     source_observation=source_result, candidate=candidate,
                     opposing_evidence_atoms=opposing))
-        if self._micro_gap_opposition_shadow and candidate.structural_pattern == JAMB_BOUNDED_TWO_FACE_INTERRUPTION:
+        if candidate.structural_pattern == JAMB_BOUNDED_TWO_FACE_INTERRUPTION:
+            # Production: a gap shorter than its wall, with no aperture ink and the wall's own face drawn across it,
+            # is a drafting break, not an opening. The broader shadow option (MAX 7245213898) also abstains clear
+            # gaps with no face ink across them; production keeps those as candidates.
+            broad = self._micro_gap_opposition_shadow
             page_records = [record for record in records if record.page_id == observation.page_id]
             frame = _structure_frame(candidate.source_observation_ids,
                                      {str(record.observation_id): record for record in page_records})
             finding = None if frame is None else _micro_gap_without_opening_ink(
-                frame, frozenset(candidate.source_observation_ids), page_records)
+                frame, frozenset(candidate.source_observation_ids), page_records,
+                require_face_crossing=not broad)
             if finding is not None:
                 self._micro_gap_findings[candidate.candidate_id] = finding
                 # The hypothesis is retained as a candidate; nothing is deleted and no closure is invented.
                 return cache_visible(PhysicalOpeningExistenceResult(
                     status=EvidenceResolutionStatus.ABSTAINED, proposition=None,
                     physical_opening_existence=PHYSICAL_OPENING_EXISTENCE_UNRESOLVED,
-                    reason_codes=(MICRO_GAP_SHORTER_THAN_WALL,),
+                    reason_codes=((MICRO_GAP_SHORTER_THAN_WALL,) if broad
+                                  else (MICRO_GAP_SHORTER_THAN_WALL, MICRO_GAP_WALL_FACE_CROSSES)),
                     source_observation=source_result, candidate=candidate))
         physical_geometry = _physical_opening_geometry_identity(
             candidate,
