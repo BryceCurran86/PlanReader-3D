@@ -7,6 +7,8 @@ without changing any original room measurement or specialty schedule item.
 """
 from __future__ import annotations
 
+from pb_shared_native_vector_inventory import shared_native_drawings
+
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -73,7 +75,7 @@ _HatchStroke = tuple[float, float, float, int, int, float, float, float, float]
 
 def _diagonals(page: fitz.Page) -> list[_HatchStroke]:
     strokes = []
-    for idx, row in enumerate(page.get_drawings()):
+    for idx, row in enumerate(shared_native_drawings(page)):
         # Only actual green LINE paint can author a crossed region.
         # Green fill with unrelated dark outlines is not hatch evidence.
         if not _owner_excluded_green_ink(row.get("color")):

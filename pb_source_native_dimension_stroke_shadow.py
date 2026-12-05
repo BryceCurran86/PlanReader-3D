@@ -11,6 +11,8 @@ line. Source path addresses are original PyMuPDF drawing/item positions.
 """
 from __future__ import annotations
 
+from pb_shared_native_vector_inventory import shared_native_drawings
+
 import math
 import re
 from typing import Any
@@ -34,7 +36,7 @@ def _rect(raw: Any) -> tuple[float, float, float, float] | None:
 
 def _black_opaque_strokes(page: Any):
     """Enumerate producer-native *line objects*; retain original lineage."""
-    for path_index, drawing in enumerate(page.get_drawings()):
+    for path_index, drawing in enumerate(shared_native_drawings(page)):
         if drawing.get("type") not in ("s", "fs"):
             continue
         color = drawing.get("color")

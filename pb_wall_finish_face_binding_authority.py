@@ -11,6 +11,8 @@ complete coverage.
 """
 from __future__ import annotations
 
+from pb_shared_native_vector_inventory import shared_native_drawings
+
 from collections import deque
 from dataclasses import dataclass
 from enum import Enum
@@ -32,6 +34,7 @@ from pb_source_observation_authority import ObservationSelector
 from pb_source_visibility_authority import NATIVE_PDF_VISIBLE_SEGMENT, SourceVisibilityProducer
 from pb_viewport_segmentation import (
     ViewportSegmentationStatus,
+    _page_drawings,
     assign_bbox_to_viewport,
     is_authoritative_derived_viewport,
     is_segment_page_viewports_product,
@@ -455,7 +458,7 @@ def _filled_terminators(
 ) -> tuple[_Terminator, ...]:
     max_span = max(2.0, text_height * 2.5)
     out = []
-    source_drawings = (page.get_drawings() or ()) if drawings is None else drawings
+    source_drawings = shared_native_drawings(page) if drawings is None else drawings
     for index, drawing in enumerate(source_drawings):
         rect, fill = drawing.get("rect"), drawing.get("fill")
         if rect is None or fill is None:
@@ -730,7 +733,7 @@ class WallFinishFaceBindingProducer:
                         page_terms = terminators_by_span.get(max_span)
                         if page_terms is None:
                             if page_drawings is None:
-                                page_drawings = tuple(page.get_drawings() or ())
+                                page_drawings = shared_native_drawings(page)
                             page_terms = _filled_terminators(page, text_height, drawings=page_drawings)
                             terminators_by_span[max_span] = page_terms
                         terminators = tuple(

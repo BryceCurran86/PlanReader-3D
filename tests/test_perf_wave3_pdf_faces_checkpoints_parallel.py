@@ -31,7 +31,18 @@ _SHA_DOC = "a" * 64
 
 def _top_level_project_worker(payload: dict) -> dict:
     """Top-level picklable worker for spawn ProcessPoolExecutor tests."""
-    time.sleep(0.15)
+    # A short sleep alone cannot guarantee overlap when CI staggers spawn imports.
+    # Each real worker announces entry and waits for its peer, with a hard timeout.
+    rendezvous = payload.get("rendezvous")
+    if rendezvous is not None:
+        directory = Path(rendezvous)
+        (directory / f'{payload["id"]}.ready').touch(exist_ok=False)
+        deadline = time.monotonic() + 30.0
+        while not all((directory / f"{name}.ready").is_file()
+                      for name in ("plan_style_ortho", "plan_style_angled")):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("two spawned project workers did not rendezvous")
+            time.sleep(0.01)
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
     return {"id": payload["id"], "digest": digest}
 
@@ -140,13 +151,14 @@ def test_secure_typed_checkpoint_preserves_tuples_sets_int_keys_and_rejects_tamp
     assert stats_tamper.tampered_or_stale_rejected == 1
 
 
-def test_real_os_process_tree_memory_and_simultaneous_two_project_spawn_overlap():
+def test_real_os_process_tree_memory_and_simultaneous_two_project_spawn_overlap(tmp_path: Path):
     # Real OS memory probe must return positive bytes without tracemalloc!
     live_mem = sample_process_tree_memory_bytes()
     assert live_mem > 0
 
     # Two simultaneous projects in isolated spawn processes must genuinely overlap in time!
-    projects = [{"id": "plan_style_ortho", "n": 101}, {"id": "plan_style_angled", "n": 202}]
+    projects = [{"id": "plan_style_ortho", "n": 101, "rendezvous": str(tmp_path)},
+                {"id": "plan_style_angled", "n": 202, "rendezvous": str(tmp_path)}]
     report = schedule_simultaneous_two_project_runs(projects, _top_level_project_worker)
     assert report.execution_mode == "spawn_process_pool"
     assert len(report.worker_pids) == 2

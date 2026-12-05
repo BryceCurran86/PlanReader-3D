@@ -43,6 +43,7 @@ from pb_new_source_trace_preview import source_native_trace_preview
 from pb_next_wall_ring_preview import (
     LayeredBarrierView,
     build_layered_wall_doorway_room_rings,
+    build_production_dark_wall_preview,
 )
 from pb_source_layer_roles import (
     WALL_ROLE_EXTERNAL,
@@ -3200,6 +3201,139 @@ def extract_source_plan_geometry(
         )
 
 
+# A drawn fixture (tap, bucket trap, data rack, basin) can reach the wall
+# producers as a compact or very short band. Shape and isolation only make a
+# group a CANDIDATE: it is dropped only when the source itself names a fixture
+# beside it, and nothing structural is named there.
+_FIXTURE_BLOB_MAX_ELONGATION = 1.5
+_FIXTURE_BLOB_MAX_LENGTH_M = 0.6
+_FIXTURE_BLOB_CONTACT_M = 0.02
+_FIXTURE_BLOB_MAX_EXTENT_M = 0.8
+_FIXTURE_WITNESS_REACH_M = 0.6
+FIXTURE_TERMS = (
+    "TAP", "TAPS", "TRAP", "BASIN", "SINK", "TUB", "WASTE", "FLOOR WASTE", "GULLY", "DRAIN", "OUTLET",
+    "RACK", "METER", "VALVE", "HOSE", "HEATER", "TANK", "PUMP", "BIN", "BINS", "FOUNTAIN", "HYDRANT",
+)
+
+
+def fixture_symbol_witness(words, origin_pdf_pts, m_per_pt, *, reach_m=_FIXTURE_WITNESS_REACH_M):
+    """Return a callable(group geometry in plan metres) -> bool: the source names a fixture beside it.
+
+    Yes only when a printed token within ``reach_m`` of the group is a fixture
+    term, or a code that the same page's legend defines with a fixture term,
+    and no token within reach (or its legend definition) is a structural or
+    room term. A legend's own entries never label anything. The vocabulary is
+    generic drafting language; no job name, code list or coordinate.
+    """
+    from shapely.geometry import box
+
+    from pb_source_site_element_witness import (
+        STRUCTURAL_TERMS,
+        _CODE,
+        _has,
+        _legend_block_ids,
+        _rows,
+        legend_definitions,
+    )
+
+    words = tuple(words or ())
+    if not words or not m_per_pt or m_per_pt <= 0:
+        return lambda _geometry: False
+    definitions = legend_definitions(words)
+    legend_blocks = _legend_block_ids(words)
+    ox, oy = (float(v) for v in origin_pdf_pts)
+    tokens = []
+    for x0, y0, x1, y1, text, key in _rows(words):
+        if not text or (key[0] is not None and key[0] in legend_blocks):
+            continue
+        meanings = [text, *definitions.get(text, ())] if _CODE.match(text) else [text]
+        tokens.append((box((x0 - ox) * m_per_pt, (y0 - oy) * m_per_pt, (x1 - ox) * m_per_pt, (y1 - oy) * m_per_pt),
+                       any(_has(m, STRUCTURAL_TERMS) for m in meanings),
+                       any(_has(m, FIXTURE_TERMS) for m in meanings)))
+
+    def witnessed(geometry) -> bool:
+        zone = geometry.buffer(reach_m)
+        near = [(structural, fixture) for shape, structural, fixture in tokens if zone.intersects(shape)]
+        return any(fixture for _s, fixture in near) and not any(structural for structural, _f in near)
+
+    return witnessed
+
+
+def _drop_isolated_fixture_blobs(walls, openings=(), fixture_witness=None):
+    """Remove detached fixture symbols that reached the wall producers.
+
+    Walls are grouped by contact. A group is a candidate only when every
+    member is compact (length <= 1.5 x thickness) or short (< 0.6 m), the
+    whole group fits within ``_FIXTURE_BLOB_MAX_EXTENT_M``, no member is a
+    party wall and no opening lies within reach (a jamb nib). A candidate is
+    dropped only when ``fixture_witness`` (see ``fixture_symbol_witness``)
+    finds the source naming a fixture beside it; without a witness nothing is
+    dropped. Size alone never deletes a wall. Everything kept is returned
+    unchanged and in order.
+    """
+    from shapely.geometry import LineString, Point
+    from shapely.ops import unary_union
+    from shapely.strtree import STRtree
+
+    walls = tuple(walls)
+    if len(walls) < 2 or fixture_witness is None:
+        return walls
+
+    def body(w):
+        a, b = w.start_m, w.end_m
+        half = max(0.5 * float(w.thickness_m), 0.005)
+        if math.dist(a, b) < 1e-9:
+            return Point(a).buffer(half, cap_style=3)
+        return LineString([a, b]).buffer(half, cap_style=2)
+
+    bodies = [body(w) for w in walls]
+    parent = list(range(len(walls)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    # Contact only (bounded reach), through a spatial index rather than all pairs.
+    tree = STRtree(bodies)
+    for i, shape in enumerate(bodies):
+        for j in tree.query(shape.buffer(_FIXTURE_BLOB_CONTACT_M), predicate="intersects"):
+            a, b = find(i), find(int(j))
+            if a != b:
+                parent[max(a, b)] = min(a, b)
+    groups: dict[int, list[int]] = {}
+    for i in range(len(walls)):
+        groups.setdefault(find(i), []).append(i)
+    centres = []
+    for op in openings:
+        c = getattr(op, "center_m", None)
+        if c is not None:
+            centres.append((Point(c), 0.5 * float(getattr(op, "width_m", 0.0) or 0.0)))
+    drop: set[int] = set()
+    for members in groups.values():
+        if any(walls[i].role == "party_wall" for i in members):
+            continue
+        if not all(
+            walls[i].length_m <= _FIXTURE_BLOB_MAX_ELONGATION * max(float(walls[i].thickness_m), 1e-6)
+            or walls[i].length_m < _FIXTURE_BLOB_MAX_LENGTH_M
+            for i in members
+        ):
+            continue
+        xs0, ys0, xs1, ys1 = zip(*(bodies[i].bounds for i in members))
+        if math.hypot(max(xs1) - min(xs0), max(ys1) - min(ys0)) > _FIXTURE_BLOB_MAX_EXTENT_M:
+            continue
+        if any(
+            bodies[i].distance(pt) <= half + float(walls[i].thickness_m)
+            for i in members for pt, half in centres
+        ):
+            continue
+        if not fixture_witness(unary_union([bodies[i] for i in members])):
+            continue
+        drop.update(members)
+    return tuple(w for i, w in enumerate(walls) if i not in drop)
+
+
 def _unique_safe_floor_plan_viewport(page: Any, page_index: int):
     """The page's floor-plan viewport when segmentation resolves exactly one.
 
@@ -3272,9 +3406,10 @@ def _extract_source_plan_geometry_with_doc(
     has_raster_images = len(page.get_images()) > 0
 
     # 1. Run canonical trace preview for outer perimeter, party wall, and exterior/internal openings.
+    floor_viewport = _unique_safe_floor_plan_viewport(page, resolved_page_index)
     trace, _ = source_native_trace_preview(
         path, page_index=resolved_page_index,
-        viewport_pdf_pts=_unique_safe_floor_plan_viewport(page, resolved_page_index),
+        viewport_pdf_pts=floor_viewport,
     )
 
     # 1b. If the floor plan is a raster-underlay or scanned-image PDF (no native CAD vector walls),
@@ -3331,7 +3466,8 @@ def _extract_source_plan_geometry_with_doc(
                 m_per_pt=m_per_pt,
                 origin_pdf_pts=origin_pts,
                 footprint_extent_m=extent_m,
-                walls=consolidated_raster,
+                walls=_drop_isolated_fixture_blobs(consolidated_raster, raster_openings,
+                                                  fixture_symbol_witness(raw_words, origin_pts, m_per_pt)),
                 openings=tuple(raster_openings),
                 rooms=classified_raster_rooms,
                 rejected_rooms=tuple(raster_rejected),
@@ -3424,6 +3560,19 @@ def _extract_source_plan_geometry_with_doc(
         barrier_view=_barrier_with_authenticated_apertures,
     )
 
+    # Retry an empty unlayered preview with the original dark-wall producer.
+    # Never mix barriers or door claims from competing passes.
+    if not has_explicit_wall_layers and not ring_result.rings and floor_viewport is not None:
+        production_recorder = BarrierRecorder()
+        production_result = build_production_dark_wall_preview(
+            drawings, source_sha256=sha256, page_index=resolved_page_index,
+            barrier_observer=production_recorder, viewport_pdf_pts=floor_viewport,
+        )
+        if production_result.rings and production_recorder.strips:
+            ring_result = production_result
+            recorder = production_recorder
+            corroborated_gap_openings.clear()
+
     # Determine coordinate origin (min X, min Y of traced building footprint in PDF pts).
     ext_pts = trace.get("external_wall_path_points") or []
     origin_xs: list[float] = [float(p[0]) for p in ext_pts]
@@ -3481,7 +3630,8 @@ def _extract_source_plan_geometry_with_doc(
                 m_per_pt=m_per_pt,
                 origin_pdf_pts=origin_pts,
                 footprint_extent_m=extent_m,
-                walls=consolidated_stroke,
+                walls=_drop_isolated_fixture_blobs(consolidated_stroke, stroke_openings,
+                                                  fixture_symbol_witness(raw_words, origin_pts, m_per_pt)),
                 openings=tuple(stroke_openings),
                 rooms=classified_stroke_rooms,
                 rejected_rooms=tuple(stroke_rejected),
@@ -3960,7 +4110,8 @@ def _extract_source_plan_geometry_with_doc(
         m_per_pt=m_per_pt,
         origin_pdf_pts=(min_x, min_y),
         footprint_extent_m=(round((max_x - min_x) * m_per_pt, 4), round((max_y - min_y) * m_per_pt, 4)),
-        walls=bridged_walls,
+        walls=_drop_isolated_fixture_blobs(bridged_walls, openings,
+                                          fixture_symbol_witness(raw_words, (min_x, min_y), m_per_pt)),
         openings=tuple(openings),
         rooms=classified_rooms,
         rejected_rooms=tuple(rejected_rooms),
