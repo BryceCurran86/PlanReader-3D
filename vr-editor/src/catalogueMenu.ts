@@ -371,7 +371,7 @@ export function buildMenuLayout(
       {label:"Rake wall ends",action:{area:"draft-grip",mode:"rake"}},
       {label:"Thickness",action:{area:"draft-grip",mode:"thickness"}},
       {label:"More tools",action:questAction("more-tools")},
-      {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
+      ...(!quest.restoreStarterObjectId?[{label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")}]:[]),
       ...(quest.restoreStarterObjectId&&quest.restoreStarterObjectId===quest.selectedWall?.proposalId?[{label:"Return to original geometry",
         action:{area:"starter-object-reset",id:quest.restoreStarterObjectId} as const}]:[]),
     ]:ceiling?[
@@ -385,8 +385,6 @@ export function buildMenuLayout(
       {label:"More tools",action:questAction("more-tools")},
     ]:[
       {label:"Build / edit",action:questAction("more-tools")},
-      {label:"Draw floor finish",action:{area:"floor-polygon",action:"start"},disabled:!levelId||footprint.changed||footprint.enabled},
-      ...(interaction?.canAddStorey&&!footprint.enabled&&!footprint.changed?[{label:"Copy storey above",action:{area:"storey",copy:true} as const},{label:"Add blank storey",action:{area:"storey",copy:false} as const}]:[]),
       {label:"Materials & fixtures",action:browse({kind:"groups"})},
       {label:"Plan / walkthrough",action:questAction("elevated-view")},
       {label:quest.outdoor?"Grass & sky: ON":"Grass & sky: OFF",action:questAction("environment")},
