@@ -32,7 +32,7 @@ export function draftHandlePoints(shape:HandleShape,advanced=false,overhead=fals
 }
 export function activeDraftHandles(shape:HandleShape,advanced=false,overhead=false,mode:DraftGripMode="all"):DraftHandle[]{
  if(mode==="rake"){
-  if(shape.kind!=="ceiling")return [];
+  if(shape.kind==="wall"){const w=shape.object;return [w.start,w.end].map((p,i):DraftHandle=>({position:[p[0],(i?w.endHeightM??w.heightM:w.heightM)+.16,p[1]],mode:"move",anchor:p,axis:"rake",stretchStart:i===0,overheadHeight:false}));}
   const c=shape.object,x0=Math.min(c.start[0],c.end[0]),x1=Math.max(c.start[0],c.end[0]),z0=Math.min(c.start[1],c.end[1]),z1=Math.max(c.start[1],c.end[1]);
   const cx=(x0+x1)/2,cz=(z0+z1)/2;
   const edge=(axis:"x"|"z",side:"min"|"max",p:PlanPoint,direction:PlanPoint):DraftHandle=>({mode:"move",axis:"rake",ceilingEdge:{axis,side},position:[p[0],c.heightM+ceilingProfileOffset(c,...p)+.16,p[1]],anchor:p,planDirection:direction,overheadHeight:overhead});
