@@ -1,4 +1,4 @@
-import {validCeilingFeatures} from "./ceilingFeatures.ts";
+import {ceilingProfileOffset,validCeilingFeatures} from "./ceilingFeatures.ts";
 import type {CeilingFeature,CeilingProfile} from "./ceilingFeatures.ts";
 import {validLocalDoorMechanisms} from "./localDoorMotion.ts";
 import type { DoorHardwareFinish, DoorMechanism, WallAdditionOpening, WallAdditionSketch } from "./wallAdditionProtocol.ts";
@@ -306,6 +306,16 @@ export function draftShape<T extends CeilingDraft>(
   return outlineArea(polygon)===null?null:{...shape,start:min,end:max,polygon};
 }
 
+/** Match only walls wholly on a straight boundary of the selected ceiling.
+ * Shared boundary conflicts or incompatible openings reject the transaction. */
+export function alignWallToRakedCeiling(wall:PlacedWall,ceiling:CeilingDraft):PlacedWall|null{
+ if(wall.scopeKey!==ceiling.scopeKey||wall.levelId!==ceiling.levelId||ceiling.profile?.kind!=="raked")return null;
+ const x0=Math.min(ceiling.start[0],ceiling.end[0]),x1=Math.max(ceiling.start[0],ceiling.end[0]),z0=Math.min(ceiling.start[1],ceiling.end[1]),z1=Math.max(ceiling.start[1],ceiling.end[1]);
+ const polygon:PlanPoint[]=ceiling.polygon??[[x0,z0],[x1,z0],[x1,z1],[x0,z1]];
+ const on=(p:PlanPoint,a:PlanPoint,b:PlanPoint)=>{const dx=b[0]-a[0],dz=b[1]-a[1],l=Math.hypot(dx,dz);if(l<1e-7)return false;const t=((p[0]-a[0])*dx+(p[1]-a[1])*dz)/(l*l);return t>=-1e-6&&t<=1+1e-6&&Math.abs((p[0]-a[0])*dz-(p[1]-a[1])*dx)/l<.001;};
+ if(!polygon.some((a,i)=>on(wall.start,a,polygon[(i+1)%polygon.length])&&on(wall.end,a,polygon[(i+1)%polygon.length])))return null;
+ return {...wall,heightM:ceiling.heightM+ceilingProfileOffset(ceiling,...wall.start),endHeightM:ceiling.heightM+ceilingProfileOffset(ceiling,...wall.end)};
+}
 export function validEditedWall(wall: PlacedWall) {
   return validWallLength(planLength(wall.start, wall.end)) && validHeight(wall.heightM) && validHeight(wall.endHeightM??wall.heightM) &&
     wall.openings.every(opening => openingFits(wall, opening)) && validLocalDoorMechanisms(wall);
@@ -568,7 +578,9 @@ export function updateBuild(
         !state.ceilings.includes(previous) || sameShape(previous, ceiling) ||
         !validCeiling(ceiling.start, ceiling.end) || !validHeight(ceiling.heightM) ||
         (ceiling.polygon!==undefined && outlineArea(ceiling.polygon)===null)) return state;
-    return checkpoint(state, { walls: state.walls,
+    const walls=ceiling.profile?.kind==="raked"?state.walls.map(w=>alignWallToRakedCeiling(w,ceiling)??w):state.walls;
+    if(walls.some(w=>!validEditedWall(w)))return state;
+    return checkpoint(state, { walls,
       ceilings: state.ceilings.map(item => item === previous ? ceiling : item) });
   }
   if(action.kind==="group-door-resize"){
