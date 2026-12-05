@@ -1070,6 +1070,12 @@ def _seeded_ink_checks(
 
 MICRO_GAP_SHORTER_THAN_WALL = "opening_gap_shorter_than_host_wall_thickness"
 MICRO_GAP_WALL_FACE_CROSSES = "opening_gap_crossed_by_continuing_wall_face"
+OWNER_EXCLUDED_GREEN_INK_OPENING = "opening_drawn_entirely_in_owner_excluded_green_ink"
+
+
+def _owner_excluded_green_ink(color) -> bool:
+    from pb_layered_wall_doorway_room_ring_shadow import _owner_excluded_green_ink as owner_green
+    return owner_green(None if color is None else tuple(color))
 _MICRO_GAP_INK_SLACK = 0.25  # of the wall thickness, so it is the same share at any drawing scale
 
 
@@ -5665,6 +5671,27 @@ class PhysicalOpeningAuthority:
                     reason_codes=(opposition_reason,),
                     source_observation=source_result, candidate=candidate,
                     opposing_evidence_atoms=opposing))
+        if self._source_visibility_producer is not None:
+            # Owner rule: anything drawn in the owner-excluded green ink (aisle, equipment, cold-room and joinery
+            # detail) is outside the work. A candidate every one of whose own support lines is that ink is such
+            # detail, never a building opening; one black line among them keeps today's behaviour.
+            try:
+                support = tuple(sorted({str(i) for i in candidate.source_observation_ids}))
+                facts = (self._source_visibility_producer.native_paint_facts(selector, observation_ids=support)
+                         if selector.observation_id in support else ())
+            except RuntimeError:
+                return cache_visible(PhysicalOpeningExistenceResult(
+                    status=EvidenceResolutionStatus.ABSTAINED, proposition=None,
+                    physical_opening_existence=PHYSICAL_OPENING_EXISTENCE_UNRESOLVED,
+                    reason_codes=('opening_paint_source_integrity_unproven',),
+                    source_observation=source_result, candidate=candidate))
+            if (facts and len(facts) == len(support)
+                    and all(_owner_excluded_green_ink(fact.stroke_color) for fact in facts)):
+                return cache_visible(PhysicalOpeningExistenceResult(
+                    status=EvidenceResolutionStatus.ABSTAINED, proposition=None,
+                    physical_opening_existence=PHYSICAL_OPENING_EXISTENCE_UNRESOLVED,
+                    reason_codes=(OWNER_EXCLUDED_GREEN_INK_OPENING,),
+                    source_observation=source_result, candidate=candidate))
         if candidate.structural_pattern == JAMB_BOUNDED_TWO_FACE_INTERRUPTION:
             # Production: a gap shorter than its wall, with no aperture ink and the wall's own face drawn across it,
             # is a drafting break, not an opening. The broader shadow option (MAX 7245213898) also abstains clear
