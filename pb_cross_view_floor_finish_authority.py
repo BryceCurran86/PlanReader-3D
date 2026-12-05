@@ -1513,6 +1513,8 @@ class CrossViewFloorFinishProducer:
                 if native_floor is not None and (
                     occurrence.page_id != dimension_page
                     or not _bbox_fully_inside(occurrence.bbox_pdf_pts, box)
+                    or any(not _bbox_fully_inside(mark.bbox_pdf_pts, box)
+                           for mark, _ in repeated_parent_marks)
                 ):
                     binding_mode = "finished_floor_polygon"
                 # The explicit source-owned F07 shadow authenticates the
