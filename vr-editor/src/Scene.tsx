@@ -1116,14 +1116,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           // Selecting a draft wall opens the edit tray; picking Grab or Stretch
           // switches straight into the existing verified trigger-drag workflow.
           // This never targets a signed/source wall.
-          const tool = choice.action;
-          contextDragTarget={kind:"wall",id:wall.proposalId};
-          selectedDraftId=null;
-          deleteArmed=false;
-          build.current.onBuildAction({kind:"tool",tool});
-          reportTool(tool === "move" ?
-            "Hold trigger on the purple wall and move your hand; release to apply." :
-            "Aim at a draft wall endpoint, hold trigger and stretch; release to apply.");
+          gripMode=choice.action;closeTools();reportTool("Hold the selected diamond and move your controller; release to apply.");
           return;
         }
         if (choice.action === "delete") {
@@ -2017,7 +2010,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     }
     function completeDrag(gesture: DraftGesture, controllerIndex?: number) {
       const preview = previewDrag(gesture, controllerIndex);
-      if (!preview) return false;
+      if (!preview) {if(gesture.direct){reportTool("No measurable movement. Hold the selected diamond and translate your controller.");return true;}return false;}
       const { action } = preview;
       if (action?.kind === "drag") {
         build.current.onBuildAction({ ...action, id: newPlacementId(gesture.mode) });
@@ -2368,6 +2361,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const layout = toolsOpen?menuLayout(""):null;
       const press = xrPress[index];
       if (press && (!samePointerContext(press.context) || press.menu !== (layout?menuKey(layout):null))) {
+        reportTool("Edit cancelled because the active tool, storey or geometry changed during the grab.");
         selectEnd(index);
         return;
       }

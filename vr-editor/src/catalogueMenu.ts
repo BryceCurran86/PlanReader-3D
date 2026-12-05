@@ -368,10 +368,9 @@ export function buildMenuLayout(
       {label:"Stretch wall",action:{area:"draft-grip",mode:"stretch"}},
       {label:"Rotate wall",action:{area:"draft-grip",mode:"rotate"}},
       {label:"Height",action:{area:"draft-grip",mode:"height"}},
-      {label:"Rake wall ends",action:{area:"draft-grip",mode:"rake"}},
+      {label:"Doors & windows",action:questAction("openings"),disabled:!quest.selectedWall?.openings.length},
       {label:"Thickness",action:{area:"draft-grip",mode:"thickness"}},
-      {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
-      ...(!quest.restoreStarterObjectId?[{label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")}]:[]),
+      {label:quest.deleteArmed?"Confirm remove":"Remove wall",action:{area:"draft",action:"delete"}},
       ...(quest.restoreStarterObjectId&&quest.restoreStarterObjectId===quest.selectedWall?.proposalId?[{label:"Return to original geometry",
         action:{area:"starter-object-reset",id:quest.restoreStarterObjectId} as const}]:[]),
     ]:ceiling?[
@@ -398,7 +397,7 @@ export function buildMenuLayout(
     const footer=98+Math.ceil(entries.length/2)*86;
     add("Undo",24,footer,210,70,{area:"history",action:"undo"},{disabled:!interaction?.canUndo});
     add("Redo",250,footer,210,70,{area:"history",action:"redo"},{disabled:!interaction?.canRedo});
-    add(selected?"More tools":ceiling?"Home":quest.quality==="performance"?"Performance":quest.quality==="high"?"Ultra":"Realistic",476,footer,210,70,questAction(selected?"more-tools":ceiling?"home":"quality"));
+    add(selected?"Advanced":ceiling?"Home":quest.quality==="performance"?"Performance":quest.quality==="high"?"Ultra":"Realistic",476,footer,210,70,questAction(selected?"more-tools":ceiling?"home":"quality"));
     add("Close",702,footer,210,70,questAction("hide-tools"));
     return {buttons,title:selected?"WALL WORKBENCH":ceiling?"CEILING WORKBENCH":"PLANREADER · TOOL TRAY",width:936,height:footer+122,note:selected||ceiling?"Choose an operation, then drag its small grips. Right grip: finishes.":"Left grip: tools · Right grip on an object: finishes · Trigger: choose"};
   }
