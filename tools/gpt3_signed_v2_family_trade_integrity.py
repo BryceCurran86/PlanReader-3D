@@ -51,6 +51,44 @@ _SOURCE_FAMILY_UNITS = {
     "opening_count": _COUNT_UNITS,
 }
 
+def mapped_family_conflicts(
+    *, verified_items: Iterable[Any], sealed_quantities: Iterable[Any],
+    identity_bindings: Iterable[Any],
+) -> tuple[dict[str, Any], ...]:
+    """Report exact family misses without changing any authority or binding.
+
+    A plain floor area at the same physical identity is not a finish receipt.
+    Called only on already parsed reconciliation inputs; never a scorer.
+    """
+    eligible = {_field(item, "item_id") for item in verified_items
+                if _field(item, "denominator_eligible") is True}
+    families: dict[tuple[str, ...], set[str]] = {}
+    for quantity in sealed_quantities:
+        refs = _field(quantity, "object_identity_refs")
+        family = _field(quantity, "family")
+        if (isinstance(refs, (list, tuple)) and refs
+                and all(type(ref) is str and ref for ref in refs)
+                and type(family) is str):
+            families.setdefault(tuple(sorted(refs)), set()).add(family)
+    conflicts = []
+    for binding in identity_bindings:
+        item = _field(binding, "benchmark_item_id")
+        refs = _field(binding, "production_object_identity_refs")
+        expected = _field(binding, "production_family")
+        if (item not in eligible or type(expected) is not str
+                or not isinstance(refs, (list, tuple)) or not refs
+                or any(type(ref) is not str or not ref for ref in refs)):
+            continue
+        key = tuple(sorted(refs))
+        actual = families.get(key, set())
+        if actual and expected not in actual:
+            conflicts.append({"benchmark_item_id": item,
+                              "production_object_identity_refs": key,
+                              "required_family": expected,
+                              "present_families": tuple(sorted(actual))})
+    return tuple(conflicts)
+
+
 def require_signed_v2_family_trade_integrity(
     *,
     verified_items: Iterable[Any],
