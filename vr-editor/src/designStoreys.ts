@@ -23,7 +23,7 @@ export function createDesignStorey(state:BuildState,scope:string,sourceLevels:re
  if(nextWalls.some(w=>w.openings.some(o=>!openingFits(w,o))))throw Error("Storey height cannot contain copied openings");
  const nextCeilings=copy?ceilings.map((c,i)=>({...structuredClone(c),proposalId:id+"-ceiling-"+i,levelId:id,heightM,features:c.features?.map((f,j)=>({...f,id:id+"-feature-"+i+"-"+j}))})):[];
  if(nextCeilings.some(c=>!validCeilingFeatures(c)))throw Error("Storey height cannot contain copied ceiling features");
- return {...state,designStoreys:levels,walls:[...state.walls,...nextWalls],ceilings:[...state.ceilings,...nextCeilings],tool:null,start:null,ceilingPoints:undefined,history:[...state.history,{walls:state.walls,ceilings:state.ceilings,designStoreys:state.designStoreys??[]}].slice(-50),future:[]};
+ return {...state,designStoreys:levels,walls:[...state.walls,...nextWalls],ceilings:[...state.ceilings,...nextCeilings],tool:null,start:null,ceilingPoints:undefined,history:[...state.history,{walls:state.walls,ceilings:state.ceilings,designStoreys:state.designStoreys??[],floorFinishRegions:state.floorFinishRegions??[]}].slice(-50),future:[]};
 }
 export function designLevelIds(source:readonly string[],state:Pick<BuildState,"designStoreys">):string[]{return [...new Set([...source,...(state.designStoreys??[]).map(x=>x.id)])];}
 export function designStoreyElevations(source:Readonly<Record<string,number>>,state:Pick<BuildState,"designStoreys"|"walls"|"ceilings">):Record<string,number>{
