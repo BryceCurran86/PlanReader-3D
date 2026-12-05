@@ -1,7 +1,7 @@
 """Bounded live floor-section connection using existing canonical scale authority.
 
-Only the native graphic scale route is enabled. Figured-area and independent
-ceiling metric planes require their own producer proof. This function does not
+Native graphic scale and registered same-page figured rectangles are enabled.
+Independent ceiling metric planes require their own producer proof. This function does not
 mutate the live claim or replace an already-issued full-parent finish.
 """
 from __future__ import annotations
@@ -18,6 +18,7 @@ from pb_live_floor_area_scale_provenance import validated_floor_scale_metadata
 from pb_live_floor_area_source_closed_export import build_live_floor_area_source_traces
 from pb_live_physical_net_wall_integration import LivePhysicalNetWallClaim
 from pb_section_source_closed_export import seal_authenticated_section_finishes
+from pb_section_figured_metric_connection import resolve_figured_section_metric_receipt
 from pb_source_closed_run_export import SourceClosedRunConflictError
 
 
@@ -50,15 +51,8 @@ def seal_live_floor_sections(*, source, claim, floor_id, ownership,
         raise SourceClosedRunConflictError("section parent finished faces not proven")
     upstream = [q for q in claim.room_area_quantity_evidence
                 if q.quantity_id == floor.metric_area_quantity_id]
-    receipts = [r for r in claim.source_owned_floor_scale_receipts
-                if r.canonical_floor_id == floor_id]
-    if (len(upstream)!=1 or len(receipts)!=1
-            or floor.metric_area_authority != MeasurementAuthorityType.PDF_SCALED.value):
-        raise SourceClosedRunConflictError("section parent native scale receipt unavailable")
-    receipt = receipts[0]
-    scale_meta = validated_floor_scale_metadata(receipt, floor=floor, source=upstream[0])
-    if scale_meta is None:
-        raise SourceClosedRunConflictError("section parent native scale receipt rejected")
+    if len(upstream)!=1:
+        raise SourceClosedRunConflictError("section parent metric quantity unavailable")
     # No hole-blind allocation: reject unsupported parent interior exclusions.
     holes = getattr(rooms[0], "interior_hole_rings_pdf_pts", ())
     if holes:
@@ -66,22 +60,42 @@ def seal_live_floor_sections(*, source, claim, floor_id, ownership,
     shape = Polygon(floor.polygon_pdf_pts)
     if not shape.is_valid or shape.area <= 0:
         raise SourceClosedRunConflictError("section parent native ring invalid")
-    measured = shape.area * receipt.physical_scale_evidence.mm_per_point ** 2 / 1e6
     parents = [q for q in publish_live_floor_area_quantities(claim)
                if q.input_entity_ids == (floor.physical_floor_surface_id,)]
-    if len(parents)!=1 or not math.isclose(measured, parents[0].value, rel_tol=1e-9, abs_tol=1e-9):
-        raise SourceClosedRunConflictError("section parent metric plane disagrees with published area")
+    if len(parents)!=1:
+        raise SourceClosedRunConflictError("section parent published area unavailable")
+    if floor.metric_area_authority == MeasurementAuthorityType.PDF_SCALED.value:
+        receipts = [r for r in claim.source_owned_floor_scale_receipts
+                    if r.canonical_floor_id == floor_id]
+        if len(receipts)!=1:
+            raise SourceClosedRunConflictError("section parent native scale receipt unavailable")
+        receipt = receipts[0]
+        scale_meta = validated_floor_scale_metadata(receipt, floor=floor, source=upstream[0])
+        if scale_meta is None:
+            raise SourceClosedRunConflictError("section parent native scale receipt rejected")
+        measured = shape.area * receipt.physical_scale_evidence.mm_per_point ** 2 / 1e6
+        if not math.isclose(measured, parents[0].value, rel_tol=1e-9, abs_tol=1e-9):
+            raise SourceClosedRunConflictError("section parent metric plane disagrees with published area")
+        evidence = receipt.physical_scale_evidence.record_id
+    elif floor.metric_area_authority == MeasurementAuthorityType.DOCUMENTED_DIMENSION.value:
+        evidence = resolve_figured_section_metric_receipt(
+            floor=floor, room=rooms[0], quantity=upstream[0])
+        if evidence is None:
+            raise SourceClosedRunConflictError("section parent figured metric plane unavailable")
+        if not math.isclose(upstream[0].value, parents[0].value, rel_tol=1e-9, abs_tol=1e-9):
+            raise SourceClosedRunConflictError("section parent figured area disagrees with published area")
+    else:
+        raise SourceClosedRunConflictError("unsupported section parent metric authority")
     original = parents[0]
     traces = build_live_floor_area_source_traces(
         claim, workspace_id=workspace_id, project_id=project_id)
     trace = traces.get(original.quantity_id)
     if trace is None:
         raise SourceClosedRunConflictError("section parent trace unavailable")
-    evidence = receipt.physical_scale_evidence.record_id
-    # The independently resolved scale must be retained in the parent
-    # evidence inventory, not appended to manufacture a source receipt.
+    # The independently resolved metric receipt must already be retained
+    # in the parent evidence inventory.
     if evidence not in original.evidence_ids:
-        raise SourceClosedRunConflictError("section scale evidence not retained on parent")
+        raise SourceClosedRunConflictError("section metric evidence not retained on parent")
     parent = replace(original, metadata=MappingProxyType({
         **original.metadata, "document_id":floor.document_id,
         "source_sha256":floor.source_sha256,"revision_id":floor.revision_id,
