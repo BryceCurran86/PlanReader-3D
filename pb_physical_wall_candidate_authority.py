@@ -2422,6 +2422,7 @@ def _producer_proven_opening_wall_face_source_ids(
     *, source_producer: SourceVisibilityProducer, published, page_id: str,
     physical_opening_authority: PhysicalOpeningAuthority,
     resolved_visible_observations: Optional[Sequence[tuple[str, object]]] = None,
+    proven_page_openings: Optional[Sequence[PhysicalOpeningExistenceRecord]] = None,
 ) -> frozenset[str]:
     """Reauthenticate complete opening representatives before motif pruning.
 
@@ -2434,8 +2435,10 @@ def _producer_proven_opening_wall_face_source_ids(
     try:
         # A damaged competitor outside an opening's six supports can invalidate
         # the old uniqueness proof. Reauthenticate the complete source snapshot
-        # before consuming any cached positive opening representative.
-        openings = _producer_proven_page_opening_records(
+        # before consuming any cached positive opening representative. A W4
+        # scope passes the page proof it has just completed, so each source
+        # observation is still proven once per scope.
+        openings = tuple(proven_page_openings) if proven_page_openings is not None else _producer_proven_page_opening_records(
             source_producer=source_producer, published=published, page_id=page_id,
             physical_opening_authority=physical_opening_authority,
             resolved_visible_observations=resolved_visible_observations,
@@ -2489,6 +2492,7 @@ def _producer_opening_relation_overrides(
     records: Sequence[PhysicalWallCandidateRecord],
     resolved_visible_observations: Optional[Sequence[tuple[str, object]]] = None,
     physical_opening_authority: Optional[PhysicalOpeningAuthority] = None,
+    proven_page_openings: Optional[Sequence[PhysicalOpeningExistenceRecord]] = None,
 ) -> dict[tuple[str, str], PhysicalEquivalenceClass]:
     """Re-prove G17 source openings and map their exact primitives to W4 candidates."""
     by_raw_id: dict[str, list[PhysicalWallCandidateRecord]] = {}
@@ -2538,7 +2542,7 @@ def _producer_opening_relation_overrides(
     prefix = "visible:segment:"
 
     # Share complete, freshly authenticated page proofs between W4 scopes.
-    proven_records = _producer_proven_page_opening_records(
+    proven_records = tuple(proven_page_openings) if proven_page_openings is not None else _producer_proven_page_opening_records(
         source_producer=source_producer, published=published, page_id=page_id,
         physical_opening_authority=opening_authority,
         resolved_visible_observations=page_visible_rows,
@@ -3352,12 +3356,30 @@ def _assemble_scope_result(
     # door and a corner). Protect exactly the two SAME face pairs of each
     # six-support, freshly re-proven jamb-bounded opening from the drafting
     # motif filter. Thresholds and every other segment are unchanged.
+    # One complete page proof serves both this pre-motif step and the later
+    # opening relation overrides. Its cache partition is this exact W4 scope
+    # selector, so no other wall scope can inherit it. If the proof fails,
+    # nothing is protected and the overrides re-prove and fail as before.
+    scope_page_openings = None
+    if physical_opening_authority is not None:
+        try:
+            scope_page_openings = _producer_proven_page_opening_records(
+                source_producer=source_producer, published=published, page_id=page_id,
+                physical_opening_authority=physical_opening_authority,
+                resolved_visible_observations=resolved_visible_observations,
+                proof_scope_fingerprint="w4-scope:" + hashlib.sha256(repr((
+                    selector.document_id, selector.revision_id, selector.source_sha256,
+                    selector.snapshot_id, str(selector.page_id), selector.decision_scope_id,
+                )).encode("utf-8")).hexdigest())
+        except RuntimeError:
+            scope_page_openings = None
     preserved_face_ids = (
         _producer_proven_opening_wall_face_source_ids(
             source_producer=source_producer, published=published, page_id=page_id,
             physical_opening_authority=physical_opening_authority,
-            resolved_visible_observations=resolved_visible_observations)
-        if physical_opening_authority is not None else frozenset())
+            resolved_visible_observations=resolved_visible_observations,
+            proven_page_openings=scope_page_openings)
+        if scope_page_openings is not None else frozenset())
     topology_segments = _filter_repeated_non_physical_drafting_primitives(
         segments,
         page_width=page_width,
@@ -3499,6 +3521,7 @@ def _assemble_scope_result(
         records=tuple(records),
         resolved_visible_observations=resolved_visible_observations,
         physical_opening_authority=physical_opening_authority,
+        proven_page_openings=scope_page_openings,
     )
     equivalence = _apply_trusted_relation_overrides(
         tuple(ordered_identities),
