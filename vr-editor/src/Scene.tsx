@@ -110,6 +110,7 @@ type Props = {
   level: string;
   levels: readonly string[];
   onLevel: (level: string) => void;
+  onStackedEdit?: (level:string,id:string)=>void;
   mode: ControlMode;
   canUndo: boolean;
   canRedo: boolean;
@@ -308,12 +309,12 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
-  const interaction = useRef({ visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback });
-  interaction.current = { visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback };
+  const interaction = useRef({ visibleIds, level, levels, onLevel, onStackedEdit, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback });
+  interaction.current = { visibleIds, level, levels, onLevel, onStackedEdit, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback };
   const starterReset = useRef({ canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject });
   starterReset.current = { canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject };
   const gestures = useRef({ settings: gestureSettings, onChange: onGestureSettings });
@@ -1480,7 +1481,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       for(const id of new Set(active.map(w=>w.levelId))){const junctions=junctionBackingMesh(active.filter(w=>w.levelId===id));if(junctions){junctions.position.y=offset(id);junctionLayer.add(junctions);}}
       itemView.clear();
       draftItemHosts = [];
-      const joins=new Map(active.flatMap(w=>{const corner=wallCornerJoins(active.filter(v=>v.levelId===w.levelId)).get(w.proposalId);return corner?[[w.proposalId,corner] as const]:[];}));
+      const joins=new Map([...new Set(active.map(w=>w.levelId))].flatMap(id=>[...wallCornerJoins(active.filter(w=>w.levelId===id)).entries()]));
       const nextMeshes=new Map<string,{signature:string;object:THREE.Object3D}>();
       const nextOpenDoors=new Set<string>();
       for (const wall of active) {
@@ -1769,7 +1770,23 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       reportTool(opening?"Door opened.":"Door closed.");
       return true;
     }
+    function selectStackedDraft(){
+      const state=build.current.buildState;
+      if(interaction.current.level!=="all"||!state.designStoreys?.length||interaction.current.mode!=="inspect"||resize.current.enabled||resize.current.projection||teleportSettings.current.teleportMode)return false;
+      const targets=[...state.walls,...state.ceilings].filter(o=>o.scopeKey===sceneScope);
+      const meshes=wallAdditionLayer.children.filter(o=>o.visible&&targets.some(t=>t.proposalId===o.userData.proposalId));
+      wallAdditionLayer.updateMatrixWorld(true);
+      const hit=raycaster.intersectObjects(meshes,true).find(h=>{let o:THREE.Object3D|null=h.object;while(o&&o!==wallAdditionLayer){if(!o.visible)return false;o=o.parent;}return h.object instanceof THREE.Mesh&&(Array.isArray(h.object.material)?h.object.material.some(m=>m.visible):h.object.material.visible)&&!h.object.userData.selectionEdge;});
+      if(!hit)return false;
+      let root=hit.object;while(root.parent&&root.parent!==wallAdditionLayer)root=root.parent;
+      const target=targets.find(t=>t.proposalId===root.userData.proposalId);
+      if(!target||!interaction.current.onStackedEdit)return false;
+      closeTools();interaction.current.onStackedEdit(target.levelId,target.proposalId);
+      reportTool("Storey selected · drag the selected object in its editable level. Return to All levels for the stacked view.");
+      return true;
+    }
     function selectAtRay(pressedKey?:string|null) {
+      if(selectStackedDraft())return;
       if(multiSelect){
         syncItems();const context=itemView.contextAt(raycaster,topEditing()||!renderer.xr.isPresenting?60:4);
         if(context&&(toggleDoorGroup(context)||toggleFixtureGroup(context)||toggleRoofGroup(context)))return;
@@ -2025,6 +2042,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       reportTool("");
       camera.updateMatrixWorld(true);
       raycaster.setFromCamera(mouse, camera);
+      if(!slabPlacement&&Math.hypot(e.clientX-start.x,e.clientY-start.y)<=6&&selectStackedDraft())return;
       if(slabPlacement){placeSlabAtAim();return;}
       if(start.object){finishObject(start.object);return;}
       if(start.target){chooseObject(start.target);return;}
@@ -2188,6 +2206,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(!activateDisplayedMenu(layout))reportTool("Aim at a visible button, or move right stick to choose, then trigger.");
         return;
       }
+      if(!gateMode&&!slabPlacement&&selectStackedDraft()){menuConsumed[index]=true;return;}
       const menu = null;
       xrPress[index] = { context: pointerContext(), menu,wallKey:!menu&&gestures.current.settings.magnetic&&!build.current.buildState.tool&&!itemControls.current.active&&!resize.current.enabled&&!teleportSettings.current.teleportMode?targetWallAim()?.target.key??null:undefined };
       if (toolsOpen && (itemBrowser.open || stageMenuOpen || budgetOpen || layersOpen || wallProfilesOpen || helpOpen || menu !== null)) return;
@@ -2243,6 +2262,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       reportTool("");
       const { buildState } = build.current;
+      if(!toolsOpen&&!gateMode&&!slabPlacement&&selectStackedDraft())return;
       if(gateMode&&!toolsOpen){handleFenceGateAim();return;}
       if(slabPlacement){placeSlabAtAim();return;}
       const resizing = xrResize[index];
