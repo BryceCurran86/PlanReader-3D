@@ -5,6 +5,8 @@ calibrates a page, assigns metres, or emits a commercial quantity.
 """
 from __future__ import annotations
 
+from pb_shared_native_vector_inventory import shared_native_drawings
+
 import math
 import re
 from collections.abc import Sequence
@@ -764,7 +766,7 @@ def extract_document_roof_surface_geometry_shadow(
         if len(elev_vps) < 2:
             continue
 
-        drawings = page.get_drawings()
+        drawings = shared_native_drawings(page)
         paths: list[RoofPath] = []
         for idx, d in enumerate(drawings):
             items = d.get("items", [])

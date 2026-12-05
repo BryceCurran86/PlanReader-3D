@@ -17,6 +17,8 @@ names, or project-specific dimensions are used here.
 """
 from __future__ import annotations
 
+from pb_shared_native_vector_inventory import shared_native_drawings
+
 from dataclasses import dataclass, replace
 import re
 from typing import Any, Iterable, Optional, Sequence, Tuple
@@ -295,7 +297,7 @@ def _physical_support_glyphs(
     max_side = scale_ref * 0.02
 
     glyphs: list[_PhysicalSupportGlyph] = []
-    for index, drawing in enumerate(page.get_drawings() or ()):
+    for index, drawing in enumerate(shared_native_drawings(page)):
         rect = drawing.get("rect")
         fill = drawing.get("fill")
         if rect is None or fill is None:
