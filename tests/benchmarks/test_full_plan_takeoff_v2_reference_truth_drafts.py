@@ -496,8 +496,8 @@ def test_3laurel_three_source_dimensioned_niche_face_deductions_are_closed_but_r
     assert all(row["object_family"] == "wet_area_wall_tile_deduction_opening" for row in openings)
     assert sum(float(row["expected_quantity"]) for row in openings) == pytest.approx(0.72)
     assert check["flat_face_deduction_area_m2"] == pytest.approx(0.72)
-    assert check["main_ensuite_rear_flat_tile_area_after_niche_m2"] == pytest.approx(4.296)
-    assert check["gf_ensuite_rear_flat_tile_area_after_niche_m2"] == pytest.approx(4.809)
+    assert check["main_ensuite_rear_flat_tile_area_after_niche_m2"] == pytest.approx(3.57)
+    assert check["gf_ensuite_rear_flat_tile_area_after_niche_m2"] == pytest.approx(4.083)
     assert check["bathroom_D_flat_tile_area_after_niche_m2"] == pytest.approx(1.65)
     assert check["niche_return_depths_resolved"] is False
     assert check["bathroom_niche_deduction_resolved"] is True
@@ -1430,15 +1430,18 @@ def test_3laurel_dimensioned_flat_faces_close_after_known_niche_deductions():
     gf = by_ref["3laurel:surface:wall_tile:gf_ensuite_rear_flat_after_niche"]
     bath = by_ref["3laurel:surface:wall_tile:bath_D_flat_after_niche"]
 
-    assert main["expected_quantity"] == pytest.approx(4.296)
+    # Owner ruling 4 Dec 2026: windows in a tiled face are deducted (1,210 x 600 window tag on both rear walls).
+    assert main["expected_quantity"] == pytest.approx(3.57)
     assert main["attributes"]["gross_area_m2"] == pytest.approx(4.536)
     assert main["attributes"]["niche_face_deduction_m2"] == pytest.approx(0.24)
+    assert main["attributes"]["window_face_deduction_m2"] == pytest.approx(0.726)
     assert main["attributes"]["niche_returns_included"] is False
     assert main["attributes"]["net_flat_face_area_ready"] is True
 
-    assert gf["expected_quantity"] == pytest.approx(4.809)
+    assert gf["expected_quantity"] == pytest.approx(4.083)
     assert gf["attributes"]["gross_area_m2"] == pytest.approx(5.049)
     assert gf["attributes"]["niche_face_deduction_m2"] == pytest.approx(0.24)
+    assert gf["attributes"]["window_face_deduction_m2"] == pytest.approx(0.726)
     assert gf["attributes"]["niche_returns_included"] is False
     assert gf["attributes"]["net_flat_face_area_ready"] is True
 

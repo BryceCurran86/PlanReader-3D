@@ -2669,7 +2669,7 @@
       "object_family": "wet_area_wall_tile_finish",
       "physical_kind": "surface",
       "description": "Main ensuite rear shower wall flat tile face after niche opening deduction",
-      "expected_quantity": 4.296,
+      "expected_quantity": 3.57,
       "unit": "m2",
       "source_location": "architectural:p12:A0.12:Ensuite_A:1680x2700_gross_less_600x400_niche_face",
       "attributes": {
@@ -2677,7 +2677,10 @@
         "niche_deduction_ref": "3laurel:opening:p12:main_ensuite_niche:01",
         "gross_area_m2": 4.536,
         "niche_face_deduction_m2": 0.24,
-        "calculation": "4.536 - 0.240",
+        "window_face_deduction_m2": 0.726,
+        "window_source": "architectural:p12:A0.12:window_tag_600-1210_drawn_in_tiled_face",
+        "window_deduction_basis": "owner_ruling_2026-12-04_windows_deducted_from_wall_tiles",
+        "calculation": "4.536 - 0.240 - 0.726",
         "niche_returns_included": false,
         "net_flat_face_area_ready": true
       }
@@ -2687,7 +2690,7 @@
       "object_family": "wet_area_wall_tile_finish",
       "physical_kind": "surface",
       "description": "GF ensuite rear shower wall flat tile face after niche opening deduction",
-      "expected_quantity": 4.809,
+      "expected_quantity": 4.083,
       "unit": "m2",
       "source_location": "architectural:p15:A0.15:GF_Ens_Ldry_C:1870x2700_gross_less_600x400_niche_face",
       "attributes": {
@@ -2695,7 +2698,10 @@
         "niche_deduction_ref": "3laurel:opening:p15:gf_ensuite_niche:01",
         "gross_area_m2": 5.049,
         "niche_face_deduction_m2": 0.24,
-        "calculation": "5.049 - 0.240",
+        "window_face_deduction_m2": 0.726,
+        "window_source": "architectural:p15:A0.15:window_tag_600-1210_drawn_in_tiled_face",
+        "window_deduction_basis": "owner_ruling_2026-12-04_windows_deducted_from_wall_tiles",
+        "calculation": "5.049 - 0.240 - 0.726",
         "niche_returns_included": false,
         "net_flat_face_area_ready": true
       }
@@ -3007,8 +3013,8 @@
         "3laurel:surface:wall_tile_gross:gf_ensuite_shower_rear",
         "3laurel:surface:wall_tile_gross:bath_shower_wall_2"
       ],
-      "main_ensuite_rear_flat_tile_area_after_niche_m2": 4.296,
-      "gf_ensuite_rear_flat_tile_area_after_niche_m2": 4.809,
+      "main_ensuite_rear_flat_tile_area_after_niche_m2": 3.57,
+      "gf_ensuite_rear_flat_tile_area_after_niche_m2": 4.083,
       "bathroom_D_flat_tile_area_after_niche_m2": 1.65,
       "niche_return_depths_resolved": false,
       "bathroom_niche_deduction_resolved": true,
