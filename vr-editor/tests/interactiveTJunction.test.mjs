@@ -30,3 +30,15 @@ test("new T rejects opening conflicts, crossing and overlap",()=>{
  assert.equal(connectedWallEdit([host,branch],branch,{...branch,end:[3,-1]},true),null);
  assert.equal(connectedWallEdit([host,branch],branch,{...branch,start:[2,0],end:[4,0]},true),null);
 });
+
+test("connected existing corner can stretch away from its old magnetic anchor",()=>{
+ const corner={...host,proposalId:"corner",start:[8,0],end:[8,4]};
+ const state={...EMPTY_BUILD,walls:[host,corner]};
+ const gesture={kind:"wall",mode:"stretch",levelId:"ground",previous:host,from:[8,0],anchor:[0,0],stretchStart:false};
+ const preview=draftGesturePreview(gesture,STARTING_SIZES,ray(8.15,0),state,undefined,{magnetic:true,magneticDistanceM:.22},true);
+ assert.ok(preview?.action);
+ assert.deepEqual(preview.action.wall.end,[8.15,0]);
+ const next=updateBuild(state,preview.action,"scope","ground",STARTING_SIZES);
+ assert.notEqual(next,state);
+ assert.deepEqual(next.walls[1].start,[8.15,0]);
+});

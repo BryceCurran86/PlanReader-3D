@@ -348,7 +348,7 @@ export function App() {
     try{
       const id=newPlacementId("design-level");
       const next=createDesignStorey(buildState,scopeKey(manifest),sourceLevels,storeySupport,id,Math.max(2,Math.min(6,buildSizes.wallHeightM)),.3,copy);
-      deselectAll();setPlaced({scene:manifest,build:next});setLevel("all");setStage("finished");requestCamera(cameraRequest.mode);setLastEdit("draw");
+      deselectAll();setPlaced({scene:manifest,build:next});setLevel(id);setStage("finished");requestCamera(cameraRequest.mode);setLastEdit("draw");
       setToolMessage("Design storey added · provisional 300 mm floor construction, engineering review required.");
     }catch(e){setToolMessage(e instanceof Error?e.message:"Cannot add storey");}
   }
