@@ -36,7 +36,7 @@ from pb_new_raster_source_wall_trace import (
     trace_source_raster_wall_lines,
 )
 from pb_raster_perimeter_candidate import trace_source_raster_inside_face_candidate
-from pb_new_source_annotation_layer_scope import blank_explicit_annotation_layers
+from pb_new_source_annotation_layer_scope import blank_explicit_annotation_layers, blank_text_frame_strokes
 from pb_new_source_dark_ink_scope import include_source_neutral_dark_strokes
 from pb_new_source_modality_router import classify_source_page_modality
 from pb_new_typed_vector_ink_scope import scope_outlined_vector_lettering
@@ -299,6 +299,15 @@ def source_native_trace_preview(
         wall_drawings, annotation_layer_paths_blanked = blank_explicit_annotation_layers(
             vector_scope.drawings, wall_drawings,
         )
+        # Hairline frames hugging a text label (tags, callouts) are drafting
+        # on whatever layer they were drawn: never exterior-wall boundary.
+        frame_words = page.get_text("words")
+        strict_wall_drawings, _ = blank_text_frame_strokes(
+            vector_scope.drawings, strict_wall_drawings, frame_words,
+        )
+        wall_drawings, text_frame_paths_blanked = blank_text_frame_strokes(
+            vector_scope.drawings, wall_drawings, frame_words,
+        )
         _report("tracing_outer_boundary", .22)
         if source_modality.route == "tiled_raster_underlay":
             # First geometry is from raster SOURCE PIXELS. Do not silently
@@ -322,6 +331,7 @@ def source_native_trace_preview(
             source_wall_ink_count = 0
             neutral_dark_added = 0
             annotation_layer_paths_blanked = 0
+            text_frame_paths_blanked = 0
             outer_wall = SourceNativeOuterWallAttempt(
                 "ABSTAINED", "source_raster_exterior_wall_not_authenticated",
             )
@@ -867,6 +877,7 @@ def source_native_trace_preview(
             "green_source_paths_excluded": green_path_exclusions,
             "source_neutral_dark_stroke_paths_added": neutral_dark_added,
             "source_annotation_layer_paths_blanked": annotation_layer_paths_blanked,
+            "source_text_frame_paths_blanked": text_frame_paths_blanked,
             "source_stroke_pair_strict_count": (
                 len(_collect_stroke_pair_strips(strict_wall_drawings))
                 if neutral_dark_added else None
