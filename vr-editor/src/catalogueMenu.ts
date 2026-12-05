@@ -63,7 +63,7 @@ export type MenuAction =
   | {area:"independent-slab";action:"adjust";field:SlabAdjustment;delta:number}
   | {area:"independent-slab";action:"finish";finish:SlabFinish}
   | {area:"independent-slab";action:"remove"|"handles"}
-  | {area:"fence";style?:FenceStyle;heightM?:number;color?:string;close?:boolean}
+  | {area:"fence";style?:FenceStyle;heightM?:number;color?:string;close?:boolean;gateAction?:"pedestrian"|"driveway"|"move"|"widen"|"narrow"|"remove"}
   | { area: "starter-object-reset"; id: string }
   | { area: "starter-reset"; action: "ask" | "cancel" | "confirm" }
   | { area: "history"; action: HistoryAction }
@@ -307,8 +307,10 @@ export function buildMenuLayout(
     add("Height +100 mm",484,250,440,68,{area:"fence",heightM:Math.min(3,Math.round((f.heightM+.1)*10)/10)},{disabled:!quest.hasSite||f.heightM>=3});
     const colours=[["Charcoal","#42484a"],["Natural timber","#a47b54"],["Grey","#969894"],["Cream","#e7ddc7"]] as const;
     colours.forEach(([label,color],i)=>add(label,24+(i%2)*460,328+Math.floor(i/2)*78,440,68,{area:"fence",color},{active:f.color===color,swatch:parseInt(color.slice(1),16),disabled:!quest.hasSite}));
-    add("Back",24,490,900,68,{area:"fence",close:true});
-    return {buttons,title:"PROPERTY FENCE · "+Math.round(f.heightM*1000)+" mm",width:936,height:620,note:quest.hasSite?"Visual boundary only · choose material, height and colour.":"Create a manual site boundary in desktop property settings first."};
+    const gateActions=[["Place pedestrian gate","pedestrian"],["Place driveway gate","driveway"],["Move gate","move"],["Remove gate","remove"],["Widen gate 100 mm","widen"],["Narrow gate 100 mm","narrow"]] as const;
+    gateActions.forEach(([label,gateAction],i)=>add(label,24+(i%2)*460,490+Math.floor(i/2)*78,440,68,{area:"fence",gateAction},{disabled:!quest.hasSite||i>=2&&!f.gates?.length}));
+    add("Back",24,730,900,68,{area:"fence",close:true});
+    return {buttons,title:"PROPERTY FENCE · "+Math.round(f.heightM*1000)+" mm",width:936,height:860,note:quest.hasSite?"Choose a gate operation, then aim at the actual fence and trigger.":"Create a site boundary first."};
   }
   if(quest?.slabTools){
     const addHistoryButtons = (y: number) => {
