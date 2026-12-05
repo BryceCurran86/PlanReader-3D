@@ -275,3 +275,44 @@ def test_the_legend_tables_own_entries_do_not_label_a_band_beside_it():
     outer = _stroke_pair_loop()
     band = [_bar((990, 120, 1015, 126), 1)]  # drawn right under the legend table's KY/WS entries
     assert _detached_minor_site_bars(outer, band, (), _LEGEND) == set()
+
+
+# ---- a detached genuine outbuilding is never site ink, whatever is printed beside it ----
+
+def _hut(make, x=800, y=150, side=30, t=3):
+    return [make((x, y, x + side, y + t), 0), make((x, y + side - t, x + side, y + side), 1),
+            make((x, y, x + t, y + side), 2), make((x + side - t, y, x + side, y + side), 3)]
+
+
+def test_filled_style_small_enclosure_beside_a_kerb_code_still_abstains():
+    # A bin store or meter hut: four joined walls around a space wider than a wall, under the 1% hull limit,
+    # with a kerb code printed within reach. The code witnesses a kerb, not the enclosure.
+    hut = _hut(lambda b, _i: _site_strip(b))
+    words = _LEGEND + (_code("KY", 835, 160, 200),)
+    attempt = _attempt(_house() + hut, words)
+    # End to end, a closed painted enclosure already fails the unique-perimeter gate before the site-ink helper;
+    # the helper-level guard below covers enclosures that reach it.
+    assert attempt.status == "ABSTAINED"
+    assert attempt.measurement_authorized is False
+
+
+def test_stroke_style_small_enclosure_beside_site_codes_is_not_site_ink():
+    outer = _stroke_pair_loop()
+    hut = _hut(_bar, x=700, y=20)
+    words = _LEGEND + (_code("KY", 735, 30, 500), _code("WS", 735, 45, 501))
+    assert _detached_minor_site_bars(outer, hut, (), words) == set()
+    # The same bars laid end to end as an open kerb run, same code, are site ink.
+    run = [_bar((700 + 30 * i, 20, 730 + 30 * i, 23), i) for i in range(4)]
+    assert _detached_minor_site_bars(outer, run, (), _LEGEND + (_code("KY", 735, 30, 500),)) == {id(b) for b in run}
+
+
+def test_an_enclosure_never_inherits_site_paint():
+    from types import SimpleNamespace as NS
+    outer = _stroke_pair_loop()
+    kerb = [_bar((700, 300, 706, 400), 10)]
+    hut = _hut(_bar, x=760, y=320)
+    paint = [{"fill": (0.9, 0.2, 0.2), "rect": (690, 290, 800, 410),
+              "items": (("re", NS(x0=690, y0=290, x1=800, y1=410)),)}]
+    words = _LEGEND + (_code("KY", 712, 350, 500),)
+    proven = _detached_minor_site_bars(outer, kerb + hut, (), words, paint)
+    assert proven == {id(b) for b in kerb}

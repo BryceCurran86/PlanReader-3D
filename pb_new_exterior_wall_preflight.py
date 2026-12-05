@@ -270,6 +270,12 @@ def _detached_minor_site_bars(
             continue
         if float(comp.convex_hull.area) > limit:
             continue
+        # A component that encloses a space wider than its own band is a
+        # structure (a bin store, a meter hut, a shed), whatever is printed
+        # beside it. It is never site ink and never inherits site paint.
+        if _has_room_sized_void(unary_union([bars[i].polygon for i in members]),
+                                [bars[i] for i in members]):
+            continue
         # Size and detachment are never enough: the source itself must name
         # the component a site element (term or legend-resolved code), with
         # no structural/room term beside it.
