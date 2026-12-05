@@ -463,6 +463,14 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
   state?: BuildState, controllerPosition?: PlanPoint, options: WallSnapOptions = {}, connected=false, dragGain=1, controllerY?:number) {
   const gain=Number.isFinite(dragGain)?Math.max(.25,Math.min(5,dragGain)):1;
   const rayMotion=gesture.grabPoint&&gesture.grabRayOrigin&&gesture.grabRayDirection?grabRayMotion(ray,gesture.grabRayOrigin,gesture.grabRayDirection,gesture.grabPoint):null;
+  if("previous" in gesture&&gesture.kind==="wall"&&gesture.handleAxis==="rake"){
+    const previous=gesture.previous,delta=(rayMotion?.y??(controllerY!==undefined&&gesture.handleControllerY!==undefined?controllerY-gesture.handleControllerY:0))*gain;
+    if(Math.abs(delta)<.01)return null;
+    const start=previous.heightM,end=previous.endHeightM??start;
+    const wall={...previous,heightM:gesture.stretchStart?Math.round((start+delta)*100)/100:start,endHeightM:gesture.stretchStart?end:Math.round((end+delta)*100)/100};
+    const valid=validEditedWall(wall),line=[new THREE.Vector3(wall.start[0],wall.heightM,wall.start[1]),new THREE.Vector3(wall.end[0],wall.endHeightM,wall.end[1])];
+    return {action:valid?{kind:"adjust" as const,previous,wall}:null,aim:{hit:null,valid,line,dimensionPosition:editDimensionPosition(line),hint:valid?"Wall end height · "+Math.round((gesture.stretchStart?wall.heightM:wall.endHeightM)*1000)+" mm":"Wall height or opening clearance invalid."} as Aim};
+  }
   if("previous" in gesture&&gesture.kind==="ceiling"&&gesture.handleAxis==="rake"&&gesture.ceilingEdge){
     const planar=gesture.overheadHeight&&gesture.handlePlanDirection&&rayMotion?rayMotion.x*gesture.handlePlanDirection[0]+rayMotion.z*gesture.handlePlanDirection[1]:null;
     const vertical=rayMotion?.y??(controllerY!==undefined&&gesture.handleControllerY!==undefined?controllerY-gesture.handleControllerY:0);
