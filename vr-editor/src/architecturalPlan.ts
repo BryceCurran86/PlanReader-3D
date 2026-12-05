@@ -1,3 +1,4 @@
+import {localDesignElevations} from "./designStoreys.ts";
 import {slabCorners} from "./independentSlabs.ts";
 import type {IndependentSlab} from "./independentSlabs.ts";
 import type {SceneManifest} from "./types.ts";
@@ -172,4 +173,36 @@ export function paintArchitecturalPlan(ctx:CanvasRenderingContext2D,plan:PlanDra
  ctx.font=Math.round(width*.016)+"px sans-serif";ctx.fillText(bar.toPrecision(2)+" m",pad,y-5);
  ctx.font=Math.round(width*.015)+"px sans-serif";ctx.fillText("Dark: draft walls  ·  Grey/ochre: source evidence  ·  Blue: openings",pad,height-bottom*.35,width-2*pad);
  ctx.fillText("Draft dimensions in mm · Not a certified drawing"+(plan.unlocated?" · "+plan.unlocated+" unlocated openings":""),pad,height-bottom*.12,width-2*pad);
+}
+
+/** Live orthographic design elevations and section cuts. No imported datum is guessed. */
+export function architecturalVerticalDrawing(scene:SceneManifest,build:BuildState,axis:"x"|"z",cut:number|null=null):PlanDrawing{
+ const sources=[...new Set(scene.objects.map(o=>o.levelId).filter((id):id is string=>!!id))];
+ const elevations=localDesignElevations(sources,build),along=axis==="x"?0:1,cross=1-along;
+ const lines:PlanLine[]=[],labels:PlanText[]=[];let unlocated=0;
+ const line=(a:PlanPoint,b:PlanPoint,kind:PlanLine["kind"],weight=1)=>{if([...a,...b].every(Number.isFinite)&&planLength(a,b)>1e-7)lines.push({a,b,kind,weight});};
+ const rect=(x:number,y:number,w:number,h:number,kind:PlanLine["kind"])=>{const p:PlanPoint[]=[[x,-y],[x+w,-y],[x+w,-y-h],[x,-y-h]];for(let i=0;i<4;i++)line(p[i],p[(i+1)%4],kind,2);};
+ for(const w of build.walls){
+  const y=elevations[w.levelId];if(!Number.isFinite(y)){unlocated++;continue;}
+  if(cut!==null){const a=w.start[cross],b=w.end[cross];if(cut<Math.min(a,b)||cut>Math.max(a,b)||Math.abs(b-a)<1e-9)continue;
+   const t=(cut-a)/(b-a),x=w.start[along]+t*(w.end[along]-w.start[along]),length=planLength(w.start,w.end),offset=t*length;
+   const opening=w.openings.find(o=>openingFits(w,o)&&offset>=o.offsetM&&offset<=o.offsetM+o.widthM);
+   const thickness=wallAssembly(w.assembly).thicknessMm/1000*length/Math.abs(b-a);
+   if(opening){rect(x-thickness/2,y,thickness,opening.sillHeightM,"wall");rect(x-thickness/2,y+opening.sillHeightM+opening.heightM,thickness,w.heightM-opening.sillHeightM-opening.heightM,"wall");}
+   else rect(x-thickness/2,y,thickness,w.heightM,"wall");
+  }else{
+   const a=w.start[along],b=w.end[along],length=planLength(w.start,w.end);if(length<1e-7||Math.abs(b-a)<1e-7)continue;
+   rect(Math.min(a,b),y,Math.abs(b-a),w.heightM,"wall");
+   for(const o of w.openings){if(!openingFits(w,o))continue;const x=a+(b-a)*o.offsetM/length,x2=a+(b-a)*(o.offsetM+o.widthM)/length;rect(Math.min(x,x2),y+o.sillHeightM,Math.abs(x2-x),o.heightM,o.openingKind==="window"?"window":"door");}
+  }
+ }
+ for(const c of build.ceilings){
+  const y=elevations[c.levelId];if(!Number.isFinite(y))continue;
+  const p=c.polygon??[c.start,[c.end[0],c.start[1]],c.end,[c.start[0],c.end[1]]] as PlanPoint[];
+  if(cut!==null){const hits:number[]=[];for(let i=0;i<p.length;i++){const a=p[i],b=p[(i+1)%p.length];if((a[cross]<=cut&&b[cross]>cut)||(b[cross]<=cut&&a[cross]>cut))hits.push(a[along]+(b[along]-a[along])*(cut-a[cross])/(b[cross]-a[cross]));}hits.sort((a,b)=>a-b);for(let i=0;i+1<hits.length;i+=2)line([hits[i],-y-c.heightM],[hits[i+1],-y-c.heightM],"ceiling",2);}
+  else line([Math.min(...p.map(v=>v[along])),-y-c.heightM],[Math.max(...p.map(v=>v[along])),-y-c.heightM],"ceiling",2);
+ }
+ const points=lines.flatMap(l=>[l.a,l.b]);const bounds:[number,number,number,number]=points.length?[Math.min(...points.map(p=>p[0])),Math.min(...points.map(p=>p[1])),Math.max(...points.map(p=>p[0])),Math.max(...points.map(p=>p[1]))]:[0,-1,1,0];
+ for(const [i,[id,y]] of Object.entries(elevations).entries())labels.push({at:[bounds[0],-y-.08],text:(i===0?"Base":"Storey "+i)+" · "+Math.round(y*1000)+" mm"});
+ return {lines,labels,bounds,level:cut===null?"Design elevation "+axis.toUpperCase():"Design section "+axis.toUpperCase()+" at "+cut.toFixed(2)+" m",unlocated};
 }

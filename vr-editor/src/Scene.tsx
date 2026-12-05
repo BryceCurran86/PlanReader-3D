@@ -1,3 +1,6 @@
+import {validFloorFinishRegions,finishVertices} from "./floorFinishRegions";
+import {localDesignElevations} from "./designStoreys";
+import {localBuildingShell} from "./connectedDraftShell";
 import {installSkylights} from "./skylightGeometry";
 import {featureBounds,ceilingProfileOffset,placeCeilingFeature,editCeilingFeatureFinish} from "./ceilingFeatures";
 import {serviceRouteStudy} from "./serviceRouteStudy";
@@ -49,7 +52,7 @@ import {corniceContactRuns,corniceMesh} from "./fineConstructionTrim";
 import {sourceWallLiningPreview,sourceCeilingLiningPreview} from "./sourceLiningPreview";
 import type {LiningBoard} from "./constructionLiningVisual";
 import type { ConstructionStage } from "./constructionStages";
-import { getCatalogueItem } from "./itemCatalogue";
+import { getCatalogueItem,ITEM_CATALOGUE } from "./itemCatalogue";
 import type {CatalogueGroup} from "./itemCatalogue";
 import {contextGroups,contextChoices,initialFinishGroup,refreshFinishContext,activeContextFinish,contextTargetKey,localContextTarget} from "./contextFinishes";
 import {HoverToolDwell} from "./hoverToolDwell";
@@ -108,6 +111,8 @@ type Props = {
   level: string;
   levels: readonly string[];
   onLevel: (level: string) => void;
+  canAddStorey:boolean; onAddStorey:(copy:boolean)=>void;
+  onStackedEdit?: (level:string,id:string)=>void;
   mode: ControlMode;
   canUndo: boolean;
   canRedo: boolean;
@@ -306,12 +311,12 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
-  const interaction = useRef({ visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback });
-  interaction.current = { visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback };
+  const interaction = useRef({ visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback });
+  interaction.current = { visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback };
   const starterReset = useRef({ canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject });
   starterReset.current = { canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject };
   const gestures = useRef({ settings: gestureSettings, onChange: onGestureSettings });
@@ -553,7 +558,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         for(let i=0;i<xrPress.length;i++)if(xrPress[i]||xrGestures[i]||xrResize[i]){menuConsumed[i]=true;selectEnd(i);}
         activeGrip=null;automaticContext=false;radial=false;simpleHome=true;finishContext=null;finishGroup=null;finishPage=0;cabinetPage="home";
         const right=inputSources.findIndex(source=>source?.handedness==="right"&&source.targetRayMode==="tracked-pointer");
-        if(contextual&&right>=0&&interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled){
+        if(!floorPolygon&&contextual&&right>=0&&interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled){
           if(currentObject()?.kind==="slab"){slabTools=true;displayedMenuLayout=null;cachedMenu=null;menuPose=null;return;}
           syncItems();aimController(controllers[right]);finishContext=itemView.contextAt(raycaster,topEditing()?60:4);
           if(multiSelect)finishContext=roofGroupContext()??groupPaintContext();
@@ -569,6 +574,26 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let gateMoveIndex:number|undefined;
     let gateMoveWitness:string|null=null;
     let slabPlacement:IndependentSlab["kind"]|null=null;
+    const floorMaterials=ITEM_CATALOGUE.filter(i=>i.group==="floors"&&i.visual.kind==="surface");
+    const floorChoices=["plank","tile","woven","fleck","stone"].flatMap(pattern=>floorMaterials.filter(i=>i.visual.kind==="surface"&&i.visual.pattern===pattern).slice(0,2));
+    let floorPolygon:{levelId:string;points:[number,number][];itemId:string}|null=null;
+    const floorGuide=new THREE.LineLoop(new THREE.BufferGeometry(),new THREE.LineBasicMaterial({color:0x31b9f4,depthTest:false}));
+    const floorDots=new THREE.Points(new THREE.BufferGeometry(),new THREE.PointsMaterial({color:0xffc44d,size:.09,depthTest:false}));
+    floorGuide.renderOrder=100;floorDots.renderOrder=101;scene.add(floorGuide,floorDots);
+    function updateFloorGuide(){
+      const points=floorPolygon?.points??[],v=points.map(p=>new THREE.Vector3(p[0],.035,p[1]));
+      for(const o of [floorGuide,floorDots]){o.geometry.dispose();o.geometry=new THREE.BufferGeometry().setFromPoints(v);o.visible=v.length>0;}
+    }
+    function pickFloorCorner(){
+      if(!floorPolygon)return;
+      if(build.current.buildLevel!==floorPolygon.levelId){floorPolygon=null;updateFloorGuide();reportTool("Floor drawing cancelled: level changed.");return;}
+      const hit=raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-.002),new THREE.Vector3());
+      if(!hit||hit.distanceTo(raycaster.ray.origin)>60){reportTool("Aim down at the floor.");return;}
+      const p:[number,number]=[Math.round(hit.x*100)/100,Math.round(hit.z*100)/100];
+      if(floorPolygon.points.length>=128||floorPolygon.points.some(v=>Math.hypot(v[0]-p[0],v[1]-p[1])<.02)){reportTool("Choose a distinct corner; open toolbox to finish.");return;}
+      floorPolygon.points.push(p);updateFloorGuide();reportTool(floorPolygon.points.length+" corners · open toolbox to apply.");
+    }
+    updateFloorGuide();
     let compactMenu = true;
     let overviewOpen=false;
     let elevatedReturn: NavOffset|null=null;
@@ -650,6 +675,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         construction.current.stage, stageMenuOpen, {
           available: !!resize.current.box, enabled: resize.current.enabled, changed: !!resize.current.projection,
         }, interaction.current, {
+          floorPolygon:floorPolygon?{count:floorPolygon.points.length,itemId:floorPolygon.itemId,materials:floorChoices}:undefined,
           canRestoreOriginalFixture:!!liveContext?.entry&&itemControls.current.canRestoreOriginal(liveContext.entry.id),
           simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,finishGroup,finishPage,cabinetPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,selectedSlab:slabTools?visualSettings.current.independentSlabs.find(s=>objectSelection?.kind==="slab"&&objectSelection.slab.id===s.id):undefined,canAddSlab:!!buildLevel&&visualSettings.current.independentSlabs.length<100,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
           canResetStarter:starterReset.current.canResetStarter,confirmStarterReset,restoreStarterObjectId,
@@ -669,6 +695,23 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     }
     function menuAction(choice: MenuAction) {
       reportTool("");
+      if(choice.area==="floor-polygon"){
+        if(choice.action==="start"){
+          if(!build.current.buildLevel||!construction.current.shell||resize.current.projection||resize.current.enabled||!floorChoices.length){reportTool("Select a storey with a closed floor first.");return;}
+          floorPolygon={levelId:build.current.buildLevel,points:[],itemId:floorChoices[0].id};updateFloorGuide();closeTools();reportTool("Trigger each floor corner. Open toolbox to select material and finish.");return;
+        }
+        if(!floorPolygon)return;
+        if(choice.action==="cancel"){floorPolygon=null;updateFloorGuide();closeTools();return;}
+        if(choice.action==="undo"){floorPolygon.points.pop();updateFloorGuide();return;}
+        if(choice.action==="material"){if(floorChoices.some(m=>m.id===choice.itemId))floorPolygon.itemId=choice.itemId!;return;}
+        if(choice.action==="finish"){
+          const region={id:newPlacementId("floor"),scopeKey:sceneScope,levelId:floorPolygon.levelId,polygon:[...floorPolygon.points],itemId:floorPolygon.itemId,rateM2:0,wastePct:10};
+          const state=build.current.buildState;
+          if(build.current.buildLevel!==region.levelId||!validFloorFinishRegions([...(state.floorFinishRegions??[]),region],state.walls,sceneScope)){reportTool("Invalid or overlapping polygon. Undo a corner or cancel.");return;}
+          build.current.onBuildAction({kind:"floor-finish-region",region});floorPolygon=null;updateFloorGuide();closeTools();reportTool("Floor finish applied · rates editable in budget.");return;
+        }
+        return;
+      }
       if(choice.area==="ceiling-feature"){
         const target=currentObject(),ceiling=target?.kind==="ceiling-feature"?target.ceiling:selectedDraftCeiling();if(!ceiling)return;
         let next:typeof ceiling|null=null;
@@ -687,8 +730,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(choice.area==="draft-grip"){
         const wall=selectedDraftWall(),ceiling=selectedDraftCeiling();if(!wall&&!ceiling||multiSelect)return;
         if(choice.mode==="flatten"){if(ceiling?.profile)build.current.onBuildAction({kind:"adjust-ceiling",previous:ceiling,ceiling:{...ceiling,profile:undefined}});gripMode="all";closeTools();return;}
-        if(choice.mode==="rake"&&(!ceiling||ceiling.profile?.kind==="vaulted")||wall===null&&(choice.mode==="rotate"||choice.mode==="thickness"))return;
-        gripMode=choice.mode;closeTools();reportTool(choice.mode==="rake"?"Grab a ceiling edge diamond; lift or lower the chosen side. The opposite edge stays fixed.":choice.mode==="rotate"?"Grab the rotation ring and move around the wall.":"Grab the small "+choice.mode+" grip and release to apply.");return;
+        if(choice.mode==="rake"&&!wall&&(!ceiling||ceiling.profile?.kind==="vaulted")||wall===null&&(choice.mode==="rotate"||choice.mode==="thickness"))return;
+        gripMode=choice.mode;closeTools();reportTool(choice.mode==="rake"?"Grab a top diamond; lift or lower the chosen end. The opposite end stays fixed.":choice.mode==="rotate"?"Grab the rotation ring and move around the wall.":"Grab the small "+choice.mode+" grip and release to apply.");return;
       }
       if(choice.area==="starter-object-reset"){
         if(starterReset.current.canRestoreStarterObject(choice.id)){
@@ -1113,6 +1156,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       } else if (choice.area === "history") interaction.current.onHistory(choice.action);
       else if (choice.area === "done") interaction.current.onDone();
       else if (choice.area === "level") interaction.current.onLevel(choice.id);
+      else if(choice.area==="storey"){if(interaction.current.canAddStorey){closeTools();interaction.current.onAddStorey(choice.copy);}return;}
       else if (choice.area === "footprint") {
         if (choice.reset) resize.current.onReset();
         else {if(!resize.current.enabled&&!elevatedReturn)toggleElevatedView();resize.current.onToggle();}
@@ -1328,15 +1372,30 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let shellVisibilityInputs:readonly unknown[]=[];
     let regions:ReturnType<typeof subdivideFloorRegions>=[];
     let regionWalls:typeof build.current.buildState.walls|null=null,regionCeilings:typeof build.current.buildState.ceilings|null=null;
+    function floorFinishMeshes(surface:{kind:string;vertices:[number,number,number][]},levelId:string,parent:THREE.Group,y=0){
+      if(surface.kind!=="floor")return;
+      const top=surface.vertices.flatMap((_,i)=>i%3===0&&surface.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?surface.vertices.slice(i,i+3):[]);
+      for(const r of build.current.buildState.floorFinishRegions??[]){
+        if(r.levelId!==levelId||r.scopeKey!==sceneScope)continue;
+        const item=getCatalogueItem(r.itemId);if(!item||item.visual.kind!=="surface")continue;
+        const vertices=finishVertices(top,r);if(!vertices.length)continue;
+        const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();
+        const pattern=item.visual.pattern,repeat=item.visual.repeatM??[.5,.5];physicalUV(g,repeat[0],repeat[1]);
+        const material=new THREE.MeshStandardMaterial({color:item.visual.color,roughness:item.visual.roughness,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
+        const maps=details.get(pattern==="plank"?"plank":pattern==="woven"?"woven":pattern==="tile"?"tile":"concrete");
+        material.map=maps.map;material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;
+        const mesh=new THREE.Mesh(g,material);mesh.position.y=y+.008;mesh.receiveShadow=true;mesh.userData.surfaceKind="floor";mesh.userData.floorFinishRegion=r.id;mesh.name="Floor finish "+item.label;parent.add(mesh);
+      }
+    }
     function refreshShell(){
       const next=construction.current.shell;
       const {walls,ceilings}=build.current.buildState;
       if(regionWalls!==walls||regionCeilings!==ceilings){regions=subdivideFloorRegions(ceilings,walls);regionWalls=walls;regionCeilings=ceilings;}
       const roofOptions=construction.current.shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;
-      const inputs=[next,roofOptions,regions];
+      const inputs=[next,roofOptions,regions,build.current.buildState.floorFinishRegions];
       const changed=inputs.some((v,i)=>v!==shellInputs[i]);
       if(changed)shellInputs=inputs;
-      const key=changed?JSON.stringify([next,roofOptions,regions.map(c=>[c.proposalId,c.levelId,c.start,c.end,c.polygon])]):shellGeometryKey;
+      const key=changed?JSON.stringify([next,roofOptions,regions.map(c=>[c.proposalId,c.levelId,c.start,c.end,c.polygon]),build.current.buildState.floorFinishRegions]):shellGeometryKey;
       if(key!==shellGeometryKey){
         shellGeometryKey=key;currentShell=next;shellVisibilityInputs=[];
         itemView.clear();shellFloorHosts=[];gardenBounds=null;
@@ -1367,6 +1426,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind=surface.kind;mesh.receiveShadow=true;mesh.castShadow=surface.kind!=="floor";shellGroup.add(mesh);
           if(next&&surface.kind==="ceiling")registerShellComponent(mesh,next.levelId+":ceiling","Ceiling","ceiling");
           if(surface.kind==="floor"&&next){const vertices=surface.vertices.flatMap((_,i)=>i%3===0&&surface.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?surface.vertices.slice(i,i+3):[]);if(vertices.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();const host=new THREE.Mesh(g,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));host.userData.surfaceKind="floor";shellGroup.add(host);shellFloorHosts.push({id:localFloorHostId(next.levelId),target:"floor",mesh:host});for(const c of regions.filter(c=>c.levelId===next.levelId)){const room=roomFloorVertices(vertices,c);if(!room.length)continue;const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(room.flat(),3));geometry.computeVertexNormals();const region=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));region.userData.surfaceKind="floor";shellGroup.add(region);shellFloorHosts.push({id:roomFloorHostId(c.proposalId),target:"floor",mesh:region});}}}
+          if(next)floorFinishMeshes(surface,next.levelId,shellGroup);
           if(surface.kind==="ceiling"&&!next?.skylights){const lining=makeShellCeilingLining(surface.vertices);if(lining)shellGroup.add(lining); }
         }
         if(next){
@@ -1417,9 +1477,35 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let lastDraftProjection: FootprintProjection | null = null;
     let lastReviewSketch: WallVisual | null | undefined;
     let lastReviewWalls: WallVisual[] | undefined;
+    const stackedShells=new THREE.Group();stackedShells.name="Design storey shell overview";scene.add(stackedShells);
+    let stackedShellKey="",stackedRoofTop=0;
+    function refreshStackedShells(){
+      const state=build.current.buildState,all=interaction.current.level==="all"&&!!state.designStoreys?.length;
+      const sources=[...new Set(manifest.objects.map(o=>o.levelId).filter((v):v is string=>!!v))];
+      const elevations=localDesignElevations(sources,state),settings=construction.current.shellSettings;
+      const key=all?JSON.stringify([state.walls,state.ceilings,state.designStoreys,settings,state.floorFinishRegions]):"";
+      if(key===stackedShellKey)return;stackedShellKey=key;stackedRoofTop=0;
+      for(const o of [...stackedShells.children]){stackedShells.remove(o);if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}}
+      if(!all)return;
+      for(const [id,y] of Object.entries(elevations)){
+        const upper=state.designStoreys?.find(s=>s.id===id),covered=state.designStoreys?.some(s=>s.above===id&&!!localBuildingShell(state.walls.filter(w=>w.levelId===s.id&&w.scopeKey===sceneScope),state.ceilings.filter(c=>c.levelId===s.id&&c.scopeKey===sceneScope),{...settings,roof:"off",roofOptions:undefined,slabEnabled:true}));
+        const local=localBuildingShell(state.walls.filter(w=>w.levelId===id&&w.scopeKey===sceneScope),state.ceilings.filter(w=>w.levelId===id&&w.scopeKey===sceneScope),{...settings,...(covered?{roof:"off" as const,roofOptions:undefined}:{}),...(upper?{slabEnabled:true,slabMm:upper.floorDepthM*1000}:{})});
+        for(const s of local?.surfaces??[]){
+          if(s.kind==="ceiling")continue;
+          const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(s.vertices.flat(),3));g.computeVertexNormals();
+          const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:s.kind==="roof"?0x55585b:0xb7b0a3,roughness:.85,side:THREE.DoubleSide}));
+          m.position.y=y;m.userData.surfaceKind=s.kind;m.castShadow=true;m.receiveShadow=true;stackedShells.add(m);floorFinishMeshes(s,id,stackedShells,y);
+          stackedRoofTop=Math.max(stackedRoofTop,...s.vertices.map(v=>v[1]+y));
+        }
+      }
+    }
     function refreshWallAddition() {
       const { buildState, buildLevel } = build.current;
       const ceilingCutouts=appliedProjection?undefined:construction.current.shell?.skylights;
+      const stacked=!buildLevel&&!!buildState.designStoreys?.length;
+      const elevations=stacked?localDesignElevations([...new Set(manifest.objects.map(o=>o.levelId).filter((v):v is string=>!!v))],buildState):{};
+      const offset=(id:string)=>stacked?(elevations[id]??0):0;
+      refreshStackedShells();
       if (lastCeilingCutouts===ceilingCutouts&&lastBuildWalls === buildState.walls && lastBuildCeilings === buildState.ceilings &&
           lastBuildLevel === buildLevel && lastDraftProjection === appliedProjection &&
           lastReviewSketch === addedWallRef.current && lastReviewWalls === addedWallsRef.current) return;
@@ -1444,15 +1530,15 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const active = [...byId.values()].map(wall => appliedProjection ? projectWall(wall, appliedProjection) : wall);
       const ceilings = buildState.ceilings.filter(ceiling => ceiling.scopeKey===sceneScope&&(!buildLevel || ceiling.levelId === buildLevel))
         .map(ceiling => appliedProjection ? projectCeiling(ceiling, appliedProjection) : ceiling);
-      const signature = JSON.stringify([active, ceilings,ceilingCutouts?.cutDrafts,ceilingCutouts?.cutRanges]);
+      const signature = JSON.stringify([active, ceilings,ceilingCutouts?.cutDrafts,ceilingCutouts?.cutRanges,elevations,stacked]);
       if (lastAddedWall === signature) return;
       lastAddedWall = signature;
       // Separate adjacency mesh: rebuilding junctions must not reset unchanged door poses.
       for(const child of [...junctionLayer.children]){junctionLayer.remove(child);if(child instanceof THREE.Mesh){child.geometry.dispose();(Array.isArray(child.material)?child.material:[child.material]).forEach(m=>m.dispose());}}
-      const junctions=junctionBackingMesh(active);if(junctions)junctionLayer.add(junctions);
+      for(const id of new Set(active.map(w=>w.levelId))){const junctions=junctionBackingMesh(active.filter(w=>w.levelId===id));if(junctions){junctions.position.y=offset(id);junctionLayer.add(junctions);}}
       itemView.clear();
       draftItemHosts = [];
-      const joins=wallCornerJoins(active);
+      const joins=new Map([...new Set(active.map(w=>w.levelId))].flatMap(id=>[...wallCornerJoins(active.filter(w=>w.levelId===id)).entries()]));
       const nextMeshes=new Map<string,{signature:string;object:THREE.Object3D}>();
       const nextOpenDoors=new Set<string>();
       for (const wall of active) {
@@ -1472,7 +1558,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const id=doorKey(wall.proposalId,opening.openingId);
           if(openDoors.has(id))nextOpenDoors.add(id);
         }
-        const runs=corniceContactRuns(wall,ceilings),corniceKey=JSON.stringify(runs);
+        group.position.y=offset(wall.levelId);
+        const runs=corniceContactRuns(wall,ceilings.filter(c=>c.levelId===wall.levelId)),corniceKey=JSON.stringify(runs);
         if(group.userData.corniceKey!==corniceKey){
           const old=group.children.find(c=>c.userData.nominalCornice);
           if(old instanceof THREE.Mesh){group.remove(old);old.geometry.dispose();(Array.isArray(old.material)?old.material:[old.material]).forEach(m=>m.dispose());}
@@ -1481,7 +1568,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         nextMeshes.set(key,{signature,object:group});
         let hosts=wallHostCache.get(group);
         if(!hosts){hosts=draftCatalogueHosts(wall,group,corner);wallHostCache.set(group,hosts);}
-        draftItemHosts.push(...hosts);
+        if(!stacked)draftItemHosts.push(...hosts);
       }
       for (const ceiling of ceilings) {
         const cutVertices=ceilingCutouts?.cutDrafts[ceiling.proposalId];
@@ -1496,8 +1583,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           mesh.userData.ceilingDimensions=`${Math.round(Math.abs(ceiling.end[0]-ceiling.start[0])*1000)} × ${Math.round(Math.abs(ceiling.end[1]-ceiling.start[1])*1000)} mm · H ${Math.round(ceiling.heightM*1000)}`;
           wallAdditionLayer.add(mesh);
         }
+        mesh.position.y=offset(ceiling.levelId);
         nextMeshes.set(key,{signature,object:mesh});
-        draftItemHosts.push({ id: ceilingDraftHostId(ceiling.proposalId), target: "ceiling", mesh, ceilingDraft: ceiling });
+        if(!stacked)draftItemHosts.push({ id: ceilingDraftHostId(ceiling.proposalId), target: "ceiling", mesh, ceilingDraft: ceiling });
       }
       for(const [key,entry] of draftMeshes){
         if(nextMeshes.get(key)?.object===entry.object)continue;
@@ -1739,7 +1827,37 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       reportTool(opening?"Door opened.":"Door closed.");
       return true;
     }
+    function stackedDraftTarget(){
+      const state=build.current.buildState;
+      if(interaction.current.level!=="all"||!state.designStoreys?.length||interaction.current.mode!=="inspect"||resize.current.enabled||resize.current.projection||teleportSettings.current.teleportMode)return null;
+      const targets=[...state.walls,...state.ceilings].filter(o=>o.scopeKey===sceneScope);
+      const meshes=wallAdditionLayer.children.filter(o=>o.visible&&targets.some(t=>t.proposalId===o.userData.proposalId));
+      wallAdditionLayer.updateMatrixWorld(true);
+      const hit=raycaster.intersectObjects(meshes,true).find(h=>{let o:THREE.Object3D|null=h.object;while(o&&o!==wallAdditionLayer){if(!o.visible)return null;o=o.parent;}return h.object instanceof THREE.Mesh&&(Array.isArray(h.object.material)?h.object.material.some(m=>m.visible):h.object.material.visible)&&!h.object.userData.selectionEdge;});
+      if(!hit)return null;
+      let root=hit.object;while(root.parent&&root.parent!==wallAdditionLayer)root=root.parent;
+      const target=targets.find(t=>t.proposalId===root.userData.proposalId);
+      return target??null;
+    }
+    function selectStackedDraft(){
+      const target=stackedDraftTarget();if(!target)return false;
+      updateDraftSelection(target.proposalId);select(null);
+      reportTool("Selected stacked object · hold and drag to move it on its own storey.");
+      return true;
+    }
+    function stackedElevation(id:string){
+      return localDesignElevations([...new Set(manifest.objects.map(o=>o.levelId).filter((v):v is string=>!!v))],build.current.buildState)[id];
+    }
+    function stackedGesture():DraftGesture|null{
+      const target=stackedDraftTarget();if(!target)return null;
+      const y=stackedElevation(target.levelId);if(!Number.isFinite(y))return null;
+      const state=build.current.buildState;
+      const walls=state.walls.filter(w=>w.proposalId===target.proposalId),ceilings=state.ceilings.filter(w=>w.proposalId===target.proposalId);
+      const ray=raycaster.ray.clone();ray.origin.y-=y;
+      return directDraftGesture({...state,walls,ceilings},target.levelId,ray,walls.length?"walls":"ceilings",topEditing(),{magnetic:false});
+    }
     function selectAtRay(pressedKey?:string|null) {
+      if(selectStackedDraft())return;
       if(multiSelect){
         syncItems();const context=itemView.contextAt(raycaster,topEditing()||!renderer.xr.isPresenting?60:4);
         if(context&&(toggleDoorGroup(context)||toggleFixtureGroup(context)||toggleRoofGroup(context)))return;
@@ -1873,11 +1991,15 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     }
     function previewDrag(gesture: DraftGesture, controllerIndex?: number) {
       const { buildState, buildLevel, buildSizes } = build.current;
-      if ((!gesture.direct&&buildState.tool !== gesture.mode)||(gesture.direct&&interaction.current.mode!=="inspect")||buildLevel !== gesture.levelId) return null;
+      if ((!gesture.direct&&buildState.tool !== gesture.mode)||(gesture.direct&&interaction.current.mode!=="inspect")||(!gesture.direct||interaction.current.level!=="all")&&buildLevel !== gesture.levelId) return null;
+      const stacked=buildLevel===null&&interaction.current.level==="all"&&gesture.direct&&!!buildState.designStoreys?.length;
+      if(buildLevel!==gesture.levelId&&!stacked)return null;
+      const elevation=stacked?stackedElevation(gesture.levelId):0;if(!Number.isFinite(elevation))return null;
+      const localRay=raycaster.ray.clone();localRay.origin.y-=elevation;
       const hand = controllerIndex === undefined || (topEditing()&&gesture.handleY===undefined) ? undefined :
         controllers[controllerIndex].getWorldPosition(new THREE.Vector3());
-      const preview=draftGesturePreview(gesture, buildSizes, raycaster.ray, buildState,
-        hand ? [hand.x, hand.z] : undefined,snapOptions(),connectedRotation,gestures.current.settings.dragGain,hand?.y);
+      const preview=draftGesturePreview(gesture, buildSizes, localRay, buildState,
+        hand ? [hand.x, hand.z] : undefined,stacked?{magnetic:false}:snapOptions(),connectedRotation,gestures.current.settings.dragGain,hand?hand.y-elevation:undefined);
       if(preview?.action&&gesture.handleY!==undefined&&"previous" in gesture){
         const action=preview.action;
         const before:HandleShape|null=gesture.kind==="wall"?{kind:"wall",object:gesture.previous}:gesture.kind==="ceiling"?{kind:"ceiling",object:gesture.previous}:null;
@@ -1890,6 +2012,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if(grip)preview.aim.dimensionPosition=new THREE.Vector3(...grip.position).add(new THREE.Vector3(0,.28,0));
         }
       }
+      if(stacked&&preview){for(const v of preview.aim.line??[])v.y+=elevation;if(preview.aim.dimensionPosition)preview.aim.dimensionPosition.y+=elevation;}
       return preview;
     }
     function completeDrag(gesture: DraftGesture, controllerIndex?: number) {
@@ -1911,7 +2034,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const bounds = new THREE.Box3();
       const displayed = pickables.filter(object => sourceVisible(object) &&
         displaySurface(currentStage, object.userData.surfaceKind));
-      for (const object of focus ? [focus] : [...displayed, ...wallAdditionLayer.children.filter(object => object.visible)])
+      for (const object of focus ? [focus] : [...displayed, ...wallAdditionLayer.children.filter(object => object.visible),...stackedShells.children])
         bounds.expandByObject(object);
       if(bounds.isEmpty()){
         const radius=Math.max(2,camera.position.distanceTo(controls.target)/2);
@@ -1951,7 +2074,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       raycaster.setFromCamera(mouse, camera);
       const resizing = startResize();
       // An explicit draft pick takes precedence over stale object handles.
-      const explicitDraft=!resizing&&!slabPlacement ? selectedDraftGrip()??(directSelection.current.kind!=="auto"?draftGesture():null) : null;
+      const explicitDraft=!resizing&&!slabPlacement ? stackedGesture()??selectedDraftGrip()??(directSelection.current.kind!=="auto"?draftGesture():null) : null;
       let object=resizing||explicitDraft||slabPlacement?null:startObject();
       let target=resizing||object||explicitDraft||slabPlacement?null:pickObject();
       if(target?.kind==="slab"){object=beginSlabBodyDrag(target,raycaster.ray);if(object)target=null;}
@@ -1973,7 +2096,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       return hoveringCanvas;
     }
     function leaveCanvas() { hoveringCanvas = false; }
-    function deselectScene(notifyParent=true){gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;
+    function deselectScene(notifyParent=true){floorPolygon=null;updateFloorGuide();gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;
       cancelPointer();for(let i=0;i<xrPress.length;i++){menuConsumed[i]=true;selectEnd(i);}
       selectedGroup.clear();roofGroup.clear();fixtureGroup.clear();doorGroup.clear();multiSelect=false;wallLock=null;hoveredDraftId=null;hoveredSourceId=null;activeGrip=null;
       objectSelection=null;objectHandles.update(null);objectOutline.update(null);clearObjectDimension();
@@ -1995,6 +2118,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       reportTool("");
       camera.updateMatrixWorld(true);
       raycaster.setFromCamera(mouse, camera);
+      if(!slabPlacement&&Math.hypot(e.clientX-start.x,e.clientY-start.y)<=6&&selectStackedDraft())return;
       if(slabPlacement){placeSlabAtAim();return;}
       if(start.object){finishObject(start.object);return;}
       if(start.target){chooseObject(start.target);return;}
@@ -2158,11 +2282,15 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(!activateDisplayedMenu(layout))reportTool("Aim at a visible button, or move right stick to choose, then trigger.");
         return;
       }
+      
+      if(floorPolygon){menuConsumed[index]=true;pickFloorCorner();return;}
       const menu = null;
       xrPress[index] = { context: pointerContext(), menu,wallKey:!menu&&gestures.current.settings.magnetic&&!build.current.buildState.tool&&!itemControls.current.active&&!resize.current.enabled&&!teleportSettings.current.teleportMode?targetWallAim()?.target.key??null:undefined };
       if (toolsOpen && (itemBrowser.open || stageMenuOpen || budgetOpen || layersOpen || wallProfilesOpen || helpOpen || menu !== null)) return;
       if(gateMode){menuConsumed[index]=true;handleFenceGateAim();return;}
       if(slabPlacement)return;
+      const stacked=stackedGesture();
+      if(stacked){xrGestures[index]=stacked;return;}
       xrResize[index] = startResize(index);
       if (!xrResize[index]) {
         syncInputSelection();
@@ -2213,6 +2341,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       reportTool("");
       const { buildState } = build.current;
+      if(floorPolygon&&!toolsOpen){pickFloorCorner();return;}
+      if(!xrGestures[index]&&!toolsOpen&&!gateMode&&!slabPlacement&&selectStackedDraft())return;
       if(gateMode&&!toolsOpen){handleFenceGateAim();return;}
       if(slabPlacement){placeSlabAtAim();return;}
       const resizing = xrResize[index];
@@ -2361,7 +2491,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       // Hover/flight for roof inspection: lift is height above the walking level, kept when the stick is released.
       const lift=Math.max(0,-navOffset.position.y);
       const overBuilding=head.x>=box.minX&&head.x<=box.maxX&&head.z>=box.minZ&&head.z<=box.maxZ;
-      const roofTop=inspectionTop(collisionWallTop,construction.current.shell?.surfaces.filter(s=>s.kind==="roof").flatMap(s=>s.vertices)??[]);
+      const roofTop=inspectionTop(Math.max(collisionWallTop,stackedRoofTop),construction.current.shell?.surfaces.filter(s=>s.kind==="roof").flatMap(s=>s.vertices)??[]);
       if(groundReturn&&flightOrigin){try{setNavOffset(flightOrigin);flightOrigin=null;reportTool("Returned to take-off position.");}catch{reportTool("XR runtime declined ground return.");}return;}
       if(groundReturn&&overBuilding){reportTool("Move outside the building to descend safely.");return;}
       const dy=groundReturn?groundReturnDelta(lift):verticalFlightStep(rise,lift,roofTop,flightSpeed(walkSpeed),dt,descentFloorLift(lift,head.y,roofTop,overBuilding));
@@ -2476,7 +2606,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       toolsOpen=false;automaticContext=false;hoverDwell.reset();ghostMode=false;displayedMenuLayout=null;menuPose=null;menuConsumed.fill(false);renderer.shadowMap.enabled=false;
       previousB.fill(null);
       reportTool("Left grip: tools. Right grip: finishes. B: deselect. Aim or move right stick, then trigger.");
-      elevatedReturn=null;navBase=null;navOffset=identityNavOffset();flightOrigin=null;gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;groundReturnHeld=false;turnArmed=true;lastNavTime=0;
+      elevatedReturn=null;navBase=null;navOffset=identityNavOffset();flightOrigin=null;floorPolygon=null;updateFloorGuide();gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;groundReturnHeld=false;turnArmed=true;lastNavTime=0;
       cancelPointer();
       lastController = -1;
       squeezeTracker.clear();
@@ -2488,7 +2618,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const onSessionEnd = () => {
       closeTools();ghostMode=false;renderer.shadowMap.enabled=true;
       budgetOpen=false;budgetPage=0;
-      elevatedReturn=null;navBase=null;navOffset=identityNavOffset();flightOrigin=null;gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;groundReturnHeld=false;turnArmed=true;lastNavTime=0;
+      elevatedReturn=null;navBase=null;navOffset=identityNavOffset();flightOrigin=null;floorPolygon=null;updateFloorGuide();gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;groundReturnHeld=false;turnArmed=true;lastNavTime=0;
       buildOverlay.hideMenu();
       itemBrowser = EMPTY_ITEM_BROWSER;
       stageMenuOpen = false;
@@ -2722,7 +2852,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       const currentStage = construction.current.stage;
       syncInputSelection();
-      refreshDimensions();refreshShell();
+      refreshDimensions();refreshShell();for(const m of stackedShells.children)m.visible=displaySurface(construction.current.stage,m.userData.surfaceKind);
       if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);lastPreviewLighting=now;}
       const framing = currentStage === "framing" || currentStage === "rough-in" || currentStage==="insulation";
       const liningStage=isLiningStage(currentStage)?currentStage:null;

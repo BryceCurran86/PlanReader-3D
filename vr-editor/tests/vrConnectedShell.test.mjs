@@ -21,7 +21,10 @@ test("irregular and changed local footprints recompute the shell; invalid outlin
  const expanded=ring([[0,0],[8,0],[8,3],[3,3],[3,6],[0,6]]);
  assert.equal(connectedDraftShell(expanded,flat).floorM2,33);
  assert.equal(connectedDraftShell(w.slice(0,-1),flat),null);
- assert.equal(connectedDraftShell(w.map((x,i)=>({...x,heightM:i===0?3:2.7})),flat),null);
+ const unequal=connectedDraftShell(w.map((x,i)=>({...x,heightM:i===0?3:2.7})),flat);
+ assert.equal(unequal.floorM2,27);assert.equal(unequal.slabM3,2.7);assert.equal(unequal.heightM,3);
+ assert.ok(unequal.surfaces.some(s=>s.kind==="roof"));
+ assert.equal(connectedDraftShell(w.map((x,i)=>({...x,heightM:i===0?NaN:2.7})),flat),null);
 });
 test("fixed ridge pitched shell follows a skewed perimeter without losing roof coverage",()=>{
  const w=ring([[0,0],[4,1],[4,3],[0,3]]);
