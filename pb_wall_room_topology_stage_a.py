@@ -72,6 +72,47 @@ DEFAULT_GAP_SNAP_TOLERANCE_PT = 2.5
 # A degree-two node whose two incident edges' angles differ by less than this
 # is "collinear enough" to merge -- see merge_collinear_degree_two_nodes.
 DEFAULT_COLLINEAR_ANGLE_TOLERANCE_DEG = 3.0
+_DISTINCT_FACE_PARALLEL_SINE = math.sin(math.radians(DEFAULT_COLLINEAR_ANGLE_TOLERANCE_DEG))
+
+
+def _native_face_evidence(segment: dict[str, Any]):
+    """Source primitive ids and the widest native stroke width of a split fragment, or None when unknown.
+
+    Only stroked source records carry a painted width; a coincident fill boundary adds none. A fragment with no
+    finite positive native stroke width has unknown evidence.
+    """
+    lineage = segment.get(LINEAGE_KEY) or {}
+    ids = frozenset(str(value) for value in lineage.get("source_primitive_ids") or () if str(value))
+    widths = []
+    for record in lineage.get("source_records") or ():
+        try:
+            width = float(record.get("width"))
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(width) and width > 0:
+            widths.append(width)
+    if not ids or not widths:
+        return None
+    return ids, max(widths)
+
+
+def _distinct_parallel_native_lines(end_a, end_b) -> bool:
+    """True when two fragment ends belong to two distinct visible parallel native lines.
+
+    Each end is (point, unit direction, native evidence). The lines must come from disjoint source primitives, be
+    parallel within the existing collinear tolerance, and be offset sideways by more than half the sum of their
+    native stroke widths, so their painted bands do not touch on the sheet: side by side (a face and its rebate,
+    lining or setout line) or stepped end to end. A collinear gap, duplicate or jittered ink within the painted
+    band, a corner and a junction are unaffected. Unknown native evidence never vetoes.
+    """
+    (pa, ua, ea), (pb, ub, eb) = end_a, end_b
+    if ea is None or eb is None or ea[0] & eb[0]:
+        return False
+    if abs(ua[0] * ub[1] - ua[1] * ub[0]) > _DISTINCT_FACE_PARALLEL_SINE:
+        return False
+    wx, wy = pb[0] - pa[0], pb[1] - pa[1]
+    offset = max(abs(wx * ua[1] - wy * ua[0]), abs(wx * ub[1] - wy * ub[0]))
+    return offset > (ea[1] + eb[1]) / 2.0
 
 # Segments shorter than this are exempt from hatch-density suspicion by
 # construction: this workstream does not attempt density-based hatch
@@ -261,6 +302,11 @@ def _snap_geometry_indexed(
         include_endpoint_assignments = False
 
     nodes: List[Dict[str, Any]] = []
+    # Default positive-tolerance snap only: the native fragment ends already on each node, so two distinct visible
+    # parallel lines (a face and its rebate, lining or setout line) never share a node. Exact-zero and the shadows
+    # keep their historical membership.
+    distinct_face_veto = not (exact_endpoint_index_shadow or complete_link_snap_shadow)
+    node_ends: list[list[Any]] = []
     endpoint_assignments: Dict[str, Tuple[int, int]] = {}
     # Shadow-only complete-link membership. Every native split endpoint in a
     # candidate node must be within the original tolerance of the NEW point,
@@ -305,7 +351,7 @@ def _snap_geometry_indexed(
                 grid.pop(old_cell, None)
         grid.setdefault(new_cell, set()).add(node_idx)
 
-    def locate(pt: Tuple[float, float]) -> int:
+    def locate(pt: Tuple[float, float], end=None) -> int:
         px, py = pt[0], pt[1]
         cx, cy = cell_for(px, py)
         best = -1
@@ -325,6 +371,10 @@ def _snap_geometry_indexed(
                             continue
                         d = math.hypot(nx - px, ny - py)
                         if d <= tolerance_pt and (d < best_d or (d == best_d and idx < best)):
+                            if end is not None and any(
+                                _distinct_parallel_native_lines(end, member) for member in node_ends[idx]
+                            ):
+                                continue
                             best, best_d = idx, d
         else:
             candidate_indexes: set[int] = set()
@@ -363,6 +413,8 @@ def _snap_geometry_indexed(
                 return best
             if complete_link_snap_shadow:
                 original_endpoint_samples[best].append(pt)
+            if end is not None:
+                node_ends[best].append(end)
             old_cell = cell_for(node["x"], node["y"])
             count = node["samples"] + 1
             node["x"] = (node["x"] * node["samples"] + pt[0]) / count
@@ -376,13 +428,33 @@ def _snap_geometry_indexed(
         )
         if complete_link_snap_shadow:
             original_endpoint_samples.append([pt])
+        node_ends.append([end] if end is not None else [])
         add_to_grid(len(nodes) - 1)
         return len(nodes) - 1
 
     edges = []
-    for seg in segments:
-        a = locate((float(seg["x1"]), float(seg["y1"])))
-        b = locate((float(seg["x2"]), float(seg["y2"])))
+    located: list[tuple[int, int] | None] = [None] * len(segments)
+    pending = []
+    for index, seg in enumerate(segments):
+        p1 = (float(seg["x1"]), float(seg["y1"]))
+        p2 = (float(seg["x2"]), float(seg["y2"]))
+        end1 = end2 = None
+        if distinct_face_veto:
+            evidence = _native_face_evidence(seg)
+            length = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+            if evidence is not None and length > tolerance_pt:
+                ux, uy = (p2[0] - p1[0]) / length, (p2[1] - p1[1]) / length
+                end1, end2 = (p1, (ux, uy), evidence), (p2, (-ux, -uy), evidence)
+        pending.append((index, p1, p2, end1, end2))
+    # With the veto, ends of native lines longer than the tolerance place nodes first (in input order); every other
+    # end joins afterwards, so a short cap between two close faces cannot first collapse onto itself and then decide
+    # which face keeps the node. Without the veto the single historical pass is unchanged.
+    passes = ([item for item in pending if item[3] is not None], [item for item in pending if item[3] is None]) \
+        if distinct_face_veto else (pending,)
+    for batch in passes:
+        for index, p1, p2, end1, end2 in batch:
+            located[index] = (locate(p1, end1), locate(p2, end2))
+    for seg, (a, b) in zip(segments, located):
         if include_endpoint_assignments:
             segment_id = seg.get("id")
             if (not isinstance(segment_id, str) or not segment_id
