@@ -174,3 +174,17 @@ test("visible selected grips precede ordinary object-body selection in both inpu
   assert.match(route,/explicitDraft[^\n]*\?null:startObject\(/);
  }
 });
+
+test("XR grip hit radius matches visible diamond rather than nearby wall surface",()=>{
+ const shape={kind:"wall",object:w};
+ assert.ok(pickDraftEditHandle(shape,ray(2.22,0),true,true,"move"));
+ assert.equal(pickDraftEditHandle(shape,ray(2.22,0),true,true,"move",.16),null);
+ assert.ok(pickDraftEditHandle(shape,ray(2.08,0),true,true,"move",.16));
+});
+test("XR surface selection consumes press before a drag can be armed",()=>{
+ const scene=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
+ const route=scene.slice(scene.indexOf("function beginXrGesture("),scene.indexOf("const selectStart0"));
+ assert.match(route,/if\(gesture\.handleY===undefined\)\{[\s\S]*?menuConsumed\[index\]=true;[\s\S]*?return;/);
+ assert.ok(route.indexOf("if(gesture.handleY===undefined)")<route.indexOf("xrGestures[index] = gesture"));
+ assert.match(route,/if\(stacked&&"previous" in stacked\)\{menuConsumed\[index\]=true;interaction\.current\.onStackedEdit/);
+});
