@@ -65,3 +65,25 @@ test("a floor material assigned to an expanding room retains its independent mat
  const retained=retainRoomFinishes(draft,original.ceilings,original.walls,next.ceilings,next.walls);
  assert.ok(retained);assert.equal(retained.items[0].id,item.id);assert.equal(retained.items[0].itemId,item.itemId);
 });
+
+test("every starter wall stretches from either diamond with connected geometry and all furnishings retained",async()=>{
+ const {Ray,Vector3}=await import("three");
+ const {pickDraftEditHandle}=await import("../src/draftEditHandles.ts");
+ const {draftGesturePreview}=await import("../src/buildScene.ts");
+ const furnishings=starterFurnishings(scene);
+ for(const w of original.walls)for(const end of ["start","end"]){
+  const dx=w.end[0]-w.start[0],dz=w.end[1]-w.start[1],length=Math.hypot(dx,dz),sign=end==="end"?1:-1;
+  const point=w[end],ray=new Ray(new Vector3(point[0],10,point[1]),new Vector3(0,-1,0));
+  const gesture=pickDraftEditHandle({kind:"wall",object:w},ray,true,true,"stretch",.24);
+  assert.ok(gesture,w.proposalId+end);
+  gesture.fromController=[0,0];gesture.handleControllerY=1;
+  const preview=draftGesturePreview(gesture,STARTING_SIZES,ray,original,[sign*dx/length*.5,sign*dz/length*.5],{magnetic:true,magneticDistanceM:.22},true,1,1);
+  assert.ok(preview?.action,w.proposalId+end);
+  const next=run(original,preview.action);assert.notEqual(next,original);
+  const relocated=relocateFloorFixtures(furnishings,next.walls,level);
+  const retained=relocated&&retainRoomFinishes(relocated,original.ceilings,original.walls,next.ceilings,next.walls);
+  assert.ok(retained,w.proposalId+end);
+  assert.deepEqual(currentItemPlacements(retained.items,scene,next.walls,false,next.ceilings).map(p=>p.id).sort(),furnishings.items.map(p=>p.id).sort());
+  assert.equal(run(next,{kind:"undo"}).walls,original.walls);
+ }
+});
