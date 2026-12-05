@@ -561,7 +561,20 @@ class RapidOCRBackend(RasterOCRBackend):
         rgb_image = image if image.mode == "RGB" else image.convert("RGB")
         array = np.asarray(rgb_image)
         cache_key: Optional[tuple[Any, ...]] = None
+        pixel_context: Optional[tuple[Any, ...]] = None
+        fingerprint = None
+        binding = self._persistent_model_binding
         if type(self) is RapidOCRBackend and engine is RapidOCRBackend._engine_cache:
+            # A bound engine must reprove its live model/configuration before
+            # *either* cache is consulted. A failed proof never reuses or
+            # publishes an in-memory result, even for identical RGB pixels.
+            from pb_ocr_model_fingerprint import MANIFEST_ENV, MANIFEST_SHA_ENV
+            fingerprint = binding.fingerprint(engine) if binding is not None else None
+            verification_required = (binding is not None or bool(os.environ.get(MANIFEST_ENV))
+                                     or bool(os.environ.get(MANIFEST_SHA_ENV))
+                                     or bool(os.environ.get("PB_OWNER_OCR_CACHE")))
+            if verification_required and fingerprint is None:
+                return self._infer_lines(engine, array, dpi, detect)
             # Cache immutable OCRLine tuples strictly by exact engine identity,
             # active model/config signature, RGB pixel SHA-256, image shape,
             # DPI, and detect mode (never reusing across incompatible configs
@@ -576,14 +589,14 @@ class RapidOCRBackend(RasterOCRBackend):
                 getattr(engine, "lang_type", None),
             )
             contig = array if array.flags.c_contiguous else np.ascontiguousarray(array)
-            cache_key = (
-                id(engine),
+            pixel_context = (
                 config_sig,
                 hashlib.sha256(memoryview(contig)).hexdigest(),
                 tuple(array.shape),
                 float(dpi),
                 bool(detect),
             )
+            cache_key = (id(engine), fingerprint, *pixel_context)
             with self._lines_cache_lock:
                 cached_lines = self._lines_cache.get(cache_key)
                 if cached_lines is not None:
@@ -591,10 +604,8 @@ class RapidOCRBackend(RasterOCRBackend):
                     return cached_lines
         if cache_key is not None:
             from pb_private_ocr_checkpoint import cached_rapidocr_lines
-            binding = self._persistent_model_binding
-            fingerprint = binding.fingerprint(engine) if binding is not None else None
             out = cached_rapidocr_lines(
-                cache_key[1:], backend_version=self.version, model_fingerprint=fingerprint,
+                pixel_context, backend_version=self.version, model_fingerprint=fingerprint,
                 compute=lambda: self._infer_lines(engine, array, dpi, detect),
             )
         else:
