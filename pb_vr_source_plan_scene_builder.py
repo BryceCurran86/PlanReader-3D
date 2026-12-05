@@ -3173,6 +3173,28 @@ def extract_source_plan_geometry(
         )
 
 
+def _unique_safe_floor_plan_viewport(page: Any, page_index: int):
+    """The page's floor-plan viewport when segmentation resolves exactly one.
+
+    Scoping the exterior trace to it keeps legends, schedules, title blocks and
+    sheet borders out of wall closure. Zero or several candidates (or any
+    segmentation failure) leave the trace unscoped, exactly as before.
+    """
+    try:
+        from pb_wall_topology_diagnostics import list_page_viewports
+
+        rows = [
+            row for row in list_page_viewports(page, page_number=page_index + 1)
+            if row.get("safe_floor_plan") and row.get("bounding_box")
+        ]
+    except Exception:
+        return None
+    if len(rows) != 1:
+        return None
+    bbox = tuple(float(v) for v in rows[0]["bounding_box"])
+    return bbox if len(bbox) == 4 and bbox[2] > bbox[0] and bbox[3] > bbox[1] else None
+
+
 def _extract_source_plan_geometry_with_doc(
     path: Path,
     *,
@@ -3223,7 +3245,10 @@ def _extract_source_plan_geometry_with_doc(
     has_raster_images = len(page.get_images()) > 0
 
     # 1. Run canonical trace preview for outer perimeter, party wall, and exterior/internal openings.
-    trace, _ = source_native_trace_preview(path, page_index=resolved_page_index)
+    trace, _ = source_native_trace_preview(
+        path, page_index=resolved_page_index,
+        viewport_pdf_pts=_unique_safe_floor_plan_viewport(page, resolved_page_index),
+    )
 
     # 1b. If the floor plan is a raster-underlay or scanned-image PDF (no native CAD vector walls),
     #     run the general thick-dark-wall & ink-verified room extractor directly on the page raster.
