@@ -2550,6 +2550,67 @@ def _detect_stair_void_zones(
     return tuple(zones)
 
 
+_PARTY_LEAF_MIN_ELONGATION = 3.0
+_PARTY_LEAF_MIN_ALONG_OVERLAP = 0.5
+
+
+def _party_wall_leaf_envelope_pt(
+    divider: Mapping[str, Any],
+    drawings: Sequence[Any],
+    m_per_pt: float,
+) -> tuple[float, float, float, float] | None:
+    """Face-to-face envelope of a party-wall divider drawn as separate filled leaves.
+
+    Returns the union rect of the divider's own native paths only when every
+    listed path is a dark filled strip running along the divider, the strips
+    sit at two or more distinct cross positions (separate leaves), every leaf
+    overlaps the others along the divider, and the union's cross width is a
+    plausible wall thickness. Anything else returns ``None`` and the caller
+    keeps the producer's bounds. Thickness evidence only: the divider's wall
+    role stays unauthenticated.
+    """
+    vertical = divider.get("orientation") == "vertical"
+    rects = []
+    for pid in divider.get("wall_native_path_ids") or ():
+        if type(pid) is not int or not 0 <= pid < len(drawings):
+            return None
+        r = dark_fill_rect(drawings[pid])
+        if r is None:
+            return None
+        x0, y0, x1, y1 = r
+        cross, along = ((x0, x1), (y0, y1)) if vertical else ((y0, y1), (x0, x1))
+        if along[1] - along[0] < _PARTY_LEAF_MIN_ELONGATION * (cross[1] - cross[0]):
+            return None
+        rects.append((cross, along))
+    if len(rects) < 2 or m_per_pt <= 0:
+        return None
+    # Group strips into leaves by overlapping cross ranges.
+    leaves: list[list[float]] = []  # [cross0, cross1, along0, along1]
+    for (c0, c1), (a0, a1) in sorted(rects):
+        if leaves and c0 <= leaves[-1][1]:
+            leaf = leaves[-1]
+            leaf[1] = max(leaf[1], c1)
+            leaf[2] = min(leaf[2], a0)
+            leaf[3] = max(leaf[3], a1)
+        else:
+            leaves.append([c0, c1, a0, a1])
+    if len(leaves) < 2:
+        return None
+    for i, la in enumerate(leaves):
+        for lb in leaves[i + 1:]:
+            overlap = min(la[3], lb[3]) - max(la[2], lb[2])
+            shorter = min(la[3] - la[2], lb[3] - lb[2])
+            if overlap < _PARTY_LEAF_MIN_ALONG_OVERLAP * shorter:
+                return None
+    c0 = min(leaf[0] for leaf in leaves)
+    c1 = max(leaf[1] for leaf in leaves)
+    if not _MIN_WALL_THICKNESS_M <= (c1 - c0) * m_per_pt <= _MAX_WALL_THICKNESS_M:
+        return None
+    a0 = min(leaf[2] for leaf in leaves)
+    a1 = max(leaf[3] for leaf in leaves)
+    return (c0, a0, c1, a1) if vertical else (a0, c0, a1, c1)
+
+
 def _exterior_wall_centrelines_m(
     ext_pts: Sequence[Sequence[float]],
     drawings: Sequence[Any],
@@ -3284,14 +3345,25 @@ def _extract_source_plan_geometry_with_doc(
         x0, y0, x1, y1 = (float(v) for v in div["wall_bounds_pdf_pts"])
         pids = tuple(int(p) for p in (div.get("wall_native_path_ids") or ()))
         party_path_ids.update(pids)
+        envelope = _party_wall_leaf_envelope_pt(div, drawings, m_per_pt)
+        if envelope is not None:
+            # Face to face across the divider's own filled leaves: source thickness, VR geometry.
+            x0, y0, x1, y1 = envelope
+            party_authority = THICKNESS_SOURCE_WALL_BAND
+        else:
+            party_authority = THICKNESS_PROVISIONAL_DEFAULT
         if div.get("orientation") == "vertical":
             cx = 0.5 * (x0 + x1)
-            thick_m = max(_DEFAULT_PARTY_THICKNESS_MM / 1000.0, (x1 - x0) * m_per_pt)
+            source_m = (x1 - x0) * m_per_pt
             p0, p1 = _to_m(cx, y0), _to_m(cx, y1)
         else:
             cy = 0.5 * (y0 + y1)
-            thick_m = max(_DEFAULT_PARTY_THICKNESS_MM / 1000.0, (y1 - y0) * m_per_pt)
+            source_m = (y1 - y0) * m_per_pt
             p0, p1 = _to_m(x0, cy), _to_m(x1, cy)
+        if envelope is not None:
+            thick_m = source_m
+        else:
+            thick_m = max(_DEFAULT_PARTY_THICKNESS_MM / 1000.0, source_m)
         raw_walls.append(
             SourceWallSegment(
                 wall_id=f"raw-party-{idx:02d}",
@@ -3301,6 +3373,7 @@ def _extract_source_plan_geometry_with_doc(
                 thickness_m=round(min(_MAX_WALL_THICKNESS_M, thick_m), 4),
                 native_path_ids=pids,
                 layer_name=str(div.get("wall_layer") or ""),
+                thickness_authority=party_authority,
             )
         )
 
