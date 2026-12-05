@@ -1,0 +1,128 @@
+"""Shopfront / curtain-wall glazing runs close the exterior shell (topology only).
+
+Synthetic drawings only: no job names, pages, coordinates or expected values.
+Two drafting styles: a two-line glazing band with mullion breaks, and a
+four-line frame band (glass + frame faces) with an opening on one track.
+"""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from shapely.geometry import box
+
+from pb_new_exterior_wall_preflight import (
+    _has_room_sized_void,
+    _hairline_wall_seams,
+)
+from pb_source_shopfront_glazing_continuity import (
+    detect_exterior_shopfront_glazing_bridges,
+)
+
+WALL_T = 6.0
+
+
+def _line(x0, y0, x1, y1, color=(0.0, 0.0, 0.0), width=0.48, dashes="[] 0"):
+    return {"items": [("l", (x0, y0), (x1, y1))], "color": color, "width": width, "dashes": dashes}
+
+
+def _bar(x0, y0, x1, y1, pid):
+    return SimpleNamespace(polygon=box(x0, y0, x1, y1), path_index=pid, layer="")
+
+
+def _panels(axis, coords, lo, hi, panel=60.0, gap=3.0, skip=()):
+    rows = []
+    for c in coords:
+        s = lo
+        while s < hi:
+            e = min(s + panel, hi)
+            if not any(a <= s and e <= b for a, b in skip if c == coords[-1]):
+                rows.append(_line(s, c, e, c) if axis == "h" else _line(c, s, c, e))
+            s = e + gap
+    return rows
+
+
+def _word(text, x, y):
+    return (x - 6, y - 4, x + 6, y + 4, text, 0, 0, 0)
+
+
+def _horizontal_scene(**kw):
+    # Wall bands at both ends of a glazing run along y 100..105.
+    bars = [_bar(0, 99, 100, 99 + WALL_T, 1), _bar(400, 99, 500, 99 + WALL_T, 2)]
+    rows = _panels("h", (100.0, 104.0), 100.0, 400.0, **kw)
+    return rows, bars
+
+
+def test_two_line_glazing_run_with_mullions_bridges_between_hosts():
+    rows, bars = _horizontal_scene()
+    out = detect_exterior_shopfront_glazing_bridges(rows, [_word("W01", 250, 120)], wall_bars=bars)
+    assert len(out) == 1
+    b = out[0]
+    assert b.axis == "h" and {b.left_host_path_id, b.right_host_path_id} == {1, 2}
+    x0, y0, x1, y1 = b.bounds_pdf_pts
+    assert x0 <= 100.5 and x1 >= 399.5 and y0 == 100.0 and y1 == 104.0
+    assert b.physical_wall_authenticated is False and b.measurement_authorized is False
+
+
+def test_vertical_four_track_frame_with_door_on_one_track():
+    bars = [_bar(99, 0, 99 + WALL_T + 4, 100, 7), _bar(99, 500, 99 + WALL_T + 4, 600, 8)]
+    # Outer track interrupted for a door (200..320); inner tracks continue.
+    rows = _panels("v", (100.0, 102.0, 106.0), 100.0, 500.0)
+    rows += [r for r in _panels("v", (108.0,), 100.0, 500.0)
+             if not (200 <= r["items"][0][1][1] <= 320)]
+    out = detect_exterior_shopfront_glazing_bridges(rows, [_word("W02", 125, 300)], wall_bars=bars)
+    assert len(out) == 1 and out[0].axis == "v"
+    assert {out[0].left_host_path_id, out[0].right_host_path_id} == {7, 8}
+
+
+def test_no_window_code_beside_run_is_not_bridged():
+    rows, bars = _horizontal_scene()
+    assert detect_exterior_shopfront_glazing_bridges(rows, [_word("D01", 250, 120)], wall_bars=bars) == ()
+    assert detect_exterior_shopfront_glazing_bridges(rows, [_word("W01", 250, 300)], wall_bars=bars) == ()
+
+
+def test_continuous_double_line_without_mullions_is_not_glazing():
+    bars = [_bar(0, 99, 100, 105, 1), _bar(400, 99, 500, 105, 2)]
+    rows = [_line(100, 100, 400, 100), _line(100, 104, 400, 104)]
+    assert detect_exterior_shopfront_glazing_bridges(rows, [_word("W01", 250, 120)], wall_bars=bars) == ()
+
+
+def test_run_with_one_open_end_is_not_bridged():
+    rows, bars = _horizontal_scene()
+    out = detect_exterior_shopfront_glazing_bridges(rows, [_word("W01", 250, 120)], wall_bars=bars[:1])
+    assert out == ()
+
+
+def test_grey_or_dashed_tracks_are_not_glazing():
+    bars = [_bar(0, 99, 100, 105, 1), _bar(400, 99, 500, 105, 2)]
+    for kw in ({"color": (0.5, 0.5, 0.5)}, {"dashes": "[3 2] 0"}):
+        rows = [dict(r, **kw) for r in _panels("h", (100.0, 104.0), 100.0, 400.0)]
+        assert detect_exterior_shopfront_glazing_bridges(rows, [_word("W01", 250, 120)], wall_bars=bars) == ()
+
+
+def test_wall_band_lines_inside_a_bar_are_never_a_glazing_run():
+    # Panelled face lines drawn ON a wall band (inside the bar) are wall, not glass.
+    bars = [_bar(0, 99, 500, 105, 1)]
+    rows = _panels("h", (100.0, 104.0), 100.0, 400.0)
+    assert detect_exterior_shopfront_glazing_bridges(rows, [_word("W01", 250, 120)], wall_bars=bars) == ()
+
+
+def test_hairline_seam_joins_two_abutting_bands_only():
+    a, b = _bar(0, 0, 100, 6, 1), _bar(100.3, 0, 200, 6, 2)
+    far = _bar(0, 50, 100, 56, 3)
+    seams = _hairline_wall_seams([a, b, far])
+    assert len(seams) == 1
+    from shapely.ops import unary_union
+    joined = unary_union([a.polygon, b.polygon, *seams])
+    assert joined.geom_type == "Polygon"
+    gap = _bar(0, 0, 100, 6, 4), _bar(101.0, 0, 200, 6, 5)
+    assert _hairline_wall_seams(list(gap)) == []
+
+
+def test_room_sized_void_versus_pinholes():
+    from shapely.ops import unary_union
+    ring = [_bar(0, 0, 200, 6, 1), _bar(0, 194, 200, 200, 2), _bar(0, 0, 6, 200, 3), _bar(194, 0, 200, 200, 4)]
+    union = unary_union([b.polygon for b in ring])
+    assert _has_room_sized_void(union, ring)
+    pin = box(0, 0, 20, 20).difference(box(9, 9, 11, 11))
+    bars = [SimpleNamespace(polygon=box(0, 0, 100, 6), path_index=1)]
+    assert not _has_room_sized_void(pin, bars)

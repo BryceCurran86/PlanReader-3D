@@ -672,6 +672,17 @@ def _occurrence_line(
     )
 
 
+def _index_room_label_blocks(room_label_lines):
+    """Index exact native scope without collapsing duplicate label evidence."""
+    indexed = defaultdict(list)
+    for viewport_key, lines in room_label_lines.items():
+        for line, label in lines:
+            indexed[(viewport_key, line.source_partition_id, line.block_no)].append(
+                (line, label)
+            )
+    return {key: tuple(rows) for key, rows in indexed.items()}
+
+
 class CrossViewCeilingFinishProducer:
     def __init__(
         self,
@@ -845,6 +856,8 @@ class CrossViewCeilingFinishProducer:
                     (line, label)
                 )
 
+        label_blocks = _index_room_label_blocks(room_label_lines)
+
         candidates_by_room: dict[
             str,
             list[
@@ -914,15 +927,10 @@ class CrossViewCeilingFinishProducer:
                 if occurrence_line is None:
                     continue
 
-                same_block_labels = [
-                    (line, label)
-                    for line, label in room_label_lines.get(key, ())
-                    if (
-                        line.source_partition_id
-                        == occurrence_line.source_partition_id
-                        and line.block_no == occurrence_line.block_no
-                    )
-                ]
+                same_block_labels = label_blocks.get(
+                    (key, occurrence_line.source_partition_id, occurrence_line.block_no),
+                    (),
+                )
                 labels = {label for _line, label in same_block_labels}
                 if len(labels) != 1:
                     if len(labels) > 1:

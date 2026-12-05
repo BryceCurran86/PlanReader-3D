@@ -22,6 +22,8 @@ Safety & Generic Rules:
 """
 from __future__ import annotations
 
+from pb_shared_native_vector_inventory import shared_native_drawings
+
 import math
 import re
 from dataclasses import dataclass, field
@@ -170,7 +172,7 @@ def extract_verified_pv_callouts(page: fitz.Page) -> List[Tuple[float, float, fl
 def _extract_candidate_vector_symbols(page: fitz.Page) -> List[CandidateVectorSymbol]:
     """Extract discrete small candidate vector symbols from page drawings."""
     candidates: List[CandidateVectorSymbol] = []
-    drawings = page.get_drawings()
+    drawings = shared_native_drawings(page)
 
     for d in drawings:
         d_rect = d.get("rect")
