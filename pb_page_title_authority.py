@@ -1152,8 +1152,9 @@ def _cover(boxes: Sequence[Box], region: Box, steps: int = 64) -> float:
         c0, c1 = max(0, int(round((box[0] - x0) * sx))), min(steps, int(round((box[2] - x0) * sx)))
         r0, r1 = max(0, int(round((box[1] - y0) * sy))), min(steps, int(round((box[3] - y0) * sy)))
         if c1 > c0:
+            covered = b"\x01" * (c1 - c0)
             for row in rows[r0:r1]:
-                row[c0:c1] = b"\x01" * (c1 - c0)
+                row[c0:c1] = covered
     return sum(row.count(1) for row in rows) / float(steps * steps)
 
 
@@ -1308,7 +1309,7 @@ def _recovery_plan(pdf_page: Any, native: PageAnalysis, cells: Sequence[Cell], w
         clips = _field_clips(cells, native, images, width, height) if images else []
         return _Recovery(**base, images=images, field_clips=clips) if clips else None
     images = _page_images(pdf_page, width, height)
-    cover = _cover([image.box for image in images], (0.0, 0.0, width, height))
+    cover = _cover([image.box for image in images], (0.0, 0.0, width, height)) if images else 0.0
     sparse = words < _OCR_MIN_WORDS
     drawing_sized = width * height >= _DRAWING_SHEET_AREA
     in_band = any(_panel(image, width, height) and _area(_intersect(image.box, band)) > 0

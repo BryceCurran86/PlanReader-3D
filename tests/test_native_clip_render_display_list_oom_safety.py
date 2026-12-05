@@ -125,7 +125,8 @@ def test_display_list_cache_evicts_before_allocating_new_page_and_tracks_hits() 
 
     stats = producer.native_render_stats()
     assert stats["clip_calls"] == 5
-    assert stats["display_list_hits"] == 1
+    assert stats["display_list_hits"] == 0
+    assert stats["clip_png_hits"] == 1
     assert stats["display_list_misses"] == 4
     assert stats["display_list_evictions"] == 2
     assert stats["display_list_oom_fallbacks"] == 0
@@ -191,3 +192,31 @@ def test_invalid_clip_still_fails_closed() -> None:
             dpi=144.0,
             clip_pt=(-10.0, 0.0, 100.0, 100.0),
         )
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_exact_clip_cache_preserves_bytes_lineage_and_separate_dpi(rotation):
+    producer, pub, digest = _ingest(_make_multipage_annotated_pdf((rotation,)))
+    kwargs = dict(document_id=pub.revision.document_id,
+                  revision_id=pub.revision.revision_id,
+                  source_sha256=digest, snapshot_id=pub.snapshot.snapshot_id,
+                  page_id="1", clip_pt=(50., 80., 100., 110.),
+                  include_native_frame=True)
+    if rotation in (180, 270):
+        from pb_native_page_frame import NativePageFrameUnresolved
+        with pytest.raises(NativePageFrameUnresolved):
+            producer.render_native_page_png(**kwargs, dpi=144.)
+        assert producer.native_render_stats()["clip_png_hits"] == 0
+        return
+    first = producer.render_native_page_png(**kwargs, dpi=144.)
+    second = producer.render_native_page_png(**kwargs, dpi=144.)
+    assert first == second
+    assert producer.native_render_stats()["clip_png_hits"] == 1
+    other = producer.render_native_page_png(**kwargs, dpi=216.)
+    assert other[0] != first[0]
+    assert producer.native_render_stats()["clip_png_hits"] == 1
+    producer._native_clip_png_cache.clear()
+    assert producer.render_native_page_png(**kwargs, dpi=144.) == first
+    producer._store.source_bytes_by_revision[pub.revision.revision_id] = b"tampered"
+    with pytest.raises(obs.ProducerIntegrityError):
+        producer.render_native_page_png(**kwargs, dpi=144.)

@@ -23,6 +23,8 @@ Important safety properties:
 """
 from __future__ import annotations
 
+from pb_shared_native_vector_inventory import shared_native_drawings
+
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -429,6 +431,11 @@ def _native_word_orientations(page: Any, *, word_aligned: bool = False) -> dict[
 
 
 def _native_drawings(page: Any) -> tuple:
+    # Preserve the original per-reader contract for synthetic page adapters;
+    # real PDF pages use the bounded shared inventory and its mutation guard.
+    import fitz
+    if isinstance(page, fitz.Page):
+        return shared_native_drawings(page)
     cache = _page_native_parse_cache(page)
     if isinstance(cache, dict) and "drawings" in cache:
         return cache["drawings"]
