@@ -71,7 +71,12 @@ def test_actual_session_model_and_configuration_bound(tmp_path, monkeypatch):
     assert original is not None
     engine.cfg["Global"]["text_score"] = 0.6
     assert binding.fingerprint(engine) != original
+    chars.reverse()
+    assert binding.fingerprint(engine) is None
+    chars.reverse()
+    assert binding.fingerprint(engine) is not None
     engine.text_det.session._model_path = roles["rec"]["path"]
+    assert binding.fingerprint(engine) is None
     assert fingerprint.bind_loaded_engine(engine, prepared) is None
     assert binding.fingerprint(object()) is None
     Path(roles["rec"]["path"]).write_bytes(b"changed")

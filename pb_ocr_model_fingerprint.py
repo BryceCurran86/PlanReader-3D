@@ -232,6 +232,7 @@ class ModelBinding:
     engine: object
     prepared: PreparedModel
     providers: tuple
+    sessions: tuple
 
     def fingerprint(self, engine):
         if self.engine is not engine:
@@ -241,6 +242,19 @@ class ModelBinding:
             return None
         try:
             self.prepared.verify_unchanged()
+            roles = self.prepared.by_role()
+            for role, original_session, original_providers in self.sessions:
+                component = getattr(engine, f"text_{role}", None)
+                if component is None:
+                    component = getattr(engine, {"det": "text_detector", "cls": "text_classifier", "rec": "text_recognizer"}[role], None)
+                session = _session(component)
+                loaded = getattr(session, "_model_path", None)
+                if (session is not original_session or not isinstance(loaded, (str, Path))
+                        or not Path(loaded).samefile(roles[role].path)
+                        or _canonical((session.get_providers(), session.get_provider_options())) != original_providers):
+                    return None
+                if role == "rec" and characters_digest(getattr(getattr(component, "postprocess_op", None), "character", None)) != self.prepared.characters_sha256:
+                    return None
             payload = [
                 "rapidocr-verified-assets-v1", self.prepared.version,
                 self.prepared.manifest_sha256,
@@ -264,13 +278,16 @@ def bind_loaded_engine(engine, prepared):
         prepared.verify_unchanged()
         roles = prepared.by_role()
         providers = []
+        sessions = []
         for role in ("det", "cls", "rec"):
             component = _component(engine, role)
             session = _session(component)
             loaded = getattr(session, "_model_path", None)
             if not isinstance(loaded, (str, Path)) or not _regular_path(loaded).samefile(roles[role].path):
                 raise ValueError("actual loaded OCR model is not the pinned asset")
-            providers.append((role, session.get_providers(), session.get_provider_options()))
+            provider_config = (session.get_providers(), session.get_provider_options())
+            providers.append((role, *provider_config))
+            sessions.append((role, session, _canonical(provider_config)))
             if role == "rec":
                 chars = getattr(getattr(component, "postprocess_op", None), "character", None)
                 if characters_digest(chars) != prepared.characters_sha256:
@@ -282,7 +299,7 @@ def bind_loaded_engine(engine, prepared):
                            or not _regular_path(dictionary).samefile(roles["dictionary"].path)):
             raise ValueError("unverified OCR dictionary file")
         prepared.verify_unchanged(rehash=True)
-        binding = ModelBinding(engine, prepared, tuple(providers))
+        binding = ModelBinding(engine, prepared, tuple(providers), tuple(sessions))
         if binding.fingerprint(engine) is None:
             raise ValueError("OCR runtime fingerprint unavailable")
         return binding
