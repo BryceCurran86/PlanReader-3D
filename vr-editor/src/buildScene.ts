@@ -6,7 +6,7 @@ import {roomFloorContains} from "./roomFloorRegions.ts";
 import {ceilingFeatureVertices,validCeilingFeatures,featureLedSegments,ceilingProfileOffset,rakeCeilingEdge} from "./ceilingFeatures.ts";
 import {
   activeStart, aimOpening, buildGuide, MAX_DRAFT_WALLS, nearWall,
-  openingFits, planLength, projectOnWall, snappedPoint, snapDraftWallPoint, validWallLength,
+  openingFits, wallHeightAt, planLength, projectOnWall, snappedPoint, snapDraftWallPoint, validWallLength,
   draftShape, validCeiling, validEditedWall, followCeilingOutline, rotateDraftWallTo,
 } from "./buildPlacement.ts";
 import type { BuildAction, BuildHit, BuildSizes, BuildState, CeilingDraft, PlanPoint, PlacedWall, WallSnapOptions, WallVisual } from "./buildPlacement.ts";
@@ -97,9 +97,10 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
   function panel(points: THREE.Vector3[], vertices: number[]) {
     for (const index of [0, 1, 2, 0, 2, 3]) vertices.push(...points[index].toArray());
   }
-  function surface(from: number, to: number, bottom: number, top: number) {
-    if (to <= from || top <= bottom) return;
-    const p=[atOffset(wall,from,bottom),atOffset(wall,from,top),atOffset(wall,to,top),atOffset(wall,to,bottom)];
+  function surface(from: number, to: number, bottom: number, top: number, followsTop=false) {
+    const leftTop=followsTop?wallHeightAt(wall,from):top,rightTop=followsTop?wallHeightAt(wall,to):top;
+    if (to <= from || Math.max(leftTop,rightTop) <= bottom) return;
+    const p=[atOffset(wall,from,bottom),atOffset(wall,from,Math.max(bottom,leftTop)),atOffset(wall,to,Math.max(bottom,rightTop)),atOffset(wall,to,bottom)];
     panel(p,mountFaces);
     const startJoin=Math.abs(from)<1e-7?joins.start:undefined,endJoin=Math.abs(to-length)<1e-7?joins.end:undefined;
     const facePoint=(v:THREE.Vector3,i:number,side:"left"|"right")=>{
@@ -150,10 +151,10 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
   let right = 0;
   for (const opening of openings) {
     if (opening.offsetM < right - 0.000001) continue;
-    surface(right, opening.offsetM, 0, wall.heightM);
+    surface(right, opening.offsetM, 0, wall.heightM,true);
     right = opening.offsetM + opening.widthM;
     surface(opening.offsetM, right, 0, opening.sillHeightM);
-    surface(opening.offsetM, right, opening.sillHeightM + opening.heightM, wall.heightM);
+    surface(opening.offsetM, right, opening.sillHeightM + opening.heightM, wall.heightM,true);
     const frame=openingFrameVisual(wall,opening);if(frame)group.add(frame);
     group.add(...openingTrimVisual(wall,opening));
     const points = openingOutline(wall, opening);
@@ -222,7 +223,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
       }
     }
   }
-  surface(right, planLength(wall.start, wall.end), 0, wall.heightM);
+  surface(right, planLength(wall.start, wall.end), 0, wall.heightM,true);
   addMesh(faces, 0xeeeae1, 1, true);
   const wallFace=group.children.find(c=>c.userData.catalogueWallFace);
   if(wallFace instanceof THREE.Mesh){const edges=new THREE.LineSegments(new THREE.EdgesGeometry(wallFace.geometry,25),new THREE.LineBasicMaterial({color:0x85dce8,transparent:true,opacity:.85}));edges.userData.selectionEdge=true;edges.visible=false;group.add(edges);}
@@ -257,7 +258,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
   const trim=fineTrimMesh(wall,joins);if(trim)group.add(trim);
   group.add(illustrativeTimberFrame(wall));
   for(const accessory of nominalWallConnections(wall).children.slice())group.add(accessory);
-  if(profile.core!=="masonry"){
+  if(profile.core!=="masonry"&&Math.abs((wall.endHeightM??wall.heightM)-wall.heightM)<1e-7){
     const holes=openings.map(o=>({x0:o.offsetM,x1:o.offsetM+o.widthM,y0:o.sillHeightM,y1:o.sillHeightM+o.heightM}));
     const sides=profile.role==="internal"?[1,-1]:[assembly.exteriorSide==="left"?-1:1];
     for(const side of sides){
@@ -268,7 +269,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
   // A floor-level guide keeps draft walls visible and selectable from Top view.
   const outline = new THREE.Line(new THREE.BufferGeometry().setFromPoints([
     atOffset(wall, 0, 0.018), atOffset(wall, 0, wall.heightM),
-    atOffset(wall, planLength(wall.start, wall.end), wall.heightM),
+    atOffset(wall, planLength(wall.start, wall.end), wall.endHeightM??wall.heightM),
     atOffset(wall, planLength(wall.start, wall.end), 0.018), atOffset(wall, 0, 0.018),
   ]), new THREE.LineBasicMaterial({ color: 0xa589e4 }));
   outline.userData.draftGuide=true;group.add(outline);
