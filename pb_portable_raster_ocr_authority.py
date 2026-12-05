@@ -466,6 +466,7 @@ class RapidOCRBackend(RasterOCRBackend):
     _lines_cache: OrderedDict[tuple[int, str, tuple[int, ...], float, bool], tuple[OCRLine, ...]] = OrderedDict()
     _lines_cache_lock = threading.Lock()
     _inference_lock = threading.RLock()
+    _persistent_model_binding: Any = None
     _LINES_CACHE_MAX_ENTRIES = 512
     _DEFAULT_ORT_PARAMS = {
         "EngineConfig.onnxruntime.intra_op_num_threads": 2,
@@ -505,20 +506,26 @@ class RapidOCRBackend(RasterOCRBackend):
     @classmethod
     def _get_engine(cls) -> Any:
         if cls._engine_cache is None:
-            ctor = cls._load_rapidocr().RapidOCR
+            package = cls._load_rapidocr()
+            ctor = package.RapidOCR
+            from pb_ocr_model_fingerprint import prepare_from_environment, bind_loaded_engine
+            prepared = prepare_from_environment(package)
             # Bound ONNX Runtime thread pools to avoid multi-core spin-wait
             # contention on small word crops (measured 1.8x-2.55x faster with
             # exact text & box parity) while preserving 0-arg test mock ctors.
             try:
                 cls._engine_cache = ctor(params=dict(cls._DEFAULT_ORT_PARAMS))
+                cls._persistent_model_binding = bind_loaded_engine(cls._engine_cache, prepared)
             except TypeError:
                 cls._engine_cache = ctor()
+                cls._persistent_model_binding = None
         return cls._engine_cache
 
     @classmethod
     def _reset_engine_cache_for_tests(cls) -> None:
         """Test-only: clear cached package, engine, and immutable pixel-OCR state between mocks."""
         cls._engine_cache = None
+        cls._persistent_model_binding = None
         with cls._lines_cache_lock:
             cls._lines_cache.clear()
         clear = getattr(cls._load_rapidocr, "cache_clear", None)
@@ -582,8 +589,10 @@ class RapidOCRBackend(RasterOCRBackend):
                     return cached_lines
         if cache_key is not None:
             from pb_private_ocr_checkpoint import cached_rapidocr_lines
+            binding = self._persistent_model_binding
+            fingerprint = binding.fingerprint(engine) if binding is not None else None
             out = cached_rapidocr_lines(
-                cache_key[1:], backend_version=self.version,
+                cache_key[1:], backend_version=self.version, model_fingerprint=fingerprint,
                 compute=lambda: self._infer_lines(engine, array, dpi, detect),
             )
         else:

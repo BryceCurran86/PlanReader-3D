@@ -23,6 +23,7 @@ import time
 from pb_owner_native_page_checkpoint import _APP, _ROOT, _private_directory, _read, _publish
 
 _MODEL = ContextVar("owner_verified_ocr_model", default=None)
+_UNSET = object()
 _LIMIT = 1024 * 1024
 _TOTAL_LIMIT = 128 * 1024 * 1024
 _ENTRY_LIMIT = 4096
@@ -111,10 +112,11 @@ def _publish_bounded(target, data):
             _publish(target, data, replace_invalid=True)
 
 
-def cached_rapidocr_lines(pixel_context, *, backend_version, compute):
+def cached_rapidocr_lines(pixel_context, *, backend_version, compute, model_fingerprint=_UNSET):
     """Cache exact immutable raw readings; all later source gates still run."""
-    model, root, app = _MODEL.get(), os.environ.get(_ROOT), os.environ.get(_APP)
-    if not model or not root or not app:
+    model = _MODEL.get() if model_fingerprint is _UNSET else model_fingerprint
+    root, app = os.environ.get(_ROOT), os.environ.get(_APP)
+    if not isinstance(model, str) or not re.fullmatch(r"[0-9a-f]{64}", model) or not root or not app:
         return compute()
     try:
         import numpy
