@@ -29,7 +29,7 @@ import {newSlabOverlaps} from "./slabEdgeSnap";
 import { restoreStarterGeometry, sameStarterDesign, starterResetDestination } from "./starterReset";
 import type { StarterDesign, StarterReset } from "./starterReset";
 import type { SlabHistory } from "./slabHistory";
-import {DEFAULT_FENCE,FENCE_STYLES,validSiteBounds,validFence,importSiteBoundary,siteArea,sitePerimeter} from "./siteFence";
+import {DEFAULT_FENCE,FENCE_STYLES,validSiteBounds,validFence,importSiteBoundary,siteArea,sitePerimeter,siteCorners,moveFenceVertex,fenceLayout} from "./siteFence";
 import type {FenceSettings,SiteBounds,FenceStyle} from "./siteFence";
 import {resolveSiteFence,DEFAULT_AUTO_FENCE,validFallbackOffset} from "./siteFenceFallback";
 import type {AutoFenceSettings} from "./siteFenceFallback";
@@ -988,7 +988,7 @@ export function App() {
     return currentItemPlacements(catalogue.draft.items, manifest, drafts, isDemo, buildState.ceilings);
   }, [manifest, catalogue?.draft.items, activeBatchSketches, buildState.walls, buildState.ceilings, activeAddedWallSketch, isDemo]);
   const serviceStudy=useMemo(()=>serviceRouteStudy(placedItems,serviceConnections,fixtureServiceObstacles(placedItems)),[placedItems,serviceConnections]);
-  const routedStudyGeometry=useMemo(()=>serviceConnections.length?{...pricedStudyGeometry,serviceLengths:serviceStudy.lengths}:pricedStudyGeometry,[pricedStudyGeometry,serviceStudy,serviceConnections.length]);
+  const routedStudyGeometry=useMemo(()=>({...pricedStudyGeometry,...(serviceConnections.length?{serviceLengths:serviceStudy.lengths}:{}),siteFence:displayedSite}),[pricedStudyGeometry,serviceStudy,serviceConnections.length,displayedSite]);
   const assemblyStudy=useAssemblyStudy(routedStudyGeometry,manifest?JSON.stringify(manifest.scope):null);
   const serviceEndpoints=placedItems.filter(p=>serviceEndpointKinds(p).includes(serviceKind));
   const reviewCount = manifest?.objects.filter(o => o.unresolvedIssues.length > 0).length ?? 0;
@@ -1178,7 +1178,11 @@ export function App() {
             <label>Fence style <select value={displayedSite.fence.style} onChange={e=>editDisplayedFence({...displayedSite.fence,style:e.currentTarget.value as FenceStyle})}>{FENCE_STYLES.map(style=><option key={style} value={style}>{({timber:"Timber",colorbond:"COLORBOND",block:"Exposed blockwork",rendered:"Rendered blockwork"})[style]}</option>)}</select></label>
             <label>Fence height (m)<input type="number" min=".6" max="3" step=".1" key={displayedSite.fence.heightM} defaultValue={displayedSite.fence.heightM} onBlur={e=>editDisplayedFence({...displayedSite.fence,heightM:e.currentTarget.valueAsNumber})}/></label>
             <label>Fence colour<input type="color" value={displayedSite.fence.color} onChange={e=>editDisplayedFence({...displayedSite.fence,color:e.currentTarget.value})}/></label>
-            <p>Visual only; no structural specification or certified quantities. Property settings are included in local draft exports and recovery.</p>
+            {displayedSite.bounds&&<><p>{fenceLayout(displayedSite.bounds,displayedSite.fence).fenceM.toFixed(2)} m net fencing · {fenceLayout(displayedSite.bounds,displayedSite.fence).gateCount} gates · {fenceLayout(displayedSite.bounds,displayedSite.fence).unresolved} unresolved gate positions.</p>
+            {displayedSite.source==="fallback"&&<button type="button" onClick={()=>editSite(displayedSite.bounds,displayedSite.fence)}>Make current fence manually editable</button>}
+            {siteBounds&&!siteBounds.evidence&&<details><summary>Edit individual fence corners (metres)</summary>{siteCorners(siteBounds).map((v,i)=><fieldset key={i}><legend>Corner {i+1}</legend>{([0,1] as const).map(k=><label key={k}>{k===0?"X":"Z"}<input type="number" step=".05" key={v[k]} defaultValue={v[k]} onBlur={e=>{const q:[number,number]=[...v];q[k]=e.currentTarget.valueAsNumber;const b=moveFenceVertex(siteBounds,i,q);if(b)editSite(b);else setToolMessage("Invalid or intersecting fence corner.");}}/></label>)}</fieldset>)}</details>}
+            {displayedSite.source!=="fallback"&&<details><summary>Gate placement</summary><button type="button" onClick={()=>editDisplayedFence({...displayedSite.fence,gates:[...(displayedSite.fence.gates??[]),{edge:0,center:.5,widthM:1}]})}>Add gate</button>{(displayedSite.fence.gates??[]).map((g,i)=>{const edit=(patch:Partial<typeof g>)=>editDisplayedFence({...displayedSite.fence,gates:displayedSite.fence.gates!.map((v,j)=>j===i?{...v,...patch}:v)});return <fieldset key={i}><legend>Gate {i+1}</legend><label>Fence edge<select value={g.edge} onChange={e=>edit({edge:Number(e.currentTarget.value)})}>{siteCorners(displayedSite.bounds!).map((_,j)=><option key={j} value={j}>{j+1}</option>)}</select></label><label>Position (0–1)<input type="number" min=".01" max=".99" step=".01" key={g.center} defaultValue={g.center} onBlur={e=>edit({center:e.currentTarget.valueAsNumber})}/></label><label>Width (m)<input type="number" min=".6" max="6" step=".05" key={g.widthM} defaultValue={g.widthM} onBlur={e=>edit({widthM:e.currentTarget.valueAsNumber})}/></label><button type="button" onClick={()=>editDisplayedFence({...displayedSite.fence,gates:displayedSite.fence.gates!.filter((_,j)=>j!==i)})}>Remove gate</button></fieldset>;})}</details>}</>}
+            <p>Local design budget only; no structural specification or certified survey. Property settings are included in draft exports and recovery.</p>
           </details>
           {buildLevel && <LocalOutlinePanel key={scopeKey(manifest)+":"+buildLevel}
             walls={buildState.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest))}
@@ -1270,7 +1274,7 @@ export function App() {
               <SceneView serviceConnections={serviceConnections} manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
-                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
+                outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
                 cameraRequest={cameraRequest} captureSerial={captureSerial} onCapture={setCaptureStatus}
                 mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory}
                 canResetStarter={canResetStarter} onResetStarter={resetStarterHouse}

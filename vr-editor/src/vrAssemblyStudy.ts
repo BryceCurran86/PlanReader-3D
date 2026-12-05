@@ -1,3 +1,5 @@
+import {fenceLayout} from "./siteFence.ts";
+import type {ResolvedSiteFence} from "./siteFenceFallback.ts";
 import {ceilingFinishAreas} from "./ceilingFeatures.ts";
 import {structuralPreviewMetrics,ceilingFramingMetres} from "./constructionFrameVisual.ts";
 import type {ServiceStudy} from "./serviceRouteStudy.ts";
@@ -11,7 +13,7 @@ import type {BuildState} from "./buildPlacement.ts";
 import {draftAssembly,draftAssemblyCost,STUDY_PROFILE} from "./vrDraftAssembly.ts";
 import type {AssemblyProfile,AssemblyRates,ShellStudyMetrics} from "./vrDraftAssembly.ts";
 
-export type StudyGeometry=Pick<BuildState,"walls"|"ceilings">&{shellMetrics?:ShellStudyMetrics;independentSlabM3?:number;independentSlabFinishM2?:SlabFinishAreas;serviceLengths?:ServiceStudy["lengths"]};
+export type StudyGeometry=Pick<BuildState,"walls"|"ceilings">&{shellMetrics?:ShellStudyMetrics;independentSlabM3?:number;independentSlabFinishM2?:SlabFinishAreas;serviceLengths?:ServiceStudy["lengths"];siteFence?:ResolvedSiteFence};
 /** Use identical scope and level rules for live and captured geometry. */
 export function pricedDesignGeometry(build:StudyGeometry,sourceKey:string|null,buildLevel:string|null,level:string,slabs:readonly IndependentSlab[],settings:ShellSettings=DEFAULT_SHELL):StudyGeometry{
  const finishes=slabFinishAreas(slabs,level);
@@ -51,6 +53,7 @@ export function evaluateAssemblyStudy(build:StudyGeometry,study:AssemblyStudyCon
   const calculate=(geometry:StudyGeometry)=>{
    const shell=study.followShell===false?undefined:geometry.shellMetrics;
    const rows=draftAssembly(geometry,p,shell,geometry.independentSlabM3,geometry.serviceLengths,geometry.independentSlabFinishM2);
+   if(geometry.siteFence?.bounds){const {bounds,fence,source}=geometry.siteFence;const layout=fenceLayout(bounds,fence);const round=(n:number)=>Math.round(n*1000)/1000;const label=source==="fallback"?"Automatic fence allowance":"Local fence allowance";rows.push({id:"site-fence-"+fence.style,trade:"Fencing",label:label+" · "+fence.heightM+" m high",unit:"lm",quantity:round(layout.fenceM),purchase:round(layout.fenceM*(1+p.wastePct/100))});if(layout.gateCount)rows.push({id:"site-fence-gate",trade:"Fencing",label:"Gate supply and installation allowance",unit:"each",quantity:layout.gateCount,purchase:layout.gateCount});if(layout.unresolved)rows.push({id:"site-fence-unresolved",trade:"Fencing",label:"Gate position requires review",unit:"each",quantity:null,purchase:null});}
    return draftAssemblyCost(rows,study.rates,Number(study.margin),Number(study.gst),study.mode);
   };
   const result=calculate(build);

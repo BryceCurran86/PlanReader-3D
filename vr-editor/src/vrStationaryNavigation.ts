@@ -121,3 +121,15 @@ export function descentFloorLift(lift:number,headY:number,wallTopM:number,overBu
 }
 /** Offset that returns the viewer to the walking floor in one step, keeping plan position and heading. */
 export function groundReturnDelta(lift:number):number{return Number.isFinite(lift)&&lift>0?-lift:0;}
+
+/** Include actual roof, fascia and upper geometry, not just wall height. */
+export function inspectionTop(wallTop:number,vertices:readonly (readonly number[])[]):number{
+ let top=Number.isFinite(wallTop)?Math.max(0,wallTop):0;
+ for(const v of vertices)if(v.length===3&&v.every(Number.isFinite))top=Math.max(top,v[1]);
+ return top;
+}
+/** Allow inspection of the entire displayed site, without shrinking the original walk area. */
+export function inspectionBounds(building:{minX:number;maxX:number;minZ:number;maxZ:number},site:{minX:number;maxX:number;minZ:number;maxZ:number}|null){
+ const s=site&&[site.minX,site.maxX,site.minZ,site.maxZ].every(Number.isFinite)?site:building;
+ return {minX:Math.min(building.minX-3,s.minX-1),maxX:Math.max(building.maxX+3,s.maxX+1),minZ:Math.min(building.minZ-3,s.minZ-1),maxZ:Math.max(building.maxZ+3,s.maxZ+1)};
+}

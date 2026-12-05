@@ -34,7 +34,7 @@ export function validAutoFence(a:unknown):a is AutoFenceSettings{
  if(!a||typeof a!=="object")return false;const x=a as AutoFenceSettings;
  return typeof x.enabled==="boolean"&&validFallbackOffset(x.offsetM)&&!!x.fence&&typeof x.fence==="object"&&validFence(x.fence);
 }
-export function readAutoFence(a:AutoFenceSettings):AutoFenceSettings{return {enabled:a.enabled,offsetM:a.offsetM,fence:{style:a.fence.style,heightM:a.fence.heightM,color:a.fence.color}};}
+export function readAutoFence(a:AutoFenceSettings):AutoFenceSettings{return {enabled:a.enabled,offsetM:a.offsetM,fence:{...a.fence,...(a.fence.gates?{gates:a.fence.gates.map(g=>({...g}))}:{})}};}
 
 const r3=(n:number)=>Math.round(n*1000)/1000;
 function area(p:readonly SitePoint[]){return p.reduce((s,a,i)=>{const b=p[(i+1)%p.length];return s+a[0]*b[1]-b[0]*a[1];},0)/2;}
