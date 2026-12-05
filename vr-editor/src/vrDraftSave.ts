@@ -129,7 +129,7 @@ function readSite(raw:unknown,expectedSha:string):SavedSite|undefined{
  if(raw===undefined)return undefined;
  if(!record(raw)||!(raw.bounds===null||record(raw.bounds)&&validSiteBounds(raw.bounds as SiteBounds))||!record(raw.fence)||!validFence(raw.fence as FenceSettings)||raw.autoFence!==undefined&&!validAutoFence(raw.autoFence))throw Error("Invalid local property settings");
  const b=raw.bounds as SiteBounds|null,f=raw.fence as FenceSettings;
- return {bounds:b?(b.evidence?importSiteBoundary({...b.evidence,verticesXZ:b.verticesXZ},expectedSha):{minX:b.minX,maxX:b.maxX,minZ:b.minZ,maxZ:b.maxZ,...(b.verticesXZ?{verticesXZ:b.verticesXZ.map(v=>[v[0],v[1]] as [number,number])}:{})}):null,fence:{style:f.style,heightM:f.heightM,color:f.color},...(raw.autoFence!==undefined?{autoFence:readAutoFence(raw.autoFence as AutoFenceSettings)}:{})};
+ return {bounds:b?(b.evidence?importSiteBoundary({...b.evidence,verticesXZ:b.verticesXZ},expectedSha):{minX:b.minX,maxX:b.maxX,minZ:b.minZ,maxZ:b.maxZ,...(b.verticesXZ?{verticesXZ:b.verticesXZ.map(v=>[v[0],v[1]] as [number,number])}:{})}):null,fence:{style:f.style,heightM:f.heightM,color:f.color,...(f.gates?{gates:f.gates.map(g=>({...g}))}:{})},...(raw.autoFence!==undefined?{autoFence:readAutoFence(raw.autoFence as AutoFenceSettings)}:{})};
 }
 function readShell(raw:unknown):ShellSettings|undefined{
  if(raw===undefined)return undefined;
