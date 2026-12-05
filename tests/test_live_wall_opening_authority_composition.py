@@ -249,6 +249,29 @@ def test_composer_refreshes_snapshot_after_wall_raster_augmentation(monkeypatch)
         "PhysicalWallCandidateProducer.from_source_visibility_producer",
         wrapped_from_source_visibility_producer,
     )
+    # The default composer builds walls through the owner green-ink guard
+    # producer; it must see the same refreshed snapshot.
+    original_guarded = (
+        __import__(
+            "pb_live_wall_opening_authority_composition",
+            fromlist=["PhysicalWallCandidateProducer"],
+        ).PhysicalWallCandidateProducer.from_source_visibility_typed_negative_ink_guard_shadow
+    )
+
+    def wrapped_guarded(source_visibility_producer, *, guard, page_ids=None):
+        producer = original_guarded(source_visibility_producer, guard=guard, page_ids=page_ids)
+        refreshed = source_visibility_producer.published_snapshot_for_revision(
+            published.revision.revision_id
+        )
+        assert refreshed is not None
+        seen["snapshot_id"] = refreshed.snapshot.snapshot_id
+        return producer
+
+    monkeypatch.setattr(
+        "pb_live_wall_opening_authority_composition."
+        "PhysicalWallCandidateProducer.from_source_visibility_typed_negative_ink_guard_shadow",
+        wrapped_guarded,
+    )
 
     composition = compose_live_wall_opening_authority(
         source_visibility_producer=source,
