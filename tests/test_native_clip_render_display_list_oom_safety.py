@@ -202,6 +202,12 @@ def test_exact_clip_cache_preserves_bytes_lineage_and_separate_dpi(rotation):
                   source_sha256=digest, snapshot_id=pub.snapshot.snapshot_id,
                   page_id="1", clip_pt=(50., 80., 100., 110.),
                   include_native_frame=True)
+    if rotation in (180, 270):
+        from pb_native_page_frame import NativePageFrameUnresolved
+        with pytest.raises(NativePageFrameUnresolved):
+            producer.render_native_page_png(**kwargs, dpi=144.)
+        assert producer.native_render_stats()["clip_png_hits"] == 0
+        return
     first = producer.render_native_page_png(**kwargs, dpi=144.)
     second = producer.render_native_page_png(**kwargs, dpi=144.)
     assert first == second

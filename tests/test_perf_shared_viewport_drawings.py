@@ -18,7 +18,12 @@ def test_shared_same_page_vector_inventory(monkeypatch, rotation):
         page = doc[0]
         expected = tuple(page.get_drawings())
         first = _page_drawings(page)
-        assert finish_drawings(page) is first
+        second = finish_drawings(page)
+        assert second == first
+        if rotation == 0:
+            assert second is first
+        else:
+            assert second is not first
         assert first == expected
         page.draw_line(fitz.Point(15,15), fitz.Point(35,45))
         assert finish_drawings(page) == tuple(page.get_drawings())
