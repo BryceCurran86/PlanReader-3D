@@ -194,3 +194,84 @@ def test_large_detached_component_is_not_site_ink():
     wing = [_bar((700, 0, 706, 500), 1), _bar((700, 494, 1000, 500), 2)]
     words = _LEGEND + (_code("KY", 712, 250, 500),)
     assert _detached_minor_site_bars(outer, wing, (), words) == set()
+
+
+# ---- paint inheritance, external-service vocabulary and legend-table words ----
+
+_KERB_PAINT = (0.98, 0.86, 0.08)
+_GREY = (0.8, 0.8, 0.8)
+
+
+def _paint(bounds, colour):
+    x0, y0, x1, y1 = bounds
+    return {"layer": "", "fill": colour, "color": None, "rect": _Rect(x0, y0, x1, y1),
+            "items": (("re", _Rect(x0, y0, x1, y1)),)}
+
+
+def _kerb_and_ramp_piece(colour=_KERB_PAINT, ramp_label=()):
+    """A named kerb run and an unnamed ramp-edge piece 120 pt away, both on the same kerb paint."""
+    kerb = _bar((700, 20, 706, 200), 1)
+    piece = _bar((700, 330, 720, 336), 2)
+    words = _LEGEND + (_code("KY", 712, 100, 500),) + tuple(ramp_label)
+    paint = [_paint((694, 20, 712, 200), colour), _paint((694, 320, 730, 345), colour)]
+    return kerb, piece, words, paint
+
+
+def test_an_unnamed_piece_on_the_named_kerbs_own_paint_is_site_ink():
+    outer = _stroke_pair_loop()
+    kerb, piece, words, paint = _kerb_and_ramp_piece()
+    assert _detached_minor_site_bars(outer, [kerb, piece], (), words) == {id(kerb)}  # no paint given: unnamed stays
+    assert _detached_minor_site_bars(outer, [kerb, piece], (), words, paint) == {id(kerb), id(piece)}
+
+
+def test_filled_style_kerb_paint_inheritance_through_the_full_attempt():
+    site_kerb = _site_strip((760, 120, 769, 300))
+    piece = _site_strip((760, 400, 769, 520))
+    paint = [_paint((754, 120, 775, 300), _KERB_PAINT), _paint((754, 395, 775, 525), _KERB_PAINT)]
+    words = _LEGEND + (_code("KY", 772, 200, 200),)
+    without = _attempt(_house() + [site_kerb, piece], words)
+    assert without.reason == "source_exterior_other_wall_ink_outside_candidate"
+    attempt = _attempt(_house() + [site_kerb, piece] + paint, words)
+    assert attempt.reason != "source_exterior_other_wall_ink_outside_candidate"
+    assert attempt.measurement_authorized is False
+
+
+def test_neutral_grey_paint_is_never_a_site_code():
+    outer = _stroke_pair_loop()
+    kerb, piece, words, paint = _kerb_and_ramp_piece(colour=_GREY)
+    assert _detached_minor_site_bars(outer, [kerb, piece], (), words, paint) == {id(kerb)}
+
+
+def test_paint_used_mainly_on_the_building_is_not_inherited():
+    outer = _stroke_pair_loop()
+    kerb, piece, words, paint = _kerb_and_ramp_piece()
+    building_paint = [_paint((10, 10, 590, 490), _KERB_PAINT)]  # same colour floods the building
+    assert _detached_minor_site_bars(outer, [kerb, piece], (), words, paint + building_paint) == {id(kerb)}
+
+
+def test_an_ambiguous_piece_never_inherits_paint():
+    outer = _stroke_pair_loop()
+    kerb, piece, words, paint = _kerb_and_ramp_piece(
+        ramp_label=((722, 330, 760, 336, "COLUMN", 600, 0, 0),))
+    assert _detached_minor_site_bars(outer, [kerb, piece], (), words, paint) == {id(kerb)}
+
+
+def test_paint_alone_without_a_named_site_element_proves_nothing():
+    outer = _stroke_pair_loop()
+    _kerb, piece, _words, paint = _kerb_and_ramp_piece()
+    assert _detached_minor_site_bars(outer, [piece], (), _LEGEND, paint) == set()
+
+
+def test_a_legend_defined_external_service_is_site_ink():
+    outer = _stroke_pair_loop()
+    pit = [_bar((700, 20, 720, 40), 1)]
+    legend = ((1000, 200, 1012, 208, "BT", 92, 0, 0), (1000, 210, 1060, 218, "BUCKET", 92, 1, 0),
+              (1062, 210, 1090, 218, "TRAP", 92, 1, 1))
+    assert _detached_minor_site_bars(outer, pit, (), legend + (_code("BT", 724, 30, 700),)) == {id(pit[0])}
+    assert _detached_minor_site_bars(outer, pit, (), legend) == set()
+
+
+def test_the_legend_tables_own_entries_do_not_label_a_band_beside_it():
+    outer = _stroke_pair_loop()
+    band = [_bar((990, 120, 1015, 126), 1)]  # drawn right under the legend table's KY/WS entries
+    assert _detached_minor_site_bars(outer, band, (), _LEGEND) == set()

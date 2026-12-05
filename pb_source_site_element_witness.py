@@ -20,6 +20,9 @@ from typing import Any, Mapping, Sequence
 SITE_TERMS = (
     "WHEEL STOP", "WHEELSTOP", "KERB", "CURB", "BOLLARD", "LINEMARKING",
     "LINE MARKING", "PARKING BAY", "CAR PARK", "PAVEMENT", "FOOTPATH",
+    # external services and site furniture a legend defines by name
+    "VEHICLE BARRIER", "ARMCO", "VENT PIPE", "VENT PIPES", "SWITCHBOARD",
+    "DISTRIBUTION BOARD", "BUCKET TRAP", "PIT", "GRATE",
 )
 STRUCTURAL_TERMS = (
     "COLUMN", "WALL", "BLOCKWORK", "MASONRY", "STUD", "PIER", "PARTITION",
@@ -53,6 +56,30 @@ def _rows(words: Sequence[Mapping[str, Any] | Sequence[Any]]):
         except (KeyError, IndexError, TypeError, ValueError):
             continue
         out.append((x0, y0, x1, y1, text.strip(), key))
+    return out
+
+
+def _legend_block_ids(words: Sequence[Mapping[str, Any] | Sequence[Any]]) -> set[Any]:
+    """Text blocks that are legend entries (a code with its definition)."""
+    rows = _rows(words)
+    blocks: dict[Any, dict[Any, list[str]]] = {}
+    for _x0, _y0, _x1, _y1, text, (block, line) in rows:
+        if block is None or not text:
+            continue
+        blocks.setdefault(block, {}).setdefault(line, []).append(text)
+    out = set()
+    for block, lines in blocks.items():
+        ordered = [lines[k] for k in sorted(lines)]
+        first = ordered[0]
+        if len(first) == 1 and _CODE.match(first[0]) and len(ordered) > 1:
+            rest = " ".join(t for ln in ordered[1:] for t in ln)
+        elif len(first) > 1 and _CODE.match(first[0]):
+            rest = " ".join(first[1:])
+        else:
+            continue
+        # A definition is prose (a word of five or more letters), not more tags.
+        if any(len(re.sub(r"[^A-Z]", "", t.upper())) >= 5 for t in rest.split()):
+            out.add(block)
     return out
 
 
@@ -95,14 +122,19 @@ def site_element_witness(
     from shapely.geometry import box
 
     defs = legend_definitions(words) if definitions is None else definitions
+    legend_blocks = _legend_block_ids(words)
     zone = geometry.buffer(reach_pt)
     site, structural = [], []
-    for x0, y0, x1, y1, text, _key in _rows(words):
+    for x0, y0, x1, y1, text, key in _rows(words):
         if not text or not zone.intersects(box(x0, y0, x1, y1)):
             continue
         meanings = [text, *defs.get(text, ())] if _CODE.match(text) else [text]
         if any(_has(m, STRUCTURAL_TERMS) for m in meanings):
-            structural.append(text)
+            structural.append(text)  # any structural word, legend or not, keeps the ambiguity
+        elif key[0] is not None and key[0] in legend_blocks:
+            # The legend's own entries define codes; they never label a band
+            # drawn beside the legend table.
+            continue
         elif any(_has(m, SITE_TERMS) for m in meanings):
             site.append(text)
     if structural:

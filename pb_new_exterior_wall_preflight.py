@@ -193,12 +193,19 @@ def _detached_minor_site_bars(
     outside_bars: Sequence[Any],
     drawings: Sequence[Mapping[str, Any] | object] = (),
     source_words: Sequence[Mapping[str, Any] | Sequence[Any]] = (),
+    paint_drawings: Sequence[Mapping[str, Any] | object] = (),
 ) -> set[int]:
     """Return ``id()`` of outside bars proven detached minor site ink.
 
     Every member must be unlabelled site ink: no overlapping house/room name
     and no authenticated source wall identity (those keep today's ABSTAIN,
     whatever their size).
+
+    A component with no term beside it may inherit the witness of a named
+    site element only through the source's own paint: it borders a chromatic
+    fill of exactly the colour that borders a witnessed site component, and
+    that colour borders nothing of the candidate building loop. A component
+    with a structural or room term beside it never inherits.
     """
     from pb_source_outer_house_continuity_shadow import (
         _is_house_name,
@@ -253,22 +260,100 @@ def _detached_minor_site_bars(
         groups.setdefault(find(i), []).append(i)
     limit = DETACHED_SITE_MAX_HULL_FRACTION * float(envelope.area)
     proven: set[int] = set()
+    unnamed: list[tuple[Any, list[int]]] = []
+    witnessed_zones: list[Any] = []
     for members in groups.values():
         comp = unary_union([grown[i] for i in members])
         if comp.intersects(loop_zone):
             continue
         if not all(unlabelled_site_ink(bars[i]) for i in members):
             continue
+        if float(comp.convex_hull.area) > limit:
+            continue
         # Size and detachment are never enough: the source itself must name
         # the component a site element (term or legend-resolved code), with
         # no structural/room term beside it.
-        witnessed, _reason = site_element_witness(comp, source_words, definitions)
-        if not witnessed:
-            continue
-        if float(comp.convex_hull.area) > limit:
-            continue
-        proven.update(id(bars[i]) for i in members)
+        witnessed, reason = site_element_witness(comp, source_words, definitions)
+        if witnessed:
+            proven.update(id(bars[i]) for i in members)
+            witnessed_zones.append(comp)
+        elif reason == "no_native_site_element_witness":
+            unnamed.append((comp, members))
+    if unnamed and witnessed_zones and paint_drawings:
+        fills = _chromatic_fills(paint_drawings)
+        site_paint = {colour for colour, rect in fills if any(z.intersects(rect) for z in witnessed_zones)}
+        # A paint used mainly on the building itself is not a site code: drop
+        # any colour with more than half its painted area inside the envelope.
+        total: dict[tuple[float, ...], float] = {}
+        inside: dict[tuple[float, ...], float] = {}
+        for colour, shape in fills:
+            if colour in site_paint:
+                total[colour] = total.get(colour, 0.0) + float(shape.area)
+                inside[colour] = inside.get(colour, 0.0) + float(envelope.intersection(shape).area)
+        site_paint = {c for c in site_paint if total.get(c, 0.0) > 0 and inside.get(c, 0.0) <= 0.5 * total[c]}
+        for comp, members in unnamed:
+            if any(colour in site_paint and comp.intersects(rect) for colour, rect in fills):
+                proven.update(id(bars[i]) for i in members)
     return proven
+
+
+SITE_PAINT_MIN_CHROMA = 0.2
+
+
+def _chromatic_fills(drawings: Sequence[Mapping[str, Any] | object]) -> list[tuple[tuple[float, ...], Any]]:
+    """(rounded fill colour, painted footprint) of every chromatic native fill.
+
+    The footprint is the fill's own outline (its path points), so an L-shaped
+    or diagonal kerb paint is not inflated to its bounding box. Neutral greys,
+    black and white are poche, hatch and paper, never a paint code, so they
+    are not considered."""
+    from shapely.geometry import MultiPoint, box
+
+    out = []
+    for drawing in drawings:
+        get = drawing.get if isinstance(drawing, Mapping) else (lambda key: getattr(drawing, key, None))
+        fill, rect = get("fill"), get("rect")
+        if not fill or rect is None or len(fill) < 3:
+            continue
+        try:
+            colour = tuple(round(float(c), 2) for c in fill[:3])
+            x0, y0, x1, y1 = (float(v) for v in tuple(rect)[:4])
+        except (TypeError, ValueError):
+            continue
+        if max(colour) - min(colour) < SITE_PAINT_MIN_CHROMA:
+            continue
+        points = []
+        for item in get("items") or ():
+            try:
+                kind = item[0]
+                if kind == "l":
+                    points += [item[1], item[2]]
+                elif kind == "c":
+                    points += [item[1], item[2], item[3], item[4]]
+                elif kind == "re":
+                    r = item[1]
+                    points += [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]
+                elif kind == "qu":
+                    q = item[1]
+                    points += [q.ul, q.ur, q.lr, q.ll]
+            except (AttributeError, IndexError, TypeError):
+                continue
+        try:
+            coords = [(float(p[0]), float(p[1])) for p in points]
+        except (TypeError, ValueError, IndexError):
+            coords = []
+        shape = None
+        if len(coords) >= 3:
+            from shapely.geometry import Polygon as _Polygon
+            shape = _Polygon(coords)
+            if not shape.is_valid:
+                shape = shape.buffer(0)
+            if shape.is_empty or shape.area <= 0:
+                shape = MultiPoint(coords).convex_hull
+        if shape is None or shape.is_empty:
+            shape = box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        out.append((colour, shape))
+    return out
 
 
 def _has_room_sized_void(union: Any, bars: Sequence[Any]) -> bool:
@@ -750,7 +835,7 @@ def attempt_source_native_outer_wall_first(
     )
     detached_site = (
         set() if fully_proven_nonwall_outside
-        else _detached_minor_site_bars(outer, outside_bars, wall_ink, source_words)
+        else _detached_minor_site_bars(outer, outside_bars, wall_ink, source_words, drawings)
     )
     structural_outside = [] if fully_proven_nonwall_outside else [
         bar for bar in outside_bars
