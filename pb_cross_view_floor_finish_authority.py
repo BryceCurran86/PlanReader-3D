@@ -169,6 +169,41 @@ def _same_sheet_floor_polygon(floor: LiveCanonicalFloorSurfaceObject) -> Polygon
     return outline if outline.area > 0 else None
 
 
+def _continuous_parent_finish_candidates(candidates, *, floor, same_sheet, native_floor):
+    """Coalesce repeated identical native marks on a single resolved floor.
+
+    This is not a cross-sheet registration or a material-boundary inference.
+    Distinct definitions, reused evidence, or incomplete physical ownership
+    remain unresolved. Single-mark behaviour is unchanged.
+    """
+    if len(candidates) <= 1:
+        return candidates
+    if (not same_sheet or native_floor is None
+            or floor.geometry_complete is not True
+            or floor.physical_floor_surface_identity_resolved is not True):
+        return candidates
+    identities = set()
+    marks = set()
+    evidence = set()
+    for occurrence, definition in candidates:
+        mark_box = _bbox(occurrence.bbox_pdf_pts)
+        if (occurrence.page_id != floor.page_id
+                or occurrence.viewport_id != floor.viewport_id
+                or mark_box is None
+                or not native_floor.covers(geometry_box(*mark_box))
+                or not occurrence.record_id or not occurrence.source_evidence_id
+                or occurrence.record_id in marks
+                or occurrence.source_evidence_id in evidence):
+            return candidates
+        marks.add(occurrence.record_id)
+        evidence.add(occurrence.source_evidence_id)
+        identities.add((occurrence.code, occurrence.semantic_finish,
+                        definition.record_id))
+    if len(identities) != 1:
+        return candidates
+    return sorted(candidates, key=lambda pair: pair[0].record_id)[:1]
+
+
 def _definition_is_floor_finish(
     definition: SourceMaterialDefinitionRecord,
 ) -> bool:
@@ -1441,6 +1476,14 @@ class CrossViewFloorFinishProducer:
                         floor.page_id, box, native_floor=native_floor, viewport_id=floor.viewport_id,
                     )
 
+            all_parent_candidates = tuple(candidates)
+            candidates = _continuous_parent_finish_candidates(
+                candidates, floor=floor, same_sheet=same_sheet,
+                native_floor=native_floor)
+            repeated_parent_marks = (
+                all_parent_candidates if len(all_parent_candidates) > 1
+                and len(candidates) == 1 else ()
+            )
             binding_mode = "dimension_box"
             support_source_partition_id = ""
             support_block_no = None
@@ -1518,6 +1561,7 @@ class CrossViewFloorFinishProducer:
                         ),
                         area_record.area_evidence.evidence_id,
                         occurrence.source_evidence_id,
+                        *(mark.source_evidence_id for mark, _ in repeated_parent_marks),
                         *definition.source_definition_ids,
                     )
                 )
@@ -1574,6 +1618,11 @@ class CrossViewFloorFinishProducer:
                     "finish_definition_record_id": definition.record_id,
                     "finish_occurrence_record_id": occurrence.record_id,
                     "finish_occurrence_evidence_id": occurrence.source_evidence_id,
+                    **({"shared_parent_finish_mark_ids": sorted(
+                            mark.record_id for mark, _ in repeated_parent_marks),
+                        "shared_parent_finish_evidence_ids": sorted(
+                            mark.source_evidence_id for mark, _ in repeated_parent_marks)}
+                       if repeated_parent_marks else {}),
                     "finish_occurrence_bbox_pdf_pts": list(
                         occurrence.bbox_pdf_pts
                     ),
