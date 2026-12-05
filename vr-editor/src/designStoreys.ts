@@ -31,8 +31,15 @@ export function designStoreyElevations(source:Readonly<Record<string,number>>,st
  for(const level of state.designStoreys??[]){
   const base=result[level.above];if(!Number.isFinite(base))continue;
   const heights=[...state.walls.filter(w=>w.levelId===level.above).map(w=>w.heightM),...state.ceilings.filter(c=>c.levelId===level.above).map(c=>c.heightM+(c.profile?.riseM??0)+Math.max(0,...(c.features??[]).map(f=>f.offsetM)))];
-  if(!heights.length)continue;
-  result[level.id]=base+Math.max(...heights)+level.floorDepthM;
+  const nominal=state.designStoreys?.find(s=>s.id===level.above)?.heightM;
+  if(!heights.length&&nominal===undefined)continue;
+  result[level.id]=base+Math.max(nominal??0,...heights)+level.floorDepthM;
  }
  return result;
+}
+
+/** Existing source levels have no authenticated vertical datum in the manifest.
+ * Only a single source level can be treated as the local design zero. */
+export function localDesignElevations(sourceLevels:readonly string[],state:Pick<BuildState,"designStoreys"|"walls"|"ceilings">){
+ return designStoreyElevations(sourceLevels.length===1?{[sourceLevels[0]]:0}:{},state);
 }
