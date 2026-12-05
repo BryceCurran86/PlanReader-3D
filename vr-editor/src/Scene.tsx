@@ -19,7 +19,7 @@ import {createIndependentSlabs,validSlab,adjustIndependentSlab} from "./independ
 import {createObjectEditHandles,objectGripModes,beginObjectDrag,beginSlabBodyDrag,objectDelta,adjustedObjectDelta,objectPreview,createObjectDragPreview} from "./objectEditHandles";
 import type {ObjectTarget,ObjectDrag} from "./objectEditHandles";
 import type {IndependentSlab} from "./independentSlabs";
-import {createSiteFence} from "./siteFence";
+import {createSiteFence,editGateAt,validFence,fenceLayout} from "./siteFence";
 import {slabDragCandidate,NO_SLAB_SNAP} from "./slabEdgeSnap";
 import type {FenceSettings,SiteBounds} from "./siteFence";
 import {neutralStudioTexture} from "./neutralStudioTexture";
@@ -137,6 +137,7 @@ type Props = {
   onIndependentSlabRemove:(id:string)=>void;
   fence:FenceSettings;
   onFence:(fence:FenceSettings)=>void;
+  onFenceGateEdit:(bounds:SiteBounds,fence:FenceSettings)=>void;
   onOutdoor:(enabled:boolean)=>void;
   mood: LightingMood;
   onMood:(mood:LightingMood)=>void;
@@ -305,7 +306,7 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
@@ -347,8 +348,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
   moveSettings.current = { moveMode, wallMoveState, onMoveDelta };
   const sessionReportCallback = useRef(onPcVrSessionReport);
   sessionReportCallback.current = onPcVrSessionReport;
-  const visualSettings = useRef({ outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture });
-  visualSettings.current = { outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture };
+  const visualSettings = useRef({ outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture });
+  visualSettings.current = { outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture };
   const picked = useRef(selectedId);
   picked.current = selectedId;
   const mappedDrafts=useMemo(()=>new Map<string,WallDraft>((draftState?safeDrafts(draftState,manifest):[])
@@ -564,6 +565,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       else closeTools();
     }
     let budgetOpen=false,budgetPage=0,slabTools=false,fenceTools=false;
+    let gateMode:NonNullable<Extract<MenuAction,{area:"fence"}>["gateAction"]>|null=null;
+    let gateMoveIndex:number|undefined;
+    let gateMoveWitness:string|null=null;
     let slabPlacement:IndependentSlab["kind"]|null=null;
     let compactMenu = true;
     let overviewOpen=false;
@@ -790,7 +794,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if((choice.action==="move"||choice.action==="stretch")&&target?.kind==="ceiling"&&ceiling){contextDragTarget={kind:"ceiling",id:ceiling.proposalId};updateDraftSelection(ceiling.proposalId);build.current.onBuildAction({kind:"tool",tool:choice.action});closeTools();reportTool("Aim at selected ceiling, hold trigger and drag.");return;}
         reportTool("This object is not editable in the current design.");return;
       }
-      if(choice.area==="fence"){if(choice.close){fenceTools=false;return;}if(!choice.style&&choice.heightM===undefined&&!choice.color){fenceTools=true;return;}if(!visualSettings.current.siteBounds)return;const current=visualSettings.current.fence;visualSettings.current.onFence({...current,...(choice.style?{style:choice.style}:{}),...(choice.heightM!==undefined?{heightM:choice.heightM}:{}),...(choice.color?{color:choice.color}:{})});return;}
+      if(choice.area==="fence"){if(choice.gateAction){closeTools();gateMode=choice.gateAction;gateMoveIndex=undefined;gateMoveWitness=null;reportTool("Aim at the fence or existing gate and trigger. B cancels.");return;}if(choice.close){fenceTools=false;return;}if(!choice.style&&choice.heightM===undefined&&!choice.color){fenceTools=true;return;}if(!visualSettings.current.siteBounds)return;const current=visualSettings.current.fence;visualSettings.current.onFence({...current,...(choice.style?{style:choice.style}:{}),...(choice.heightM!==undefined?{heightM:choice.heightM}:{}),...(choice.color?{color:choice.color}:{})});return;}
       if(choice.area==="independent-slab"){
         if(choice.action==="add"){slabPlacement=choice.kind;objectSelection=null;updateDraftSelection(null);closeTools();reportTool("Aim at the ground and press trigger to place a slab.");return;}
         const selected=currentObject();if(selected?.kind!=="slab")return;
@@ -1260,6 +1264,26 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     }
     function chooseObject(o:ObjectTarget){objectGripMode=renderer.xr.isPresenting&&objectGripModes(o).includes("move")?"move":"all";objectSelection=o;updateDraftSelection(null);select(null);closeTools();if(renderer.xr.isPresenting&&!topEditing()){if(o.kind==="opening"){const i=o.wall.openings.findIndex(a=>a.openingId===o.id);if(i>=0){updateDraftSelection(o.wall.proposalId);toolsOpen=true;simpleHome=false;openingTools=true;openingIndex=i;}}cachedMenu=null;lastMenuLayoutTime=-Infinity;menuPose=null;}reportTool("Object selected · edit in toolbox or drag the outline grips.");}
     function startObject(index?:number){const o=currentObject();if(!o||multiSelect||interaction.current.mode!=="inspect"||resize.current.enabled||resize.current.projection)return null;const hand=index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3());return beginObjectDrag(o,raycaster.ray,hand,topEditing(),objectGripMode)??((objectGripMode==="all"||objectGripMode==="move")&&o.kind==="slab"&&pickObject()?.kind==="slab"&&slabsView.pick(raycaster)?.id===o.slab.id?beginSlabBodyDrag(o,raycaster.ray,hand):null);}
+    function handleFenceGateAim(){
+      const mode=gateMode,bounds=visualSettings.current.siteBounds,fence=visualSettings.current.fence;
+      if(!mode||!bounds||resize.current.enabled||resize.current.projection){gateMode=null;return;}
+      const hit=siteFence.pick(raycaster);
+      if(!hit){reportTool("Aim at a visible fence panel or gate.");return;}
+      const gates=fence.gates??[],index=hit.gateIndex;
+      let next:FenceSettings|null=null;
+      if(mode==="pedestrian"||mode==="driveway")next=editGateAt(bounds,fence,hit.edge,hit.point,mode==="pedestrian"?1:3);
+      else if(mode==="move"){
+        if(gateMoveIndex===undefined){if(index===undefined){reportTool("Select the existing gate first.");return;}gateMoveIndex=index;gateMoveWitness=JSON.stringify([bounds,fence]);reportTool("Gate selected. Aim at its new location and trigger.");return;}
+        if(gateMoveWitness!==JSON.stringify([bounds,fence])){gateMode=null;gateMoveIndex=undefined;reportTool("Fence changed; select the gate again.");return;}
+        next=editGateAt(bounds,fence,hit.edge,hit.point,gates[gateMoveIndex].widthM,gateMoveIndex);
+      }else{
+        if(index===undefined||!gates[index]){reportTool("Aim at an existing gate.");return;}
+        if(mode==="remove")next={...fence,gates:gates.filter((_,i)=>i!==index)};
+        else {const g=gates[index],width=Math.round((g.widthM+(mode==="widen"?.1:-.1))*100)/100;const candidate={...fence,gates:gates.map((v,i)=>i===index?{...v,widthM:width}:v)};next=validFence(candidate)&&fenceLayout(bounds,candidate).unresolved===0?candidate:null;}
+      }
+      if(!next){reportTool("Gate does not fit here; choose a clear fence section.");return;}
+      visualSettings.current.onFenceGateEdit(bounds,next);gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;reportTool("Gate updated · fence quantities and cost recalculated.");
+    }
     function slabAim(){return raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),0),new THREE.Vector3());}
     function placeSlabAtAim(){const point=slabAim(),kind=slabPlacement;if(!kind||!point){reportTool("Aim down at the ground to place your slab.");return;}const slab=visualSettings.current.onIndependentSlabAdd(kind,[Math.round(point.x*100)/100,Math.round(point.z*100)/100]);if(!slab){reportTool("Slab could not be added on this level.");return;}slabPlacement=null;chooseObject({kind:"slab",slab});reportTool("Slab placed · grab the surface to move, or drag a width/depth grip.");}
     function objectMovement(d:ObjectDrag,index?:number){
@@ -1949,7 +1973,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       return hoveringCanvas;
     }
     function leaveCanvas() { hoveringCanvas = false; }
-    function deselectScene(notifyParent=true){
+    function deselectScene(notifyParent=true){gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;
       cancelPointer();for(let i=0;i<xrPress.length;i++){menuConsumed[i]=true;selectEnd(i);}
       selectedGroup.clear();roofGroup.clear();fixtureGroup.clear();doorGroup.clear();multiSelect=false;wallLock=null;hoveredDraftId=null;hoveredSourceId=null;activeGrip=null;
       objectSelection=null;objectHandles.update(null);objectOutline.update(null);clearObjectDimension();
@@ -2137,6 +2161,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const menu = null;
       xrPress[index] = { context: pointerContext(), menu,wallKey:!menu&&gestures.current.settings.magnetic&&!build.current.buildState.tool&&!itemControls.current.active&&!resize.current.enabled&&!teleportSettings.current.teleportMode?targetWallAim()?.target.key??null:undefined };
       if (toolsOpen && (itemBrowser.open || stageMenuOpen || budgetOpen || layersOpen || wallProfilesOpen || helpOpen || menu !== null)) return;
+      if(gateMode){menuConsumed[index]=true;handleFenceGateAim();return;}
       if(slabPlacement)return;
       xrResize[index] = startResize(index);
       if (!xrResize[index]) {
@@ -2188,6 +2213,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       reportTool("");
       const { buildState } = build.current;
+      if(gateMode&&!toolsOpen){handleFenceGateAim();return;}
       if(slabPlacement){placeSlabAtAim();return;}
       const resizing = xrResize[index];
       if (resizing) {
@@ -2450,7 +2476,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       toolsOpen=false;automaticContext=false;hoverDwell.reset();ghostMode=false;displayedMenuLayout=null;menuPose=null;menuConsumed.fill(false);renderer.shadowMap.enabled=false;
       previousB.fill(null);
       reportTool("Left grip: tools. Right grip: finishes. B: deselect. Aim or move right stick, then trigger.");
-      elevatedReturn=null;navBase=null;navOffset=identityNavOffset();flightOrigin=null;groundReturnHeld=false;turnArmed=true;lastNavTime=0;
+      elevatedReturn=null;navBase=null;navOffset=identityNavOffset();flightOrigin=null;gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;groundReturnHeld=false;turnArmed=true;lastNavTime=0;
       cancelPointer();
       lastController = -1;
       squeezeTracker.clear();
@@ -2462,7 +2488,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const onSessionEnd = () => {
       closeTools();ghostMode=false;renderer.shadowMap.enabled=true;
       budgetOpen=false;budgetPage=0;
-      elevatedReturn=null;navBase=null;navOffset=identityNavOffset();flightOrigin=null;groundReturnHeld=false;turnArmed=true;lastNavTime=0;
+      elevatedReturn=null;navBase=null;navOffset=identityNavOffset();flightOrigin=null;gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;groundReturnHeld=false;turnArmed=true;lastNavTime=0;
       buildOverlay.hideMenu();
       itemBrowser = EMPTY_ITEM_BROWSER;
       stageMenuOpen = false;
