@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import json
 import multiprocessing
+import math
 import os
 import secrets
 import sys
@@ -371,13 +372,26 @@ class ProcessParallelReport:
 
 
 def _intervals_overlap(intervals: Sequence[tuple[int, float, float]]) -> bool:
-    """Return True iff two distinct worker PIDs overlapped in wall-clock execution time."""
-    for i in range(len(intervals)):
-        pid_a, start_a, end_a = intervals[i]
-        for j in range(i + 1, len(intervals)):
-            pid_b, start_b, end_b = intervals[j]
-            if pid_a != pid_b and start_a < end_b and start_b < end_a:
-                return True
+    """Detect cross-worker overlap without comparing every pair of valid intervals."""
+    # Keep the exact historical predicate for malformed telemetry. In
+    # particular a zero-length interval inside another interval can count.
+    if any(not (start < end) or not math.isfinite(start) or not math.isfinite(end)
+           for _, start, end in intervals):
+        for i, (pid_a, start_a, end_a) in enumerate(intervals):
+            for pid_b, start_b, end_b in intervals[i + 1:]:
+                if pid_a != pid_b and start_a < end_b and start_b < end_a:
+                    return True
+        return False
+
+    # Until an overlap is found, the interval with the largest end is
+    # sufficient: all earlier active intervals must have that same PID.
+    latest_pid = None
+    latest_end = -math.inf
+    for pid, start, end in sorted(intervals, key=lambda row: row[1]):
+        if start < latest_end and pid != latest_pid:
+            return True
+        if end > latest_end:
+            latest_pid, latest_end = pid, end
     return False
 
 
