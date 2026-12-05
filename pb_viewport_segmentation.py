@@ -36,6 +36,8 @@ absent or False the output is unchanged.
 """
 from __future__ import annotations
 
+from pb_shared_native_vector_inventory import shared_native_drawings
+
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 import copy
@@ -74,13 +76,7 @@ def _page_parse_cache(page: Any) -> Optional[dict[str, Any]]:
 
 
 def _page_drawings(page: Any) -> tuple:
-    cache = _page_parse_cache(page)
-    if isinstance(cache, dict) and "drawings" in cache:
-        return cache["drawings"]
-    drawings = tuple(page.get_drawings() or ())
-    if isinstance(cache, dict):
-        cache["drawings"] = drawings
-    return drawings
+    return shared_native_drawings(page)
 
 
 def _page_text(page: Any, mode: str):

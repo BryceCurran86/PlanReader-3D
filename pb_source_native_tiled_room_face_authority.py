@@ -7,6 +7,8 @@ An ambiguous or unowned scope returns no source-owned room face.
 """
 from __future__ import annotations
 
+from pb_shared_native_vector_inventory import shared_native_drawings
+
 from dataclasses import dataclass
 import io
 import math
@@ -324,7 +326,7 @@ def find_unique_native_tiled_room_face(
     label = _norm_room_label(room_label)
     if not label or len(label) > 32:
         return None
-    drawings = page.get_drawings()
+    drawings = shared_native_drawings(page)
     if len(drawings) > SOURCE_PRIMITIVE_CAP:
         return None
     ocr = RapidOCRBackend()

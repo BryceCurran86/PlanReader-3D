@@ -13,14 +13,12 @@ def test_shared_same_page_vector_inventory(monkeypatch, rotation):
         page.draw_rect(fitz.Rect(10,20,150,200))
         page.draw_line(fitz.Point(5,5), fitz.Point(25,35))
         page.set_rotation(rotation)
+        payload = doc.tobytes()
+    with fitz.open(stream=payload, filetype="pdf") as doc:
+        page = doc[0]
         expected = tuple(page.get_drawings())
-        real = fitz.Page.get_drawings
-        calls = []
-        def counted(self, *args, **kwargs):
-            calls.append(self.number)
-            return real(self, *args, **kwargs)
-        monkeypatch.setattr(fitz.Page, "get_drawings", counted)
         first = _page_drawings(page)
         assert finish_drawings(page) is first
         assert first == expected
-        assert calls == [0]
+        page.draw_line(fitz.Point(15,15), fitz.Point(35,45))
+        assert finish_drawings(page) == tuple(page.get_drawings())
