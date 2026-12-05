@@ -1199,6 +1199,15 @@ class PortableRasterOCRProducer:
                     float(crop_box[1]) * (72.0 / float(self._dpi)),
                 )
 
+            else:
+                # An empty intersection must never silently become a
+                # whole-page OCR request with the wrong region lineage.
+                return self._store(
+                    selector,
+                    _blocked(EvidenceResolutionStatus.ABSTAINED,
+                             OCR_SCOPE_UNAVAILABLE, "target_region_outside_image"),
+                )
+
         # 5. Perform OCR Extraction
         try:
             raw_lines = self._backend.extract_lines(target_img, dpi=self._dpi)
