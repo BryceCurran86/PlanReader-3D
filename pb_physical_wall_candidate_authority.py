@@ -3347,15 +3347,22 @@ def _assemble_scope_result(
     if type(filter_typed_negative_non_wall_ink_shadow) is not bool:
         raise TypeError("filter_typed_negative_non_wall_ink_shadow requires an explicit boolean")
     scope_id = selector.decision_scope_id
-    # Source-proven face protection is DIAGNOSTIC ONLY until the original
-    # Lot16/W4 candidate, host and frame identity preservation is proved.
-    # The pre-motif helper remains available for standalone producer-owned
-    # source analysis and positive fixture tests; calling it here would run a
-    # second whole-page source proof and rekey live physical wall topology.
+    # A source-proven opening's own wall faces are physical geometry even when
+    # their stroke style repeats across the sheet (a short nib wall between a
+    # door and a corner). Protect exactly the two SAME face pairs of each
+    # six-support, freshly re-proven jamb-bounded opening from the drafting
+    # motif filter. Thresholds and every other segment are unchanged.
+    preserved_face_ids = (
+        _producer_proven_opening_wall_face_source_ids(
+            source_producer=source_producer, published=published, page_id=page_id,
+            physical_opening_authority=physical_opening_authority,
+            resolved_visible_observations=resolved_visible_observations)
+        if physical_opening_authority is not None else frozenset())
     topology_segments = _filter_repeated_non_physical_drafting_primitives(
         segments,
         page_width=page_width,
         page_height=page_height,
+        preserved_source_primitive_ids=preserved_face_ids,
         filter_typed_negative_non_wall_ink_shadow=filter_typed_negative_non_wall_ink_shadow,
     )
     excluded_native_receipts = filtered_native_primitive_receipts(
@@ -3511,10 +3518,12 @@ def _assemble_scope_result(
     boundary_pdf = fitz.open(stream=source_bytes, filetype="pdf")
     try:
         boundary_page = boundary_pdf.load_page(int(page_id) - 1)
+        viewport_cache_key = _page_viewports_cache_key(published=published, page_id=page_id)
+        cached_rows = source_producer._physical_wall_page_viewports_cache.get(viewport_cache_key, False)
         page_viewports = (
-            _all_viewports(boundary_page, page_number=int(page_id))
-            if viewport is None
-            else None
+            None if viewport is not None
+            else (None if cached_rows is None else list(cached_rows)) if cached_rows is not False
+            else _all_viewports(boundary_page, page_number=int(page_id))
         )
         if viewport is None:
             source_producer._physical_wall_page_viewports_cache[

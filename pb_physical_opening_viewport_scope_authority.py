@@ -25,7 +25,7 @@ import fitz
 
 from pb_drawing_evidence_binding import DrawingViewType
 from pb_migration_contracts import EvidenceResolutionStatus
-from pb_physical_wall_candidate_authority import _authenticated_viewports
+import pb_physical_wall_candidate_authority as _wall_authority
 from pb_viewport_segmentation import SegmentedViewport, ViewportBoundarySource
 
 
@@ -33,6 +33,14 @@ IN_AUTHENTICATED_FLOOR_PLAN = "in_authenticated_floor_plan_viewport"
 IN_AUTHENTICATED_NON_PLAN = "in_authenticated_non_plan_viewport"
 IN_AUTHENTICATED_VIEW_TYPE_UNPROVEN = "in_authenticated_view_of_unproven_type"
 OUTSIDE_AUTHENTICATED_VIEWPORTS = "outside_authenticated_viewports"
+
+
+def _authenticated_viewports(page, *, page_number: int, shared=None, key=None):
+    """Segment one page through the wall producer and share the rows with it."""
+    rows = _wall_authority._all_viewports(page, page_number=page_number)
+    if isinstance(shared, dict) and key is not None:
+        shared[key] = None if rows is None else tuple(rows)
+    return _wall_authority._authenticated_viewports_from_rows(rows)
 AMBIGUOUS_AUTHENTICATED_OWNERSHIP = "ambiguous_authenticated_viewport_ownership"
 SUPPORT_GEOMETRY_UNREADABLE = "support_geometry_unreadable"
 NO_AUTHENTICATED_VIEWPORT = "no_authenticated_viewport"
@@ -314,15 +322,23 @@ def classify_opening_candidate_viewport_scopes(
     if proof is not None:
         producer_cache.move_to_end(key)
     else:
+        # Share the producer's one page segmentation with the wall producer
+        # (same snapshot-scoped key) instead of segmenting the page twice.
+        shared = getattr(source_visibility_producer, "_physical_wall_page_viewports_cache", None)
         try:
-            document = fitz.open(stream=payload, filetype="pdf")
-            try:
-                gate = _authenticated_viewports(
-                    document.load_page(int(page_id) - 1),
-                    page_number=int(page_id),
-                )
-            finally:
-                document.close()
+            if isinstance(shared, dict) and key in shared:
+                rows = shared[key]
+                gate = _wall_authority._authenticated_viewports_from_rows(
+                    None if rows is None else list(rows))
+            else:
+                document = fitz.open(stream=payload, filetype="pdf")
+                try:
+                    gate = _authenticated_viewports(
+                        document.load_page(int(page_id) - 1),
+                        page_number=int(page_id), shared=shared, key=key,
+                    )
+                finally:
+                    document.close()
         except Exception:
             gate = None
         if gate is None:
