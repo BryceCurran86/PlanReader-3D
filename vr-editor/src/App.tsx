@@ -782,16 +782,17 @@ export function App() {
       setPlaced({scene:manifest,build:next});changeCatalogue(current=>({...current,draft:after}));setLastEdit("draw");setDraftSelection(action.newId);setToolMessage("Wall sections split; compatible finishes and fittings retained.");return;
     }
     if(action.kind==="adjust"||action.kind==="adjust-ceiling"||action.kind==="reshape-ceiling"||action.kind==="edit-local-outline"){
-      const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
+      const editLevel=buildLevel??(level==="all"&&buildState.designStoreys?.length&&(action.kind==="adjust"||action.kind==="adjust-ceiling")?action.previous.levelId:null);
+      const next=updateBuild(buildState,action,scopeKey(manifest),editLevel,buildSizes);
       if(next===buildState){setToolMessage("Edit rejected: check connected walls, openings and ceiling geometry.");return;}
       const before=catalogue?.draft??emptyItemDraft(scopeKey(manifest));
       const rehosted=action.kind==="edit-local-outline"?rehostOutlineItems(before,buildState.walls,next.walls):before;
       if(!rehosted){setToolMessage("Outline edit would invalidate a hosted fitting or combine incompatible finishes.");return;}
-      const after=next.walls!==buildState.walls?relocateFloorFixtures(rehosted,next.walls,buildLevel??undefined):rehosted;
+      const after=next.walls!==buildState.walls?relocateFloorFixtures(rehosted,next.walls,editLevel??undefined):rehosted;
       if(!after){setToolMessage("Edit rejected: no collision-free position for an affected fitting.");return;}
-      const integrated=next.walls!==buildState.walls&&buildLevel?subdivideLocalJunctions(next,after,scopeKey(manifest),buildLevel,buildSizes,()=>newPlacementId("wall")):null;
+      const integrated=next.walls!==buildState.walls&&editLevel?subdivideLocalJunctions(next,after,scopeKey(manifest),editLevel,buildSizes,()=>newPlacementId("wall")):null;
       const geometry=integrated?.count?{...integrated.build,history:next.history}:next;
-      if(!skylightLayoutFits(geometry.walls,geometry.ceilings,shellSettings,buildLevel,scopeKey(manifest))){setToolMessage("Edit would invalidate an installed skylight. Reposition or remove it first.");return;}
+      if(!skylightLayoutFits(geometry.walls,geometry.ceilings,shellSettings,editLevel,scopeKey(manifest))){setToolMessage("Edit would invalidate an installed skylight. Reposition or remove it first.");return;}
       const items=retainRoomFinishes(integrated?.count?integrated.items:after,buildState.ceilings,buildState.walls,geometry.ceilings,geometry.walls);
       if(!items){setToolMessage("Edit rejected: room finishes cannot be reconciled without losing a material choice.");return;}
       const collect=(draft:ItemDraft,g:BuildState)=>currentItemPlacements(draft.items,manifest,[...activeBatchSketches,...g.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,g.ceilings);
