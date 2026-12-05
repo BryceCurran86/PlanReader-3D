@@ -2550,6 +2550,81 @@ def _detect_stair_void_zones(
     return tuple(zones)
 
 
+_FILL_WALL_MIN_ELONGATION = 3.0
+_FILL_WALL_MIN_UNCOVERED = 0.5
+
+
+def _internal_walls_from_recorded_wall_fills(
+    fills: Mapping[Any, Any],
+    drawings: Sequence[Any],
+    existing: Sequence[SourceWallSegment],
+    to_m: Any,
+    m_per_pt: float,
+    *,
+    footprint_bbox_pt: tuple[float, float, float, float],
+    excluded_path_ids: set[int],
+) -> list[SourceWallSegment]:
+    """Internal wall pieces for solid wall-layer fills the room tracer kept as barrier fills.
+
+    A recorded fill qualifies only when its source row is on an explicit wall
+    layer, its bounds are an elongated wall-thick band, and at least half of
+    it is not already covered by an existing wall piece. VR geometry; no
+    thickness authority label, like the strip-derived internal walls.
+    """
+    if m_per_pt <= 0 or not fills:
+        return []
+    from shapely.geometry import LineString as _LineString
+    from shapely.ops import unary_union as _unary_union
+
+    from pb_layered_wall_doorway_room_ring_shadow import is_explicit_wall_layer_name
+
+    covered = _unary_union([
+        _LineString([w.start_m, w.end_m]).buffer(0.5 * w.thickness_m, cap_style=2)
+        for w in existing
+        if math.dist(w.start_m, w.end_m) > 1e-9
+    ]) if existing else ShapelyPolygon()
+    fx0, fy0, fx1, fy1 = footprint_bbox_pt
+    out: list[SourceWallSegment] = []
+    for key, poly in sorted(fills.items(), key=lambda kv: (int(kv[0][0]), tuple(kv[1].bounds))):
+        path_idx = int(key[0])
+        if path_idx in excluded_path_ids or not 0 <= path_idx < len(drawings):
+            continue
+        layer_name = str(drawings[path_idx].get("layer") or "")
+        if not is_explicit_wall_layer_name(layer_name):
+            continue
+        bx0, by0, bx1, by1 = (float(v) for v in poly.bounds)
+        if bx1 < fx0 or bx0 > fx1 or by1 < fy0 or by0 > fy1:
+            continue
+        w_pt, h_pt = bx1 - bx0, by1 - by0
+        long_pt, thick_pt = max(w_pt, h_pt), min(w_pt, h_pt)
+        if thick_pt <= 0 or long_pt < _FILL_WALL_MIN_ELONGATION * thick_pt:
+            continue
+        thick_m = thick_pt * m_per_pt
+        if long_pt * m_per_pt < _MIN_WALL_LENGTH_M or not _MIN_WALL_THICKNESS_M <= thick_m <= _MAX_WALL_THICKNESS_M:
+            continue
+        if w_pt >= h_pt:
+            cy = 0.5 * (by0 + by1)
+            p0, p1 = to_m(bx0, cy), to_m(bx1, cy)
+        else:
+            cx = 0.5 * (bx0 + bx1)
+            p0, p1 = to_m(cx, by0), to_m(cx, by1)
+        piece = _LineString([p0, p1]).buffer(0.5 * thick_m, cap_style=2)
+        if piece.area <= 0 or piece.difference(covered).area < _FILL_WALL_MIN_UNCOVERED * piece.area:
+            continue
+        out.append(
+            SourceWallSegment(
+                wall_id=f"raw-int-fill-{path_idx:05d}",
+                role="internal",
+                start_m=p0,
+                end_m=p1,
+                thickness_m=round(thick_m, 4),
+                native_path_ids=(path_idx,),
+                layer_name=layer_name,
+            )
+        )
+    return out
+
+
 _PARTY_LEAF_MIN_ELONGATION = 3.0
 _PARTY_LEAF_MIN_ALONG_OVERLAP = 0.5
 
@@ -3441,6 +3516,16 @@ def _extract_source_plan_geometry_with_doc(
                 layer_name=layer_name,
             )
         )
+
+    # 3d. Wall bands the room tracer recorded as solid fills, not strips (e.g. cavity-slider
+    #     pocket walls): admit those on explicit wall layers that no strip-derived wall covers.
+    raw_walls.extend(
+        _internal_walls_from_recorded_wall_fills(
+            recorder.fills, drawings, raw_walls, _to_m, m_per_pt,
+            footprint_bbox_pt=(min_x - pad_pt, min_y - pad_pt, max_x + pad_pt, max_y + pad_pt),
+            excluded_path_ids=party_path_ids,
+        )
+    )
 
     consolidated_walls = consolidate_wall_segments(raw_walls)
 
