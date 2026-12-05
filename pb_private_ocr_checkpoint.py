@@ -199,7 +199,7 @@ def _publish_bounded(target, data):
                 if not re.fullmatch(r"[0-9a-f]{64}\.ocr", entry.name):
                     continue
                 try:
-                    info = entry.stat(follow_symlinks=False)
+                    info = os.stat(entry.path, follow_symlinks=False)
                     if info.st_mtime < cutoff and _trusted_for_expiry(entry.path, info):
                         os.unlink(entry.path)
                 except (FileNotFoundError, ValueError):
@@ -210,7 +210,7 @@ def _publish_bounded(target, data):
                     continue
                 if entry.name == target.name:
                     continue
-                info = entry.stat(follow_symlinks=False)
+                info = os.stat(entry.path, follow_symlinks=False)
                 count += 1
                 size += info.st_size
                 if count >= _ENTRY_LIMIT or size + len(payload) > _TOTAL_LIMIT:
