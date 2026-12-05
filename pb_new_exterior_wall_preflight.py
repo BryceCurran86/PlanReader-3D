@@ -178,6 +178,89 @@ def _hairline_wall_seams(bars: Sequence[Any]) -> list[Any]:
     return seams
 
 
+# Detached minor site ink: kerbs, bay lines, bollards and edge marks drawn
+# with the same stroke style as building walls. A contact component that
+# never touches the candidate loop and whose convex hull is a tiny fraction
+# of the candidate envelope cannot be a detached wing or outbuilding, so it
+# cannot make the building outline ambiguous. Anything larger, or touching
+# the loop, still abstains.
+DETACHED_SITE_MAX_HULL_FRACTION = 0.01
+
+
+def _detached_minor_site_bars(
+    outer: Any,
+    outside_bars: Sequence[Any],
+    drawings: Sequence[Mapping[str, Any] | object] = (),
+    source_words: Sequence[Mapping[str, Any] | Sequence[Any]] = (),
+) -> set[int]:
+    """Return ``id()`` of outside bars proven detached minor site ink.
+
+    Every member must be unlabelled site ink: no overlapping house/room name
+    and no authenticated source wall identity (those keep today's ABSTAIN,
+    whatever their size).
+    """
+    from pb_source_outer_house_continuity_shadow import (
+        _is_house_name,
+        _overlapping_names,
+        _word_records,
+        classify_outside_envelope_role,
+    )
+
+    records = _word_records(source_words)
+
+    def unlabelled_site_ink(bar: Any) -> bool:
+        if any(_is_house_name(name) for name in _overlapping_names(bar, records)):
+            return False
+        _role, reason = classify_outside_envelope_role(bar, drawings, source_words)
+        return reason in {
+            "outside_structural_ink_not_droppable",
+            "source_exclusion_site_roof_hatch_title_green",
+            "source_named_compact_post_not_wall",
+        }
+
+    bars = [
+        bar for bar in outside_bars
+        if getattr(bar, "polygon", None) is not None and not bar.polygon.is_empty
+    ]
+    if not bars or outer is None or outer.is_empty:
+        return set()
+    envelope = Polygon(outer.exterior)
+    if envelope.is_empty or envelope.area <= 0:
+        return set()
+    loop_zone = outer.buffer(CONTACT_PT, join_style=2)
+    grown = [bar.polygon.buffer(CONTACT_PT, join_style=2) for bar in bars]
+    parent = list(range(len(bars)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    from shapely.strtree import STRtree
+    tree = STRtree(grown)
+    for i, geom in enumerate(grown):
+        for j in tree.query(geom, predicate="intersects"):
+            a, b = find(i), find(int(j))
+            if a != b:
+                parent[max(a, b)] = min(a, b)
+    groups: dict[int, list[int]] = {}
+    for i in range(len(bars)):
+        groups.setdefault(find(i), []).append(i)
+    limit = DETACHED_SITE_MAX_HULL_FRACTION * float(envelope.area)
+    proven: set[int] = set()
+    for members in groups.values():
+        comp = unary_union([grown[i] for i in members])
+        if comp.intersects(loop_zone):
+            continue
+        if not all(unlabelled_site_ink(bars[i]) for i in members):
+            continue
+        if float(comp.convex_hull.area) > limit:
+            continue
+        proven.update(id(bars[i]) for i in members)
+    return proven
+
+
 def _has_room_sized_void(union: Any, bars: Sequence[Any]) -> bool:
     """True when some enclosed void is wider than a wall band (not a pinhole)."""
     from shapely.ops import polylabel
@@ -655,9 +738,14 @@ def attempt_source_native_outer_wall_first(
         walk, outer, outside_band_count=len(outside_bars),
         party_divider_count=len(party_dividers),
     )
+    detached_site = (
+        set() if fully_proven_nonwall_outside
+        else _detached_minor_site_bars(outer, outside_bars, wall_ink, source_words)
+    )
     structural_outside = [] if fully_proven_nonwall_outside else [
         bar for bar in outside_bars
-        if not bar_proven_outside_envelope(bar, wall_ink, source_words)
+        if id(bar) not in detached_site
+        and not bar_proven_outside_envelope(bar, wall_ink, source_words)
     ]
     if structural_outside:
         # The short receipt contains actual original path_index owners for
