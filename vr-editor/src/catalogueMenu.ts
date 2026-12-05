@@ -43,6 +43,7 @@ type BrowseAction = { kind: "toggle" } | { kind: "groups" } | { kind: "category"
   | { kind: "choose-group"; index: number };
 export type CabinetPage="home"|"dimensions"|"movement"|"fronts"|"finishes";
 export type MenuAction =
+  | {area:"floor-polygon";action:"start"|"finish"|"undo"|"cancel"|"material";itemId?:string}
   | {area:"object-grip";mode:ObjectGripMode}
   | {area:"ceiling-feature";action:"bulkhead"|"recess"|"led"|"finish"|"remove";finish?:"plaster"|"timber"|"dark"|"white"}
   | {area:"draft-grip";mode:DraftGripMode|"flatten"}
@@ -94,6 +95,7 @@ export type MenuLayout = { title: string; width: number; height: number;
 export type NumericDraftField = "angle" | "length" | "height" | "x" | "z" |
   "opening-offset" | "opening-width" | "opening-height" | "opening-sill";
 export type QuestMenuState = {
+  floorPolygon?:{count:number;itemId:string;materials:readonly {id:string;label:string}[]};
   canResetStarter?: boolean;
   confirmStarterReset?: boolean;
   restoreStarterObjectId?: string;
@@ -155,6 +157,15 @@ export function buildMenuLayout(
   const items = (action: ItemAction): MenuAction => ({ area: "items", action });
   const questAction = (action: Extract<MenuAction, {area:"quest"}>["action"]): MenuAction =>
     ({ area: "quest", action });
+  if(quest?.floorPolygon){
+    const p=quest.floorPolygon;
+    add("Continue picking corners",24,88,440,70,questAction("hide-tools"));
+    add("Apply "+p.count+" corners",484,88,440,70,{area:"floor-polygon",action:"finish"},{disabled:p.count<3});
+    add("Undo last corner",24,170,440,70,{area:"floor-polygon",action:"undo"},{disabled:!p.count});
+    add("Cancel polygon",484,170,440,70,{area:"floor-polygon",action:"cancel"});
+    p.materials.forEach((m,i)=>add(m.label,24+(i%2)*460,252+Math.floor(i/2)*76,440,66,{area:"floor-polygon",action:"material",itemId:m.id},{active:m.id===p.itemId}));
+    return {buttons,title:"FLOOR FINISH POLYGON",width:936,height:280+Math.ceil(p.materials.length/2)*76,note:"Choose material. Close toolbox, aim at floor, trigger each corner. Open toolbox to finish."};
+  }
   if(quest?.confirmStarterReset){
     add("Cancel",24,100,440,70,{area:"starter-reset",action:"cancel"});
     add("Restore starter house",484,100,440,70,{area:"starter-reset",action:"confirm"},{disabled:!quest.canResetStarter});
@@ -375,6 +386,7 @@ export function buildMenuLayout(
       {label:"More tools",action:questAction("more-tools")},
     ]:[
       {label:"Build / edit",action:questAction("more-tools")},
+      {label:"Draw floor finish",action:{area:"floor-polygon",action:"start"},disabled:!levelId||footprint.changed||footprint.enabled},
       ...(interaction?.canAddStorey&&!footprint.enabled&&!footprint.changed?[{label:"Copy storey above",action:{area:"storey",copy:true} as const},{label:"Add blank storey",action:{area:"storey",copy:false} as const}]:[]),
       {label:"Materials & fixtures",action:browse({kind:"groups"})},
       {label:"Plan / walkthrough",action:questAction("elevated-view")},
@@ -670,6 +682,7 @@ export function buildMenuLayout(
       target: { area: "level", id } });
   }
   if(interaction?.canAddStorey&&!footprint.enabled&&!footprint.changed)actions.push({label:"Copy storey above",target:{area:"storey",copy:true}},{label:"Add blank storey",target:{area:"storey",copy:false}});
+  actions.push({label:"Floor polygon",target:{area:"floor-polygon",action:"start"},disabled:!levelId||footprint.enabled||footprint.changed});
   if (footprint.available) actions.push({ label: footprint.enabled ? "Done resizing" : "Footprint",
     target: { area: "footprint" }, active: footprint.enabled });
   if (footprint.changed) actions.push({ label: "Reset size", target: { area: "footprint", reset: true } });
