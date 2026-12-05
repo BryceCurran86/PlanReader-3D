@@ -463,6 +463,7 @@ class RapidOCRBackend(RasterOCRBackend):
     """
 
     _engine_cache: Any = None
+    _engine_init_lock = threading.Lock()
     _lines_cache: OrderedDict[tuple[int, str, tuple[int, ...], float, bool], tuple[OCRLine, ...]] = OrderedDict()
     _lines_cache_lock = threading.Lock()
     _inference_lock = threading.RLock()
@@ -505,21 +506,22 @@ class RapidOCRBackend(RasterOCRBackend):
 
     @classmethod
     def _get_engine(cls) -> Any:
-        if cls._engine_cache is None:
-            package = cls._load_rapidocr()
-            ctor = package.RapidOCR
-            from pb_ocr_model_fingerprint import prepare_from_environment, bind_loaded_engine
-            prepared = prepare_from_environment(package)
-            # Bound ONNX Runtime thread pools to avoid multi-core spin-wait
-            # contention on small word crops (measured 1.8x-2.55x faster with
-            # exact text & box parity) while preserving 0-arg test mock ctors.
-            try:
-                cls._engine_cache = ctor(params=dict(cls._DEFAULT_ORT_PARAMS))
-                cls._persistent_model_binding = bind_loaded_engine(cls._engine_cache, prepared)
-            except TypeError:
-                cls._engine_cache = ctor()
-                cls._persistent_model_binding = None
-        return cls._engine_cache
+        with cls._engine_init_lock:
+            if cls._engine_cache is None:
+                package = cls._load_rapidocr()
+                ctor = package.RapidOCR
+                from pb_ocr_model_fingerprint import prepare_from_environment, bind_loaded_engine
+                prepared = prepare_from_environment(package)
+                # Bound ONNX Runtime thread pools to avoid multi-core spin-wait
+                # contention on small word crops (measured 1.8x-2.55x faster with
+                # exact text & box parity) while preserving 0-arg test mock ctors.
+                try:
+                    cls._engine_cache = ctor(params=dict(cls._DEFAULT_ORT_PARAMS))
+                    cls._persistent_model_binding = bind_loaded_engine(cls._engine_cache, prepared)
+                except TypeError:
+                    cls._engine_cache = ctor()
+                    cls._persistent_model_binding = None
+            return cls._engine_cache
 
     @classmethod
     def _reset_engine_cache_for_tests(cls) -> None:
