@@ -371,7 +371,6 @@ export function buildMenuLayout(
       {label:"Rake wall ends",action:{area:"draft-grip",mode:"rake"}},
       {label:"Thickness",action:{area:"draft-grip",mode:"thickness"}},
       {label:"More tools",action:questAction("more-tools")},
-      ...(!quest.restoreStarterObjectId?[{label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")}]:[]),
       {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
       ...(quest.restoreStarterObjectId&&quest.restoreStarterObjectId===quest.selectedWall?.proposalId?[{label:"Return to original geometry",
         action:{area:"starter-object-reset",id:quest.restoreStarterObjectId} as const}]:[]),

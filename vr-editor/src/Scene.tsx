@@ -710,6 +710,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if(build.current.buildLevel!==region.levelId||!validFloorFinishRegions([...(state.floorFinishRegions??[]),region],state.walls,sceneScope)){reportTool("Invalid or overlapping polygon. Undo a corner or cancel.");return;}
           build.current.onBuildAction({kind:"floor-finish-region",region});floorPolygon=null;updateFloorGuide();closeTools();reportTool("Floor finish applied · rates editable in budget.");return;
         }
+        return;
       }
       if(choice.area==="ceiling-feature"){
         const target=currentObject(),ceiling=target?.kind==="ceiling-feature"?target.ceiling:selectedDraftCeiling();if(!ceiling)return;
