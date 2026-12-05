@@ -93,22 +93,31 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
   if(!drained.has(side)){
    drained.add(side);
    const t=roofDimension(options,"downpipe@"+side,"pipePosition"),radius=roofDimension(options,"downpipe@"+side,"pipeDiameterM")/2;
-   const mix=(p:V,q:V):V=>p.map((n,i)=>n+(q[i]-n)*t) as V;
-   const base=mix(a,b),centre:V=[base[0]+nx*(radius+.01),0,base[2]+nz*(radius+.01)];
-   const head=offset(mix(A,B),width/2,depth);
-   const upper:V=[centre[0],head[1]-.25,centre[2]];
+   // Use a stable fraction of the entire eave, independent of triangulation or winding.
+   const along=nx!==0?minZ+(maxZ-minZ)*t:minX+(maxX-minX)*t;
+   const fixed=nx!==0?(nx<0?minX:maxX):(nz<0?minZ:maxZ);
+   const base:V=nx!==0?[fixed,low,along]:[along,low,fixed];
+   // Attach to the outside wall face, not its centreline.
+   const thickness=Math.max(.1,...(shell.bearingWalls??[]).filter(w=>nx!==0?near(w.start[0],fixed)&&near(w.end[0],fixed):near(w.start[1],fixed)&&near(w.end[1],fixed)).map(w=>(w.assembly?.thicknessMm??100)/1000));
+   const standOff=thickness/2+radius+.015;
+   const centre:V=[base[0]+nx*standOff,0,base[2]+nz*standOff];
+   const gutterOffset=overhang+(.015+width)/2;
+   const head:V=[base[0]+nx*gutterOffset,low-slopeAt(base)*overhang-depth,base[2]+nz*gutterOffset];
+   const bend=Math.max(.18,Math.abs(gutterOffset-standOff));
+   const upper:V=[centre[0],head[1]-.12-bend,centre[2]];
    if(upper[1]>.25){
-    const pipe=(p:V,q:V)=>{
-     const dx=q[0]-p[0],dy=q[1]-p[1],dz=q[2]-p[2],len=Math.hypot(dx,dy,dz);
-     if(len<EPS)return;
-     const axis:V=[dx/len,dy/len,dz/len],ref:V=Math.abs(axis[1])>.9?[1,0,0]:[0,1,0];
-     const u:V=[axis[1]*ref[2]-axis[2]*ref[1],axis[2]*ref[0]-axis[0]*ref[2],axis[0]*ref[1]-axis[1]*ref[0]];
-     const n=Math.hypot(...u);for(let k=0;k<3;k++)u[k]/=n;
-     const v:V=[axis[1]*u[2]-axis[2]*u[1],axis[2]*u[0]-axis[0]*u[2],axis[0]*u[1]-axis[1]*u[0]];
-     const at=(base:V,i:number):V=>{const t=i*Math.PI/6;return [base[0]+radius*(u[0]*Math.cos(t)+v[0]*Math.sin(t)),base[1]+radius*(u[1]*Math.cos(t)+v[1]*Math.sin(t)),base[2]+radius*(u[2]*Math.cos(t)+v[2]*Math.sin(t))];};
-     for(let k=0;k<12;k++)quad("downpipe",at(p,k),at(p,k+1),at(q,k+1),at(q,k));
-    };
-    pipe(head,upper);pipe(upper,[centre[0],.15,centre[2]]);
+    // Shared mitered rings make the elbows continuous rather than two intersecting tubes.
+    const path:V[]=[head,[head[0],head[1]-.12,head[2]],upper,[centre[0],.15,centre[2]]];
+    const direction=(p:V,q:V):V=>{const d:V=[q[0]-p[0],q[1]-p[1],q[2]-p[2]],n=Math.hypot(...d);return d.map(x=>x/n) as V;};
+    const tangent:V=[-nz,0,nx];
+    const rings=path.map((p,i)=>{
+     const incoming=direction(path[Math.max(0,i-1)],path[Math.max(1,i)]),outgoing=direction(path[Math.min(i,path.length-2)],path[Math.min(i+1,path.length-1)]);
+     const sum:V=[incoming[0]+outgoing[0],incoming[1]+outgoing[1],incoming[2]+outgoing[2]],n=Math.hypot(...sum),axis=sum.map(x=>x/n) as V;
+     const normal:V=[tangent[1]*axis[2]-tangent[2]*axis[1],tangent[2]*axis[0]-tangent[0]*axis[2],tangent[0]*axis[1]-tangent[1]*axis[0]];
+     const miter=1/Math.max(.5,axis[0]*incoming[0]+axis[1]*incoming[1]+axis[2]*incoming[2]);
+     return Array.from({length:16},(_,k):V=>{const t=k*Math.PI/8;return p.map((x,j)=>x+radius*(tangent[j]*Math.cos(t)+normal[j]*Math.sin(t)*miter)) as V;});
+    });
+    for(let i=0;i<rings.length-1;i++)for(let k=0;k<16;k++){const j=(k+1)%16;quad("downpipe",rings[i][k],rings[i][j],rings[i+1][j],rings[i+1][k]);}
    }
   }
  }
