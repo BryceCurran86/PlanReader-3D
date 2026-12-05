@@ -3173,6 +3173,81 @@ def extract_source_plan_geometry(
         )
 
 
+# A drawn fixture (bin, tap, floor waste, small appliance box) can reach the
+# wall producers as a compact or very short band. A real wall is elongated or
+# joins other walls; an isolated blob that touches no wall is not structure.
+_FIXTURE_BLOB_MAX_ELONGATION = 1.5
+_FIXTURE_BLOB_MAX_LENGTH_M = 0.6
+_FIXTURE_BLOB_CONTACT_M = 0.02
+_FIXTURE_BLOB_MAX_EXTENT_M = 0.8
+
+
+def _drop_isolated_fixture_blobs(walls, openings=()):
+    """Remove detached fixture symbols that reached the wall producers.
+
+    Walls are grouped by contact. A group is dropped only when every member
+    is compact (length <= 1.5 x thickness) or short (< 0.6 m), the whole group
+    fits within ``_FIXTURE_BLOB_MAX_EXTENT_M``, no member is a party wall, and
+    no opening lies within reach (a jamb nib). Everything else is returned
+    unchanged and in order.
+    """
+    from shapely.geometry import LineString, Point
+
+    walls = tuple(walls)
+    if len(walls) < 2:
+        return walls
+
+    def body(w):
+        a, b = w.start_m, w.end_m
+        half = max(0.5 * float(w.thickness_m), 0.005)
+        if math.dist(a, b) < 1e-9:
+            return Point(a).buffer(half, cap_style=3)
+        return LineString([a, b]).buffer(half, cap_style=2)
+
+    bodies = [body(w) for w in walls]
+    parent = list(range(len(walls)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(len(walls)):
+        reach = bodies[i].buffer(_FIXTURE_BLOB_CONTACT_M)
+        for j in range(i + 1, len(walls)):
+            if reach.intersects(bodies[j]):
+                parent[find(j)] = find(i)
+    groups: dict[int, list[int]] = {}
+    for i in range(len(walls)):
+        groups.setdefault(find(i), []).append(i)
+    centres = []
+    for op in openings:
+        c = getattr(op, "center_m", None)
+        if c is not None:
+            centres.append((Point(c), 0.5 * float(getattr(op, "width_m", 0.0) or 0.0)))
+    drop: set[int] = set()
+    for members in groups.values():
+        if any(walls[i].role == "party_wall" for i in members):
+            continue
+        if not all(
+            walls[i].length_m <= _FIXTURE_BLOB_MAX_ELONGATION * max(float(walls[i].thickness_m), 1e-6)
+            or walls[i].length_m < _FIXTURE_BLOB_MAX_LENGTH_M
+            for i in members
+        ):
+            continue
+        xs0, ys0, xs1, ys1 = zip(*(bodies[i].bounds for i in members))
+        if math.hypot(max(xs1) - min(xs0), max(ys1) - min(ys0)) > _FIXTURE_BLOB_MAX_EXTENT_M:
+            continue
+        if any(
+            bodies[i].distance(pt) <= half + float(walls[i].thickness_m)
+            for i in members for pt, half in centres
+        ):
+            continue
+        drop.update(members)
+    return tuple(w for i, w in enumerate(walls) if i not in drop)
+
+
 def _extract_source_plan_geometry_with_doc(
     path: Path,
     *,
@@ -3279,7 +3354,7 @@ def _extract_source_plan_geometry_with_doc(
                 m_per_pt=m_per_pt,
                 origin_pdf_pts=origin_pts,
                 footprint_extent_m=extent_m,
-                walls=consolidated_raster,
+                walls=_drop_isolated_fixture_blobs(consolidated_raster, raster_openings),
                 openings=tuple(raster_openings),
                 rooms=classified_raster_rooms,
                 rejected_rooms=tuple(raster_rejected),
@@ -3429,7 +3504,7 @@ def _extract_source_plan_geometry_with_doc(
                 m_per_pt=m_per_pt,
                 origin_pdf_pts=origin_pts,
                 footprint_extent_m=extent_m,
-                walls=consolidated_stroke,
+                walls=_drop_isolated_fixture_blobs(consolidated_stroke, stroke_openings),
                 openings=tuple(stroke_openings),
                 rooms=classified_stroke_rooms,
                 rejected_rooms=tuple(stroke_rejected),
@@ -3900,7 +3975,7 @@ def _extract_source_plan_geometry_with_doc(
         m_per_pt=m_per_pt,
         origin_pdf_pts=(min_x, min_y),
         footprint_extent_m=(round((max_x - min_x) * m_per_pt, 4), round((max_y - min_y) * m_per_pt, 4)),
-        walls=bridged_walls,
+        walls=_drop_isolated_fixture_blobs(bridged_walls, openings),
         openings=tuple(openings),
         rooms=classified_rooms,
         rejected_rooms=tuple(rejected_rooms),
