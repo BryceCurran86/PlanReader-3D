@@ -996,6 +996,14 @@ def _quarantine_reused_floor_finish_occurrences(
         original_mark_owners.setdefault(original_mark_id, set()).add(
             physical_owner
         )
+        metadata = record.quantity.metadata
+        for mark in metadata.get("shared_parent_finish_mark_ids", ()):
+            if valid(mark):
+                occurrence_owners.setdefault(mark, set()).add(physical_owner)
+        for mark in metadata.get("shared_parent_finish_evidence_ids", ()):
+            if valid(mark):
+                original_mark_owners.setdefault(mark, set()).add(physical_owner)
+
 
     disputed_occurrences = {
         original_id
@@ -1007,6 +1015,13 @@ def _quarantine_reused_floor_finish_occurrences(
         for original_id, owners in original_mark_owners.items()
         if len(owners) > 1
     }
+    def shared_marks_disputed(record):
+        metadata = record.quantity.metadata
+        return (any(mark in disputed_occurrences for mark in
+                    metadata.get("shared_parent_finish_mark_ids", ()))
+                or any(mark in disputed_original_marks for mark in
+                       metadata.get("shared_parent_finish_evidence_ids", ())))
+
     surviving = tuple(
         record
         for record in records
@@ -1018,6 +1033,7 @@ def _quarantine_reused_floor_finish_occurrences(
             and record.canonical_floor_id not in invalid_floor_ids
             and record.occurrence_record_id not in disputed_occurrences
             and record.occurrence_evidence_id not in disputed_original_marks
+            and not shared_marks_disputed(record)
         )
     )
     unresolved = tuple(sorted({
@@ -1032,6 +1048,7 @@ def _quarantine_reused_floor_finish_occurrences(
                 or not valid(record.occurrence_evidence_id)
                 or record.occurrence_record_id in disputed_occurrences
                 or record.occurrence_evidence_id in disputed_original_marks
+                or shared_marks_disputed(record)
             )
         )
     }))
