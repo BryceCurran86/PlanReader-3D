@@ -2,9 +2,9 @@
 
 Synthetic drawings only (no job names, pages or coordinates). Two drafting
 styles: filled poché walls on a named wall layer, and unlayered stroke-pair
-walls. Kerb lines, bay-line rows and bollards outside the loop are proven
-site ink; a detached outbuilding-sized structure, a labelled structure or
-anything touching the loop keeps the ABSTAIN.
+walls. Outside ink is proven site ink only with a POSITIVE native witness (a printed
+site term, or a code the page legend defines as a site element). Unlabelled,
+ambiguous, outbuilding-sized, labelled or loop-touching ink keeps the ABSTAIN.
 """
 from __future__ import annotations
 
@@ -52,19 +52,62 @@ def _attempt(drawings, words=()):
     )
 
 
-def test_filled_style_kerb_and_bollard_row_do_not_block_the_outline():
+# Legend block: code alone on the first line, definition on the next line.
+_LEGEND = (
+    (1000, 100, 1012, 108, "KY", 90, 0, 0),
+    (1000, 110, 1040, 118, "CONCRETE", 90, 1, 0),
+    (1042, 110, 1070, 118, "KERB", 90, 1, 1),
+    (1000, 130, 1012, 138, "WS", 91, 0, 0),
+    (1000, 140, 1040, 148, "WHEEL", 91, 1, 0),
+    (1042, 140, 1070, 148, "STOP", 91, 1, 1),
+)
+
+
+def _code(text, x, y, block):
+    return (x, y, x + 10, y + 6, text, block, 0, 0)
+
+
+def test_filled_style_kerb_and_wheel_stop_row_do_not_block_the_outline():
     baseline = _attempt(_house())
     site = [_site_strip((760, 120, 769, 400))]  # kerb line along part of one face
-    site += [_site_strip((800, 120 + 60 * i, 806, 126 + 60 * i)) for i in range(7)]  # bollards
-    attempt = _attempt(_house() + site)
+    site += [_site_strip((800, 120 + 60 * i, 806, 126 + 60 * i)) for i in range(7)]  # wheel stops
+    words = _LEGEND + (_code("KY", 772, 250, 200),) + tuple(
+        _code("WS", 810, 120 + 60 * i, 300 + i) for i in range(7)
+    )
+    attempt = _attempt(_house() + site, words)
     assert attempt.status == baseline.status
     assert attempt.reason == baseline.reason
     assert attempt.reason != "source_exterior_other_wall_ink_outside_candidate"
     assert attempt.measurement_authorized is False
 
 
+def test_unlabelled_detached_small_ink_still_abstains():
+    # Same geometry as the positive case, but no native site witness.
+    site = [_site_strip((760, 120, 769, 400))]
+    attempt = _attempt(_house() + site, _LEGEND)
+    assert attempt.status == "ABSTAINED"
+    assert attempt.reason == "source_exterior_other_wall_ink_outside_candidate"
+
+
+def test_small_unlabelled_detached_enclosure_still_abstains():
+    hut = [
+        _site_strip((800, 150, 830, 153)), _site_strip((800, 177, 830, 180)),
+        _site_strip((800, 150, 803, 180)), _site_strip((827, 150, 830, 180)),
+    ]
+    attempt = _attempt(_house() + hut, _LEGEND)
+    assert attempt.status == "ABSTAINED"
+
+
+def test_short_structural_wall_beside_a_kerb_code_is_ambiguous():
+    words = _LEGEND + (_code("KY", 772, 250, 200), (772, 270, 812, 276, "WALL", 201, 0, 0))
+    attempt = _attempt(_house() + [_site_strip((760, 240, 769, 300))], words)
+    assert attempt.status == "ABSTAINED"
+    assert attempt.reason == "source_exterior_other_wall_ink_outside_candidate"
+
+
 def test_kerb_longer_than_the_hull_limit_still_abstains():
-    attempt = _attempt(_house() + [_site_strip((760, 100, 769, 600))])
+    words = _LEGEND + (_code("KY", 772, 250, 200),)
+    attempt = _attempt(_house() + [_site_strip((760, 100, 769, 600))], words)
     assert attempt.status == "ABSTAINED"
     assert attempt.reason == "source_exterior_other_wall_ink_outside_candidate"
 
@@ -110,21 +153,44 @@ def _stroke_pair_loop():
     return ring
 
 
-def test_stroke_style_bay_line_row_is_detached_site_ink():
+def test_stroke_style_wheel_stop_row_is_detached_site_ink():
     outer = _stroke_pair_loop()
     row = [_bar((700, 20 + 50 * i, 706, 50 + 50 * i), i) for i in range(8)]
-    proven = _detached_minor_site_bars(outer, row)
-    assert proven == {id(b) for b in row}
+    words = _LEGEND + tuple(_code("WS", 712, 30 + 50 * i, 400 + i) for i in range(8))
+    assert _detached_minor_site_bars(outer, row, (), words) == {id(b) for b in row}
+    # Without the witness the same row is not proven.
+    assert _detached_minor_site_bars(outer, row, (), _LEGEND) == set()
+
+
+def test_stroke_style_column_code_makes_the_component_ambiguous():
+    outer = _stroke_pair_loop()
+    row = [_bar((700, 20, 706, 50), 1)]
+    words = _LEGEND + (
+        _code("WS", 712, 30, 400),
+        (712, 40, 722, 46, "COL", 401, 0, 0), (712, 60, 760, 66, "COLUMN", 401, 1, 0),
+    )
+    assert _detached_minor_site_bars(outer, row, (), words) == set()
+
+
+def test_legend_definitions_two_layouts():
+    from pb_source_site_element_witness import legend_definitions
+
+    same_line = ((0, 0, 10, 6, "KY", 1, 0, 0), (12, 0, 40, 6, "KERB", 1, 0, 1))
+    defs = legend_definitions(_LEGEND + same_line)
+    assert any("KERB" in d for d in defs["KY"])
+    assert any("WHEEL STOP" in d for d in defs["WS"])
 
 
 def test_stroke_style_band_touching_the_loop_is_not_site_ink():
     outer = _stroke_pair_loop()
     stub = [_bar((600, 200, 680, 206), 1)]
-    assert _detached_minor_site_bars(outer, stub) == set()
+    words = _LEGEND + (_code("KY", 640, 210, 500),)
+    assert _detached_minor_site_bars(outer, stub, (), words) == set()
 
 
 def test_large_detached_component_is_not_site_ink():
     outer = _stroke_pair_loop()
     # A long L of joined bands enclosing a large hull (a wing or boundary wall).
     wing = [_bar((700, 0, 706, 500), 1), _bar((700, 494, 1000, 500), 2)]
-    assert _detached_minor_site_bars(outer, wing) == set()
+    words = _LEGEND + (_code("KY", 712, 250, 500),)
+    assert _detached_minor_site_bars(outer, wing, (), words) == set()

@@ -178,12 +178,13 @@ def _hairline_wall_seams(bars: Sequence[Any]) -> list[Any]:
     return seams
 
 
-# Detached minor site ink: kerbs, bay lines, bollards and edge marks drawn
-# with the same stroke style as building walls. A contact component that
-# never touches the candidate loop and whose convex hull is a tiny fraction
-# of the candidate envelope cannot be a detached wing or outbuilding, so it
-# cannot make the building outline ambiguous. Anything larger, or touching
-# the loop, still abstains.
+# Detached minor site ink: kerbs, wheel stops, bollards and line marking drawn
+# with the same stroke style as building walls. A contact component is proven
+# site ink only with a POSITIVE native witness (a printed site term, or a code
+# beside it that the page legend defines as a site element) and only when it
+# never touches the candidate loop and its convex hull is a tiny fraction of
+# the envelope. Everything else, including unlabelled or ambiguous ink, still
+# abstains.
 DETACHED_SITE_MAX_HULL_FRACTION = 0.01
 
 
@@ -206,7 +207,10 @@ def _detached_minor_site_bars(
         classify_outside_envelope_role,
     )
 
+    from pb_source_site_element_witness import legend_definitions, site_element_witness
+
     records = _word_records(source_words)
+    definitions = legend_definitions(source_words)
 
     def unlabelled_site_ink(bar: Any) -> bool:
         if any(_is_house_name(name) for name in _overlapping_names(bar, records)):
@@ -254,6 +258,12 @@ def _detached_minor_site_bars(
         if comp.intersects(loop_zone):
             continue
         if not all(unlabelled_site_ink(bars[i]) for i in members):
+            continue
+        # Size and detachment are never enough: the source itself must name
+        # the component a site element (term or legend-resolved code), with
+        # no structural/room term beside it.
+        witnessed, _reason = site_element_witness(comp, source_words, definitions)
+        if not witnessed:
             continue
         if float(comp.convex_hull.area) > limit:
             continue
