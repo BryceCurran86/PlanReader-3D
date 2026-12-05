@@ -36,13 +36,22 @@ def _finding(gap, thickness, lines=(), scale=1.0, turned=False):
 
 FACE_THROUGH = ("face", (40.0, 0.0), (160.0, 0.0))     # the wall's own face line runs through the break
 FACE_STUB = ("stub", (100.3, 10.0), (101.2, 10.0))     # a face fragment lying strictly inside the break
+FACE_PIECES = [("piece_a", (60.0, 10.0), (100.8, 10.0)), ("piece_b", (100.8, 10.0), (140.0, 10.0))]
+FACE_PART_WAY = ("part", (60.0, 10.0), (100.9, 10.0))  # reaches only part way into the break (a stop, a frame end)
 
 
 @pytest.mark.parametrize("scale", [0.1, 1.0, 10.0])
 @pytest.mark.parametrize("turned", [False, True])
-@pytest.mark.parametrize("crossing", [FACE_THROUGH, FACE_STUB], ids=["through", "stub"])
+@pytest.mark.parametrize("crossing", [[FACE_THROUGH], FACE_PIECES], ids=["through", "touching_pieces"])
 def test_a_face_drawn_across_a_short_break_is_a_drafting_break_at_any_scale(scale, turned, crossing):
-    assert _finding(1.5, 10.0, [crossing], scale=scale, turned=turned) == pytest.approx((1.5 * scale, 10.0 * scale))
+    assert _finding(1.5, 10.0, crossing, scale=scale, turned=turned) == pytest.approx((1.5 * scale, 10.0 * scale))
+
+
+@pytest.mark.parametrize("scale", [0.1, 1.0, 10.0])
+@pytest.mark.parametrize("partial", [FACE_STUB, FACE_PART_WAY], ids=["stub_inside", "part_way"])
+def test_face_ink_that_does_not_span_the_break_keeps_the_candidate(scale, partial):
+    assert _finding(1.5, 10.0, [partial], scale=scale) is None
+    assert _finding(1.5, 10.0, [partial, FACE_PIECES[0]], scale=scale) is None  # still a hole between the pieces
 
 
 @pytest.mark.parametrize("scale", [0.1, 1.0, 10.0])

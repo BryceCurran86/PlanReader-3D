@@ -1095,9 +1095,9 @@ def _micro_gap_without_opening_ink(
     if not gap < thickness - _FRAME_TOL:
         return None
     stubs, interior, continuing = _seeded_ink_checks(frame, member_ids, frozenset(), records)
-    if require_face_crossing and not (stubs or continuing):
-        return None
     by_id = {str(record.observation_id): record for record in records}
+    if require_face_crossing and not _face_ink_spans_gap(frame, (*stubs, *continuing), by_id):
+        return None
     slack = _MICRO_GAP_INK_SLACK * thickness
     for observation_id in interior:
         line = _line_geometry(by_id[observation_id])
@@ -1106,6 +1106,37 @@ def _micro_gap_without_opening_ink(
         if start >= frame.gap_start - slack and end <= frame.gap_end + slack:
             return None
     return gap, thickness
+
+
+def _face_ink_spans_gap(
+    frame: _StructureFrame,
+    observation_ids: Sequence[str],
+    by_id: Mapping[str, SourceObservationRecord],
+) -> bool:
+    """Whether the face ink on ONE of the structure's faces covers the whole gap, jamb to jamb.
+
+    A fragment that only reaches part way into the gap (a frame line, a stop, a hatch end) is not the wall drawn across
+    it; only an unbroken face, alone or as touching collinear pieces, is positive non-opening evidence."""
+    by_face: dict[int, list[tuple[float, float]]] = {}
+    for observation_id in observation_ids:
+        line = _line_geometry(by_id[observation_id])
+        if line is None:
+            continue
+        offset = 0.5 * (_projection((line[0], line[1]), frame.normal) + _projection((line[2], line[3]), frame.normal))
+        faces = [index for index, face in enumerate(frame.face_offsets) if abs(offset - face) <= _FRAME_TOL]
+        if not faces:
+            continue
+        by_face.setdefault(faces[0], []).append(tuple(sorted((_projection((line[0], line[1]), frame.direction),
+                                                               _projection((line[2], line[3]), frame.direction)))))
+    for intervals in by_face.values():
+        reach = frame.gap_start + _FRAME_TOL
+        for start, end in sorted(intervals):
+            if start > reach:
+                break
+            reach = max(reach, end)
+        if reach >= frame.gap_end - _FRAME_TOL:
+            return True
+    return False
 
 
 def _aperture_corners(frame: _StructureFrame) -> list[tuple[float, float]]:
