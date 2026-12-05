@@ -3095,6 +3095,110 @@ def build_layered_wall_doorway_room_rings(
     return result
 
 
+def _contained_preview_drawings(drawings, viewport):
+    """Retain complete native paths within one independently selected view."""
+    x0, y0, x1, y1 = viewport
+    if not all(math.isfinite(v) for v in viewport) or not (x0 < x1 and y0 < y1):
+        raise ValueError("invalid_floor_plan_viewport")
+    selected = []
+    for row in drawings:
+        bounds = _drawing_bbox(row) if row is not None else None
+        if bounds is not None and (
+            x0 <= bounds[0] <= bounds[2] <= x1
+            and y0 <= bounds[1] <= bounds[3] <= y1
+        ):
+            selected.append(row)
+        else:
+            selected.append({"layer": "", "fill": None, "color": None, "items": ()})
+    return selected
+
+
+def _preview_ring_is_room(ring, strips, viewport):
+    """Reject view-edge regions and wall-width pockets, not whole open-plan rooms."""
+    polygon = Polygon(ring.polygon_pdf_pts,
+                      holes=getattr(ring, "interior_hole_rings_pdf_pts", ()))
+    if not polygon.is_valid or polygon.is_empty:
+        return False
+    scope = box(*viewport)
+    if not scope.contains(polygon) or polygon.distance(scope.boundary) <= NOISE_PT:
+        return False
+    if ring.status is not EvidenceResolutionStatus.CANDIDATE:
+        return False
+    paths = set(ring.bounding_wall_path_indices)
+    widths = sorted(
+        min(s.x1 - s.x0, s.y1 - s.y0)
+        for s in strips
+        if paths.intersection(s.native_path_indices())
+        and s.polygon.distance(polygon.boundary) <= NOISE_PT * 2
+        and min(s.x1 - s.x0, s.y1 - s.y0) > NOISE_PT
+    )
+    if not widths:
+        return False
+    local_width = widths[len(widths) // 2]
+    return not polygon.buffer(-local_width / 2, join_style=2).is_empty
+
+
+def build_production_dark_wall_preview(
+    drawings: Sequence[Mapping[str, Any]],
+    *,
+    source_sha256: str,
+    page_index: int,
+    barrier_observer: Callable[[LayeredBarrierView], Any] | None = None,
+    viewport_pdf_pts: tuple[float, float, float, float] | None = None,
+):
+    """Read-only fallback to the original dark-wall room producer.
+
+    Keep its native path IDs, primitive cap, strict jamb and aperture rules.
+    Unlike the extended editable preview hook, this observer cannot replace
+    canonical barrier pieces or add synthetic closures.
+    """
+    from pb_layered_wall_doorway_room_ring_shadow import (
+        build_layered_wall_doorway_room_rings as production_builder,
+    )
+
+    # Without a unique floor view, do not scan a whole sheet of schedules.
+    if viewport_pdf_pts is None:
+        return production_builder(
+            [], source_sha256=source_sha256, page_index=page_index,
+        )
+    scoped = _contained_preview_drawings(drawings, viewport_pdf_pts)
+    captured = []
+
+    def observe(strips, fills, closures, rectangles, unresolved):
+        captured.append(LayeredBarrierView(
+            strips, fills, closures, rectangles, unresolved,
+        ))
+
+    result = production_builder(
+        scoped, source_sha256=source_sha256, page_index=page_index,
+        dark_painted_wall_source=True, door_jamb_returns=True,
+        jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True,
+        sliding_leaf_frame_closure=True, aperture_complete_closures=True,
+        barrier_observer=observe,
+    )
+    if not captured:
+        return result
+    view = captured[0]
+    rings = tuple(r for r in result.rings
+                  if _preview_ring_is_room(r, view.strips, viewport_pdf_pts))
+    if barrier_observer is not None and rings:
+        paths = {i for r in rings for i in r.bounding_wall_path_indices}
+        closure_ids = {i for r in rings for i in r.bounding_closure_ids}
+        barrier_observer(LayeredBarrierView(
+            tuple(s for s in view.strips if paths.intersection(s.native_path_indices())),
+            tuple((i, p) for i, p in view.other_fills if i in paths),
+            tuple(c for c in view.closures if c.closure_id in closure_ids),
+            tuple((i, p) for i, p in view.closure_rects if i in closure_ids),
+            (),
+        ))
+    closure_ids = {i for r in rings for i in r.bounding_closure_ids}
+    return replace(result, rings=rings,
+                   closures=tuple(c for c in result.closures if c.closure_id in closure_ids),
+                   status=(EvidenceResolutionStatus.CANDIDATE if rings
+                           else EvidenceResolutionStatus.ABSTAINED),
+                   reason_codes=(REASON_RING_CLOSED if rings else "no_scoped_preview_room",))
+
+
 def build_from_pdf_bytes(
     source_bytes: bytes, *, source_sha256: str, page_index: int, sliding_leaf_frame_closure: bool = False,
 ) -> LayeredRoomRingResult:

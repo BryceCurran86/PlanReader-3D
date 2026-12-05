@@ -43,6 +43,7 @@ from pb_new_source_trace_preview import source_native_trace_preview
 from pb_next_wall_ring_preview import (
     LayeredBarrierView,
     build_layered_wall_doorway_room_rings,
+    build_production_dark_wall_preview,
 )
 from pb_source_layer_roles import (
     WALL_ROLE_EXTERNAL,
@@ -3245,9 +3246,10 @@ def _extract_source_plan_geometry_with_doc(
     has_raster_images = len(page.get_images()) > 0
 
     # 1. Run canonical trace preview for outer perimeter, party wall, and exterior/internal openings.
+    floor_viewport = _unique_safe_floor_plan_viewport(page, resolved_page_index)
     trace, _ = source_native_trace_preview(
         path, page_index=resolved_page_index,
-        viewport_pdf_pts=_unique_safe_floor_plan_viewport(page, resolved_page_index),
+        viewport_pdf_pts=floor_viewport,
     )
 
     # 1b. If the floor plan is a raster-underlay or scanned-image PDF (no native CAD vector walls),
@@ -3396,6 +3398,20 @@ def _extract_source_plan_geometry_with_doc(
         source_words=source_words,
         barrier_view=_barrier_with_authenticated_apertures,
     )
+
+    # The extended unlayered preview can abstain at its raw primitive cap.
+    # Retry only an empty, unlayered result using the original dark-wall
+    # producer. Never mix barriers or door claims from competing passes.
+    if not has_explicit_wall_layers and not ring_result.rings and floor_viewport is not None:
+        production_recorder = BarrierRecorder()
+        production_result = build_production_dark_wall_preview(
+            drawings, source_sha256=sha256, page_index=resolved_page_index,
+            barrier_observer=production_recorder, viewport_pdf_pts=floor_viewport,
+        )
+        if production_result.rings and production_recorder.strips:
+            ring_result = production_result
+            recorder = production_recorder
+            corroborated_gap_openings.clear()
 
     # Determine coordinate origin (min X, min Y of traced building footprint in PDF pts).
     ext_pts = trace.get("external_wall_path_points") or []
