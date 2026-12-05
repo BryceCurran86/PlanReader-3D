@@ -692,8 +692,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(choice.area==="draft-grip"){
         const wall=selectedDraftWall(),ceiling=selectedDraftCeiling();if(!wall&&!ceiling||multiSelect)return;
         if(choice.mode==="flatten"){if(ceiling?.profile)build.current.onBuildAction({kind:"adjust-ceiling",previous:ceiling,ceiling:{...ceiling,profile:undefined}});gripMode="all";closeTools();return;}
-        if(choice.mode==="rake"&&(!ceiling||ceiling.profile?.kind==="vaulted")||wall===null&&(choice.mode==="rotate"||choice.mode==="thickness"))return;
-        gripMode=choice.mode;closeTools();reportTool(choice.mode==="rake"?"Grab a ceiling edge diamond; lift or lower the chosen side. The opposite edge stays fixed.":choice.mode==="rotate"?"Grab the rotation ring and move around the wall.":"Grab the small "+choice.mode+" grip and release to apply.");return;
+        if(choice.mode==="rake"&&!wall&&(!ceiling||ceiling.profile?.kind==="vaulted")||wall===null&&(choice.mode==="rotate"||choice.mode==="thickness"))return;
+        gripMode=choice.mode;closeTools();reportTool(choice.mode==="rake"?"Grab a top diamond; lift or lower the chosen end. The opposite end stays fixed.":choice.mode==="rotate"?"Grab the rotation ring and move around the wall.":"Grab the small "+choice.mode+" grip and release to apply.");return;
       }
       if(choice.area==="starter-object-reset"){
         if(starterReset.current.canRestoreStarterObject(choice.id)){
