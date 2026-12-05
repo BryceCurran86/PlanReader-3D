@@ -473,7 +473,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let cachedMenu:ReturnType<typeof menuLayout>|null=null;
     let menuModelInputs:readonly unknown[]=[];
     let lastMenuLayoutTime=-Infinity;
-    const updateDraftSelection=(id:string|null)=>{if(selectedDraftId!==id)gripMode=renderer.xr.isPresenting?"move":"all";selectedDraftId=id;lastExternalDraft=id;directSelection.current.onSelect(id);};
+    const updateDraftSelection=(id:string|null)=>{if(selectedDraftId!==id)gripMode="all";selectedDraftId=id;lastExternalDraft=id;directSelection.current.onSelect(id);};
     let inspectedWall:string|null=null;
     let hoveredDraftId: string | null = null;
     let multiSelect=false;
@@ -1306,8 +1306,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(slab&&hit)candidates.push({distance:hit.distance,target:{kind:"slab",slab},priority:construction.current.stage==="slab"?-1:1});
       return chooseVisibleObject(candidates,distance,maxDistance);
     }
-    function chooseObject(o:ObjectTarget){objectGripMode=renderer.xr.isPresenting&&objectGripModes(o).includes("move")?"move":"all";objectSelection=o;updateDraftSelection(null);select(null);closeTools();if(renderer.xr.isPresenting&&!topEditing()){if(o.kind==="opening"){const i=o.wall.openings.findIndex(a=>a.openingId===o.id);if(i>=0){updateDraftSelection(o.wall.proposalId);toolsOpen=true;simpleHome=false;openingTools=true;openingIndex=i;}}cachedMenu=null;lastMenuLayoutTime=-Infinity;menuPose=null;}reportTool("Object selected · edit in toolbox or drag the outline grips.");}
-    function startObject(index?:number){const o=currentObject();if(!o||multiSelect||interaction.current.mode!=="inspect"||resize.current.enabled||resize.current.projection)return null;const hand=index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3());return beginObjectDrag(o,raycaster.ray,hand,topEditing(),objectGripMode)??((objectGripMode==="all"||objectGripMode==="move")&&o.kind==="slab"&&pickObject()?.kind==="slab"&&slabsView.pick(raycaster)?.id===o.slab.id?beginSlabBodyDrag(o,raycaster.ray,hand):null);}
+    function chooseObject(o:ObjectTarget,explicitSelection=false){objectGripMode="all";objectSelection=o;updateDraftSelection(null);select(null);closeTools();if(renderer.xr.isPresenting&&!topEditing()&&!explicitSelection){if(o.kind==="opening"){const i=o.wall.openings.findIndex(a=>a.openingId===o.id);if(i>=0){updateDraftSelection(o.wall.proposalId);toolsOpen=true;simpleHome=false;openingTools=true;openingIndex=i;}}cachedMenu=null;lastMenuLayoutTime=-Infinity;menuPose=null;}reportTool("Object selected · edit in toolbox or drag the outline grips.");}
+    function startObject(index?:number){const o=currentObject();if(!o||multiSelect||interaction.current.mode!=="inspect"||resize.current.enabled||resize.current.projection)return null;const hand=index===undefined?undefined:controllers[index].getWorldPosition(new THREE.Vector3());return beginObjectDrag(o,raycaster.ray,hand,topEditing(),objectGripMode)??((index===undefined)&&(objectGripMode==="all"||objectGripMode==="move")&&o.kind==="slab"&&pickObject()?.kind==="slab"&&slabsView.pick(raycaster)?.id===o.slab.id?beginSlabBodyDrag(o,raycaster.ray,hand):null);}
     function handleFenceGateAim(){
       const mode=gateMode,bounds=visualSettings.current.siteBounds,fence=visualSettings.current.fence;
       if(!mode||!bounds||resize.current.enabled||resize.current.projection){gateMode=null;return;}
@@ -1955,7 +1955,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       gesture: DraftGesture | null; resize: ResizeDrag | null; object:ObjectDrag|null; target:ObjectTarget|null; context: PointerContext } | null = null;
     function syncInputSelection(){
       if(lastDeselect!==directSelection.current.reset){lastDeselect=directSelection.current.reset;deselectScene(false);}
-      if(lastExternalDraft!==directSelection.current.id){gripMode=renderer.xr.isPresenting?"move":"all";lastExternalDraft=directSelection.current.id;selectedDraftId=lastExternalDraft;if(selectedDraftId)objectSelection=null;}
+      if(lastExternalDraft!==directSelection.current.id){gripMode="all";lastExternalDraft=directSelection.current.id;selectedDraftId=lastExternalDraft;if(selectedDraftId)objectSelection=null;}
     }
     function selectedHandleShape():HandleShape|null{
       if(interaction.current.mode!=="inspect"||!selectedDraftId||toolsOpen||multiSelect||
@@ -1967,7 +1967,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const ceiling=kind!=="walls"&&displaySurface(stage,"ceiling")?buildState.ceilings.find(c=>c.proposalId===selectedDraftId&&c.scopeKey===sceneScope&&c.levelId===buildLevel):null;
       return ceiling?{kind:"ceiling",object:ceiling}:null;
     }
-    function selectedDraftGrip(){const shape=objectSelection?null:selectedHandleShape();return shape?pickDraftEditHandle(shape,raycaster.ray,true,topEditing(),gripMode,renderer.xr.isPresenting?.16:.30):null;}
+    function selectedDraftGrip(){const shape=objectSelection?null:selectedHandleShape();return shape?pickDraftEditHandle(shape,raycaster.ray,true,topEditing(),gripMode,renderer.xr.isPresenting?.24:.30):null;}
     function draftGesture() {
       const { buildState, buildLevel } = build.current;
       if (resize.current.projection||resize.current.enabled||itemControls.current.active) return null;
@@ -2274,6 +2274,21 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       // Only one controller may own a model-edit grab at a time.
       if(xrPress[1-index]){menuConsumed[index]=true;return;}
       aimController(controllers[index]);
+      syncInputSelection();
+      const handedness=inputSources[index]?.handedness;
+      if(handedness==="left"){
+        toggleTools();menuConsumed[index]=true;return;
+      }
+      // A visible selected grip owns the press before any connected wall hit.
+      if(!toolsOpen&&handedness!=="left"){
+        const selectedGrip=selectedDraftGrip();
+        if(selectedGrip){
+          xrPress[index]={context:pointerContext(),menu:null};
+          const hand=controllers[index].getWorldPosition(new THREE.Vector3());
+          selectedGrip.fromController=[hand.x,hand.z];selectedGrip.handleControllerY=hand.y;
+          xrGestures[index]=selectedGrip;return;
+        }
+      }
       if(toolsOpen&&automaticContext&&displayedMenuLayout&&!buildOverlay.menuHit(raycaster,displayedMenuLayout)&&!menuStickFocus){closeTools();}
       if(toolsOpen){
         const layout = menuLayout("");
@@ -2297,12 +2312,19 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         // Match desktop priority: explicit wall/ceiling intent must not be stolen by a fixture or roof.
         const explicitDraft=selectedDraftGrip()??(directSelection.current.kind!=="auto"?draftGesture():null);
         objectGrabs[index]=explicitDraft?null:startObject(index);if(objectGrabs[index])return;
-        const object=explicitDraft?null:pickObject();if(object){chooseObject(object);if(object.kind==="slab"){objectGrabs[index]=beginSlabBodyDrag(object,raycaster.ray,controllers[index].getWorldPosition(new THREE.Vector3()));if(objectGrabs[index])return;}menuConsumed[index]=true;return;}
+        const object=explicitDraft?null:pickObject();if(object){
+          const previous=currentObject();
+          const identity=(o:ObjectTarget)=>o.kind==="item"?o.kind+":"+o.entry.id:o.kind==="slab"?o.kind+":"+o.slab.id:o.kind==="roof"?o.kind:o.kind+":"+o.id;
+          const repeat=previous&&identity(previous)===identity(object);
+          chooseObject(object,true);
+          if(repeat){selectEnd(index);toggleTools();}
+          menuConsumed[index]=true;return;
+        }
         if(!explicitDraft&&interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled&&!multiSelect&&!itemControls.current.active&&!teleportSettings.current.teleportMode){
           syncItems();const context=itemView.contextAt(raycaster,topEditing()?60:4),entry=context?.entry;
           if(entry&&canEditFloorFixture(entry)){
-            fixtureGrabs[index]={entry,hand:controllers[index].getWorldPosition(new THREE.Vector3()),planePoint:raycaster.ray.intersectPlane(fixturePlane,new THREE.Vector3())};
-            reportTool("Fitting grabbed · move controller, then release trigger.");return;
+            chooseObject({kind:"item",entry},true);menuConsumed[index]=true;
+            reportTool("Fitting selected. Aim at a diamond or open options.");return;
           }
         }
         // Explicitly selected components take precedence over magnetic wall grabs.
@@ -2311,7 +2333,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const gesture = explicitDraft ?? draftGesture();
         if (gesture && "previous" in gesture) {
           if(gesture.direct){
+            const alreadySelected=selectedDraftId===gesture.previous.proposalId;
             updateDraftSelection(gesture.previous.proposalId);select(null);
+            if(gesture.handleY===undefined&&alreadySelected&&handedness!=="left"){
+              selectEnd(index);toggleTools();menuConsumed[index]=true;return;
+            }
             if(gesture.handleY===undefined){
               // A surface press is selection only, irrespective of hand movement.
               menuConsumed[index]=true;reportTool("Selected. Aim at an edit diamond to move or resize.");return;
@@ -2611,7 +2637,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const onSessionStart = () => {
       toolsOpen=false;automaticContext=false;hoverDwell.reset();ghostMode=false;displayedMenuLayout=null;menuPose=null;menuConsumed.fill(false);renderer.shadowMap.enabled=false;
       previousB.fill(null);
-      reportTool("Left grip: tools. Right grip: finishes. B: deselect. Aim or move right stick, then trigger.");
+      reportTool("Right trigger: select or grab diamond. Left trigger: options. Right grip: finishes. B: deselect.");
       elevatedReturn=null;navBase=null;navOffset=identityNavOffset();flightOrigin=null;floorPolygon=null;updateFloorGuide();gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;groundReturnHeld=false;turnArmed=true;lastNavTime=0;
       cancelPointer();
       lastController = -1;
@@ -2947,7 +2973,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if (renderer.xr.isPresenting) {
         // Probe at 10 Hz only, while inspecting, never during an active edit.
         const rightPointer=inputSources.findIndex(s=>s?.handedness==="right"&&s.targetRayMode==="tracked-pointer");
-        const hoverAllowed=!slabPlacement&&!selectedDraftId&&!objectSelection&&!topEditing()&&rightPointer>=0&&interaction.current.mode==="inspect"&&!buildState.tool&&!item&&!resize.current.enabled&&!resize.current.projection&&!multiSelect&&!teleportSettings.current.teleportMode&&!xrPress.some(Boolean)&&!activeGrip;
+        const hoverAllowed=false; // Menus are explicitly triggered, never opened by aim dwell.
         if(topEditing()&&automaticContext)closeTools();
         if(modelDragActive()&&automaticContext)closeTools();
         if(hoverAllowed&&!toolsOpen&&now-lastContextProbe>=100){
