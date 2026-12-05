@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import sys
 import stat
+import time
 
 from pb_owner_native_page_checkpoint import _APP, _ROOT, _private_directory, _read, _publish
 
@@ -25,6 +26,7 @@ _MODEL = ContextVar("owner_verified_ocr_model", default=None)
 _LIMIT = 1024 * 1024
 _TOTAL_LIMIT = 128 * 1024 * 1024
 _ENTRY_LIMIT = 4096
+_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 
 
 @contextmanager
@@ -80,6 +82,20 @@ def _publish_bounded(target, data):
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         count = 0
         size = 0
+        cutoff = time.time() - _MAX_AGE_SECONDS
+        # Finish the expiry scan before quota admission, even when full.
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not re.fullmatch(r"[0-9a-f]{64}\.ocr", entry.name):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                            and not info.st_mode & 0o077 and info.st_nlink == 1
+                            and info.st_mtime < cutoff):
+                        os.unlink(entry.path)
+                except FileNotFoundError:
+                    continue
         with os.scandir(directory) as entries:
             for entry in entries:
                 if not re.fullmatch(r"[0-9a-f]{64}\.ocr", entry.name):
@@ -116,7 +132,8 @@ def cached_rapidocr_lines(pixel_context, *, backend_version, compute):
         try:
             data = _read(target, _LIMIT)
             sig, body = data[:32], data[32:]
-            if hmac.compare_digest(sig, hmac.digest(key, context + body, "sha256")):
+            if (hmac.compare_digest(sig, hmac.digest(key, context + body, "sha256"))
+                    and target.stat(follow_symlinks=False).st_mtime >= time.time() - _MAX_AGE_SECONDS):
                 return _decode(body)
         except (OSError, ValueError, TypeError, RecursionError):
             pass

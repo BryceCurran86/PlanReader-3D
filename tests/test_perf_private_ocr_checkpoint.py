@@ -55,3 +55,22 @@ def test_ocr_quota_preserves_hits_and_other_checkpoints(tmp_path, monkeypatch):
     monkeypatch.setattr(cache, "_TOTAL_LIMIT", 2)
     cache._publish_bounded(first, b"oversize")
     assert first.read_bytes() == b"replacement"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX private checkpoint")
+def test_expired_ocr_entries_release_quota_only(tmp_path, monkeypatch):
+    import time
+    import pb_private_ocr_checkpoint as cache
+    monkeypatch.setattr(cache, "_ENTRY_LIMIT", 1)
+    old = tmp_path / ("a" * 64 + ".ocr")
+    new = tmp_path / ("b" * 64 + ".ocr")
+    native = tmp_path / ("c" * 64 + ".page")
+    cache._publish_bounded(old, b"old")
+    native.write_bytes(b"native")
+    expired = time.time() - cache._MAX_AGE_SECONDS - 10
+    os.utime(old, (expired, expired))
+    os.utime(native, (expired, expired))
+    cache._publish_bounded(new, b"new")
+    assert not old.exists()
+    assert new.read_bytes() == b"new"
+    assert native.read_bytes() == b"native"
