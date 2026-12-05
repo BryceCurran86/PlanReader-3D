@@ -580,6 +580,23 @@ class RapidOCRBackend(RasterOCRBackend):
                 if cached_lines is not None:
                     self._lines_cache.move_to_end(cache_key)
                     return cached_lines
+        if cache_key is not None:
+            from pb_private_ocr_checkpoint import cached_rapidocr_lines
+            out = cached_rapidocr_lines(
+                cache_key[1:], backend_version=self.version,
+                compute=lambda: self._infer_lines(engine, array, dpi, detect),
+            )
+        else:
+            out = self._infer_lines(engine, array, dpi, detect)
+        if cache_key is not None:
+            with self._lines_cache_lock:
+                self._lines_cache[cache_key] = out
+                if len(self._lines_cache) > self._LINES_CACHE_MAX_ENTRIES:
+                    self._lines_cache.popitem(last=False)
+        return out
+
+    @staticmethod
+    def _infer_lines(engine, array, dpi, detect) -> tuple[OCRLine, ...]:
         if detect:
             result = engine(array)
         else:
@@ -627,11 +644,6 @@ class RapidOCRBackend(RasterOCRBackend):
                         )
                     )
                 out = tuple(lines)
-        if cache_key is not None:
-            with self._lines_cache_lock:
-                self._lines_cache[cache_key] = out
-                if len(self._lines_cache) > self._LINES_CACHE_MAX_ENTRIES:
-                    self._lines_cache.popitem(last=False)
         return out
 
 
