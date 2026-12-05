@@ -39,6 +39,7 @@ from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
 from pb_migration_contracts import stable_contract_id
+from pb_source_door_swing_closure import DoorSwingClosure
 from pb_structural_partition_ink_shadow import PARTITION_INK_CANDIDATE, PartitionInkReport
 from pb_structural_wall_ink_shadow import (
     MAX_FACE_GAP_PT,
@@ -138,6 +139,7 @@ class StructuralRoomRegionReport:
     room_authority_granted: bool = False
     scale_authority_granted: bool = False
     suppressed_wall_covered_chord_ids: Tuple[str, ...] = ()  # diagnostic: physical wall overrides false opening
+    door_swing_closure_ids: Tuple[str, ...] = ()           # source door swings (hinge -> closed leaf) used as closures
 
 
 def chord_id(gap: OpeningGapCandidate) -> str:
@@ -217,6 +219,7 @@ def derive_structural_room_regions(
     partition: Optional[PartitionInkReport] = None,
     *,
     labels: Sequence[RegionLabelInput] = (),
+    door_swings: Sequence[DoorSwingClosure] = (),
 ) -> StructuralRoomRegionReport:
     """See the module docstring. Pure, deterministic, input-order invariant; never mutates its inputs."""
     geometry: Dict[str, Tuple[float, float, float, float]] = {}
@@ -264,6 +267,15 @@ def derive_structural_room_regions(
             continue
         barrier_keys.append(("chord", cid))
         lines.append(LineString([gap.end_a, gap.end_b]))
+    # A drawn door swing is the source's own statement of a doorway: its closed leaf (hinge -> closed end) closes the gap
+    # even where the jambs are not two facing ends of one wall face (a stub against a crossing wall).
+    swing_ids: List[str] = []
+    for swing in sorted({s.closure_id: s for s in door_swings}.values(), key=lambda s: s.closure_id):
+        if tuple(swing.hinge) == tuple(swing.closed_end):
+            continue
+        barrier_keys.append(("swing", swing.closure_id))
+        lines.append(LineString([swing.hinge, swing.closed_end]))
+        swing_ids.append(swing.closure_id)
     buffers = [ln.buffer(half, cap_style="square", join_style="mitre") for ln in lines]
     barrier = unary_union(buffers)
     minx, miny, maxx, maxy = barrier.bounds
@@ -314,7 +326,7 @@ def derive_structural_room_regions(
             poly = max(list(poly.geoms), key=lambda g: g.area)
         touched = touching(cell)
         prim_ids = tuple(sorted(barrier_keys[k][1] for k in touched if barrier_keys[k][0] == "primitive"))
-        chord_ids = tuple(sorted(barrier_keys[k][1] for k in touched if barrier_keys[k][0] == "chord"))
+        chord_ids = tuple(sorted(barrier_keys[k][1] for k in touched if barrier_keys[k][0] in ("chord", "swing")))
         tier_counts = (sum(1 for i in prim_ids if tiers[i] == TIER_STRUCTURAL), sum(1 for i in prim_ids if tiers[i] == TIER_PARTITION))
         kinds: Dict[str, int] = defaultdict(int)
         for i in prim_ids:
@@ -359,4 +371,5 @@ def derive_structural_room_regions(
         regions=tuple(regions), closure_half_width_pt=half, exterior_adjacent_primitive_ids=tuple(sorted(exterior_ids)),
         interior_only_primitive_ids=tuple(interior_only), within_wall_body_primitive_ids=tuple(within),
         chord_ids=tuple(chords), discarded_fragment_count=discarded,
-        suppressed_wall_covered_chord_ids=suppressed)
+        suppressed_wall_covered_chord_ids=suppressed,
+        door_swing_closure_ids=tuple(swing_ids))
