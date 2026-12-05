@@ -6,6 +6,8 @@ import random
 
 import pytest
 
+import pb_structural_partition_ink_shadow as partition_ink
+
 import pb_structural_partition_ink_shadow as part
 from pb_structural_partition_ink_shadow import (
     NOT_PARTITION_INK,
@@ -264,3 +266,28 @@ def test_unrelated_content_and_a_larger_sheet_do_not_change_the_building_verdict
     far = black_shell(ox=1000.0, oy=100.0, prefix="far.") + grey_partition("far", x=1150.0, y0=102.6, y1=297.4)
     got = verdicts(run(base + far, page=(2000.0, 900.0))[1])
     assert {k: v for k, v in got.items() if k in expected} == expected
+
+
+# ---------------------------------------------------------------- face coverage (tile-grid / set-out lines)
+def _leaf_pair(prefix="leaf", x0=180.0, x1=220.0, y=150.0):
+    """A short black door leaf drawn as two lines 1 pt apart, standing on nothing."""
+    return [seg(f"{prefix}.a", x0, y + 2.0, x1, y + 2.0, width=0.96, stroke=BLACK),
+            seg(f"{prefix}.b", x0, y + 3.0, x1, y + 3.0, width=0.96, stroke=BLACK)]
+
+
+def test_a_long_grid_line_paired_only_along_a_short_leaf_is_not_a_partition():
+    grid = [seg("grid", 102.6, 150.0, 397.4, 150.0, width=0.24, stroke=GREY)]   # runs wall to wall across the room
+    ink, report = run(black_shell() + grid + _leaf_pair())
+    got = verdicts(report)
+    assert got["grid"] != PARTITION_INK_CANDIDATE
+    why = {d.source_primitive_id: d.reason_codes for d in report.decisions}
+    if got["grid"] == UNPROVEN and partition_ink.REASON_NO_OWN_INK_FACE in why["grid"]:
+        assert why["grid"] == (partition_ink.REASON_NO_OWN_INK_FACE,)
+
+
+def test_a_partition_with_a_lighter_lining_line_along_its_whole_length_stays_a_partition():
+    face = [seg("face", 250.0, 102.6, 250.0, 297.4, width=0.48, stroke=GREY)]
+    lining = [seg("lining", 252.6, 102.6, 252.6, 297.4, width=0.24, stroke=(0.75, 0.75, 0.75))]
+    ink, report = run(black_shell() + face + lining)
+    got = verdicts(report)
+    assert got["face"] == PARTITION_INK_CANDIDATE and got["lining"] == PARTITION_INK_CANDIDATE

@@ -727,3 +727,67 @@ def test_dense_glyph_clustering_bounding_box_pruning_and_contact():
     for s in word1 + word2:
         assert got_labels[s["id"]] == NOT_WALL_INK
         assert REASON_OUTLINED_GLYPH_RUN in got_reasons[s["id"]]
+
+
+# ---------------------------------------------------------------- short wall stubs drawn as separate face lines
+def _stub_faces(prefix, x, y0, y1, offsets=(0.0, 0.4, 2.6, 3.0)):
+    """A short wall stub hanging from a wall face, drawn (as some CAD exports do) as one single-line path per face line."""
+    return [seg(f"{prefix}{k}", x + dx, y0, x + dx, y1, width=0.96, path=f"{prefix}{k}") for k, dx in enumerate(offsets)]
+
+
+def test_a_short_stub_drawn_as_separate_face_lines_is_not_lettering():
+    stub = _stub_faces("stub", 200.0, 102.6, 112.6)          # 10 pt long: glyph-sized on this sheet, faces 0.4-2.2 pt apart
+    report = run(building() + stub)
+    got, why = labels(report), reasons(report)
+    assert all(ink.REASON_GLYPH_RUN_ATTACHED not in why[s["id"]] and REASON_OUTLINED_GLYPH_RUN not in why[s["id"]] for s in stub)
+    assert not any(set(r.source_primitive_ids) & {s["id"] for s in stub} for r in report.glyph_runs)
+    assert all(got[s["id"]] != NOT_WALL_INK for s in stub)
+
+
+@pytest.mark.parametrize("spacing", [20.0, 3.0])
+def test_widely_spaced_or_short_parallel_strokes_stay_glyph_runs(spacing):
+    # dimension extension lines (20 pt apart) and stroked "1"s (3 pt apart, 8 pt tall): spacing is large for the length
+    lines = [seg(f"e{i}", 500 + spacing * i, 512, 500 + spacing * i, 520, width=0.96, path=f"e{i}") for i in range(4)]
+    report = run(building() + lines)
+    got = labels(report)
+    assert all(got[s["id"]] == NOT_WALL_INK for s in lines)
+
+
+def test_a_face_bundle_needs_parallel_single_line_paths():
+    # a row of three L-shaped glyph paths is still lettering even when packed closely
+    word = list(itertools.chain.from_iterable(_letter(f"L{i}", 500 + 1.0 * i, 520) for i in range(3)))
+    got = labels(run(building() + word))
+    assert all(got[s["id"]] == NOT_WALL_INK for s in word)
+
+
+def test_a_capped_stub_drawn_line_by_line_is_not_lettering():
+    stub = _stub_faces("cap", 200.0, 102.6, 112.6) + [
+        seg("cap.end", 200.0, 112.6, 203.0, 112.6, width=0.96, path="cap.end"),
+        seg("cap.top", 200.0, 102.6, 203.0, 102.6, width=0.96, path="cap.top")]
+    report = run(building() + stub)
+    why = reasons(report)
+    assert all(REASON_OUTLINED_GLYPH_RUN not in why[s["id"]] for s in stub)
+    assert not any(set(r.source_primitive_ids) & {s["id"] for s in stub} for r in report.glyph_runs)
+
+
+def test_long_crossing_lines_break_a_face_bundle():
+    # a "cap" much wider than the faces' spacing is a different stroke: the row stays a glyph run
+    lines = [seg(f"x{i}", 500 + 3.0 * i, 512, 500 + 3.0 * i, 520, width=0.96, path=f"x{i}") for i in range(3)]
+    lines.append(seg("bar", 497.0, 516.0, 508.0, 516.0, width=0.96, path="bar"))
+    got = labels(run(building() + lines))
+    assert all(got[s["id"]] == NOT_WALL_INK for s in lines[:3])
+
+
+def test_a_wall_strip_caught_between_tiny_jamb_pieces_is_not_a_letter():
+    # three tiny jamb pieces on one baseline with a short filled wall strip among them
+    jambs = list(itertools.chain.from_iterable(_box(f"j{i}", 196.0 + 6.0 * i, 104.6, 197.2 + 6.0 * i, 106.6) for i in range(3)))
+    wall = strip("stripw", 201.0, 98.6, 203.0, 106.6, width=0.96)    # 8 pt, same baseline as the 2 pt jamb pieces
+    report = run(building() + jambs + wall)
+    why = reasons(report)
+    assert all(REASON_OUTLINED_GLYPH_RUN not in why[s["id"]] and ink.REASON_GLYPH_RUN_ATTACHED not in why[s["id"]] for s in wall)
+
+
+def test_uniform_size_lettering_is_still_one_run():
+    word = list(itertools.chain.from_iterable(_letter(f"U{i}", 500 + 7 * i, 520, h=8.0 + (i % 2)) for i in range(5)))
+    got = labels(run(building() + word))
+    assert all(got[s["id"]] == NOT_WALL_INK for s in word)

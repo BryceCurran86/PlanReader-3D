@@ -1,0 +1,250 @@
+"""Door swing closures: positives (cubic and segmented arcs), look-alike negatives, ambiguity, invariance and room closure."""
+from __future__ import annotations
+
+import math
+import random
+
+import pytest
+
+from pb_source_door_swing_closure import (
+    REASON_LEAF_BOTH_ENDS,
+    REASON_NO_LEAF,
+    door_swing_closures,
+)
+from pb_source_fabricated_wall_box_closure_runtime import (
+    _visible_stroke_segments,
+    run_fabricated_wall_box_closure_stage,
+)
+from tests.test_structural_room_region_shadow import (
+    BLACK,
+    T,
+    build,
+    partition,
+    seg,
+    shell,
+)
+
+K = 0.5522847498
+GREY = (0.5, 0.5, 0.5)
+
+
+def cubic_quarter(hinge, start, end, *, color=BLACK):
+    """One cubic quarter-circle from ``start`` to ``end`` about ``hinge`` (both on the circle, 90 degrees apart)."""
+    r = math.dist(hinge, start)
+    # tangent at start points towards end's side, tangent at end points back towards start's side
+    t0 = (end[0] - hinge[0], end[1] - hinge[1])
+    t3 = (start[0] - hinge[0], start[1] - hinge[1])
+    p1 = (start[0] + K * t0[0], start[1] + K * t0[1])
+    p2 = (end[0] + K * t3[0], end[1] + K * t3[1])
+    assert abs(math.dist(hinge, end) - r) < 1e-9
+    return {"color": color, "fill": None, "width": 0.5, "items": [("c", start, p1, p2, end)]}
+
+
+def segmented_quarter(hinge, start_angle_deg, radius, *, pieces=8, color=BLACK):
+    """A quarter arc drawn as consecutive single-line paths (one path per chord), as some CAD exports do."""
+    rows = []
+    pts = [(hinge[0] + radius * math.cos(math.radians(start_angle_deg + 90.0 * k / pieces)),
+            hinge[1] + radius * math.sin(math.radians(start_angle_deg + 90.0 * k / pieces))) for k in range(pieces + 1)]
+    for a, b in zip(pts, pts[1:]):
+        rows.append({"color": color, "fill": None, "width": 0.5, "items": [("l", a, b)]})
+    return rows, pts[0], pts[-1]
+
+
+HINGE = (250.0, 150.0)
+R = 100.0
+CLOSED = (250.0, 250.0)
+OPEN = (350.0, 150.0)
+
+
+def leaf(ident="leaf", a=HINGE, b=OPEN, **kw):
+    return seg(ident, a[0], a[1], b[0], b[1], **kw)
+
+
+def test_cubic_swing_with_leaf_closes_from_hinge_to_closed_end():
+    rep = door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN)], [leaf()])
+    assert len(rep.closures) == 1 and not rep.abstentions
+    c = rep.closures[0]
+    assert c.hinge == pytest.approx(HINGE, abs=1e-3)
+    assert c.closed_end == pytest.approx(CLOSED, abs=1e-3)
+    assert c.open_end == pytest.approx(OPEN, abs=1e-3)
+    assert c.radius_pt == pytest.approx(R, rel=1e-3)
+    assert c.leaf_primitive_ids == ("leaf",)
+    assert rep.topology_only and not rep.opening_authority_granted
+
+
+def test_leaf_on_the_other_end_flips_the_closed_end():
+    rep = door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN)], [leaf(b=CLOSED)])
+    assert rep.closures[0].closed_end == pytest.approx(OPEN, abs=1e-3)
+
+
+def test_segmented_swing_is_read_like_a_cubic():
+    rows, start, end = segmented_quarter(HINGE, 0.0, R)          # from OPEN (0 deg) to CLOSED (90 deg)
+    rep = door_swing_closures(rows, [leaf()])
+    assert len(rep.closures) == 1
+    assert rep.closures[0].closed_end == pytest.approx(CLOSED, abs=1e-3)
+
+
+def test_double_line_leaf_counts_and_unpainted_mask_edge_does_not():
+    double = [leaf("l1", (250.0, 149.0), (350.0, 149.0)), leaf("l2", (250.0, 151.0), (350.0, 151.0))]
+    rep = door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN)], double)
+    assert rep.closures[0].leaf_primitive_ids == ("l1", "l2")
+    mask = dict(leaf("mask", b=CLOSED), stroke=None)              # a white mask rectangle edge: no visible stroke
+    rep = door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN)], [leaf(), mask])
+    assert len(rep.closures) == 1 and rep.closures[0].closed_end == pytest.approx(CLOSED, abs=1e-3)
+
+
+def test_no_leaf_abstains():
+    rep = door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN)], [])
+    assert not rep.closures and [a.reason for a in rep.abstentions] == [REASON_NO_LEAF]
+
+
+def test_equal_leaves_on_both_ends_abstain():
+    rep = door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN)], [leaf("a"), leaf("b", b=CLOSED)])
+    assert not rep.closures and [a.reason for a in rep.abstentions] == [REASON_LEAF_BOTH_ENDS]
+
+
+def test_lighter_closed_position_line_does_not_count_as_a_second_leaf():
+    closed_line = leaf("closed", b=CLOSED, stroke=GREY, width=0.24)
+    rep = door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN)], [leaf(width=0.96), closed_line])
+    assert len(rep.closures) == 1 and rep.closures[0].leaf_primitive_ids == ("leaf",)
+
+
+@pytest.mark.parametrize("bad", ["half_sweep", "not_circle", "light", "tiny", "full_circle"])
+def test_look_alikes_are_not_swings(bad):
+    if bad == "half_sweep":                                       # 45 degrees only
+        rows, _, _ = segmented_quarter(HINGE, 0.0, R, pieces=8)
+        rows = rows[:4]
+    elif bad == "not_circle":                                     # an S-curve between the same ends
+        rows = [{"color": BLACK, "fill": None, "items": [("c", CLOSED, (300.0, 250.0), (250.0, 150.0), OPEN)]}]
+    elif bad == "light":
+        rows = [cubic_quarter(HINGE, CLOSED, OPEN, color=(0.9, 0.9, 0.9))]
+    elif bad == "tiny":                                           # a lettering-sized arc
+        rows = [cubic_quarter((0.0, 0.0), (0.0, 2.0), (2.0, 0.0))]
+    else:                                                         # a tag bubble: four quarters of one circle
+        rows = [{"color": BLACK, "fill": None, "items": [
+            cubic_quarter(HINGE, a, b)["items"][0]
+            for a, b in ((CLOSED, OPEN), (OPEN, (250.0, 50.0)), ((250.0, 50.0), (150.0, 150.0)), ((150.0, 150.0), CLOSED))]}]
+    rep = door_swing_closures(rows, [leaf(), leaf("b", b=CLOSED)])
+    assert not rep.closures
+
+
+def test_out_of_order_lines_are_not_assembled_into_an_arc():
+    rows, _, _ = segmented_quarter(HINGE, 0.0, R)
+    shuffled = rows[:]
+    random.Random(3).shuffle(shuffled)
+    if shuffled == rows:
+        shuffled.reverse()
+    assert not door_swing_closures(shuffled, [leaf()]).closures
+
+
+def test_segment_order_does_not_change_the_result():
+    segments = [leaf("a", (250.0, 149.0), (350.0, 149.0)), leaf("b", (250.0, 151.0), (350.0, 151.0)), seg("x", 0, 0, 10, 0)]
+    first = door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN)], segments)
+    for seed in range(5):
+        again = segments[:]
+        random.Random(seed).shuffle(again)
+        assert door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN)], again) == first
+
+
+# -- room closure ---------------------------------------------------------------------------------------------------------
+
+def _t_junction_doorway():
+    """A partition stub from the top wall down to y=150; the doorway runs from there to the bottom wall's face, so its far
+    jamb is the face of a crossing wall, not a facing wall end."""
+    bottom_face = 300.0 - T
+    walls = shell() + partition(door=(150.0, bottom_face))
+    hinge, closed = (250.0, 150.0), (250.0, bottom_face)
+    radius = bottom_face - 150.0
+    opened = (250.0 + radius, 150.0)
+    swing = cubic_quarter(hinge, closed, opened)
+    leaf_seg = seg("leaf", hinge[0], hinge[1], opened[0], opened[1], width=0.5)
+    return walls, swing, leaf_seg
+
+
+def test_swing_closes_a_t_junction_doorway_into_two_rooms():
+    walls, swing, leaf_seg = _t_junction_doorway()
+    ink, part, without = build(walls)
+    assert len([r for r in without.regions if r.area_pt2 > 1000]) == 1          # the gap is not two facing ends: open
+    closures = door_swing_closures([swing], walls + [leaf_seg]).closures
+    assert len(closures) == 1
+    from pb_structural_room_region_shadow import derive_structural_room_regions
+    with_swing = derive_structural_room_regions(walls, ink, part, door_swings=closures)
+    big = [r for r in with_swing.regions if r.area_pt2 > 1000]
+    assert len(big) == 2
+    assert with_swing.door_swing_closure_ids == (closures[0].closure_id,)
+    assert all(closures[0].closure_id in r.closure_chord_ids for r in big)
+    assert not with_swing.room_authority_granted and not with_swing.scale_authority_granted
+
+
+def test_no_swing_input_leaves_regions_unchanged():
+    walls, _, _ = _t_junction_doorway()
+    ink, part, before = build(walls)
+    from pb_structural_room_region_shadow import derive_structural_room_regions
+    assert derive_structural_room_regions(walls, ink, part, door_swings=()) == before
+
+
+def test_runtime_stage_reports_swing_closures():
+    walls, swing, leaf_seg = _t_junction_doorway()
+    closures = door_swing_closures([swing], walls + [leaf_seg]).closures
+    poly = ((100.0, 100.0), (400.0, 100.0), (400.0, 300.0), (100.0, 300.0))
+    plain = run_fabricated_wall_box_closure_stage(exterior_polygon_pdf_pts=poly, wall_network_segments=walls)
+    closed = run_fabricated_wall_box_closure_stage(exterior_polygon_pdf_pts=poly, wall_network_segments=walls, door_swings=closures)
+    assert plain.door_swing_closure_count == 0
+    assert closed.door_swing_closure_count == 1
+    assert closed.room_region_count > plain.room_region_count
+    assert closed.to_dict()["door_swing_closure_count"] == 1
+    assert not closed.measurement_authorized and not closed.commercial_publishable
+
+
+def test_visible_stroke_segments_skip_fill_only_paths():
+    import fitz
+    a, b = fitz.Point(0, 0), fitz.Point(5, 0)
+    rows = [{"color": None, "fill": (1, 1, 1), "items": [("l", a, b)]},
+            {"color": BLACK, "width": 0.5, "items": [("l", a, b)]}]
+    out = _visible_stroke_segments(rows)
+    assert len(out) == 1 and out[0]["stroke"] == BLACK
+
+
+# -- typed gaps that only link two doors' hinge jambs ----------------------------------------------------------------------
+
+def _swing(cid, hinge, closed):
+    from pb_source_door_swing_closure import DoorSwingClosure
+    return DoorSwingClosure(cid, hinge, closed, (hinge[0] + 1.0, hinge[1]), 50.0, 90.0, 0, ("leaf",))
+
+
+def _gap(a, b):
+    from pb_structural_wall_ink_shadow import OpeningGapCandidate
+    return OpeningGapCandidate(a, b, math.dist(a, b), 2.4, "pa", "pb")
+
+
+def test_a_gap_across_two_facing_doors_hinges_is_a_jamb_link():
+    from pb_structural_room_region_shadow import _links_two_door_hinges
+    left = _swing("L", (100.0, 200.0), (100.0, 150.0))         # door in a vertical wall, closed leaf runs up
+    right = _swing("R", (200.0, 200.0), (200.0, 150.0))        # facing door in the opposite wall
+    assert _links_two_door_hinges(_gap((100.5, 200.0), (199.5, 200.0)), (left, right))
+
+
+@pytest.mark.parametrize("case", ["along_leaf", "one_hinge", "same_door", "no_swings", "far_end"])
+def test_genuine_openings_are_not_jamb_links(case):
+    from pb_structural_room_region_shadow import _links_two_door_hinges
+    left = _swing("L", (100.0, 200.0), (100.0, 150.0))
+    right = _swing("R", (200.0, 200.0), (200.0, 150.0))
+    if case == "along_leaf":                                   # the doorway itself: collinear with the closed leaf
+        assert not _links_two_door_hinges(_gap((100.0, 200.0), (100.0, 150.0)), (left, right))
+    elif case == "one_hinge":                                  # only one end at a hinge
+        assert not _links_two_door_hinges(_gap((100.0, 200.0), (180.0, 200.0)), (left, right))
+    elif case == "same_door":                                  # both ends near one door's hinge
+        assert not _links_two_door_hinges(_gap((100.0, 200.0), (101.0, 200.0)), (left,))
+    elif case == "no_swings":
+        assert not _links_two_door_hinges(_gap((100.0, 200.0), (200.0, 200.0)), ())
+    else:
+        assert not _links_two_door_hinges(_gap((100.0, 200.0), (200.0, 210.0)), (left, right))
+
+
+def test_jamb_link_chords_are_reported_and_not_used():
+    walls, swing, leaf_seg = _t_junction_doorway()
+    ink, part, base = build(walls)
+    from pb_structural_room_region_shadow import derive_structural_room_regions
+    report = derive_structural_room_regions(walls, ink, part, door_swings=())
+    assert report.suppressed_jamb_link_chord_ids == ()
+    assert report == base
