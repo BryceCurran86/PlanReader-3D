@@ -106,12 +106,16 @@ export function nearWall({ offset, distance, length }: ReturnType<typeof project
     distance <= HOST_TOLERANCE_M;
 }
 
+export function wallHeightAt(wall:WallAdditionSketch,offset:number){
+ const len=planLength(wall.start,wall.end);
+ return wall.heightM+((wall.endHeightM??wall.heightM)-wall.heightM)*Math.max(0,Math.min(1,offset/Math.max(len,1e-9)));
+}
 export function openingFits(wall: WallAdditionSketch, opening: WallAdditionOpening): boolean {
   const { offsetM, widthM, heightM, sillHeightM } = opening;
   return [offsetM, widthM, heightM, sillHeightM].every(Number.isFinite) &&
     offsetM >= 0 && widthM > 0 && heightM > 0 && sillHeightM >= 0 &&
     offsetM + widthM <= planLength(wall.start, wall.end) + EPSILON &&
-    sillHeightM + heightM <= wall.heightM + EPSILON;
+    sillHeightM + heightM <= Math.min(wallHeightAt(wall,offsetM),wallHeightAt(wall,offsetM+widthM)) + EPSILON;
 }
 
 export function aimOpening(
@@ -303,7 +307,7 @@ export function draftShape<T extends CeilingDraft>(
 }
 
 export function validEditedWall(wall: PlacedWall) {
-  return validWallLength(planLength(wall.start, wall.end)) && validHeight(wall.heightM) &&
+  return validWallLength(planLength(wall.start, wall.end)) && validHeight(wall.heightM) && validHeight(wall.endHeightM??wall.heightM) &&
     wall.openings.every(opening => openingFits(wall, opening)) && validLocalDoorMechanisms(wall);
 }
 
@@ -520,8 +524,8 @@ export function updateBuild(
     const mid=millimetrePoint([w.start[0]+(w.end[0]-w.start[0])*offset/length,w.start[1]+(w.end[1]-w.start[1])*offset/length]);
     if(!mid)return state;
     const actual=planLength(w.start,mid);
-    const first={...w,end:mid,openings:w.openings.filter(o=>o.offsetM<offset)};
-    const second={...w,proposalId:action.newId,start:mid,openings:w.openings.filter(o=>o.offsetM>=offset).map(o=>({...o,offsetM:o.offsetM-actual}))};
+    const first={...w,end:mid,...(w.endHeightM!==undefined?{endHeightM:wallHeightAt(w,actual)}:{}),openings:w.openings.filter(o=>o.offsetM<offset)};
+    const second={...w,proposalId:action.newId,start:mid,...(w.endHeightM!==undefined?{heightM:wallHeightAt(w,actual)}:{}),openings:w.openings.filter(o=>o.offsetM>=offset).map(o=>({...o,offsetM:o.offsetM-actual}))};
     if(!validEditedWall(first)||!validEditedWall(second))return state;
     return checkpoint(state,{walls:state.walls.flatMap(x=>x===w?[first,second]:[x]),ceilings:state.ceilings});
   }
