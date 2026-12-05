@@ -1,6 +1,7 @@
 import test from "node:test";
+import {Scene,Raycaster,Vector3} from "three";
 import assert from "node:assert/strict";
-import {fenceLayout,moveFenceVertex,DEFAULT_FENCE,sitePerimeter} from "../src/siteFence.ts";
+import {fenceLayout,moveFenceVertex,DEFAULT_FENCE,sitePerimeter,editGateAt,createSiteFence} from "../src/siteFence.ts";
 import {readAutoFence,DEFAULT_AUTO_FENCE} from "../src/siteFenceFallback.ts";
 import {inspectionTop,inspectionBounds,verticalFlightStep,descentFloorLift} from "../src/vrStationaryNavigation.ts";
 import {evaluateAssemblyStudy,newAssemblyStudy} from "../src/vrAssemblyStudy.ts";
@@ -34,4 +35,26 @@ test("roof ridge controls flight clearance and site bounds expand safely",()=>{
  assert.equal(descentFloorLift(6,7.6,top,true),4.7);
  assert.equal(verticalFlightStep(-1,4.7,top,2,.05,4.7),0);
  assert.deepEqual(inspectionBounds(bounds,{minX:-8,maxX:20,minZ:-5,maxZ:12}),{minX:-9,maxX:21,minZ:-6,maxZ:13});
+});
+
+test("aimed gate placement moves across edges, rejects corners and overlapping gates",()=>{
+ const empty={...DEFAULT_FENCE};
+ const a=editGateAt(bounds,empty,0,[5,0],3);assert.ok(a);
+ assert.equal(a.gates[0].center,.5);
+ assert.equal(editGateAt(bounds,a,0,[5.5,0],1),null);
+ assert.equal(editGateAt(bounds,a,0,[.1,0],1),null);
+ const b=editGateAt(bounds,a,1,[10,4],3,0);assert.ok(b);
+ assert.equal(b.gates[0].edge,1);assert.equal(a.gates[0].edge,0);
+ assert.equal(fenceLayout(bounds,b).fenceM,33);
+});
+test("rendered gate and panel expose the correct geometry identity to controller picking",()=>{
+ const scene=new Scene(),view=createSiteFence(scene);
+ try{
+  view.update(bounds,fence,true);
+  const ray=new Raycaster(new Vector3(5,.8,-2),new Vector3(0,0,1));
+  const gate=view.pick(ray);assert.equal(gate.edge,0);assert.equal(gate.gateIndex,0);
+  ray.set(new Vector3(1,.8,-2),new Vector3(0,0,1));
+  const panel=view.pick(ray);assert.equal(panel.edge,0);assert.equal(panel.gateIndex,undefined);
+  view.update(bounds,fence,false);assert.equal(view.pick(ray),null);
+ }finally{view.dispose();}
 });
