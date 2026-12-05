@@ -1,3 +1,4 @@
+import {validFloorFinishRegions} from "./floorFinishRegions.ts";
 import {ceilingProfileOffset,validCeilingFeatures} from "./ceilingFeatures.ts";
 import type {CeilingFeature,CeilingProfile} from "./ceilingFeatures.ts";
 import {validLocalDoorMechanisms} from "./localDoorMotion.ts";
@@ -35,7 +36,7 @@ export type CeilingDraft = {
   proposalId: string; scopeKey: string; levelId: string;
   start: PlanPoint; end: PlanPoint; heightM: number; polygon?:PlanPoint[]; features?:CeilingFeature[]; profile?:CeilingProfile;
 };
-type DraftGeometry = { walls: PlacedWall[]; ceilings: CeilingDraft[]; designStoreys?:import("./designStoreys.ts").DesignStorey[] };
+type DraftGeometry = { floorFinishRegions?:import("./floorFinishRegions.ts").FloorFinishRegion[]; walls: PlacedWall[]; ceilings: CeilingDraft[]; designStoreys?:import("./designStoreys.ts").DesignStorey[] };
 type StartPoint = { levelId: string; point: PlanPoint };
 export type BuildState = DraftGeometry & {
   tool: BuildTool | null;
@@ -49,6 +50,8 @@ export type BuildHit =
   | { kind: "wall" | "ceiling" | "ceiling-polygon"; levelId: string; point: PlanPoint; precisionSource?:boolean }
   | { kind: "opening"; levelId: string; proposalId: string; point: PlanPoint };
 export type BuildAction =
+  | {kind:"floor-finish-region";region:import("./floorFinishRegions.ts").FloorFinishRegion}
+  | {kind:"remove-floor-finish-region";id:string}
   | { kind: "tool"; tool: BuildTool }
   | { kind: "done" | "undo" | "redo" }
   | { kind: "place"; hit: BuildHit; id: string }
@@ -381,9 +384,9 @@ function sameShape(a: CeilingDraft, b: CeilingDraft) {
 }
 
 function checkpoint(state: BuildState, geometry: DraftGeometry): BuildState {
-  if(geometry.ceilings.some(c=>!validCeilingFeatures(c)))return state;
+  if(geometry.ceilings.some(c=>!validCeilingFeatures(c))||!validFloorFinishRegions(geometry.floorFinishRegions??state.floorFinishRegions??[],geometry.walls))return state;
   return { ...state, ...geometry, start: null,
-    history: [...state.history, { walls: state.walls, ceilings: state.ceilings, designStoreys:state.designStoreys??[] }].slice(-50), future: [] };
+    history: [...state.history, { walls: state.walls, ceilings: state.ceilings, designStoreys:state.designStoreys??[],floorFinishRegions:state.floorFinishRegions??[] }].slice(-50), future: [] };
 }
 
 /** Follow a directly translated axis-aligned wall edge only for same-scope
@@ -517,14 +520,24 @@ export function updateBuild(
     if(state.tool==="ceiling-polygon"&&state.ceilingPoints?.points.length)return {...state,ceilingPoints:{...state.ceilingPoints,points:state.ceilingPoints.points.slice(0,-1)}};
     if (activeStart(state, levelId)) return { ...state, start: null };
     const previous = state.history.at(-1);
-    const current = { walls: state.walls, ceilings: state.ceilings, designStoreys:state.designStoreys??[] };
-    return previous ? { ...state, ...previous, designStoreys:previous.designStoreys??[], history: state.history.slice(0, -1),
+    const current = { walls: state.walls, ceilings: state.ceilings, designStoreys:state.designStoreys??[],floorFinishRegions:state.floorFinishRegions??[] };
+    return previous ? { ...state, ...previous, designStoreys:previous.designStoreys??[],floorFinishRegions:previous.floorFinishRegions??[], history: state.history.slice(0, -1),
       future: [...(state.future ?? []), current].slice(-50) } : state;
   }
   if (action.kind === "redo") {
     const next = state.future?.at(-1);
     if (!next) return state;
-    return { ...checkpoint(state, next), future: state.future!.slice(0, -1) };
+    return { ...checkpoint(state, {...next,floorFinishRegions:next.floorFinishRegions??[]}), future: state.future!.slice(0, -1) };
+  }
+  if(action.kind==="floor-finish-region"){
+    const r=action.region;if(!levelId||r.levelId!==levelId||r.scopeKey!==scopeKey)return state;
+    const regions=[...(state.floorFinishRegions??[]).filter(p=>p.id!==r.id),r];
+    if(!validFloorFinishRegions(regions,state.walls,scopeKey))return state;
+    return checkpoint(state,{walls:state.walls,ceilings:state.ceilings,floorFinishRegions:regions});
+  }
+  if(action.kind==="remove-floor-finish-region"){
+    const regions=state.floorFinishRegions??[],next=regions.filter(r=>!(r.id===action.id&&r.scopeKey===scopeKey&&r.levelId===levelId));
+    return next.length===regions.length?state:checkpoint(state,{walls:state.walls,ceilings:state.ceilings,floorFinishRegions:next});
   }
   if(action.kind==="split-local-wall"){
     const w=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
