@@ -92,7 +92,7 @@ from pb_source_observation_authority import (
     _record_payload,
     committed_record_is_trusted,
 )
-from pb_vector_geometry_v130 import extract_native_page, native_word_primitive_ref
+from pb_vector_geometry_v130 import extract_native_page, native_word_primitive_ref, _extract_native_page_and_drawings
 
 
 SOURCE_VISIBILITY_SCHEMA_VERSION = "1.3.0"
@@ -1572,8 +1572,8 @@ class SourceVisibilityProducer:
             try:
                 with fitz.open(stream=source_bytes, filetype='pdf') as pdf:
                     page = pdf[int(page_id) - 1]
-                    drawings = page.get_drawings()
-                    segments = extract_native_page(page)['segments']
+                    native, drawings = _extract_native_page_and_drawings(page)
+                    segments = native['segments']
                     paint = {}
                     for segment in segments:
                         drawing = drawings[segment['path_index']]
@@ -1684,9 +1684,9 @@ class SourceVisibilityProducer:
             try:
                 with fitz.open(stream=source_bytes, filetype='pdf') as pdf:
                     page = pdf[int(page_id) - 1]
-                    drawings = page.get_drawings()
+                    native, drawings = _extract_native_page_and_drawings(page)
                     page_facts = {}
-                    for segment in extract_native_page(page)['segments']:
+                    for segment in native['segments']:
                         drawing = drawings[segment['path_index']]
                         color = drawing.get('color')
                         fill = drawing.get('fill')
