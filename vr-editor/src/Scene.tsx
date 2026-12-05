@@ -2691,7 +2691,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       try {
         const existing=renderer.xr.getSession();
         if(existing){await existing.end();return;}
-        renderer.xr.setFramebufferScaleFactor(xrFramebufferScale(visualSettings.current.quality));
+        renderer.xr.setFramebufferScaleFactor(xrFramebufferScale("performance"));
         session=await xr.requestSession("immersive-vr",{optionalFeatures:["local-floor","bounded-floor"]});
         if(vrClosed){await session.end();return;}
         requestedSession=session;
@@ -2699,6 +2699,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         // Local reference space is guaranteed by immersive VR; floor tracking is optional.
         renderer.xr.setReferenceSpaceType(session.enabledFeatures?.includes("local-floor")?"local-floor":"local");
         await renderer.xr.setSession(session);
+        if(renderer.xr.getFoveation()!==undefined)renderer.xr.setFoveation(1);
         if(vrClosed)await session.end().catch(()=>{});
         else if(!renderer.xr.isPresenting)throw new Error("Headset compositor did not start");
       } catch(error) {
@@ -2761,7 +2762,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let appliedMovementKey:readonly unknown[]=[];
     let planExtra:WallVisual[]=[];let planExtraBatch:WallVisual[]|undefined;let planExtraSingle:WallVisual|null|undefined;
     let frameStart=0,previousFrame=0,frameCount=0,worstFrame=0,slowWindows=0,fastWindows=0;
-    let adaptiveCap=2,qualityPreference:RenderQuality|null=null;
+    let adaptiveCap=0,qualityPreference:RenderQuality|null=null;
     let sourceAppearanceKey: readonly unknown[] = [];
     let surfaceVisibilityKey: readonly unknown[] = [];
     const desktopGovernor=new DesktopRenderGovernor(),desktopDemand=new DesktopFrameDemand();
@@ -2780,9 +2781,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       stationaryNavigation(now);
       const { mood: activeMood, quality: requestedQuality, detail: activeDetail,
         inspection: activeInspection } = visualSettings.current;
-      if(!presenting||qualityPreference!==requestedQuality){adaptiveCap=xrQualityLimit(requestedQuality);qualityPreference=requestedQuality;slowWindows=fastWindows=0;frameStart=previousFrame=frameCount=worstFrame=0;}
+      if(!presenting||qualityPreference!==requestedQuality){adaptiveCap=presenting?0:xrQualityLimit(requestedQuality);qualityPreference=requestedQuality;slowWindows=fastWindows=0;frameStart=previousFrame=frameCount=worstFrame=0;}
       // During an active desktop grab, defer resolution/shadow changes until release.
-      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:adaptiveRenderQuality(requestedQuality,presenting?adaptiveCap:desktopGovernor.cap);
+      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:adaptiveRenderQuality(requestedQuality,presenting?(modelDragActive()?0:adaptiveCap):desktopGovernor.cap);
       // Fallback xr-standard grips when SteamVR omits native squeeze events.
       // Native grip events always take precedence. Neither path changes source.
       const { buildState, buildLevel } = build.current;
