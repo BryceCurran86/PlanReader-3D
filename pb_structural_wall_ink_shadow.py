@@ -66,6 +66,7 @@ CONTACT_SLACK_PT = 0.6              # strokes touch when closer than half their 
 NETWORK_MIN_MAJOR_FRACTION = 0.15   # building-scale network: major bbox side vs the page's shorter side
 NETWORK_MIN_MINOR_FRACTION = 0.10   # ... and it must be areal, not a single string (a title-block strip is not)
 GLYPH_MAX_EXTENT_FRACTION = 0.02    # one glyph path is at most this fraction of the page's shorter side
+GLYPH_MAX_SIZE_RATIO = 3.0              # a run member this many times the run's median glyph size is not a letter
 FACE_BUNDLE_MAX_SPACING_FRACTION = 0.25  # parallel one-line paths packed this close (vs their length) are wall faces
 GLYPH_MIN_RUN = 3                   # a text line has at least this many glyph-sized paths on a baseline
 GLYPH_BASELINE_TOL_FRACTION = 0.2   # baseline alignment tolerance relative to glyph height
@@ -487,7 +488,13 @@ def classify_structural_wall_ink(
                 # Faces of a short wall stub or jamb drawn line by line are withdrawn from the run; the rest stays lettering
                 # only while it is still a run on its own.
                 faces = _face_lines([small[a][0] for a in members])
-                members = [a for a in members if small[a][0] not in faces]
+                # Lettering is drawn at one size: a member far larger than the run's median glyph (a short wall strip
+                # caught between tiny jamb pieces) is not one of its letters.
+                extents = sorted(max(small[a][3] - small[a][1], small[a][4] - small[a][2]) for a in members)
+                median = extents[len(extents) // 2]
+                oversized = {small[a][0] for a in members
+                             if median > 0.0 and max(small[a][3] - small[a][1], small[a][4] - small[a][2]) > GLYPH_MAX_SIZE_RATIO * median}
+                members = [a for a in members if small[a][0] not in faces and small[a][0] not in oversized]
             if len(members) >= GLYPH_MIN_RUN:
                 run_groups.append(sorted(members))
                 for a in members:

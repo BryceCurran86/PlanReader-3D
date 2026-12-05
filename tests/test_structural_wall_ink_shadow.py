@@ -776,3 +776,18 @@ def test_long_crossing_lines_break_a_face_bundle():
     lines.append(seg("bar", 497.0, 516.0, 508.0, 516.0, width=0.96, path="bar"))
     got = labels(run(building() + lines))
     assert all(got[s["id"]] == NOT_WALL_INK for s in lines[:3])
+
+
+def test_a_wall_strip_caught_between_tiny_jamb_pieces_is_not_a_letter():
+    # three tiny jamb pieces on one baseline with a short filled wall strip among them
+    jambs = list(itertools.chain.from_iterable(_box(f"j{i}", 196.0 + 6.0 * i, 104.6, 197.2 + 6.0 * i, 106.6) for i in range(3)))
+    wall = strip("stripw", 201.0, 98.6, 203.0, 106.6, width=0.96)    # 8 pt, same baseline as the 2 pt jamb pieces
+    report = run(building() + jambs + wall)
+    why = reasons(report)
+    assert all(REASON_OUTLINED_GLYPH_RUN not in why[s["id"]] and ink.REASON_GLYPH_RUN_ATTACHED not in why[s["id"]] for s in wall)
+
+
+def test_uniform_size_lettering_is_still_one_run():
+    word = list(itertools.chain.from_iterable(_letter(f"U{i}", 500 + 7 * i, 520, h=8.0 + (i % 2)) for i in range(5)))
+    got = labels(run(building() + word))
+    assert all(got[s["id"]] == NOT_WALL_INK for s in word)
