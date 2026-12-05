@@ -1,3 +1,6 @@
+import {resolveSiteFence,DEFAULT_AUTO_FENCE} from "./siteFenceFallback.ts";
+import {footprintBounds} from "./footprintResize.ts";
+import {starterBounds} from "./starterHouse.ts";
 import type {SceneManifest} from "./types.ts";
 import type {BuildState} from "./buildPlacement.ts";
 import {sourceWallDimensions} from "./sourceDimensions.ts";
@@ -75,7 +78,7 @@ export function restoreAlternative(scene:SceneManifest,alternative:DesignAlterna
 /** Price the captured geometry and its own explicit service endpoints, not the live design. */
 export function pricedAlternativeGeometry(scene:SceneManifest,alternative:DesignAlternative,buildLevel:string|null,level:string,demo=false){
  const draft=restoreAlternative(scene,alternative);
- const geometry=pricedDesignGeometry(draft.build,scopeKey(scene),buildLevel,level,draft.slabs,draft.shell);
+ const geometry={...pricedDesignGeometry(draft.build,scopeKey(scene),buildLevel,level,draft.slabs,draft.shell),siteFence:resolveSiteFence({stored:draft.site?.bounds??null,planBoundaryAvailable:scene.siteBoundary!==undefined,fence:draft.site?.fence??null,footprint:scene.scope.workspaceId==="starter-house-local"?starterBounds(draft.build.walls):footprintBounds(scene,demo),slabs:draft.slabs,auto:draft.site?.autoFence??DEFAULT_AUTO_FENCE})};
  if(!draft.services.length)return geometry;
  const placements=currentItemPlacements(draft.itemDraft.items,scene,draft.build.walls,demo,draft.build.ceilings);
  return {...geometry,serviceLengths:serviceRouteStudy(placements,draft.services,fixtureServiceObstacles(placements)).lengths};
