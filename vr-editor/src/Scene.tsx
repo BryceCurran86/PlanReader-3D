@@ -1344,7 +1344,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();
         const pattern=item.visual.pattern,repeat=item.visual.repeatM??[.5,.5];physicalUV(g,repeat[0],repeat[1]);
         const material=new THREE.MeshStandardMaterial({color:item.visual.color,roughness:item.visual.roughness,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
-        const maps=details.get(pattern==="plank"?"wood":pattern==="woven"?"fabric":pattern==="tile"?"tile":"concrete");
+        const maps=details.get(pattern==="plank"?"timber":pattern==="woven"?"fabric":pattern==="tile"?"tile":"concrete");
         material.map=maps.map;material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;
         const mesh=new THREE.Mesh(g,material);mesh.position.y=y+.008;mesh.receiveShadow=true;mesh.userData.surfaceKind="floor";mesh.userData.floorFinishRegion=r.id;mesh.name="Floor finish "+item.label;parent.add(mesh);
       }
