@@ -29,8 +29,12 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
     """
     if type(source) is not SourceVisibilityProducer:
         raise TypeError("original source producer required")
-    from pb_cross_view_ceiling_finish_authority import _source_bytes
-    from pb_cross_view_floor_finish_authority import _definition_is_floor_finish
+    from pb_cross_view_ceiling_finish_authority import (
+        _source_bytes, _rcp_viewports, _definition_is_ceiling_finish,
+    )
+    from pb_cross_view_floor_finish_authority import (
+        _definition_is_floor_finish, _floor_finish_viewports,
+    )
     import fitz
 
     meta = parent.metadata
@@ -53,6 +57,12 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
     family = "floor_finish_area" if role == "floor" else "ceiling_lining"
     if not isinstance(page_id, str) or not page_id.isdecimal() or int(page_id)<1:
         raise ValueError("invalid source page")
+    viewports = (_rcp_viewports if role == "ceiling" else _floor_finish_viewports)(
+        source, revision_id=revision)
+    viewport_bbox = viewports.get((page_id, viewport))
+    shape = Polygon(parent_ring, holes=interior_holes)
+    if viewport_bbox is None or not shape.is_valid or not box(*viewport_bbox).covers(shape):
+        raise ValueError("parent outside authenticated finish viewport")
     with fitz.open(stream=payload,filetype="pdf") as doc:
         page = doc[int(page_id)-1]
         # Verify every section label against the actual native word boxes.
@@ -94,9 +104,8 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
                 or definition.record_id != occurrence.definition_record_id
                 or definition.semantic_finish != occurrence.semantic_finish):
             continue
-        # Ceiling material role needs its own independently proven RCP gate.
-        # Until connected, never infer ceiling role from generic finish text.
-        if role != "floor" or not _definition_is_floor_finish(definition):
+        role_gate = _definition_is_ceiling_finish if role == "ceiling" else _definition_is_floor_finish
+        if not role_gate(definition):
             continue
         out.append(SectionFinishBinding(
             metric=SectionMetric(section.source_section_id,
