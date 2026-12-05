@@ -188,3 +188,23 @@ test("XR surface selection consumes press before a drag can be armed",()=>{
  assert.ok(route.indexOf("if(gesture.handleY===undefined)")<route.indexOf("xrGestures[index] = gesture"));
  assert.match(route,/if\(stacked&&"previous" in stacked\)\{menuConsumed\[index\]=true;interaction\.current\.onStackedEdit/);
 });
+
+test("selected wall stretch grip wins at a shared junction before body picking",()=>{
+ const connected={...w,proposalId:"next",start:[4,0],end:[4,3]};
+ const shape={kind:"wall",object:w};
+ const g=pickDraftEditHandle(shape,ray(4,.18),true,true,"all",.24);
+ assert.equal(g?.previous,w);assert.equal(g?.mode,"stretch");assert.equal(g?.stretchStart,false);
+ const state={...EMPTY_BUILD,walls:[w,connected]};
+ const preview=draftGesturePreview(g,STARTING_SIZES,ray(5,.18),state,undefined,{magnetic:true,magneticDistanceM:.22},true);
+ assert.ok(preview?.action);
+ const next=updateBuild(state,preview.action,"scope","ground",STARTING_SIZES);
+ assert.notEqual(next,state);assert.deepEqual(next.walls[1].start,next.walls[0].end);
+});
+test("XR left trigger opens options and selected diamonds own the press before other geometry",()=>{
+ const scene=readFileSync(new URL("../src/Scene.tsx",import.meta.url),"utf8");
+ const route=scene.slice(scene.indexOf("function beginXrGesture("),scene.indexOf("const selectStart0"));
+ assert.match(route,/if\(handedness==="left"\)\{\s*toggleTools\(\);menuConsumed\[index\]=true;return;/);
+ assert.ok(route.indexOf("const selectedGrip=selectedDraftGrip()")<route.indexOf("const stacked=stackedGesture()"));
+ assert.ok(route.indexOf("xrGestures[index]=selectedGrip;return;")<route.indexOf("pickObject()"));
+ assert.match(route,/gesture\.handleY===undefined&&alreadySelected[\s\S]*?selectEnd\(index\);toggleTools\(\);menuConsumed\[index\]=true;return;/);
+});
