@@ -1,3 +1,4 @@
+import {finishVertices} from "./floorFinishRegions";
 import {localDesignElevations} from "./designStoreys";
 import {localBuildingShell} from "./connectedDraftShell";
 import {installSkylights} from "./skylightGeometry";
@@ -1333,15 +1334,30 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let shellVisibilityInputs:readonly unknown[]=[];
     let regions:ReturnType<typeof subdivideFloorRegions>=[];
     let regionWalls:typeof build.current.buildState.walls|null=null,regionCeilings:typeof build.current.buildState.ceilings|null=null;
+    function floorFinishMeshes(surface:{kind:string;vertices:[number,number,number][]},levelId:string,parent:THREE.Group,y=0){
+      if(surface.kind!=="floor")return;
+      const top=surface.vertices.flatMap((_,i)=>i%3===0&&surface.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?surface.vertices.slice(i,i+3):[]);
+      for(const r of build.current.buildState.floorFinishRegions??[]){
+        if(r.levelId!==levelId||r.scopeKey!==sceneScope)continue;
+        const item=getCatalogueItem(r.itemId);if(!item||item.visual.kind!=="surface")continue;
+        const vertices=finishVertices(top,r);if(!vertices.length)continue;
+        const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();
+        const pattern=item.visual.pattern,repeat=item.visual.repeatM??[.5,.5];physicalUV(g,repeat[0],repeat[1]);
+        const material=new THREE.MeshStandardMaterial({color:item.visual.color,roughness:item.visual.roughness,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
+        const maps=details.get(pattern==="plank"?"wood":pattern==="woven"?"fabric":pattern==="tile"?"tile":"concrete");
+        material.map=maps.map;material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;
+        const mesh=new THREE.Mesh(g,material);mesh.position.y=y+.008;mesh.receiveShadow=true;mesh.userData.surfaceKind="floor";mesh.userData.floorFinishRegion=r.id;mesh.name="Floor finish "+item.label;parent.add(mesh);
+      }
+    }
     function refreshShell(){
       const next=construction.current.shell;
       const {walls,ceilings}=build.current.buildState;
       if(regionWalls!==walls||regionCeilings!==ceilings){regions=subdivideFloorRegions(ceilings,walls);regionWalls=walls;regionCeilings=ceilings;}
       const roofOptions=construction.current.shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;
-      const inputs=[next,roofOptions,regions];
+      const inputs=[next,roofOptions,regions,build.current.buildState.floorFinishRegions];
       const changed=inputs.some((v,i)=>v!==shellInputs[i]);
       if(changed)shellInputs=inputs;
-      const key=changed?JSON.stringify([next,roofOptions,regions.map(c=>[c.proposalId,c.levelId,c.start,c.end,c.polygon])]):shellGeometryKey;
+      const key=changed?JSON.stringify([next,roofOptions,regions.map(c=>[c.proposalId,c.levelId,c.start,c.end,c.polygon]),build.current.buildState.floorFinishRegions]):shellGeometryKey;
       if(key!==shellGeometryKey){
         shellGeometryKey=key;currentShell=next;shellVisibilityInputs=[];
         itemView.clear();shellFloorHosts=[];gardenBounds=null;
@@ -1372,6 +1388,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind=surface.kind;mesh.receiveShadow=true;mesh.castShadow=surface.kind!=="floor";shellGroup.add(mesh);
           if(next&&surface.kind==="ceiling")registerShellComponent(mesh,next.levelId+":ceiling","Ceiling","ceiling");
           if(surface.kind==="floor"&&next){const vertices=surface.vertices.flatMap((_,i)=>i%3===0&&surface.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?surface.vertices.slice(i,i+3):[]);if(vertices.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();const host=new THREE.Mesh(g,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));host.userData.surfaceKind="floor";shellGroup.add(host);shellFloorHosts.push({id:localFloorHostId(next.levelId),target:"floor",mesh:host});for(const c of regions.filter(c=>c.levelId===next.levelId)){const room=roomFloorVertices(vertices,c);if(!room.length)continue;const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(room.flat(),3));geometry.computeVertexNormals();const region=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));region.userData.surfaceKind="floor";shellGroup.add(region);shellFloorHosts.push({id:roomFloorHostId(c.proposalId),target:"floor",mesh:region});}}}
+          if(next)floorFinishMeshes(surface,next.levelId,shellGroup);
           if(surface.kind==="ceiling"&&!next?.skylights){const lining=makeShellCeilingLining(surface.vertices);if(lining)shellGroup.add(lining); }
         }
         if(next){
@@ -1428,7 +1445,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const state=build.current.buildState,all=interaction.current.level==="all"&&!!state.designStoreys?.length;
       const sources=[...new Set(manifest.objects.map(o=>o.levelId).filter((v):v is string=>!!v))];
       const elevations=localDesignElevations(sources,state),settings=construction.current.shellSettings;
-      const key=all?JSON.stringify([state.walls,state.ceilings,state.designStoreys,settings]):"";
+      const key=all?JSON.stringify([state.walls,state.ceilings,state.designStoreys,settings,state.floorFinishRegions]):"";
       if(key===stackedShellKey)return;stackedShellKey=key;stackedRoofTop=0;
       for(const o of [...stackedShells.children]){stackedShells.remove(o);if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}}
       if(!all)return;
@@ -1439,7 +1456,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if(s.kind==="ceiling")continue;
           const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(s.vertices.flat(),3));g.computeVertexNormals();
           const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:s.kind==="roof"?0x55585b:0xb7b0a3,roughness:.85,side:THREE.DoubleSide}));
-          m.position.y=y;m.userData.surfaceKind=s.kind;m.castShadow=true;m.receiveShadow=true;stackedShells.add(m);
+          m.position.y=y;m.userData.surfaceKind=s.kind;m.castShadow=true;m.receiveShadow=true;stackedShells.add(m);floorFinishMeshes(s,id,stackedShells,y);
           stackedRoofTop=Math.max(stackedRoofTop,...s.vertices.map(v=>v[1]+y));
         }
       }
