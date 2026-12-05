@@ -519,7 +519,7 @@ def _same_view_payload(finish_mark_baselines: tuple[float, ...]) -> bytes:
         pytest.param((105.0,), "same-vp-1", EvidenceResolutionStatus.ABSTAINED,
                      None, id="mark-crosses-finished-face"),
         pytest.param((165.0, 193.0), "same-vp-1", EvidenceResolutionStatus.CORROBORATED,
-                     "dimension_box", id="two-identical-marks-one-floor"),
+                     "finished_floor_polygon", id="two-identical-marks-one-floor"),
         pytest.param((165.0,), "other-vp-1", EvidenceResolutionStatus.ABSTAINED,
                      None, id="foreign-viewport"),
     ],
