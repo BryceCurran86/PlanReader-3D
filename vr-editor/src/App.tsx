@@ -416,7 +416,7 @@ export function App() {
   function setFallbackFence(next:AutoFenceSettings){editSite(siteBounds,fence,next);}
   const scopedResize = resize?.scene === manifest ? resize : null;
   const projection = scopedResize?.projection ?? null;
-  const studyGeometry=useMemo(()=>projection?{walls:buildState.walls.map(w=>projectWall(w,projection)),ceilings:buildState.ceilings.map(w=>projectCeiling(w,projection))}:{walls:buildState.walls,ceilings:buildState.ceilings},[projection,buildState.walls,buildState.ceilings]);
+  const studyGeometry=useMemo(()=>projection?{walls:buildState.walls.map(w=>projectWall(w,projection)),ceilings:buildState.ceilings.map(w=>projectCeiling(w,projection))}:{walls:buildState.walls,ceilings:buildState.ceilings,floorFinishRegions:buildState.floorFinishRegions},[projection,buildState.walls,buildState.ceilings,buildState.floorFinishRegions]);
   const shellHistory:ShellHistory=shellStore&&shellStore.scene===manifest?shellStore:{settings:DEFAULT_SHELL};
   const shellSettings=shellHistory.settings;
   const hasHostedFloorItems=!!catalogue?.draft.items.some(p=>p.hostId.startsWith("draft-floor:"));
