@@ -463,6 +463,7 @@ class RapidOCRBackend(RasterOCRBackend):
     """
 
     _engine_cache: Any = None
+    _engine_init_lock = threading.Lock()
     _lines_cache: OrderedDict[tuple[int, str, tuple[int, ...], float, bool], tuple[OCRLine, ...]] = OrderedDict()
     _lines_cache_lock = threading.Lock()
     _LINES_CACHE_MAX_ENTRIES = 512
@@ -503,16 +504,15 @@ class RapidOCRBackend(RasterOCRBackend):
 
     @classmethod
     def _get_engine(cls) -> Any:
-        if cls._engine_cache is None:
-            ctor = cls._load_rapidocr().RapidOCR
-            # Bound ONNX Runtime thread pools to avoid multi-core spin-wait
-            # contention on small word crops (measured 1.8x-2.55x faster with
-            # exact text & box parity) while preserving 0-arg test mock ctors.
-            try:
-                cls._engine_cache = ctor(params=dict(cls._DEFAULT_ORT_PARAMS))
-            except TypeError:
-                cls._engine_cache = ctor()
-        return cls._engine_cache
+        with cls._engine_init_lock:
+            if cls._engine_cache is None:
+                ctor = cls._load_rapidocr().RapidOCR
+                # Retain the exact existing ONNX configuration and fallback.
+                try:
+                    cls._engine_cache = ctor(params=dict(cls._DEFAULT_ORT_PARAMS))
+                except TypeError:
+                    cls._engine_cache = ctor()
+            return cls._engine_cache
 
     @classmethod
     def _reset_engine_cache_for_tests(cls) -> None:
