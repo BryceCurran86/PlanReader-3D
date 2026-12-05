@@ -42,7 +42,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
 import math
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
@@ -2673,6 +2673,7 @@ def build_layered_wall_doorway_room_rings(
     source_heavy_stroke_wall_bands: bool = False,
     wall_mounted_symbol_exclusion: bool = False,
     aperture_complete_closures: bool = False,
+    barrier_observer: Callable[..., None] | None = None,
 ) -> LayeredRoomRingResult:
     """Rings enclosed by wall ink plus source-attested doorway closures. Never mutates ``drawings``.
 
@@ -2973,6 +2974,12 @@ def build_layered_wall_doorway_room_rings(
             continue
         _append_closure(gap, sibling_kind, sibling_native)
     unresolved = still_unresolved
+
+    # Read-only preview consumer: observe the exact canonical barrier pieces,
+    # without replacing them or changing room/quantity authority.
+    if barrier_observer is not None:
+        barrier_observer(tuple(strips), tuple(other_fills), tuple(closures),
+                         tuple(closure_rects), tuple(unresolved))
 
     barrier = _closed_union([*polygons, *(rect for _cid, rect in closure_rects)])
     free = domain.difference(barrier)

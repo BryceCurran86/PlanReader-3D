@@ -3095,6 +3095,38 @@ def build_layered_wall_doorway_room_rings(
     return result
 
 
+def build_production_dark_wall_preview(
+    drawings: Sequence[Mapping[str, Any]],
+    *,
+    source_sha256: str,
+    page_index: int,
+    barrier_observer: Callable[[LayeredBarrierView], Any] | None = None,
+):
+    """Read-only fallback to the original dark-wall room producer.
+
+    Keep its native path IDs, primitive cap, strict jamb and aperture rules.
+    Unlike the extended editable preview hook, this observer cannot replace
+    canonical barrier pieces or add synthetic closures.
+    """
+    from pb_layered_wall_doorway_room_ring_shadow import (
+        build_layered_wall_doorway_room_rings as production_builder,
+    )
+
+    def observe(strips, fills, closures, rectangles, unresolved):
+        if barrier_observer is not None:
+            barrier_observer(LayeredBarrierView(
+                strips, fills, closures, rectangles, unresolved,
+            ))
+
+    return production_builder(
+        drawings, source_sha256=source_sha256, page_index=page_index,
+        dark_painted_wall_source=True, door_jamb_returns=True,
+        jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True,
+        sliding_leaf_frame_closure=True, aperture_complete_closures=True,
+        barrier_observer=observe if barrier_observer is not None else None,
+    )
+
+
 def build_from_pdf_bytes(
     source_bytes: bytes, *, source_sha256: str, page_index: int, sliding_leaf_frame_closure: bool = False,
 ) -> LayeredRoomRingResult:
