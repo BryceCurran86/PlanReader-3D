@@ -465,6 +465,7 @@ class RapidOCRBackend(RasterOCRBackend):
     _engine_cache: Any = None
     _lines_cache: OrderedDict[tuple[int, str, tuple[int, ...], float, bool], tuple[OCRLine, ...]] = OrderedDict()
     _lines_cache_lock = threading.Lock()
+    _inference_lock = threading.RLock()
     _LINES_CACHE_MAX_ENTRIES = 512
     _DEFAULT_ORT_PARAMS = {
         "EngineConfig.onnxruntime.intra_op_num_threads": 2,
@@ -530,6 +531,16 @@ class RapidOCRBackend(RasterOCRBackend):
         dpi: int = 150,
         *,
         detect: bool = True,
+    ) -> tuple[OCRLine, ...]:
+        # The shared engine mutates detector configuration during a crop.
+        # Serialize cache lookup, inference, restoration and cache publication
+        # so identical concurrent requests see the first successful result.
+        # Distinct processes still use their own model and worker pools.
+        with self._inference_lock:
+            return self._extract_lines_locked(image, dpi, detect=detect)
+
+    def _extract_lines_locked(
+        self, image: Image.Image, dpi: int, *, detect: bool
     ) -> tuple[OCRLine, ...]:
         if not self.is_available():
             raise RuntimeError("RapidOCR backend is not available")
