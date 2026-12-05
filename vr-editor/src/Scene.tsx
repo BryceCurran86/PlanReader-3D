@@ -110,6 +110,7 @@ type Props = {
   level: string;
   levels: readonly string[];
   onLevel: (level: string) => void;
+  canAddStorey:boolean; onAddStorey:(copy:boolean)=>void;
   onStackedEdit?: (level:string,id:string)=>void;
   mode: ControlMode;
   canUndo: boolean;
@@ -309,12 +310,12 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
-  const interaction = useRef({ visibleIds, level, levels, onLevel, onStackedEdit, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback });
-  interaction.current = { visibleIds, level, levels, onLevel, onStackedEdit, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback };
+  const interaction = useRef({ visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback });
+  interaction.current = { visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, onDone, onToolMessage, toolFeedback };
   const starterReset = useRef({ canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject });
   starterReset.current = { canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject };
   const gestures = useRef({ settings: gestureSettings, onChange: onGestureSettings });
@@ -1116,6 +1117,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       } else if (choice.area === "history") interaction.current.onHistory(choice.action);
       else if (choice.area === "done") interaction.current.onDone();
       else if (choice.area === "level") interaction.current.onLevel(choice.id);
+      else if(choice.area==="storey"){if(interaction.current.canAddStorey){closeTools();interaction.current.onAddStorey(choice.copy);}return;}
       else if (choice.area === "footprint") {
         if (choice.reset) resize.current.onReset();
         else {if(!resize.current.enabled&&!elevatedReturn)toggleElevatedView();resize.current.onToggle();}
