@@ -1431,7 +1431,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       for(const o of [...stackedShells.children]){stackedShells.remove(o);if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}}
       if(!all)return;
       for(const [id,y] of Object.entries(elevations)){
-        const upper=state.designStoreys?.find(s=>s.id===id),covered=state.designStoreys?.some(s=>s.above===id);
+        const upper=state.designStoreys?.find(s=>s.id===id),covered=state.designStoreys?.some(s=>s.above===id&&!!localBuildingShell(state.walls.filter(w=>w.levelId===s.id&&w.scopeKey===sceneScope),state.ceilings.filter(c=>c.levelId===s.id&&c.scopeKey===sceneScope),{...settings,roof:"off",roofOptions:undefined,slabEnabled:true}));
         const local=localBuildingShell(state.walls.filter(w=>w.levelId===id&&w.scopeKey===sceneScope),state.ceilings.filter(w=>w.levelId===id&&w.scopeKey===sceneScope),{...settings,...(covered?{roof:"off" as const,roofOptions:undefined}:{}),...(upper?{slabEnabled:true,slabMm:upper.floorDepthM*1000}:{})});
         for(const s of local?.surfaces??[]){
           if(s.kind==="ceiling")continue;

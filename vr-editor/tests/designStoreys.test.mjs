@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createDesignStorey,readDesignStoreys,designStoreyElevations,designLevelIds} from "../src/designStoreys.ts";
+import {createDesignStorey,readDesignStoreys,designStoreyElevations,designLevelIds,nextStoreySupport} from "../src/designStoreys.ts";
 import {EMPTY_BUILD,updateBuild,STARTING_SIZES} from "../src/buildPlacement.ts";
 import {pricedDesignGeometry,aggregateStoreyLines} from "../src/vrAssemblyStudy.ts";
 import {STUDY_PROFILE} from "../src/vrDraftAssembly.ts";
@@ -50,4 +50,16 @@ test("upper-storey adjustment retains lower-storey objects and undo identity",()
 test("unresolved imported vertical datum remains unavailable for stacked editing",()=>{
  const next=createDesignStorey(base,scope,["ground"],"ground",id,2.7,.3,true);
  assert.equal(designStoreyElevations({},next)[id],undefined);
+});
+
+test("whole-building view can add successive storeys without selecting a level first",()=>{
+ const next=createDesignStorey(base,scope,["ground"],"ground",id,2.7,.3,true);
+ assert.equal(nextStoreySupport(["ground"],base,null),"ground");
+ assert.equal(nextStoreySupport(["ground"],next,null),id);
+ assert.equal(nextStoreySupport(["ground"],next,"ground"),null);
+ const second="design-level-"+"b".repeat(32);
+ const third=createDesignStorey(next,scope,["ground"],id,second,2.7,.3,true);
+ assert.equal(nextStoreySupport(["ground"],third,null),second);
+ assert.equal(designStoreyElevations({ground:0},third)[second],6);
+ assert.equal(nextStoreySupport(["ground","other"],base,null),null);
 });

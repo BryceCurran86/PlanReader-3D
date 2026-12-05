@@ -43,3 +43,13 @@ export function designStoreyElevations(source:Readonly<Record<string,number>>,st
 export function localDesignElevations(sourceLevels:readonly string[],state:Pick<BuildState,"designStoreys"|"walls"|"ceilings">){
  return designStoreyElevations(sourceLevels.length===1?{[sourceLevels[0]]:0}:{},state);
 }
+
+/** In the whole-building view, use the unique top of the local design chain.
+ * Multiple unrelated source levels require an explicit supporting level. */
+export function nextStoreySupport(sourceLevels:readonly string[],state:Pick<BuildState,"designStoreys">,selected:string|null):string|null{
+ const levels=designLevelIds(sourceLevels,state);
+ const occupied=new Set((state.designStoreys??[]).map(s=>s.above));
+ if(selected)return levels.includes(selected)&&!occupied.has(selected)?selected:null;
+ const available=levels.filter(id=>!occupied.has(id));
+ return available.length===1?available[0]:null;
+}

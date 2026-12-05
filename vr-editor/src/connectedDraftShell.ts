@@ -31,8 +31,10 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
  if(!["off","flat","gable"].includes(settings.roof)||(settings.roof==="off"&&!settings.slabEnabled)||!Number.isFinite(settings.pitchDeg)||settings.pitchDeg<5||settings.pitchDeg>60||!Number.isFinite(settings.slabMm)||settings.slabMm<50||settings.slabMm>600)return null;
  const ring=localOutline(walls);
  if(!ring)return null;
- const height=walls[0].heightM;
- if(!Number.isFinite(height)||height<.1||height>20||walls.some(w=>Math.abs(w.heightM-height)>EPS))return null;
+ // Preserve footprint and concrete slab through independent wall-height edits.
+ // The schematic roof bears at the highest perimeter datum; closure infill below is provisional.
+ if(walls.some(w=>!Number.isFinite(w.heightM)||w.heightM<.1||w.heightM>20))return null;
+ const height=Math.max(...walls.map(w=>w.heightM));
  const pts=ring.points;
  if(settings.ridgeDeg!==undefined&&(!Number.isFinite(settings.ridgeDeg)||settings.ridgeDeg<0||settings.ridgeDeg>360))return null;
  const indices=ShapeUtils.triangulateShape(pts.map(p=>new Vector2(...p)),[]);
@@ -82,7 +84,7 @@ export function connectedDraftShell(walls:readonly PlacedWall[],settings:ShellSe
    }
   }
   if(Math.abs(covered-ring.areaM2)>Math.max(1e-6,ring.areaM2*1e-8))return null;
-  // Vertical infill above equal-height walls closes the roof shell.
+  // Vertical infill above the nominal bearing datum closes the roof shell.
   // These closures are not roof covering area or construction specifications.
   for(let i=0;i<pts.length;i++){
    const a=pts[i],b=pts[(i+1)%pts.length],x=coordinate(a),y=coordinate(b);
