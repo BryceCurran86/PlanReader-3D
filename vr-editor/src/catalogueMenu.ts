@@ -68,6 +68,7 @@ export type MenuAction =
   | { area: "starter-reset"; action: "ask" | "cancel" | "confirm" }
   | { area: "history"; action: HistoryAction }
   | { area: "level"; id: string }
+  | { area:"storey"; copy:boolean }
   | { area: "done" }
   | { area: "quest"; action: "grid" | "axis" | "nudge-size" | "pin" | "recenter" | "help" | "back" |
       "drag-gain" | "object-grid" | "magnet-distance" | "compact" | "next-stage" | "next-floor" | "openings" | "next-opening" |
@@ -142,7 +143,7 @@ export function buildMenuLayout(
   item: CatalogueItem | undefined, itemUndo: boolean, turn: number, hint: string,
   stage: ConstructionStage = "finished", viewsOpen = false,
   footprint = { available: false, enabled: false, changed: false },
-  interaction?: { mode: ControlMode; canUndo: boolean; canRedo: boolean; levels?: readonly string[]; level?: string },
+  interaction?: { mode: ControlMode; canUndo: boolean; canRedo: boolean; levels?: readonly string[]; level?: string; canAddStorey?:boolean },
   quest?: QuestMenuState,
 ): MenuLayout {
   const buttons: MenuButton[] = [];
@@ -373,6 +374,7 @@ export function buildMenuLayout(
       {label:"More tools",action:questAction("more-tools")},
     ]:[
       {label:"Build / edit",action:questAction("more-tools")},
+      ...(interaction?.canAddStorey&&!footprint.enabled&&!footprint.changed?[{label:"Copy storey above",action:{area:"storey",copy:true} as const},{label:"Add blank storey",action:{area:"storey",copy:false} as const}]:[]),
       {label:"Materials & fixtures",action:browse({kind:"groups"})},
       {label:"Plan / walkthrough",action:questAction("elevated-view")},
       {label:quest.outdoor?"Grass & sky: ON":"Grass & sky: OFF",action:questAction("environment")},
@@ -666,6 +668,7 @@ export function buildMenuLayout(
     actions.push({ label: interaction.level === "all" ? "All levels ↻" : (interaction.level ?? "Level") + " ↻",
       target: { area: "level", id } });
   }
+  if(interaction?.canAddStorey&&!footprint.enabled&&!footprint.changed)actions.push({label:"Copy storey above",target:{area:"storey",copy:true}},{label:"Add blank storey",target:{area:"storey",copy:false}});
   if (footprint.available) actions.push({ label: footprint.enabled ? "Done resizing" : "Footprint",
     target: { area: "footprint" }, active: footprint.enabled });
   if (footprint.changed) actions.push({ label: "Reset size", target: { area: "footprint", reset: true } });
@@ -673,6 +676,7 @@ export function buildMenuLayout(
   if (quest?.compact) {
     const compact: {label:string;action:MenuAction;disabled?:boolean}[]=[
       {label:"Build tools",action:questAction("compact")},
+      ...(interaction?.canAddStorey&&!footprint.enabled&&!footprint.changed?[{label:"Copy storey above",action:{area:"storey",copy:true} as const},{label:"Add blank storey",action:{area:"storey",copy:false} as const}]:[]),
       {label:"Property fence",action:{area:"fence"}},
       {label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")},
       {label:"Object snap: "+(quest.objectGrid===0?"off":Math.round((quest.objectGrid??.01)*1000)+"mm"),action:questAction("object-grid")},
