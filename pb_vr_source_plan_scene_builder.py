@@ -3065,6 +3065,24 @@ def bridge_opening_wall_gaps(
     return tuple(current)
 
 
+# A printed cavity-slider callout ("870 cs") names one leaf width. A wall gap
+# whose span differs from that width by more than a frame/jamb allowance is a
+# different opening (often a doorless passage beside the slider) and must not
+# borrow the callout's type.
+_CAVITY_CALLOUT_WIDTH_TOL_M = 0.25
+UNCONFIRMED_DOORWAY_GAP_KIND = "unconfirmed_doorway_gap"
+
+
+def _cavity_callout_width_matches_gap(mark: Mapping[str, Any], span_m: float) -> bool:
+    try:
+        width_mm = float(mark.get("label_width_mm") or 0.0)
+    except (TypeError, ValueError):
+        width_mm = 0.0
+    if width_mm <= 0.0:
+        return True  # no printed width: geometry gates alone decide
+    return abs(span_m - width_mm / 1000.0) <= _CAVITY_CALLOUT_WIDTH_TOL_M
+
+
 def _corroborate_unresolved_gaps_with_door_marks(
     unresolved_gaps: Sequence[Any],
     idc_marks: Sequence[Mapping[str, Any]],
@@ -3076,7 +3094,11 @@ def _corroborate_unresolved_gaps_with_door_marks(
     Requires strict geometric alignment along the wall band so open-plan spaces
     and un-doored archways are never spuriously closed:
     - ``native_swing_arc_leaf``: >= 65% parallel overlap along the gap and <= 3.5 pt perpendicular distance.
-    - ``native_cavity_slider_callout``: parallel overlap within 4.0 pt and <= 6.0 pt perpendicular distance.
+    - ``native_cavity_slider_callout``: parallel overlap within 4.0 pt and <= 6.0 pt perpendicular distance,
+      A gap that passes the geometry gate but whose span differs from the
+      callout's printed leaf width by more than ``_CAVITY_CALLOUT_WIDTH_TOL_M``
+      is returned as ``UNCONFIRMED_DOORWAY_GAP_KIND`` (an open passage): a
+      callout never types a gap of another size.
     """
     extra_rects: list[tuple[str, Any]] = []
     matched_openings: list[tuple[tuple[float, float, float, float], str]] = []
@@ -3110,6 +3132,11 @@ def _corroborate_unresolved_gaps_with_door_marks(
                     ov = min(float(g.hi) + 4.0, my1) - max(float(g.lo) - 4.0, my0)
                     perp = min(abs(mx0 - b1), abs(b0 - mx1))
                     ok = ov > 0.0 and perp <= 6.0
+                if ok and not _cavity_callout_width_matches_gap(mark, span_m):
+                    # The wall gap is real, but the callout names a leaf of
+                    # another size: keep the gap closed for room topology and
+                    # type it as an open passage, never as this callout's door.
+                    kind = UNCONFIRMED_DOORWAY_GAP_KIND
             else:
                 ok = False
             if ok:
@@ -3890,6 +3917,14 @@ def _extract_source_plan_geometry_with_doc(
                 family="cavity_slider",
                 topology_only=True,
                 door_mechanism="cavity",
+            )
+        elif mark_kind == UNCONFIRMED_DOORWAY_GAP_KIND:
+            closure_internal_count += 1
+            _add_bbox_opening(
+                bbox_pts,
+                opening_kind="passage",
+                family="internal_passage",
+                topology_only=True,
             )
 
     if closure_internal_count == 0:

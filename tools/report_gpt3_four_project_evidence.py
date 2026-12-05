@@ -378,6 +378,14 @@ def build_four_project_evidence_ledger(
             verified_rows = verify_sealed_customer_output(sealed, customer_rows)
             _verify_customer_counts(sealed, verified_rows, customer_rows)
             first_failure_stage = "source_owned_trade_semantics"
+            from tools.gpt3_signed_v2_family_trade_integrity import mapped_family_conflicts
+            family_conflicts = mapped_family_conflicts(
+                verified_items=manifest.verified_items,
+                sealed_quantities=sealed.quantities,
+                identity_bindings=mapping.bindings,
+            )
+            if family_conflicts:
+                entry["mapped_family_conflicts"] = family_conflicts
             _enforce_mapped_production_family_trade(manifest, sealed, mapping)
             first_failure_stage = "source_owned_physical_identity_mapping"
             produced = reconcile_sealed_run_v2(

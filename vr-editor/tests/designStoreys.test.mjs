@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createDesignStorey,readDesignStoreys,designStoreyElevations,designLevelIds} from "../src/designStoreys.ts";
+import {createDesignStorey,readDesignStoreys,designStoreyElevations,designLevelIds,nextStoreySupport} from "../src/designStoreys.ts";
 import {EMPTY_BUILD,updateBuild,STARTING_SIZES} from "../src/buildPlacement.ts";
 import {pricedDesignGeometry,aggregateStoreyLines} from "../src/vrAssemblyStudy.ts";
 import {STUDY_PROFILE} from "../src/vrDraftAssembly.ts";
@@ -36,4 +36,30 @@ test("multi-storey budget includes suspended floor and unresolved structural rev
  assert.equal(rows.find(r=>r.id==="storey-load-path").quantity,null);
  assert.equal(rows.find(r=>r.id==="floor").quantity,96);
  assert.equal(rows.find(r=>r.id==="slab").quantity,4.8);
+});
+
+test("upper-storey adjustment retains lower-storey objects and undo identity",()=>{
+ const next=createDesignStorey(base,scope,["ground"],"ground",id,2.7,.3,true);
+ const previous=next.walls[4],wall={...previous,start:[0,1],end:[8,1]};
+ const edited=updateBuild(next,{kind:"adjust",previous,wall},scope,id,STARTING_SIZES);
+ assert.notEqual(edited,next);
+ assert.deepEqual(edited.walls.slice(0,4),next.walls.slice(0,4));
+ assert.deepEqual(edited.walls.find(w=>w.proposalId===previous.proposalId).start,[0,1]);
+ assert.deepEqual(updateBuild(edited,{kind:"undo"},scope,id,STARTING_SIZES).walls,next.walls);
+});
+test("unresolved imported vertical datum remains unavailable for stacked editing",()=>{
+ const next=createDesignStorey(base,scope,["ground"],"ground",id,2.7,.3,true);
+ assert.equal(designStoreyElevations({},next)[id],undefined);
+});
+
+test("whole-building view can add successive storeys without selecting a level first",()=>{
+ const next=createDesignStorey(base,scope,["ground"],"ground",id,2.7,.3,true);
+ assert.equal(nextStoreySupport(["ground"],base,null),"ground");
+ assert.equal(nextStoreySupport(["ground"],next,null),id);
+ assert.equal(nextStoreySupport(["ground"],next,"ground"),null);
+ const second="design-level-"+"b".repeat(32);
+ const third=createDesignStorey(next,scope,["ground"],id,second,2.7,.3,true);
+ assert.equal(nextStoreySupport(["ground"],third,null),second);
+ assert.equal(designStoreyElevations({ground:0},third)[second],6);
+ assert.equal(nextStoreySupport(["ground","other"],base,null),null);
 });

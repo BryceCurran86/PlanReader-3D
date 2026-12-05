@@ -7,7 +7,7 @@ import {connectedDraftShell} from "./connectedDraftShell.ts";
 import type {ShellSettings} from "./connectedDraftShell.ts";
 
 export const STARTER_LEVEL="ground";
-export const STARTER_SHELL:ShellSettings={roof:"gable",pitchDeg:22.5,slabMm:100};
+export const STARTER_SHELL:ShellSettings={roof:"gable",pitchDeg:22.5,slabMm:100,slabEnabled:true};
 
 /** A new local design, NOT an imported/source-verified plan. The level marker
  * provides a level only; all physical geometry is editable draft geometry. */

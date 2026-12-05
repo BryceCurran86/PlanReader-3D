@@ -1,4 +1,5 @@
-import {createDesignStorey,designLevelIds} from "./designStoreys";
+import {FloorFinishPanel} from "./FloorFinishPanel";
+import {createDesignStorey,designLevelIds,nextStoreySupport} from "./designStoreys";
 import {nominalRoofTrusses} from "./nominalRoofTrusses";
 import {fixtureServiceObstacles,serviceRouteStudy,serviceEndpointKinds,sizeServiceConnection} from "./serviceRouteStudy";
 import type {ServiceConnection,ServiceKind,ServiceSpec} from "./serviceRouteStudy";
@@ -341,12 +342,13 @@ export function App() {
   const sourceLevels=useMemo(()=>[...new Set((manifest?.objects??[]).map(o=>o.levelId).filter((id):id is string=>!!id))].sort(),[manifest]);
   const levels=useMemo(()=>designLevelIds(sourceLevels,buildState),[sourceLevels,buildState.designStoreys]);
   const buildLevel=level==="all"?(levels.length===1?levels[0]:null):levels.includes(level)?level:null;
+  const storeySupport=nextStoreySupport(sourceLevels,buildState,buildLevel);
   function addDesignLevel(copy:boolean){
-    if(!manifest||!buildLevel||projection||resizeEnabled)return;
+    if(!manifest||!storeySupport||projection||resizeEnabled){setToolMessage("Choose an available supporting storey and finish any footprint preview.");return;}
     try{
       const id=newPlacementId("design-level");
-      const next=createDesignStorey(buildState,scopeKey(manifest),sourceLevels,buildLevel,id,buildSizes.wallHeightM,.3,copy);
-      setPlaced({scene:manifest,build:next});changeLevel(id);setLastEdit("draw");
+      const next=createDesignStorey(buildState,scopeKey(manifest),sourceLevels,storeySupport,id,Math.max(2,Math.min(6,buildSizes.wallHeightM)),.3,copy);
+      deselectAll();setPlaced({scene:manifest,build:next});setLevel("all");setStage("finished");requestCamera(cameraRequest.mode);setLastEdit("draw");
       setToolMessage("Design storey added · provisional 300 mm floor construction, engineering review required.");
     }catch(e){setToolMessage(e instanceof Error?e.message:"Cannot add storey");}
   }
@@ -414,7 +416,7 @@ export function App() {
   function setFallbackFence(next:AutoFenceSettings){editSite(siteBounds,fence,next);}
   const scopedResize = resize?.scene === manifest ? resize : null;
   const projection = scopedResize?.projection ?? null;
-  const studyGeometry=useMemo(()=>projection?{walls:buildState.walls.map(w=>projectWall(w,projection)),ceilings:buildState.ceilings.map(w=>projectCeiling(w,projection))}:{walls:buildState.walls,ceilings:buildState.ceilings},[projection,buildState.walls,buildState.ceilings]);
+  const studyGeometry=useMemo(()=>projection?{walls:buildState.walls.map(w=>projectWall(w,projection)),ceilings:buildState.ceilings.map(w=>projectCeiling(w,projection))}:{walls:buildState.walls,ceilings:buildState.ceilings,floorFinishRegions:buildState.floorFinishRegions},[projection,buildState.walls,buildState.ceilings,buildState.floorFinishRegions]);
   const shellHistory:ShellHistory=shellStore&&shellStore.scene===manifest?shellStore:{settings:DEFAULT_SHELL};
   const shellSettings=shellHistory.settings;
   const hasHostedFloorItems=!!catalogue?.draft.items.some(p=>p.hostId.startsWith("draft-floor:"));
@@ -757,6 +759,11 @@ export function App() {
 
   function onBuildAction(action: BuildAction) {
     if (!manifest || ((projection || resizeEnabled) && action.kind !== "done" && action.kind !== "saved")) {setToolMessage("Apply or reset the footprint preview before editing walls.");return;}
+    if(action.kind==="floor-finish-region"||action.kind==="remove-floor-finish-region"){
+      const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
+      if(next===buildState){setToolMessage("Floor finish rejected: invalid boundary or overlap.");return;}
+      setPlaced({scene:manifest,build:next});setLastEdit("draw");setToolMessage("Floor finish region updated.");return;
+    }
     if(action.kind==="undo"||action.kind==="redo"){
       const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
       const record=next.walls!==buildState.walls?resizeJournal.current.get(buildState.walls)?.get(next.walls):next.ceilings!==buildState.ceilings?ceilingFinishJournal.current.get(buildState.ceilings)?.get(next.ceilings):undefined;
@@ -782,16 +789,17 @@ export function App() {
       setPlaced({scene:manifest,build:next});changeCatalogue(current=>({...current,draft:after}));setLastEdit("draw");setDraftSelection(action.newId);setToolMessage("Wall sections split; compatible finishes and fittings retained.");return;
     }
     if(action.kind==="adjust"||action.kind==="adjust-ceiling"||action.kind==="reshape-ceiling"||action.kind==="edit-local-outline"){
-      const next=updateBuild(buildState,action,scopeKey(manifest),buildLevel,buildSizes);
+      const editLevel=buildLevel??(level==="all"&&buildState.designStoreys?.length&&(action.kind==="adjust"||action.kind==="adjust-ceiling")?action.previous.levelId:null);
+      const next=updateBuild(buildState,action,scopeKey(manifest),editLevel,buildSizes);
       if(next===buildState){setToolMessage("Edit rejected: check connected walls, openings and ceiling geometry.");return;}
       const before=catalogue?.draft??emptyItemDraft(scopeKey(manifest));
       const rehosted=action.kind==="edit-local-outline"?rehostOutlineItems(before,buildState.walls,next.walls):before;
       if(!rehosted){setToolMessage("Outline edit would invalidate a hosted fitting or combine incompatible finishes.");return;}
-      const after=next.walls!==buildState.walls?relocateFloorFixtures(rehosted,next.walls,buildLevel??undefined):rehosted;
+      const after=next.walls!==buildState.walls?relocateFloorFixtures(rehosted,next.walls,editLevel??undefined):rehosted;
       if(!after){setToolMessage("Edit rejected: no collision-free position for an affected fitting.");return;}
-      const integrated=next.walls!==buildState.walls&&buildLevel?subdivideLocalJunctions(next,after,scopeKey(manifest),buildLevel,buildSizes,()=>newPlacementId("wall")):null;
+      const integrated=next.walls!==buildState.walls&&editLevel?subdivideLocalJunctions(next,after,scopeKey(manifest),editLevel,buildSizes,()=>newPlacementId("wall")):null;
       const geometry=integrated?.count?{...integrated.build,history:next.history}:next;
-      if(!skylightLayoutFits(geometry.walls,geometry.ceilings,shellSettings,buildLevel,scopeKey(manifest))){setToolMessage("Edit would invalidate an installed skylight. Reposition or remove it first.");return;}
+      if(!skylightLayoutFits(geometry.walls,geometry.ceilings,shellSettings,editLevel,scopeKey(manifest))){setToolMessage("Edit would invalidate an installed skylight. Reposition or remove it first.");return;}
       const items=retainRoomFinishes(integrated?.count?integrated.items:after,buildState.ceilings,buildState.walls,geometry.ceilings,geometry.walls);
       if(!items){setToolMessage("Edit rejected: room finishes cannot be reconciled without losing a material choice.");return;}
       const collect=(draft:ItemDraft,g:BuildState)=>currentItemPlacements(draft.items,manifest,[...activeBatchSketches,...g.walls,...(activeAddedWallSketch?[activeAddedWallSketch]:[])],isDemo,g.ceilings);
@@ -1192,7 +1200,7 @@ export function App() {
             {displayedSite.source!=="fallback"&&<details><summary>Gate placement</summary><button type="button" onClick={()=>editDisplayedFence({...displayedSite.fence,gates:[...(displayedSite.fence.gates??[]),{edge:0,center:.5,widthM:1}]})}>Add gate</button>{(displayedSite.fence.gates??[]).map((g,i)=>{const edit=(patch:Partial<typeof g>)=>editDisplayedFence({...displayedSite.fence,gates:displayedSite.fence.gates!.map((v,j)=>j===i?{...v,...patch}:v)});return <fieldset key={i}><legend>Gate {i+1}</legend><label>Fence edge<select value={g.edge} onChange={e=>edit({edge:Number(e.currentTarget.value)})}>{siteCorners(displayedSite.bounds!).map((_,j)=><option key={j} value={j}>{j+1}</option>)}</select></label><label>Position (0–1)<input type="number" min=".01" max=".99" step=".01" key={g.center} defaultValue={g.center} onBlur={e=>edit({center:e.currentTarget.valueAsNumber})}/></label><label>Width (m)<input type="number" min=".6" max="6" step=".05" key={g.widthM} defaultValue={g.widthM} onBlur={e=>edit({widthM:e.currentTarget.valueAsNumber})}/></label><button type="button" onClick={()=>editDisplayedFence({...displayedSite.fence,gates:displayedSite.fence.gates!.filter((_,j)=>j!==i)})}>Remove gate</button></fieldset>;})}</details>}</>}
             <p>Local design budget only; no structural specification or certified survey. Property settings are included in draft exports and recovery.</p>
           </details>
-          {buildLevel && <LocalOutlinePanel key={scopeKey(manifest)+":"+buildLevel}
+          {buildLevel && <LocalOutlinePanel key={"outline:"+scopeKey(manifest)+":"+buildLevel}
             walls={buildState.walls.filter(w=>w.levelId===buildLevel&&w.scopeKey===scopeKey(manifest))}
             blocked={!!(projection||resizeEnabled)}
             onEdit={(expected,edit)=>{enterMode("inspect");onBuildAction({kind:"edit-local-outline",expected,edit});}} />}
@@ -1237,8 +1245,9 @@ export function App() {
             {shellSettings.roof==="gable"&&trussPreview&&<p role="status">Concept framing: {trussPreview.stations} trusses ({trussPreview.scissorStations??0} raised-ceiling profiles), {trussPreview.rods.length} indicative tie-down rods. {(trussPreview.blockedAperture??0)>0&&`${trussPreview.blockedAperture} station(s) omitted at skylights. `}{trussPreview.reason??(trussPreview.blocked?`${trussPreview.blocked} station(s) need separate engineered details.`:"")} Wind rating, timber sizes and anchorage require an approved structural design.</p>}
             {shell?<p>{shell.floorM2.toFixed(2)} m² floor · {shell.ceilingM2.toFixed(2)} m² generated ceiling · {shell.roofM2.toFixed(2)} m² roof · {shell.slabM3.toFixed(2)} m³ nominal slab. Excludes structural design and overhangs.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: resolve the exterior outline and wall heights.</p>:null}
           </details>}
-          <details className="footprint-tools"><summary>Add another storey</summary><p>Choose the supporting level. New storeys are local design proposals, not source measurements. Copy editable walls and ceilings or start blank; floor construction depth is provisionally 300 mm.</p><button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>addDesignLevel(true)}>Copy selected storey above</button><button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>addDesignLevel(false)}>Add blank storey above</button></details>
-          <PreciseCommandPanel key={scopeKey(manifest)} state={buildState} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
+          <details className="footprint-tools"><summary>Add another storey</summary><p>Choose the supporting level. New storeys are local design proposals, not source measurements. Copy editable walls and ceilings or start blank; floor construction depth is provisionally 300 mm.</p><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(true)}>Copy selected storey above</button><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(false)}>Add blank storey above</button></details>
+          <FloorFinishPanel key={"floor-finish:"+scopeKey(manifest)+":"+buildLevel} state={buildState} scope={scopeKey(manifest)} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
+          <PreciseCommandPanel key={"precise-command:"+scopeKey(manifest)} state={buildState} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
           <div className="tool-group" aria-label="Direct object editing">
             <button type="button" onClick={deselectAll}>Deselect All</button>
             {isStarter&&<button type="button" disabled={!canResetStarter} onClick={()=>{
@@ -1280,7 +1289,7 @@ export function App() {
 
           <div className="viewport">
             {planPreview?<ArchitecturalPlan key={deselectSerial} draftSelection={draftSelection} scene={manifest} build={buildState} level={level} visible={visibleIds} projection={projection} moves={activeWallMoves?safeWallMoves(activeWallMoves,manifest):[]} extra={[...activeBatchSketches,...(activeAddedWallSketch?[activeAddedWallSketch]:[])]} shell={shell} slabs={independentSlabs} onSlabEdit={editLocalSlab} onEdit={onBuildAction} onSelect={id=>{enterMode("inspect");setDraftSelection(id);}} blocked={mode!=="inspect"||resizeEnabled||!buildLevel}/>:<Suspense fallback={<div className="scene-loading" role="status">Loading 3D viewer…</div>}>
-              <SceneView serviceConnections={serviceConnections} manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel} onStackedEdit={(id,proposalId)=>{changeLevel(id);setDraftSelection(proposalId);}}
+              <SceneView serviceConnections={serviceConnections} manifest={manifest} isSceneLoading={()=>pendingLoad.current!==null} visibleIds={visibleIds} level={level} levels={levels} onLevel={changeLevel} canAddStorey={!!storeySupport&&!projection&&!resizeEnabled} onAddStorey={addDesignLevel} onStackedEdit={(id,proposalId)=>{changeLevel(id);setDraftSelection(proposalId);}}
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
                 outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
