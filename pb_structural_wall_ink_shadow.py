@@ -432,25 +432,36 @@ def classify_structural_wall_ink(
                 small.append((key, x0, y0, x1, y1))
     small.sort(key=lambda r: (r[4], r[1], repr(r[0])))   # by baseline (bottom edge), then x
 
-    def _is_face_bundle(keys: Sequence[Any]) -> bool:
+    def _face_lines(keys: Sequence[Any]) -> set:
+        """Keys of single straight-line paths in a run that are wall faces, not glyphs: each has a parallel single-line
+        neighbour in the run, overlapping most of it, closer than a quarter of its length (a stub or jamb drawn face by
+        face). Lettering strokes are about as long as their spacing; dimension extension lines are widely spaced."""
         lines = []
         for key in keys:
             members = [m for m in paths[key] if m in pts]
-            if len(members) != 1:
-                return False
-            lines.append(pts[members[0]])
-        lengths = [_length(q) for q in lines]
-        if min(lengths) <= 0.0:
-            return False
-        ref = _angle(lines[0])
-        for q in lines[1:]:
-            d = abs(_angle(q) - ref)
-            if min(d, math.pi - d) > ANGLE_TOL_RAD:
-                return False
-        nx, ny = -math.sin(ref), math.cos(ref)
-        offsets = sorted(q[0] * nx + q[1] * ny for q in lines)
-        widest = max(b - a for a, b in zip(offsets, offsets[1:]))
-        return widest <= FACE_BUNDLE_MAX_SPACING_FRACTION * min(lengths)
+            if len(members) == 1 and _length(pts[members[0]]) > 0.0:
+                lines.append((key, pts[members[0]]))
+        out: set = set()
+        for k, (key, q) in enumerate(lines):
+            lq = _length(q)
+            aq = _angle(q)
+            ux, uy = (q[2] - q[0]) / lq, (q[3] - q[1]) / lq
+            for j, (other, r) in enumerate(lines):
+                if j == k:
+                    continue
+                d = abs(_angle(r) - aq)
+                if min(d, math.pi - d) > ANGLE_TOL_RAD:
+                    continue
+                off = abs((r[0] - q[0]) * -uy + (r[1] - q[1]) * ux)
+                if off > FACE_BUNDLE_MAX_SPACING_FRACTION * lq or off > MAX_FACE_GAP_PT:
+                    continue
+                t1 = (r[0] - q[0]) * ux + (r[1] - q[1]) * uy
+                t2 = (r[2] - q[0]) * ux + (r[3] - q[1]) * uy
+                overlap = min(lq, max(t1, t2)) - max(0.0, min(t1, t2))
+                if overlap >= 0.5 * min(lq, _length(r)):
+                    out.add(key)
+                    break
+        return out
     glyph_keys: set = set()
     run_groups: List[List[int]] = []
     if small:
@@ -472,10 +483,11 @@ def classify_structural_wall_ink(
         for a in range(len(small)):
             groups[guf.find(a)].append(a)
         for members in groups.values():
-            if len(members) >= GLYPH_MIN_RUN and _is_face_bundle([small[a][0] for a in members]):
-                # Parallel straight lines packed close together for their length are the faces of a short wall stub or
-                # jamb, not lettering (strokes as long as their spacing) or dimension extension lines (widely spaced).
-                continue
+            if len(members) >= GLYPH_MIN_RUN:
+                # Faces of a short wall stub or jamb drawn line by line are withdrawn from the run; the rest stays lettering
+                # only while it is still a run on its own.
+                faces = _face_lines([small[a][0] for a in members])
+                members = [a for a in members if small[a][0] not in faces]
             if len(members) >= GLYPH_MIN_RUN:
                 run_groups.append(sorted(members))
                 for a in members:

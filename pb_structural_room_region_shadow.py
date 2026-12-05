@@ -57,6 +57,7 @@ MIN_REGION_AREA_IN_CLOSURE_SQUARES = 25.0       # smaller free cells are counted
 MAX_REGION_INPUT_PRIMITIVES = 50_000
 SHARED_BOUNDARY_FRACTION = 0.25                 # a face looks onto a cell when this share of it runs along the cell's boundary
 _EPS_PT = 1e-3
+MIN_PASSAGE_HALF_WIDTH_PT = 1.0                 # free space narrower than 2 pt is a sliver inside a wall body, not a passage
 
 REASON_NO_STRUCTURAL_INK = "no_structural_wall_ink"
 REASON_SCOPE_TOO_LARGE = "structural_room_region_scope_too_large"
@@ -316,12 +317,18 @@ def derive_structural_room_regions(
     margin = 10.0 * half
     frame = box(minx - margin, miny - margin, maxx + margin, maxy + margin)
     free = frame.difference(barrier)
-    pieces: List[Polygon] = list(free.geoms) if hasattr(free, "geoms") else [free]
+    if MIN_PASSAGE_HALF_WIDTH_PT > 0.0:
+        # A wall drawn thicker than the pairing bound leaves a sliver of free space between its two face barriers; at each
+        # wall end the sliver opens into a doorway, so two rooms would join through the inside of a wall. No real passage is
+        # this narrow at any plan scale: open the free space by the passage half-width (removes slivers, keeps rooms).
+        opened = free.buffer(-MIN_PASSAGE_HALF_WIDTH_PT, join_style="mitre").buffer(MIN_PASSAGE_HALF_WIDTH_PT, join_style="mitre")
+        free = opened.intersection(free)
+    pieces: List[Polygon] = [g for g in (list(free.geoms) if hasattr(free, "geoms") else [free]) if isinstance(g, Polygon) and not g.is_empty]
     exterior_piece: Optional[Polygon] = None
     enclosed: List[Polygon] = []
     fb = frame.bounds
     for piece in pieces:
-        if all(abs(a - b) <= 1e-6 for a, b in zip(piece.bounds, fb)):
+        if all(abs(a - b) <= 1e-3 for a, b in zip(piece.bounds, fb)):
             exterior_piece = piece
         else:
             enclosed.append(piece)

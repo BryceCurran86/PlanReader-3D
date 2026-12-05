@@ -758,3 +758,21 @@ def test_a_face_bundle_needs_parallel_single_line_paths():
     word = list(itertools.chain.from_iterable(_letter(f"L{i}", 500 + 1.0 * i, 520) for i in range(3)))
     got = labels(run(building() + word))
     assert all(got[s["id"]] == NOT_WALL_INK for s in word)
+
+
+def test_a_capped_stub_drawn_line_by_line_is_not_lettering():
+    stub = _stub_faces("cap", 200.0, 102.6, 112.6) + [
+        seg("cap.end", 200.0, 112.6, 203.0, 112.6, width=0.96, path="cap.end"),
+        seg("cap.top", 200.0, 102.6, 203.0, 102.6, width=0.96, path="cap.top")]
+    report = run(building() + stub)
+    why = reasons(report)
+    assert all(REASON_OUTLINED_GLYPH_RUN not in why[s["id"]] for s in stub)
+    assert not any(set(r.source_primitive_ids) & {s["id"] for s in stub} for r in report.glyph_runs)
+
+
+def test_long_crossing_lines_break_a_face_bundle():
+    # a "cap" much wider than the faces' spacing is a different stroke: the row stays a glyph run
+    lines = [seg(f"x{i}", 500 + 3.0 * i, 512, 500 + 3.0 * i, 520, width=0.96, path=f"x{i}") for i in range(3)]
+    lines.append(seg("bar", 497.0, 516.0, 508.0, 516.0, width=0.96, path="bar"))
+    got = labels(run(building() + lines))
+    assert all(got[s["id"]] == NOT_WALL_INK for s in lines[:3])
