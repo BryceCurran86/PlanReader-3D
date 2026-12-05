@@ -54,3 +54,23 @@ def test_secondary_mark_cannot_be_reused_by_another_floor():
     c = record("floor3", "c", {})
     assert _quarantine_reused_floor_finish_occurrences([a,b,c]) == (
         (c,), ("floor1","floor2"))
+def test_independently_bounded_sections_keep_separate_material_claims():
+    left = candidate("left", bounds=(1, 1, 2, 2))
+    right = candidate("right", code="F2", definition="d2", bounds=(7, 7, 8, 8))
+    floor = N(page_id="1", viewport_id="v", geometry_complete=True,
+              physical_floor_surface_identity_resolved=True)
+    for mark, polygon in ((left, box(0, 0, 5, 10)),
+                          (right, box(5, 0, 10, 10))):
+        assert _continuous_parent_finish_candidates(
+            [mark], floor=floor, same_sheet=True, native_floor=polygon) == [mark]
+    assert resolve([left, right]) == [left, right]
+
+
+@pytest.mark.parametrize("field", ["geometry_complete", "physical_floor_surface_identity_resolved"])
+def test_unresolved_parent_cannot_coalesce_section_marks(field):
+    floor = N(page_id="1", viewport_id="v", geometry_complete=True,
+              physical_floor_surface_identity_resolved=True)
+    setattr(floor, field, False)
+    marks = [candidate("a"), candidate("b")]
+    assert _continuous_parent_finish_candidates(
+        marks, floor=floor, same_sheet=True, native_floor=box(0, 0, 10, 10)) == marks
