@@ -1,4 +1,4 @@
-import {createDesignStorey,designLevelIds} from "./designStoreys";
+import {createDesignStorey,designLevelIds,nextStoreySupport} from "./designStoreys";
 import {nominalRoofTrusses} from "./nominalRoofTrusses";
 import {fixtureServiceObstacles,serviceRouteStudy,serviceEndpointKinds,sizeServiceConnection} from "./serviceRouteStudy";
 import type {ServiceConnection,ServiceKind,ServiceSpec} from "./serviceRouteStudy";
@@ -341,12 +341,13 @@ export function App() {
   const sourceLevels=useMemo(()=>[...new Set((manifest?.objects??[]).map(o=>o.levelId).filter((id):id is string=>!!id))].sort(),[manifest]);
   const levels=useMemo(()=>designLevelIds(sourceLevels,buildState),[sourceLevels,buildState.designStoreys]);
   const buildLevel=level==="all"?(levels.length===1?levels[0]:null):levels.includes(level)?level:null;
+  const storeySupport=nextStoreySupport(sourceLevels,buildState,buildLevel);
   function addDesignLevel(copy:boolean){
-    if(!manifest||!buildLevel||projection||resizeEnabled)return;
+    if(!manifest||!storeySupport||projection||resizeEnabled){setToolMessage("Choose an available supporting storey and finish any footprint preview.");return;}
     try{
       const id=newPlacementId("design-level");
-      const next=createDesignStorey(buildState,scopeKey(manifest),sourceLevels,buildLevel,id,buildSizes.wallHeightM,.3,copy);
-      setPlaced({scene:manifest,build:next});changeLevel(id);setLastEdit("draw");
+      const next=createDesignStorey(buildState,scopeKey(manifest),sourceLevels,storeySupport,id,Math.max(2,Math.min(6,buildSizes.wallHeightM)),.3,copy);
+      deselectAll();setPlaced({scene:manifest,build:next});setLevel("all");setStage("finished");requestCamera(cameraRequest.mode);setLastEdit("draw");
       setToolMessage("Design storey added · provisional 300 mm floor construction, engineering review required.");
     }catch(e){setToolMessage(e instanceof Error?e.message:"Cannot add storey");}
   }
@@ -1238,7 +1239,7 @@ export function App() {
             {shellSettings.roof==="gable"&&trussPreview&&<p role="status">Concept framing: {trussPreview.stations} trusses ({trussPreview.scissorStations??0} raised-ceiling profiles), {trussPreview.rods.length} indicative tie-down rods. {(trussPreview.blockedAperture??0)>0&&`${trussPreview.blockedAperture} station(s) omitted at skylights. `}{trussPreview.reason??(trussPreview.blocked?`${trussPreview.blocked} station(s) need separate engineered details.`:"")} Wind rating, timber sizes and anchorage require an approved structural design.</p>}
             {shell?<p>{shell.floorM2.toFixed(2)} m² floor · {shell.ceilingM2.toFixed(2)} m² generated ceiling · {shell.roofM2.toFixed(2)} m² roof · {shell.slabM3.toFixed(2)} m³ nominal slab. Excludes structural design and overhangs.</p>:shellSettings.roof!=="off"?<p>Shell unavailable: resolve the exterior outline and wall heights.</p>:null}
           </details>}
-          <details className="footprint-tools"><summary>Add another storey</summary><p>Choose the supporting level. New storeys are local design proposals, not source measurements. Copy editable walls and ceilings or start blank; floor construction depth is provisionally 300 mm.</p><button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>addDesignLevel(true)}>Copy selected storey above</button><button type="button" disabled={!buildLevel||!!projection||resizeEnabled} onClick={()=>addDesignLevel(false)}>Add blank storey above</button></details>
+          <details className="footprint-tools"><summary>Add another storey</summary><p>Choose the supporting level. New storeys are local design proposals, not source measurements. Copy editable walls and ceilings or start blank; floor construction depth is provisionally 300 mm.</p><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(true)}>Copy selected storey above</button><button type="button" disabled={!storeySupport||!!projection||resizeEnabled} onClick={()=>addDesignLevel(false)}>Add blank storey above</button></details>
           <PreciseCommandPanel key={scopeKey(manifest)} state={buildState} level={buildLevel} blocked={!!projection||resizeEnabled||mode!=="inspect"} onAction={onBuildAction}/>
           <div className="tool-group" aria-label="Direct object editing">
             <button type="button" onClick={deselectAll}>Deselect All</button>
