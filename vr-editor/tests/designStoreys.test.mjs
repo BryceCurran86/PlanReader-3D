@@ -37,3 +37,17 @@ test("multi-storey budget includes suspended floor and unresolved structural rev
  assert.equal(rows.find(r=>r.id==="floor").quantity,96);
  assert.equal(rows.find(r=>r.id==="slab").quantity,4.8);
 });
+
+test("upper-storey adjustment retains lower-storey objects and undo identity",()=>{
+ const next=createDesignStorey(base,scope,["ground"],"ground",id,2.7,.3,true);
+ const previous=next.walls[4],wall={...previous,start:[0,1],end:[8,1]};
+ const edited=updateBuild(next,{kind:"adjust",previous,wall},scope,id,STARTING_SIZES);
+ assert.notEqual(edited,next);
+ assert.deepEqual(edited.walls.slice(0,4),next.walls.slice(0,4));
+ assert.deepEqual(edited.walls.find(w=>w.proposalId===previous.proposalId).start,[0,1]);
+ assert.deepEqual(updateBuild(edited,{kind:"undo"},scope,id,STARTING_SIZES).walls,next.walls);
+});
+test("unresolved imported vertical datum remains unavailable for stacked editing",()=>{
+ const next=createDesignStorey(base,scope,["ground"],"ground",id,2.7,.3,true);
+ assert.equal(designStoreyElevations({},next)[id],undefined);
+});
