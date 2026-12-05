@@ -1770,20 +1770,34 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       reportTool(opening?"Door opened.":"Door closed.");
       return true;
     }
-    function selectStackedDraft(){
+    function stackedDraftTarget(){
       const state=build.current.buildState;
-      if(interaction.current.level!=="all"||!state.designStoreys?.length||interaction.current.mode!=="inspect"||resize.current.enabled||resize.current.projection||teleportSettings.current.teleportMode)return false;
+      if(interaction.current.level!=="all"||!state.designStoreys?.length||interaction.current.mode!=="inspect"||resize.current.enabled||resize.current.projection||teleportSettings.current.teleportMode)return null;
       const targets=[...state.walls,...state.ceilings].filter(o=>o.scopeKey===sceneScope);
       const meshes=wallAdditionLayer.children.filter(o=>o.visible&&targets.some(t=>t.proposalId===o.userData.proposalId));
       wallAdditionLayer.updateMatrixWorld(true);
-      const hit=raycaster.intersectObjects(meshes,true).find(h=>{let o:THREE.Object3D|null=h.object;while(o&&o!==wallAdditionLayer){if(!o.visible)return false;o=o.parent;}return h.object instanceof THREE.Mesh&&(Array.isArray(h.object.material)?h.object.material.some(m=>m.visible):h.object.material.visible)&&!h.object.userData.selectionEdge;});
-      if(!hit)return false;
+      const hit=raycaster.intersectObjects(meshes,true).find(h=>{let o:THREE.Object3D|null=h.object;while(o&&o!==wallAdditionLayer){if(!o.visible)return null;o=o.parent;}return h.object instanceof THREE.Mesh&&(Array.isArray(h.object.material)?h.object.material.some(m=>m.visible):h.object.material.visible)&&!h.object.userData.selectionEdge;});
+      if(!hit)return null;
       let root=hit.object;while(root.parent&&root.parent!==wallAdditionLayer)root=root.parent;
       const target=targets.find(t=>t.proposalId===root.userData.proposalId);
-      if(!target||!interaction.current.onStackedEdit)return false;
-      closeTools();interaction.current.onStackedEdit(target.levelId,target.proposalId);
-      reportTool("Storey selected · drag the selected object in its editable level. Return to All levels for the stacked view.");
+      return target??null;
+    }
+    function selectStackedDraft(){
+      const target=stackedDraftTarget();if(!target)return false;
+      updateDraftSelection(target.proposalId);select(null);
+      reportTool("Selected stacked object · hold and drag to move it on its own storey.");
       return true;
+    }
+    function stackedElevation(id:string){
+      return localDesignElevations([...new Set(manifest.objects.map(o=>o.levelId).filter((v):v is string=>!!v))],build.current.buildState)[id];
+    }
+    function stackedGesture():DraftGesture|null{
+      const target=stackedDraftTarget();if(!target)return null;
+      const y=stackedElevation(target.levelId);if(!Number.isFinite(y))return null;
+      const state=build.current.buildState;
+      const walls=state.walls.filter(w=>w.proposalId===target.proposalId),ceilings=state.ceilings.filter(w=>w.proposalId===target.proposalId);
+      const ray=raycaster.ray.clone();ray.origin.y-=y;
+      return directDraftGesture({...state,walls,ceilings},target.levelId,ray,walls.length?"walls":"ceilings",topEditing(),{magnetic:false});
     }
     function selectAtRay(pressedKey?:string|null) {
       if(selectStackedDraft())return;
@@ -1920,11 +1934,15 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     }
     function previewDrag(gesture: DraftGesture, controllerIndex?: number) {
       const { buildState, buildLevel, buildSizes } = build.current;
-      if ((!gesture.direct&&buildState.tool !== gesture.mode)||(gesture.direct&&interaction.current.mode!=="inspect")||buildLevel !== gesture.levelId) return null;
+      if ((!gesture.direct&&buildState.tool !== gesture.mode)||(gesture.direct&&interaction.current.mode!=="inspect")||(!gesture.direct||interaction.current.level!=="all")&&buildLevel !== gesture.levelId) return null;
+      const stacked=buildLevel===null&&interaction.current.level==="all"&&gesture.direct&&!!buildState.designStoreys?.length;
+      if(buildLevel!==gesture.levelId&&!stacked)return null;
+      const elevation=stacked?stackedElevation(gesture.levelId):0;if(!Number.isFinite(elevation))return null;
+      const localRay=raycaster.ray.clone();localRay.origin.y-=elevation;
       const hand = controllerIndex === undefined || (topEditing()&&gesture.handleY===undefined) ? undefined :
         controllers[controllerIndex].getWorldPosition(new THREE.Vector3());
-      const preview=draftGesturePreview(gesture, buildSizes, raycaster.ray, buildState,
-        hand ? [hand.x, hand.z] : undefined,snapOptions(),connectedRotation,gestures.current.settings.dragGain,hand?.y);
+      const preview=draftGesturePreview(gesture, buildSizes, localRay, buildState,
+        hand ? [hand.x, hand.z] : undefined,stacked?{magnetic:false}:snapOptions(),connectedRotation,gestures.current.settings.dragGain,hand?hand.y-elevation:undefined);
       if(preview?.action&&gesture.handleY!==undefined&&"previous" in gesture){
         const action=preview.action;
         const before:HandleShape|null=gesture.kind==="wall"?{kind:"wall",object:gesture.previous}:gesture.kind==="ceiling"?{kind:"ceiling",object:gesture.previous}:null;
@@ -1937,6 +1955,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if(grip)preview.aim.dimensionPosition=new THREE.Vector3(...grip.position).add(new THREE.Vector3(0,.28,0));
         }
       }
+      if(stacked&&preview){for(const v of preview.aim.line??[])v.y+=elevation;if(preview.aim.dimensionPosition)preview.aim.dimensionPosition.y+=elevation;}
       return preview;
     }
     function completeDrag(gesture: DraftGesture, controllerIndex?: number) {
@@ -1998,7 +2017,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       raycaster.setFromCamera(mouse, camera);
       const resizing = startResize();
       // An explicit draft pick takes precedence over stale object handles.
-      const explicitDraft=!resizing&&!slabPlacement ? selectedDraftGrip()??(directSelection.current.kind!=="auto"?draftGesture():null) : null;
+      const explicitDraft=!resizing&&!slabPlacement ? stackedGesture()??selectedDraftGrip()??(directSelection.current.kind!=="auto"?draftGesture():null) : null;
       let object=resizing||explicitDraft||slabPlacement?null:startObject();
       let target=resizing||object||explicitDraft||slabPlacement?null:pickObject();
       if(target?.kind==="slab"){object=beginSlabBodyDrag(target,raycaster.ray);if(object)target=null;}
@@ -2206,12 +2225,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(!activateDisplayedMenu(layout))reportTool("Aim at a visible button, or move right stick to choose, then trigger.");
         return;
       }
-      if(!gateMode&&!slabPlacement&&selectStackedDraft()){menuConsumed[index]=true;return;}
+      
       const menu = null;
       xrPress[index] = { context: pointerContext(), menu,wallKey:!menu&&gestures.current.settings.magnetic&&!build.current.buildState.tool&&!itemControls.current.active&&!resize.current.enabled&&!teleportSettings.current.teleportMode?targetWallAim()?.target.key??null:undefined };
       if (toolsOpen && (itemBrowser.open || stageMenuOpen || budgetOpen || layersOpen || wallProfilesOpen || helpOpen || menu !== null)) return;
       if(gateMode){menuConsumed[index]=true;handleFenceGateAim();return;}
       if(slabPlacement)return;
+      const stacked=stackedGesture();
+      if(stacked){xrGestures[index]=stacked;return;}
       xrResize[index] = startResize(index);
       if (!xrResize[index]) {
         syncInputSelection();
@@ -2262,7 +2283,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       reportTool("");
       const { buildState } = build.current;
-      if(!toolsOpen&&!gateMode&&!slabPlacement&&selectStackedDraft())return;
+      if(!xrGestures[index]&&!toolsOpen&&!gateMode&&!slabPlacement&&selectStackedDraft())return;
       if(gateMode&&!toolsOpen){handleFenceGateAim();return;}
       if(slabPlacement){placeSlabAtAim();return;}
       const resizing = xrResize[index];
