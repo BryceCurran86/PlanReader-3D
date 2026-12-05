@@ -12,7 +12,9 @@ This producer recognises such a run from source geometry alone:
   more than ``MAX_BAND_WIDTH_PT`` apart (a frame, not a wall band);
 * panel breaks (mullions) at matching positions on at least two tracks;
 * a printed window code beside the run;
-* a native wall band within reach at BOTH ends of the run.
+* a native wall band within reach at BOTH ends of the run;
+* the tag is claimed by this band alone: a tag reachable from two different
+  parallel bands is ambiguous and nothing is emitted for it.
 
 Gaps inside the run (posts, columns, an opening whose glazing line continues
 on another track) are joined only up to ``2 * band width``. The output is the
@@ -197,7 +199,8 @@ def detect_exterior_shopfront_glazing_bridges(
         pt = Point(x, y)
         return any(bar_polys[i].covers(pt) for i in bar_tree.query(pt))
 
-    results: list[WindowFootprintBridge] = []
+    candidates: list[tuple[tuple[str, float, float], WindowFootprintBridge]] = []
+    claims: dict[tuple[str, float, float], set[tuple[str, int]]] = defaultdict(set)
     seen: set[tuple[str, int, int, int]] = set()
     for axis in ("h", "v"):
         coords = sorted(c for a, c in panelled if a == axis)
@@ -256,14 +259,17 @@ def detect_exterior_shopfront_glazing_bridges(
                 # A printed window code beside the run.
                 label_text = None
                 mid_c = 0.5 * (lo_c + hi_c)
+                label_box = None
                 for text, (x0, y0, x1, y1) in labels:
                     along = 0.5 * (x0 + x1) if axis == "h" else 0.5 * (y0 + y1)
                     across = 0.5 * (y0 + y1) if axis == "h" else 0.5 * (x0 + x1)
                     if run_lo <= along <= run_hi and abs(across - mid_c) <= LABEL_REACH_PT:
                         label_text = text
+                        label_box = (x0, y0)
                         break
                 if label_text is None:
                     continue
+                label_key = label_text, round(label_box[0], 1), round(label_box[1], 1)
                 # Native wall bands within reach at both ends.
                 reach = max(2.0 * width, MULLION_GAP_PT)
 
@@ -302,7 +308,8 @@ def detect_exterior_shopfront_glazing_bridges(
                 if key in seen:
                     continue
                 seen.add(key)
-                results.append(WindowFootprintBridge(
+                claims[label_key].add((axis, int(round(mid_c * 10))))
+                candidates.append((label_key, WindowFootprintBridge(
                     left_host_path_id=int(getattr(first[1], "path_index", -1)),
                     right_host_path_id=int(getattr(second[1], "path_index", -1)),
                     marker_path_ids=markers,
@@ -310,5 +317,9 @@ def detect_exterior_shopfront_glazing_bridges(
                     bounds_pdf_pts=tuple(float(v) for v in bounds),
                     axis=axis,
                     page_index=page_index,
-                ))
-    return tuple(results)
+                )))
+    # Ambiguity: one printed tag claimed by two different parallel bands
+    # (e.g. a glazing line and a bench or sill line) names neither; abstain.
+    return tuple(
+        bridge for label_key, bridge in candidates if len(claims[label_key]) == 1
+    )

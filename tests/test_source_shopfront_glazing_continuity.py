@@ -126,3 +126,30 @@ def test_room_sized_void_versus_pinholes():
     pin = box(0, 0, 20, 20).difference(box(9, 9, 11, 11))
     bars = [SimpleNamespace(polygon=box(0, 0, 100, 6), path_index=1)]
     assert not _has_room_sized_void(pin, bars)
+
+
+def test_structural_grid_line_pair_is_not_glazing():
+    # Coloured dash-dot grid lines (one per axis line, panel-broken by the
+    # dash pattern) between two walls never form a glazing band.
+    bars = [_bar(0, 99, 100, 105, 1), _bar(400, 99, 500, 105, 2)]
+    red = (0.8, 0.0, 0.0)
+    rows = [dict(r, color=red, dashes="[12 3 2 3] 0") for r in _panels("h", (100.0, 104.0), 100.0, 400.0, panel=12.0)]
+    assert detect_exterior_shopfront_glazing_bridges(rows, [_word("W01", 250, 120)], wall_bars=bars) == ()
+
+
+def test_fixture_bench_band_hosted_at_one_end_is_not_glazing():
+    # A panelled bench/cabinet run leaving a wall into the room: one host only.
+    bars = [_bar(0, 99, 100, 105, 1)]
+    rows = _panels("h", (100.0, 104.0), 100.0, 260.0, panel=40.0)
+    assert detect_exterior_shopfront_glazing_bridges(rows, [_word("W01", 180, 120)], wall_bars=bars) == ()
+
+
+def test_one_tag_claimed_by_two_parallel_bands_is_ambiguous():
+    # Two panelled bands both spanning the same pair of wall bands, with one
+    # tag between them: neither band is named by it, so nothing is emitted.
+    bars = [_bar(0, 99, 100, 140, 1), _bar(400, 99, 500, 140, 2)]
+    rows = _panels("h", (100.0, 104.0), 100.0, 400.0) + _panels("h", (130.0, 134.0), 100.0, 400.0)
+    assert detect_exterior_shopfront_glazing_bridges(rows, [_word("W01", 250, 117)], wall_bars=bars) == ()
+    # A tag reachable from only one band still bridges that band.
+    out = detect_exterior_shopfront_glazing_bridges(rows, [_word("W01", 250, 70)], wall_bars=bars)
+    assert len(out) == 1 and out[0].bounds_pdf_pts[1] == 100.0
