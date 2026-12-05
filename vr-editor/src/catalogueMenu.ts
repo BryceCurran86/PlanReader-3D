@@ -357,6 +357,7 @@ export function buildMenuLayout(
       {label:"Stretch wall",action:{area:"draft-grip",mode:"stretch"}},
       {label:"Rotate wall",action:{area:"draft-grip",mode:"rotate"}},
       {label:"Height",action:{area:"draft-grip",mode:"height"}},
+      {label:"Rake wall ends",action:{area:"draft-grip",mode:"rake"}},
       {label:"Thickness",action:{area:"draft-grip",mode:"thickness"}},
       {label:"More tools",action:questAction("more-tools")},
       ...(!quest.restoreStarterObjectId?[{label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")}]:[]),
