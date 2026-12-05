@@ -1,3 +1,5 @@
+import {validFloorFinishRegions} from "./floorFinishRegions.ts";
+import type {FloorFinishRegion} from "./floorFinishRegions.ts";
 import {readDesignStoreys} from "./designStoreys.ts";
 import {validCeilingFeatures} from "./ceilingFeatures.ts";
 import {outlineArea} from "./localOutline.ts";
@@ -60,7 +62,7 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
       Math.max(a.offsetM,b.offsetM)>0.000001)throw Error("Overlapping draft openings");
   }
   return {scopeKey:key,proposalId:wall.proposalId,levelId:wall.levelId,
-    start:[...wall.start],end:[...wall.end],heightM:wall.heightM,
+    start:[...wall.start],end:[...wall.end],heightM:wall.heightM,...(wall.endHeightM!==undefined?{endHeightM:wall.endHeightM}:{}),
     ...(wall.assembly?{assembly:{...wall.assembly}}:{}),
     openings:wall.openings.map(x=>({openingId:x.openingId,openingKind:x.openingKind,
       offsetM:x.offsetM,widthM:x.widthM,heightM:x.heightM,sillHeightM:x.sillHeightM,
@@ -89,7 +91,11 @@ function readGeometry(raw:unknown,key:string,levels:ReadonlySet<string>){
   const ceilings=raw.ceilings.map(value=>readCeiling(value,key,allowed));
   const ids=[...walls.map(x=>x.proposalId),...ceilings.map(x=>x.proposalId)];
   if(new Set(ids).size!==ids.length)throw Error("Duplicate draft IDs");
-  return {walls,ceilings,designStoreys};
+  const rawRegions=raw.floorFinishRegions??[];
+  if(!Array.isArray(rawRegions)||rawRegions.some(r=>!record(r)||!string(r.id)||r.scopeKey!==key||!string(r.levelId)||!allowed.has(r.levelId)||!string(r.itemId)||!Array.isArray(r.polygon)))throw Error("Invalid flooring regions");
+  const floorFinishRegions=rawRegions as FloorFinishRegion[];
+  if(!validFloorFinishRegions(floorFinishRegions,walls,key))throw Error("Invalid flooring geometry");
+  return {walls,ceilings,designStoreys,floorFinishRegions};
 }
 function readItems(value:unknown,key:string):PlacedItem[] {
   if(!Array.isArray(value)||value.length>1000)throw Error("Too many saved draft items");
@@ -147,7 +153,7 @@ export function saveVrReview(scene:SceneManifest,build:BuildState,items:ItemDraf
   return JSON.stringify({format:"planreader-local-vr-review",schema:1,
     previewOnly:true,commercialPublicationAllowed:false,source:identity(scene),
     sourceKey:key,exportedAt:new Date().toISOString(),
-    geometry:{walls:build.walls,ceilings:build.ceilings,designStoreys:build.designStoreys??[]},services:readServiceConnections(services),
+    geometry:{walls:build.walls,ceilings:build.ceilings,designStoreys:build.designStoreys??[],floorFinishRegions:build.floorFinishRegions??[]},services:readServiceConnections(services),
     ...(site?{site:readSite(site,scene.scope.sourceSha256)}:{}),slabs:readSlabs(slabs),...(shell?{shell:readShell(shell)}:{}),
     history:build.history.slice(-50),future:(build.future??[]).slice(-50),
     catalogue:items?.sourceKey===key ? {
