@@ -1967,7 +1967,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const ceiling=kind!=="walls"&&displaySurface(stage,"ceiling")?buildState.ceilings.find(c=>c.proposalId===selectedDraftId&&c.scopeKey===sceneScope&&c.levelId===buildLevel):null;
       return ceiling?{kind:"ceiling",object:ceiling}:null;
     }
-    function selectedDraftGrip(){const shape=objectSelection?null:selectedHandleShape();return shape?pickDraftEditHandle(shape,raycaster.ray,true,topEditing(),gripMode):null;}
+    function selectedDraftGrip(){const shape=objectSelection?null:selectedHandleShape();return shape?pickDraftEditHandle(shape,raycaster.ray,true,topEditing(),gripMode,renderer.xr.isPresenting?.16:.30):null;}
     function draftGesture() {
       const { buildState, buildLevel } = build.current;
       if (resize.current.projection||resize.current.enabled||itemControls.current.active) return null;
@@ -2290,7 +2290,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(gateMode){menuConsumed[index]=true;handleFenceGateAim();return;}
       if(slabPlacement)return;
       const stacked=stackedGesture();
-      if(stacked){xrGestures[index]=stacked;return;}
+      if(stacked&&"previous" in stacked){menuConsumed[index]=true;interaction.current.onStackedEdit?.(stacked.levelId,stacked.previous.proposalId);reportTool("Storey object selected. Aim at an edit diamond to move it.");return;}
       xrResize[index] = startResize(index);
       if (!xrResize[index]) {
         syncInputSelection();
@@ -2310,7 +2310,13 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(pickedContext?.component&&!selectedHandleShape()){finishContext=pickedContext;finishGroup=null;finishPage=0;cabinetPage="home";reportTool("Selected "+pickedContext.component.label+" · right grip to edit.");return;}
         const gesture = explicitDraft ?? draftGesture();
         if (gesture && "previous" in gesture) {
-          if(gesture.direct){updateDraftSelection(gesture.previous.proposalId);select(null);}
+          if(gesture.direct){
+            updateDraftSelection(gesture.previous.proposalId);select(null);
+            if(gesture.handleY===undefined){
+              // A surface press is selection only, irrespective of hand movement.
+              menuConsumed[index]=true;reportTool("Selected. Aim at an edit diamond to move or resize.");return;
+            }
+          }
           const hand = controllers[index].getWorldPosition(new THREE.Vector3());
           gesture.fromController = [hand.x, hand.z];
           gesture.handleControllerY=hand.y;

@@ -41,12 +41,12 @@ export function activeDraftHandles(shape:HandleShape,advanced=false,overhead=fal
  const all=draftHandlePoints(shape,advanced,overhead);
  return mode==="all"?all:all.filter(h=>mode==="move"?h.mode==="move"&&!h.axis:mode==="stretch"?h.mode==="stretch":h.axis===mode);
 }
-export function pickDraftEditHandle(shape:HandleShape,ray:THREE.Ray,advanced=false,overhead=false,mode:DraftGripMode="all"):DraftGesture|null{
+export function pickDraftEditHandle(shape:HandleShape,ray:THREE.Ray,advanced=false,overhead=false,mode:DraftGripMode="all",pickRadius=PICK_RADIUS):DraftGesture|null{
  const points=activeDraftHandles(shape,advanced,overhead,mode);
  // A vertical/near-vertical ray cannot reliably control height; do not let
  // the height grip occlude the coincident move grip in plan view.
  const hits=points.filter(h=>(h.axis!=="height"&&h.axis!=="rake")||h.overheadHeight||(!overhead&&Math.hypot(ray.direction.x,ray.direction.z)>.12)).map(h=>({h,p:new THREE.Vector3(...h.position)}))
-  .filter(({p})=>p.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(p)<=PICK_RADIUS*PICK_RADIUS)
+  .filter(({p})=>p.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(p)<=pickRadius*pickRadius)
   .sort((a,b)=>{const da=ray.distanceSqToPoint(a.p),db=ray.distanceSqToPoint(b.p);const exactA=da<=RADIUS*RADIUS,exactB=db<=RADIUS*RADIUS;if(exactA!==exactB)return exactA?-1:1;if(!exactA)return da-db;const entry=(p:THREE.Vector3)=>p.clone().sub(ray.origin).dot(ray.direction)-Math.sqrt(Math.max(0,RADIUS*RADIUS-ray.distanceSqToPoint(p)));return entry(a.p)-entry(b.p);});
  if(!hits.length)return null;
  const h=hits[0].h;
