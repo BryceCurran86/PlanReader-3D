@@ -67,7 +67,7 @@ import { buildMenuLayout, EMPTY_ITEM_BROWSER, updateItemBrowser } from "./catalo
 import type { ItemAction, MenuAction, NumericDraftField } from "./catalogueMenu";
 import { verifiedSourceWallAnchors } from "./vrDraftSourceSnaps";
 import { createVrPlanOverview } from "./vrPlanOverview";
-import { standardThumbstick, walkDelta, collisionLimitedStep, snapTurn, navigationOffset, identityNavOffset, composeNavigationOffset, navigationWallFace, flightInput, turnAxis, verticalFlightStep, hoverClearsWalls, flightSpeed, thumbstickPressed, descentFloorLift, groundReturnDelta } from "./vrStationaryNavigation";
+import { standardThumbstick, walkDelta, collisionLimitedStep, snapTurn, navigationOffset, identityNavOffset, composeNavigationOffset, navigationWallFace, flightInput, turnAxis, verticalFlightStep, hoverClearsWalls, flightSpeed, thumbstickPressed, descentFloorLift, groundReturnDelta, inspectionTop, inspectionBounds } from "./vrStationaryNavigation";
 import type { NavigationWall, NavOffset } from "./vrStationaryNavigation";
 import {doorKey,localNavigationWalls} from "./walkthroughDoors";
 import {nextDoorMechanism} from "./localDoorMotion";
@@ -577,6 +577,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     }
     function moveNavOffset(offset:NavOffset){setNavOffset(composeNavigationOffset(navOffset,offset));}
     let walkSpeed=1.2, turnArmed=true, lastNavTime=0, groundReturnHeld=false;
+    let flightOrigin:NavOffset|null=null;
     let ghostMode=false,openDoors=new Set<string>();
     const topEditing=()=>!!elevatedReturn||(!renderer.xr.isPresenting&&visualSettings.current.cameraRequest.mode==="plan");
     const displaySurface=(stage:ConstructionStage,kind?:"floor"|"ceiling"|"roof")=>
@@ -2321,7 +2322,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       // Right thumbstick press: drop straight back to the walking floor (one action per press).
       const pressed=thumbstickPressed(right),groundReturn=pressed&&!groundReturnHeld&&-navOffset.position.y>.01&&!elevatedReturn;groundReturnHeld=pressed;
       if(!move[0]&&!move[1]&&!turn.angle&&!rise&&!groundReturn)return;
-      if(automaticContext){if(Math.hypot(...move)>.25){closeTools();}else return;}
+      if(automaticContext){if(Math.hypot(...move)>.25||rise||groundReturn){closeTools();}else return;}
       const space=renderer.xr.getReferenceSpace();
       if(!space||typeof XRRigidTransform==="undefined")return;
       const headCamera=renderer.xr.getCamera(),head=headCamera.getWorldPosition(new THREE.Vector3());
@@ -2334,11 +2335,17 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       // Hover/flight for roof inspection: lift is height above the walking level, kept when the stick is released.
       const lift=Math.max(0,-navOffset.position.y);
       const overBuilding=head.x>=box.minX&&head.x<=box.maxX&&head.z>=box.minZ&&head.z<=box.maxZ;
-      const dy=groundReturn?groundReturnDelta(lift):verticalFlightStep(rise,lift,collisionWallTop,flightSpeed(walkSpeed),dt,descentFloorLift(lift,head.y,collisionWallTop,overBuilding));
+      const roofTop=inspectionTop(collisionWallTop,construction.current.shell?.surfaces.filter(s=>s.kind==="roof").flatMap(s=>s.vertices)??[]);
+      if(groundReturn&&flightOrigin){try{setNavOffset(flightOrigin);flightOrigin=null;reportTool("Returned to take-off position.");}catch{reportTool("XR runtime declined ground return.");}return;}
+      if(groundReturn&&overBuilding){reportTool("Move outside the building to descend safely.");return;}
+      const dy=groundReturn?groundReturnDelta(lift):verticalFlightStep(rise,lift,roofTop,flightSpeed(walkSpeed),dt,descentFloorLift(lift,head.y,roofTop,overBuilding));
+      if(!elevatedReturn&&lift<.001&&dy>0)flightOrigin=navOffset;
+      if(lift+dy<.001)flightOrigin=null;
       if(groundReturn)reportTool("Back on the floor.");
       // Local navigation only: stay within the displayed building plus a 3m perimeter.
       const bounded=(at:number,d:number,min:number,max:number)=>at<min?Math.max(0,d):at>max?Math.min(0,d):Math.max(min,Math.min(max,at+d))-at;
-      delta=[bounded(head.x,delta[0],box.minX-3,box.maxX+3),bounded(head.z,delta[1],box.minZ-3,box.maxZ+3)];
+      const limits=inspectionBounds(box,visualSettings.current.siteBounds);
+      delta=[bounded(head.x,delta[0],limits.minX,limits.maxX),bounded(head.z,delta[1],limits.minZ,limits.maxZ)];
       if(!elevatedReturn&&!ghostMode&&!hoverClearsWalls(head.y+dy,collisionWallTop)){
         delta=collisionLimitedStep([head.x,head.z],delta,navWalls);
       }
@@ -2443,7 +2450,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       toolsOpen=false;automaticContext=false;hoverDwell.reset();ghostMode=false;displayedMenuLayout=null;menuPose=null;menuConsumed.fill(false);renderer.shadowMap.enabled=false;
       previousB.fill(null);
       reportTool("Left grip: tools. Right grip: finishes. B: deselect. Aim or move right stick, then trigger.");
-      elevatedReturn=null;navBase=null;navOffset=identityNavOffset();turnArmed=true;lastNavTime=0;
+      elevatedReturn=null;navBase=null;navOffset=identityNavOffset();flightOrigin=null;groundReturnHeld=false;turnArmed=true;lastNavTime=0;
       cancelPointer();
       lastController = -1;
       squeezeTracker.clear();
@@ -2455,7 +2462,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const onSessionEnd = () => {
       closeTools();ghostMode=false;renderer.shadowMap.enabled=true;
       budgetOpen=false;budgetPage=0;
-      elevatedReturn=null;navBase=null;navOffset=identityNavOffset();turnArmed=true;lastNavTime=0;
+      elevatedReturn=null;navBase=null;navOffset=identityNavOffset();flightOrigin=null;groundReturnHeld=false;turnArmed=true;lastNavTime=0;
       buildOverlay.hideMenu();
       itemBrowser = EMPTY_ITEM_BROWSER;
       stageMenuOpen = false;
