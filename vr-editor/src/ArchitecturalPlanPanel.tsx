@@ -2,7 +2,7 @@ import {validSlab} from "./independentSlabs";
 import type {IndependentSlab} from "./independentSlabs";
 import {useEffect,useMemo,useRef,useState} from "react";
 import type {PointerEvent} from "react";
-import {architecturalPlan,paintArchitecturalPlan,planEditDimensions} from "./architecturalPlan";
+import {architecturalPlan,architecturalVerticalDrawing,paintArchitecturalPlan,planEditDimensions} from "./architecturalPlan";
 import {millimetrePoint,validEditedWall,validCeiling,newPlacementId} from "./buildPlacement";
 import type {BuildAction,BuildState,PlanPoint,PlacedWall,CeilingDraft} from "./buildPlacement";
 type Inputs=Parameters<typeof architecturalPlan>;
@@ -28,7 +28,9 @@ export function ArchitecturalPlan({scene,build,level,visible,projection,moves,ex
  const [kind,setKind]=useState<"wall"|"ceiling"|"slab"|"opening">(
   ()=>build.ceilings.some(c=>c.proposalId===draftSelection)?"ceiling":"wall",
  );
- const drawing=useMemo(()=>architecturalPlan(scene,build,level,visible,projection,moves,extra,shell,slabs,kind==="ceiling"),[scene,build.walls,build.ceilings,level,visible,projection,moves,extra,shell,slabs,kind]);
+ const [drawingMode,setDrawingMode]=useState<"plan"|"elevation-x"|"elevation-z"|"section-x"|"section-z">("plan");
+ const [sectionCut,setSectionCut]=useState(0);
+ const drawing=useMemo(()=>drawingMode!=="plan"?architecturalVerticalDrawing(scene,build,drawingMode.endsWith("x")?"x":"z",drawingMode.startsWith("section")?sectionCut:null):architecturalPlan(scene,build,level,visible,projection,moves,extra,shell,slabs,kind==="ceiling"),[scene,build.walls,build.ceilings,level,visible,projection,moves,extra,shell,slabs,kind,drawingMode,sectionCut,build.designStoreys]);
  const t=useMemo(()=>transform(drawing.bounds),[drawing]);
  const [edit,setEdit]=useState<"move"|"stretch"|"split">("move");
  const [split,setSplit]=useState<{wall:PlacedWall;offsetM:number}|null>(null);
@@ -41,7 +43,7 @@ export function ArchitecturalPlan({scene,build,level,visible,projection,moves,ex
  const drag=useRef<{id:number;target:Target;start:PlanPoint;t:Transform;first:boolean}|null>(null);
  const slabDrag=useRef<{id:number;slab:IndependentSlab;start:PlanPoint;t:Transform;left:boolean;front:boolean}|null>(null);
  const [slabPreview,setSlabPreview]=useState<IndependentSlab|null>(null);
- const enabled=!!onEdit&&!projection&&!blocked;
+ const enabled=drawingMode==="plan"&&!!onEdit&&!projection&&!blocked;
  const inLevel=(o:{levelId:string})=>level==="all"||o.levelId===level;
  const selectedWall=build.walls.find(w=>w.proposalId===draftSelection&&inLevel(w));
  const selectedCeiling=build.ceilings.find(c=>c.proposalId===draftSelection&&inLevel(c));
@@ -61,6 +63,7 @@ export function ArchitecturalPlan({scene,build,level,visible,projection,moves,ex
   const ratio=Math.max(1,Math.min(3,typeof window!=="undefined"?window.devicePixelRatio||1:1));
   const node=canvas.current!;const w=Math.round(1400*ratio),h=Math.round(1000*ratio);if(node.width!==w||node.height!==h){node.width=w;node.height=h;}ctx.setTransform(w/1400,0,0,h/1000,0,0);
   paintArchitecturalPlan(ctx,drawing,1400,1000);
+  if(drawingMode!=="plan")return;
   if(kind==="slab"){const s=shownSlab;if(s){ctx.strokeStyle="#087f8c";ctx.lineWidth=5;ctx.setLineDash([8,5]);ctx.strokeRect(t.ox+(s.x-t.x0)*t.scale,t.oz+(s.z-t.z0)*t.scale,s.widthM*t.scale,s.depthM*t.scale);ctx.setLineDash([]);}return;}
   if(kind==="opening"){const wall=openingWall,o=shownOpening;if(wall&&o){const dx=wall.end[0]-wall.start[0],dz=wall.end[1]-wall.start[1],len=Math.hypot(dx,dz);const at=(m:number)=>[t.ox+(wall.start[0]+dx*m/len-t.x0)*t.scale,t.oz+(wall.start[1]+dz*m/len-t.z0)*t.scale] as PlanPoint;ctx.strokeStyle="#087f8c";ctx.lineWidth=8;ctx.beginPath();ctx.moveTo(...at(o.offsetM));ctx.lineTo(...at(o.offsetM+o.widthM));ctx.stroke();}return;}
   const chosen=shownDraft;
@@ -70,7 +73,7 @@ export function ArchitecturalPlan({scene,build,level,visible,projection,moves,ex
   ctx.strokeStyle="#087f8c";ctx.lineWidth=5;ctx.setLineDash([8,5]);ctx.beginPath();
   if(kind==="ceiling")ctx.rect(a[0],a[1],b[0]-a[0],b[1]-a[1]);else{ctx.moveTo(...a);ctx.lineTo(...b);}
   ctx.stroke();ctx.setLineDash([]);ctx.fillStyle="#087f8c";for(const p of [a,b]){ctx.beginPath();ctx.arc(p[0],p[1],7,0,Math.PI*2);ctx.fill();}
- },[drawing,t,kind,shownDraft,shownSlab,openingWall,shownOpening]);
+ },[drawing,t,kind,shownDraft,shownSlab,openingWall,shownOpening,drawingMode]);
  function down(e:PointerEvent<HTMLCanvasElement>){
   if(!enabled||e.button!==0||!e.isPrimary)return;
   const p=modelPoint(e,t),r=e.currentTarget.getBoundingClientRect(),tol=Math.max(.08,18*1400/r.width/t.scale);
@@ -148,7 +151,10 @@ export function ArchitecturalPlan({scene,build,level,visible,projection,moves,ex
  function cancel(){openingDrag.current=null;drag.current=null;setPreview(null);slabDrag.current=null;setSlabPreview(null);}
  function download(){const node=canvas.current;if(!node)return;node.toBlob(blob=>{if(!blob)return;const url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download="planreader-plan-preview.png";a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);});}
  return <section aria-label="Architectural plan preview"><p>Editable local draft plan · original source remains read-only. Changes use the same building model as 3D.</p>
- <label>Object <select value={kind} onChange={e=>{
+ <label>Drawing <select value={drawingMode} onChange={e=>{cancel();setDrawingMode(e.currentTarget.value as typeof drawingMode);}}><option value="plan">Floor plan</option><option value="elevation-x">X elevation</option><option value="elevation-z">Z elevation</option><option value="section-x">X section</option><option value="section-z">Z section</option></select></label>
+ {drawingMode.startsWith("section")&&<label>Section cut coordinate (m)<input type="number" step=".1" value={sectionCut} onChange={e=>{if(Number.isFinite(e.currentTarget.valueAsNumber))setSectionCut(e.currentTarget.valueAsNumber);}}/></label>}
+ {drawingMode!=="plan"&&<p>Live design projection · schematic wall and ceiling geometry; edit in floor plan or 3D. Not a certified construction drawing.</p>}
+ <fieldset disabled={drawingMode!=="plan"}><label>Object <select value={kind} onChange={e=>{
   const next=e.currentTarget.value as typeof kind;
   cancel();setSelectedSlabId(null);setOpeningSelection(null);setSplit(null);setKind(next);
   if(next!=="wall"&&edit==="split")setEdit("move");
@@ -161,10 +167,10 @@ export function ArchitecturalPlan({scene,build,level,visible,projection,moves,ex
    setSplit(null);
   }
  }}>Confirm split</button>}
- <button type="button" onClick={download}>Save plan preview PNG</button>
+ </fieldset><button type="button" onClick={download}>Save drawing preview PNG</button>
  {dimensions&&<output aria-label="Plan selection measurements" aria-live="off" data-preview={!!(preview||slabPreview)}>
   {preview||slabPreview?"Preview · ":""}{dimensions}
  </output>}
- <p role="status">{enabled?hint||"Choose a wall or ceiling, then drag it on the plan.": "Finish the active footprint or placement tool before editing the plan."}</p>
+ <p role="status">{drawingMode!=="plan"?"Drawing updates from the editable model.":enabled?hint||"Choose a wall or ceiling, then drag it on the plan.": "Finish the active footprint or placement tool before editing the plan."}</p>
  <canvas ref={canvas} width={1400} height={1000} style={{width:"100%",height:"auto",display:"block",touchAction:"none",cursor:enabled?"crosshair":"default"}} aria-label="2D architectural plan drawing" onPointerDown={down} onPointerMove={e=>{if(openingDrag.current){const w=openingCandidate(e);setPreview(w?{kind:"wall",object:w}:null);}if(drag.current)setPreview(candidate(e));if(slabDrag.current)setSlabPreview(slabCandidate(e));}} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel}/></section>;
 }

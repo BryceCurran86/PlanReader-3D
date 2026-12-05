@@ -1,3 +1,4 @@
+import type {DesignStorey} from "./designStoreys.ts";
 import {fenceLayout} from "./siteFence.ts";
 import type {ResolvedSiteFence} from "./siteFenceFallback.ts";
 import {ceilingFinishAreas} from "./ceilingFeatures.ts";
@@ -13,14 +14,43 @@ import type {BuildState} from "./buildPlacement.ts";
 import {draftAssembly,draftAssemblyCost,STUDY_PROFILE} from "./vrDraftAssembly.ts";
 import type {AssemblyProfile,AssemblyRates,ShellStudyMetrics} from "./vrDraftAssembly.ts";
 
-export type StudyGeometry=Pick<BuildState,"walls"|"ceilings">&{shellMetrics?:ShellStudyMetrics;independentSlabM3?:number;independentSlabFinishM2?:SlabFinishAreas;serviceLengths?:ServiceStudy["lengths"];siteFence?:ResolvedSiteFence};
+export type StudyGeometry=Pick<BuildState,"walls"|"ceilings">&{shellMetrics?:ShellStudyMetrics;independentSlabM3?:number;independentSlabFinishM2?:SlabFinishAreas;serviceLengths?:ServiceStudy["lengths"];siteFence?:ResolvedSiteFence;storeyStudies?:{id:string;geometry:StudyGeometry;suspended:boolean}[]};
 /** Use identical scope and level rules for live and captured geometry. */
-export function pricedDesignGeometry(build:StudyGeometry,sourceKey:string|null,buildLevel:string|null,level:string,slabs:readonly IndependentSlab[],settings:ShellSettings=DEFAULT_SHELL):StudyGeometry{
+export function pricedDesignGeometry(build:StudyGeometry,sourceKey:string|null,buildLevel:string|null,level:string,slabs:readonly IndependentSlab[],settings:ShellSettings=DEFAULT_SHELL,designStoreys:readonly DesignStorey[]=[]):StudyGeometry{
+ if(designStoreys.length&&sourceKey){
+  const ids=[...new Set([...build.walls.map(w=>w.levelId),...build.ceilings.map(c=>c.levelId),...designStoreys.map(s=>s.id)])];
+  const studies=ids.filter(id=>level==="all"||id===level).map(id=>{
+   const suspended=designStoreys.some(s=>s.id===id),covered=designStoreys.some(s=>s.above===id);
+   const local={walls:build.walls.filter(w=>w.levelId===id),ceilings:build.ceilings.filter(c=>c.levelId===id)};
+   // A covered lower storey has no independent full roof; partial coverage requires design review.
+   const localSettings:ShellSettings={...settings,...(covered?{roof:"off" as const,roofOptions:undefined}:{}),...(suspended?{slabEnabled:true}:{})};
+   const geometry=pricedDesignGeometry(local,sourceKey,id,id,slabs,localSettings);
+   return {id,geometry:suspended&&geometry.shellMetrics?{...geometry,shellMetrics:{...geometry.shellMetrics,slabM3:0}}:geometry,suspended};
+  });
+  return {...build,storeyStudies:studies};
+ }
  const finishes=slabFinishAreas(slabs,level);
  const geometry:StudyGeometry={walls:build.walls,ceilings:build.ceilings,independentSlabM3:slabs.reduce((total,slab)=>level==="all"||slab.levelId===level?total+slabVolume(slab):total,0),...(Object.keys(finishes).length?{independentSlabFinishM2:finishes}:{})};
  if(!sourceKey||!buildLevel||[...build.walls,...build.ceilings].some(o=>o.scopeKey!==sourceKey||o.levelId!==buildLevel))return geometry;
  const shell=localBuildingShell(build.walls,build.ceilings,settings);
  return shell?{...geometry,shellMetrics:{floorM2:shell.floorM2,roofM2:shell.roofM2,slabM3:shell.slabM3,ceilingM2:shell.ceilingM2,ceilingFrameM:ceilingFramingMetres(shell),timberCeilingM2:build.ceilings.reduce((n,c)=>n+ceilingFinishAreas(c,shell.skylights?.cutDrafts[c.proposalId],shell.skylights?.cutRanges[c.proposalId]).timber,0),...(settings.roof!=="off"?{structure:structuralPreviewMetrics(shell)}:{}),...(shell.skylights?{skylights:{ceilingDeltaM2:shell.skylights.fixtures.filter(f=>!!f.ceilingId).reduce((n,f)=>n-f.ceilingAreaM2+f.shaftAreaM2,0),fixed:(settings.roofOptions?.skylights??[]).filter(s=>!s.operable).length,operable:(settings.roofOptions?.skylights??[]).filter(s=>s.operable).length}}:{}),verandah:verandahQuantities(shell,settings.roofOptions??DEFAULT_ROOF_OPTIONS)}}:geometry;
+}
+/** Sum physical quantities before pricing; missing geometry remains explicitly unpriced. */
+export function aggregateStoreyLines(studies:NonNullable<StudyGeometry["storeyStudies"]>,p:AssemblyProfile,services?:ServiceStudy["lengths"]){
+ const rows=new Map<string,import("./vrDraftAssembly.ts").AssemblyLine>();
+ const sum=(a:number|null,b:number|null)=>a===null||b===null?null:Math.round((a+b)*1000)/1000;
+ for(const [i,s] of studies.entries()){
+  const g=s.geometry;
+  const profile={...p,floorM2:null,roofPlanM2:null,electricalPoints:i===0?p.electricalPoints:0,plumbingPoints:i===0?p.plumbingPoints:0};
+  const local=draftAssembly(g,profile,g.shellMetrics,g.independentSlabM3,i===0?services:undefined,g.independentSlabFinishM2);
+  if(s.suspended){
+   const floor=g.shellMetrics?.floorM2??null;
+   local.push({id:"suspended-floor",trade:"Structural preview",label:"Provisional suspended floor system (engineering required)",unit:"m²",quantity:floor,purchase:floor===null?null:Math.round(floor*(1+p.wastePct/100)*1000)/1000});
+   local.push({id:"storey-load-path",trade:"Structural preview",label:"Unresolved load paths, foundations, stairs and fire separation",unit:"each",quantity:null,purchase:null});
+  }
+  for(const line of local){const prev=rows.get(line.id);rows.set(line.id,prev?{...prev,quantity:sum(prev.quantity,line.quantity),purchase:sum(prev.purchase,line.purchase)}:line);}
+ }
+ return [...rows.values()];
 }
 export const assemblyFields:readonly [keyof AssemblyProfile,string,number][]=[
  ["spacingMm","Stud spacing (mm)",1],["nogginRows","Noggin rows",1],
@@ -52,7 +82,7 @@ export function evaluateAssemblyStudy(build:StudyGeometry,study:AssemblyStudyCon
   if(!study.margin.trim()||!study.gst.trim())throw Error("Enter margin/markup and GST, including zero if not applicable.");
   const calculate=(geometry:StudyGeometry)=>{
    const shell=study.followShell===false?undefined:geometry.shellMetrics;
-   const rows=draftAssembly(geometry,p,shell,geometry.independentSlabM3,geometry.serviceLengths,geometry.independentSlabFinishM2);
+   const rows=geometry.storeyStudies&&study.followShell!==false?aggregateStoreyLines(geometry.storeyStudies,p,geometry.serviceLengths):draftAssembly(geometry,p,shell,geometry.independentSlabM3,geometry.serviceLengths,geometry.independentSlabFinishM2);
    if(geometry.siteFence?.bounds){const {bounds,fence,source}=geometry.siteFence;const layout=fenceLayout(bounds,fence);const round=(n:number)=>Math.round(n*1000)/1000;const label=source==="fallback"?"Automatic fence allowance":"Local fence allowance";rows.push({id:"site-fence-"+fence.style,trade:"Fencing",label:label+" · "+fence.heightM+" m high",unit:"lm",quantity:round(layout.fenceM),purchase:round(layout.fenceM*(1+p.wastePct/100))});if(layout.gateCount)rows.push({id:"site-fence-gate",trade:"Fencing",label:"Gate supply and installation allowance",unit:"each",quantity:layout.gateCount,purchase:layout.gateCount});if(layout.unresolved)rows.push({id:"site-fence-unresolved",trade:"Fencing",label:"Gate position requires review",unit:"each",quantity:null,purchase:null});}
    return draftAssemblyCost(rows,study.rates,Number(study.margin),Number(study.gst),study.mode);
   };
