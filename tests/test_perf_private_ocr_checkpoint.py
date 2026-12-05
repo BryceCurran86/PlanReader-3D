@@ -35,3 +35,23 @@ def test_private_ocr_checkpoint_reuse_and_tamper(tmp_path, monkeypatch):
         with verified_ocr_checkpoint_scope("c"*64):
             assert read() == reading
             assert len(calls) == 4
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX private checkpoint")
+def test_ocr_quota_preserves_hits_and_other_checkpoints(tmp_path, monkeypatch):
+    import pb_private_ocr_checkpoint as cache
+    monkeypatch.setattr(cache, "_ENTRY_LIMIT", 1)
+    first = tmp_path / ("a" * 64 + ".ocr")
+    second = tmp_path / ("b" * 64 + ".ocr")
+    native = tmp_path / ("c" * 64 + ".page")
+    native.write_bytes(b"native")
+    cache._publish_bounded(first, b"first")
+    cache._publish_bounded(second, b"second")
+    assert first.read_bytes() == b"first"
+    assert not second.exists()
+    assert native.read_bytes() == b"native"
+    cache._publish_bounded(first, b"replacement")
+    assert first.read_bytes() == b"replacement"
+    monkeypatch.setattr(cache, "_TOTAL_LIMIT", 2)
+    cache._publish_bounded(first, b"oversize")
+    assert first.read_bytes() == b"replacement"

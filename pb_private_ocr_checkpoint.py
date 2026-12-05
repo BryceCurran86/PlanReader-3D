@@ -17,11 +17,14 @@ import os
 from pathlib import Path
 import re
 import sys
+import stat
 
 from pb_owner_native_page_checkpoint import _APP, _ROOT, _private_directory, _read, _publish
 
 _MODEL = ContextVar("owner_verified_ocr_model", default=None)
 _LIMIT = 1024 * 1024
+_TOTAL_LIMIT = 128 * 1024 * 1024
+_ENTRY_LIMIT = 4096
 
 
 @contextmanager
@@ -63,6 +66,35 @@ def _decode(body):
     return tuple(out)
 
 
+def _publish_bounded(target, data):
+    """Serialize cooperative OCR writers; leave other checkpoint types alone."""
+    import fcntl
+
+    directory = target.parent
+    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(directory / ".ocr-lock", flags, 0o600), "r+b") as lock:
+        info = os.fstat(lock.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise ValueError("untrusted OCR cache lock")
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        count = 0
+        size = 0
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not re.fullmatch(r"[0-9a-f]{64}\.ocr", entry.name):
+                    continue
+                if entry.name == target.name:
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                count += 1
+                size += info.st_size
+                if count >= _ENTRY_LIMIT or size + len(data) > _TOTAL_LIMIT:
+                    return
+        if count + 1 <= _ENTRY_LIMIT and size + len(data) <= _TOTAL_LIMIT:
+            _publish(target, data, replace_invalid=True)
+
+
 def cached_rapidocr_lines(pixel_context, *, backend_version, compute):
     """Cache exact immutable raw readings; all later source gates still run."""
     model, root, app = _MODEL.get(), os.environ.get(_ROOT), os.environ.get(_APP)
@@ -95,8 +127,7 @@ def cached_rapidocr_lines(pixel_context, *, backend_version, compute):
         body = json.dumps([asdict(row) for row in result], allow_nan=False,
                           separators=(",", ":")).encode()
         if len(body) + 32 <= _LIMIT:
-            _publish(target, hmac.digest(key, context + body, "sha256") + body,
-                     replace_invalid=True)
+            _publish_bounded(target, hmac.digest(key, context + body, "sha256") + body)
     except (OSError, ValueError, TypeError, RecursionError):
         pass
     return result
