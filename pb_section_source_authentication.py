@@ -55,7 +55,9 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
         raise ValueError("unsupported parent family")
     role = "floor" if parent.family == "floor_area" else "ceiling"
     family = "floor_finish_area" if role == "floor" else "ceiling_lining"
-    if not isinstance(page_id, str) or not page_id.isdecimal() or int(page_id)<1:
+    if (type(page_id) is not str or not page_id.isascii()
+            or not page_id.isdecimal() or page_id.startswith("0")
+            or int(page_id) not in {int(p) for p in published.coverage.decoded_pages}):
         raise ValueError("invalid source page")
     viewports = (_rcp_viewports if role == "ceiling" else _floor_finish_viewports)(
         source, revision_id=revision)
@@ -64,14 +66,23 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
     if viewport_bbox is None or not shape.is_valid or not box(*viewport_bbox).covers(shape):
         raise ValueError("parent outside authenticated finish viewport")
     with fitz.open(stream=payload,filetype="pdf") as doc:
+        if int(page_id) > doc.page_count:
+            raise ValueError("source page outside original document")
         page = doc[int(page_id)-1]
         # Verify every section label against the actual native word boxes.
         words = page.get_text("words")
+        seen = set()
         for row in ownership["sections"]:
+            section_id = row["section_id"]
+            if type(section_id) is not str or not section_id or section_id in seen:
+                raise ValueError("duplicate or invalid source section identity")
+            seen.add(section_id)
             glyph = box(*row["label_bounds_pdf_pts"])
+            if glyph.is_empty or glyph.area <= 0 or not shape.contains(glyph):
+                raise ValueError("section label outside canonical parent")
             contained = [w for w in words if glyph.covers(box(*w[:4]))]
             text = " ".join(str(w[4]) for w in contained).upper().split()
-            if text != str(row["label"]).upper().split():
+            if not text or text != str(row["label"]).upper().split():
                 raise ValueError("section label is not original source text")
         sections = authenticate_marked_section_boundaries(
             page.get_drawings(), ownership, parent_ring,
