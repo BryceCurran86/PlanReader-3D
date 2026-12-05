@@ -60,7 +60,7 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
       Math.max(a.offsetM,b.offsetM)>0.000001)throw Error("Overlapping draft openings");
   }
   return {scopeKey:key,proposalId:wall.proposalId,levelId:wall.levelId,
-    start:[...wall.start],end:[...wall.end],heightM:wall.heightM,
+    start:[...wall.start],end:[...wall.end],heightM:wall.heightM,...(wall.endHeightM!==undefined?{endHeightM:wall.endHeightM}:{}),
     ...(wall.assembly?{assembly:{...wall.assembly}}:{}),
     openings:wall.openings.map(x=>({openingId:x.openingId,openingKind:x.openingKind,
       offsetM:x.offsetM,widthM:x.widthM,heightM:x.heightM,sillHeightM:x.sillHeightM,
