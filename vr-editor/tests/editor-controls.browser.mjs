@@ -58,6 +58,17 @@ try {
   const starterCount=Number((await starterWalls.textContent()).match(/\((\d+)\)/)[1]);
   assert.ok(starterCount>7,"Starter must subdivide physical room junctions");
   const selection=page.locator("#selected-draft-object");
+  // Distinct sibling panel keys must survive repeated selection updates.
+  const outlinePanels=page.locator("details > summary").filter({hasText:/^Irregular local footprint/});
+  const finishPanels=page.locator("details > summary").filter({hasText:/^Custom floor coverings$/});
+  assert.equal(await outlinePanels.count(),1,"One active-level footprint editor");
+  assert.equal(await finishPanels.count(),1,"One active-level floor finish editor");
+  for(let i=0;i<8;i++){
+    await selection.selectOption("living-ceiling");
+    await selection.selectOption("");
+    assert.equal(await outlinePanels.count(),1,"Selection changes must not duplicate footprint editors");
+    assert.equal(await finishPanels.count(),1,"Selection changes must not duplicate floor finish editors");
+  }
   assert.equal(await selection.locator("option").count(),starterCount+5,"All subdivided walls and four ceilings are selectable");
   for(const id of ["living-ceiling","bedroom-one-ceiling","bedroom-two-ceiling","bath-ceiling"])
     assert.equal(await selection.locator('option[value="'+id+'"]').count(),1,"Every original room ceiling remains selectable");
