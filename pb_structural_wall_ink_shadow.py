@@ -66,6 +66,7 @@ CONTACT_SLACK_PT = 0.6              # strokes touch when closer than half their 
 NETWORK_MIN_MAJOR_FRACTION = 0.15   # building-scale network: major bbox side vs the page's shorter side
 NETWORK_MIN_MINOR_FRACTION = 0.10   # ... and it must be areal, not a single string (a title-block strip is not)
 GLYPH_MAX_EXTENT_FRACTION = 0.02    # one glyph path is at most this fraction of the page's shorter side
+FACE_BUNDLE_MAX_SPACING_FRACTION = 0.25  # parallel one-line paths packed this close (vs their length) are wall faces
 GLYPH_MIN_RUN = 3                   # a text line has at least this many glyph-sized paths on a baseline
 GLYPH_BASELINE_TOL_FRACTION = 0.2   # baseline alignment tolerance relative to glyph height
 GLYPH_MAX_GAP_FACTOR = 2.5          # neighbouring glyphs of one line are at most this many glyph heights apart
@@ -430,6 +431,26 @@ def classify_structural_wall_ink(
                    for m in members if m in pts):
                 small.append((key, x0, y0, x1, y1))
     small.sort(key=lambda r: (r[4], r[1], repr(r[0])))   # by baseline (bottom edge), then x
+
+    def _is_face_bundle(keys: Sequence[Any]) -> bool:
+        lines = []
+        for key in keys:
+            members = [m for m in paths[key] if m in pts]
+            if len(members) != 1:
+                return False
+            lines.append(pts[members[0]])
+        lengths = [_length(q) for q in lines]
+        if min(lengths) <= 0.0:
+            return False
+        ref = _angle(lines[0])
+        for q in lines[1:]:
+            d = abs(_angle(q) - ref)
+            if min(d, math.pi - d) > ANGLE_TOL_RAD:
+                return False
+        nx, ny = -math.sin(ref), math.cos(ref)
+        offsets = sorted(q[0] * nx + q[1] * ny for q in lines)
+        widest = max(b - a for a, b in zip(offsets, offsets[1:]))
+        return widest <= FACE_BUNDLE_MAX_SPACING_FRACTION * min(lengths)
     glyph_keys: set = set()
     run_groups: List[List[int]] = []
     if small:
@@ -451,6 +472,10 @@ def classify_structural_wall_ink(
         for a in range(len(small)):
             groups[guf.find(a)].append(a)
         for members in groups.values():
+            if len(members) >= GLYPH_MIN_RUN and _is_face_bundle([small[a][0] for a in members]):
+                # Parallel straight lines packed close together for their length are the faces of a short wall stub or
+                # jamb, not lettering (strokes as long as their spacing) or dimension extension lines (widely spaced).
+                continue
             if len(members) >= GLYPH_MIN_RUN:
                 run_groups.append(sorted(members))
                 for a in members:
