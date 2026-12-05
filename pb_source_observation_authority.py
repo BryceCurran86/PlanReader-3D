@@ -929,7 +929,9 @@ class SourceObservationProducer:
         self._native_image_scope_cache: "OrderedDict[tuple[str, str, str, int], tuple]" = OrderedDict()
         self._native_clip_display_lists: "OrderedDict[tuple[str, int], fitz.DisplayList]" = OrderedDict()
         self._native_image_only_png_cache: "OrderedDict[tuple[str, int, float], bytes]" = OrderedDict()
+        self._native_clip_png_cache: OrderedDict[tuple, bytes] = OrderedDict()
         self._native_render_stats: dict[str, int] = {
+            "clip_png_hits": 0,
             "clip_calls": 0,
             "display_list_hits": 0,
             "display_list_misses": 0,
@@ -1036,6 +1038,7 @@ class SourceObservationProducer:
         if cached is not None:
             self._native_clip_display_lists.clear()
             self._native_image_only_png_cache.clear()
+            self._native_clip_png_cache.clear()
             try:
                 cached[1].close()
             except Exception:
@@ -1338,6 +1341,19 @@ class SourceObservationProducer:
                     # are never simultaneously resident, and fall back to direct
                     # clipped get_pixmap(annots=True) on MuPDF C-heap OOM.
                     self._native_render_stats["clip_calls"] += 1
+                    clip_png_key = (source_sha256, page_number, dpi_value, clip_rect)
+                    clip_cache_ok = (
+                        not pdf.is_dirty
+                        and fitz.Page.get_pixmap is _NATIVE_RENDER_METHODS[0]
+                        and fitz.Page.get_displaylist is _NATIVE_RENDER_METHODS[1]
+                    )
+                    cached_clip = self._native_clip_png_cache.get(clip_png_key) if clip_cache_ok else None
+                    if cached_clip is not None:
+                        self._native_clip_png_cache.move_to_end(clip_png_key)
+                        self._native_render_stats["clip_png_hits"] += 1
+                        if include_native_frame:
+                            return cached_clip, replace(page_parent), native_frame
+                        return cached_clip, replace(page_parent)
                     if (
                         not pdf.is_dirty
                         and fitz.Page.get_pixmap is _NATIVE_RENDER_METHODS[0]
@@ -1380,6 +1396,8 @@ class SourceObservationProducer:
                                 )
                                 self._native_clip_display_lists.clear()
                             self._native_image_only_png_cache.clear()
+                            self._native_clip_png_cache.clear()
+                            clip_cache_ok = False
                             display_list = None
                             gc.collect()
                             try:
@@ -1400,6 +1418,14 @@ class SourceObservationProducer:
                             annots=True,
                         )
                 png_bytes = pix.tobytes("png")
+                # Bound the separate crop cache to 64 x 64 KiB (4 MiB).
+                # Never reuse a different clip or DPI, including the two
+                # independent resolutions required by raster corroboration.
+                if clip_rect is not None and clip_cache_ok and len(png_bytes) <= 65536:
+                    self._native_clip_png_cache[clip_png_key] = png_bytes
+                    self._native_clip_png_cache.move_to_end(clip_png_key)
+                    while len(self._native_clip_png_cache) > 64:
+                        self._native_clip_png_cache.popitem(last=False)
                 if image_cache_ok and len(png_bytes) <= _NATIVE_IMAGE_ONLY_PNG_CACHE_MAX_BYTES:
                     cache = self._native_image_only_png_cache
                     cache[image_cache_key] = png_bytes
