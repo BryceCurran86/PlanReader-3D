@@ -1069,6 +1069,13 @@ def _seeded_ink_checks(
 
 
 MICRO_GAP_SHORTER_THAN_WALL = "opening_gap_shorter_than_host_wall_thickness"
+MICRO_GAP_WALL_FACE_CROSSES = "opening_gap_crossed_by_continuing_wall_face"
+OWNER_EXCLUDED_GREEN_INK_OPENING = "opening_drawn_entirely_in_owner_excluded_green_ink"
+
+
+def _owner_excluded_green_ink(color) -> bool:
+    from pb_layered_wall_doorway_room_ring_shadow import _owner_excluded_green_ink as owner_green
+    return owner_green(None if color is None else tuple(color))
 _MICRO_GAP_INK_SLACK = 0.25  # of the wall thickness, so it is the same share at any drawing scale
 
 
@@ -1076,19 +1083,27 @@ def _micro_gap_without_opening_ink(
     frame: _StructureFrame,
     member_ids: frozenset,
     records: Sequence[SourceObservationRecord],
+    *,
+    require_face_crossing: bool = False,
 ) -> tuple[float, float] | None:
     """(gap, wall thickness) when a jamb-bounded gap is shorter than the wall it interrupts and nothing is drawn only
     inside it (MAX 7245213898).
 
     The thickness is measured from the wall's own face lines, never from the gap, so the test is a ratio that does not
     depend on the drawing scale. Ink confined to the aperture (glazing, a leaf, a mullion) is opening evidence and keeps
-    it; wall ink running past the jambs is not. Nothing is removed: the caller abstains and keeps the candidate."""
+    it; wall ink running past the jambs is not. Nothing is removed: the caller abstains and keeps the candidate.
+
+    With ``require_face_crossing`` the gap must also carry positive non-opening evidence: a visible line on one of the
+    structure's own faces overlaps the gap (wall face continuing across it, or a face stub inside it). A clear gap with
+    no face ink across it is kept, however narrow, because nothing on the source says the wall is unbroken there."""
     gap = frame.gap_end - frame.gap_start
     thickness = max(frame.face_offsets) - min(frame.face_offsets)
     if not gap < thickness - _FRAME_TOL:
         return None
-    _stubs, interior, _continuing = _seeded_ink_checks(frame, member_ids, frozenset(), records)
+    stubs, interior, continuing = _seeded_ink_checks(frame, member_ids, frozenset(), records)
     by_id = {str(record.observation_id): record for record in records}
+    if require_face_crossing and not _face_ink_spans_gap(frame, (*stubs, *continuing), by_id):
+        return None
     slack = _MICRO_GAP_INK_SLACK * thickness
     for observation_id in interior:
         line = _line_geometry(by_id[observation_id])
@@ -1097,6 +1112,37 @@ def _micro_gap_without_opening_ink(
         if start >= frame.gap_start - slack and end <= frame.gap_end + slack:
             return None
     return gap, thickness
+
+
+def _face_ink_spans_gap(
+    frame: _StructureFrame,
+    observation_ids: Sequence[str],
+    by_id: Mapping[str, SourceObservationRecord],
+) -> bool:
+    """Whether the face ink on ONE of the structure's faces covers the whole gap, jamb to jamb.
+
+    A fragment that only reaches part way into the gap (a frame line, a stop, a hatch end) is not the wall drawn across
+    it; only an unbroken face, alone or as touching collinear pieces, is positive non-opening evidence."""
+    by_face: dict[int, list[tuple[float, float]]] = {}
+    for observation_id in observation_ids:
+        line = _line_geometry(by_id[observation_id])
+        if line is None:
+            continue
+        offset = 0.5 * (_projection((line[0], line[1]), frame.normal) + _projection((line[2], line[3]), frame.normal))
+        faces = [index for index, face in enumerate(frame.face_offsets) if abs(offset - face) <= _FRAME_TOL]
+        if not faces:
+            continue
+        by_face.setdefault(faces[0], []).append(tuple(sorted((_projection((line[0], line[1]), frame.direction),
+                                                               _projection((line[2], line[3]), frame.direction)))))
+    for intervals in by_face.values():
+        reach = frame.gap_start + _FRAME_TOL
+        for start, end in sorted(intervals):
+            if start > reach:
+                break
+            reach = max(reach, end)
+        if reach >= frame.gap_end - _FRAME_TOL:
+            return True
+    return False
 
 
 def _aperture_corners(frame: _StructureFrame) -> list[tuple[float, float]]:
@@ -5625,19 +5671,46 @@ class PhysicalOpeningAuthority:
                     reason_codes=(opposition_reason,),
                     source_observation=source_result, candidate=candidate,
                     opposing_evidence_atoms=opposing))
-        if self._micro_gap_opposition_shadow and candidate.structural_pattern == JAMB_BOUNDED_TWO_FACE_INTERRUPTION:
+        if self._source_visibility_producer is not None:
+            # Owner rule: anything drawn in the owner-excluded green ink (aisle, equipment, cold-room and joinery
+            # detail) is outside the work. A candidate every one of whose own support lines is that ink is such
+            # detail, never a building opening; one black line among them keeps today's behaviour.
+            try:
+                support = tuple(sorted({str(i) for i in candidate.source_observation_ids}))
+                facts = (self._source_visibility_producer.native_paint_facts(selector, observation_ids=support)
+                         if selector.observation_id in support else ())
+            except RuntimeError:
+                return cache_visible(PhysicalOpeningExistenceResult(
+                    status=EvidenceResolutionStatus.ABSTAINED, proposition=None,
+                    physical_opening_existence=PHYSICAL_OPENING_EXISTENCE_UNRESOLVED,
+                    reason_codes=('opening_paint_source_integrity_unproven',),
+                    source_observation=source_result, candidate=candidate))
+            if (facts and len(facts) == len(support)
+                    and all(_owner_excluded_green_ink(fact.stroke_color) for fact in facts)):
+                return cache_visible(PhysicalOpeningExistenceResult(
+                    status=EvidenceResolutionStatus.ABSTAINED, proposition=None,
+                    physical_opening_existence=PHYSICAL_OPENING_EXISTENCE_UNRESOLVED,
+                    reason_codes=(OWNER_EXCLUDED_GREEN_INK_OPENING,),
+                    source_observation=source_result, candidate=candidate))
+        if candidate.structural_pattern == JAMB_BOUNDED_TWO_FACE_INTERRUPTION:
+            # Production: a gap shorter than its wall, with no aperture ink and the wall's own face drawn across it,
+            # is a drafting break, not an opening. The broader shadow option (MAX 7245213898) also abstains clear
+            # gaps with no face ink across them; production keeps those as candidates.
+            broad = self._micro_gap_opposition_shadow
             page_records = [record for record in records if record.page_id == observation.page_id]
             frame = _structure_frame(candidate.source_observation_ids,
                                      {str(record.observation_id): record for record in page_records})
             finding = None if frame is None else _micro_gap_without_opening_ink(
-                frame, frozenset(candidate.source_observation_ids), page_records)
+                frame, frozenset(candidate.source_observation_ids), page_records,
+                require_face_crossing=not broad)
             if finding is not None:
                 self._micro_gap_findings[candidate.candidate_id] = finding
                 # The hypothesis is retained as a candidate; nothing is deleted and no closure is invented.
                 return cache_visible(PhysicalOpeningExistenceResult(
                     status=EvidenceResolutionStatus.ABSTAINED, proposition=None,
                     physical_opening_existence=PHYSICAL_OPENING_EXISTENCE_UNRESOLVED,
-                    reason_codes=(MICRO_GAP_SHORTER_THAN_WALL,),
+                    reason_codes=((MICRO_GAP_SHORTER_THAN_WALL,) if broad
+                                  else (MICRO_GAP_SHORTER_THAN_WALL, MICRO_GAP_WALL_FACE_CROSSES)),
                     source_observation=source_result, candidate=candidate))
         physical_geometry = _physical_opening_geometry_identity(
             candidate,
