@@ -339,6 +339,14 @@ def run_logged(
     log.parent.mkdir(parents=True, exist_ok=True)
     usage = {"peak_working_set_kb": 0, "peak_private_kb": 0, "min_system_free_commit_kb": None}
     measure = track_memory or max_private_mb is not None or min_free_commit_mb is not None
+    if measure:
+        usage["memory_diagnostics"] = {
+            "max_private_mb": max_private_mb,
+            "min_free_commit_mb": min_free_commit_mb,
+            "sample_count": 0,
+            "first_sample": None,
+            "recent_samples": [],
+        }
     with log.open("w", encoding="utf-8", errors="replace") as fh:
         fh.write("COMMAND: " + " ".join(map(str, args)) + "\n")
         fh.flush()
@@ -362,6 +370,20 @@ def run_logged(
                         and (min_free_commit_mb is None or usage["min_system_free_commit_kb"] is not None)
                     )
                     ws_kb, private_kb, free_kb = sample_memory_kb(proc.pid)
+                    diagnostics = usage["memory_diagnostics"]
+                    sample = {
+                        "elapsed_ms": int(elapsed * 1000),
+                        "working_set_kb": ws_kb,
+                        "private_kb": private_kb,
+                        "system_free_commit_kb": free_kb,
+                    }
+                    diagnostics["sample_count"] += 1
+                    if diagnostics["first_sample"] is None:
+                        diagnostics["first_sample"] = sample
+                    recent = diagnostics["recent_samples"]
+                    recent.append(sample)
+                    if len(recent) > 32:
+                        del recent[0]
                     usage["peak_working_set_kb"] = max(usage["peak_working_set_kb"], ws_kb)
                     usage["peak_private_kb"] = max(usage["peak_private_kb"], private_kb)
                     if free_kb is not None:
