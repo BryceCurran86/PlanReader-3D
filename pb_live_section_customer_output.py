@@ -1,0 +1,75 @@
+"""Commercial entry point for source-authenticated section quantities.
+
+Use the live producer while its original metric registry is available. Never
+replace existing customer quantities; reject any duplicate source occurrence,
+competing parent or overlap across separately recovered parents.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from shapely.geometry import Polygon
+
+from pb_geometry_takeoff_model import MeasurementAuthorityType
+from pb_live_floor_finish_customer_projection import _measurement_authority
+from pb_live_section_floor_connection import seal_live_floor_sections
+from pb_live_section_ceiling_connection import seal_live_ceiling_sections
+from pb_quantity_takeoff_adapter import quantities_to_takeoff_output_rows
+from pb_source_closed_run_export import SourceClosedRunConflictError, combine_source_closed_runs
+from pb_customer_output_verification import verify_sealed_customer_output
+
+
+def project_live_section_customer_output(*,source,claim,workspace_id,project_id):
+    runs=[]
+    output=[]
+    occupied=[]
+    occurrences=set()
+    diagnostics=[]
+    candidates=(
+        *((f.canonical_floor_id,seal_live_floor_sections,"floor_id") for f in claim.canonical_floors),
+        *((c.canonical_ceiling_id,seal_live_ceiling_sections,"ceiling_id") for c in claim.canonical_ceilings),
+    )
+    for entity_id,export,key in candidates:
+        try:
+            quantities,traces,sealed,_=export(source=source,claim=claim,
+                workspace_id=workspace_id,project_id=project_id,**{key:entity_id})
+        except (SourceClosedRunConflictError, ValueError) as exc:
+            diagnostics.append((entity_id,str(exc)))
+            continue
+        if not quantities:
+            continue
+        pending=[]
+        marks=set()
+        projected=[]
+        authorities={}
+        for q in quantities:
+            meta=dict(q.metadata)
+            scope=(q.family,meta["source_sha256"],meta["revision_id"],meta["page_id"],meta["viewport_id"])
+            shape=Polygon(meta["section_polygon_pdf_pts"])
+            mark=(q.family,meta["finish_occurrence_record_id"])
+            if mark in occurrences or mark in marks or any(
+                    scope==s and shape.intersection(p).area>0 for s,p in (*occupied,*pending)):
+                raise SourceClosedRunConflictError("competing section material ownership")
+            marks.add(mark)
+            pending.append((scope,shape))
+            is_floor=q.family=="floor_finish_area"
+            meta.update(section="Internal",
+                element=("Floor finish area" if is_floor else "Ceiling lining")+f' ({meta["finish_code"]})',
+                location=meta["section_id"],substrate="Floor" if is_floor else "Ceiling",
+                finish_system=meta["semantic_finish"],inclusion_status="INCLUSION",
+                row_role="floor_area" if is_floor else "ceiling_area",
+                commercial_projection_allowed=True)
+            customer=replace(q,metadata=meta)
+            authorities[q.quantity_id]=_measurement_authority(customer)
+            projected.append(customer)
+        rows=tuple(quantities_to_takeoff_output_rows(projected,
+            traces_by_quantity_id=traces,authorities_by_quantity_id=authorities))
+        verify_sealed_customer_output(sealed,rows)
+        occupied.extend(pending)
+        occurrences.update(marks)
+        output.extend(rows)
+        runs.append(sealed)
+    if not runs:
+        return None,(),tuple(diagnostics)
+    combined=combine_source_closed_runs(tuple(runs),project_id=project_id)
+    verify_sealed_customer_output(combined,output)
+    return combined,tuple(output),tuple(diagnostics)
