@@ -22,3 +22,12 @@ test("slab-only or nonrectangular roof does not get invented eaves",()=>{
  const triangle={...slab,surfaces:[{kind:"roof",vertices:[[0,2.4,0],[10,2.4,0],[3,2.4,8]]}]};
  assert.deepEqual(roofPresentationParts(triangle),[]);
 });
+
+test("concave closed bearing ring produces selectable roof trim without filling recess",()=>{
+ const template=build.walls.find(w=>w.assembly?.profile==="external-timber")??build.walls[0];
+ const pts=[[0,0],[8,0],[8,4],[4,4],[4,6],[0,6]];
+ const walls=pts.map((start,i)=>({...template,proposalId:"concave-"+i,start,end:pts[(i+1)%pts.length],openings:[],assembly:{profile:"external-timber",thicknessMm:140,exteriorSide:"left"}}));
+ const shell=localBuildingShell(walls,[],STARTER_SHELL),parts=roofPresentationParts(shell);
+ assert.equal(shell.floorM2,40);for(const kind of ["skin","fascia","gutter","soffit"])assert.ok(parts.some(p=>p.kind===kind),kind);
+ assert.ok(parts.every(p=>p.vertices.flat().every(Number.isFinite)));
+});

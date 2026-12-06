@@ -4183,6 +4183,7 @@ def _wall_assembly_for_source_wall(wall: SourceWallSegment) -> dict[str, Any]:
         "profile": profile,
         "thicknessMm": thickness_mm,
         "exteriorSide": "left",
+        "sourceRole": wall.role,
     }
 
 
