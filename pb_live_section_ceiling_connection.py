@@ -23,7 +23,7 @@ from pb_section_source_closed_export import seal_authenticated_section_finishes
 from pb_source_closed_run_export import SourceClosedRunConflictError
 
 
-def resolve_ceiling_metric_receipt(ceiling, room, quantity):
+def resolve_ceiling_metric_receipt(ceiling, room, quantity, runtime_results=()):
     """Only exact, registered same-plane figured rectangles qualify."""
     if (quantity.family != "room_area"
             or quantity.status != AuthorityStatus.FIRM.value
@@ -48,7 +48,12 @@ def resolve_ceiling_metric_receipt(ceiling, room, quantity):
         return None
     found = []
     for eid in quantity.evidence_ids:
+        from pb_section_figured_metric_connection import _same_view_record
         record = get_authenticated_room_area_record(ceiling.snapshot_id,eid)
+        same_view = _same_view_record(runtime_results, eid)
+        if record is not None and same_view is not None:
+            return None
+        record = record if record is not None else same_view
         if record is None:
             continue
         atom = record.area_evidence
@@ -99,7 +104,8 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
         (str(ceiling.source_page),ceiling.viewport_id))
     if native_rcp is None or not box(*native_rcp).covers(Polygon(ceiling.polygon_pdf_pts)):
         raise SourceClosedRunConflictError("independent RCP viewport unavailable")
-    metric=resolve_ceiling_metric_receipt(ceiling,rooms[0],quantities[0])
+    metric=resolve_ceiling_metric_receipt(ceiling,rooms[0],quantities[0],
+                                          runtime_results=claim.section_metric_runtime)
     if metric is None:
         raise SourceClosedRunConflictError("independent ceiling metric plane unavailable")
     upstream=quantities[0]
