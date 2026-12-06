@@ -101,7 +101,17 @@ def test_exact_native_original_room_receipts_keep_firm_customer_row():
     )
     assert len(rows) == 1
     assert rows[0]["quantity_id"] == original.quantity_id
-    assert rows[0]["location"] == "physical-room-1"
+    # Current customer presentation prefers an independently bound original
+    # room label; physical identity remains in the authenticated trace.
+    assert rows[0]["location"] == _room().room_label
+    unlabelled = replace(_room(), room_label_binding_record_id=None)
+    fallback_rows = project_live_ceiling_customer_rows(
+        replace(claim, canonical_rooms=(unlabelled,)),
+        workspace_id=1, project_id="project-1",
+    )
+    assert fallback_rows[0]["location"] == "physical-room-1"
+    assert fallback_rows[0]["quantity_id"] == original.quantity_id
+    assert fallback_rows[0]["quantity"] == original.value
     assert rows[0]["quantity"] == original.value
 
 
