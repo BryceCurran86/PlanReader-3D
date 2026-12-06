@@ -36,7 +36,7 @@ def discover_native_section_ownership(*,source,revision_id,snapshot_id,page_id,
             if occurrence.revision_id!=revision_id or occurrence.snapshot_id!=snapshot_id:
                 return {"physical_room_id":physical_room_id,"sections":()}
             glyph=box(*occurrence.bbox_pdf_pts)
-            if glyph.area<=0 or not shape.contains(glyph):
+            if glyph.area<=0 or not shape.contains(glyph) or shape.boundary.intersects(glyph):
                 continue
             row={"section_id":occurrence.record_id,
                  "label":occurrence.raw_text,
