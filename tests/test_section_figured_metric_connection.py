@@ -57,3 +57,25 @@ def test_parent_exclusion_rejected(monkeypatch):
 
 def test_unregistered_duplicate_receipt_rejected(monkeypatch):
     assert resolve(monkeypatch,lambda f,r,q,a:setattr(q,"evidence_ids",("e","e"))) is None
+
+
+def test_same_view_producer_receipt_consumed(monkeypatch):
+    from pb_same_view_room_area_authority import (
+        SameViewRoomAreaRecord, SameViewRoomAreaResult, _RECORD_SEAL,
+    )
+    floor,room,q,old=inputs()
+    record=SameViewRoomAreaRecord(physical_room_id=room.physical_room_id,
+        source_room_face_record_id=room.source_room_face_record_id,
+        room_label="Room",source_dimension_page_id="1",
+        source_label_observation_ids=("label",),source_label_receipt_ids=("label-receipt",),
+        horizontal_dimension_id="dim1",vertical_dimension_id="dim2",
+        area_evidence=old.area_evidence,_seal=_RECORD_SEAL)
+    result=SameViewRoomAreaResult(status=Status.CORROBORATED,reason_codes=(),
+        records=(record,),unresolved_physical_room_ids=())
+    monkeypatch.setattr(metric,"get_authenticated_room_area_record",lambda *a:None)
+    assert metric.resolve_figured_section_metric_receipt(
+        floor=floor,room=room,quantity=q,runtime_results=(result,))=="e"
+    assert metric.resolve_figured_section_metric_receipt(
+        floor=floor,room=room,quantity=q,runtime_results=(result,result)) is None
+    assert metric.resolve_figured_section_metric_receipt(
+        floor=floor,room=room,quantity=q,runtime_results=()) is None
