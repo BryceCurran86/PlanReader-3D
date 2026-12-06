@@ -83,7 +83,7 @@ def resolve_ceiling_metric_receipt(ceiling, room, quantity):
     return found[0] if len(found)==1 else None
 
 
-def seal_live_ceiling_sections(*,source,claim,ceiling_id,ownership,workspace_id,project_id):
+def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id,ownership=None):
     """Produce separate section rows without altering existing whole ceilings."""
     if type(claim) is not LivePhysicalNetWallClaim:
         raise TypeError("live physical claim required")
@@ -93,7 +93,13 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,ownership,workspace_id,
     ceiling=ceilings[0]
     rooms=[r for r in claim.canonical_rooms if r.canonical_room_id==ceiling.room_entity_id]
     quantities=[q for q in claim.room_area_quantity_evidence if q.quantity_id==ceiling.room_area_quantity_id]
-    if len(rooms)!=1 or len(quantities)!=1 or ownership.get("physical_room_id")!=rooms[0].physical_room_id:
+    if ownership is None and len(rooms)==1:
+        from pb_live_section_discovery import discover_native_section_ownership
+        ownership=discover_native_section_ownership(
+            source=source,revision_id=ceiling.revision_id,snapshot_id=ceiling.snapshot_id,
+            page_id=str(ceiling.source_page),viewport_id=ceiling.viewport_id,
+            physical_room_id=rooms[0].physical_room_id,parent_ring=ceiling.polygon_pdf_pts)
+    if len(rooms)!=1 or len(quantities)!=1 or ownership is None or ownership.get("physical_room_id")!=rooms[0].physical_room_id:
         raise SourceClosedRunConflictError("ceiling parent ownership unavailable")
     native_rcp=_rcp_viewports(source,revision_id=ceiling.revision_id).get(
         (str(ceiling.source_page),ceiling.viewport_id))
