@@ -37,7 +37,8 @@ quantity is issued. Imported by no live path.
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
@@ -2401,6 +2402,45 @@ def _split_at_closures(
 MIN_PASSAGE_SPAN_IN_BANDS = 4.0  # an open internal passage is at least this many of its own wall bands wide
 
 
+# Printed words that, on their own, mark an opening with no door: never a room name.
+_SOURCE_OPENING_TEXT = re.compile(
+    r"(?:CASED\s+)?OPENING(?:\s+ONLY)?|OPEN(?:ING)?\s+NO\s+DOOR|NO\s+DOOR|ARCH(?:WAY)?"
+    r"|(?:\d{3,4}\s*(?:MM\s+)?(?:H(?:IGH)?\s+)?)?(?:SQ\.?|SQUARE)\s*SET\s+OPENING"  # e.g. "2110 SQ. SET OPENING"
+)
+
+
+@dataclass(frozen=True)
+class SourceOpeningWord:
+    """One printed word or phrase from the SAME original page the drawings came from."""
+
+    word_id: str
+    text: str
+    bbox_pdf_pts: tuple[float, float, float, float]
+    source_sha256: str
+    page_index: int
+
+
+def _gap_source_opening_word_ids(words: Sequence[SourceOpeningWord], gap: _Gap) -> tuple[str, ...]:
+    """Opening words whose centre lies over THIS interruption: inside its open span, and off its band by at most half
+    the span and at most ``MIN_PASSAGE_SPAN_IN_BANDS`` band thicknesses (a note printed at the opening, not across a room).
+
+    Only explicit opening text counts (OPENING, CASED OPENING, ARCH, NO DOOR...). A room name, a dimension or
+    any other word beside a wall cut is not evidence that the cut is a doorless passage.
+    """
+    reach = min(0.5 * (gap.hi - gap.lo), MIN_PASSAGE_SPAN_IN_BANDS * (gap.band[1] - gap.band[0]))
+    out = []
+    for word in words:
+        text = " ".join(str(word.text).upper().split())
+        if not _SOURCE_OPENING_TEXT.fullmatch(text):
+            continue
+        x0, y0, x1, y1 = word.bbox_pdf_pts
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        along, perp = (cx, cy) if gap.horizontal else (cy, cx)
+        if gap.lo < along < gap.hi and gap.band[0] - reach <= perp <= gap.band[1] + reach:
+            out.append(str(word.word_id))
+    return tuple(sorted(out))
+
+
 def _gap_carries_opening_ink(
     drawings: Sequence[Mapping[str, Any] | None], wall_paths: frozenset[int], gap: _Gap,
 ) -> bool:
@@ -2442,7 +2482,7 @@ def _gap_carries_opening_ink(
 
 
 def _unresolved_collinear_gap_breaches_outer_ring(
-    part: Polygon, gap: _Gap, opening_ink: bool = False,
+    part: Polygon, gap: _Gap, opening_ink: bool = False, source_opening: bool = False,
 ) -> bool:
     """Only veto THIS room when both source wall-gap ends meet its exterior.
 
@@ -2469,6 +2509,10 @@ def _unresolved_collinear_gap_breaches_outer_ring(
     # wall ends) and free space on BOTH faces to belong to this same polygon.
     # Holes, obstructing ink, exterior gaps and one-sided recesses cannot
     # satisfy this test. Do not insert a chord or infer a door from the gap.
+    # Geometry alone never exempts a wall cut: a bare interruption whose ends both sit on this
+    # ring stays a breach unless the original page prints an opening word over THIS gap.
+    if not source_opening:
+        return True
     # Opening ink inside the span (a leaf, frame or sill whose closure was refused) is an
     # unresolved doorway: it never becomes a free passage that joins two rooms.
     if opening_ink:
@@ -2755,6 +2799,7 @@ def build_layered_wall_doorway_room_rings(
     source_heavy_stroke_wall_bands: bool = False,
     wall_mounted_symbol_exclusion: bool = False,
     aperture_complete_closures: bool = False,
+    source_opening_words: Sequence[SourceOpeningWord] = (),
 ) -> LayeredRoomRingResult:
     """Rings enclosed by wall ink plus source-attested doorway closures. Never mutates ``drawings``.
 
@@ -3059,6 +3104,24 @@ def build_layered_wall_doorway_room_rings(
     barrier = _closed_union([*polygons, *(rect for _cid, rect in closure_rects)])
     free = domain.difference(barrier)
     wall_paths = frozenset(index for s in strips for index in s.native_path_indices())
+    for word in source_opening_words:
+        if not isinstance(word, SourceOpeningWord):
+            raise TypeError("source_opening_words must be SourceOpeningWord records")
+        if word.source_sha256 != source_sha256 or int(word.page_index) != int(page_index):
+            raise ValueError("source opening words must come from this source and page")
+    # One opening word may vouch for exactly one interruption; a word over two gaps proves neither.
+    word_gaps: dict[str, list[int]] = defaultdict(list)
+    gap_words: dict[int, tuple[str, ...]] = {}
+    for gap in unresolved:
+        if gap.collinear and source_opening_words:
+            found = _gap_source_opening_word_ids(source_opening_words, gap)
+            gap_words[id(gap)] = found
+            for word_id in found:
+                word_gaps[word_id].append(id(gap))
+    evidenced_gap_ids = {
+        gid for gid, found in gap_words.items()
+        if found and all(len(word_gaps[w]) == 1 for w in found)
+    }
     inked_gap_ids = {
         id(gap) for gap in unresolved
         if gap.collinear and _gap_carries_opening_ink(drawings, wall_paths, gap)
@@ -3107,6 +3170,7 @@ def build_layered_wall_doorway_room_rings(
         adjacent_open = any(
             _unresolved_collinear_gap_breaches_outer_ring(
                 part, gap, opening_ink=id(gap) in inked_gap_ids,
+                source_opening=id(gap) in evidenced_gap_ids,
             )
             for gap in unresolved
         )
