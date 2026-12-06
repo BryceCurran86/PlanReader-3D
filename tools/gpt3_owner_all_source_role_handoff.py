@@ -78,6 +78,8 @@ def _safe_memory_diagnostics(value):
         "min_free_commit_mb": number(value.get("min_free_commit_mb")),
         "sample_count": number(value.get("sample_count")),
         "first_sample": sample(value.get("first_sample")),
+        "peak_private_sample": sample(value.get("peak_private_sample")),
+        "minimum_free_commit_sample": sample(value.get("minimum_free_commit_sample")),
         "recent_samples": [sample(item) for item in recent[-32:] if type(item) is dict]
                           if type(recent) is list else [],
     }
