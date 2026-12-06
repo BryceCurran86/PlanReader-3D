@@ -23,6 +23,8 @@ Important safety properties:
 """
 from __future__ import annotations
 
+from pb_shared_native_vector_inventory import shared_native_drawings
+
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -429,13 +431,7 @@ def _native_word_orientations(page: Any, *, word_aligned: bool = False) -> dict[
 
 
 def _native_drawings(page: Any) -> tuple:
-    cache = _page_native_parse_cache(page)
-    if isinstance(cache, dict) and "drawings" in cache:
-        return cache["drawings"]
-    drawings = tuple(page.get_drawings() or ())
-    if isinstance(cache, dict):
-        cache["drawings"] = drawings
-    return drawings
+    return shared_native_drawings(page)
 
 
 def calibrate_dimension_layout_from_word_heights(
