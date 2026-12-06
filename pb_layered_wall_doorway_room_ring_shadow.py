@@ -2441,6 +2441,23 @@ def _gap_source_opening_word_ids(words: Sequence[SourceOpeningWord], gap: _Gap) 
     return tuple(sorted(out))
 
 
+def source_opening_words_from_page(page: Any, *, source_sha256: str, page_index: int) -> tuple[SourceOpeningWord, ...]:
+    """The page's own printed opening notes, one record per native text line, bound to this source and page.
+
+    Lines are read from the same page object the drawings come from, so their coordinates share its frame. Only lines
+    that read as an opening phrase are returned; nothing is inferred from room names or layout.
+    """
+    out: list[SourceOpeningWord] = []
+    for b_index, block in enumerate((page.get_text("dict") or {}).get("blocks", ())):
+        for l_index, line in enumerate(block.get("lines", ()) or ()):
+            text = " ".join(str(span.get("text", "")) for span in line.get("spans", ()) or ()).strip()
+            if not text or not _SOURCE_OPENING_TEXT.fullmatch(" ".join(text.upper().split())):
+                continue
+            x0, y0, x1, y1 = (float(v) for v in line["bbox"])
+            out.append(SourceOpeningWord(f"text:{b_index}:{l_index}", text, (x0, y0, x1, y1), source_sha256, int(page_index)))
+    return tuple(out)
+
+
 def _gap_carries_opening_ink(
     drawings: Sequence[Mapping[str, Any] | None], wall_paths: frozenset[int], gap: _Gap,
 ) -> bool:
@@ -3263,19 +3280,24 @@ def build_from_pdf_bytes(
     source_heavy_stroke_wall_bands: bool = False,
     wall_mounted_symbol_exclusion: bool = False,
     aperture_complete_closures: bool = False,
+    read_source_opening_text: bool = False,
 ) -> LayeredRoomRingResult:
-    """Convenience: verify the declared digest against the bytes, then read the page's native drawings."""
+    """Convenience: verify the declared digest against the bytes, then read the page's native drawings (and, when
+    asked, its own printed opening notes, so an open passage can rest on source text bound to this exact page)."""
     if hashlib.sha256(source_bytes).hexdigest() != source_sha256:
         return LayeredRoomRingResult(EvidenceResolutionStatus.ABSTAINED, (REASON_SOURCE_HASH,), (), (), 0, 0, 0, 0, 0, 0)
     import fitz
 
     document = fitz.open(stream=source_bytes, filetype="pdf")
     try:
-        drawings = document[page_index].get_drawings()
+        page = document[page_index]
+        drawings = page.get_drawings()
+        words = (source_opening_words_from_page(page, source_sha256=source_sha256, page_index=page_index)
+                 if read_source_opening_text else ())
     finally:
         document.close()
     return build_layered_wall_doorway_room_rings(
-        drawings, source_sha256=source_sha256, page_index=page_index,
+        drawings, source_sha256=source_sha256, page_index=page_index, source_opening_words=words,
         sliding_leaf_frame_closure=sliding_leaf_frame_closure,
         dark_painted_wall_source=dark_painted_wall_source,
         door_jamb_returns=door_jamb_returns,
@@ -3300,5 +3322,7 @@ __all__ = [
     "REASON_OPEN_GAP",
     "REASON_RING_CLOSED",
     "build_from_pdf_bytes",
+    "SourceOpeningWord",
+    "source_opening_words_from_page",
     "build_layered_wall_doorway_room_rings",
 ]
