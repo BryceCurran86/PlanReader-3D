@@ -621,7 +621,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="Reuse completed role checkpoints from earlier pinned runs")
     parser.add_argument("--source-role", type=int, help="Run one original document role (one-based); requires --project")
     parser.add_argument("--native-page-cache", type=Path,
-                        help="Private POSIX directory for authenticated raw page extraction checkpoints")
+                        help="Owner-private directory for authenticated raw page extraction checkpoints")
     parser.add_argument("--prewarm-native-page", type=int, action="append", default=[],
                         help="Prepare one original page (one-based), repeatable; no scoring")
     parser.add_argument("--prewarm-source-visibility", action="store_true",
