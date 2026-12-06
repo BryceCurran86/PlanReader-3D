@@ -543,18 +543,21 @@ def test_floor_finish_customer_projection_uses_canonical_not_physical_floor_join
     ("dim-h-source", ""), "dim-h-source", None,
 ))
 def test_floor_finish_customer_rejects_unowned_figured_measurement(dimensions):
-    from pb_quantity_takeoff_adapter import MissingCommercialAuthorityError
     claim = _claim()
     original = claim.floor_finish_quantity_evidence[0]
     forged = replace(
         original,
         metadata={**dict(original.metadata), "figured_dimension_ids": dimensions},
     )
-    with pytest.raises(MissingCommercialAuthorityError):
-        project_live_floor_finish_customer_rows(
-            replace(claim, floor_finish_quantity_evidence=(forged,)),
-            workspace_id=1, project_id="project-1",
-        )
+    altered = replace(claim, floor_finish_quantity_evidence=(forged,))
+    # The recovered direct source seal now rejects these before the customer
+    # adapter. Both public entry points must preserve the same negative.
+    for issue in (seal_live_floor_finish_area_run,
+                  project_live_floor_finish_customer_rows):
+        with pytest.raises(SourceClosedRunConflictError,
+                           match="lacks exact figured dimension pair"):
+            issue(altered, workspace_id=1, project_id="project-1")
+    assert claim.floor_finish_quantity_evidence == (original,)
 
 
 def test_floor_finish_customer_retains_two_original_figured_dimensions():

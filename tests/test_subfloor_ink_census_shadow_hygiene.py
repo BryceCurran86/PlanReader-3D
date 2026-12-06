@@ -154,7 +154,15 @@ def _hypot_floor(module_name: str, function_name: str) -> list[float]:
 
 
 def test_the_mirrored_extractor_line_floor_is_the_producers_literal():
-    assert _hypot_floor("pb_vector_geometry_v130", "extract_native_page") == [C.PRODUCER_LINE_ITEM_FLOOR_PT]
+    # The public extractor delegates to the single parent-inventory decoder.
+    # Guard the actual production floor, not a redundant literal in the wrapper.
+    tree = ast.parse((REPO / "pb_vector_geometry_v130.py").read_text(encoding="utf-8"))
+    wrapper = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                   and node.name == "extract_native_page")
+    implementation = wrapper.body[1:] if ast.get_docstring(wrapper) else wrapper.body
+    assert len(implementation) == 1 and isinstance(implementation[0], ast.Return)
+    assert ast.unparse(implementation[0].value) == "_extract_native_page_and_drawings(pdf_page)[0]"
+    assert _hypot_floor("pb_vector_geometry_v130", "_extract_native_page_and_drawings") == [C.PRODUCER_LINE_ITEM_FLOOR_PT]
 
 
 def test_the_mirrored_visibility_floor_is_the_producers_literal():

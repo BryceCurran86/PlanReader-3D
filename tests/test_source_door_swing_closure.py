@@ -248,3 +248,171 @@ def test_jamb_link_chords_are_reported_and_not_used():
     report = derive_structural_room_regions(walls, ink, part, door_swings=())
     assert report.suppressed_jamb_link_chord_ids == ()
     assert report == base
+
+
+# ---------------------------------------------------------------- hardening: budget, malformed paint, duplicate ids
+import pb_source_door_swing_closure as swing_mod  # noqa: E402
+
+SECOND_HINGE = (650.0, 150.0)
+
+
+def _two_swings():
+    drawings = [cubic_quarter(HINGE, CLOSED, OPEN), cubic_quarter(SECOND_HINGE, (650.0, 250.0), (750.0, 150.0))]
+    segments = [leaf(), leaf("leaf2", SECOND_HINGE, (750.0, 150.0))]
+    return drawings, segments
+
+
+def test_both_swings_close_within_budget():
+    rep = door_swing_closures(*_two_swings())
+    assert len(rep.closures) == 2 and rep.reason_codes == ()
+
+
+@pytest.mark.parametrize("name,limit", [("MAX_INPUT_PRIMITIVES", 3), ("MAX_ARC_PIECES", 1)])
+def test_over_budget_input_abstains_whole_never_partially(monkeypatch, name, limit):
+    monkeypatch.setattr(swing_mod, name, limit)
+    rep = door_swing_closures(*_two_swings())
+    assert rep.closures == () and rep.abstentions == ()
+    assert rep.reason_codes == (swing_mod.REASON_INPUT_TOO_LARGE,)
+
+
+@pytest.mark.parametrize("paint", [
+    {"stroke": "red"}, {"stroke": (math.nan, 0.0, 0.0)}, {"stroke": (2.0, 0.0, 0.0)}, {"stroke": ()},
+    {"stroke": (True, False, False)}, {"width": math.nan}, {"width": "heavy"}, {"width": -1.0}, {"width": math.inf},
+])
+def test_malformed_leaf_paint_is_never_a_leaf_and_never_raises(paint):
+    bad = leaf()
+    bad.update(paint)
+    rep = door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN)], [bad])
+    assert rep.closures == ()
+    assert [a.reason for a in rep.abstentions] == [REASON_NO_LEAF]
+
+
+def test_a_valid_dark_stroke_with_finite_width_is_a_leaf():
+    good = leaf(stroke=(0.1, 0.1, 0.1), width=0.35)
+    rep = door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN)], [good])
+    assert [c.leaf_primitive_ids for c in rep.closures] == [("leaf",)]
+
+
+@pytest.mark.parametrize("color", ["black", (math.nan, 0.0, 0.0), (0.0, -1.0, 0.0), object()])
+def test_malformed_arc_colour_is_not_read_as_a_swing_and_never_raises(color):
+    rep = door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN, color=color)], [leaf()])
+    assert rep.closures == () and rep.abstentions == ()
+
+
+def test_an_id_repeated_with_identical_geometry_and_paint_is_one_leaf():
+    rep = door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN)], [leaf(), leaf()])
+    assert [c.leaf_primitive_ids for c in rep.closures] == [("leaf",)] and rep.conflicting_primitive_ids == ()
+
+
+@pytest.mark.parametrize("other", [
+    leaf(b=(350.0, 151.5)),                       # same id, different end point
+    leaf(stroke=(0.3, 0.3, 0.3), width=2.0),      # same id, different paint
+])
+def test_an_id_carrying_conflicting_readings_is_never_a_leaf_in_any_order(other):
+    results = []
+    for segments in ([leaf(), other], [other, leaf()]):
+        rep = door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN)], segments)
+        results.append((rep.closures, [a.reason for a in rep.abstentions], rep.conflicting_primitive_ids))
+    assert results[0] == results[1]
+    assert results[0][0] == () and results[0][1] == [REASON_NO_LEAF] and results[0][2] == ("leaf",)
+
+
+def test_a_conflicting_id_does_not_hide_an_unrelated_valid_leaf():
+    rep = door_swing_closures([cubic_quarter(HINGE, CLOSED, OPEN)],
+                              [leaf("leaf2"), seg("other", 0, 0, 10, 0), seg("other", 0, 0, 20, 0)])
+    assert [c.leaf_primitive_ids for c in rep.closures] == [("leaf2",)] and rep.conflicting_primitive_ids == ("other",)
+
+
+def test_one_swing_drawn_twice_gives_the_same_closure_in_any_drawing_order():
+    rows, start, end = segmented_quarter(HINGE, 90.0, R)
+    cubic = cubic_quarter(HINGE, CLOSED, OPEN)
+    a = door_swing_closures([cubic] + rows, [leaf()])
+    b = door_swing_closures(rows + [cubic], [leaf()])
+    assert [(c.closure_id, c.leaf_primitive_ids, c.open_end) for c in a.closures] == [
+        (c.closure_id, c.leaf_primitive_ids, c.open_end) for c in b.closures]
+    assert len(a.closures) == 1
+# -- a swing closes a doorway only where it hangs on wall ink, and one aperture is closed once ------------------------------
+
+def _regions_with(walls, swings, gaps=()):
+    from dataclasses import replace as _replace
+    from pb_structural_room_region_shadow import derive_structural_room_regions
+    ink, part, _ = build(walls)
+    if gaps:
+        ink = _replace(ink, opening_gaps=tuple(ink.opening_gaps) + tuple(gaps))
+    return derive_structural_room_regions(walls, ink, part, door_swings=swings)
+
+
+def test_a_free_standing_furniture_arc_never_closes_a_room():
+    walls, _, _ = _t_junction_doorway()
+    table = _swing("furniture", (180.0, 200.0), (180.0, 240.0))                # mid-room: neither end touches wall ink
+    report = _regions_with(walls, [table])
+    assert report.unsupported_door_swing_ids == ("furniture",) and report.door_swing_closure_ids == ()
+    assert [r.region_id for r in report.regions] == [r.region_id for r in _regions_with(walls, []).regions]
+
+
+def test_a_swing_hung_on_the_wall_but_ending_in_free_space_does_not_close_a_room():
+    walls, _, _ = _t_junction_doorway()
+    half_hung = _swing("halfhung", (250.0, 150.0), (250.0, 220.0))             # hinge on the stub, closed end mid-doorway
+    report = _regions_with(walls, [half_hung])
+    assert report.unsupported_door_swing_ids == ("halfhung",)
+    assert len([r for r in report.regions if r.area_pt2 > 1000]) == 1
+
+
+def test_a_frame_offset_hinge_within_one_wall_pairing_bound_still_hangs_the_door():
+    walls, _, _ = _t_junction_doorway()
+    bottom_face = 300.0 - T
+    offset = _swing("framed", (255.0, 150.0), (255.0, bottom_face))           # a drawn frame puts the hinge 5 pt off the stub
+    report = _regions_with(walls, [offset])
+    assert report.unsupported_door_swing_ids == () and report.door_swing_closure_ids == ("framed",)
+    assert len([r for r in report.regions if r.area_pt2 > 1000]) == 2
+
+
+def test_a_swing_and_a_typed_gap_on_one_doorway_close_it_once():
+    walls, _, _ = _t_junction_doorway()
+    bottom_face = 300.0 - T
+    from pb_structural_room_region_shadow import chord_id
+    gap = _gap((250.0, 150.0), (250.0, bottom_face))
+    swing = _swing("door", (250.0, 150.0), (250.0, bottom_face))
+    both = _regions_with(walls, [swing], [gap])
+    gap_only = _regions_with(walls, [], [gap])
+    assert both.same_aperture_swing_chords == (("door", chord_id(gap)),) and both.door_swing_closure_ids == ()
+    assert [(r.region_id, r.closure_chord_ids) for r in both.regions] == [(r.region_id, r.closure_chord_ids) for r in gap_only.regions]
+    assert all(chord_id(gap) in r.closure_chord_ids for r in both.regions if r.area_pt2 > 1000)
+
+
+def test_a_typed_gap_across_a_different_aperture_does_not_swallow_the_swing():
+    walls, _, _ = _t_junction_doorway()
+    bottom_face = 300.0 - T
+    swing = _swing("door", (250.0, 150.0), (250.0, bottom_face))
+    elsewhere = _gap((150.0, 100.0 + T), (190.0, 100.0 + T))                    # a gap in the top wall, perpendicular
+    report = _regions_with(walls, [swing], [elsewhere])
+    assert report.same_aperture_swing_chords == () and report.door_swing_closure_ids == ("door",)
+
+
+def test_a_leaf_over_two_separate_typed_chords_is_ambiguous_and_keeps_its_own_closure():
+    walls, _, _ = _t_junction_doorway()
+    bottom_face = 300.0 - T
+    mid = (150.0 + bottom_face) / 2.0
+    upper = _gap((250.0, 150.0), (250.0, mid - 4.0))                            # two chords, disjoint along the leaf
+    lower = _gap((250.0, mid + 4.0), (250.0, bottom_face))
+    swing = _swing("door", (250.0, 150.0), (250.0, bottom_face))
+    report = _regions_with(walls, [swing], [upper, lower])
+    assert report.ambiguous_aperture_swing_ids == ("door",) and report.same_aperture_swing_chords == ()
+    assert report.door_swing_closure_ids == ("door",)                         # the real doorway stays closed by its leaf
+    assert len([r for r in report.regions if r.area_pt2 > 1000]) == 2
+    reordered = _regions_with(walls, [swing], [lower, upper])
+    assert reordered == report
+
+
+def test_chords_on_both_faces_of_one_doorway_are_one_aperture():
+    walls, _, _ = _t_junction_doorway()
+    bottom_face = 300.0 - T
+    from pb_structural_room_region_shadow import chord_id
+    near = _gap((251.0, 150.0), (251.0, bottom_face))                          # a gap typed on each face of the stub
+    far = _gap((249.0, 152.0), (249.0, bottom_face - 2.0))
+    swing = _swing("door", (250.0, 150.0), (250.0, bottom_face))
+    report = _regions_with(walls, [swing], [near, far])
+    assert report.ambiguous_aperture_swing_ids == ()
+    assert report.same_aperture_swing_chords == (("door", chord_id(near)),)   # the one overlapping the leaf most
+    assert report.door_swing_closure_ids == ()
+    assert _regions_with(walls, [swing], [far, near]) == report

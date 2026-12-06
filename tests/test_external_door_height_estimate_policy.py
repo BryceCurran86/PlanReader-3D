@@ -190,3 +190,17 @@ def test_read_only_and_stable_under_replay():
     assert a.can_issue_labelled_provisional_customer is True
     assert a.can_seal_source_closed_customer is False
     assert forged != a
+
+
+@pytest.mark.parametrize("axis", ["schedule", "elevation"])
+@pytest.mark.parametrize("height", [10**400, -(10**400), float("nan"), float("-inf")])
+def test_nonrepresentable_explicit_height_abstains_without_default(axis, height):
+    result = estimate(**{
+        f"{axis}_height_mm": height,
+        f"{axis}_height_evidence_id": "owned-source-height",
+        f"{axis}_owned_to_opening": True,
+    })
+    assert result.height_mm is None
+    assert result.reason_code == f"specific_{axis}_height_unverified"
+    assert result.assumption_used is False
+    assert_review_only(result)

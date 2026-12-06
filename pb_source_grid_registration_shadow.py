@@ -12,6 +12,8 @@ physical-grid receipt must corroborate this candidate before production use.
 """
 from __future__ import annotations
 
+from pb_shared_native_vector_inventory import shared_native_drawings
+
 from collections import Counter
 import hashlib
 import math
@@ -88,7 +90,7 @@ def _native_vector_grid_axes(page: Any) -> dict[str, tuple[dict, ...]]:
     diagnostic. Drawing colors are not hard-coded to a project's grid color.
     """
     groups: dict[tuple, list[tuple]] = {}
-    for path_index, drawing in enumerate(page.get_drawings()):
+    for path_index, drawing in enumerate(shared_native_drawings(page)):
         color = drawing.get("color")
         width = drawing.get("width")
         if (
