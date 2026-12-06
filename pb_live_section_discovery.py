@@ -15,6 +15,13 @@ from pb_source_material_semantic_authority import SourceMaterialSemanticProducer
 def discover_native_section_ownership(*,source,revision_id,snapshot_id,page_id,
                                       viewport_id,physical_room_id,parent_ring,
                                       material_producer=None):
+    # Confirm that the source snapshot really owns the requested parent.
+    # A separately ingested semantic sheet may carry another snapshot even
+    # when the PDF bytes and revision are identical.
+    published=source.published_snapshot_for_revision(revision_id)
+    if (published is None or published.snapshot.snapshot_id!=snapshot_id
+            or page_id not in {str(p) for p in published.coverage.decoded_pages}):
+        return {"physical_room_id":physical_room_id,"sections":()}
     shape=Polygon(parent_ring)
     if not shape.is_valid or shape.area<=0:
         return {"physical_room_id":physical_room_id,"sections":()}
