@@ -142,6 +142,8 @@ class StructuralRoomRegionReport:
     suppressed_wall_covered_chord_ids: Tuple[str, ...] = ()  # diagnostic: physical wall overrides false opening
     door_swing_closure_ids: Tuple[str, ...] = ()           # source door swings (hinge -> closed leaf) used as closures
     suppressed_jamb_link_chord_ids: Tuple[str, ...] = ()   # typed gaps that only join the hinge jambs of two other doors
+    unsupported_door_swing_ids: Tuple[str, ...] = ()       # swings whose hinge or closed end stands free of wall ink (furniture)
+    same_aperture_swing_chords: Tuple[Tuple[str, str], ...] = ()  # (swing id, typed chord id): one doorway, closed once
 
 
 def chord_id(gap: OpeningGapCandidate) -> str:
@@ -243,6 +245,37 @@ def _links_two_door_hinges(gap: OpeningGapCandidate, swings: Sequence[DoorSwingC
     return bool(at_a) and bool(at_b) and any(x != y for x in at_a for y in at_b)
 
 
+SAME_APERTURE_ANGLE_DEG = 5.0
+SWING_SUPPORT_DISTANCE_PT = MAX_FACE_GAP_PT     # a hinge or closed end farther than one wall-pairing bound from wall ink is unhung
+SAME_APERTURE_MIN_OVERLAP = 0.5
+
+
+def _same_aperture_chord(swing: DoorSwingClosure, chord_lines: Sequence[Tuple[str, LineString]], half: float) -> Optional[str]:
+    """The typed chord that closes the same aperture as this swing's closed leaf: parallel, on its line within a closure
+    half-width, overlapping at least half of the shorter of the two. Several such chords: the one overlapping most (then id)."""
+    hx, hy = swing.hinge
+    cx, cy = swing.closed_end
+    length = math.hypot(cx - hx, cy - hy)
+    if length <= 0.0:
+        return None
+    ux, uy = (cx - hx) / length, (cy - hy) / length
+    best: Optional[Tuple[float, str]] = None
+    for cid, line in chord_lines:
+        (ax, ay), (bx, by) = line.coords[0], line.coords[-1]
+        chord_len = math.hypot(bx - ax, by - ay)
+        if chord_len <= 0.0:
+            continue
+        if abs((bx - ax) * uy - (by - ay) * ux) / chord_len > math.sin(math.radians(SAME_APERTURE_ANGLE_DEG)):
+            continue
+        if max(abs((ax - hx) * uy - (ay - hy) * ux), abs((bx - hx) * uy - (by - hy) * ux)) > half:
+            continue
+        t0, t1 = sorted(((ax - hx) * ux + (ay - hy) * uy, (bx - hx) * ux + (by - hy) * uy))
+        overlap = min(t1, length) - max(t0, 0.0)
+        if overlap >= SAME_APERTURE_MIN_OVERLAP * min(length, chord_len) and (best is None or (-overlap, cid) < best):
+            best = (-overlap, cid)
+    return None if best is None else best[1]
+
+
 def derive_structural_room_regions(
     segments: Sequence[Mapping[str, Any]],
     report: StructuralWallInkReport,
@@ -305,8 +338,26 @@ def derive_structural_room_regions(
     # A drawn door swing is the source's own statement of a doorway: its closed leaf (hinge -> closed end) closes the gap
     # even where the jambs are not two facing ends of one wall face (a stub against a crossing wall).
     swing_ids: List[str] = []
+    unsupported_swings: List[str] = []
+    duplicate_swings: List[Tuple[str, str]] = []
+    member_tree = STRtree([LineString([(p[0], p[1]), (p[2], p[3])]) for p in members.values()]) if members else None
+    chord_lines = [(cid, LineString([gap.end_a, gap.end_b])) for cid, gap in chords.items()
+                   if (gap.end_a[0], gap.end_a[1]) != (gap.end_b[0], gap.end_b[1])]
     for swing in sorted({s.closure_id: s for s in door_swings}.values(), key=lambda s: s.closure_id):
         if tuple(swing.hinge) == tuple(swing.closed_end):
+            continue
+        # A door hangs on a wall: its hinge and its closed leaf's far end both stand on wall ink (a jamb, a face end, within one
+        # wall-pairing bound, since a drawn frame offsets the hinge from the face). A
+        # quarter arc with a leaf that stands free of the wall network is furniture or a fitting, never a doorway closure.
+        if member_tree is None or not all(
+                len(member_tree.query(Point(q).buffer(SWING_SUPPORT_DISTANCE_PT + _EPS_PT), predicate="intersects")) > 0
+                for q in (swing.hinge, swing.closed_end)):
+            unsupported_swings.append(swing.closure_id)
+            continue
+        # One physical aperture, one closure: a typed gap chord along the same leaf line already closes this doorway.
+        twin = _same_aperture_chord(swing, chord_lines, half)
+        if twin is not None:
+            duplicate_swings.append((swing.closure_id, twin))
             continue
         barrier_keys.append(("swing", swing.closure_id))
         lines.append(LineString([swing.hinge, swing.closed_end]))
@@ -414,4 +465,6 @@ def derive_structural_room_regions(
         chord_ids=tuple(chords), discarded_fragment_count=discarded,
         suppressed_wall_covered_chord_ids=suppressed,
         door_swing_closure_ids=tuple(swing_ids),
-        suppressed_jamb_link_chord_ids=jamb_links)
+        suppressed_jamb_link_chord_ids=jamb_links,
+        unsupported_door_swing_ids=tuple(unsupported_swings),
+        same_aperture_swing_chords=tuple(duplicate_swings))
