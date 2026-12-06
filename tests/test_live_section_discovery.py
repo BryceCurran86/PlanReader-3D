@@ -1,0 +1,43 @@
+from types import SimpleNamespace as NS
+import pytest
+import pb_live_section_discovery as module
+from pb_migration_contracts import EvidenceResolutionStatus as Status
+
+RING=((0,0),(10,0),(10,10),(0,10))
+
+def mark(**kw):
+    fields=dict(page_id="1",viewport_id="v",revision_id="r",snapshot_id="s",
+                record_id="mark",raw_text="FT1",bbox_pdf_pts=(1,1,2,2))
+    fields.update(kw)
+    return NS(**fields)
+
+def discover(monkeypatch,marks,*,complete=True,status=Status.CORROBORATED):
+    source=object()
+    class Producer:
+        def __init__(self): self._source=source
+        @classmethod
+        def from_source_visibility_producer(cls,actual):
+            assert actual is source
+            return cls()
+        def publish(self,revision): assert revision=="r"
+        def published_occurrence_results(self):
+            return (NS(records=marks,status=status,scope_complete=complete),)
+    monkeypatch.setattr(module,"SourceMaterialSemanticProducer",Producer)
+    return module.discover_native_section_ownership(source=source,revision_id="r",
+        snapshot_id="s",page_id="1",viewport_id="v",physical_room_id="room",parent_ring=RING)
+
+def test_discover_unique_native_mark(monkeypatch):
+    assert discover(monkeypatch,[mark()])=={"physical_room_id":"room","sections":(
+        {"section_id":"mark","label":"FT1","label_bounds_pdf_pts":(1,1,2,2)},)}
+
+@pytest.mark.parametrize("fields",[
+    {"page_id":"2"},{"viewport_id":"other"},{"revision_id":"other"},{"snapshot_id":"other"},
+    {"bbox_pdf_pts":(11,11,12,12)},{"bbox_pdf_pts":(0,0,2,2)}])
+def test_foreign_or_outside_mark(monkeypatch,fields):
+    assert not discover(monkeypatch,[mark(**fields)])["sections"]
+
+def test_incomplete_scope(monkeypatch):
+    assert not discover(monkeypatch,[mark()],complete=False)["sections"]
+
+def test_duplicate_identity(monkeypatch):
+    assert not discover(monkeypatch,[mark(),mark()])["sections"]
