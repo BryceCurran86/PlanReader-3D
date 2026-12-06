@@ -90,6 +90,13 @@ def build_commercial_section_quantities(*, parent, parent_ring, bindings,
             "source_sha256":root[0],"revision_id":root[1],"section_id":section_id,
         },digest_chars=32)
         metadata = dict(zip(root_fields,root))
+        # Preserve the independently authenticated parent measurement witnesses
+        # required by the ordinary commercial authority adapter. Do not infer
+        # or substitute absent dimensions or scale records.
+        for key in ("figured_dimension_ids", "resolved_scale_id", "scale_status",
+                    "scale_conflicts"):
+            if key in parent.metadata:
+                metadata[key] = parent.metadata[key]
         metadata.update(parent_quantity_id=parent.quantity_id,
                         parent_surface_id=parent.input_entity_ids[0],
                         parent_metric_receipt_id=parent_metric_receipt_id,
