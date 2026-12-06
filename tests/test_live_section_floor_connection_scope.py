@@ -27,13 +27,28 @@ def test_exact_metric_viewport_accepted(viewport):
 
 @pytest.mark.parametrize("field,value", [
     ("viewport_id", "other"), ("document_id", "other"),
-    ("source_sha256", "b"*64), ("revision_id", "other"),
-    ("current_revision_id", "other"), ("source_page", "2"),
+    ("source_sha256", "b"*64), ("source_page", "2"),
 ])
 def test_same_area_foreign_trace_rejected(field, value):
     floor, trace = fixture()
     with pytest.raises(SourceClosedRunConflictError, match="metric scope mismatch"):
         _require_section_trace_scope(replace(trace, **{field:value}), floor, "v")
+
+def test_foreign_current_revision_rejected_by_independent_metric_owner():
+    floor, trace = fixture()
+    foreign = replace(trace, revision_id="other", current_revision_id="other")
+    with pytest.raises(SourceClosedRunConflictError, match="metric scope mismatch"):
+        _require_section_trace_scope(foreign, floor, "v")
+
+
+@pytest.mark.parametrize("field", ["revision_id", "current_revision_id"])
+def test_stale_trace_rejected_by_existing_constructor(field):
+    from pb_quantity_takeoff_adapter import MissingCommercialAuthorityError
+
+    _, trace = fixture()
+    with pytest.raises(MissingCommercialAuthorityError, match="revision_id is stale"):
+        replace(trace, **{field: "other"})
+
 
 
 @pytest.mark.parametrize("metric_viewport", [None, "", " v", "other"])
