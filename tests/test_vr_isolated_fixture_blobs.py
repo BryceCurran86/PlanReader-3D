@@ -135,3 +135,28 @@ def test_witness_reads_page_points_through_the_plan_origin_and_scale():
     assert _ids(_drop_isolated_fixture_blobs((*ROOM, *SQUARE), (), witness)) == ["n", "s", "w", "e"]
     shifted = fixture_symbol_witness((page_tag,), (0.0, 0.0), m_per_pt)
     assert len(_drop_isolated_fixture_blobs((*ROOM, *SQUARE), (), shifted)) == 5
+
+
+@pytest.mark.parametrize("symbol", SYMBOLS, ids=SYMBOL_IDS)
+@pytest.mark.parametrize("mark", ["D13", "D1", "D07"], ids=["two_digit", "one_digit", "zero_padded"])
+def test_a_door_mark_in_reach_makes_the_piece_a_jamb_nib_not_a_fixture(symbol, mark):
+    # A fixture code printed beside a short piece, with a door mark also in reach: a doorway is there, so the piece is
+    # the nib of a real wall at the door and is kept.
+    walls = (*ROOM, *symbol)
+    words = (_tag("BT"), _tag(mark, x=1.7, y=1.8, block=202))
+    assert _drop_isolated_fixture_blobs(walls, (), _witness(*words)) == walls
+
+
+@pytest.mark.parametrize("symbol", SYMBOLS, ids=SYMBOL_IDS)
+@pytest.mark.parametrize("word", ["D0", "DTR", "DP", "D13A"], ids=["zero", "code_word", "downpipe", "suffixed"])
+def test_words_that_only_look_like_door_marks_do_not_veto(symbol, word):
+    walls = (*ROOM, *symbol)
+    words = (_tag("BT"), _tag(word, x=1.7, y=1.8, block=203))
+    assert _ids(_drop_isolated_fixture_blobs(walls, (), _witness(*words))) == ["n", "s", "w", "e"]
+
+
+@pytest.mark.parametrize("symbol", SYMBOLS, ids=SYMBOL_IDS)
+def test_a_door_mark_beyond_reach_does_not_veto(symbol):
+    walls = (*ROOM, *symbol)
+    words = (_tag("BT"), _tag("D13", x=3.6, y=3.2, block=204))
+    assert _ids(_drop_isolated_fixture_blobs(walls, (), _witness(*words))) == ["n", "s", "w", "e"]

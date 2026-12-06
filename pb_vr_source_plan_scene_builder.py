@@ -3215,14 +3215,20 @@ FIXTURE_TERMS = (
 )
 
 
+# The door mark convention the source door-schedule authority reads (D1, D01, D13 ...).
+_FIXTURE_VETO_DOOR_MARK = re.compile(r"D(?:0[1-9]|[1-9][0-9]*)")
+
+
 def fixture_symbol_witness(words, origin_pdf_pts, m_per_pt, *, reach_m=_FIXTURE_WITNESS_REACH_M):
     """Return a callable(group geometry in plan metres) -> bool: the source names a fixture beside it.
 
     Yes only when a printed token within ``reach_m`` of the group is a fixture
     term, or a code that the same page's legend defines with a fixture term,
-    and no token within reach (or its legend definition) is a structural or
-    room term. A legend's own entries never label anything. The vocabulary is
-    generic drafting language; no job name, code list or coordinate.
+    and no token within reach (or its legend definition) is a structural
+    term or a door mark. A door mark beside the group means a doorway is
+    there, so a short piece is a jamb nib of a real wall, never a fixture. A
+    legend's own entries never label anything. The vocabulary is generic
+    drafting language; no job name, code list or coordinate.
     """
     from shapely.geometry import box
 
@@ -3247,13 +3253,14 @@ def fixture_symbol_witness(words, origin_pdf_pts, m_per_pt, *, reach_m=_FIXTURE_
             continue
         meanings = [text, *definitions.get(text, ())] if _CODE.match(text) else [text]
         tokens.append((box((x0 - ox) * m_per_pt, (y0 - oy) * m_per_pt, (x1 - ox) * m_per_pt, (y1 - oy) * m_per_pt),
-                       any(_has(m, STRUCTURAL_TERMS) for m in meanings),
+                       any(_has(m, STRUCTURAL_TERMS) for m in meanings)
+                       or _FIXTURE_VETO_DOOR_MARK.fullmatch(text.strip().upper()) is not None,
                        any(_has(m, FIXTURE_TERMS) for m in meanings)))
 
     def witnessed(geometry) -> bool:
         zone = geometry.buffer(reach_m)
-        near = [(structural, fixture) for shape, structural, fixture in tokens if zone.intersects(shape)]
-        return any(fixture for _s, fixture in near) and not any(structural for structural, _f in near)
+        near = [(veto, fixture) for shape, veto, fixture in tokens if zone.intersects(shape)]
+        return any(fixture for _v, fixture in near) and not any(veto for veto, _f in near)
 
     return witnessed
 
