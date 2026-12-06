@@ -20,6 +20,9 @@ class _FakeApp:
         self._path = path
         self._page = dict(page)
         self._cached = dict(cached)
+        self._meta = {"version": reading.VERSION,
+                      "native_word_count": cached.get("word_count"),
+                      "visual_fallback": False}
         self.fitz = _NoOpenFitz()
 
     def lquery(self, sql, params=()):
@@ -37,6 +40,8 @@ class _FakeApp:
     def workspace_setting(self, workspace_id, key, default=""):
         if key == reading._page_read_key(int(self._page["id"])):
             return json.dumps(self._cached)
+        if key == reading.registration._meta_key(int(self._page["id"])):
+            return json.dumps(self._meta)
         return default
 
 
@@ -131,3 +136,20 @@ def test_cache_rejects_old_records_without_native_signature(tmp_path: Path) -> N
     )
 
     assert reading._cached_native_read_matches(app, 7, path, page) is False
+
+
+def test_matching_native_signature_rejects_downgraded_registration(tmp_path):
+    path = tmp_path / "drawing.pdf"
+    path.write_bytes(b"pdf")
+    page = _page()
+    app = _FakeApp(path=path, page=page, cached={
+        "version": reading.VERSION,
+        "native_signature": reading._native_read_signature(path, page),
+        "word_count": 20,
+    })
+    assert reading._cached_native_read_matches(app, 7, path, page)
+    app._meta = {"version": "1.2.25"}
+    assert not reading._cached_native_read_matches(app, 7, path, page)
+    app._meta = {"version": reading.VERSION, "native_word_count": 19,
+                 "visual_fallback": False}
+    assert not reading._cached_native_read_matches(app, 7, path, page)

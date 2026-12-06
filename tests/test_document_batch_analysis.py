@@ -216,7 +216,20 @@ def clean(value):
     return value
 def table(sql):
     return sorted(json.dumps(clean(dict(r)), sort_keys=True, default=str) for r in app.lquery(sql, (ws,)))
+# Native-read signatures include absolute source/image paths and mtimes.
+# Verify each local receipt against its actual inputs before comparing
+# portable state. Do not normalize physical/source identity fields.
+import pb_plan_read_engine_v1228 as reading
+native_receipts = {}
+for row in app.lquery("SELECT * FROM pages WHERE workspace_id=?", (ws,)):
+    pid = int(row["id"])
+    receipt = json.loads(app.workspace_setting(ws, reading._page_read_key(pid), "{}"))
+    source = app.lquery("SELECT path FROM documents WHERE id=?", (row["document_id"],))[0]["path"]
+    native_receipts[str(pid)] = (
+        receipt.get("native_signature") == reading._native_read_signature(Path(source), dict(row), app)
+    )
 state = {
+    "native_receipts": native_receipts,
     "analyses": len(analyses),
     "source_sha256": [hashlib.sha256(p.read_bytes()).hexdigest() for p in (plan_pdf, elevation_pdf)],
     "takeoff_rows": table("SELECT * FROM takeoff_rows WHERE workspace_id=?"),
@@ -246,6 +259,12 @@ class ComposedBatchEquivalenceTests(unittest.TestCase):
         self.assertEqual(batch["source_sha256"], each["source_sha256"], "identical source bytes required")
         self.assertEqual((each.pop("analyses"), batch.pop("analyses")), (2, 1))
         self.assertTrue(each["takeoff_rows"], "the documents produce automatic take-off rows")
+        self.assertTrue(all(each["native_receipts"].values()), "individual native receipts must be current")
+        self.assertTrue(all(batch["native_receipts"].values()), "batch native receipts must be current")
+        for state in (each, batch):
+            for key, receipt in state["settings"].items():
+                if key.startswith("page_read_v1228_") and isinstance(receipt, dict):
+                    receipt.pop("native_signature")
         for part in each:
             self.assertEqual(batch[part], each[part], part)
 

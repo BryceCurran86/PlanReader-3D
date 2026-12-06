@@ -525,10 +525,30 @@ def _cached_native_read_matches(
         )
     except Exception:
         return False
-    return (
-        cached.get("version") == VERSION
+    if not (
+        isinstance(cached, dict)
+        and cached.get("version") == VERSION
         and cached.get("native_signature")
         == _native_read_signature(path, page, app)
+    ):
+        return False
+    # Registration may have re-published its older metadata after the native
+    # read (notably while processing a batch). A matching input receipt alone
+    # cannot certify that the native reader's publication is still present.
+    try:
+        pid = int(page["id"])
+        if str(app.workspace_setting(workspace_id, registration._manual_key(pid), "")) == "1":
+            return True
+        meta = json.loads(str(app.workspace_setting(
+            workspace_id, registration._meta_key(pid), "{}") or "{}"))
+    except Exception:
+        return False
+    return (
+        isinstance(meta, dict)
+        and meta.get("version") == VERSION
+        and type(meta.get("native_word_count")) is int
+        and meta["native_word_count"] == cached.get("word_count")
+        and type(meta.get("visual_fallback")) is bool
     )
 
 
