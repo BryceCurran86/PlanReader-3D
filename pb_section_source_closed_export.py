@@ -71,10 +71,22 @@ def seal_authenticated_section_finishes(*, source, parent, parent_trace,
                or q.metadata.get("finish_occurrence_evidence_id")==binding.observation_id
                for q in existing):
             raise SourceClosedRunConflictError("existing material occurrence contests section issuance")
+    from pb_open_plan_finish_group_authority import resolve_open_plan_finish_groups
+    groups, group_remainder = resolve_open_plan_finish_groups(
+        parent=parent,parent_ring=parent_ring,bindings=bindings,
+        resolve_binding=by_id.get,interior_holes=interior_holes)
     rows, remaining = build_commercial_section_quantities(
         parent=parent,parent_ring=parent_ring,bindings=bindings,
         resolve_binding=by_id.get,interior_holes=interior_holes,
         parent_metric_receipt_id=parent_metric_receipt_id)
+    # Ensure grouped finish coverage and per-section output agree exactly.
+    # Preserve distinct sectional identities for customer retention; a group
+    # is never itself an additional billable quantity.
+    import math
+    if (not math.isclose(group_remainder, remaining, rel_tol=1e-9, abs_tol=1e-9)
+            or not math.isclose(math.fsum(g.area_m2 for g in groups),
+                                math.fsum(q.value for q in rows), rel_tol=1e-9, abs_tol=1e-9)):
+        raise SourceClosedRunConflictError("open-plan group allocation disagreement")
     traces = {}
     for row in rows:
         shape = Polygon(row.metadata["section_polygon_pdf_pts"])
