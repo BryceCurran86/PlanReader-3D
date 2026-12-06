@@ -80,3 +80,24 @@ def test_select_exact_original_geometry_snapshot(monkeypatch):
     run,rows,diagnostics=module.project_live_section_customer_output(
         claim=claim,workspace_id=1,project_id="test")
     assert run is None and not rows and diagnostics
+
+@pytest.mark.parametrize("ceiling", [False, True])
+def test_geometry_only_runtime_reaches_live_app_gate(monkeypatch, ceiling):
+    import ast
+    from pathlib import Path
+    claim = setup(monkeypatch, ceiling=ceiling)
+    claim.section_geometry_source_runtime = claim.section_source_runtime
+    claim.section_source_runtime = None
+    tree = ast.parse(Path("pb_auto_geometry_v1219.py").read_text(encoding="utf-8"))
+    gates = [node for node in ast.walk(tree) if isinstance(node, ast.If)
+             and any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                     and call.func.id == "project_live_section_customer_output"
+                     for stmt in node.body for call in ast.walk(stmt))]
+    assert len(gates) == 2
+    for gate in gates:
+        predicate = compile(ast.Expression(gate.test), "<app section gate>", "eval")
+        assert eval(predicate, {"claim": claim, "projected": []})
+        assert not eval(predicate, {"claim": NS(), "projected": []})
+    sealed, rows, diagnostics = module.project_live_section_customer_output(
+        claim=claim, workspace_id=1, project_id="test")
+    assert sealed is not None and len(rows)==1 and not diagnostics
