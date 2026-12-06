@@ -3501,6 +3501,9 @@ def authenticate_maryborough_pwd_cross_sheet_correspondence(
             covered_interval_iou=sides["y0"]["covered_interval_iou"] or 0.98,
             status=EvidenceResolutionStatus.CORROBORATED,
             doorway_transition=d13_evidence,
+            doorway_wall_coverage=_doorway_wall_coverage(
+                box_sup, sides["y0"], d13_evidence, (top["dx"], top["dy"]),
+            ),
         ),
         CrossSheetWallEquivalenceRecord(
             support_page_id=support_page_id,
