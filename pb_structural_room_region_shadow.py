@@ -39,6 +39,7 @@ from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
 from pb_migration_contracts import stable_contract_id
+from pb_source_door_swing_closure import DoorSwingClosure
 from pb_structural_partition_ink_shadow import PARTITION_INK_CANDIDATE, PartitionInkReport
 from pb_structural_wall_ink_shadow import (
     MAX_FACE_GAP_PT,
@@ -56,6 +57,7 @@ MIN_REGION_AREA_IN_CLOSURE_SQUARES = 25.0       # smaller free cells are counted
 MAX_REGION_INPUT_PRIMITIVES = 50_000
 SHARED_BOUNDARY_FRACTION = 0.25                 # a face looks onto a cell when this share of it runs along the cell's boundary
 _EPS_PT = 1e-3
+MIN_PASSAGE_HALF_WIDTH_PT = 1.0                 # free space narrower than 2 pt is a sliver inside a wall body, not a passage
 
 REASON_NO_STRUCTURAL_INK = "no_structural_wall_ink"
 REASON_SCOPE_TOO_LARGE = "structural_room_region_scope_too_large"
@@ -138,6 +140,8 @@ class StructuralRoomRegionReport:
     room_authority_granted: bool = False
     scale_authority_granted: bool = False
     suppressed_wall_covered_chord_ids: Tuple[str, ...] = ()  # diagnostic: physical wall overrides false opening
+    door_swing_closure_ids: Tuple[str, ...] = ()           # source door swings (hinge -> closed leaf) used as closures
+    suppressed_jamb_link_chord_ids: Tuple[str, ...] = ()   # typed gaps that only join the hinge jambs of two other doors
 
 
 def chord_id(gap: OpeningGapCandidate) -> str:
@@ -211,12 +215,41 @@ def _gap_covered_by_physical_wall(
     return start <= alignment_tolerance_pt and stop >= length - alignment_tolerance_pt
 
 
+JAMB_LINK_MIN_ANGLE_DEG = 60.0     # "across" a closed leaf: at least this far from parallel to it
+
+
+def _links_two_door_hinges(gap: OpeningGapCandidate, swings: Sequence[DoorSwingClosure]) -> bool:
+    if not swings:
+        return False
+    gx, gy = gap.end_b[0] - gap.end_a[0], gap.end_b[1] - gap.end_a[1]
+    glen = math.hypot(gx, gy)
+    if glen <= 0.0:
+        return False
+    tol = CLOSURE_HALF_WIDTH_PT
+    cos_max = math.cos(math.radians(JAMB_LINK_MIN_ANGLE_DEG))
+
+    def across_hinges(end: Tuple[float, float]) -> set:
+        out = set()
+        for swing in swings:
+            if math.dist(end, swing.hinge) > tol:
+                continue
+            lx, ly = swing.closed_end[0] - swing.hinge[0], swing.closed_end[1] - swing.hinge[1]
+            llen = math.hypot(lx, ly)
+            if llen > 0.0 and abs(gx * lx + gy * ly) / (glen * llen) <= cos_max:
+                out.add(swing.closure_id)
+        return out
+
+    at_a, at_b = across_hinges(gap.end_a), across_hinges(gap.end_b)
+    return bool(at_a) and bool(at_b) and any(x != y for x in at_a for y in at_b)
+
+
 def derive_structural_room_regions(
     segments: Sequence[Mapping[str, Any]],
     report: StructuralWallInkReport,
     partition: Optional[PartitionInkReport] = None,
     *,
     labels: Sequence[RegionLabelInput] = (),
+    door_swings: Sequence[DoorSwingClosure] = (),
 ) -> StructuralRoomRegionReport:
     """See the module docstring. Pure, deterministic, input-order invariant; never mutates its inputs."""
     geometry: Dict[str, Tuple[float, float, float, float]] = {}
@@ -247,6 +280,11 @@ def derive_structural_room_regions(
     suppressed = tuple(cid for cid, gap in proposed_chords.items()
                        if _gap_covered_by_physical_wall(gap, members))
     chords = {cid: gap for cid, gap in proposed_chords.items() if cid not in suppressed}
+    # A typed gap whose two ends are the hinge jambs of two DIFFERENT drawn doors, running across both closed leaves, joins
+    # two doorways across a room (a corridor between facing doors); it is not an opening in either wall. The opening of a
+    # door runs along its own closed leaf, so a gap collinear with a swing is never touched here.
+    jamb_links = tuple(cid for cid, gap in chords.items() if _links_two_door_hinges(gap, door_swings))
+    chords = {cid: gap for cid, gap in chords.items() if cid not in jamb_links}
     if not members:
         return StructuralRoomRegionReport((), CLOSURE_HALF_WIDTH_PT, (), (), (), (), 0, (REASON_NO_STRUCTURAL_INK,))
     if len(members) + len(chords) > MAX_REGION_INPUT_PRIMITIVES:
@@ -264,18 +302,33 @@ def derive_structural_room_regions(
             continue
         barrier_keys.append(("chord", cid))
         lines.append(LineString([gap.end_a, gap.end_b]))
+    # A drawn door swing is the source's own statement of a doorway: its closed leaf (hinge -> closed end) closes the gap
+    # even where the jambs are not two facing ends of one wall face (a stub against a crossing wall).
+    swing_ids: List[str] = []
+    for swing in sorted({s.closure_id: s for s in door_swings}.values(), key=lambda s: s.closure_id):
+        if tuple(swing.hinge) == tuple(swing.closed_end):
+            continue
+        barrier_keys.append(("swing", swing.closure_id))
+        lines.append(LineString([swing.hinge, swing.closed_end]))
+        swing_ids.append(swing.closure_id)
     buffers = [ln.buffer(half, cap_style="square", join_style="mitre") for ln in lines]
     barrier = unary_union(buffers)
     minx, miny, maxx, maxy = barrier.bounds
     margin = 10.0 * half
     frame = box(minx - margin, miny - margin, maxx + margin, maxy + margin)
     free = frame.difference(barrier)
-    pieces: List[Polygon] = list(free.geoms) if hasattr(free, "geoms") else [free]
+    if MIN_PASSAGE_HALF_WIDTH_PT > 0.0:
+        # A wall drawn thicker than the pairing bound leaves a sliver of free space between its two face barriers; at each
+        # wall end the sliver opens into a doorway, so two rooms would join through the inside of a wall. No real passage is
+        # this narrow at any plan scale: open the free space by the passage half-width (removes slivers, keeps rooms).
+        opened = free.buffer(-MIN_PASSAGE_HALF_WIDTH_PT, join_style="mitre").buffer(MIN_PASSAGE_HALF_WIDTH_PT, join_style="mitre")
+        free = opened.intersection(free)
+    pieces: List[Polygon] = [g for g in (list(free.geoms) if hasattr(free, "geoms") else [free]) if isinstance(g, Polygon) and not g.is_empty]
     exterior_piece: Optional[Polygon] = None
     enclosed: List[Polygon] = []
     fb = frame.bounds
     for piece in pieces:
-        if all(abs(a - b) <= 1e-6 for a, b in zip(piece.bounds, fb)):
+        if all(abs(a - b) <= 1e-3 for a, b in zip(piece.bounds, fb)):
             exterior_piece = piece
         else:
             enclosed.append(piece)
@@ -314,7 +367,7 @@ def derive_structural_room_regions(
             poly = max(list(poly.geoms), key=lambda g: g.area)
         touched = touching(cell)
         prim_ids = tuple(sorted(barrier_keys[k][1] for k in touched if barrier_keys[k][0] == "primitive"))
-        chord_ids = tuple(sorted(barrier_keys[k][1] for k in touched if barrier_keys[k][0] == "chord"))
+        chord_ids = tuple(sorted(barrier_keys[k][1] for k in touched if barrier_keys[k][0] in ("chord", "swing")))
         tier_counts = (sum(1 for i in prim_ids if tiers[i] == TIER_STRUCTURAL), sum(1 for i in prim_ids if tiers[i] == TIER_PARTITION))
         kinds: Dict[str, int] = defaultdict(int)
         for i in prim_ids:
@@ -359,4 +412,6 @@ def derive_structural_room_regions(
         regions=tuple(regions), closure_half_width_pt=half, exterior_adjacent_primitive_ids=tuple(sorted(exterior_ids)),
         interior_only_primitive_ids=tuple(interior_only), within_wall_body_primitive_ids=tuple(within),
         chord_ids=tuple(chords), discarded_fragment_count=discarded,
-        suppressed_wall_covered_chord_ids=suppressed)
+        suppressed_wall_covered_chord_ids=suppressed,
+        door_swing_closure_ids=tuple(swing_ids),
+        suppressed_jamb_link_chord_ids=jamb_links)

@@ -63,6 +63,8 @@ REASON_PARALLEL_LADDER = "regularly_spaced_parallel_ladder"
 REASON_PARALLEL_LADDER_EDGE = "edge_of_a_regularly_spaced_parallel_ladder"
 REASON_NOT_PAIRED_OR_NOT_ATTACHED = "not_a_paired_face_member_of_an_attached_network"
 REASON_NO_STRUCTURAL_CANDIDATES = "no_structural_candidates_to_attach_to"
+REASON_NO_OWN_INK_FACE = "paired_face_covers_too_little_of_the_stroke"
+OWN_INK_FACE_MIN_COVER = 0.5   # a partition face has a painted parallel face along at least half its length
 
 _PAPER_LUMINANCE = 0.999
 
@@ -149,6 +151,65 @@ def _ladder_members(considered: Sequence[Tuple[str, Tuple[float, float, float, f
     return out, edges
 
 
+def _own_ink_face_cover(
+    candidates: Sequence[Tuple[str, Tuple[float, float, float, float], Tuple[Any, ...]]],
+    faces: Sequence[Tuple[str, Tuple[float, float, float, float], Tuple[Any, ...]]],
+) -> Dict[str, float]:
+    """For each candidate, the share of its length covered by visibly painted parallel faces (any ink: a wall is often one
+    dark face and a lighter lining line) or structural faces, a plausible wall thickness away. A wall face runs along its
+    other face for most of its length; a tile-grid or set-out line that only meets a door leaf or a fixture edge for part
+    of its run and carries on across open floor does not. Unpainted mask edges never count (they are not in ``faces``)."""
+    grid: Dict[Tuple[int, int], List[int]] = defaultdict(list)
+    for k, (_, p, _) in enumerate(faces):
+        x0, x1 = sorted((p[0], p[2]))
+        y0, y1 = sorted((p[1], p[3]))
+        for gx in range(int((x0 - MAX_FACE_GAP_PT) // _GRID_CELL_PT), int((x1 + MAX_FACE_GAP_PT) // _GRID_CELL_PT) + 1):
+            for gy in range(int((y0 - MAX_FACE_GAP_PT) // _GRID_CELL_PT), int((y1 + MAX_FACE_GAP_PT) // _GRID_CELL_PT) + 1):
+                grid[(gx, gy)].append(k)
+    out: Dict[str, float] = {}
+    for ident, p, klass in candidates:
+        length = _length(p)
+        if length <= 0.0:
+            out[ident] = 0.0
+            continue
+        a = _angle(p)
+        ux, uy = (p[2] - p[0]) / length, (p[3] - p[1]) / length      # the stroke's own direction, not the folded angle
+        nx, ny = -uy, ux
+        x0, x1 = sorted((p[0], p[2]))
+        y0, y1 = sorted((p[1], p[3]))
+        seen: set = set()
+        spans: List[Tuple[float, float]] = []
+        for gx in range(int(x0 // _GRID_CELL_PT), int(x1 // _GRID_CELL_PT) + 1):
+            for gy in range(int(y0 // _GRID_CELL_PT), int(y1 // _GRID_CELL_PT) + 1):
+                for q in grid.get((gx, gy), ()):
+                    if q in seen:
+                        continue
+                    seen.add(q)
+                    qid, qp, qklass = faces[q]
+                    if qid == ident:
+                        continue
+                    d = abs(_angle(qp) - a)
+                    if min(d, math.pi - d) > ANGLE_TOL_RAD:
+                        continue
+                    qcx, qcy = (qp[0] + qp[2]) / 2 - p[0], (qp[1] + qp[3]) / 2 - p[1]
+                    off = qcx * nx + qcy * ny
+                    if abs(off) < MIN_FACE_OFFSET_PT or abs(off) > MAX_FACE_GAP_PT:
+                        continue
+                    t1 = (qp[0] - p[0]) * ux + (qp[1] - p[1]) * uy
+                    t2 = (qp[2] - p[0]) * ux + (qp[3] - p[1]) * uy
+                    lo, hi = max(0.0, min(t1, t2)), min(length, max(t1, t2))
+                    if hi > lo:
+                        spans.append((lo, hi))
+        covered, reach = 0.0, 0.0
+        for lo, hi in sorted(spans):
+            lo = max(lo, reach)
+            if hi > lo:
+                covered += hi - lo
+                reach = hi
+        out[ident] = covered / length
+    return out
+
+
 def classify_attached_partition_ink(
     segments: Sequence[Mapping[str, Any]],
     report: StructuralWallInkReport,
@@ -202,6 +263,15 @@ def classify_attached_partition_ink(
     again = classify_structural_wall_ink(joint, page_width=page_width, page_height=page_height)
 
     anchored = {d.network_id for d in again.decisions if d.source_primitive_id in tier0 and d.network_id is not None}
+    joint_class = {d.source_primitive_id: d.classification for d in again.decisions}
+    structural_faces = []
+    for ident in sorted(tier0):
+        q = _endpoints(byid[ident])
+        if q is not None:
+            structural_faces.append((ident, q, None))
+    pre = [(ident, p, klass) for ident, p, klass in considered
+           if ident in survivors and joint_class.get(ident) == WALL_NETWORK_INK_CANDIDATE]
+    own_cover = _own_ink_face_cover(pre, [c for c in considered if c[0] in survivors] + structural_faces)
     verdict = {d.source_primitive_id: d for d in again.decisions}
     decisions: List[PartitionInkDecision] = []
     table: Dict[Tuple[Any, ...], List[float]] = defaultdict(lambda: [0, 0.0, 0])
@@ -213,7 +283,10 @@ def classify_attached_partition_ink(
         else:
             d = verdict[ident]
             candidate = d.classification == WALL_NETWORK_INK_CANDIDATE and d.network_id in anchored
-            if candidate:
+            if candidate and own_cover.get(ident, 0.0) < OWN_INK_FACE_MIN_COVER:
+                decisions.append(PartitionInkDecision(ident, UNPROVEN, (REASON_NO_OWN_INK_FACE,), klass))
+                candidate = False
+            elif candidate:
                 decisions.append(PartitionInkDecision(ident, PARTITION_INK_CANDIDATE, (REASON_ATTACHED_PAIRED_NETWORK,), klass))
             else:
                 decisions.append(PartitionInkDecision(

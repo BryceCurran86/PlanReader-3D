@@ -343,12 +343,20 @@ export function App() {
   const levels=useMemo(()=>designLevelIds(sourceLevels,buildState),[sourceLevels,buildState.designStoreys]);
   const buildLevel=level==="all"?(levels.length===1?levels[0]:null):levels.includes(level)?level:null;
   const storeySupport=nextStoreySupport(sourceLevels,buildState,buildLevel);
+  // Undoing a newly added storey must not strand editing on a removed level.
+  useEffect(()=>{
+    if(manifest&&level!=="all"&&!levels.includes(level)){
+      setLevel(levels.length===1?levels[0]:"all");
+      setDraftSelection(null);
+      setDeselectSerial(n=>n+1);
+    }
+  },[manifest,level,levels]);
   function addDesignLevel(copy:boolean){
     if(!manifest||!storeySupport||projection||resizeEnabled){setToolMessage("Choose an available supporting storey and finish any footprint preview.");return;}
     try{
       const id=newPlacementId("design-level");
       const next=createDesignStorey(buildState,scopeKey(manifest),sourceLevels,storeySupport,id,Math.max(2,Math.min(6,buildSizes.wallHeightM)),.3,copy);
-      deselectAll();setPlaced({scene:manifest,build:next});setLevel("all");setStage("finished");requestCamera(cameraRequest.mode);setLastEdit("draw");
+      deselectAll();setPlaced({scene:manifest,build:next});setLevel(id);setStage("finished");requestCamera(cameraRequest.mode);setLastEdit("draw");
       setToolMessage("Design storey added · provisional 300 mm floor construction, engineering review required.");
     }catch(e){setToolMessage(e instanceof Error?e.message:"Cannot add storey");}
   }
