@@ -186,6 +186,22 @@ class LivePhysicalNetWallClaim:
     section_metric_runtime: tuple[Any, ...] = field(default=(), repr=False, compare=False)
 
 
+def release_live_section_runtime(claim):
+    """Drop optional heavyweight original producers without touching any signed quantities.
+
+    Also tolerate caller test doubles and non-section claims unchanged.
+    """
+    if type(claim) is not LivePhysicalNetWallClaim:
+        return claim
+    if (claim.section_source_runtime is None
+            and claim.section_geometry_source_runtime is None
+            and not claim.section_metric_runtime):
+        return claim
+    from dataclasses import replace
+    return replace(claim, section_source_runtime=None,
+                   section_geometry_source_runtime=None, section_metric_runtime=())
+
+
 def _selected_page_indices(
     page_count: int,
     pages: Optional[Sequence[int]],
