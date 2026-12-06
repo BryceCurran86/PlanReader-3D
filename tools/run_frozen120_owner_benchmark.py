@@ -235,11 +235,16 @@ def _project_role_diagnostics(status: dict) -> dict:
     if type(rows) is not list:
         rows = []
     first_failure = None
+    timings = []
     peaks = {"peak_working_set_kb": None, "peak_private_kb": None}
     min_free = None
     for index, row in enumerate(rows, 1):
         if type(row) is not dict:
             continue
+        elapsed = row.get("elapsed_seconds")
+        if type(elapsed) in (int, float) and 0 <= elapsed < float("inf"):
+            timings.append({"role_index": index, "elapsed_seconds": elapsed,
+                            "resumed": row.get("resumed") is True})
         usage = row.get("resource_usage")
         if type(usage) is dict:
             for key in peaks:
@@ -264,6 +269,7 @@ def _project_role_diagnostics(status: dict) -> dict:
                 first_failure["process_exit_code"] = code
     return {
         "reported_role_count": len(rows),
+        "role_timings": timings,
         "first_failed_role": first_failure,
         "role_process_resource_usage": {
             **peaks, "min_system_free_commit_kb": min_free,
@@ -325,7 +331,8 @@ def _checkpoint_context(app_identity: str, identity_map_dir: Path, projects: tup
 def _receipt_digest(path: Path) -> str:
     if not path.is_file() or path.is_symlink():
         raise ValueError("checkpoint evidence missing or symbolic link")
-    return sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return __import__("hashlib").file_digest(stream, "sha256").hexdigest()
 
 
 def _checkpoint_paths(root: Path, project: str) -> tuple[Path, Path]:
