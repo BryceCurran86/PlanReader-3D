@@ -18,6 +18,7 @@ from pb_source_unsupported_rectangular_detour_shadow import (
     collapse_unsupported_rectangular_detours,
     wall_ink_segments_from_drawings,
 )
+from pb_source_door_swing_closure import DoorSwingClosure, door_swing_closures
 from pb_structural_room_region_shadow import RegionLabelInput, derive_structural_room_regions
 from pb_structural_wall_ink_shadow import (
     OpeningGapCandidate,
@@ -39,6 +40,7 @@ class FabricatedBoxClosureReceipt:
     unclosed_gap_diagnostics: tuple[dict[str, object], ...] = ()
     open_plan_merged: bool = False
     open_plan_region_ids: tuple[str, ...] = ()
+    door_swing_closure_count: int = 0
     topology_only: bool = True
     measurement_authorized: bool = False
     commercial_publishable: bool = False
@@ -55,6 +57,7 @@ class FabricatedBoxClosureReceipt:
             "unclosed_gap_diagnostics": [dict(d) for d in self.unclosed_gap_diagnostics],
             "open_plan_merged": self.open_plan_merged,
             "open_plan_region_ids": list(self.open_plan_region_ids),
+            "door_swing_closure_count": self.door_swing_closure_count,
             "open_plan_basis": "one_enclosed_region_holds_multiple_positioned_room_labels",
             "topology_only": True,
             "doorway_closure_is_not_physical_wall": True,
@@ -217,6 +220,7 @@ def run_fabricated_wall_box_closure_stage(
     opening_gaps: Sequence[OpeningGapCandidate] = (),
     room_labels: Sequence[str] = (),
     room_label_inputs: Sequence[RegionLabelInput] = (),
+    door_swings: Sequence[DoorSwingClosure] = (),
 ) -> FabricatedBoxClosureReceipt:
     """Collapse unsupported boxes then close rooms on typed doorway gaps.
 
@@ -247,13 +251,16 @@ def run_fabricated_wall_box_closure_stage(
     suppressed = 0
     diagnostics: tuple[dict[str, object], ...] = ()
     open_plan_regions: tuple[str, ...] = ()
+    swing_closures = 0
     if wall_network_segments:
         report = derive_structural_room_regions(
             wall_network_segments,
             _ink_report_for_segments(wall_network_segments, opening_gaps),
             labels=tuple(room_label_inputs),
+            door_swings=tuple(door_swings),
         )
         room_count = len(report.regions)
+        swing_closures = len(report.door_swing_closure_ids)
         open_plan_regions = tuple(sorted(
             region.region_id for region in report.regions
             if len({" ".join(label.text.upper().split()) for label in region.labels if label.text.strip()}) >= 2
@@ -284,7 +291,23 @@ def run_fabricated_wall_box_closure_stage(
         unclosed_gap_diagnostics=diagnostics,
         open_plan_merged=bool(open_plan_regions),
         open_plan_region_ids=open_plan_regions,
+        door_swing_closure_count=swing_closures,
     )
+
+
+def _visible_stroke_segments(drawings: Sequence[Mapping[str, Any] | object]) -> tuple[dict[str, Any], ...]:
+    """Straight edges of every stroked native path, with their paint, for door-leaf evidence (not wall evidence)."""
+    out: list[dict[str, Any]] = []
+    for index, row in enumerate(drawings):
+        if not isinstance(row, Mapping) or row.get("color") is None:
+            continue
+        edge = 0
+        for item in row.get("items") or ():
+            for x1, y1, x2, y2 in _path_item_edges(item):
+                out.append({"id": f"path:{index}:{edge}", "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                            "stroke": row.get("color"), "width": row.get("width")})
+                edge += 1
+    return tuple(out)
 
 
 def run_fabricated_wall_box_closure_from_footprint_trace(
@@ -332,5 +355,6 @@ def run_fabricated_wall_box_closure_from_footprint_trace(
         wall_network_segments=tuple(segments),
         room_labels=tuple(labels),
         room_label_inputs=label_inputs,
+        door_swings=door_swing_closures(drawings, _visible_stroke_segments(drawings)).closures if segments else (),
     )
     return receipt.to_dict()
