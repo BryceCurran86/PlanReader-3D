@@ -177,6 +177,13 @@ def _native_tuple_object_hook(value):
     return value
 
 
+def _checkpoint_mac(key: bytes, context: bytes, body: bytes) -> bytes:
+    """Authenticate the legacy context/body sequence without concatenating it."""
+    mac = hmac.new(key, context, "sha256")
+    mac.update(body)
+    return mac.digest()
+
+
 def cached_native_page(page, *, source_sha256: str, page_number: int, extract):
     """Cache only successfully extracted raw primitives; rebuild all authority."""
     root, app = os.environ.get(_ROOT), os.environ.get(_APP)
@@ -196,7 +203,7 @@ def cached_native_page(page, *, source_sha256: str, page_number: int, extract):
         try:
             data = _read(target, _LIMIT)
             signature, body = data[:32], data[32:]
-            if hmac.compare_digest(signature, hmac.digest(key, context + body, "sha256")):
+            if hmac.compare_digest(signature, _checkpoint_mac(key, context, body)):
                 native = json.loads(body, object_hook=_native_tuple_object_hook)
                 if type(native) is dict:
                     return native
@@ -211,7 +218,7 @@ def cached_native_page(page, *, source_sha256: str, page_number: int, extract):
         body = json.dumps(_pack(native), ensure_ascii=True, allow_nan=False,
                           separators=(",", ":")).encode()
         if len(body) + 32 <= _LIMIT:
-            _publish(target, hmac.digest(key, context + body, "sha256") + body, replace_invalid=True)
+            _publish(target, _checkpoint_mac(key, context, body) + body, replace_invalid=True)
     except (OSError, ValueError, TypeError, RecursionError):
         pass  # cache availability never controls source evidence
     return native
@@ -367,7 +374,7 @@ def cached_geometry_stage(stage, inputs, compute):
         try:
             data = _read(target, _LIMIT)
             signature, body = data[:32], data[32:]
-            if hmac.compare_digest(signature, hmac.digest(key, context + body, "sha256")):
+            if hmac.compare_digest(signature, _checkpoint_mac(key, context, body)):
                 return json.loads(body, object_hook=_stage_object_hook)
         except (OSError, ValueError, TypeError, RecursionError):
             pass
@@ -377,7 +384,7 @@ def cached_geometry_stage(stage, inputs, compute):
     try:
         body = _STAGE_JSON_ENCODER.encode(_stage_pack(result)).encode()
         if len(body) + 32 <= _LIMIT:
-            _publish(target, hmac.digest(key, context + body, "sha256") + body, replace_invalid=True)
+            _publish(target, _checkpoint_mac(key, context, body) + body, replace_invalid=True)
     except (OSError, ValueError, TypeError, RecursionError):
         pass
     return result
