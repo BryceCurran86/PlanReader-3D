@@ -2478,7 +2478,17 @@ def _unresolved_collinear_gap_breaches_outer_ring(
         else:
             passage = box(gap.band[0] - 2 * NOISE_PT, lo,
                           gap.band[1] + 2 * NOISE_PT, hi)
-        if part.covers(passage):
+        # A passage opens into space at least as deep as it is wide on BOTH faces. A strip
+        # between two dimension strings (or any shallow sliver) whose lines break for text or
+        # ticks cannot: it stays a breach.
+        depth = hi - lo
+        if gap.horizontal:
+            faces = (box(lo, gap.band[0] - depth, hi, gap.band[0]),
+                     box(lo, gap.band[1], hi, gap.band[1] + depth))
+        else:
+            faces = (box(gap.band[0] - depth, lo, gap.band[0], hi),
+                     box(gap.band[1], lo, gap.band[1] + depth, hi))
+        if part.covers(passage) and all(part.covers(face) for face in faces):
             return False
     return True
 

@@ -69,3 +69,27 @@ def test_helper_ignores_wall_paths_and_reads_both_orientations(horizontal):
     assert _gap_carries_opening_ink(rows, frozenset(), gap)
     assert not _gap_carries_opening_ink(rows, frozenset({0}), gap)  # its own wall path
     assert not _gap_carries_opening_ink([None, {"items": None}], frozenset(), gap)
+
+
+def _dimension_band(tf, mid=(10.0, 11.0)):
+    """A long, shallow ring (two dimension strings and their end ticks drawn heavy enough to pair as walls) split by a
+    middle string that breaks for a 60 pt text gap: the classic 'dimension strip'."""
+    rows = strip(0, 0, 300, 2, tf) + strip(0, 20, 300, 22, tf) + strip(0, 2, 2, 20, tf) + strip(298, 2, 300, 20, tf)
+    rows += strip(2, mid[0], 100, mid[1], tf) + strip(160, mid[0], 298, mid[1], tf)
+    return rows
+
+
+@pytest.mark.parametrize("tf", PLACEMENTS)
+def test_a_dimension_strip_with_a_text_break_never_becomes_a_room(tf):
+    result = _build(_dimension_band(tf))
+    assert candidates(result) == []
+    assert not result.closures
+    assert any(REASON_OPEN_GAP in r.reason_codes for r in result.rings)
+
+
+@pytest.mark.parametrize("tf", PLACEMENTS)
+def test_a_deep_room_behind_the_same_break_is_still_one_room(tf):
+    # same stubs and 60 pt break, but each face opens into a room deeper than the break is wide
+    rows = strip(0, 0, 300, 2, tf) + strip(0, 198, 300, 200, tf) + strip(0, 2, 2, 198, tf) + strip(298, 2, 300, 198, tf)
+    rows += strip(2, 99, 100, 101, tf) + strip(160, 99, 298, 101, tf)
+    assert len(candidates(_build(rows))) == 1
