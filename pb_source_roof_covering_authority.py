@@ -24,6 +24,8 @@ Fail-Closed Invariants:
 """
 from __future__ import annotations
 
+from pb_shared_native_vector_inventory import shared_native_drawings
+
 import math
 import re
 from collections.abc import Mapping, Sequence
@@ -710,7 +712,7 @@ def extract_elevation_segments_from_page(
 
     drawings = []
     try:
-        drawings = page.get_drawings() or []
+        drawings = shared_native_drawings(page)
     except Exception:  # noqa: BLE001
         return diagonals, verticals
 

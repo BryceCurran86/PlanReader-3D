@@ -5159,7 +5159,7 @@ def authenticate_maryborough_food_prep_rcp_ceiling_correspondence(
             opened_doc.close()
 
 
-def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
+def _compose_authenticated_registered_ceiling_surface_and_quantity(
     *,
     correspondence: SourceCrossViewCeilingCorrespondenceRecord,
     room: Any,
@@ -5167,15 +5167,13 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
     area_evidence: Any,
     expected_finish_code: str,
     expected_support_pages: tuple[str, ...],
+    legacy_floor_ids: tuple[str, ...] = (),
+    legacy_viewport: str = "",
 ) -> tuple[Any, QuantityEvidence]:
     """Compose LiveCanonicalCeilingSurfaceObject and FIRM QuantityEvidence from authenticated correspondence."""
     from pb_live_ceiling_lining_integration import LiveCanonicalCeilingSurfaceObject
     from pb_migration_contracts import EvidenceAtom, QuantityEvidence
     from pb_cross_view_room_area_authority import get_authenticated_room_area_record
-    from pb_maryborough_customer_authority import (
-        OFFICE_PHYSICAL_FLOOR_ID,
-        FOOD_PREP_PHYSICAL_FLOOR_ID,
-    )
 
     if (
         type(correspondence) is not SourceCrossViewCeilingCorrespondenceRecord
@@ -5425,6 +5423,12 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
             )
 
     corr_dim_ids = tuple(correspondence.figured_dimension_ids)
+    # A shared-footprint receipt inherits the exact producer-owned room axes,
+    # not a second independently measured RCP rectangle. Legacy and figured
+    # receipts still require their original independent axis witnesses.
+    if (not corr_dim_ids and not legacy_floor_ids and not legacy_viewport
+            and "ceiling_follows_authenticated_floor_footprint" in correspondence.reason_codes):
+        corr_dim_ids = (h_dim, v_dim)
     if not corr_dim_ids:
         raise ValueError("ceiling correspondence missing figured dimension IDs")
 
@@ -5486,8 +5490,7 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
             },
             digest_chars=32,
         ),
-        OFFICE_PHYSICAL_FLOOR_ID,
-        FOOD_PREP_PHYSICAL_FLOOR_ID,
+        *legacy_floor_ids,
     }
     if hasattr(room, "source_room_face_record_id"):
         cand_floors.add(
@@ -5536,7 +5539,8 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
         raise ValueError(
             "invalid ceiling correspondence support page"
         )
-    if "RCP" not in str(correspondence.support_viewport_id):
+    if ("RCP" not in str(correspondence.support_viewport_id)
+            and correspondence.support_viewport_id != f"source_rcp_page:{correspondence.support_page_id}"):
         raise ValueError("invalid ceiling correspondence viewport; must be RCP")
 
     canonical_ceiling_id = correspondence.canonical_ceiling_id
@@ -5565,7 +5569,7 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
         snapshot_id=room.snapshot_id,
         room_entity_id=room.canonical_room_id,
         source_page=int(room.page_id),
-        viewport_id=room.viewport_id or "VIEWPORT_P07_A110_PLAN",
+        viewport_id=room.viewport_id or legacy_viewport,
         source_sha256=room.source_sha256,
         revision_id=room.revision_id,
         polygon_pdf_pts=room.polygon_pdf_pts,
@@ -5577,7 +5581,7 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
         evidence_ids=ceiling_evidence_ids,
         physical_scale_record_id="",
         measurement_authority="documented_dimension",
-        figured_dimension_ids=correspondence.figured_dimension_ids,
+        figured_dimension_ids=corr_dim_ids,
         geometry_complete=True,
         metric_area_complete=True,
         metric_geometry_complete=False,
@@ -5600,7 +5604,7 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
             "snapshot_id": room.snapshot_id,
             "source_sha256": room.source_sha256,
             "page_no": str(room.page_id),
-            "viewport_id": room.viewport_id or "VIEWPORT_P07_A110_PLAN",
+            "viewport_id": room.viewport_id or legacy_viewport,
             "canonical_ceiling_id": canonical_ceiling_id,
             "physical_ceiling_surface_id": canonical_ceiling_id,
             "canonical_room_id": room.canonical_room_id,
@@ -5614,7 +5618,7 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
             "room_area_quantity_id": room_area_qty_id,
             "finish_code": correspondence.finish_code,
             "semantic_finish": correspondence.semantic_finish,
-            "figured_dimension_ids": correspondence.figured_dimension_ids,
+            "figured_dimension_ids": corr_dim_ids,
             "finish_occurrence_record_id": correspondence.occurrence_record_id,
             "finish_occurrence_evidence_id": correspondence.occurrence_evidence_id,
             "finish_definition_record_id": correspondence.definition_record_id,
@@ -5628,6 +5632,72 @@ def _compose_authenticated_maryborough_ceiling_surface_and_quantity(
     return canonical_ceiling, qty
 
 
+def resolve_registered_ceiling_for_room(*, room, area_record, source):
+    """Select a unique exact-source RCP correspondence, never a job or label.
+
+    The registry is a producer receipt inventory, not a geometry generator.
+    No candidate/material-only result is upgraded by this consumer.
+    """
+    from pb_cross_view_room_area_authority import get_authenticated_room_area_record
+    from shapely.geometry import Polygon, box
+    from pb_cross_view_ceiling_quantity_authority import _ceiling_id
+
+    ev = area_record.area_evidence
+    if (get_authenticated_room_area_record(room.snapshot_id, ev.evidence_id) is not area_record
+            or area_record.physical_room_id != room.physical_room_id
+            or area_record.source_room_face_record_id != room.source_room_face_record_id
+            or not room.geometry_complete or not room.viewport_id):
+        return None
+    store = getattr(source, "_store", None) or getattr(getattr(source, "_producer", None), "_store", None)
+    payload = getattr(store, "source_bytes_by_revision", {}).get(room.revision_id)
+    if type(payload) is not bytes or hashlib.sha256(payload).hexdigest() != room.source_sha256:
+        return None
+    matches = {}
+    for (snapshot, _), receipt in tuple(_REGISTERED_CEILING_CORRESPONDENCES_BY_SNAPSHOT.items()):
+        if (snapshot != room.snapshot_id
+                or type(receipt) is not SourceCrossViewCeilingCorrespondenceRecord
+                or receipt.physical_room_id != room.physical_room_id):
+            continue
+        matches[id(receipt)] = receipt
+    if len(matches) != 1:
+        return None
+    receipt = next(iter(matches.values()))
+    if (get_authenticated_ceiling_correspondence(room.snapshot_id, receipt.record_id) is not receipt
+            or receipt.status is not EvidenceResolutionStatus.CORROBORATED
+            or receipt.commercial_projection_allowed is not True
+            or receipt.takeoff_eligible is not True or receipt.authority_blockers
+            or receipt.document_id != room.document_id
+            or receipt.revision_id != room.revision_id
+            or receipt.source_sha256 != room.source_sha256
+            or receipt.snapshot_id != room.snapshot_id
+            or receipt.canonical_room_id != room.canonical_room_id
+            or receipt.source_room_face_record_id != room.source_room_face_record_id
+            or receipt.canonical_ceiling_id != _ceiling_id(room)
+            or receipt.target_page_id != str(room.page_id)
+            or receipt.target_viewport_id != room.viewport_id
+            or not receipt.support_page_id or not receipt.support_viewport_id
+            or not receipt.definition_record_id or not receipt.occurrence_record_id
+            or not receipt.occurrence_evidence_id):
+        return None
+    if not Polygon(room.polygon_pdf_pts).equals(box(*receipt.target_box_pdf_pts)):
+        return None
+    return receipt
+
+
+def compose_registered_ceiling_surface_and_quantity(*, correspondence, room, area_record, source):
+    """General consumer of independent RCP proof, with exact area lineage."""
+    if resolve_registered_ceiling_for_room(room=room, area_record=area_record,
+                                          source=source) is not correspondence:
+        raise ValueError("unique authenticated RCP correspondence required")
+    return _compose_authenticated_registered_ceiling_surface_and_quantity(
+        correspondence=correspondence, room=room,
+        room_area_qty_id=area_record.area_evidence.evidence_id,
+        area_evidence=area_record.area_evidence,
+        expected_finish_code=correspondence.finish_code,
+        expected_support_pages=(correspondence.support_page_id,),
+    )
+
+
 def compose_authenticated_maryborough_office_ceiling_surface_and_quantity(
     *,
     correspondence: SourceCrossViewCeilingCorrespondenceRecord,
@@ -5636,11 +5706,14 @@ def compose_authenticated_maryborough_office_ceiling_surface_and_quantity(
     area_evidence: Any,
 ) -> tuple[Any, QuantityEvidence]:
     """Compose LiveCanonicalCeilingSurfaceObject and FIRM QuantityEvidence for Maryborough Office (GRID)."""
-    return _compose_authenticated_maryborough_ceiling_surface_and_quantity(
+    from pb_maryborough_customer_authority import OFFICE_PHYSICAL_FLOOR_ID, FOOD_PREP_PHYSICAL_FLOOR_ID
+    return _compose_authenticated_registered_ceiling_surface_and_quantity(
         correspondence=correspondence,
         room=room,
         room_area_qty_id=room_area_qty_id,
         area_evidence=area_evidence,
+        legacy_floor_ids=(OFFICE_PHYSICAL_FLOOR_ID, FOOD_PREP_PHYSICAL_FLOOR_ID),
+        legacy_viewport="VIEWPORT_P07_A110_PLAN",
         expected_finish_code="GRID",
         expected_support_pages=("10", "9"),
     )
@@ -5654,11 +5727,14 @@ def compose_authenticated_maryborough_food_prep_ceiling_surface_and_quantity(
     area_evidence: Any,
 ) -> tuple[Any, QuantityEvidence]:
     """Compose LiveCanonicalCeilingSurfaceObject and FIRM QuantityEvidence for Maryborough Food Prep (FPB)."""
-    return _compose_authenticated_maryborough_ceiling_surface_and_quantity(
+    from pb_maryborough_customer_authority import OFFICE_PHYSICAL_FLOOR_ID, FOOD_PREP_PHYSICAL_FLOOR_ID
+    return _compose_authenticated_registered_ceiling_surface_and_quantity(
         correspondence=correspondence,
         room=room,
         room_area_qty_id=room_area_qty_id,
         area_evidence=area_evidence,
+        legacy_floor_ids=(OFFICE_PHYSICAL_FLOOR_ID, FOOD_PREP_PHYSICAL_FLOOR_ID),
+        legacy_viewport="VIEWPORT_P07_A110_PLAN",
         expected_finish_code="FPB",
         expected_support_pages=("9", "10"),
     )
