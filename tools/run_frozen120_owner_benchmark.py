@@ -73,6 +73,18 @@ def _read_checkout_head() -> str:
     return head
 
 
+def _archive_entry_matches(local: Path, bundle: zipfile.ZipFile, entry: zipfile.ZipInfo) -> bool:
+    """Compare exact bytes without retaining entire extracted and ZIP files."""
+    with local.open("rb") as extracted, bundle.open(entry, "r") as archived:
+        while True:
+            left = extracted.read(1024 * 1024)
+            right = archived.read(1024 * 1024)
+            if left != right:
+                return False
+            if not left:
+                return True
+
+
 def _archive_identity(archive: Path, expected_sha256: str) -> str:
     """Bind an extracted, cache-free app tree to an independently pinned ZIP digest."""
     if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
@@ -102,7 +114,7 @@ def _archive_identity(archive: Path, expected_sha256: str) -> str:
                 local = _REPO / relative
                 if not local.is_file() or any(p.is_symlink() for p in (local, *local.parents) if p != _REPO.parent):
                     raise ValueError("app archive file missing or symbolic link")
-                if local.read_bytes() != bundle.read(entry):
+                if not _archive_entry_matches(local, bundle, entry):
                     raise ValueError("extracted app differs from pinned archive")
             actual_files = {p.relative_to(_REPO) for p in _REPO.rglob("*") if p.is_file() or p.is_symlink()}
             if actual_files != expected:
