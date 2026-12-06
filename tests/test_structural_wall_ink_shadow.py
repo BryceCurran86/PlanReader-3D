@@ -791,3 +791,43 @@ def test_uniform_size_lettering_is_still_one_run():
     word = list(itertools.chain.from_iterable(_letter(f"U{i}", 500 + 7 * i, 520, h=8.0 + (i % 2)) for i in range(5)))
     got = labels(run(building() + word))
     assert all(got[s["id"]] == NOT_WALL_INK for s in word)
+
+
+# -- E08 regressions: mixed glyph sizes, a real divider beside lettering, input order --------------------------------------
+
+def _mixed_word(prefix="M", x=500.0, base=520.0, heights=(5.0, 8.0, 6.0, 9.0, 7.0, 8.0)):
+    return list(itertools.chain.from_iterable(_letter(f"{prefix}{i}", x + 7 * i, base, h=h) for i, h in enumerate(heights)))
+
+
+def test_mixed_size_lettering_is_one_glyph_run_and_never_wall():
+    word = _mixed_word()
+    report = run(building() + word)
+    got = labels(report)
+    assert all(got[s["id"]] == NOT_WALL_INK for s in word)
+    runs = [g for g in report.glyph_runs if any(s["id"] in g.source_primitive_ids for s in word)]
+    assert len(runs) == 1 and set(runs[0].source_primitive_ids) == {s["id"] for s in word}
+
+
+def _divider_beside_lettering():
+    divider = strip("div", 248.7, 102.6, 251.3, 170.0)                       # a real partition stub off the top wall
+    word = _mixed_word("D", x=256.0, base=170.0)                           # a room name written right beside its end
+    return divider, word
+
+
+def test_a_real_divider_beside_lettering_stays_wall_and_the_lettering_stays_lettering():
+    divider, word = _divider_beside_lettering()
+    report = run(building() + divider + word)
+    got = labels(report)
+    assert all(got[s["id"]] == WALL_NETWORK_INK_CANDIDATE for s in divider if s["id"].endswith((".b", ".d")))
+    assert all(got[s["id"]] == NOT_WALL_INK for s in word)
+    assert not any(s["id"] in g.source_primitive_ids for g in report.glyph_runs for s in divider)
+
+
+def test_mixed_lettering_and_divider_decisions_do_not_depend_on_input_order():
+    divider, word = _divider_beside_lettering()
+    scene = building() + divider + word
+    base = _decisions(run(scene))
+    for seed in (3, 11, 29):
+        shuffled = list(scene)
+        random.Random(seed).shuffle(shuffled)
+        assert _decisions(run(shuffled)) == base
