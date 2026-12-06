@@ -3,7 +3,7 @@ import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js"
 import type {WallVisual} from "./buildPlacement.ts";
 import {openingFits,planLength} from "./buildPlacement.ts";
 import type {WallAdditionOpening} from "./wallAdditionProtocol.ts";
-import {wallAssembly,profileDetails} from "./wallProfiles.ts";
+import {wallAssembly,isExteriorBoundaryWall} from "./wallProfiles.ts";
 /** Presentation-only frame within the existing aperture. No change to
  * clearances, source geometry, walkability or construction certification. */
 export function openingFrameVisual(wall:WallVisual,o:WallAdditionOpening):THREE.InstancedMesh|null{
@@ -16,14 +16,14 @@ export function openingFrameVisual(wall:WallVisual,o:WallAdditionOpening):THREE.
  const boxes=[[t/2,h/2,t,h],[w-t/2,h/2,t,h],[w/2,h-t/2,w-2*t,t]];
  if(o.openingKind==="window")boxes.push([w/2,t/2,w-2*t,t]);
  const dx=(wall.end[0]-wall.start[0])/l,dz=(wall.end[1]-wall.start[1])/l;
- const frame=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:o.frameColor??(o.openingKind==="window"?0x4b5558:0xe8e6df),roughness:.65}),boxes.length);
+ const frame=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:o.frameColor??(o.openingKind==="window"?0x4b5558:0xe8e6df),roughness:o.openingKind==="window"?.38:.58,metalness:o.openingKind==="window"?.45:0}),boxes.length);
  const obj=new THREE.Object3D();obj.rotation.y=-Math.atan2(dz,dx);
  for(const [i,[x,y,sx,sy]] of boxes.entries()){
   obj.position.set(wall.start[0]+dx*(o.offsetM+x),o.sillHeightM+y,wall.start[1]+dz*(o.offsetM+x));
   obj.scale.set(sx,sy,depth);obj.updateMatrix();frame.setMatrixAt(i,obj.matrix);
  }
  frame.instanceMatrix.needsUpdate=true;frame.computeBoundingBox();frame.computeBoundingSphere();
- frame.userData.openingComponent={openingId:o.openingId,part:"frame"};frame.userData.nominalOpeningFrame=true;return frame;
+ frame.userData.openingComponent={openingId:o.openingId,part:"frame"};frame.userData.nominalOpeningFrame=true;frame.castShadow=true;frame.receiveShadow=true;return frame;
 }
 export function nominalDoorSlab(wall:WallVisual,o:WallAdditionOpening):THREE.Mesh|null{
  if(o.openingKind!=="door"||!openingFits(wall,o)||o.widthM<.25||o.heightM<.25)return null;
@@ -48,7 +48,7 @@ export function windowDetailVisual(wall:WallVisual,o:WallAdditionOpening):THREE.
  if(w>=1.25){aluminium.push([w/2,h/2,.032,h-2*t,.045,0]);}
  // Recessed inner sash beads and twin bottom tracks within the frame.
  for(const z of [-.016,.016]){aluminium.push([w/2,t+.007,w-2*t,.009,.008,z]);}
- const a=wallAssembly(wall.assembly),external=profileDetails(a).role==="external",outside=a.exteriorSide==="left"?1:-1;
+ const a=wallAssembly(wall.assembly),external=isExteriorBoundaryWall(wall),outside=a.exteriorSide==="left"?1:-1;
  if(external){
   const outer=outside*(depth/2+.018);
   aluminium.push([w/2,.012,w,.018,.045,outer]); // projecting drip sill

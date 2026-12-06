@@ -1,3 +1,4 @@
+import {hardwareMaterial} from "./hardwareMaterial.ts";
 import type {CeilingEdge} from "./ceilingFeatures.ts";
 import {grabRayMotion} from "./grabRayMotion.ts";
 import {outlineArea} from "./localOutline.ts";
@@ -173,14 +174,14 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
     if (opening.openingKind === "door") {
       const panels=stackerPanels(wall,opening);
       if(panels.length){
-        const colours={chrome:0xc4ced4,"matte-black":0x292c2e,"brushed-brass":0xb99b63,"brushed-nickel":0xaaa9a4};
+
         const angle=-Math.atan2(wall.end[1]-wall.start[1],wall.end[0]-wall.start[0]);
         for(const p of panels){
           const slab=nominalDoorSlab(wall,{...opening,offsetM:p.offsetM,widthM:p.widthM});if(!slab)continue;
           slab.position.addScaledVector(normal,p.track);slab.updateMatrix();slab.geometry.applyMatrix4(slab.matrix);slab.position.set(0,0,0);slab.quaternion.identity();slab.scale.set(1,1,1);
           slab.userData.catalogueDoorLeaf=opening.openingId;slab.userData.localDoorMotion={...localDoorMotion(wall,opening,0),translation:p.translation};slab.castShadow=true;slab.receiveShadow=true;
           if(Math.hypot(...p.translation)>.001){
-            const material=new THREE.MeshStandardMaterial({color:colours[opening.doorHardware??"chrome"],metalness:opening.doorHardware==="matte-black"?.12:.7,roughness:.36});
+            const material=hardwareMaterial(opening.doorHardware);
             for(const side of [-1,1]){
               const position=atOffset(wall,p.offsetM+Math.min(.075,p.widthM*.16),opening.sillHeightM+Math.min(1.02,opening.heightM*.6)).addScaledVector(normal,p.track+side*.023);
               const pull=new THREE.Mesh(new RoundedBoxGeometry(.032,.13,.008,2,.003),material);
@@ -207,8 +208,8 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
       door.userData.doorHinge=atOffset(wall,opening.offsetM,opening.sillHeightM);
       door.userData.localDoorMotion=localDoorMotion(wall,opening,wallAssembly(wall.assembly).thicknessMm/2000);
       if(opening.doorMechanism!=="garage"&&opening.widthM>=.4&&opening.heightM>=1.2){
-        const colours={chrome:0xc4ced4,"matte-black":0x292c2e,"brushed-brass":0xb99b63,"brushed-nickel":0xaaa9a4};
-        const material=new THREE.MeshStandardMaterial({color:colours[opening.doorHardware??"chrome"],metalness:opening.doorHardware==="matte-black"?.12:.7,roughness:.36});
+
+        const material=hardwareMaterial(opening.doorHardware);
         const angle=-Math.atan2(wall.end[1]-wall.start[1],wall.end[0]-wall.start[0]);
         for(const side of [-1,1]){
           const position=atOffset(wall,opening.offsetM+opening.widthM-.10,opening.sillHeightM+Math.min(1.02,opening.heightM*.6)).addScaledVector(normal,side*.04);

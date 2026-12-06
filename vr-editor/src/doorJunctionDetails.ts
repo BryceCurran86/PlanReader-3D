@@ -1,3 +1,4 @@
+import {hardwareMaterial} from "./hardwareMaterial.ts";
 import * as THREE from "three";
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 import {openingFits,planLength} from "./buildPlacement.ts";
@@ -55,7 +56,7 @@ export function doorJunctionDetails(wall:WallVisual,opening:WallAdditionOpening)
  function batch(parts:THREE.BufferGeometry[],color:number,metalness:number,roughness:number,name:string){
   if(!parts.length)return null;
   const geometry=mergeGeometries(parts,false);parts.forEach(p=>p.dispose());if(!geometry)return null;
-  const mesh=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({color,metalness,roughness}));
+  const mesh=new THREE.Mesh(geometry,name==="Door hinges, strike and threshold"?hardwareMaterial(opening.doorHardware):new THREE.MeshStandardMaterial({color,metalness,roughness}));
   mesh.name=name;mesh.userData.nominalOpeningFrame=true;mesh.castShadow=true;mesh.receiveShadow=true;return mesh;
  }
  const hardware={chrome:0xc4ced4,"matte-black":0x292c2e,"brushed-brass":0xb99b63,"brushed-nickel":0xaaa9a4}[opening.doorHardware??"chrome"];
