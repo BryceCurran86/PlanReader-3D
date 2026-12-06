@@ -533,10 +533,10 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
   }
   // With Quest controllers, manipulation should follow the hand in X/Z, not
   // require aiming at an imaginary ground plane throughout the drag.
-  const current = "previous" in gesture && rayMotion && (controllerPosition||!handleHit) ? snappedPoint([gesture.from[0]+rayMotion.x*gain,gesture.from[1]+rayMotion.z*gain]) : "previous" in gesture && gesture.fromController && controllerPosition
+  const current = "previous" in gesture && gesture.fromController && controllerPosition
     ? snappedPoint([gesture.from[0] + (controllerPosition[0] - gesture.fromController[0])*gain,
         gesture.from[1] + (controllerPosition[1] - gesture.fromController[1])*gain])
-    : handleHit ? snappedPoint("previous" in gesture?scaledDraftPointer(gesture.from,[handleHit.x,handleHit.z],gain):[handleHit.x,handleHit.z]) : gesture.handleY!==undefined ? null : (()=>{const p=planPoint(ray);return p&&"previous" in gesture?snappedPoint(scaledDraftPointer(gesture.from,p,gain)):p;})();
+    : "previous" in gesture && rayMotion && !handleHit ? snappedPoint([gesture.from[0]+rayMotion.x*gain,gesture.from[1]+rayMotion.z*gain]) : handleHit ? snappedPoint("previous" in gesture?scaledDraftPointer(gesture.from,[handleHit.x,handleHit.z],gain):[handleHit.x,handleHit.z]) : gesture.handleY!==undefined ? null : (()=>{const p=planPoint(ray);return p&&"previous" in gesture?snappedPoint(scaledDraftPointer(gesture.from,p,gain)):p;})();
   if (!current) return null;
   const floor = ray.intersectPlane(PLAN, new THREE.Vector3());
   const aligned = gesture.mode === "wall" && !("previous" in gesture) && state && floor
@@ -579,7 +579,9 @@ export function draftGesturePreview(gesture: DraftGesture, sizes: BuildSizes, ra
     const moving = stretchStart ? previous.start : previous.end;
     const rawTarget:PlanPoint=[moving[0]+to[0]-from[0],moving[1]+to[1]-from[1]];
     const peers=state&&{walls:state.walls.filter(w=>w.proposalId!==previous.proposalId&&w.scopeKey===previous.scopeKey)};
-    const junction=mode==="stretch"&&peers&&options.magnetic!==false
+    const attachedEndpoint=connected&&peers?.walls.some(w=>w.levelId===gesture.levelId&&
+      (planLength(w.start,moving)<.000001||planLength(w.end,moving)<.000001));
+    const junction=mode==="stretch"&&!attachedEndpoint&&peers&&options.magnetic!==false
       ? snapDraftWallPoint(peers,gesture.levelId,rawTarget,anchor,{...options,magnetic:true,verifiedAnchors:[],wallSegments:[]}) : null;
     const target=junction&&(junction.kind==="corner"||junction.kind==="wall-face")?junction.point:snappedPoint(rawTarget);
     if (!target) return null;
