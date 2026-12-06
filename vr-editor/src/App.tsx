@@ -277,6 +277,39 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    // Explicit deployment opt-in: never probe private routes in ordinary editor builds.
+    if(document.querySelector('meta[name="planreader-local-preview"][content="enabled"]')){
+      const request=startLoad();
+      void(async()=>{
+        try{
+          const load=async(path:string,limit:number)=>{
+            const response=await fetch(path,{credentials:"same-origin",cache:"no-store",signal:request.signal});
+            if(!response.ok)throw Error("Private preview unavailable (HTTP "+response.status+").");
+            const raw=await response.text();
+            if(new Blob([raw]).size>limit)throw Error("Private preview exceeds size limit.");
+            return JSON.parse(raw) as unknown;
+          };
+          const [manifestData,draftData]=await Promise.all([load("/private/review_scene.json",25*1024*1024),load("/private/editable_design_copy.json",3*1024*1024)]);
+          if(!isSceneManifest(manifestData))throw Error("Invalid private preview scene.");
+          const source=downgradeLocalManifest(manifestData);
+          const restored=restoreVrReview(source,draftData);
+          if(!restored.build.walls.length)throw Error("Private preview has no editable walls.");
+          if(pendingLoad.current!==request||request.signal.aborted)return;
+          finishLoad(request,source,"local");
+          setPlaced({scene:source,build:restored.build});
+          setServiceStore({scene:source,connections:restored.services});
+          setSiteStore(restored.site?{scene:source,...restored.site}:null);
+          setSlabStore({scene:source,history:freshSlabHistory(restored.slabs)});
+          setShellStore(restored.shell?{scene:source,settings:restored.shell}:null);
+          setCatalogueSession({scene:source,itemId:null,turn:0,draft:restored.itemDraft});
+          setLastEdit("draw");
+          setVrDraftStatus("Private source-derived design loaded. Existing browser recovery remains untouched.");
+        }catch(error){
+          finishLoad(request,error instanceof Error?error:new Error("Private preview failed to load."),"local");
+        }
+      })();
+      return ()=>pendingLoad.current?.abort();
+    }
     const workspace = new URLSearchParams(window.location.search).get("workspace");
     if (!workspace) {
       const request=startLoad();finishLoad(request,starterManifest(),"starter");
