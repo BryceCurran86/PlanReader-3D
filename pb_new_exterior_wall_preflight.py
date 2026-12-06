@@ -178,6 +178,223 @@ def _hairline_wall_seams(bars: Sequence[Any]) -> list[Any]:
     return seams
 
 
+# Detached minor site ink: kerbs, wheel stops, bollards and line marking drawn
+# with the same stroke style as building walls. A contact component is proven
+# site ink only with a POSITIVE native witness (a printed site term, or a code
+# beside it that the page legend defines as a site element) and only when it
+# never touches the candidate loop and its convex hull is a tiny fraction of
+# the envelope. Everything else, including unlabelled or ambiguous ink, still
+# abstains.
+DETACHED_SITE_MAX_HULL_FRACTION = 0.01
+
+
+def _band_thickness(shape: Any) -> float:
+    """The short side of a shape's minimum rotated rectangle (orientation free)."""
+    try:
+        rect = shape.minimum_rotated_rectangle
+        coords = list(rect.exterior.coords)
+    except Exception:
+        return 0.0
+    if len(coords) < 4:
+        return 0.0
+    sides = [math.dist(coords[k], coords[k + 1]) for k in range(min(4, len(coords) - 1))]
+    return float(min(sides)) if sides else 0.0
+
+
+def _ring_band_thickness(ring: Any) -> float:
+    """Mean band thickness of a walled loop: twice its area over its total
+    boundary length (outer plus inner rings). Orientation free."""
+    try:
+        length = float(ring.exterior.length) + sum(float(r.length) for r in ring.interiors)
+    except Exception:
+        return 0.0
+    return 2.0 * float(ring.area) / length if length > 0 else 0.0
+
+
+def _detached_minor_site_bars(
+    outer: Any,
+    outside_bars: Sequence[Any],
+    drawings: Sequence[Mapping[str, Any] | object] = (),
+    source_words: Sequence[Mapping[str, Any] | Sequence[Any]] = (),
+    paint_drawings: Sequence[Mapping[str, Any] | object] = (),
+) -> set[int]:
+    """Return ``id()`` of outside bars proven detached minor site ink.
+
+    Every member must be unlabelled site ink: no overlapping house/room name
+    and no authenticated source wall identity (those keep today's ABSTAIN,
+    whatever their size).
+
+    A component with no term beside it may inherit the witness of a named
+    site element only through the source's own paint: it borders a chromatic
+    fill of exactly the colour that borders a witnessed site component, and
+    that colour borders nothing of the candidate building loop. A component
+    with a structural or room term beside it never inherits.
+    """
+    from pb_source_outer_house_continuity_shadow import (
+        _is_house_name,
+        _overlapping_names,
+        _word_records,
+        classify_outside_envelope_role,
+    )
+
+    from pb_source_site_element_witness import legend_definitions, site_element_witness
+
+    records = _word_records(source_words)
+    definitions = legend_definitions(source_words)
+
+    def unlabelled_site_ink(bar: Any) -> bool:
+        if any(_is_house_name(name) for name in _overlapping_names(bar, records)):
+            return False
+        _role, reason = classify_outside_envelope_role(bar, drawings, source_words)
+        return reason in {
+            "outside_structural_ink_not_droppable",
+            "source_exclusion_site_roof_hatch_title_green",
+            "source_named_compact_post_not_wall",
+        }
+
+    bars = [
+        bar for bar in outside_bars
+        if getattr(bar, "polygon", None) is not None and not bar.polygon.is_empty
+    ]
+    if not bars or outer is None or outer.is_empty:
+        return set()
+    envelope = Polygon(outer.exterior)
+    if envelope.is_empty or envelope.area <= 0:
+        return set()
+    loop_zone = outer.buffer(CONTACT_PT, join_style=2)
+    grown = [bar.polygon.buffer(CONTACT_PT, join_style=2) for bar in bars]
+    parent = list(range(len(bars)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    from shapely.strtree import STRtree
+    tree = STRtree(grown)
+    for i, geom in enumerate(grown):
+        for j in tree.query(geom, predicate="intersects"):
+            a, b = find(i), find(int(j))
+            if a != b:
+                parent[max(a, b)] = min(a, b)
+    groups: dict[int, list[int]] = {}
+    for i in range(len(bars)):
+        groups.setdefault(find(i), []).append(i)
+    limit = DETACHED_SITE_MAX_HULL_FRACTION * float(envelope.area)
+    proven: set[int] = set()
+    unnamed: list[tuple[Any, list[int]]] = []
+    witnessed_zones: list[Any] = []
+    loop_band = _ring_band_thickness(outer)
+    for members in groups.values():
+        comp = unary_union([grown[i] for i in members])
+        if comp.intersects(loop_zone):
+            continue
+        # Near-touch is attachment: a band stopping short of the loop by no more
+        # than one wall band (the loop's own or the component's, measured on
+        # rotated rectangles so the plan's orientation never matters) is a wall
+        # drafted against the building with a seam or tolerance gap, not
+        # detached site ink.
+        raw = unary_union([bars[i].polygon for i in members])
+        near = max(loop_band, min(_band_thickness(bars[i].polygon) for i in members))
+        if float(raw.distance(outer)) <= near:
+            continue
+        if not all(unlabelled_site_ink(bars[i]) for i in members):
+            continue
+        if float(comp.convex_hull.area) > limit:
+            continue
+        # A component that encloses a space wider than its own band is a
+        # structure (a bin store, a meter hut, a shed), whatever is printed
+        # beside it. It is never site ink and never inherits site paint.
+        if _has_room_sized_void(unary_union([bars[i].polygon for i in members]),
+                                [bars[i] for i in members]):
+            continue
+        # Size and detachment are never enough: the source itself must name
+        # the component a site element (term or legend-resolved code), with
+        # no structural/room term beside it.
+        witnessed, reason = site_element_witness(comp, source_words, definitions)
+        if witnessed:
+            proven.update(id(bars[i]) for i in members)
+            witnessed_zones.append(comp)
+        elif reason == "no_native_site_element_witness":
+            unnamed.append((comp, members))
+    if unnamed and witnessed_zones and paint_drawings:
+        fills = _chromatic_fills(paint_drawings)
+        site_paint = {colour for colour, rect in fills if any(z.intersects(rect) for z in witnessed_zones)}
+        # A paint used mainly on the building itself is not a site code: drop
+        # any colour with more than half its painted area inside the envelope.
+        total: dict[tuple[float, ...], float] = {}
+        inside: dict[tuple[float, ...], float] = {}
+        for colour, shape in fills:
+            if colour in site_paint:
+                total[colour] = total.get(colour, 0.0) + float(shape.area)
+                inside[colour] = inside.get(colour, 0.0) + float(envelope.intersection(shape).area)
+        site_paint = {c for c in site_paint if total.get(c, 0.0) > 0 and inside.get(c, 0.0) <= 0.5 * total[c]}
+        for comp, members in unnamed:
+            if any(colour in site_paint and comp.intersects(rect) for colour, rect in fills):
+                proven.update(id(bars[i]) for i in members)
+    return proven
+
+
+SITE_PAINT_MIN_CHROMA = 0.2
+
+
+def _chromatic_fills(drawings: Sequence[Mapping[str, Any] | object]) -> list[tuple[tuple[float, ...], Any]]:
+    """(rounded fill colour, painted footprint) of every chromatic native fill.
+
+    The footprint is the fill's own outline (its path points), so an L-shaped
+    or diagonal kerb paint is not inflated to its bounding box. Neutral greys,
+    black and white are poche, hatch and paper, never a paint code, so they
+    are not considered."""
+    from shapely.geometry import MultiPoint, box
+
+    out = []
+    for drawing in drawings:
+        get = drawing.get if isinstance(drawing, Mapping) else (lambda key: getattr(drawing, key, None))
+        fill, rect = get("fill"), get("rect")
+        if not fill or rect is None or len(fill) < 3:
+            continue
+        try:
+            colour = tuple(round(float(c), 2) for c in fill[:3])
+            x0, y0, x1, y1 = (float(v) for v in tuple(rect)[:4])
+        except (TypeError, ValueError):
+            continue
+        if max(colour) - min(colour) < SITE_PAINT_MIN_CHROMA:
+            continue
+        points = []
+        for item in get("items") or ():
+            try:
+                kind = item[0]
+                if kind == "l":
+                    points += [item[1], item[2]]
+                elif kind == "c":
+                    points += [item[1], item[2], item[3], item[4]]
+                elif kind == "re":
+                    r = item[1]
+                    points += [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)]
+                elif kind == "qu":
+                    q = item[1]
+                    points += [q.ul, q.ur, q.lr, q.ll]
+            except (AttributeError, IndexError, TypeError):
+                continue
+        try:
+            coords = [(float(p[0]), float(p[1])) for p in points]
+        except (TypeError, ValueError, IndexError):
+            coords = []
+        shape = None
+        if len(coords) >= 3:
+            from shapely.geometry import Polygon as _Polygon
+            shape = _Polygon(coords)
+            if not shape.is_valid:
+                shape = shape.buffer(0)
+            if shape.is_empty or shape.area <= 0:
+                shape = MultiPoint(coords).convex_hull
+        if shape is None or shape.is_empty:
+            shape = box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        out.append((colour, shape))
+    return out
+
+
 def _has_room_sized_void(union: Any, bars: Sequence[Any]) -> bool:
     """True when some enclosed void is wider than a wall band (not a pinhole)."""
     from shapely.ops import polylabel
@@ -655,9 +872,14 @@ def attempt_source_native_outer_wall_first(
         walk, outer, outside_band_count=len(outside_bars),
         party_divider_count=len(party_dividers),
     )
+    detached_site = (
+        set() if fully_proven_nonwall_outside
+        else _detached_minor_site_bars(outer, outside_bars, wall_ink, source_words, drawings)
+    )
     structural_outside = [] if fully_proven_nonwall_outside else [
         bar for bar in outside_bars
-        if not bar_proven_outside_envelope(bar, wall_ink, source_words)
+        if id(bar) not in detached_site
+        and not bar_proven_outside_envelope(bar, wall_ink, source_words)
     ]
     if structural_outside:
         # The short receipt contains actual original path_index owners for
