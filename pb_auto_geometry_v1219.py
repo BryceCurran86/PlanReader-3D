@@ -1307,6 +1307,27 @@ def _try_physical_net_wall_rows(
             workspace_id=int(workspace_id),
             project_id=f"customer-workspace:{int(workspace_id)}",
         )
+        # Keep existing finish rows authoritative. Section recovery is a
+        # separate source-verified append-only path, never a fallback estimate.
+        if getattr(claim, "section_source_runtime", None) is not None:
+            try:
+                from pb_live_section_customer_output import project_live_section_customer_output
+                _, section_rows, section_diagnostics = project_live_section_customer_output(
+                    claim=claim, workspace_id=int(workspace_id),
+                    project_id=f"customer-workspace:{int(workspace_id)}",
+                    families=("floor_finish_area",),
+                )
+                existing_ids = {item.get("quantity_id") for item in projected}
+                if any(item.get("quantity_id") in existing_ids for item in section_rows):
+                    raise ValueError("duplicate section and existing floor finish identity")
+                projected = tuple(projected) + tuple(section_rows)
+                current_coverage["family_gaps"].setdefault("floor_finish", []).extend(
+                    f"section_recovery:{code}" for _, code in section_diagnostics
+                )
+            except Exception as exc:
+                current_coverage["family_gaps"].setdefault("floor_finish", []).append(
+                    f"section_customer_projection_failed:{type(exc).__name__}"
+                )
         rows: List[Tuple[Any, ...]] = []
         for item in projected:
             if (
@@ -1466,6 +1487,25 @@ def _try_physical_net_wall_rows(
                     project_id=project_id,
                 )
             )
+
+        # Legacy ceiling ownership is not yet mapped to every RCP section.
+        # Recover sections only when no whole-ceiling output is available;
+        # never replace a verified legacy or current ceiling quantity.
+        if not projected and getattr(claim, "section_source_runtime", None) is not None:
+            try:
+                from pb_live_section_customer_output import project_live_section_customer_output
+                _, section_rows, section_diagnostics = project_live_section_customer_output(
+                    claim=claim, workspace_id=int(workspace_id), project_id=project_id,
+                    families=("ceiling_lining",),
+                )
+                projected.extend(section_rows)
+                current_coverage["family_gaps"].setdefault("ceiling", []).extend(
+                    f"section_recovery:{code}" for _, code in section_diagnostics
+                )
+            except Exception as exc:
+                current_coverage["family_gaps"].setdefault("ceiling", []).append(
+                    f"section_customer_projection_failed:{type(exc).__name__}"
+                )
 
         if projected:
             rows: List[Tuple[Any, ...]] = []

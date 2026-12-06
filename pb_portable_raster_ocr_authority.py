@@ -463,8 +463,11 @@ class RapidOCRBackend(RasterOCRBackend):
     """
 
     _engine_cache: Any = None
+    _engine_init_lock = threading.Lock()
     _lines_cache: OrderedDict[tuple[int, str, tuple[int, ...], float, bool], tuple[OCRLine, ...]] = OrderedDict()
     _lines_cache_lock = threading.Lock()
+    _inference_lock = threading.RLock()
+    _persistent_model_binding: Any = None
     _LINES_CACHE_MAX_ENTRIES = 512
     _DEFAULT_ORT_PARAMS = {
         "EngineConfig.onnxruntime.intra_op_num_threads": 2,
@@ -503,21 +506,28 @@ class RapidOCRBackend(RasterOCRBackend):
 
     @classmethod
     def _get_engine(cls) -> Any:
-        if cls._engine_cache is None:
-            ctor = cls._load_rapidocr().RapidOCR
-            # Bound ONNX Runtime thread pools to avoid multi-core spin-wait
-            # contention on small word crops (measured 1.8x-2.55x faster with
-            # exact text & box parity) while preserving 0-arg test mock ctors.
-            try:
-                cls._engine_cache = ctor(params=dict(cls._DEFAULT_ORT_PARAMS))
-            except TypeError:
-                cls._engine_cache = ctor()
-        return cls._engine_cache
+        with cls._engine_init_lock:
+            if cls._engine_cache is None:
+                package = cls._load_rapidocr()
+                ctor = package.RapidOCR
+                from pb_ocr_model_fingerprint import prepare_from_environment, bind_loaded_engine
+                prepared = prepare_from_environment(package)
+                # Bound ONNX Runtime thread pools to avoid multi-core spin-wait
+                # contention on small word crops (measured 1.8x-2.55x faster with
+                # exact text & box parity) while preserving 0-arg test mock ctors.
+                try:
+                    cls._engine_cache = ctor(params=dict(cls._DEFAULT_ORT_PARAMS))
+                    cls._persistent_model_binding = bind_loaded_engine(cls._engine_cache, prepared)
+                except TypeError:
+                    cls._engine_cache = ctor()
+                    cls._persistent_model_binding = None
+            return cls._engine_cache
 
     @classmethod
     def _reset_engine_cache_for_tests(cls) -> None:
         """Test-only: clear cached package, engine, and immutable pixel-OCR state between mocks."""
         cls._engine_cache = None
+        cls._persistent_model_binding = None
         with cls._lines_cache_lock:
             cls._lines_cache.clear()
         clear = getattr(cls._load_rapidocr, "cache_clear", None)
@@ -530,6 +540,16 @@ class RapidOCRBackend(RasterOCRBackend):
         dpi: int = 150,
         *,
         detect: bool = True,
+    ) -> tuple[OCRLine, ...]:
+        # The shared engine mutates detector configuration during a crop.
+        # Serialize cache lookup, inference, restoration and cache publication
+        # so identical concurrent requests see the first successful result.
+        # Distinct processes still use their own model and worker pools.
+        with self._inference_lock:
+            return self._extract_lines_locked(image, dpi, detect=detect)
+
+    def _extract_lines_locked(
+        self, image: Image.Image, dpi: int, *, detect: bool
     ) -> tuple[OCRLine, ...]:
         if not self.is_available():
             raise RuntimeError("RapidOCR backend is not available")
@@ -569,6 +589,25 @@ class RapidOCRBackend(RasterOCRBackend):
                 if cached_lines is not None:
                     self._lines_cache.move_to_end(cache_key)
                     return cached_lines
+        if cache_key is not None:
+            from pb_private_ocr_checkpoint import cached_rapidocr_lines
+            binding = self._persistent_model_binding
+            fingerprint = binding.fingerprint(engine) if binding is not None else None
+            out = cached_rapidocr_lines(
+                cache_key[1:], backend_version=self.version, model_fingerprint=fingerprint,
+                compute=lambda: self._infer_lines(engine, array, dpi, detect),
+            )
+        else:
+            out = self._infer_lines(engine, array, dpi, detect)
+        if cache_key is not None:
+            with self._lines_cache_lock:
+                self._lines_cache[cache_key] = out
+                if len(self._lines_cache) > self._LINES_CACHE_MAX_ENTRIES:
+                    self._lines_cache.popitem(last=False)
+        return out
+
+    @staticmethod
+    def _infer_lines(engine, array, dpi, detect) -> tuple[OCRLine, ...]:
         if detect:
             result = engine(array)
         else:
@@ -616,11 +655,6 @@ class RapidOCRBackend(RasterOCRBackend):
                         )
                     )
                 out = tuple(lines)
-        if cache_key is not None:
-            with self._lines_cache_lock:
-                self._lines_cache[cache_key] = out
-                if len(self._lines_cache) > self._LINES_CACHE_MAX_ENTRIES:
-                    self._lines_cache.popitem(last=False)
         return out
 
 
@@ -1165,6 +1199,15 @@ class PortableRasterOCRProducer:
                 crop_offset_pt = (
                     float(crop_box[0]) * (72.0 / float(self._dpi)),
                     float(crop_box[1]) * (72.0 / float(self._dpi)),
+                )
+
+            else:
+                # An empty intersection must never silently become a
+                # whole-page OCR request with the wrong region lineage.
+                return self._store(
+                    selector,
+                    _blocked(EvidenceResolutionStatus.ABSTAINED,
+                             OCR_SCOPE_UNAVAILABLE, "target_region_outside_image"),
                 )
 
         # 5. Perform OCR Extraction

@@ -518,8 +518,8 @@ def _same_view_payload(finish_mark_baselines: tuple[float, ...]) -> bytes:
                      None, id="inside-dimensions-outside-floor"),
         pytest.param((105.0,), "same-vp-1", EvidenceResolutionStatus.ABSTAINED,
                      None, id="mark-crosses-finished-face"),
-        pytest.param((165.0, 193.0), "same-vp-1", EvidenceResolutionStatus.CONFLICT,
-                     None, id="two-competing-marks-in-floor"),
+        pytest.param((165.0, 193.0), "same-vp-1", EvidenceResolutionStatus.CORROBORATED,
+                     "finished_floor_polygon", id="two-identical-marks-one-floor"),
         pytest.param((165.0,), "other-vp-1", EvidenceResolutionStatus.ABSTAINED,
                      None, id="foreign-viewport"),
     ],
@@ -644,6 +644,13 @@ def test_same_view_figured_room_area_can_own_floor_finish_occurrence(
     assert result.records[0].quantity.authority == "documented_dimension"
     assert result.records[0].quantity.metadata["finish_binding_mode"] == binding_mode
     assert len(result.records[0].quantity.metadata["figured_dimension_ids"]) == 2
+    if len(mark_baselines) > 1:
+        quantity = result.records[0].quantity
+        marks = quantity.metadata["shared_parent_finish_mark_ids"]
+        evidence = quantity.metadata["shared_parent_finish_evidence_ids"]
+        assert len(set(marks)) == len(mark_baselines)
+        assert len(set(evidence)) == len(mark_baselines)
+        assert set(evidence) <= set(quantity.evidence_ids)
 
 
 def test_cross_view_floor_finish_area_precedes_same_view_supplement(
