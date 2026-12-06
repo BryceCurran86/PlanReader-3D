@@ -3,7 +3,8 @@ import pytest
 from pb_owner_native_page_checkpoint import _checkpoint_mac
 
 
-@pytest.mark.parametrize("body", [b"", b"raw-native-page", bytes(range(256))*16384])
+@pytest.mark.parametrize("body", [b"", b"raw-native-page", bytes(range(256))*16384],
+                         ids=["empty", "small", "4MiB"])
 @pytest.mark.parametrize("context", [b"", b"native-raw-v1", b"geometry-stage-v1"])
 def test_checkpoint_mac_preserves_existing_wire_format(context, body):
     key = bytes(range(32))
