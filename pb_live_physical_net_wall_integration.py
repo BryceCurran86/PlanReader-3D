@@ -453,6 +453,7 @@ def _collect_live_physical_net_wall_claim(
     room_area_support_pages: Optional[Sequence[int]] = None,
     surface_semantic_pages: Optional[Sequence[int]] = None,
     include_surface_finishes: bool = True,
+    retain_section_runtime: bool = False,
     source_native_finish_text_shadow: bool = False,
     source_glyph_ledger_text_trust: bool = False,
     single_width_uniform_page_door_height_shadow: bool = False,
@@ -489,6 +490,8 @@ def _collect_live_physical_net_wall_claim(
         raise ValueError("cross-sheet registered only must be an explicit boolean")
     if type(single_width_uniform_page_door_height_shadow) is not bool:
         raise ValueError("single width uniform page door height shadow must be an explicit boolean")
+    if type(retain_section_runtime) is not bool:
+        raise ValueError("section runtime retention requires explicit boolean")
     if type(include_surface_finishes) is not bool:
         raise ValueError("include_surface_finishes requires explicit boolean")
     if type(source_native_finish_text_shadow) is not bool:
@@ -1596,9 +1599,9 @@ def _collect_live_physical_net_wall_claim(
             floor_finish_quantity_evidence=tuple(floor_finish_quantity_evidence),
             floor_finish_boundary_owner_conflicts=floor_finish_boundary_owner_conflicts,
             floor_finish_scope_recoveries=floor_finish_scope_recoveries,
-            section_source_runtime=surface_semantic_source,
-            section_geometry_source_runtime=source,
-            section_metric_runtime=tuple(x for x in (same_view_area, cross_view_area) if x is not None),
+            section_source_runtime=surface_semantic_source if retain_section_runtime else None,
+            section_geometry_source_runtime=source if retain_section_runtime else None,
+            section_metric_runtime=(tuple(x for x in (same_view_area, cross_view_area) if x is not None) if retain_section_runtime else ()),
             ceiling_lining_quantity_evidence=tuple(
                 ceiling_lining_quantity_evidence
             ),
@@ -1662,9 +1665,9 @@ def _collect_live_physical_net_wall_claim(
         floor_finish_quantity_evidence=tuple(floor_finish_quantity_evidence),
         floor_finish_boundary_owner_conflicts=floor_finish_boundary_owner_conflicts,
         floor_finish_scope_recoveries=floor_finish_scope_recoveries,
-        section_source_runtime=surface_semantic_source,
-        section_geometry_source_runtime=source,
-        section_metric_runtime=tuple(x for x in (same_view_area, cross_view_area) if x is not None),
+        section_source_runtime=surface_semantic_source if retain_section_runtime else None,
+        section_geometry_source_runtime=source if retain_section_runtime else None,
+        section_metric_runtime=(tuple(x for x in (same_view_area, cross_view_area) if x is not None) if retain_section_runtime else ()),
         ceiling_lining_quantity_evidence=tuple(
             ceiling_lining_quantity_evidence
         ),
@@ -1760,6 +1763,7 @@ def collect_live_physical_net_wall_claim(
     room_area_support_pages: Optional[Sequence[int]] = None,
     surface_semantic_pages: Optional[Sequence[int]] = None,
     include_surface_finishes: bool = True,
+    retain_section_runtime: bool = False,
     recover_additional_opening_areas: bool = False,
     recover_supported_opening_areas: bool = False,
     source_native_finish_text_shadow: bool = False,
@@ -1795,6 +1799,8 @@ def collect_live_physical_net_wall_claim(
         raise ValueError("cross-sheet registered only must be an explicit boolean")
     if type(single_width_uniform_page_door_height_shadow) is not bool:
         raise ValueError("single width uniform page door height shadow must be an explicit boolean")
+    if type(retain_section_runtime) is not bool:
+        raise ValueError("section runtime retention requires explicit boolean")
     if type(include_surface_finishes) is not bool:
         raise ValueError("include_surface_finishes requires explicit boolean")
     if type(source_native_finish_text_shadow) is not bool:
@@ -1868,6 +1874,7 @@ def collect_live_physical_net_wall_claim(
         room_area_support_pages=room_area_support_pages,
         surface_semantic_pages=surface_semantic_pages,
         include_surface_finishes=include_surface_finishes,
+        **({"retain_section_runtime": True} if retain_section_runtime else {}),
         single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
         **({"source_native_finish_text_shadow": True}
            if source_native_finish_text_shadow else {}),
