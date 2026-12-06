@@ -61,3 +61,44 @@ def test_audit_fails_closed(setup, mutation):
     report = audit.audit_receipts(baseline, root, root)
     assert not report['full_hash_retention_verified']
     assert report['projects'][0]['status'] in ('UNVERIFIED', 'MISMATCH')
+
+
+def test_compare_verified_retention_exact_and_subset():
+    sealed, rows = sealed_and_rows()
+    result = audit.compare_verified_customer_retention(sealed, rows, sealed, rows,
+                                                      expected_count=2)
+    assert result["exact_protected_rows_retained"]
+    assert result["retained_rows"] == 2
+    assert not result["live_app_verified"]
+    subset = audit.compare_verified_customer_retention(sealed, rows, sealed, rows,
+        protected_ids=["qty-1"], expected_count=1)
+    assert subset["retained_ids"] == ["qty-1"]
+
+
+@pytest.mark.parametrize("ids,count", [(["missing"],1),(["qty-1","qty-1"],2),
+                                      ([],0),("qty-1",1),(["qty-1"],2)])
+def test_compare_verified_retention_refuses_unbound_targets(ids,count):
+    sealed, rows = sealed_and_rows()
+    with pytest.raises(ValueError):
+        audit.compare_verified_customer_retention(sealed, rows, sealed, rows,
+            protected_ids=ids, expected_count=count)
+
+
+def test_compare_verified_retention_same_count_is_not_retention():
+    from tests.test_customer_output_verification import quantity, trace, authority
+    from pb_source_closed_run_export import seal_source_closed_run
+    from pb_quantity_takeoff_adapter import quantities_to_takeoff_output_rows
+    baseline, old_rows = sealed_and_rows()
+    quantities = (quantity("qty-1", "floor-1", value=12.6),
+                  quantity("qty-new", "floor-new", value=13))
+    traces = {q.quantity_id:trace(q) for q in quantities}
+    candidate = seal_source_closed_run(quantities, project_id="project-7",
+                                       traces_by_quantity_id=traces)
+    rows = quantities_to_takeoff_output_rows(quantities, traces_by_quantity_id=traces,
+        authorities_by_quantity_id={q.quantity_id:authority() for q in quantities})
+    report = audit.compare_verified_customer_retention(baseline, old_rows, candidate, rows)
+    assert report["retained_rows"] == 0
+    assert report["changed_ids"] == ["qty-1"]
+    assert report["missing_ids"] == ["qty-2"]
+    assert report["new_ids"] == ["qty-new"]
+    assert not report["exact_protected_rows_retained"]
