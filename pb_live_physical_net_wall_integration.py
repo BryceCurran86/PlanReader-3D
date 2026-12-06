@@ -182,6 +182,7 @@ class LivePhysicalNetWallClaim:
     # Runtime-only producer references for independent section recovery.
     # Not serialized as geometry, source evidence or customer permission.
     section_source_runtime: Any = field(default=None, repr=False, compare=False)
+    section_geometry_source_runtime: Any = field(default=None, repr=False, compare=False)
     section_metric_runtime: tuple[Any, ...] = field(default=(), repr=False, compare=False)
 
 
@@ -1596,6 +1597,7 @@ def _collect_live_physical_net_wall_claim(
             floor_finish_boundary_owner_conflicts=floor_finish_boundary_owner_conflicts,
             floor_finish_scope_recoveries=floor_finish_scope_recoveries,
             section_source_runtime=surface_semantic_source,
+            section_geometry_source_runtime=source,
             section_metric_runtime=tuple(x for x in (same_view_area, cross_view_area) if x is not None),
             ceiling_lining_quantity_evidence=tuple(
                 ceiling_lining_quantity_evidence
@@ -1661,6 +1663,7 @@ def _collect_live_physical_net_wall_claim(
         floor_finish_boundary_owner_conflicts=floor_finish_boundary_owner_conflicts,
         floor_finish_scope_recoveries=floor_finish_scope_recoveries,
         section_source_runtime=surface_semantic_source,
+        section_geometry_source_runtime=source,
         section_metric_runtime=tuple(x for x in (same_view_area, cross_view_area) if x is not None),
         ceiling_lining_quantity_evidence=tuple(
             ceiling_lining_quantity_evidence
