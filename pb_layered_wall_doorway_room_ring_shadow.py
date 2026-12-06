@@ -2398,7 +2398,49 @@ def _split_at_closures(
     return tuple(out)
 
 
-def _unresolved_collinear_gap_breaches_outer_ring(part: Polygon, gap: _Gap) -> bool:
+def _gap_carries_opening_ink(
+    drawings: Sequence[Mapping[str, Any] | None], wall_paths: frozenset[int], gap: _Gap,
+) -> bool:
+    """Non-wall source ink lying in the interruption's own band: a leaf, track, frame, sill or swing.
+
+    Such an interruption is an unresolved opening, not a free passage. Only ink whose extent sits
+    within one band thickness of the wall band and overlaps the open span counts; ink that merely
+    crosses the band (floor hatching, a dimension leader) does not. Ink on any layer counts. The
+    wall strips' own native paths never count.
+    """
+    thickness = gap.band[1] - gap.band[0]
+    lo, hi = gap.lo + NOISE_PT, gap.hi - NOISE_PT
+    if hi <= lo:
+        return False
+    for index, row in enumerate(drawings):
+        if index in wall_paths or not isinstance(row, Mapping):
+            continue
+        for item in row.get("items", ()) or ():
+            try:
+                if item[0] == "re":
+                    rect = item[1]
+                    xs, ys = (float(rect[0]), float(rect[2])), (float(rect[1]), float(rect[3]))
+                elif item[0] == "qu":
+                    pts = [_xy(q) for q in item[1]]
+                    xs, ys = tuple(q[0] for q in pts), tuple(q[1] for q in pts)
+                else:
+                    pts = [_xy(q) for q in item[1:] if not isinstance(q, (int, float, str))]
+                    if not pts:
+                        continue
+                    xs, ys = tuple(q[0] for q in pts), tuple(q[1] for q in pts)
+            except (TypeError, ValueError, IndexError, AttributeError):
+                continue
+            along, perp = (xs, ys) if gap.horizontal else (ys, xs)
+            if min(perp) < gap.band[0] - thickness or max(perp) > gap.band[1] + thickness:
+                continue  # crosses or misses the band: not this opening's ink
+            if min(along) < hi and max(along) > lo:
+                return True
+    return False
+
+
+def _unresolved_collinear_gap_breaches_outer_ring(
+    part: Polygon, gap: _Gap, opening_ink: bool = False,
+) -> bool:
     """Only veto THIS room when both source wall-gap ends meet its exterior.
 
     A far-away collinear wall or an incomplete internal partition can share a
@@ -2424,6 +2466,10 @@ def _unresolved_collinear_gap_breaches_outer_ring(part: Polygon, gap: _Gap) -> b
     # wall ends) and free space on BOTH faces to belong to this same polygon.
     # Holes, obstructing ink, exterior gaps and one-sided recesses cannot
     # satisfy this test. Do not insert a chord or infer a door from the gap.
+    # Opening ink inside the span (a leaf, frame or sill whose closure was refused) is an
+    # unresolved doorway: it never becomes a free passage that joins two rooms.
+    if opening_ink:
+        return True
     if gap.hi - gap.lo > 4 * NOISE_PT:
         lo, hi = gap.lo + 2 * NOISE_PT, gap.hi - 2 * NOISE_PT
         if gap.horizontal:
@@ -2995,6 +3041,11 @@ def build_layered_wall_doorway_room_rings(
 
     barrier = _closed_union([*polygons, *(rect for _cid, rect in closure_rects)])
     free = domain.difference(barrier)
+    wall_paths = frozenset(index for s in strips for index in s.native_path_indices())
+    inked_gap_ids = {
+        id(gap) for gap in unresolved
+        if gap.collinear and _gap_carries_opening_ink(drawings, wall_paths, gap)
+    }
     rings: list[LayeredRoomRingRecord] = []
     thicknesses = sorted(min(s.x1 - s.x0, s.y1 - s.y0) for s in strips)
     median_thickness = thicknesses[len(thicknesses) // 2]
@@ -3037,7 +3088,9 @@ def build_layered_wall_doorway_room_rings(
         # outer face may invalidate it. Aligned walls outside the room, or
         # disconnected partitions inside it, are not openings in THIS perimeter.
         adjacent_open = any(
-            _unresolved_collinear_gap_breaches_outer_ring(part, gap)
+            _unresolved_collinear_gap_breaches_outer_ring(
+                part, gap, opening_ink=id(gap) in inked_gap_ids,
+            )
             for gap in unresolved
         )
         if adjacent_open:
