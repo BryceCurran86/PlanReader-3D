@@ -58,6 +58,11 @@ MAX_REGION_INPUT_PRIMITIVES = 50_000
 SHARED_BOUNDARY_FRACTION = 0.25                 # a face looks onto a cell when this share of it runs along the cell's boundary
 _EPS_PT = 1e-3
 MIN_PASSAGE_HALF_WIDTH_PT = 1.0                 # free space narrower than 2 pt is a sliver inside a wall body, not a passage
+FIXTURE_SEPARATION_FRACTION = 0.35              # a divider thinner than this share of the page's typical wall is a fixture outline
+FIXTURE_MIN_CONTACT_FRACTION = 0.10             # ... and it must run along at least this share of the cell's boundary
+FIXTURE_MAX_INRADIUS_IN_WALLS = 5.0             # a fixture is shallow: its inscribed radius is at most this many typical walls
+FIXTURE_SAMPLE_STEP_PT = 1.0                    # boundary sampling step for the sheet's wall-thickness yardstick
+FIXTURE_MAX_SAMPLES_PER_CELL = 4000
 
 REASON_NO_STRUCTURAL_INK = "no_structural_wall_ink"
 REASON_SCOPE_TOO_LARGE = "structural_room_region_scope_too_large"
@@ -142,6 +147,8 @@ class StructuralRoomRegionReport:
     suppressed_wall_covered_chord_ids: Tuple[str, ...] = ()  # diagnostic: physical wall overrides false opening
     door_swing_closure_ids: Tuple[str, ...] = ()           # source door swings (hinge -> closed leaf) used as closures
     suppressed_jamb_link_chord_ids: Tuple[str, ...] = ()   # typed gaps that only join the hinge jambs of two other doors
+    fixture_cell_merges: Tuple[Tuple[str, str], ...] = ()  # (fixture cell id, named host region id): cell floor joined to its room
+    fixture_separation_bound_pt: Optional[float] = None    # FIXTURE_SEPARATION_FRACTION x median typed-gap wall thickness
 
 
 def chord_id(gap: OpeningGapCandidate) -> str:
@@ -241,6 +248,82 @@ def _links_two_door_hinges(gap: OpeningGapCandidate, swings: Sequence[DoorSwingC
 
     at_a, at_b = across_hinges(gap.end_a), across_hinges(gap.end_b)
     return bool(at_a) and bool(at_b) and any(x != y for x in at_a for y in at_b)
+
+
+def _cell_id(poly: Polygon) -> str:
+    return stable_contract_id("structural_room_region", {
+        "ring": _round_ring(poly.exterior.coords), "holes": [list(_round_ring(r.coords)) for r in poly.interiors]})
+
+
+def _fixture_hosts(
+    polys: Sequence[Polygon],
+    named: Sequence[bool],
+    unknown_thickness_zone: Any,
+) -> Tuple[Dict[int, int], Optional[float]]:
+    """(unnamed cell index -> the one named region it is only a fixture of, separation bound used).
+
+    A vanity, a shower stall, a cistern box or a built-in robe is drawn with outlines far thinner than the walls of the sheet
+    (a glass screen, a bench edge): two cells that face each other across such an outline are one floor. The yardstick is the
+    sheet's own wall: every region boundary is sampled and each sample's distance to the nearest other region is the thickness of
+    the ink between them; the length-weighted median of those distances is the typical wall of this sheet, whatever its scale or
+    drawing style. Samples on doorway chords, door swings and single-stroke walls (whose thickness is not drawn) are not read.
+    A cell is a fixture cell of a named region when, along at least ``FIXTURE_MIN_CONTACT_FRACTION`` of its boundary, it lies
+    closer than ``FIXTURE_SEPARATION_FRACTION`` of that typical wall to that region, and to no other region, and it is shallow
+    (inscribed radius at most ``FIXTURE_MAX_INRADIUS_IN_WALLS`` typical walls: a stall, bench, tub or robe, not a corridor or an
+    unnamed kitchen). A named cell is a room by the source's own text and is never absorbed; with two candidate hosts nothing is
+    chosen.
+    """
+    if len(polys) < 2:
+        return {}, None
+    tree = STRtree(list(polys))
+    search = 2.0 * MAX_FACE_GAP_PT
+    readings: List[Tuple[int, int, float, float]] = []          # (cell, nearest other region, separation) per boundary sample
+    for a, cell in enumerate(polys):
+        ring = cell.exterior
+        count = max(4, min(FIXTURE_MAX_SAMPLES_PER_CELL, int(ring.length / FIXTURE_SAMPLE_STEP_PT)))
+        for i in range(count):
+            point = ring.interpolate((i + 0.5) * ring.length / count)
+            if unknown_thickness_zone is not None and unknown_thickness_zone.contains(point):
+                continue
+            best: Optional[Tuple[float, int]] = None
+            for k in tree.query(point.buffer(search), predicate="intersects"):
+                b = int(k)
+                if b != a:
+                    d = polys[b].distance(point)
+                    if best is None or (d, b) < best:
+                        best = (d, b)
+            if best is not None and best[0] <= search:
+                readings.append((a, best[1], best[0], ring.length / count))
+    if not readings:
+        return {}, None
+    ordered = sorted((r[2], r[3]) for r in readings)
+    half_weight, acc, typical = 0.5 * sum(w for _d, w in ordered), 0.0, ordered[-1][0]
+    for d, w in ordered:
+        acc += w
+        if acc >= half_weight:
+            typical = d
+            break
+    bound = round(FIXTURE_SEPARATION_FRACTION * typical, 4)
+    if bound <= 0.0:
+        return {}, bound
+    contact: Dict[Tuple[int, int], float] = defaultdict(float)
+    for a, b, d, w in readings:
+        if d < bound:
+            contact[(a, b)] += w
+    out: Dict[int, int] = {}
+    for a, cell in enumerate(polys):
+        if named[a]:
+            continue
+        hosts = [b for (c, b), length in contact.items() if c == a and length >= FIXTURE_MIN_CONTACT_FRACTION * cell.exterior.length]
+        if len(hosts) != 1 or not named[hosts[0]] or polys[hosts[0]].area <= cell.area:
+            continue
+        try:
+            depth = float(shapely.maximum_inscribed_circle(cell, tolerance=max(typical / 8.0, 0.05)).length)
+        except Exception:
+            continue
+        if depth <= FIXTURE_MAX_INRADIUS_IN_WALLS * typical:
+            out[a] = hosts[0]
+    return out, bound
 
 
 def derive_structural_room_regions(
@@ -360,12 +443,47 @@ def derive_structural_room_regions(
     glyph_boxes = [(k, g, box(*g.bbox), Point((g.bbox[0] + g.bbox[2]) / 2.0, (g.bbox[1] + g.bbox[3]) / 2.0))
                    for k, g in enumerate(report.glyph_runs)]
 
-    regions: List[RoomRegion] = []
-    for cell, grown in listed:
+    grown_polys: List[Polygon] = []
+    for _cell, grown in listed:
         poly = shapely.normalize(grown) if isinstance(grown, Polygon) else grown
         if not isinstance(poly, Polygon):
             poly = max(list(poly.geoms), key=lambda g: g.area)
+        grown_polys.append(poly)
+
+    # Fixture cells (see ``_fixture_hosts``). Without printed room names there is no named host, so nothing is merged.
+    fixture_bound: Optional[float] = None
+    hosts: Dict[int, int] = {}
+    if label_boxes and len(grown_polys) >= 2:
+        named = [any(poly.contains(centre) for _lab, _lbox, centre in label_boxes) for poly in grown_polys]
+        unknown = [lines[k] for k, key in enumerate(barrier_keys)
+                   if key[0] in ("chord", "swing") or (key[0] == "primitive" and key[1] in single_stroke)]
+        zone = unary_union([ln.buffer(2.0 * half, cap_style="square") for ln in unknown]) if unknown else None
+        hosts, fixture_bound = _fixture_hosts(grown_polys, named, zone)
+    absorbed: Dict[int, List[int]] = defaultdict(list)
+    for a, b in sorted(hosts.items()):
+        absorbed[b].append(a)
+    merges: List[Tuple[str, str]] = []
+
+    regions: List[RoomRegion] = []
+    for index, (cell, grown) in enumerate(listed):
+        if index in hosts:
+            continue
+        poly = grown_polys[index]
         touched = touching(cell)
+        if absorbed.get(index):
+            parts = [poly] + [grown_polys[a] for a in absorbed[index]]
+            union = unary_union(parts)
+            # Fill only the thin divider between the room and each fixture cell: where both lie within the bound of each other.
+            seams = [poly.buffer(fixture_bound, join_style="mitre").intersection(grown_polys[a].buffer(fixture_bound, join_style="mitre"))
+                     for a in absorbed[index]]
+            merged = unary_union([union] + seams)
+            if not isinstance(merged, Polygon):
+                merged = max(list(merged.geoms), key=lambda g: g.area)
+            host_id = _cell_id(poly)
+            for a in absorbed[index]:
+                touched = sorted(set(touched) | set(touching(listed[a][0])))
+                merges.append((_cell_id(grown_polys[a]), host_id))
+            poly = shapely.normalize(merged)
         prim_ids = tuple(sorted(barrier_keys[k][1] for k in touched if barrier_keys[k][0] == "primitive"))
         chord_ids = tuple(sorted(barrier_keys[k][1] for k in touched if barrier_keys[k][0] in ("chord", "swing")))
         tier_counts = (sum(1 for i in prim_ids if tiers[i] == TIER_STRUCTURAL), sum(1 for i in prim_ids if tiers[i] == TIER_PARTITION))
@@ -414,4 +532,6 @@ def derive_structural_room_regions(
         chord_ids=tuple(chords), discarded_fragment_count=discarded,
         suppressed_wall_covered_chord_ids=suppressed,
         door_swing_closure_ids=tuple(swing_ids),
-        suppressed_jamb_link_chord_ids=jamb_links)
+        suppressed_jamb_link_chord_ids=jamb_links,
+        fixture_cell_merges=tuple(sorted(merges)),
+        fixture_separation_bound_pt=fixture_bound)
