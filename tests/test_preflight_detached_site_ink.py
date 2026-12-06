@@ -316,3 +316,57 @@ def test_an_enclosure_never_inherits_site_paint():
     words = _LEGEND + (_code("KY", 712, 350, 500),)
     proven = _detached_minor_site_bars(outer, kerb + hut, (), words, paint)
     assert proven == {id(b) for b in kerb}
+
+
+# ---- near-touch and rotated geometry: a band drafted against the building stays attached ----
+
+def _rot(shape, deg=30.0):
+    from shapely import affinity
+    return affinity.rotate(shape, deg, origin=(300, 250))
+
+
+def _rbar(shape, pid):
+    return SimpleNamespace(polygon=shape, path_index=pid, layer="",
+                           native_path_indices=lambda pid=pid: (pid,))
+
+
+def test_stroke_style_band_stopping_a_seam_short_of_the_loop_is_attached():
+    outer = _stroke_pair_loop()
+    for gap in (0.5, 2.0, 5.9):                                        # within one wall band (6) of the loop
+        stub = [_bar((600 + gap, 200, 680, 206), 1)]
+        words = _LEGEND + (_code("KY", 640, 210, 500),)
+        assert _detached_minor_site_bars(outer, stub, (), words) == set(), gap
+
+
+def test_stroke_style_band_beyond_one_wall_band_is_still_proven():
+    outer = _stroke_pair_loop()
+    kerb = [_bar((630, 200, 700, 206), 1)]                             # 30 clear of the loop: a genuine detached kerb
+    words = _LEGEND + (_code("KY", 660, 210, 500),)
+    assert _detached_minor_site_bars(outer, kerb, (), words) == {id(kerb[0])}
+
+
+def test_rotated_plan_near_touch_band_is_attached_and_detached_row_is_proven():
+    outer = _rot(_stroke_pair_loop())
+    stub = [_rbar(_rot(box(602, 200, 680, 206)), 1)]                   # a 2-unit seam, rotated with the plan
+    bx0, by0, bx1, by1 = stub[0].polygon.bounds
+    words = _LEGEND + (_code("KY", (bx0 + bx1) / 2, (by0 + by1) / 2, 500),)
+    assert _detached_minor_site_bars(outer, stub, (), words) == set()
+    row = [_rbar(_rot(box(700, 20 + 50 * i, 706, 50 + 50 * i)), i) for i in range(8)]
+    codes = []
+    for i, b in enumerate(row):
+        x0, y0, x1, y1 = b.polygon.bounds
+        codes.append(_code("WS", x1 + 2, (y0 + y1) / 2 - 3, 400 + i))
+    assert _detached_minor_site_bars(outer, row, (), _LEGEND + tuple(codes)) == {id(b) for b in row}
+
+
+def test_filled_style_band_a_seam_off_the_house_keeps_the_abstain():
+    # A wall drafted against the house with a hairline seam, beside a kerb code: still structural, still blocks.
+    house = _house()
+    base = _attempt(house)
+    stub = _site_strip((701, 300, 780, 300 + T))
+    words = _LEGEND + (_code("KY", 740, 300 + T + 2, 500),)
+    near = _attempt(house + [stub], words)
+    assert base.status == "CANDIDATE"
+    assert near.status == "ABSTAINED" and near.reason == "source_exterior_other_wall_ink_outside_candidate"
+    far = _attempt(house + [_site_strip((760, 300, 840, 300 + T))], _LEGEND + (_code("KY", 800, 300 + T + 2, 500),))
+    assert (far.status, far.reason) == (base.status, base.reason)
