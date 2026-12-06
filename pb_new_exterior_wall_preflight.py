@@ -336,6 +336,208 @@ def _detached_minor_site_bars(
     return proven
 
 
+DASH_RUN_MIN_PIECES = 4
+DASH_RUN_MAX_GAP_PT = 20.0
+DASH_RUN_MIN_GAP_PT = 0.3
+DASH_RUN_MAX_SPREAD = 1.6
+DASH_COLLINEAR_PT = 0.05
+DASH_PARALLEL_SIN = math.sin(math.radians(0.5))
+
+
+def _stroke_line_items(drawing: Mapping[str, Any] | object) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    get = drawing.get if isinstance(drawing, Mapping) else (lambda key: getattr(drawing, key, None))
+    if get("color") is None or get("fill") is not None:
+        return []
+    out = []
+    for item in get("items") or ():
+        try:
+            if item[0] != "l":
+                continue
+            a, b = (float(item[1].x), float(item[1].y)), (float(item[2].x), float(item[2].y))
+        except (AttributeError, IndexError, TypeError, ValueError):
+            continue
+        if math.isfinite(sum(a + b)) and math.hypot(b[0] - a[0], b[1] - a[1]) > 0.0:
+            out.append((a, b))
+    return out
+
+
+def _native_dash_pattern(drawing: Mapping[str, Any] | object) -> bool:
+    get = drawing.get if isinstance(drawing, Mapping) else (lambda key: getattr(drawing, key, None))
+    dashes = str(get("dashes") or "").strip()
+    return bool(dashes) and not dashes.startswith("[]")
+
+
+def _line_frame(a: tuple[float, float], b: tuple[float, float]) -> tuple[tuple[float, float], tuple[float, float], float, float, float]:
+    """(unit direction, unit normal, offset, lo, hi) with a canonical direction."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = math.hypot(dx, dy)
+    ux, uy = dx / length, dy / length
+    if ux < -1e-9 or (abs(ux) <= 1e-9 and uy < 0):
+        ux, uy = -ux, -uy
+    nx, ny = -uy, ux
+    pa, pb = a[0] * ux + a[1] * uy, b[0] * ux + b[1] * uy
+    return (ux, uy), (nx, ny), a[0] * nx + a[1] * ny, min(pa, pb), max(pa, pb)
+
+
+def _dashed_annotation_pairing_bars(
+    outer: Any,
+    outside_bars: Sequence[Any],
+    drawings: Sequence[Mapping[str, Any] | object],
+    source_words: Sequence[Mapping[str, Any] | Sequence[Any]] = (),
+) -> set[int]:
+    """Return ``id()`` of outside bars that are a dash of an annotation outline paired with a solid line.
+
+    A stroke-pair "bar" can be a drafting coincidence: one dash of a dashed
+    review/annotation outline running beside an unrelated solid line. That is
+    not a wall band. A bar is proven such a pairing only when every
+    proposition holds in the native source:
+
+    - one face is a single stroked dash piece of a dashed run: a native dash
+      pattern, or at least ``DASH_RUN_MIN_PIECES`` collinear pieces of the same
+      stroke with consistent gaps (largest/smallest gap within
+      ``DASH_RUN_MAX_SPREAD``);
+    - the bar spans that dash piece only, ending where the dash ends;
+    - the other face is an undashed stroke that continues straight across the
+      dash's neighbouring gaps, so the "band" has no second face there;
+    - printed text sits inside the outline: within the run's span, on the side
+      of the run away from the solid partner.
+
+    Two dashed faces (a hidden or overhead wall), a dashed outline with no
+    text, a bar longer than its dash, a bar touching the candidate loop or
+    under a house/room name keep today's ABSTAIN. Size is never used.
+    """
+    from pb_source_outer_house_continuity_shadow import (
+        _is_house_name,
+        _overlapping_names,
+        _word_records,
+    )
+
+    records = _word_records(source_words)
+    bars = [bar for bar in outside_bars if getattr(bar, "polygon", None) is not None and not bar.polygon.is_empty]
+    if not records or not bars or outer is None or outer.is_empty:
+        return set()
+    loop_zone = outer.buffer(CONTACT_PT, join_style=2)
+
+    # Collinear single-stroke pieces, keyed by stroke and quantized line.
+    lines: dict[tuple[Any, ...], list[tuple[float, float, int, float]]] = {}
+    for index, drawing in enumerate(drawings):
+        items = _stroke_line_items(drawing)
+        if len(items) != 1:
+            continue
+        get = drawing.get if isinstance(drawing, Mapping) else (lambda key, d=drawing: getattr(d, key, None))
+        (ux, uy), _n, offset, lo, hi = _line_frame(*items[0])
+        try:
+            style = (tuple(round(float(c), 3) for c in get("color")), round(float(get("width") or 0.0), 3))
+        except (TypeError, ValueError):
+            continue
+        key = style + (round(math.degrees(math.atan2(uy, ux)) * 2.0) / 2.0, round(offset * 10.0))
+        lines.setdefault(key, []).append((lo, hi, index, offset))
+
+    def dash_run(index: int) -> tuple[float, float, float, float, float] | None:
+        """(run lo, run hi, gap before, gap after, offset) of the dashed run holding piece ``index``."""
+        drawing = drawings[index]
+        items = _stroke_line_items(drawing)
+        if len(items) != 1:
+            return None
+        get = drawing.get if isinstance(drawing, Mapping) else (lambda key: getattr(drawing, key, None))
+        (ux, uy), _n, offset, lo, hi = _line_frame(*items[0])
+        if _native_dash_pattern(drawing):
+            # The gaps are inside this one native path, so its whole length is the run.
+            return lo, hi, math.inf, math.inf, offset
+        try:
+            style = (tuple(round(float(c), 3) for c in get("color")), round(float(get("width") or 0.0), 3))
+        except (TypeError, ValueError):
+            return None
+        angle = round(math.degrees(math.atan2(uy, ux)) * 2.0) / 2.0
+        pieces = []
+        for shift in (-1, 0, 1):
+            for piece in lines.get(style + (angle, round(offset * 10.0) + shift), ()):
+                if abs(piece[3] - offset) <= DASH_COLLINEAR_PT:
+                    pieces.append(piece)
+        pieces = sorted(set(pieces))
+        at = next((i for i, piece in enumerate(pieces) if piece[2] == index), None)
+        if at is None:
+            return None
+
+        def gap(i: int) -> float | None:
+            g = pieces[i + 1][0] - pieces[i][1]
+            return g if DASH_RUN_MIN_GAP_PT < g <= DASH_RUN_MAX_GAP_PT else None
+
+        first = at
+        while first > 0 and gap(first - 1) is not None:
+            first -= 1
+        last = at
+        while last < len(pieces) - 1 and gap(last) is not None:
+            last += 1
+        if last - first + 1 < DASH_RUN_MIN_PIECES:
+            return None
+        gaps = [gap(i) for i in range(first, last)]
+        if max(gaps) > DASH_RUN_MAX_SPREAD * min(gaps):
+            return None
+        inner = [pieces[i][1] - pieces[i][0] for i in range(first + 1, last)]
+        if inner and max(inner) > DASH_RUN_MAX_SPREAD * min(inner):
+            return None
+        before = gap(at - 1) if at > first else 0.0
+        after = gap(at) if at < last else 0.0
+        return pieces[first][0], pieces[last][1], before, after, offset
+
+    proven: set[int] = set()
+    for bar in bars:
+        polygon = bar.polygon
+        if polygon.intersects(loop_zone):
+            continue
+        if any(_is_house_name(name) for name in _overlapping_names(bar, records)):
+            continue
+        indices = tuple(getattr(bar, "path_indices", ()) or ()) or (getattr(bar, "path_index", None),)
+        indices = tuple(i for i in indices if isinstance(i, int) and 0 <= i < len(drawings))
+        for dash_index in indices:
+            run = dash_run(dash_index)
+            if run is None:
+                continue
+            run_lo, run_hi, before, after, dash_offset = run
+            (dash_a, dash_b), = _stroke_line_items(drawings[dash_index])
+            (ux, uy), (nx, ny), _o, lo, hi = _line_frame(dash_a, dash_b)
+            along = [x * ux + y * uy for x, y in polygon.exterior.coords]
+            if min(along) < lo - DASH_COLLINEAR_PT * 2 or max(along) > hi + DASH_COLLINEAR_PT * 2:
+                continue
+            across = [x * nx + y * ny for x, y in polygon.exterior.coords]
+            width = max(across) - min(across)
+            partner_offset = None
+            for other in indices:
+                if other == dash_index or _native_dash_pattern(drawings[other]) or dash_run(other) is not None:
+                    continue
+                for a, b in _stroke_line_items(drawings[other]):
+                    (vx, vy), _m, offset, plo, phi = _line_frame(a, b)
+                    if abs(vx * uy - vy * ux) > DASH_PARALLEL_SIN:
+                        continue
+                    separation = abs(offset - dash_offset)
+                    if not (DASH_RUN_MIN_GAP_PT <= separation <= width + DASH_COLLINEAR_PT * 2):
+                        continue
+                    if math.isinf(before):
+                        crosses = plo <= lo - DASH_COLLINEAR_PT and phi >= hi + DASH_COLLINEAR_PT
+                    else:
+                        crosses = (before or after) and plo <= lo - before - DASH_COLLINEAR_PT \
+                            and phi >= hi + after + DASH_COLLINEAR_PT
+                    if crosses:
+                        partner_offset = offset
+                        break
+                if partner_offset is not None:
+                    break
+            if partner_offset is None:
+                continue
+            side = 1.0 if dash_offset > partner_offset else -1.0
+            depth = run_hi - run_lo
+            for _text, (x0, y0, x1, y1) in records:
+                cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                t, n = cx * ux + cy * uy, (cx * nx + cy * ny - dash_offset) * side
+                if run_lo <= t <= run_hi and 0.0 < n <= depth:
+                    proven.add(id(bar))
+                    break
+            if id(bar) in proven:
+                break
+    return proven
+
+
 SITE_PAINT_MIN_CHROMA = 0.2
 
 
@@ -876,9 +1078,14 @@ def attempt_source_native_outer_wall_first(
         set() if fully_proven_nonwall_outside
         else _detached_minor_site_bars(outer, outside_bars, wall_ink, source_words, drawings)
     )
+    dashed_annotation = (
+        set() if fully_proven_nonwall_outside
+        else _dashed_annotation_pairing_bars(outer, outside_bars, wall_ink, source_words)
+    )
     structural_outside = [] if fully_proven_nonwall_outside else [
         bar for bar in outside_bars
         if id(bar) not in detached_site
+        and id(bar) not in dashed_annotation
         and not bar_proven_outside_envelope(bar, wall_ink, source_words)
     ]
     if structural_outside:
