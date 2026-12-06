@@ -22,8 +22,8 @@ from pb_section_figured_metric_connection import resolve_figured_section_metric_
 from pb_source_closed_run_export import SourceClosedRunConflictError
 
 
-def seal_live_floor_sections(*, source, claim, floor_id, ownership,
-                             workspace_id, project_id):
+def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
+                             project_id, ownership=None):
     """Connect one exact canonical floor to independently bounded finishes.
 
     Reject source conflicts rather than accept a caller-supplied metric area,
@@ -36,7 +36,13 @@ def seal_live_floor_sections(*, source, claim, floor_id, ownership,
         raise SourceClosedRunConflictError("nonunique canonical section parent")
     floor = floors[0]
     rooms = [r for r in claim.canonical_rooms if r.canonical_room_id == floor.room_entity_id]
-    if (len(rooms) != 1 or not floor.geometry_complete
+    if ownership is None and len(rooms) == 1:
+        from pb_live_section_discovery import discover_native_section_ownership
+        ownership = discover_native_section_ownership(
+            source=source, revision_id=floor.revision_id, snapshot_id=floor.snapshot_id,
+            page_id=floor.page_id, viewport_id=floor.viewport_id,
+            physical_room_id=rooms[0].physical_room_id, parent_ring=floor.polygon_pdf_pts)
+    if (len(rooms) != 1 or ownership is None or not floor.geometry_complete
             or not floor.physical_floor_surface_identity_resolved
             or rooms[0].polygon_pdf_pts != floor.polygon_pdf_pts
             or rooms[0].wall_relationships_complete is not True
@@ -46,7 +52,7 @@ def seal_live_floor_sections(*, source, claim, floor_id, ownership,
     from pb_live_canonical_floor_surface import floor_finish_boundary_wall_failure
     walls = {w.canonical_wall_id:w for w in claim.canonical_walls}
     if (len(walls)!=len(claim.canonical_walls)
-            or set(floor.canonical_bounding_wall_ids) & claim.floor_finish_boundary_owner_conflicts
+            or set(floor.canonical_bounding_wall_ids) & set(claim.floor_finish_boundary_owner_conflicts)
             or floor_finish_boundary_wall_failure(rooms[0], walls, quantity_id=floor_id)):
         raise SourceClosedRunConflictError("section parent finished faces not proven")
     upstream = [q for q in claim.room_area_quantity_evidence
