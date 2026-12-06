@@ -2415,7 +2415,26 @@ def _unresolved_collinear_gap_breaches_outer_ring(part: Polygon, gap: _Gap) -> b
         first = LineString(((gap.band[0], gap.lo), (gap.band[1], gap.lo)))
         last = LineString(((gap.band[0], gap.hi), (gap.band[1], gap.hi)))
     outer = part.exterior
-    return outer.distance(first) <= NOISE_PT and outer.distance(last) <= NOISE_PT
+    if outer.distance(first) > NOISE_PT or outer.distance(last) > NOISE_PT:
+        return False
+
+    # An interrupted internal partition may have both end caps on the same
+    # connected room boundary. That is not a breach of its perimeter.
+    # Require the entire open span (apart from representation noise at the
+    # wall ends) and free space on BOTH faces to belong to this same polygon.
+    # Holes, obstructing ink, exterior gaps and one-sided recesses cannot
+    # satisfy this test. Do not insert a chord or infer a door from the gap.
+    if gap.hi - gap.lo > 4 * NOISE_PT:
+        lo, hi = gap.lo + 2 * NOISE_PT, gap.hi - 2 * NOISE_PT
+        if gap.horizontal:
+            passage = box(lo, gap.band[0] - 2 * NOISE_PT,
+                          hi, gap.band[1] + 2 * NOISE_PT)
+        else:
+            passage = box(gap.band[0] - 2 * NOISE_PT, lo,
+                          gap.band[1] + 2 * NOISE_PT, hi)
+        if part.covers(passage):
+            return False
+    return True
 
 
 
