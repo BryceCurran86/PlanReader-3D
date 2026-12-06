@@ -79,7 +79,8 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
         evidence = receipt.physical_scale_evidence.record_id
     elif floor.metric_area_authority == MeasurementAuthorityType.DOCUMENTED_DIMENSION.value:
         evidence = resolve_figured_section_metric_receipt(
-            floor=floor, room=rooms[0], quantity=upstream[0])
+            floor=floor, room=rooms[0], quantity=upstream[0],
+            runtime_results=claim.section_metric_runtime)
         if evidence is None:
             raise SourceClosedRunConflictError("section parent figured metric plane unavailable")
         if not math.isclose(upstream[0].value, parents[0].value, rel_tol=1e-9, abs_tol=1e-9):
