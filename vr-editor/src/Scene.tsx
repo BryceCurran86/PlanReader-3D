@@ -1088,7 +1088,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           buildOverlay.positionMenu(renderer.xr.getCamera(),panelPinned,true);
         if (choice.action === "help") { helpOpen = !helpOpen; numberPad=null; openingTools=false;
           selectedDraftId = null; deleteArmed=false; }
-        if (choice.action === "back") { selectedDraftId=null; deleteArmed=false; openingTools=false; numberPad=null; angleTools=false;radial=false;simpleHome=true; }
+        if (choice.action === "back") { updateDraftSelection(null); objectSelection=null; objectGripMode="all"; deleteArmed=false; openingTools=false; numberPad=null; angleTools=false;radial=false;simpleHome=true; }
         reportTool(choice.action === "grid" ? "Draft grid: " + Math.round(snapGrid*1000) + " mm." :
           choice.action === "axis" ? "Wall alignment: " + snapAxis + "." : "");
       } else if (choice.area === "draft") {

@@ -43,3 +43,12 @@ test("selected wall workbench retains bounded controls and advanced object snap"
   assert.ok(menu.buttons.some(b=>b.action.action==="magnetic"));
  }
 });
+
+test("advanced selected wall retains historical rake and shared manipulation settings",()=>{
+ const layout=root(state,{...q,simpleHome:false,compact:true,selectedWall:wall},true);
+ assert.ok(layout.buttons.some(b=>b.action.area==="draft-grip"&&b.action.mode==="rake"));
+ for(const action of ["drag-gain","magnetic","magnet-distance","object-grid"]){
+   assert.ok(layout.buttons.some(b=>b.action.area==="quest"&&b.action.action===action&&!b.disabled),action);
+ }
+ assertTargets(layout);
+});
