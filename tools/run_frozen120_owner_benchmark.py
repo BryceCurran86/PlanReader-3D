@@ -7,7 +7,7 @@ from contextlib import nullcontext
 import multiprocessing
 from datetime import datetime, timezone
 import json
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import re
 import zipfile
 import os
@@ -332,7 +332,7 @@ def _receipt_digest(path: Path) -> str:
     if not path.is_file() or path.is_symlink():
         raise ValueError("checkpoint evidence missing or symbolic link")
     with path.open("rb") as stream:
-        return __import__("hashlib").file_digest(stream, "sha256").hexdigest()
+        return file_digest(stream, "sha256").hexdigest()
 
 
 def _checkpoint_paths(root: Path, project: str) -> tuple[Path, Path]:
