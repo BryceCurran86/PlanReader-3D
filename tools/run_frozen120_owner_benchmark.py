@@ -73,6 +73,18 @@ def _read_checkout_head() -> str:
     return head
 
 
+def _archive_entry_matches(local: Path, bundle: zipfile.ZipFile, entry: zipfile.ZipInfo) -> bool:
+    """Compare exact bytes without retaining entire extracted and ZIP files."""
+    with local.open("rb") as extracted, bundle.open(entry, "r") as archived:
+        while True:
+            left = extracted.read(1024 * 1024)
+            right = archived.read(1024 * 1024)
+            if left != right:
+                return False
+            if not left:
+                return True
+
+
 def _archive_identity(archive: Path, expected_sha256: str) -> str:
     """Bind an extracted, cache-free app tree to an independently pinned ZIP digest."""
     if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
@@ -102,7 +114,7 @@ def _archive_identity(archive: Path, expected_sha256: str) -> str:
                 local = _REPO / relative
                 if not local.is_file() or any(p.is_symlink() for p in (local, *local.parents) if p != _REPO.parent):
                     raise ValueError("app archive file missing or symbolic link")
-                if local.read_bytes() != bundle.read(entry):
+                if not _archive_entry_matches(local, bundle, entry):
                     raise ValueError("extracted app differs from pinned archive")
             actual_files = {p.relative_to(_REPO) for p in _REPO.rglob("*") if p.is_file() or p.is_symlink()}
             if actual_files != expected:
@@ -238,6 +250,8 @@ def _project_role_diagnostics(status: dict) -> dict:
     timings = []
     peaks = {"peak_working_set_kb": None, "peak_private_kb": None}
     min_free = None
+    critical_memory = []
+    from tools.gpt3_owner_all_source_role_handoff import _safe_memory_diagnostics
     for index, row in enumerate(rows, 1):
         if type(row) is not dict:
             continue
@@ -247,6 +261,13 @@ def _project_role_diagnostics(status: dict) -> dict:
                             "resumed": row.get("resumed") is True})
         usage = row.get("resource_usage")
         if type(usage) is dict:
+            diag = _safe_memory_diagnostics(usage.get("memory_diagnostics"))
+            if diag is not None:
+                critical_memory.append({
+                    "role_index": index,
+                    "resumed": row.get("resumed") is True,
+                    **diag,
+                })
             for key in peaks:
                 value = usage.get(key)
                 if type(value) is int and value >= 0:
@@ -270,6 +291,7 @@ def _project_role_diagnostics(status: dict) -> dict:
     return {
         "reported_role_count": len(rows),
         "role_timings": timings,
+        **({"role_memory_diagnostics": critical_memory} if critical_memory else {}),
         "first_failed_role": first_failure,
         "role_process_resource_usage": {
             **peaks, "min_system_free_commit_kb": min_free,
