@@ -1787,7 +1787,7 @@ def _try_physical_net_wall_rows(
                 if support_pages:
                     claim_kwargs["room_area_support_pages"] = support_pages
             claim = collect_live_physical_net_wall_claim(
-                group["path"], **claim_kwargs
+                group["path"], retain_section_runtime=True, **claim_kwargs
             )
             from pb_takeoff_output_supersedence import blocked_commercial_claim_key
             for blocked_quantity in (
@@ -1857,6 +1857,8 @@ def _try_physical_net_wall_rows(
                     "live_ceiling_customer_projection_failed:"
                     f"{type(ceiling_output_exc).__name__}"
                 )
+            from pb_live_physical_net_wall_integration import release_live_section_runtime
+            claim = release_live_section_runtime(claim)
             status_val = getattr(claim.status, "value", str(claim.status))
             source_report.update(status=status_val, quantity_id=claim.quantity_id,
                                  reason_codes=list(getattr(claim, "reason_codes", ())))
