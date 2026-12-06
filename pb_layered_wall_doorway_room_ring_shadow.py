@@ -2441,6 +2441,14 @@ def _gap_source_opening_word_ids(words: Sequence[SourceOpeningWord], gap: _Gap) 
     return tuple(sorted(out))
 
 
+def _gap_evidence_zone_touched(word: SourceOpeningWord, gap: _Gap) -> bool:
+    """Whether any part of the note's box reaches this cut's evidence zone (its span, within the reach of its band)."""
+    reach = min(0.5 * (gap.hi - gap.lo), MIN_PASSAGE_SPAN_IN_BANDS * (gap.band[1] - gap.band[0]))
+    x0, y0, x1, y1 = word.bbox_pdf_pts
+    a0, a1, p0, p1 = (x0, x1, y0, y1) if gap.horizontal else (y0, y1, x0, x1)
+    return a0 < gap.hi and a1 > gap.lo and p0 <= gap.band[1] + reach and p1 >= gap.band[0] - reach
+
+
 def source_opening_words_from_page(page: Any, *, source_sha256: str, page_index: int) -> tuple[SourceOpeningWord, ...]:
     """The page's own printed opening notes, one record per native text line, bound to this source and page.
 
@@ -2449,9 +2457,18 @@ def source_opening_words_from_page(page: Any, *, source_sha256: str, page_index:
     """
     out: list[SourceOpeningWord] = []
     for b_index, block in enumerate((page.get_text("dict") or {}).get("blocks", ())):
-        for l_index, line in enumerate(block.get("lines", ()) or ()):
-            text = " ".join(str(span.get("text", "")) for span in line.get("spans", ()) or ()).strip()
-            if not text or not _SOURCE_OPENING_TEXT.fullmatch(" ".join(text.upper().split())):
+        lines = [(l_index, " ".join(str(span.get("text", "")) for span in line.get("spans", ()) or ()).strip(), line)
+                 for l_index, line in enumerate(block.get("lines", ()) or ())]
+        lines = [(i, t, line) for i, t, line in lines if t]
+        # A phrase wrapped over several lines of one block is ONE note: it is read whole, with the block's box, so its
+        # pieces can never vouch for two different cuts.
+        whole = " ".join(t for _i, t, _line in lines)
+        if len(lines) > 1 and _SOURCE_OPENING_TEXT.fullmatch(" ".join(whole.upper().split())):
+            x0, y0, x1, y1 = (float(v) for v in block["bbox"])
+            out.append(SourceOpeningWord(f"text:{b_index}", whole, (x0, y0, x1, y1), source_sha256, int(page_index)))
+            continue
+        for l_index, text, line in lines:
+            if not _SOURCE_OPENING_TEXT.fullmatch(" ".join(text.upper().split())):
                 continue
             x0, y0, x1, y1 = (float(v) for v in line["bbox"])
             out.append(SourceOpeningWord(f"text:{b_index}:{l_index}", text, (x0, y0, x1, y1), source_sha256, int(page_index)))
@@ -3135,9 +3152,14 @@ def build_layered_wall_doorway_room_rings(
             gap_words[id(gap)] = found
             for word_id in found:
                 word_gaps[word_id].append(id(gap))
+    collinear_unresolved = [gap for gap in unresolved if gap.collinear]
+    spanning = {
+        str(word.word_id) for word in source_opening_words
+        if sum(1 for gap in collinear_unresolved if _gap_evidence_zone_touched(word, gap)) > 1
+    }
     evidenced_gap_ids = {
         gid for gid, found in gap_words.items()
-        if found and all(len(word_gaps[w]) == 1 for w in found)
+        if found and all(len(word_gaps[w]) == 1 and w not in spanning for w in found)
     }
     inked_gap_ids = {
         id(gap) for gap in unresolved

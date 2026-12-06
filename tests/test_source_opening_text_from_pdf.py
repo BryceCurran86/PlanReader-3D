@@ -73,3 +73,53 @@ def test_wrong_digest_still_abstains_before_any_text_is_read():
     data, _sha = _pdf("OPENING")
     result = build_from_pdf_bytes(data, source_sha256="00" * 32, page_index=0, read_source_opening_text=True)
     assert result.status is EvidenceResolutionStatus.ABSTAINED and not result.rings
+
+
+def _two_cut_pdf(horizontal_bands, notes):
+    """A 100 x 100 room with two parallel partitions, each cut over a 16 pt span; ``notes`` are (point, text, size, lh)."""
+    doc = fitz.open()
+    page = doc.new_page(width=200, height=200)
+    ocg = doc.add_ocg(WALL_LAYER)
+    rects = [(0, 0, 100, 2), (0, 98, 100, 100), (0, 2, 2, 98), (98, 2, 100, 98)]
+    for c in (39, 57):
+        if horizontal_bands:
+            rects += [(2, c, 42, c + 2), (58, c, 98, c + 2)]
+        else:
+            rects += [(c, 2, c + 2, 42), (c, 58, c + 2, 98)]
+    for r in rects:
+        page.draw_rect(fitz.Rect(*r), color=(0, 0, 0), fill=(0, 0, 0), oc=ocg)
+    for (x, y), text, size, lh in notes:
+        page.insert_text(fitz.Point(x, y), text, fontsize=size, lineheight=lh)
+    data = doc.tobytes()
+    doc.close()
+    return data, hashlib.sha256(data).hexdigest()
+
+
+def _blocks(data):
+    doc = fitz.open(stream=data, filetype="pdf")
+    try:
+        return [[" ".join(s["text"] for s in line["spans"]) for line in b.get("lines", ())]
+                for b in doc[0].get_text("dict")["blocks"] if b.get("lines")]
+    finally:
+        doc.close()
+
+
+def test_one_note_wrapped_over_two_lines_and_two_cuts_vouches_for_neither():
+    # tightly wrapped: "OPENING" reads as over the upper cut and "NO DOOR" over the lower one, but it is one note
+    data, sha = _two_cut_pdf(True, [((42.0, 48.0), "OPENING\nNO DOOR", 4, 1.2)])
+    assert _blocks(data) == [["OPENING", "NO DOOR"]]
+    assert _candidates(data, sha, read_source_opening_text=True) == []
+
+
+def test_a_single_line_note_reaching_two_cuts_vouches_for_neither():
+    # a long note centred near the left cut but whose box reaches the right cut; the right cut has its own note
+    long_note = ((30.0, 51.5), "CASED OPENING", 4, 1.0)
+    right = ((55.5, 51.5), "ARCH", 2.5, 1.0)
+    data, sha = _two_cut_pdf(False, [long_note, right])
+    assert _candidates(data, sha, read_source_opening_text=True) == []
+
+
+def test_one_short_note_on_each_cut_opens_both():
+    data, sha = _two_cut_pdf(False, [((37.5, 51.0), "ARCH", 2.5, 1.0), ((55.5, 51.0), "ARCH", 2.5, 1.0)])
+    assert len(_candidates(data, sha, read_source_opening_text=True)) == 1
+    assert _candidates(data, sha) == []
