@@ -271,6 +271,28 @@ def _rawdict_words_blocks_cached(
     return entry
 
 
+def _glyph_cover_page_blocks(source_producer, raw_bytes, *, revision_id, source_sha256, page_number):
+    """Reuse producer-owned text facts already read for the OCR target.
+
+    Keep the existing independent decoder for cold pages, and preserve its
+    exact TEXTFLAGS_WORDS block ordinals and source-integrity gate.
+    """
+    store = source_producer._store
+    if type(raw_bytes) is not bytes or not store.source_bytes_match_revision(
+        revision_id, raw_bytes, source_sha256
+    ):
+        raise ValueError("rawdict_cache_source_bytes_integrity_mismatch")
+    cached = getattr(source_producer, "_source_page_text_facts", None)
+    if cached is not None and cached[0] is raw_bytes and cached[1] == page_number:
+        rawdict, _traces, rotation = cached[2]
+        if "blocks" in rawdict:
+            return tuple(rawdict["blocks"]), rotation
+    return _rawdict_words_blocks_cached(
+        raw_bytes, revision_id=revision_id, source_sha256=source_sha256,
+        page_number=page_number, store=store,
+    )
+
+
 def _source_glyph_reading_cover(source_producer, selector, receipt, *, claim,
                                raster_bbox, dpi, image_size, degrees, readings):
     """Register OCR boxes to the unique original word's native glyphs."""
@@ -286,12 +308,9 @@ def _source_glyph_reading_cover(source_producer, selector, receipt, *, claim,
     elif hashlib.sha256(raw_bytes).hexdigest() != selector.source_sha256:
         return None
     try:
-        blocks, rotation_matrix = _rawdict_words_blocks_cached(
-            raw_bytes,
-            revision_id=selector.revision_id,
-            source_sha256=selector.source_sha256,
-            page_number=int(receipt.page_id),
-            store=store,
+        blocks, rotation_matrix = _glyph_cover_page_blocks(
+            source_producer, raw_bytes, revision_id=selector.revision_id,
+            source_sha256=selector.source_sha256, page_number=int(receipt.page_id),
         )
         # Native word ordinals belong to TEXTFLAGS_WORDS. The default
         # rawdict profile can regroup blocks and includes image blocks;
