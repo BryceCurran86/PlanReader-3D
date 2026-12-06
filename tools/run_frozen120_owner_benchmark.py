@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import nullcontext
 import multiprocessing
 from datetime import datetime, timezone
@@ -511,7 +511,8 @@ def run_benchmark(
     with pool as executor:
         # Submit all independent projects to the bounded pool so a free
         # worker can start the next one without waiting for its batch partner.
-        # Only the parent publishes, in the unchanged frozen project order.
+        # Only the parent publishes; report order remains frozen even when
+        # a later project completes before an earlier one.
         jobs = {}
         if executor is not None:
             for project in selected:
@@ -524,7 +525,14 @@ def run_benchmark(
                     output_dir / "production" / project, timeout_min,
                     **worker_options,
                 )
-        for project in selected:
+        if executor is not None:
+            from itertools import chain
+            by_future = {future: name for name, future in jobs.items()}
+            completion_order = chain((name for name in selected if name in resumed),
+                                     (by_future[future] for future in as_completed(by_future)))
+        else:
+            completion_order = iter(selected)
+        for project in completion_order:
             if check_execution is not None:
                 check_execution()
             role_dir = output_dir / "production" / project
@@ -567,8 +575,10 @@ def run_benchmark(
                     raise
                 outcome.update(status="ROLE_REPLAY_FAILED", failure_type=type(exc).__name__)
             outcomes.append(outcome)
+            outcomes.sort(key=lambda row: selected.index(row['project_id']))
             if project not in resumed:
                 fresh_outcomes.append(outcome)
+                fresh_outcomes.sort(key=lambda row: selected.index(row['project_id']))
             print(json.dumps(outcome, sort_keys=True), flush=True)
             status_path = output_dir / "attempt_status.json"
             staged = status_path.with_suffix(".tmp")
