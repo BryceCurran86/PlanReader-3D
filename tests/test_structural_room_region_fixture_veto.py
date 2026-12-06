@@ -57,3 +57,75 @@ def test_contact_and_depth_bounds_are_the_documented_constants():
     assert rooms.FIXTURE_SEPARATION_FRACTION == 0.35
     assert rooms.FIXTURE_MIN_CONTACT_FRACTION == 0.10
     assert rooms.FIXTURE_MAX_INRADIUS_IN_WALLS == 5.0
+
+
+# --- MAX 7457211134: a fixture witness that conflicts with structural-face ownership never removes the region ----------
+
+from dataclasses import replace                                               # noqa: E402
+
+from pb_structural_room_region_shadow import derive_structural_room_regions   # noqa: E402
+from pb_structural_wall_ink_shadow import classify_structural_wall_ink        # noqa: E402
+from test_structural_room_region_shadow import GREY, PAGE, T, _stall, augmented, partition, seg, shell  # noqa: E402
+
+SCALE = 1.7
+
+
+def _turn(s):
+    out = dict(s)
+    out["x1"], out["y1"] = -s["y1"] * SCALE + 900.0, s["x1"] * SCALE
+    out["x2"], out["y2"] = -s["y2"] * SCALE + 900.0, s["x2"] * SCALE
+    out["width"] = s["width"] * SCALE
+    return out
+
+
+def _turn_label(lab):
+    x0, y0, x1, y1 = lab.bbox
+    xs, ys = (-y0 * SCALE + 900.0, -y1 * SCALE + 900.0), (x0 * SCALE, x1 * SCALE)
+    return replace(lab, bbox=(min(xs), min(ys), max(xs), max(ys)))
+
+
+def _witness_ink():
+    """Fixture-symbol ink inside the cell: a thin grey bench outline and pan, never wall ink."""
+    x0, y0 = 100.0 + T + 4.0, 100.0 + T + 6.0
+    return [seg("fx.1", x0, y0, x0 + 12, y0, width=0.18, stroke=GREY), seg("fx.2", x0 + 12, y0, x0 + 12, y0 + 30, width=0.18, stroke=GREY),
+            seg("fx.3", x0 + 12, y0 + 30, x0, y0 + 30, width=0.18, stroke=GREY), seg("fx.4", x0, y0 + 30, x0, y0, width=0.18, stroke=GREY)]
+
+
+def _structural_cell(style, *, witness_ink=False, witness_label=None, trust="not_supplied"):
+    """A shallow cell bounded by full-thickness structural wall strips (W4-ownable faces), next to a named BATH."""
+    segments = shell() + partition()
+    stall, ids = _stall(thick=T)                                              # structural thickness, not glass
+    segments += stall + (_witness_ink() if witness_ink else [])
+    labels = [_label("l1", "BATH", 180, 245, 220, 255), _label("l2", "BED", 300, 195, 340, 205)]
+    if witness_label:
+        labels.append(_label("fx", witness_label, 106, 120, 116, 126, trust=trust))
+    page = PAGE
+    if style == "turned":
+        segments, labels, page = [_turn(s) for s in segments], [_turn_label(lab) for lab in labels], (1200.0, 900.0)
+    ink = augmented(classify_structural_wall_ink(segments, page_width=page[0], page_height=page[1]), ids)
+    return derive_structural_room_regions(segments, ink, None, labels=labels), set(ids)
+
+
+STYLES = [pytest.param("upright", id="upright"), pytest.param("turned", id="turned-scaled")]
+
+
+@pytest.mark.parametrize("style", STYLES)
+@pytest.mark.parametrize("witness", [
+    dict(witness_ink=True),                                                    # fixture symbol ink in the cell
+    dict(witness_label="SHR"),                                                 # a fixture term printed in the cell
+    dict(witness_label="ROBE", trust="verified"),                              # even a trusted fixture term
+    dict(witness_ink=True, witness_label="BENCH"),
+])
+def test_a_fixture_witness_against_structural_faces_keeps_the_region(style, witness):
+    base, stall_ids = _structural_cell(style)
+    report, _ = _structural_cell(style, **witness)
+    assert report.fixture_removal_authorized is False
+    assert len(report.regions) == len(base.regions) == 3
+    assert sorted(round(r.area_pt2, 6) for r in report.regions) == sorted(round(r.area_pt2, 6) for r in base.regions)
+    cell = min(report.regions, key=lambda r: r.area_pt2)
+    assert stall_ids & set(cell.boundary_primitive_ids)                      # the cell is owned by the structural strips
+    assert cell.polygon == min(base.regions, key=lambda r: r.area_pt2).polygon
+    # the witness may name the cell but never hands it to, or merges it into, the BATH
+    bath = next(r for r in report.regions if any(lab.text == "BATH" for lab in r.labels))
+    assert bath.region_id != cell.region_id and all(lab.text != "BATH" for lab in cell.labels)
+    assert all(cell_id in {r.region_id for r in report.regions} for cell_id, _host in report.fixture_cell_candidates)
