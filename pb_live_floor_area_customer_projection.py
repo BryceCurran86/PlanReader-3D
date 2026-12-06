@@ -11,6 +11,7 @@ from dataclasses import replace
 from typing import Any
 
 from pb_customer_output_verification import verify_sealed_customer_output
+from pb_geometry_takeoff_model import MeasurementAuthorityType
 
 from pb_live_floor_area_quantity_publication import (
     publish_live_floor_area_quantities,
@@ -183,18 +184,11 @@ def _measurement_authority(
     quantity: QuantityEvidence,
 ) -> CommercialMeasurementAuthority | None:
     metadata = quantity.metadata if isinstance(quantity.metadata, Mapping) else {}
-    authority = (
-        _clean(quantity.authority)
-        .lower()
-        .replace("-", "_")
-        .replace(" ", "_")
-    )
+    authority = quantity.authority
+    if type(authority) is not str:
+        return None
 
-    if authority in {
-        "documented_dimension",
-        "figured_dimension",
-        "documented/figured",
-    } or "figured" in authority:
+    if authority == MeasurementAuthorityType.DOCUMENTED_DIMENSION.value:
         raw_ids = metadata.get("figured_dimension_ids")
         if (
             not isinstance(raw_ids, (tuple, list))
@@ -221,10 +215,16 @@ def _measurement_authority(
             },
         )
 
-    if "scale" in authority or "geometry" in authority:
+    if authority == MeasurementAuthorityType.PDF_SCALED.value:
         scale_id = metadata.get("resolved_scale_id")
         scale_status = metadata.get("scale_status")
-        raw_conflicts = metadata.get("scale_conflicts", ())
+        raw_conflicts = metadata.get("scale_conflicts")
+        fingerprint = metadata.get("scale_fingerprint")
+        if fingerprint is not None and (
+            type(fingerprint) is not str or not fingerprint
+            or fingerprint != fingerprint.strip()
+        ):
+            return None
         if (
             type(scale_id) is not str or not scale_id
             or scale_id != scale_id.strip()
@@ -246,7 +246,7 @@ def _measurement_authority(
             metadata={
                 "source": "live_floor_area_customer_projection",
                 "quantity_id": quantity.quantity_id,
-                "scale_fingerprint": _clean(metadata.get("scale_fingerprint")),
+                "scale_fingerprint": fingerprint or "",
             },
         )
 
