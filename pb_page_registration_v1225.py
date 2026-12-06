@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import re
+import sqlite3
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -478,16 +479,30 @@ def _sheet_title(title_text: Any, drawing_no: str, page_type: str) -> str:
 
 def _registration_settings_for_workspace(
     app: Any, workspace_id: int
-) -> Dict[str, str]:
-    rows = app.lquery(
-        "SELECT key,value FROM workspace_settings "
-        "WHERE workspace_id=? AND key LIKE ? ORDER BY key",
-        (int(workspace_id), f"{SETTING_PREFIX}%"),
-    )
+) -> Optional[Dict[str, str]]:
+    try:
+        rows = app.lquery(
+            "SELECT key,value FROM workspace_settings "
+            "WHERE workspace_id=? AND key LIKE ? ORDER BY key",
+            (int(workspace_id), f"{SETTING_PREFIX}%"),
+        )
+    except sqlite3.OperationalError as exc:
+        # Legacy adapters may provide settings outside the register database.
+        # Preserve their existing accessor; never hide other database errors.
+        if "no such table: workspace_settings" not in str(exc):
+            raise
+        return None
     return {
-        str(row.get("key") or ""): str(row.get("value") or "")
+        str(row["key"]): row["value"]
         for row in rows
+        if str(row["key"]).startswith(SETTING_PREFIX)
     }
+
+
+def _registration_setting(app, workspace_id, settings, key, default):
+    if settings is None:
+        return app.workspace_setting(workspace_id, key, default)
+    return settings.get(key, default)
 
 
 def sync_drawing_register(app: Any, workspace_id: int) -> int:
@@ -518,7 +533,7 @@ def sync_drawing_register(app: Any, workspace_id: int) -> int:
     changed = 0
     for page in pages:
         source = f"{page.get('file_name')} p{page.get('page_no')}"
-        meta_raw = registration_settings.get(_meta_key(int(page["id"])), "{}")
+        meta_raw = _registration_setting(app, workspace_id, registration_settings, _meta_key(int(page["id"])), "{}")
         try:
             meta = json.loads(str(meta_raw or "{}"))
         except Exception:
@@ -684,7 +699,7 @@ def _meta_for_pages(
     for row in pages.itertuples():
         try:
             out[int(row.id)] = json.loads(
-                str(settings.get(_meta_key(int(row.id)), "{}") or "{}")
+                str(_registration_setting(app, workspace_id, settings, _meta_key(int(row.id)), "{}") or "{}")
             )
         except Exception:
             out[int(row.id)] = {}
@@ -709,7 +724,7 @@ def drawing_register_page(app: Any, workspace: Dict[str, Any]) -> None:
     pages["sheet_number"] = [metadata.get(int(pid), {}).get("sheet_number", "") for pid in pages["id"]]
     pages["confidence"] = [metadata.get(int(pid), {}).get("confidence", "") for pid in pages["id"]]
     pages["manual"] = [
-        str(registration_settings.get(_manual_key(int(pid)), "")) == "1"
+        str(_registration_setting(app, workspace_id, registration_settings, _manual_key(int(pid)), "")) == "1"
         for pid in pages["id"]
     ]
     c1, c2, c3, c4 = app.st.columns(4)
