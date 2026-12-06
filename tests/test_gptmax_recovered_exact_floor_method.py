@@ -17,7 +17,7 @@ SCALED = {"resolved_scale_id": "native-scale", "scale_status": "resolved",
     (MeasurementAuthorityType.PDF_SCALED.value, SCALED),
 ])
 def test_exact_native_method_retained(method, metadata):
-    assert _measurement_authority(SimpleNamespace(authority=method, metadata=metadata))
+    assert _measurement_authority(SimpleNamespace(authority=method, metadata=metadata, quantity_id="q"))
 
 
 @pytest.mark.parametrize("method", [
