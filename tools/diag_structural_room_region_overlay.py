@@ -38,6 +38,7 @@ from pb_structural_wall_ink_shadow import (
     WALL_NETWORK_INK_CANDIDATE,
     classify_structural_wall_ink,
 )
+from pb_source_door_swing_closure import door_swing_closures
 from pb_vector_geometry_v130 import extract_native_page
 
 PALETTE = [(255, 0, 0), (0, 120, 255), (0, 170, 60), (230, 140, 0), (160, 0, 200), (0, 180, 180), (200, 0, 120), (90, 90, 0)]
@@ -106,7 +107,8 @@ def run(pdf: Path, page_number: int, png: Path | None, summary_path: Path | None
     ink = classify_structural_wall_ink(segments, page_width=width, page_height=height)
     partition = classify_attached_partition_ink(segments, ink, page_width=width, page_height=height)
     labels = room_name_candidates(page)
-    regions = derive_structural_room_regions(segments, ink, partition, labels=labels)
+    swings = door_swing_closures(page.get_drawings(), segments)
+    regions = derive_structural_room_regions(segments, ink, partition, labels=labels, door_swings=swings.closures)
     ocr = _ocr_candidates(page, regions, backend=ocr_backend) if ocr_candidates else {}
     if not private_detail:
         # share-safe: keep only readings the room-name vocabulary accepts, without the raw OCR text
@@ -118,6 +120,8 @@ def run(pdf: Path, page_number: int, png: Path | None, summary_path: Path | None
         "segments": len(segments),
         "structural": {"classification_counts": dict(ink_counts), "opening_gap_candidates": len(ink.opening_gaps),
                        "glyph_sized_runs": len(ink.glyph_runs)},
+        "door_swings": {"closures": len(swings.closures),
+                        "abstentions": dict(Counter(a.reason for a in swings.abstentions))},
         "partition": {"decision_counts": dict(Counter(d.classification for d in partition.decisions)),
                       "opening_gap_candidates_with_partitions": len(partition.opening_gaps)},
         "regions": {
@@ -156,11 +160,12 @@ def run(pdf: Path, page_number: int, png: Path | None, summary_path: Path | None
     if summary_path is not None:
         summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True), encoding="utf-8")
     if png is not None:
-        _draw(page, segments, ink, partition, regions, labels, ocr, png, dpi, private_detail)
+        _draw(page, segments, ink, partition, regions, labels, ocr, png, dpi, private_detail, swings.closures)
     return summary
 
 
-def _draw(page, segments, ink, partition, regions, labels, ocr, png: Path, dpi: int, private_detail: bool = False) -> None:
+def _draw(page, segments, ink, partition, regions, labels, ocr, png: Path, dpi: int, private_detail: bool = False,
+          swings: Any = ()) -> None:
     import numpy as np
     from PIL import Image, ImageDraw
 
@@ -227,6 +232,8 @@ def _draw(page, segments, ink, partition, regions, labels, ocr, png: Path, dpi: 
         else:
             continue
         draw.line([view(*gap.end_a), view(*gap.end_b)], fill=colour, width=3)
+    for swing in swings:                      # source door swing closures: hinge -> closed leaf end (magenta)
+        draw.line([view(*swing.hinge), view(*swing.closed_end)], fill=(220, 0, 220, 255), width=4)
     for lab in labels:
         x0, y0, x1, y1 = lab.bbox
         draw.polygon([view(x0, y0), view(x1, y0), view(x1, y1), view(x0, y1)], outline=(0, 140, 0, 255))

@@ -32,9 +32,14 @@ export function detailPixels(pattern:DetailPattern,size=SIZE){
    const thread=(Math.sin(u*Math.PI*64)*Math.sin(v*Math.PI*64)+1)*.5;
    shade=224+thread*12+n*8;height=116+thread*42+fine*8;
   }else if(pattern==="fleck"||pattern==="stone"){
-   const vein=Math.sin(u*17+Math.sin(v*13)*2.7+v*11);
-   shade=pattern==="stone"?234-Math.max(0,vein-.87)*150+n*9:221+n*28;
-   height=pattern==="stone"?180:115+fine*50;
+   // Continuous, branching mineral veins instead of a repeated single sine stripe.
+   const tau=Math.PI*2;
+   const warp=.34*Math.sin(tau*v)+.12*Math.sin(tau*(u+2*v));
+   const vein=Math.sin(tau*(2*u+v+warp));
+   const secondary=Math.sin(tau*(3*u-2*v+.19*Math.sin(tau*(u+v))));
+   const mineral=Math.pow(Math.max(0,vein),24)+.38*Math.pow(Math.max(0,secondary),38);
+   shade=pattern==="stone"?235-mineral*62+4*Math.cos(tau*(u-v))+n*6:221+n*28;
+   height=pattern==="stone"?180-mineral*9+fine*3:115+fine*50;
   }else if(pattern==="concrete"){
    // Subtle trowelled mottling and fine aggregate; tileable at the edges.
    const tau=Math.PI*2,cloud=Math.sin(tau*u*3+Math.sin(tau*v*2))*Math.cos(tau*v*3)+.4*Math.cos(tau*(u*5+v*4));

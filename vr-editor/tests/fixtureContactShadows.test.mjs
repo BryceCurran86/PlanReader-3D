@@ -75,3 +75,14 @@ test("wall-floor ambient contact skips doorway gaps and unsupported sides",()=>{
  view.addWallRun([0,0],[4,0],.05,[],[]);assert.equal(shadow.count,2);
  view.dispose();floor.geometry.dispose();floor.material.dispose();
 });
+
+test("contact profile has a dense core and smoothly declining penumbra",()=>{
+ const scene=new THREE.Scene(),view=createFixtureContactShadows(scene),map=scene.children[0].material.map.image;
+ const alpha=x=>map.data[(Math.floor(map.height/2)*map.width+x)*4+3];
+ const samples=[32,40,48,56,63].map(alpha);
+ assert.equal(samples[0],255);
+ assert.ok(samples.every((v,i)=>i===0||v<=samples[i-1]));
+ assert.ok(samples[2]>samples[3]&&samples[3]>samples[4]);
+ assert.equal(scene.children.length,1);
+ view.dispose();
+});

@@ -15,7 +15,15 @@ export function createOutdoorEnvironment(scene:THREE.Scene){
  texture.colorSpace=THREE.SRGBColorSpace;texture.wrapS=texture.wrapT=THREE.RepeatWrapping;
  texture.repeat.set(240,240);texture.anisotropy=4;texture.magFilter=THREE.LinearFilter;texture.minFilter=THREE.LinearMipmapLinearFilter;texture.generateMipmaps=true;texture.needsUpdate=true;
  const photo=photoTexture("grass-colour.jpg");if(photo)photo.repeat.set(120,120);
- const grass=new THREE.Mesh(new THREE.PlaneGeometry(240,240),new THREE.MeshStandardMaterial({map:photo??texture,color:0xffffff,roughness:.98,metalness:0}));
+ // Break the obvious photographic repetition with a world-space, low-frequency
+ // colour field. No extra geometry, texture lookups or shadow passes.
+ const grassMaterial=new THREE.MeshStandardMaterial({map:photo??texture,color:0xffffff,roughness:.98,metalness:0});
+ grassMaterial.onBeforeCompile=shader=>{
+  shader.vertexShader=shader.vertexShader.replace("#include <common>","#include <common>\nvarying vec2 vLawnWorld;").replace("#include <begin_vertex>","#include <begin_vertex>\nvLawnWorld=(modelMatrix*vec4(position,1.0)).xz;");
+  shader.fragmentShader=shader.fragmentShader.replace("#include <common>","#include <common>\nvarying vec2 vLawnWorld;").replace("#include <color_fragment>","#include <color_fragment>\nfloat lawnPatch=sin(vLawnWorld.x*.57+sin(vLawnWorld.y*.29))*cos(vLawnWorld.y*.43)+.4*sin(dot(vLawnWorld,vec2(.21,.33)));\ndiffuseColor.rgb*=mix(vec3(.80,.86,.70),vec3(1.10,1.07,.98),smoothstep(-1.4,1.4,lawnPatch));");
+ };
+ grassMaterial.customProgramCacheKey=()=>"world-lawn-variation-v1";
+ const grass=new THREE.Mesh(new THREE.PlaneGeometry(240,240),grassMaterial);
  grass.rotation.x=-Math.PI/2;grass.position.y=-.04;grass.receiveShadow=true;grass.name="PresentationGrass";scene.add(grass);
  const sky=new THREE.Mesh(new THREE.SphereGeometry(110,24,12),new THREE.ShaderMaterial({
   side:THREE.BackSide,depthWrite:false,toneMapped:false,
