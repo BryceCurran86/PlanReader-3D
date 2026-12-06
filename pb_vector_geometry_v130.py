@@ -437,8 +437,13 @@ def extract_native_page(pdf_page: Any) -> Dict[str, Any]:
     Non-finite native coordinates (A2) are skipped at emission — never
     coerced to zero and never claimed present.
     """
+    return _extract_native_page_and_drawings(pdf_page)[0]
+
+
+def _extract_native_page_and_drawings(pdf_page: Any):
+    """Internal source decode returning the exact parent drawing inventory."""
     segments: List[Dict[str, Any]] = []
-    rects: List[Dict[str, Any]] = []   # ADDITIVE: closed native rectangles
+    rects: List[Dict[str, Any]] = []
     drawings, clip_table = _extract_drawings_and_clip_table(pdf_page)
     for draw_index, drawing in enumerate(drawings):
         width = _num(drawing.get("width"), 0.0) if isinstance(drawing, dict) else 0.0
@@ -587,7 +592,7 @@ def extract_native_page(pdf_page: Any) -> Dict[str, Any]:
         "rects": rects,
         "segment_count": len(segments), "word_count": len(words),
         "rect_count": len(rects),
-    }
+    }, drawings
 
 
 def snap_geometry(segments: Sequence[Dict[str, Any]], tolerance_pt: float = 1.25) -> Dict[str, Any]:

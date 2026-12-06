@@ -36,6 +36,8 @@ or conflicting evidence abstains rather than guessing.
 """
 from __future__ import annotations
 
+from pb_shared_native_vector_inventory import shared_native_drawings
+
 import math
 from dataclasses import dataclass
 from typing import List, Literal, Optional, Sequence, Tuple
@@ -638,7 +640,7 @@ def _collect_axis_lines(
     vert: List[Tuple[float, float, float, float]] = []
     diag: List[Tuple[float, float, float, float]] = []
     try:
-        drawings = page.get_drawings() or []
+        drawings = shared_native_drawings(page)
     except Exception:
         return horiz, vert, diag
     for d in drawings:
@@ -686,7 +688,7 @@ def _collect_wall_like_fills(
     vx0, vy0, vx1, vy1 = viewport
     out: List[Tuple[float, float, float, float]] = []
     try:
-        drawings = page.get_drawings() or []
+        drawings = shared_native_drawings(page)
     except Exception:
         return out
     for d in drawings:
