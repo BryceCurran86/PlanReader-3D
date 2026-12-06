@@ -58,7 +58,7 @@ MAX_REGION_INPUT_PRIMITIVES = 50_000
 SHARED_BOUNDARY_FRACTION = 0.25                 # a face looks onto a cell when this share of it runs along the cell's boundary
 _EPS_PT = 1e-3
 MIN_PASSAGE_HALF_WIDTH_PT = 1.0                 # free space narrower than 2 pt is a sliver inside a wall body, not a passage
-FIXTURE_SEPARATION_FRACTION = 0.35              # a divider thinner than this share of the page's typical wall is a fixture outline
+FIXTURE_SEPARATION_FRACTION = 0.35              # diagnostic: a divider thinner than this share of the page's typical wall
 FIXTURE_MIN_CONTACT_FRACTION = 0.10             # ... and it must run along at least this share of the cell's boundary
 FIXTURE_MAX_INRADIUS_IN_WALLS = 5.0             # a fixture is shallow: its inscribed radius is at most this many typical walls
 FIXTURE_SAMPLE_STEP_PT = 1.0                    # boundary sampling step for the sheet's wall-thickness yardstick
@@ -147,7 +147,9 @@ class StructuralRoomRegionReport:
     suppressed_wall_covered_chord_ids: Tuple[str, ...] = ()  # diagnostic: physical wall overrides false opening
     door_swing_closure_ids: Tuple[str, ...] = ()           # source door swings (hinge -> closed leaf) used as closures
     suppressed_jamb_link_chord_ids: Tuple[str, ...] = ()   # typed gaps that only join the hinge jambs of two other doors
-    fixture_cell_merges: Tuple[Tuple[str, str], ...] = ()  # (fixture cell id, named host region id): cell floor joined to its room
+    fixture_cell_candidates: Tuple[Tuple[str, str], ...] = ()  # DIAGNOSTIC (cell region id, named neighbour id): thin-divider
+                                                               # shallow cell; never removed or merged without a fixture witness
+    fixture_removal_authorized: bool = False                  # no native fixture witness is read here, so never True
     fixture_separation_bound_pt: Optional[float] = None    # FIXTURE_SEPARATION_FRACTION x median typed-gap wall thickness
 
 
@@ -260,7 +262,8 @@ def _fixture_hosts(
     named: Sequence[bool],
     unknown_thickness_zone: Any,
 ) -> Tuple[Dict[int, int], Optional[float]]:
-    """(unnamed cell index -> the one named region it is only a fixture of, separation bound used).
+    """(unnamed cell index -> the one named region it may be a fixture of, separation bound used). DIAGNOSTIC ONLY: the shape
+    test below is not positive fixture evidence and never removes or merges a region.
 
     A vanity, a shower stall, a cistern box or a built-in robe is drawn with outlines far thinner than the walls of the sheet
     (a glass screen, a bench edge): two cells that face each other across such an outline are one floor. The yardstick is the
@@ -459,31 +462,15 @@ def derive_structural_room_regions(
                    if key[0] in ("chord", "swing") or (key[0] == "primitive" and key[1] in single_stroke)]
         zone = unary_union([ln.buffer(2.0 * half, cap_style="square") for ln in unknown]) if unknown else None
         hosts, fixture_bound = _fixture_hosts(grown_polys, named, zone)
-    absorbed: Dict[int, List[int]] = defaultdict(list)
-    for a, b in sorted(hosts.items()):
-        absorbed[b].append(a)
-    merges: List[Tuple[str, str]] = []
+    # Diagnostic only: a thin divider, an unnamed shallow cell and a named neighbour are not positive fixture evidence. Every cell
+    # stays a listed region; removal would need an independently authenticated native fixture witness (term, legend or symbol
+    # ownership) and a structural-face veto, neither of which this shadow has.
+    candidates: List[Tuple[str, str]] = sorted((_cell_id(grown_polys[a]), _cell_id(grown_polys[b])) for a, b in hosts.items())
 
     regions: List[RoomRegion] = []
     for index, (cell, grown) in enumerate(listed):
-        if index in hosts:
-            continue
         poly = grown_polys[index]
         touched = touching(cell)
-        if absorbed.get(index):
-            parts = [poly] + [grown_polys[a] for a in absorbed[index]]
-            union = unary_union(parts)
-            # Fill only the thin divider between the room and each fixture cell: where both lie within the bound of each other.
-            seams = [poly.buffer(fixture_bound, join_style="mitre").intersection(grown_polys[a].buffer(fixture_bound, join_style="mitre"))
-                     for a in absorbed[index]]
-            merged = unary_union([union] + seams)
-            if not isinstance(merged, Polygon):
-                merged = max(list(merged.geoms), key=lambda g: g.area)
-            host_id = _cell_id(poly)
-            for a in absorbed[index]:
-                touched = sorted(set(touched) | set(touching(listed[a][0])))
-                merges.append((_cell_id(grown_polys[a]), host_id))
-            poly = shapely.normalize(merged)
         prim_ids = tuple(sorted(barrier_keys[k][1] for k in touched if barrier_keys[k][0] == "primitive"))
         chord_ids = tuple(sorted(barrier_keys[k][1] for k in touched if barrier_keys[k][0] in ("chord", "swing")))
         tier_counts = (sum(1 for i in prim_ids if tiers[i] == TIER_STRUCTURAL), sum(1 for i in prim_ids if tiers[i] == TIER_PARTITION))
@@ -533,5 +520,5 @@ def derive_structural_room_regions(
         suppressed_wall_covered_chord_ids=suppressed,
         door_swing_closure_ids=tuple(swing_ids),
         suppressed_jamb_link_chord_ids=jamb_links,
-        fixture_cell_merges=tuple(sorted(merges)),
+        fixture_cell_candidates=tuple(candidates),
         fixture_separation_bound_pt=fixture_bound)
