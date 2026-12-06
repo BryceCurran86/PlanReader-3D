@@ -54,6 +54,9 @@ REASON_MULTI_LABEL = "region_with_more_than_one_printed_room_name"
 REASON_LABEL_MISMATCH = "region_name_is_not_the_expected_room"
 REASON_DUPLICATE_IDENTITY = "region_identity_handed_off_twice_with_different_geometry"
 REASON_DEGENERATE = "region_ring_degenerate"
+REASON_PARTIAL_WALL_OWNER = "physical_edge_only_partly_owned_by_authenticated_walls"
+REASON_OWNER_SCOPE_MISSING = "wall_owner_map_without_source_scope"
+REASON_OWNER_SCOPE_MISMATCH = "wall_owner_map_from_another_source_scope"
 
 EDGE_PARALLEL_TOL_DEG = 3.0
 EDGE_OFFSET_TOL_PT = 1.0          # an edge of the grown region lies on its barrier line to well within a closure half-width
@@ -160,6 +163,15 @@ def _region_lines(region: RoomRegion, segments: Sequence[Mapping[str, object]],
     return sorted(set(lines))
 
 
+def _owners_of(wall_owner_of: Mapping[str, object], primitive_id: str) -> set:
+    """The non-blank wall ids owning one primitive; a bare string is one owner, never a sequence of characters."""
+    value = wall_owner_of.get(primitive_id)
+    if value is None:
+        return set()
+    items = (value,) if isinstance(value, str) else value if isinstance(value, (tuple, list, set, frozenset)) else ()
+    return {w.strip() for w in items if isinstance(w, str) and w.strip()}
+
+
 def room_boundary_handoff(
     region: RoomRegion,
     *,
@@ -169,17 +181,24 @@ def room_boundary_handoff(
     binding: SourceBinding,
     requested: SourceBinding,
     wall_owner_of: Mapping[str, Sequence[str]],
+    owner_binding: Optional[SourceBinding] = None,
     expected_room_text: Optional[str] = None,
 ) -> RoomBoundaryHandoff:
     """Type and order one region's boundary for the authenticated consumer. Pure and deterministic.
 
     ``binding`` is the source scope the region was derived under; ``requested`` is the consumer's scope. ``wall_owner_of``
-    maps a source primitive id to the authenticated wall ids that own it (from the consumer's own wall authority)."""
+    maps a source primitive id to the authenticated wall ids that own it (from the consumer's own wall authority), and
+    ``owner_binding`` is the source scope that map was produced under: a map from another document, revision, page or
+    viewport, or one without a scope, owns nothing here. Every primitive on a physical edge must be owned, by one wall."""
     reasons: List[str] = []
     if not binding.complete() or not requested.complete():
         reasons.append(REASON_BINDING_INCOMPLETE)
     elif binding.scope() != requested.scope():
         reasons.append(REASON_BINDING_MISMATCH)
+    if owner_binding is None or not owner_binding.complete():
+        reasons.append(REASON_OWNER_SCOPE_MISSING)
+    elif owner_binding.scope() != requested.scope():
+        reasons.append(REASON_OWNER_SCOPE_MISMATCH)
     texts = tuple(sorted({lab.text for lab in region.labels}))
     if not texts:
         reasons.append(REASON_NO_LABEL)
@@ -245,12 +264,15 @@ def room_boundary_handoff(
     out: List[BoundarySegment] = []
     walls: set = set()
     virtual: set = set()
-    missing = ambiguous = unowned = False
+    missing = ambiguous = unowned = partial = False
     for kind, ids, a, b, length in joined:
         wall: Optional[str] = None
         if kind == KIND_PHYSICAL:
-            owners = sorted({str(w) for i in ids for w in (wall_owner_of.get(i) or ()) if str(w).strip()})   # type: ignore[union-attr]
-            if not owners:
+            per_id = [_owners_of(wall_owner_of, i) for i in ids]                    # type: ignore[union-attr]
+            owners = sorted(set().union(*per_id)) if per_id else []
+            if owners and not all(per_id):
+                partial = True                                                    # some primitives of the edge unowned
+            if not owners or not all(per_id):
                 missing = True
             elif len(owners) > 1:
                 ambiguous = True
@@ -269,6 +291,8 @@ def room_boundary_handoff(
         reasons.append(REASON_MISSING_WALL_OWNER)
     if ambiguous:
         reasons.append(REASON_AMBIGUOUS_WALL_OWNER)
+    if partial:
+        reasons.append(REASON_PARTIAL_WALL_OWNER)
 
     handoff_id = stable_contract_id("structural_room_boundary_handoff", {
         "region": region.region_id, "scope": list(binding.scope()),

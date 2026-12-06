@@ -41,7 +41,8 @@ def _left(report):
 
 
 def _handoff(region, segments, gaps, **kw):
-    args = dict(segments=segments, gaps=gaps, binding=BIND, requested=BIND, wall_owner_of=_owners(segments))
+    args = dict(segments=segments, gaps=gaps, binding=BIND, requested=BIND, wall_owner_of=_owners(segments),
+                owner_binding=BIND)
     args.update(kw)
     return room_boundary_handoff(region, **args)
 
@@ -110,11 +111,11 @@ def test_one_region_identity_with_two_geometries_abstains_in_every_copy():
     left = _left(report)
     shifted = replace(left, polygon=tuple((x + 0.5, y) for x, y in left.polygon))
     out = room_boundary_handoffs([left, shifted], segments=segments, gaps=gaps, binding=BIND, requested=BIND,
-                                 wall_owner_of=_owners(segments))
+                                 wall_owner_of=_owners(segments), owner_binding=BIND)
     assert len(out) == 2 and all(h.status == STATUS_ABSTAINED for h in out)
     assert all(handoff_mod.REASON_DUPLICATE_IDENTITY in h.reason_codes for h in out)
     again = room_boundary_handoffs([left, left], segments=segments, gaps=gaps, binding=BIND, requested=BIND,
-                                   wall_owner_of=_owners(segments))
+                                   wall_owner_of=_owners(segments), owner_binding=BIND)
     assert len(again) == 1 and again[0].status == STATUS_READY
 
 
@@ -124,7 +125,7 @@ def test_an_open_plan_region_with_two_names_is_not_handed_off_as_one_room():
     labels = [_label("l1", "LIVING", 150, 195, 190, 205), _label("l2", "DINING", 300, 195, 340, 205)]
     report = derive_structural_room_regions(segments, ink, part, labels=labels)
     h = room_boundary_handoff(report.regions[0], segments=segments, binding=BIND, requested=BIND,
-                              wall_owner_of=_owners(segments))
+                              wall_owner_of=_owners(segments), owner_binding=BIND)
     assert h.status == STATUS_ABSTAINED and h.reason_codes == (handoff_mod.REASON_MULTI_LABEL,)
 
 
@@ -147,3 +148,59 @@ def test_the_handoff_does_not_depend_on_input_order():
     a = _handoff(left, segments, gaps)
     b = _handoff(left, list(reversed(segments)), tuple(reversed(gaps)))
     assert a == b
+
+
+def test_an_owner_map_without_a_source_scope_owns_nothing():
+    segments, gaps, report = _scene()
+    h = _handoff(_left(report), segments, gaps, owner_binding=None)
+    assert h.status == STATUS_ABSTAINED and h.reason_codes == (handoff_mod.REASON_OWNER_SCOPE_MISSING,)
+    h = _handoff(_left(report), segments, gaps, owner_binding=replace(BIND, revision_id=""))
+    assert h.status == STATUS_ABSTAINED and h.reason_codes == (handoff_mod.REASON_OWNER_SCOPE_MISSING,)
+
+
+@pytest.mark.parametrize("field,value", [("revision_id", "rev-B"), ("viewport_id", "viewport-detail-3"),
+                                         ("page_id", "page-8"), ("document_id", "doc-2")])
+def test_an_owner_map_from_another_revision_or_viewport_abstains(field, value):
+    segments, gaps, report = _scene()
+    h = _handoff(_left(report), segments, gaps, owner_binding=replace(BIND, **{field: value}))
+    assert h.status == STATUS_ABSTAINED and h.reason_codes == (handoff_mod.REASON_OWNER_SCOPE_MISMATCH,)
+    assert h.topology_only and not h.room_authority_granted and not h.measurement_authorized
+
+
+def test_an_edge_only_partly_owned_abstains():
+    # A second primitive drafted exactly over the left wall's strokes: the edge is explained by both, so one owned
+    # primitive does not make the whole edge owned.
+    base = shell() + partition(door=(160.0, 184.0), width=0.37, stroke=GREY)
+    overdraw = [{**s, "id": "overdraw." + s["id"].split(".")[1]} for s in base if s["id"].startswith("left.")]
+    segments = base + overdraw
+    ink, part, _ = build(segments, with_partition_report=True)
+    report = derive_structural_room_regions(segments, ink, part, labels=LABELS)
+    gaps = tuple(ink.opening_gaps) + tuple(part.opening_gaps)
+    left = _left(report)
+    assert any(i.startswith("overdraw.") for i in left.boundary_primitive_ids)
+    owners = {k: v for k, v in _owners(segments).items() if not k.startswith("overdraw.")}
+    h = _handoff(left, segments, gaps, wall_owner_of=owners)
+    assert h.status == STATUS_ABSTAINED
+    assert set(h.reason_codes) == {handoff_mod.REASON_PARTIAL_WALL_OWNER, handoff_mod.REASON_MISSING_WALL_OWNER}
+    assert "W:left" not in h.bounding_wall_ids
+    owned = {**owners, **{s["id"]: ("W:left",) for s in overdraw}}
+    again = _handoff(left, segments, gaps, wall_owner_of=owned)
+    assert again.status == STATUS_READY and "W:left" in again.bounding_wall_ids
+
+
+def test_a_bare_string_owner_is_one_wall_not_its_characters():
+    segments, gaps, report = _scene()
+    owners = {k: v[0] for k, v in _owners(segments).items()}
+    h = _handoff(_left(report), segments, gaps, wall_owner_of=owners)
+    assert h.status == STATUS_READY and set(h.bounding_wall_ids) >= {"W:left", "W:top"}
+    malformed = {k: (None, 7, " ") for k in owners}
+    h = _handoff(_left(report), segments, gaps, wall_owner_of=malformed)
+    assert h.status == STATUS_ABSTAINED and handoff_mod.REASON_MISSING_WALL_OWNER in h.reason_codes
+
+
+def test_a_wall_missing_from_the_source_leaves_an_unowned_edge():
+    segments, gaps, report = _scene()
+    kept = [s for s in segments if not s["id"].startswith("top.")]
+    h = _handoff(_left(report), kept, gaps)
+    assert h.status == STATUS_ABSTAINED and handoff_mod.REASON_UNOWNED_EDGE in h.reason_codes
+    assert "W:top" not in h.bounding_wall_ids
