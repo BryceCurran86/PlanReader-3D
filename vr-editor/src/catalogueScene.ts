@@ -204,7 +204,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
   function updatePreviewLights(enabled:boolean,eye:THREE.Vector3){
     const fixtures=enabled?previewFixtures.filter(f=>visibleInScene(f.node)).map(f=>{f.node.getWorldPosition(previewPoint);return {...f,position:previewPoint.toArray()};}):[];
     const nearest=nearestPreviewLights(fixtures,eye.toArray());
-    previewPool.forEach((light,i)=>{const f=nearest[i];if(!f){light.intensity=0;return;}const beam=previewBeam(f.shape);f.node.getWorldQuaternion(previewRotation);previewDirection.set(0,0,1).applyQuaternion(previewRotation).normalize();light.position.set(...f.position).addScaledVector(previewDirection,.065);light.target.position.copy(light.position).add(previewDirection);light.target.updateMatrixWorld(true);light.intensity=beam.candela;light.angle=beam.angle;light.penumbra=beam.penumbra;light.distance=beam.range;});
+    previewPool.forEach((light,i)=>{const f=nearest[i];if(!f){light.intensity=0;return;}const beam=previewBeam(f.shape);f.node.getWorldQuaternion(previewRotation);previewDirection.set(0,0,1).applyQuaternion(previewRotation).normalize();light.position.set(...f.position).addScaledVector(previewDirection,.065);light.target.position.copy(light.position).add(previewDirection);light.target.updateMatrixWorld(true);light.color.setHex(beam.color);light.intensity=beam.candela;light.angle=beam.angle;light.penumbra=beam.penumbra;light.distance=beam.range;});
   }
   function previewSwitchDistance(ray:THREE.Raycaster){
     const hit=ray.intersectObjects(previewSwitches.filter(visibleInScene),true)[0];return hit?.distance??Infinity;
