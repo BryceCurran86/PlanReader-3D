@@ -403,3 +403,140 @@ def test_a_wall_as_thick_as_the_pairing_bound_is_still_one_barrier_not_a_slit_re
     scene += strip("left", 100, 100 + thick, 100 + thick, 300 - thick) + strip("right", 400 - thick, 100 + thick, 400, 300 - thick)
     _, _, report = build(scene)
     assert len(report.regions) == 1 and report.discarded_fragment_count == 0
+
+
+# ---------------------------------------------------------------- fixture cells (stall, cistern, bench) join their room
+GLASS = 0.4
+
+
+def _stall(thick=GLASS, w=24.0, h=60.0, prefix="stall"):
+    """A shower-stall outline in the shell's top-left corner: two dividers ``thick`` thick, ``w`` x ``h`` inside."""
+    x0, y0 = 100.0 + T, 100.0 + T
+    return (strip(f"{prefix}h", x0, y0 + h, x0 + w + thick, y0 + h + thick)
+            + strip(f"{prefix}v", x0 + w, y0, x0 + w + thick, y0 + h + thick)), [
+        f"{prefix}{k}.{e}" for k in "hv" for e in "abcd"]
+
+
+def _fixture_build(stall_kw=None, labels=None):
+    segments = shell() + partition()
+    stall, ids = _stall(**(stall_kw or {}))
+    segments += stall
+    ink = classify_structural_wall_ink(segments, page_width=PAGE[0], page_height=PAGE[1])
+    ink = augmented(ink, ids)
+    if labels is None:
+        labels = [_label("l1", "BATH", 180, 245, 220, 255), _label("l2", "BED", 300, 195, 340, 205)]
+    return derive_structural_room_regions(segments, ink, None, labels=labels)
+
+
+def test_a_shallow_cell_behind_glass_thin_dividers_is_only_a_diagnostic_candidate_never_removed():
+    report = _fixture_build()
+    assert len(report.regions) == 3                                   # the cell stays a listed region
+    assert len(report.fixture_cell_candidates) == 1 and report.fixture_removal_authorized is False
+    assert approx(report.fixture_separation_bound_pt, rooms.FIXTURE_SEPARATION_FRACTION * T, 0.05)
+    cell_id, host_id = report.fixture_cell_candidates[0]
+    ids = {r.region_id for r in report.regions}
+    assert cell_id in ids and host_id in ids and cell_id != host_id
+    bath = next(r for r in report.regions if r.labels and r.labels[0].text == "BATH")
+    assert bath.region_id == host_id and bath.area_pt2 < (INNER_W - T) / 2 * INNER_H - 1000.0   # the bath is not enlarged
+
+
+def _regions_without_fixture_logic(report):
+    return sorted((r.region_id, r.area_pt2) for r in report.regions)
+
+
+@pytest.mark.parametrize("cell_label,stall_kw", [
+    ("CUPBD", {"w": 24.0, "h": 40.0}),          # a real shallow cupboard, named
+    ("PANTRY", {"w": 24.0, "h": 60.0}),         # a pantry behind a thin partition, named
+    ("WC", {"w": 24.0, "h": 60.0}),             # a small WC, named
+    (None, {"w": 24.0, "h": 60.0}),             # an unlabelled recess: a candidate at most, never removed
+    (None, {"thick": T}),                       # a legitimate partition of the sheet's own wall thickness
+])
+def test_no_cell_is_ever_removed_or_merged_by_the_shape_test(cell_label, stall_kw):
+    labels = [_label("l1", "BATH", 180, 245, 220, 255), _label("l2", "BED", 300, 195, 340, 205)]
+    if cell_label:
+        labels.append(_label("l3", cell_label, 108, 118, 120, 126))
+    report = _fixture_build(stall_kw=stall_kw, labels=labels)
+    assert len(report.regions) == 3 and report.fixture_removal_authorized is False
+    if cell_label:
+        assert report.fixture_cell_candidates == ()                     # a named cell is never even a candidate
+
+
+def test_a_second_drafting_style_rotated_and_scaled_lists_the_same_regions_and_candidates():
+    base = _fixture_build()
+    segments = shell() + partition()
+    stall, ids = _stall()
+    segments += stall
+    scale = 1.7
+
+    def turn(s):                                                      # quarter turn about the origin, then scale
+        out = dict(s)
+        out["x1"], out["y1"] = -s["y1"] * scale + 900.0, s["x1"] * scale
+        out["x2"], out["y2"] = -s["y2"] * scale + 900.0, s["x2"] * scale
+        out["width"] = s["width"] * scale
+        return out
+
+    turned = [turn(s) for s in segments]
+    ink = augmented(classify_structural_wall_ink(turned, page_width=1200.0, page_height=900.0), ids)
+
+    def tl(lab):
+        (x0, y0, x1, y1) = lab.bbox
+        xs, ys = (-y0 * scale + 900.0, -y1 * scale + 900.0), (x0 * scale, x1 * scale)
+        return replace(lab, bbox=(min(xs), min(ys), max(xs), max(ys)))
+
+    labels = [tl(_label("l1", "BATH", 180, 245, 220, 255)), tl(_label("l2", "BED", 300, 195, 340, 205))]
+    report = derive_structural_room_regions(turned, ink, None, labels=labels)
+    assert len(report.regions) == len(base.regions) == 3
+    assert len(report.fixture_cell_candidates) == len(base.fixture_cell_candidates) == 1
+    assert sorted(round(r.area_pt2 / scale ** 2) for r in report.regions) == sorted(round(r.area_pt2) for r in base.regions)
+
+
+def test_without_printed_room_names_no_cell_is_merged():
+    report = _fixture_build(labels=[])
+    assert len(report.regions) == 3 and report.fixture_cell_candidates == () and report.fixture_separation_bound_pt is None
+
+
+def test_a_cell_with_its_own_printed_name_is_a_room_not_a_fixture():
+    labels = [_label("l1", "BATH", 180, 245, 220, 255), _label("l2", "BED", 300, 195, 340, 205),
+              _label("l3", "SHOWER", 108, 128, 120, 136)]
+    report = _fixture_build(labels=labels)
+    assert len(report.regions) == 3 and report.fixture_cell_candidates == ()
+
+
+def test_a_cell_behind_a_wall_as_thick_as_the_sheets_walls_is_not_a_fixture():
+    report = _fixture_build(stall_kw={"thick": T})
+    assert len(report.regions) == 3 and report.fixture_cell_candidates == ()
+
+
+def test_a_deep_cell_behind_a_thin_line_is_a_space_not_a_fixture():
+    report = _fixture_build(stall_kw={"w": 60.0, "h": 150.0})          # a corridor-deep cell: inradius far beyond five walls
+    assert len(report.regions) == 3 and report.fixture_cell_candidates == ()
+
+
+def test_fixture_merging_does_not_depend_on_input_order():
+    segments = shell() + partition()
+    stall, ids = _stall()
+    segments += stall
+    labels = [_label("l1", "BATH", 180, 245, 220, 255), _label("l2", "BED", 300, 195, 340, 205)]
+    results = []
+    for seed in (1, 2, 3):
+        shuffled = list(segments)
+        random.Random(seed).shuffle(shuffled)
+        ink = augmented(classify_structural_wall_ink(shuffled, page_width=PAGE[0], page_height=PAGE[1]), ids)
+        report = derive_structural_room_regions(shuffled, ink, None, labels=list(reversed(labels)))
+        results.append(([r.region_id for r in report.regions], report.fixture_cell_candidates))
+    assert results[0] == results[1] == results[2]
+
+
+def test_a_closet_whose_only_thin_contact_is_its_doorway_is_not_a_fixture():
+    x0, y0, w, h = 100.0 + T, 100.0 + T, 24.0, 60.0
+    lo, hi = y0 + 15.0, y0 + 45.0                                       # a 30 pt doorway in the closet's side wall
+    closet = (strip("cl_h", x0, y0 + h, x0 + w + T, y0 + h + T)
+              + strip("cl_v1", x0 + w, y0, x0 + w + T, lo) + strip("cl_v2", x0 + w, hi, x0 + w + T, y0 + h + T))
+    ids = [f"{p}.{e}" for p in ("cl_h", "cl_v1", "cl_v2") for e in "abcd"]
+    segments = shell() + partition() + closet
+    ink = augmented(classify_structural_wall_ink(segments, page_width=PAGE[0], page_height=PAGE[1]), ids)
+    door = OpeningGapCandidate((x0 + w, lo), (x0 + w, hi), hi - lo, T, "cl_v1.b", "cl_v2.b")
+    ink = replace(ink, opening_gaps=ink.opening_gaps + (door,))
+    labels = [_label("l1", "BED 1", 180, 245, 220, 255), _label("l2", "BED 2", 300, 195, 340, 205)]
+    report = derive_structural_room_regions(segments, ink, None, labels=labels)
+    assert len(report.regions) == 3 and report.fixture_cell_candidates == ()

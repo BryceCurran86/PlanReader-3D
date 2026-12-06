@@ -42,11 +42,13 @@ LEAF_OFFSET_REL = 0.08                  # leaf lines lie within 8 % of the radiu
 LEAF_MIN_COVER_REL = 0.7                # and cover at least 70 % of it
 LEAF_OVERRUN_REL = 0.12
 MAX_ARC_PIECES = 200_000
+MAX_INPUT_PRIMITIVES = 2_000_000        # drawing items + native segments read in one call; above it the whole call abstains
 LEAF_HEAVIER_WIDTH_RATIO = 1.5          # when both ends carry a radial line, the leaf is the clearly heavier one
 LEAF_DARKER_STEP = 0.25
 
 REASON_NO_LEAF = "door_swing_without_drawn_leaf"
 REASON_LEAF_BOTH_ENDS = "door_swing_leaf_on_both_ends"
+REASON_INPUT_TOO_LARGE = "door_swing_input_exceeds_primitive_budget"
 
 
 @dataclass(frozen=True)
@@ -74,6 +76,8 @@ class DoorSwingClosureReport:
     closures: tuple[DoorSwingClosure, ...]
     abstentions: tuple[DoorSwingAbstention, ...]
     arc_piece_count: int
+    reason_codes: tuple[str, ...] = ()
+    conflicting_primitive_ids: tuple[str, ...] = ()   # one id carried by segments with different geometry or paint: never a leaf
     schema_version: str = DOOR_SWING_CLOSURE_SCHEMA_VERSION
     topology_only: bool = True
     opening_authority_granted: bool = False
@@ -92,17 +96,34 @@ def _xy(point: Any) -> tuple[float, float] | None:
     return x, y
 
 
+def _channels(value: Any) -> tuple[float, ...] | None:
+    """Colour channels as finite floats in [0, 1]; None for anything malformed (text, NaN, out of range, empty)."""
+    if isinstance(value, (str, bytes)):
+        return None
+    try:
+        raw = list(value) if not isinstance(value, (int, float)) else [value]
+    except TypeError:
+        return None
+    out = []
+    for channel in raw:
+        if isinstance(channel, bool):
+            return None
+        try:
+            number = float(channel)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+            return None
+        out.append(number)
+    return tuple(out) if out else None
+
+
 def _dark(color: Any) -> bool:
+    """Unknown colour (None) counts as dark; a malformed colour is never dark."""
     if color is None:
         return True
-    try:
-        values = [float(c) for c in color]
-    except TypeError:
-        try:
-            values = [float(color)]
-        except (TypeError, ValueError):
-            return True
-    return bool(values) and max(values) <= MAX_DARK_CHANNEL
+    values = _channels(color)
+    return values is not None and max(values) <= MAX_DARK_CHANNEL
 
 
 def _bezier(p: Sequence[tuple[float, float]], t: float) -> tuple[float, float]:
@@ -163,7 +184,7 @@ def _arcs_from_drawings(drawings: Sequence[Any]) -> tuple[list[tuple[int, tuple[
                 continue
             pieces_seen += 1
             if pieces_seen > MAX_ARC_PIECES:
-                break
+                return [], pieces_seen                  # over budget: no partial result (the caller abstains)
             pts = [_xy(q) for q in item[1:5]]
             if any(q is None for q in pts):
                 continue
@@ -275,23 +296,31 @@ def _segmented_arcs(drawings: Sequence[Any]) -> list[tuple[int, tuple[float, flo
 
 
 def _segment_paint(segment: Mapping[str, Any]) -> tuple[float, float] | None:
-    """(darkness, width) of a visibly stroked segment; None for an unpainted edge (a fill-only mask or box edge).
+    """(darkness, width) of a visibly stroked segment; None for an unpainted edge (a fill-only mask or box edge) and for
+    malformed paint (a non-numeric, non-finite or out-of-range colour or width): unreadable paint is never a door leaf.
 
     Segments that carry no paint fields at all (callers that pass bare geometry) count as visible with unknown weight."""
     if "stroke" not in segment and "width" not in segment:
         return (1.0, 0.0)
     stroke = segment.get("stroke")
-    if stroke is None or not _dark(stroke):
+    if stroke is None:
         return None
-    try:
-        values = [float(c) for c in stroke]
-    except TypeError:
-        values = [float(stroke)]
-    try:
-        width = float(segment.get("width") or 0.0)
-    except (TypeError, ValueError):
+    values = _channels(stroke)
+    if values is None or max(values) > MAX_DARK_CHANNEL:
+        return None
+    width_raw = segment.get("width")
+    if width_raw is None:
         width = 0.0
-    return (1.0 - max(values), width if math.isfinite(width) else 0.0)
+    else:
+        if isinstance(width_raw, bool):
+            return None
+        try:
+            width = float(width_raw)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(width) or width < 0.0:
+            return None
+    return (1.0 - max(values), width)
 
 
 def _heavier(a: tuple[float, float], b: tuple[float, float]) -> bool:
@@ -338,17 +367,38 @@ def _leaf_ids(hinge: tuple[float, float], end: tuple[float, float], radius: floa
 def door_swing_closures(drawings: Sequence[Any], segments: Sequence[Mapping[str, Any]]) -> DoorSwingClosureReport:
     """See the module docstring. ``segments`` are the page's native straight segments (``id``, ``x1``..``y2``) in the same
     frame as ``drawings``. Deterministic and independent of input order."""
+    total = len(segments)
+    for row in drawings:
+        items = row.get("items") if isinstance(row, Mapping) else None
+        total += len(items) if isinstance(items, (list, tuple)) else 1
+        if total > MAX_INPUT_PRIMITIVES:
+            break
+    if total > MAX_INPUT_PRIMITIVES:
+        return DoorSwingClosureReport((), (), 0, (REASON_INPUT_TOO_LARGE,))
     arcs, pieces = _arcs_from_drawings(drawings)
+    if pieces > MAX_ARC_PIECES:
+        return DoorSwingClosureReport((), (), pieces, (REASON_INPUT_TOO_LARGE,))
     arcs = arcs + _segmented_arcs(drawings)
-    lines: list[tuple[str, tuple[float, float, float, float]]] = []
-    paint: dict[str, tuple[float, float]] = {}
+    readings: dict[str, set] = {}
     for position, segment in enumerate(segments):
-        pts = _segment_points(segment)
-        weight = _segment_paint(segment) if isinstance(segment, Mapping) else None
-        if pts is None or weight is None:
+        if not isinstance(segment, Mapping):
             continue
+        pts = _segment_points(segment)
+        weight = _segment_paint(segment)
         ident = segment.get("id")
         key = str(ident) if ident not in (None, "") else f"anon:{position}"
+        readings.setdefault(key, set()).add((pts, weight))
+    # One id read twice the same way is one primitive; one id carrying different geometry or paint is a conflict, and neither
+    # reading can be a leaf (choosing one would depend on input order).
+    conflicting = tuple(sorted(k for k, seen in readings.items() if len(seen) > 1))
+    lines: list[tuple[str, tuple[float, float, float, float]]] = []
+    paint: dict[str, tuple[float, float]] = {}
+    for key, seen in readings.items():
+        if len(seen) != 1:
+            continue
+        pts, weight = next(iter(seen))
+        if pts is None or weight is None:
+            continue
         lines.append((key, pts))
         paint[key] = weight
     lines.sort()
@@ -393,8 +443,12 @@ def door_swing_closures(drawings: Sequence[Any], segments: Sequence[Mapping[str,
         closed = (round(closed_end[0], 3), round(closed_end[1], 3))
         opened = (round(open_end[0], 3), round(open_end[1], 3))
         closure_id = stable_contract_id("door_swing_closure", {"hinge": list(hinge), "closed": list(closed)})
-        if closure_id in closures:
-            continue
-        closures[closure_id] = DoorSwingClosure(closure_id, hinge, closed, opened, round(radius, 3), round(sweep, 2), index, leaf)
+        found = DoorSwingClosure(closure_id, hinge, closed, opened, round(radius, 3), round(sweep, 2), index, leaf)
+        held = closures.get(closure_id)
+        # The same swing read twice (a cubic and a segmented copy): keep one by content, never by which came first.
+        if held is None or (found.leaf_primitive_ids, found.radius_pt, found.sweep_deg, found.open_end) < (
+                held.leaf_primitive_ids, held.radius_pt, held.sweep_deg, held.open_end):
+            closures[closure_id] = found
     abstentions.sort(key=lambda a: (a.hinge, a.radius_pt, a.reason))
-    return DoorSwingClosureReport(tuple(closures[k] for k in sorted(closures)), tuple(abstentions), pieces)
+    return DoorSwingClosureReport(tuple(closures[k] for k in sorted(closures)), tuple(abstentions), pieces,
+                                  conflicting_primitive_ids=conflicting)

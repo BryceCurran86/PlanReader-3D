@@ -128,6 +128,8 @@ def run(pdf: Path, page_number: int, png: Path | None, summary_path: Path | None
             "closure_half_width_pt": regions.closure_half_width_pt,
             "listed": len(regions.regions),
             "discarded_fragments": regions.discarded_fragment_count,
+            "fixture_cell_candidates_diagnostic": len(regions.fixture_cell_candidates),
+            "fixture_separation_bound_pt": regions.fixture_separation_bound_pt,
             "unsupported_door_swings": len(regions.unsupported_door_swing_ids),
             "same_aperture_swing_chords": len(regions.same_aperture_swing_chords),
             "ambiguous_aperture_swings": len(regions.ambiguous_aperture_swing_ids),
