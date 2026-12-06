@@ -37,6 +37,8 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
     )
     import fitz
 
+    if not ownership.get("sections"):
+        return ()
     meta = parent.metadata
     revision = meta["revision_id"]
     digest = meta["source_sha256"]
