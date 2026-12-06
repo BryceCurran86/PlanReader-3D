@@ -26,3 +26,10 @@ test("unclassified local ring retains existing closed-ring operation",()=>{
  const walls=boundary.map(x=>({...x,assembly:defaultWallAssembly("internal-timber")}));
  assert.equal(localBuildingShell(walls,[],settings).floorM2,48);
 });
+
+test("bounded preview gaps close without moving original walls or including party wall",()=>{
+ const walls=[w("a",[0,0],[7.95,0]),w("b",[8,.02],[8,6]),boundary[2],boundary[3],{...partition,assembly:{...defaultWallAssembly("blockwork"),sourceRole:"party_wall"}}];
+ const before=JSON.stringify(walls),shell=localBuildingShell(walls,[],settings);
+ assert.ok(shell?.roofM2>48);assert.equal(shell.bearingWalls.length,4);assert.equal(JSON.stringify(walls),before);
+ assert.equal(localBuildingShell([{...walls[0],end:[7.5,0]},...walls.slice(1)],[],settings),null);
+});

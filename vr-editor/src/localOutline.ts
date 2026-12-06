@@ -1,5 +1,5 @@
 /** Editable closed local wall rings only; never infer an authoritative source footprint. */
-import {profileDetails,wallAssembly} from "./wallProfiles.ts";
+import {isExteriorBoundaryWall,wallAssembly} from "./wallProfiles.ts";
 import { MAX_DRAFT_WALLS, MAX_POLYGON_VERTICES } from "./buildPlacement.ts";
 import type { PlanPoint, PlacedWall } from "./buildPlacement.ts";
 export type OutlineEdit =
@@ -132,7 +132,7 @@ export function editLocalOutline(walls:readonly PlacedWall[],edit:OutlineEdit):P
 /** Explicit exterior assemblies define the editable perimeter. Do not infer
  * a boundary through internal partitions or silently substitute an open ring. */
 export function outlineBoundary(walls:readonly PlacedWall[]):PlacedWall[]{
- const exterior=walls.filter(w=>profileDetails(w.assembly).role==="external");
+ const exterior=walls.filter(w=>isExteriorBoundaryWall(w));
  return exterior.length?exterior:[...walls];
 }
 export function editConnectedOutline(walls:readonly PlacedWall[],edit:OutlineEdit):PlacedWall[]|null{
@@ -207,4 +207,22 @@ export function editConnectedOutline(walls:readonly PlacedWall[],edit:OutlineEdi
   if(fresh.hit&&!fresh.ends.some(Boolean))return null;
  }
  return walls.map(w=>updated.get(w.proposalId)!);
+}
+
+/** Preview shell only: mutually nearest unambiguous endpoint pairs within 120 mm.
+ * Do not alter the actual wall geometry, hosted openings or commercial source. */
+export function reconcilePreviewBoundary(walls:readonly PlacedWall[]):PlacedWall[]|null{
+ if(walls.length<3||walls.length>MAX_POLYGON_VERTICES)return null;
+ const ends=walls.flatMap((w,i)=>[{i,k:"start" as const,p:w.start},{i,k:"end" as const,p:w.end}]);
+ const matches=ends.map((a,i)=>ends.map((b,j)=>({j,d:distance(a.p,b.p),other:b.i!==a.i})).filter(b=>b.other&&b.d<=.12+EPS).sort((a,b)=>a.d-b.d));
+ const result=walls.map(w=>({...w}));
+ for(let i=0;i<ends.length;i++){
+  const a=ends[i],m=matches[i];
+  if(!m.length||(m.length>1&&m[1].d-m[0].d<.005))return null;
+  const j=m[0].j,b=ends[j];
+  if(matches[j][0]?.j!==i)return null;
+  const joint:PlanPoint=[(a.p[0]+b.p[0])/2,(a.p[1]+b.p[1])/2];
+  result[a.i][a.k]=joint;
+ }
+ return localOutline(result)?result:null;
 }
