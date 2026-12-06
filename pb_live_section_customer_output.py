@@ -18,7 +18,8 @@ from pb_source_closed_run_export import SourceClosedRunConflictError, combine_so
 from pb_customer_output_verification import verify_sealed_customer_output
 
 
-def project_live_section_customer_output(*,claim,workspace_id,project_id,source=None):
+def project_live_section_customer_output(*,claim,workspace_id,project_id,source=None,
+                                         families=("floor_finish_area", "ceiling_lining")):
     if source is None:
         source=getattr(claim,"section_source_runtime",None)
     if source is None:
@@ -28,9 +29,14 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
     occupied=[]
     occurrences=set()
     diagnostics=[]
+    allowed=set(families)
+    if not allowed <= {"floor_finish_area", "ceiling_lining"}:
+        raise ValueError("unsupported section customer family")
     candidates=(
-        *((f.canonical_floor_id,seal_live_floor_sections,"floor_id") for f in claim.canonical_floors),
-        *((c.canonical_ceiling_id,seal_live_ceiling_sections,"ceiling_id") for c in claim.canonical_ceilings),
+        *((f.canonical_floor_id,seal_live_floor_sections,"floor_id") for f in claim.canonical_floors
+          if "floor_finish_area" in allowed),
+        *((c.canonical_ceiling_id,seal_live_ceiling_sections,"ceiling_id") for c in claim.canonical_ceilings
+          if "ceiling_lining" in allowed),
     )
     for entity_id,export,key in candidates:
         try:
