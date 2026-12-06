@@ -36,18 +36,12 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
         raise SourceClosedRunConflictError("nonunique canonical section parent")
     floor = floors[0]
     rooms = [r for r in claim.canonical_rooms if r.canonical_room_id == floor.room_entity_id]
-    if ownership is None and len(rooms) == 1:
-        from pb_live_section_discovery import discover_native_section_ownership
-        ownership = discover_native_section_ownership(
-            source=source, revision_id=floor.revision_id, snapshot_id=floor.snapshot_id,
-            page_id=floor.page_id, viewport_id=floor.viewport_id,
-            physical_room_id=rooms[0].physical_room_id, parent_ring=floor.polygon_pdf_pts)
-    if (len(rooms) != 1 or ownership is None or not floor.geometry_complete
+    if (len(rooms) != 1 or not floor.geometry_complete
             or not floor.physical_floor_surface_identity_resolved
             or rooms[0].polygon_pdf_pts != floor.polygon_pdf_pts
             or rooms[0].wall_relationships_complete is not True
             or rooms[0].source_room_face_record_id != floor.source_room_face_record_id
-            or ownership.get("physical_room_id") != rooms[0].physical_room_id):
+            or (ownership is not None and ownership.get("physical_room_id") != rooms[0].physical_room_id)):
         raise SourceClosedRunConflictError("section parent physical room not proven")
     from pb_live_canonical_floor_surface import floor_finish_boundary_wall_failure
     walls = {w.canonical_wall_id:w for w in claim.canonical_walls}
@@ -116,6 +110,15 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
         "snapshot_id":floor.snapshot_id,"page_id":floor.page_id,
         "viewport_id":trace.viewport_id,
     }))
+    # Only attempt material discovery after the exact physical, metric and
+    # existing-owner gates. This avoids full PDF material extraction for every
+    # ineligible room and uses the authenticated trace viewport, not an alias.
+    if ownership is None:
+        from pb_live_section_discovery import discover_native_section_ownership
+        ownership = discover_native_section_ownership(
+            source=source, revision_id=floor.revision_id, snapshot_id=floor.snapshot_id,
+            page_id=floor.page_id, viewport_id=trace.viewport_id,
+            physical_room_id=rooms[0].physical_room_id, parent_ring=floor.polygon_pdf_pts)
     return seal_authenticated_section_finishes(
         source=source,parent=parent,parent_trace=trace,
         parent_ring=floor.polygon_pdf_pts,ownership=ownership,
