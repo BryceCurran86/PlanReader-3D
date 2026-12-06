@@ -126,7 +126,8 @@ def test_an_open_plan_region_with_two_names_is_not_handed_off_as_one_room():
     report = derive_structural_room_regions(segments, ink, part, labels=labels)
     h = room_boundary_handoff(report.regions[0], segments=segments, binding=BIND, requested=BIND,
                               wall_owner_of=_owners(segments), owner_binding=BIND)
-    assert h.status == STATUS_ABSTAINED and h.reason_codes == (handoff_mod.REASON_MULTI_LABEL,)
+    assert h.status == handoff_mod.STATUS_OPEN_SECTION and h.reason_codes == (handoff_mod.REASON_MULTI_LABEL,)
+    assert h.room_label_texts == ("DINING", "LIVING") and not h.room_authority_granted
 
 
 def test_an_unnamed_region_abstains():
@@ -204,3 +205,44 @@ def test_a_wall_missing_from_the_source_leaves_an_unowned_edge():
     h = _handoff(_left(report), kept, gaps)
     assert h.status == STATUS_ABSTAINED and handoff_mod.REASON_UNOWNED_EDGE in h.reason_codes
     assert "W:top" not in h.bounding_wall_ids
+
+
+def _open_plan():
+    segments = shell()
+    ink, part, _ = build(segments, with_partition_report=True)
+    labels = [_label("l1", "LIVING", 150, 195, 190, 205), _label("l2", "DINING", 300, 195, 340, 205)]
+    report = derive_structural_room_regions(segments, ink, part, labels=labels)
+    return segments, report.regions[0]
+
+
+def test_an_open_section_is_one_parent_with_every_name_and_no_split():
+    segments, region = _open_plan()
+    h = room_boundary_handoff(region, segments=segments, binding=BIND, requested=BIND,
+                              wall_owner_of=_owners(segments), owner_binding=BIND, expected_room_text="DINING")
+    assert h.status == handoff_mod.STATUS_OPEN_SECTION
+    assert h.room_label_texts == ("DINING", "LIVING")
+    assert h.virtual_edge_ids == ()                                           # no partition or closure invented
+    assert all(s.kind == KIND_PHYSICAL for s in h.segments)
+    assert h.topology_only and not h.room_authority_granted and not h.measurement_authorized
+
+
+def test_an_open_section_without_the_expected_name_abstains():
+    segments, region = _open_plan()
+    h = room_boundary_handoff(region, segments=segments, binding=BIND, requested=BIND,
+                              wall_owner_of=_owners(segments), owner_binding=BIND, expected_room_text="KITCHEN")
+    assert h.status == STATUS_ABSTAINED
+    assert set(h.reason_codes) == {handoff_mod.REASON_MULTI_LABEL, handoff_mod.REASON_LABEL_MISMATCH}
+
+
+@pytest.mark.parametrize("break_it", ["owner_scope", "missing_owner", "binding"])
+def test_an_open_section_with_any_other_gap_abstains(break_it):
+    segments, region = _open_plan()
+    kw = dict(segments=segments, binding=BIND, requested=BIND, wall_owner_of=_owners(segments), owner_binding=BIND)
+    if break_it == "owner_scope":
+        kw["owner_binding"] = replace(BIND, viewport_id="viewport-detail-3")
+    elif break_it == "missing_owner":
+        kw["wall_owner_of"] = {k: v for k, v in _owners(segments).items() if not k.startswith("left")}
+    else:
+        kw["requested"] = replace(BIND, revision_id="rev-B")
+    h = room_boundary_handoff(region, **kw)
+    assert h.status == STATUS_ABSTAINED and handoff_mod.REASON_MULTI_LABEL in h.reason_codes

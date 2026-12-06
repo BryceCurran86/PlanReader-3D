@@ -43,6 +43,10 @@ KIND_UNOWNED = "unowned"
 
 STATUS_READY = "candidate_ready_for_authority"
 STATUS_ABSTAINED = "abstained"
+# One region holding several printed room names with no source partition between them (an open-plan section). Handed to
+# the consumer as a parent group, never as any one room: no name is assigned a face of its own, nothing is split, and
+# whether an opening is a passage or a door is not decided here.
+STATUS_OPEN_SECTION = "open_section_parent_ready_for_authority"
 
 REASON_BINDING_INCOMPLETE = "source_binding_incomplete"
 REASON_BINDING_MISMATCH = "source_binding_does_not_match_requested_scope"
@@ -163,6 +167,15 @@ def _region_lines(region: RoomRegion, segments: Sequence[Mapping[str, object]],
     return sorted(set(lines))
 
 
+def _status(reasons: Sequence[str]) -> str:
+    """Ready as one room only with no reason; an open section only when the one thing short of a room is several names."""
+    if not reasons:
+        return STATUS_READY
+    if set(reasons) == {REASON_MULTI_LABEL}:
+        return STATUS_OPEN_SECTION
+    return STATUS_ABSTAINED
+
+
 def _owners_of(wall_owner_of: Mapping[str, object], primitive_id: str) -> set:
     """The non-blank wall ids owning one primitive; a bare string is one owner, never a sequence of characters."""
     value = wall_owner_of.get(primitive_id)
@@ -202,10 +215,11 @@ def room_boundary_handoff(
     texts = tuple(sorted({lab.text for lab in region.labels}))
     if not texts:
         reasons.append(REASON_NO_LABEL)
-    elif len({lab.label_id for lab in region.labels}) > 1 or region.multi_label:
-        reasons.append(REASON_MULTI_LABEL)
-    elif expected_room_text is not None and expected_room_text not in texts:
-        reasons.append(REASON_LABEL_MISMATCH)
+    else:
+        if len({lab.label_id for lab in region.labels}) > 1 or region.multi_label:
+            reasons.append(REASON_MULTI_LABEL)
+        if expected_room_text is not None and expected_room_text not in texts:
+            reasons.append(REASON_LABEL_MISMATCH)
 
     ring = list(region.polygon)
     if len(ring) >= 2 and ring[0] == ring[-1]:
@@ -300,7 +314,7 @@ def room_boundary_handoff(
     return RoomBoundaryHandoff(
         handoff_id=handoff_id, region_id=region.region_id, binding=binding, room_label_texts=texts,
         segments=tuple(out), bounding_wall_ids=tuple(sorted(walls)), virtual_edge_ids=tuple(sorted(virtual)),
-        area_page_pts2=region.area_pt2, status=STATUS_ABSTAINED if reasons else STATUS_READY,
+        area_page_pts2=region.area_pt2, status=_status(reasons),
         reason_codes=tuple(sorted(set(reasons))))
 
 
