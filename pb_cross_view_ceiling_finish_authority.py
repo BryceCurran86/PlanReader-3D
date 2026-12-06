@@ -739,6 +739,7 @@ class CrossViewCeilingFinishProducer:
         allow_spatial_viewport_label_association: bool = False,
         max_spatial_association_radius_pts: float = 90.0,
         min_spatial_uniqueness_margin_ratio: float = 0.65,
+        material_session=None,
     ) -> CrossViewCeilingFinishResult:
         if type(allow_spatial_viewport_label_association) is not bool:
             raise TypeError(
@@ -830,11 +831,16 @@ class CrossViewCeilingFinishProducer:
             candidate_labels=tuple(unique_rooms),
         )
 
-        material_producer = (
-            SourceMaterialSemanticProducer.from_source_visibility_producer(
+        if material_session is not None:
+            from pb_section_material_session import SectionMaterialSession
+            if type(material_session) is not SectionMaterialSession:
+                raise TypeError("original material session required")
+            material_producer = material_session.producer_for(
+                self._source, revision_id, published.snapshot.snapshot_id)
+        else:
+            material_producer = SourceMaterialSemanticProducer.from_source_visibility_producer(
                 self._source
             )
-        )
         material_authority = material_producer.publish(revision_id)
         occurrence_results: tuple[SourceMaterialOccurrenceScopeResult, ...] = (
             material_producer.published_occurrence_results()
