@@ -682,6 +682,23 @@ def _face_break(
         tolerance = None
     if first_line is None or second_line is None or not _collinear(first_line, second_line, tolerance):
         return None
+    return _face_break_from_proven_collinear_lines(
+        first, second, first_line=first_line, second_line=second_line,
+        tolerance=tolerance,
+    )
+
+
+def _face_break_from_proven_collinear_lines(
+    first: SourceObservationRecord,
+    second: SourceObservationRecord,
+    *,
+    first_line: tuple[float, float, float, float],
+    second_line: tuple[float, float, float, float],
+    tolerance: Optional[float] = None,
+) -> Optional[_FaceBreak]:
+    """Build a break from the exact same ordered, already-proven line pair."""
+    if tolerance is not None and near_axis(first_line, tolerance) and near_axis(second_line, tolerance):
+        tolerance = None
     direction = _canonical_direction(first_line)
     first_values = sorted(
         (_projection((first_line[0], first_line[1]), direction),
@@ -3599,7 +3616,7 @@ class PhysicalOpeningAuthority:
 
         breaks: list[_FaceBreak] = []
         for first_index, second_index in collinear_pairs:
-            found = _face_break(
+            found = _face_break_from_proven_collinear_lines(
                 scoped[first_index],
                 scoped[second_index],
                 first_line=cached_lines[first_index],
