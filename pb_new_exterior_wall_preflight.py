@@ -188,6 +188,29 @@ def _hairline_wall_seams(bars: Sequence[Any]) -> list[Any]:
 DETACHED_SITE_MAX_HULL_FRACTION = 0.01
 
 
+def _band_thickness(shape: Any) -> float:
+    """The short side of a shape's minimum rotated rectangle (orientation free)."""
+    try:
+        rect = shape.minimum_rotated_rectangle
+        coords = list(rect.exterior.coords)
+    except Exception:
+        return 0.0
+    if len(coords) < 4:
+        return 0.0
+    sides = [math.dist(coords[k], coords[k + 1]) for k in range(min(4, len(coords) - 1))]
+    return float(min(sides)) if sides else 0.0
+
+
+def _ring_band_thickness(ring: Any) -> float:
+    """Mean band thickness of a walled loop: twice its area over its total
+    boundary length (outer plus inner rings). Orientation free."""
+    try:
+        length = float(ring.exterior.length) + sum(float(r.length) for r in ring.interiors)
+    except Exception:
+        return 0.0
+    return 2.0 * float(ring.area) / length if length > 0 else 0.0
+
+
 def _detached_minor_site_bars(
     outer: Any,
     outside_bars: Sequence[Any],
@@ -262,9 +285,19 @@ def _detached_minor_site_bars(
     proven: set[int] = set()
     unnamed: list[tuple[Any, list[int]]] = []
     witnessed_zones: list[Any] = []
+    loop_band = _ring_band_thickness(outer)
     for members in groups.values():
         comp = unary_union([grown[i] for i in members])
         if comp.intersects(loop_zone):
+            continue
+        # Near-touch is attachment: a band stopping short of the loop by no more
+        # than one wall band (the loop's own or the component's, measured on
+        # rotated rectangles so the plan's orientation never matters) is a wall
+        # drafted against the building with a seam or tolerance gap, not
+        # detached site ink.
+        raw = unary_union([bars[i].polygon for i in members])
+        near = max(loop_band, min(_band_thickness(bars[i].polygon) for i in members))
+        if float(raw.distance(outer)) <= near:
             continue
         if not all(unlabelled_site_ink(bars[i]) for i in members):
             continue
