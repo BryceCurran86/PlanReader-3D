@@ -14,7 +14,25 @@ from pb_migration_contracts import EvidenceResolutionStatus as Status
 from pb_geometry_takeoff_model import MeasurementAuthorityType
 
 
-def resolve_figured_section_metric_receipt(*, floor, room, quantity):
+def _same_view_record(runtime_results, evidence_id):
+    # Same-view area results are separate from the cross-view weak registry.
+    # Consume only exact sealed records retained by the live collector.
+    from pb_same_view_room_area_authority import (
+        SameViewRoomAreaRecord, SameViewRoomAreaResult, _RECORD_SEAL,
+    )
+    records = [
+        record for result in runtime_results
+        if type(result) is SameViewRoomAreaResult
+        for record in result.records
+        if type(record) is SameViewRoomAreaRecord
+        and record._seal is _RECORD_SEAL
+        and record.area_evidence.evidence_id == evidence_id
+        and record.physical_room_id not in result.unresolved_physical_room_ids
+    ]
+    return records[0] if len(records) == 1 else None
+
+
+def resolve_figured_section_metric_receipt(*, floor, room, quantity, runtime_results=()):
     if (quantity.authority != MeasurementAuthorityType.DOCUMENTED_DIMENSION.value
             or quantity.abstained or quantity.blocking_reasons
             or quantity.quantity_id != floor.metric_area_quantity_id
@@ -28,6 +46,10 @@ def resolve_figured_section_metric_receipt(*, floor, room, quantity):
     matches = []
     for evidence_id in quantity.evidence_ids:
         record = get_authenticated_room_area_record(floor.snapshot_id, evidence_id)
+        same_view = _same_view_record(runtime_results, evidence_id)
+        if record is not None and same_view is not None:
+            return None  # two authorities for one receipt must not compete
+        record = record if record is not None else same_view
         if record is None:
             continue
         atom = record.area_evidence
