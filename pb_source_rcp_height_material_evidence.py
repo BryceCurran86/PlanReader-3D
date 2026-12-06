@@ -80,14 +80,17 @@ def _inside(word: Any, viewport: tuple[float, float, float, float] | None) -> bo
     return a0 >= x0 and b0 >= y0 and a1 <= x1 and b1 <= y1
 
 
-def _paired(words: Sequence[Any], viewport: tuple[float, float, float, float] | None) -> tuple[tuple[Any, Any, int], ...]:
+def _paired(words: Sequence[Any], viewport: tuple[float, float, float, float] | None, *, authenticated_codes: frozenset[str] | None = None) -> tuple[tuple[Any, Any, int], ...]:
     """No raw words accepted: caller must supply text-integrity-trusted receipts.
 
     The helper is deliberately private. Public access always re-resolves
     producer-owned original native observations before invoking it.
     """
     trusted = [w for w in words if w.trusted and _inside(w, viewport)]
-    materials = [w for w in trusted if _RCP_MATERIAL.fullmatch(w.text.strip())]
+    materials = [w for w in trusted if (
+        w.text.strip().upper() in authenticated_codes if authenticated_codes is not None
+        else _RCP_MATERIAL.fullmatch(w.text.strip())
+    )]
     heights = [(w, n) for w in trusted if (n := _height_mm(w.text)) is not None]
     hits: dict[str, list[Any]] = {}
     reverse: dict[str, list[str]] = {}
@@ -153,6 +156,7 @@ def collect_original_rcp_height_material_evidence(
     revision_id: str,
     page_id: str,
     viewport_bbox_pdf_pts: tuple[float, float, float, float] | None = None,
+    require_source_material_codes: bool = False,
 ) -> SourceRcpHeightMaterialResult:
     """Opt-in original-app evidence: NEVER a ceiling-zone or quantity issuer."""
     if (
@@ -192,9 +196,36 @@ def collect_original_rcp_height_material_evidence(
     original_ids = [w.observation_id for w in words]
     if len(set(original_ids)) != len(original_ids):
         return SourceRcpHeightMaterialResult(**empty, reason_codes=(SOURCE_RCP_HEIGHT_TEXT_UNTRUSTED,))
+    authenticated_codes = None
+    if require_source_material_codes:
+        from pb_source_material_semantic_authority import (
+            SourceMaterialSemanticProducer, SourceMaterialDefinitionSelector,
+        )
+        from pb_cross_view_ceiling_finish_authority import _definition_is_ceiling_finish
+        from pb_migration_contracts import EvidenceResolutionStatus
+        producer = SourceMaterialSemanticProducer.from_source_visibility_producer(source)
+        authority = producer.publish(revision_id)
+        codes = set()
+        for result in producer.published_occurrence_results():
+            if result.status is not EvidenceResolutionStatus.CORROBORATED or not result.scope_complete:
+                continue
+            for occurrence in result.records:
+                if occurrence.page_id != page_id or occurrence.snapshot_id != snapshot_id:
+                    continue
+                definition = authority.resolve_definition(SourceMaterialDefinitionSelector(
+                    document_id=revision.document_id, revision_id=revision_id,
+                    source_sha256=revision.source_sha256, snapshot_id=snapshot_id,
+                    code=occurrence.code))
+                if (definition.status is EvidenceResolutionStatus.CORROBORATED
+                        and definition.record is not None
+                        and definition.record.record_id == occurrence.definition_record_id
+                        and definition.record.semantic_finish == occurrence.semantic_finish
+                        and _definition_is_ceiling_finish(definition.record)):
+                    codes.add(occurrence.code.strip().upper())
+        authenticated_codes = frozenset(codes)
     candidate_records = []
     legend_candidate_records = []
-    for height, material, value in _paired(words, viewport_bbox_pdf_pts):
+    for height, material, value in _paired(words, viewport_bbox_pdf_pts, authenticated_codes=authenticated_codes):
         payload = dict(
             document_id=revision.document_id,
             revision_id=revision_id, snapshot_id=snapshot_id,
