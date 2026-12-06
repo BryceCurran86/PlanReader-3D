@@ -20,8 +20,9 @@ from pb_customer_output_verification import verify_sealed_customer_output
 
 def project_live_section_customer_output(*,claim,workspace_id,project_id,source=None,
                                          families=("floor_finish_area", "ceiling_lining")):
+    explicit_source=source is not None
     if source is None:
-        source=getattr(claim,"section_source_runtime",None)
+        source=getattr(claim,"section_source_runtime",None) or getattr(claim,"section_geometry_source_runtime",None)
     if source is None:
         return None,(),(("source","original section source unavailable"),)
     runs=[]
@@ -33,14 +34,33 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
     if not allowed <= {"floor_finish_area", "ceiling_lining"}:
         raise ValueError("unsupported section customer family")
     candidates=(
-        *((f.canonical_floor_id,seal_live_floor_sections,"floor_id") for f in claim.canonical_floors
+        *((f.canonical_floor_id,seal_live_floor_sections,"floor_id",f) for f in claim.canonical_floors
           if "floor_finish_area" in allowed),
-        *((c.canonical_ceiling_id,seal_live_ceiling_sections,"ceiling_id") for c in claim.canonical_ceilings
+        *((c.canonical_ceiling_id,seal_live_ceiling_sections,"ceiling_id",c) for c in claim.canonical_ceilings
           if "ceiling_lining" in allowed),
     )
-    for entity_id,export,key in candidates:
+    for entity_id,export,key,parent in candidates:
+        selected_source=source
+        # A support-page decode may have a different original snapshot. Use
+        # only a producer that independently owns the canonical parent's
+        # original snapshot; never repair the parent with a foreign snapshot.
+        if not explicit_source and hasattr(parent,"snapshot_id"):
+            matching=[]
+            for candidate in (source,getattr(claim,"section_geometry_source_runtime",None)):
+                if candidate is None or any(candidate is prior for prior in matching):
+                    continue
+                published=candidate.published_snapshot_for_revision(parent.revision_id)
+                if (published is not None
+                        and published.snapshot.snapshot_id==parent.snapshot_id
+                        and published.revision.source_sha256==parent.source_sha256
+                        and published.revision.document_id==parent.document_id):
+                    matching.append(candidate)
+            if len(matching)!=1:
+                diagnostics.append((entity_id,"original parent snapshot unavailable or ambiguous"))
+                continue
+            selected_source=matching[0]
         try:
-            quantities,traces,sealed,_=export(source=source,claim=claim,
+            quantities,traces,sealed,_=export(source=selected_source,claim=claim,
                 workspace_id=workspace_id,project_id=project_id,**{key:entity_id})
         except (SourceClosedRunConflictError, ValueError) as exc:
             diagnostics.append((entity_id,str(exc)))
