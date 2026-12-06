@@ -306,3 +306,32 @@ def test_a_typed_gap_across_a_different_aperture_does_not_swallow_the_swing():
     elsewhere = _gap((150.0, 100.0 + T), (190.0, 100.0 + T))                    # a gap in the top wall, perpendicular
     report = _regions_with(walls, [swing], [elsewhere])
     assert report.same_aperture_swing_chords == () and report.door_swing_closure_ids == ("door",)
+
+
+def test_a_leaf_over_two_separate_typed_chords_is_ambiguous_and_keeps_its_own_closure():
+    walls, _, _ = _t_junction_doorway()
+    bottom_face = 300.0 - T
+    mid = (150.0 + bottom_face) / 2.0
+    upper = _gap((250.0, 150.0), (250.0, mid - 4.0))                            # two chords, disjoint along the leaf
+    lower = _gap((250.0, mid + 4.0), (250.0, bottom_face))
+    swing = _swing("door", (250.0, 150.0), (250.0, bottom_face))
+    report = _regions_with(walls, [swing], [upper, lower])
+    assert report.ambiguous_aperture_swing_ids == ("door",) and report.same_aperture_swing_chords == ()
+    assert report.door_swing_closure_ids == ("door",)                         # the real doorway stays closed by its leaf
+    assert len([r for r in report.regions if r.area_pt2 > 1000]) == 2
+    reordered = _regions_with(walls, [swing], [lower, upper])
+    assert reordered == report
+
+
+def test_chords_on_both_faces_of_one_doorway_are_one_aperture():
+    walls, _, _ = _t_junction_doorway()
+    bottom_face = 300.0 - T
+    from pb_structural_room_region_shadow import chord_id
+    near = _gap((251.0, 150.0), (251.0, bottom_face))                          # a gap typed on each face of the stub
+    far = _gap((249.0, 152.0), (249.0, bottom_face - 2.0))
+    swing = _swing("door", (250.0, 150.0), (250.0, bottom_face))
+    report = _regions_with(walls, [swing], [near, far])
+    assert report.ambiguous_aperture_swing_ids == ()
+    assert report.same_aperture_swing_chords == (("door", chord_id(near)),)   # the one overlapping the leaf most
+    assert report.door_swing_closure_ids == ()
+    assert _regions_with(walls, [swing], [far, near]) == report

@@ -130,6 +130,7 @@ def run(pdf: Path, page_number: int, png: Path | None, summary_path: Path | None
             "discarded_fragments": regions.discarded_fragment_count,
             "unsupported_door_swings": len(regions.unsupported_door_swing_ids),
             "same_aperture_swing_chords": len(regions.same_aperture_swing_chords),
+            "ambiguous_aperture_swings": len(regions.ambiguous_aperture_swing_ids),
             "exterior_adjacent_primitives": len(regions.exterior_adjacent_primitive_ids),
             "interior_only_primitives": len(regions.interior_only_primitive_ids),
             "within_wall_body_primitives": len(regions.within_wall_body_primitive_ids),

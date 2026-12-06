@@ -144,6 +144,7 @@ class StructuralRoomRegionReport:
     suppressed_jamb_link_chord_ids: Tuple[str, ...] = ()   # typed gaps that only join the hinge jambs of two other doors
     unsupported_door_swing_ids: Tuple[str, ...] = ()       # swings whose hinge or closed end stands free of wall ink (furniture)
     same_aperture_swing_chords: Tuple[Tuple[str, str], ...] = ()  # (swing id, typed chord id): one doorway, closed once
+    ambiguous_aperture_swing_ids: Tuple[str, ...] = ()     # swings whose leaf spans chords of different apertures: kept as own closure
 
 
 def chord_id(gap: OpeningGapCandidate) -> str:
@@ -250,16 +251,22 @@ SWING_SUPPORT_DISTANCE_PT = MAX_FACE_GAP_PT     # a hinge or closed end farther 
 SAME_APERTURE_MIN_OVERLAP = 0.5
 
 
-def _same_aperture_chord(swing: DoorSwingClosure, chord_lines: Sequence[Tuple[str, LineString]], half: float) -> Optional[str]:
+def _same_aperture_chord(swing: DoorSwingClosure, chord_lines: Sequence[Tuple[str, LineString]],
+                         half: float) -> Tuple[Optional[str], bool]:
     """The typed chord that closes the same aperture as this swing's closed leaf: parallel, on its line within a closure
-    half-width, overlapping at least half of the shorter of the two. Several such chords: the one overlapping most (then id)."""
+    half-width, overlapping at least half of the shorter of the two. Returns (chord id or None, ambiguous).
+
+    Several matching chords are one aperture only when their spans along the leaf overlap one another (a gap typed on each
+    face of one wall): then the one overlapping the leaf most (then id) is the twin. Matching chords that do not overlap one
+    another are different apertures under one leaf: the pairing is ambiguous, no twin is chosen, and the caller keeps the
+    swing's own leaf as the doorway closure."""
     hx, hy = swing.hinge
     cx, cy = swing.closed_end
     length = math.hypot(cx - hx, cy - hy)
     if length <= 0.0:
-        return None
+        return None, False
     ux, uy = (cx - hx) / length, (cy - hy) / length
-    best: Optional[Tuple[float, str]] = None
+    matches: List[Tuple[float, str, float, float]] = []             # (-overlap, id, t0, t1)
     for cid, line in chord_lines:
         (ax, ay), (bx, by) = line.coords[0], line.coords[-1]
         chord_len = math.hypot(bx - ax, by - ay)
@@ -271,9 +278,16 @@ def _same_aperture_chord(swing: DoorSwingClosure, chord_lines: Sequence[Tuple[st
             continue
         t0, t1 = sorted(((ax - hx) * ux + (ay - hy) * uy, (bx - hx) * ux + (by - hy) * uy))
         overlap = min(t1, length) - max(t0, 0.0)
-        if overlap >= SAME_APERTURE_MIN_OVERLAP * min(length, chord_len) and (best is None or (-overlap, cid) < best):
-            best = (-overlap, cid)
-    return None if best is None else best[1]
+        if overlap >= SAME_APERTURE_MIN_OVERLAP * min(length, chord_len):
+            matches.append((-overlap, cid, t0, t1))
+    if not matches:
+        return None, False
+    for i, (_o1, _c1, a0, a1) in enumerate(matches):
+        for _o2, _c2, b0, b1 in matches[i + 1:]:
+            shared = min(a1, b1) - max(a0, b0)
+            if shared < SAME_APERTURE_MIN_OVERLAP * min(a1 - a0, b1 - b0):
+                return None, True
+    return min(matches)[1], False
 
 
 def derive_structural_room_regions(
@@ -340,6 +354,7 @@ def derive_structural_room_regions(
     swing_ids: List[str] = []
     unsupported_swings: List[str] = []
     duplicate_swings: List[Tuple[str, str]] = []
+    ambiguous_swings: List[str] = []
     member_tree = STRtree([LineString([(p[0], p[1]), (p[2], p[3])]) for p in members.values()]) if members else None
     chord_lines = [(cid, LineString([gap.end_a, gap.end_b])) for cid, gap in chords.items()
                    if (gap.end_a[0], gap.end_a[1]) != (gap.end_b[0], gap.end_b[1])]
@@ -355,7 +370,9 @@ def derive_structural_room_regions(
             unsupported_swings.append(swing.closure_id)
             continue
         # One physical aperture, one closure: a typed gap chord along the same leaf line already closes this doorway.
-        twin = _same_aperture_chord(swing, chord_lines, half)
+        twin, ambiguous = _same_aperture_chord(swing, chord_lines, half)
+        if ambiguous:
+            ambiguous_swings.append(swing.closure_id)
         if twin is not None:
             duplicate_swings.append((swing.closure_id, twin))
             continue
@@ -467,4 +484,5 @@ def derive_structural_room_regions(
         door_swing_closure_ids=tuple(swing_ids),
         suppressed_jamb_link_chord_ids=jamb_links,
         unsupported_door_swing_ids=tuple(unsupported_swings),
-        same_aperture_swing_chords=tuple(duplicate_swings))
+        same_aperture_swing_chords=tuple(duplicate_swings),
+        ambiguous_aperture_swing_ids=tuple(ambiguous_swings))
