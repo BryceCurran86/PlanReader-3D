@@ -1306,6 +1306,15 @@ def _collect_live_physical_net_wall_claim(
     correspondence_records = ()
     floor_finishes = None
     ceiling_finishes = None
+    # The ordinary floor and RCP producers consume the same default original
+    # material publication. Share it only when both consumers are eligible.
+    finish_material_session = None
+    if (include_surface_finishes and room_area_bridges and
+            ((same_view_area is not None and same_view_area.records)
+             or (cross_view_area is not None and cross_view_area.records))):
+        from pb_section_material_session import SectionMaterialSession
+        finish_material_session = SectionMaterialSession()
+
 
     support_pids = tuple(
         str(index + 1) for index in room_area_support_selected
@@ -1356,7 +1365,14 @@ def _collect_live_physical_net_wall_claim(
             if "page_ids" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
                 floor_kwargs["page_ids"] = support_pids
         if include_surface_finishes:
-            floor_finishes = CrossViewFloorFinishProducer.from_source(**floor_kwargs).publish()
+            floor_producer = CrossViewFloorFinishProducer.from_source(**floor_kwargs)
+            import inspect
+            floor_finishes = floor_producer.publish(**(
+                {"material_session": finish_material_session}
+                if finish_material_session is not None
+                and "material_session" in inspect.signature(floor_producer.publish).parameters
+                else {}))
+            del floor_producer
             canonical_floors = enrich_live_canonical_floor_finishes(
                 canonical_floors,
                 floor_finishes,
@@ -1377,10 +1393,19 @@ def _collect_live_physical_net_wall_claim(
                         for q in scope.claim.floor_finish_quantity_evidence)
 
     if include_surface_finishes and room_area_bridges:
-        ceiling_finishes = CrossViewCeilingFinishProducer.from_source(
+        ceiling_producer = CrossViewCeilingFinishProducer.from_source(
             source=surface_semantic_source,
             rooms=canonical_rooms,
-        ).publish()
+        )
+        import inspect
+        ceiling_finishes = ceiling_producer.publish(**(
+            {"material_session": finish_material_session}
+            if finish_material_session is not None
+            and "material_session" in inspect.signature(ceiling_producer.publish).parameters
+            else {}))
+        del ceiling_producer
+        if finish_material_session is not None:
+            finish_material_session.clear()
         if ceiling_finishes.records:
             ceiling_quantities = publish_cross_view_ceiling_quantities(
                 rooms=canonical_rooms,
