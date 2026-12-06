@@ -1147,7 +1147,7 @@ class CrossViewFloorFinishProducer:
             _seal=_PRODUCER_SEAL,
         )
 
-    def publish(self) -> CrossViewFloorFinishResult:
+    def publish(self, *, material_session=None) -> CrossViewFloorFinishResult:
         # Same-view documented area is supplemental. Preserve established
         # cross-view authority for a source room when both producers resolve,
         # exactly as the live room-area bridge does.
@@ -1242,15 +1242,22 @@ class CrossViewFloorFinishProducer:
                 ),
             )
 
-        material_producer = (
-            SourceMaterialSemanticProducer.for_physical_plan_view_shadow(
-                self._source, page_ids=self._physical_plan_page_ids
+        if material_session is not None and not self._physical_plan_page_ids:
+            from pb_section_material_session import SectionMaterialSession
+            if type(material_session) is not SectionMaterialSession:
+                raise TypeError("original material session required")
+            material_producer = material_session.producer_for(
+                self._source, revision_id, published.snapshot.snapshot_id)
+        else:
+            material_producer = (
+                SourceMaterialSemanticProducer.for_physical_plan_view_shadow(
+                    self._source, page_ids=self._physical_plan_page_ids
+                )
+                if self._physical_plan_page_ids else
+                SourceMaterialSemanticProducer.from_source_visibility_producer(
+                    self._source
+                )
             )
-            if self._physical_plan_page_ids else
-            SourceMaterialSemanticProducer.from_source_visibility_producer(
-                self._source
-            )
-        )
         material_authority = material_producer.publish(revision_id)
         occurrence_results = material_producer.published_occurrence_results()
         page_occurrences = _PublicationPageOccurrences(occurrence_results)
