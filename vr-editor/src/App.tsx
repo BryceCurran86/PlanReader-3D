@@ -343,6 +343,14 @@ export function App() {
   const levels=useMemo(()=>designLevelIds(sourceLevels,buildState),[sourceLevels,buildState.designStoreys]);
   const buildLevel=level==="all"?(levels.length===1?levels[0]:null):levels.includes(level)?level:null;
   const storeySupport=nextStoreySupport(sourceLevels,buildState,buildLevel);
+  // Undoing a newly added storey must not strand editing on a removed level.
+  useEffect(()=>{
+    if(manifest&&level!=="all"&&!levels.includes(level)){
+      setLevel(levels.length===1?levels[0]:"all");
+      setDraftSelection(null);
+      setDeselectSerial(n=>n+1);
+    }
+  },[manifest,level,levels]);
   function addDesignLevel(copy:boolean){
     if(!manifest||!storeySupport||projection||resizeEnabled){setToolMessage("Choose an available supporting storey and finish any footprint preview.");return;}
     try{

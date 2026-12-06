@@ -45,7 +45,13 @@ class ExternalDoorHeightEstimate:
 
 
 def _positive_height(value: object) -> bool:
-    return type(value) in (int, float) and math.isfinite(value) and value > 0
+    if type(value) not in (int, float):
+        return False
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return False
+    return math.isfinite(number) and number > 0
 
 
 def _blocked(opening_id: str, reason: str) -> ExternalDoorHeightEstimate:

@@ -1,0 +1,82 @@
+from dataclasses import replace
+from types import SimpleNamespace as NS
+import pytest
+import pb_live_section_customer_output as module
+from pb_geometry_takeoff_model import MeasurementAuthorityType
+from pb_source_closed_run_export import SourceClosedRunConflictError
+from test_commercial_section_quantity import parent,binding
+from test_section_source_closed_export import seal
+
+def setup(monkeypatch, *, ceiling=False):
+    p=parent("ceiling_area" if ceiling else "floor_area")
+    p=replace(p,authority=MeasurementAuthorityType.DOCUMENTED_DIMENSION.value,
+              metadata={**p.metadata,"figured_dimension_ids":("dim1","dim2")})
+    b=binding(family="ceiling_lining" if ceiling else "floor_finish_area")
+    result=seal(monkeypatch,(b,),p=p)
+    monkeypatch.setattr(module,"seal_live_ceiling_sections" if ceiling else "seal_live_floor_sections",
+                        lambda **kw:result)
+    claim=NS(section_source_runtime=object(),
+        canonical_floors=() if ceiling else (NS(canonical_floor_id="floor"),),
+        canonical_ceilings=(NS(canonical_ceiling_id="ceiling"),) if ceiling else ())
+    return claim
+
+@pytest.mark.parametrize("ceiling",[False,True])
+def test_actual_customer_verification(monkeypatch,ceiling):
+    claim=setup(monkeypatch,ceiling=ceiling)
+    sealed,rows,diagnostics=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test")
+    assert not diagnostics and len(rows)==len(sealed.quantities)==1
+    row=rows[0]
+    assert row["quantity"]==8
+    assert row["quantity_status"]=="To review"
+    assert row["finish_system"]=="tile"
+    assert row["element"]==("Ceiling lining area (FT1)" if ceiling else "Floor finish area (FT1)")
+
+def test_competing_section_occurrence_rejected(monkeypatch):
+    claim=setup(monkeypatch)
+    claim.canonical_floors+=(NS(canonical_floor_id="another"),)
+    with pytest.raises(SourceClosedRunConflictError,match="competing section"):
+        module.project_live_section_customer_output(claim=claim,workspace_id=1,project_id="test")
+
+def test_no_runtime_source_no_publication():
+    sealed,rows,diagnostics=module.project_live_section_customer_output(
+        claim=NS(),workspace_id=1,project_id="test")
+    assert sealed is None and not rows and diagnostics
+
+def test_family_selection_excludes_ceiling(monkeypatch):
+    claim=setup(monkeypatch,ceiling=True)
+    sealed,rows,diagnostics=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test",families=("floor_finish_area",))
+    assert sealed is None and not rows and not diagnostics
+
+
+def test_select_exact_original_geometry_snapshot(monkeypatch):
+    claim=setup(monkeypatch)
+    parent=claim.canonical_floors[0]
+    parent.snapshot_id="geometry"
+    parent.revision_id="r"
+    parent.source_sha256="a"*64
+    parent.document_id="d"
+    def source(snapshot):
+        return NS(published_snapshot_for_revision=lambda revision:NS(
+            snapshot=NS(snapshot_id=snapshot),
+            revision=NS(source_sha256="a"*64,document_id="d")) if revision=="r" else None)
+    claim.section_source_runtime=source("semantic")
+    claim.section_geometry_source_runtime=source("geometry")
+    original=module.seal_live_floor_sections
+    def exporter(**kw):
+        assert kw["source"] is claim.section_geometry_source_runtime
+        return original(**kw)
+    monkeypatch.setattr(module,"seal_live_floor_sections",exporter)
+    _,rows,diagnostics=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test")
+    assert len(rows)==1 and not diagnostics
+    claim.section_geometry_source_runtime=source("another")
+    run,rows,diagnostics=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test")
+    assert run is None and not rows and diagnostics
+    claim.section_source_runtime=source("geometry")
+    claim.section_geometry_source_runtime=source("geometry")
+    run,rows,diagnostics=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test")
+    assert run is None and not rows and diagnostics

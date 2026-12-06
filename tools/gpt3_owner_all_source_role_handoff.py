@@ -556,6 +556,8 @@ def produce_all_source_roles(
                  "family_group": family_group},
             )
             restored = _restore_role_checkpoint(role_resume_from, role_dir, checkpoint_context, native_input)
+        from time import perf_counter
+        role_started = perf_counter()
         if restored is not None:
             rc, status, usage = 0, "COMPLETED", restored.get("resource_usage", {})
         else:
@@ -586,6 +588,8 @@ def produce_all_source_roles(
             "customer_bijection_verified": False,
             "customer_first_failure": None,
             "resource_usage": safe_usage,
+            "elapsed_seconds": round(perf_counter() - role_started, 6),
+            "resumed": restored is not None,
         }
         if forwarded_controls is not None:
             row["source_controls"] = forwarded_controls

@@ -15,9 +15,10 @@ export function nearestPreviewLights<T extends {id:string;position:readonly [num
 /** Illustrative fixture beam profiles, not certified photometric ratings. */
 export function previewBeam(shape:string){
  switch(shape){
- case "downlight":return {candela:85,angle:Math.PI/4,penumbra:.62,range:6};
- case "sconce":return {candela:45,angle:Math.PI/2.5,penumbra:.8,range:4};
- case "pendant":return {candela:65,angle:Math.PI/2.1,penumbra:.8,range:6};
- default:return {candela:55,angle:Math.PI/2.1,penumbra:.9,range:6};
+ case "downlight":return {candela:120,angle:Math.PI/5,penumbra:.72,range:6,color:0xffefd9};
+ case "sconce":return {candela:55,angle:Math.PI/2.5,penumbra:.88,range:4,color:0xffd7ac};
+ case "pendant":return {candela:90,angle:Math.PI/2.1,penumbra:.85,range:6,color:0xffe2bd};
+ case "batten":return {candela:100,angle:Math.PI/2.2,penumbra:.92,range:6,color:0xfff5e8};
+ default:return {candela:55,angle:Math.PI/2.1,penumbra:.9,range:6,color:0xffe5c4};
  }
 }

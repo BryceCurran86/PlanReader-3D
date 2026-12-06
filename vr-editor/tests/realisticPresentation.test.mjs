@@ -46,3 +46,27 @@ test("garden remains isolated and uses fixed draw-call budget",()=>{
  g.update(null,true);assert.equal(group.visible,false);
  g.dispose();assert.equal(scene.children.length,0);
 });
+
+test("world-space lawn shading remains anchored and adds no geometry or texture samples",async()=>{
+ const {createOutdoorEnvironment}=await import("../src/outdoorEnvironment.ts");
+ const scene=new THREE.Scene(),outdoor=createOutdoorEnvironment(scene);
+ const grass=scene.getObjectByName("PresentationGrass");
+ const shader={vertexShader:"#include <common>\n#include <begin_vertex>",fragmentShader:"#include <common>\n#include <color_fragment>"};
+ grass.material.onBeforeCompile(shader);
+ assert.ok(shader.vertexShader.includes("modelMatrix*vec4(position,1.0)"));
+ assert.ok(shader.fragmentShader.includes("diffuseColor.rgb*=mix"));
+ assert.ok(!shader.fragmentShader.includes("texture2D"));
+ const geometry=grass.geometry,material=grass.material;
+ outdoor.update(true,false,43,12);
+ assert.equal(grass.position.x,40);assert.equal(grass.geometry,geometry);assert.equal(grass.material,material);
+ outdoor.dispose();assert.equal(scene.children.length,0);
+});
+test("stone has distinct mineral veins and coherent shallow relief",()=>{
+ const {albedo,relief}=detailPixels("stone",128);
+ const dark=[],light=[];
+ for(let i=0;i<albedo.length;i+=4){if(albedo[i]<190)dark.push(relief[i]);if(albedo[i]>230)light.push(relief[i]);}
+ assert.ok(dark.length>100&&light.length>100);
+ const mean=a=>a.reduce((s,v)=>s+v,0)/a.length;
+ assert.ok(mean(dark)<mean(light)-4);
+ assert.deepEqual(detailPixels("stone",128).albedo,albedo);
+});

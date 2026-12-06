@@ -20,3 +20,12 @@ test("nearby light pool is deterministic and capped for headset performance",()=
  assert.deepEqual(nearestPreviewLights(fixtures,[100,0,0]),[]);
  assert.deepEqual(nearestPreviewLights(fixtures,[NaN,0,0]),[]);
 });
+test("fixture beam profiles distinguish warm decorative and neutral task lighting without expanding light pool",async()=>{
+ const {previewBeam}=await import("../src/lightingPreview.ts");
+ const profiles=["downlight","pendant","sconce","batten"].map(previewBeam);
+ assert.equal(new Set(profiles.map(p=>p.color)).size,4);
+ assert.ok(profiles[0].angle<profiles[1].angle);
+ assert.ok(profiles[0].candela>profiles[2].candela);
+ assert.ok(profiles.every(p=>p.range<=6&&p.candela<150&&p.penumbra<=1));
+ assert.equal(MAX_PREVIEW_LIGHTS,4);
+});

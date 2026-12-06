@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import nullcontext
 import multiprocessing
 from datetime import datetime, timezone
 import json
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import re
 import zipfile
 import os
@@ -235,11 +235,16 @@ def _project_role_diagnostics(status: dict) -> dict:
     if type(rows) is not list:
         rows = []
     first_failure = None
+    timings = []
     peaks = {"peak_working_set_kb": None, "peak_private_kb": None}
     min_free = None
     for index, row in enumerate(rows, 1):
         if type(row) is not dict:
             continue
+        elapsed = row.get("elapsed_seconds")
+        if type(elapsed) in (int, float) and 0 <= elapsed < float("inf"):
+            timings.append({"role_index": index, "elapsed_seconds": elapsed,
+                            "resumed": row.get("resumed") is True})
         usage = row.get("resource_usage")
         if type(usage) is dict:
             for key in peaks:
@@ -264,6 +269,7 @@ def _project_role_diagnostics(status: dict) -> dict:
                 first_failure["process_exit_code"] = code
     return {
         "reported_role_count": len(rows),
+        "role_timings": timings,
         "first_failed_role": first_failure,
         "role_process_resource_usage": {
             **peaks, "min_system_free_commit_kb": min_free,
@@ -325,7 +331,8 @@ def _checkpoint_context(app_identity: str, identity_map_dir: Path, projects: tup
 def _receipt_digest(path: Path) -> str:
     if not path.is_file() or path.is_symlink():
         raise ValueError("checkpoint evidence missing or symbolic link")
-    return sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
 
 
 def _checkpoint_paths(root: Path, project: str) -> tuple[Path, Path]:
@@ -504,7 +511,8 @@ def run_benchmark(
     with pool as executor:
         # Submit all independent projects to the bounded pool so a free
         # worker can start the next one without waiting for its batch partner.
-        # Only the parent publishes, in the unchanged frozen project order.
+        # Only the parent publishes; report order remains frozen even when
+        # a later project completes before an earlier one.
         jobs = {}
         if executor is not None:
             for project in selected:
@@ -517,7 +525,14 @@ def run_benchmark(
                     output_dir / "production" / project, timeout_min,
                     **worker_options,
                 )
-        for project in selected:
+        if executor is not None:
+            from itertools import chain
+            by_future = {future: name for name, future in jobs.items()}
+            completion_order = chain((name for name in selected if name in resumed),
+                                     (by_future[future] for future in as_completed(by_future)))
+        else:
+            completion_order = iter(selected)
+        for project in completion_order:
             if check_execution is not None:
                 check_execution()
             role_dir = output_dir / "production" / project
@@ -560,8 +575,10 @@ def run_benchmark(
                     raise
                 outcome.update(status="ROLE_REPLAY_FAILED", failure_type=type(exc).__name__)
             outcomes.append(outcome)
+            outcomes.sort(key=lambda row: selected.index(row['project_id']))
             if project not in resumed:
                 fresh_outcomes.append(outcome)
+                fresh_outcomes.sort(key=lambda row: selected.index(row['project_id']))
             print(json.dumps(outcome, sort_keys=True), flush=True)
             status_path = output_dir / "attempt_status.json"
             staged = status_path.with_suffix(".tmp")
@@ -614,12 +631,20 @@ def main(argv: list[str] | None = None) -> int:
                         help="Reuse completed role checkpoints from earlier pinned runs")
     parser.add_argument("--source-role", type=int, help="Run one original document role (one-based); requires --project")
     parser.add_argument("--native-page-cache", type=Path,
-                        help="Private POSIX directory for authenticated raw page extraction checkpoints")
+                        help="Owner-private directory for authenticated raw page extraction checkpoints")
+    parser.add_argument("--ocr-cache", type=Path, help="Private raw OCR cache on Windows or POSIX")
+    parser.add_argument("--ocr-model-manifest", type=Path, help="Independently verified local OCR asset manifest")
+    parser.add_argument("--ocr-model-manifest-sha256", help="Independent SHA-256 pin for OCR model manifest")
     parser.add_argument("--prewarm-native-page", type=int, action="append", default=[],
                         help="Prepare one original page (one-based), repeatable; no scoring")
     parser.add_argument("--prewarm-source-visibility", action="store_true",
                         help="Also prepare exact source visibility classifications for selected original pages")
     args = parser.parse_args(argv)
+    ocr_options = (args.ocr_cache, args.ocr_model_manifest, args.ocr_model_manifest_sha256)
+    if any(value is not None for value in ocr_options) and not all(value is not None for value in ocr_options):
+        parser.error("--ocr-cache, --ocr-model-manifest and --ocr-model-manifest-sha256 must be supplied together")
+    if args.ocr_cache is not None and (args.check_only or args.saved_run_dir is not None):
+        parser.error("OCR checkpoints require fresh extraction mode")
     if args.prewarm_source_visibility and not args.prewarm_native_page:
         parser.error("--prewarm-source-visibility requires --prewarm-native-page")
     if args.prewarm_native_page and (args.project is None or args.source_role is None
@@ -678,10 +703,16 @@ def main(argv: list[str] | None = None) -> int:
         _check_local_inputs(source_dir, identity_map_dir)
         print(f"Local benchmark app {expected_head}", flush=True)
         from pb_owner_native_page_checkpoint import native_page_checkpoint_scope, prewarm_native_pages
+        from pb_private_ocr_checkpoint import ocr_checkpoint_scope
         with native_page_checkpoint_scope(
             args.native_page_cache, expected_head,
             protected_roots=(_REPO, source_dir, identity_map_dir, output_dir,
                              *args.resume_from, *args.role_resume_from),
+        ), ocr_checkpoint_scope(
+            args.ocr_cache, expected_head, model_manifest=args.ocr_model_manifest,
+            manifest_sha256=args.ocr_model_manifest_sha256,
+            protected_roots=(_REPO, source_dir, identity_map_dir, output_dir,
+                             args.native_page_cache, *args.resume_from, *args.role_resume_from),
         ):
             if args.prewarm_native_page:
                 from tools.gpt3_owner_all_source_role_handoff import original_roster

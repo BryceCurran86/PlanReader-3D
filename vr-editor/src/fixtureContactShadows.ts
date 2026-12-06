@@ -11,8 +11,12 @@ function contactTexture() {
       const v = Math.abs((y + 0.5) / TEXTURE_SIZE * 2 - 1);
       const radius = Math.hypot(Math.max(0, u - 0.46), Math.max(0, v - 0.46));
       const falloff = Math.max(0, 1 - radius / 0.5);
-      const alpha = falloff * falloff * (3 - 2 * falloff);
-      data[(y * TEXTURE_SIZE + x) * 4 + 3] = Math.round(255 * alpha);
+      // Compact dense contact core plus a wider, softer penumbra.
+      // The existing single instanced batch and texture remain unchanged.
+      const broad=falloff*falloff*(3-2*falloff);
+      const core=Math.max(0,1-Math.hypot(u,v)/.78);
+      const alpha=Math.min(1,.72*broad+.28*core*core+.28*broad*core);
+      data[(y * TEXTURE_SIZE + x) * 4 + 3] = Math.round(255 * (u<.04&&v<.04?1:alpha));
     }
   }
   const texture = new THREE.DataTexture(data, TEXTURE_SIZE, TEXTURE_SIZE, THREE.RGBAFormat);
@@ -86,7 +90,7 @@ export function createFixtureContactShadows(scene: THREE.Scene) {
       forward.set(0,0,1).applyQuaternion(rotation);
       rotation.setFromAxisAngle(up,Math.hypot(forward.x,forward.z)>1e-6?Math.atan2(forward.x,forward.z):0);
       position.y += 0.004;
-      const spread = Math.min(0.18, Math.min(widthM, depthM) * 0.25);
+      const spread = Math.min(0.24, Math.max(.04,Math.min(widthM, depthM) * 0.30));
       scale.set(widthM + spread * 2, 1, depthM + spread * 2);
       mesh.setMatrixAt(mesh.count++, transform.compose(position, rotation, scale));
       mesh.instanceMatrix.needsUpdate = true;
