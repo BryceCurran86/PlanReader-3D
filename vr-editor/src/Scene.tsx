@@ -2788,7 +2788,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let appliedMovementKey:readonly unknown[]=[];
     let planExtra:WallVisual[]=[];let planExtraBatch:WallVisual[]|undefined;let planExtraSingle:WallVisual|null|undefined;
     let frameStart=0,previousFrame=0,frameCount=0,worstFrame=0,slowWindows=0,fastWindows=0;
-    let adaptiveCap=0,qualityPreference:RenderQuality|null=null;
+    let adaptiveCap=0,qualityPreference:RenderQuality|null=null,wasPresenting=false;
     let sourceAppearanceKey: readonly unknown[] = [];
     let surfaceVisibilityKey: readonly unknown[] = [];
     const desktopGovernor=new DesktopRenderGovernor(),desktopDemand=new DesktopFrameDemand();
@@ -2807,7 +2807,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       stationaryNavigation(now);
       const { mood: activeMood, quality: requestedQuality, detail: activeDetail,
         inspection: activeInspection } = visualSettings.current;
-      if(!presenting||qualityPreference!==requestedQuality){adaptiveCap=presenting?Math.min(1,xrQualityLimit(requestedQuality)):xrQualityLimit(requestedQuality);qualityPreference=requestedQuality;slowWindows=fastWindows=0;frameStart=previousFrame=frameCount=worstFrame=0;}
+      if(!presenting||presenting!==wasPresenting||qualityPreference!==requestedQuality){adaptiveCap=presenting?Math.min(1,xrQualityLimit(requestedQuality)):xrQualityLimit(requestedQuality);qualityPreference=requestedQuality;slowWindows=fastWindows=0;frameStart=previousFrame=frameCount=worstFrame=0;}
+      wasPresenting=presenting;
       // During an active desktop grab, defer resolution/shadow changes until release.
       const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:adaptiveRenderQuality(requestedQuality,presenting?(modelDragActive()?0:adaptiveCap):desktopGovernor.cap);
       // Fallback xr-standard grips when SteamVR omits native squeeze events.
