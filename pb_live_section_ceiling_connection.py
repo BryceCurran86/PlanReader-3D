@@ -93,13 +93,7 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
     ceiling=ceilings[0]
     rooms=[r for r in claim.canonical_rooms if r.canonical_room_id==ceiling.room_entity_id]
     quantities=[q for q in claim.room_area_quantity_evidence if q.quantity_id==ceiling.room_area_quantity_id]
-    if ownership is None and len(rooms)==1:
-        from pb_live_section_discovery import discover_native_section_ownership
-        ownership=discover_native_section_ownership(
-            source=source,revision_id=ceiling.revision_id,snapshot_id=ceiling.snapshot_id,
-            page_id=str(ceiling.source_page),viewport_id=ceiling.viewport_id,
-            physical_room_id=rooms[0].physical_room_id,parent_ring=ceiling.polygon_pdf_pts)
-    if len(rooms)!=1 or len(quantities)!=1 or ownership is None or ownership.get("physical_room_id")!=rooms[0].physical_room_id:
+    if len(rooms)!=1 or len(quantities)!=1 or (ownership is not None and ownership.get("physical_room_id")!=rooms[0].physical_room_id):
         raise SourceClosedRunConflictError("ceiling parent ownership unavailable")
     native_rcp=_rcp_viewports(source,revision_id=ceiling.revision_id).get(
         (str(ceiling.source_page),ceiling.viewport_id))
@@ -124,6 +118,17 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
         current_revision_id=ceiling.revision_id,evidence_ids=parent.evidence_ids,
         canonical_entity_ids=(ceiling_id,),source_bbox=tuple(Polygon(ceiling.polygon_pdf_pts).bounds),
         metadata={"snapshot_id":ceiling.snapshot_id,"family":"ceiling_area"})
+    if any(ceiling_id in q.input_entity_ids or
+           q.metadata.get("canonical_ceiling_id")==ceiling_id or
+           q.metadata.get("parent_surface_id")==ceiling_id
+           for q in claim.ceiling_lining_quantity_evidence):
+        raise SourceClosedRunConflictError("existing canonical ceiling finish owner")
+    if ownership is None:
+        from pb_live_section_discovery import discover_native_section_ownership
+        ownership=discover_native_section_ownership(
+            source=source,revision_id=ceiling.revision_id,snapshot_id=ceiling.snapshot_id,
+            page_id=str(ceiling.source_page),viewport_id=ceiling.viewport_id,
+            physical_room_id=rooms[0].physical_room_id,parent_ring=ceiling.polygon_pdf_pts)
     return seal_authenticated_section_finishes(source=source,parent=parent,parent_trace=trace,
         parent_ring=ceiling.polygon_pdf_pts,ownership=ownership,
         parent_metric_receipt_id=metric,existing_finish_quantities=claim.ceiling_lining_quantity_evidence)
