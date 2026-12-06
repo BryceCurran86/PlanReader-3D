@@ -632,11 +632,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--source-role", type=int, help="Run one original document role (one-based); requires --project")
     parser.add_argument("--native-page-cache", type=Path,
                         help="Owner-private directory for authenticated raw page extraction checkpoints")
+    parser.add_argument("--ocr-cache", type=Path, help="Private raw OCR cache on Windows or POSIX")
+    parser.add_argument("--ocr-model-manifest", type=Path, help="Independently verified local OCR asset manifest")
+    parser.add_argument("--ocr-model-manifest-sha256", help="Independent SHA-256 pin for OCR model manifest")
     parser.add_argument("--prewarm-native-page", type=int, action="append", default=[],
                         help="Prepare one original page (one-based), repeatable; no scoring")
     parser.add_argument("--prewarm-source-visibility", action="store_true",
                         help="Also prepare exact source visibility classifications for selected original pages")
     args = parser.parse_args(argv)
+    ocr_options = (args.ocr_cache, args.ocr_model_manifest, args.ocr_model_manifest_sha256)
+    if any(value is not None for value in ocr_options) and not all(value is not None for value in ocr_options):
+        parser.error("--ocr-cache, --ocr-model-manifest and --ocr-model-manifest-sha256 must be supplied together")
+    if args.ocr_cache is not None and (args.check_only or args.saved_run_dir is not None):
+        parser.error("OCR checkpoints require fresh extraction mode")
     if args.prewarm_source_visibility and not args.prewarm_native_page:
         parser.error("--prewarm-source-visibility requires --prewarm-native-page")
     if args.prewarm_native_page and (args.project is None or args.source_role is None
@@ -695,10 +703,16 @@ def main(argv: list[str] | None = None) -> int:
         _check_local_inputs(source_dir, identity_map_dir)
         print(f"Local benchmark app {expected_head}", flush=True)
         from pb_owner_native_page_checkpoint import native_page_checkpoint_scope, prewarm_native_pages
+        from pb_private_ocr_checkpoint import ocr_checkpoint_scope
         with native_page_checkpoint_scope(
             args.native_page_cache, expected_head,
             protected_roots=(_REPO, source_dir, identity_map_dir, output_dir,
                              *args.resume_from, *args.role_resume_from),
+        ), ocr_checkpoint_scope(
+            args.ocr_cache, expected_head, model_manifest=args.ocr_model_manifest,
+            manifest_sha256=args.ocr_model_manifest_sha256,
+            protected_roots=(_REPO, source_dir, identity_map_dir, output_dir,
+                             args.native_page_cache, *args.resume_from, *args.role_resume_from),
         ):
             if args.prewarm_native_page:
                 from tools.gpt3_owner_all_source_role_handoff import original_roster

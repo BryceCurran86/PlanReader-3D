@@ -1191,6 +1191,31 @@ def _generate_project_handoff_locked(
         ]
         _write_json(output_dir / "production_summary.json", summary)
         raise
+    # Run the same section customer recovery used by the app, but keep its
+    # receipts in a separate review artifact until native-source retention
+    # and identity reconciliation have accepted the new quantity families.
+    if clean_family_group in {"all", "surfaces"}:
+        try:
+            from pb_live_section_customer_output import project_live_section_customer_output
+            section_run, section_rows, section_diagnostics = project_live_section_customer_output(
+                claim=claim, workspace_id=workspace_id, project_id=project_id,
+            )
+            summary["section_recovery_review"] = {
+                "verified_review_rows": len(section_rows),
+                "source_sealed": section_run is not None,
+                "benchmark_score_granted": False,
+                "diagnostics": [list(item) for item in section_diagnostics],
+            }
+            if section_rows:
+                _write_json(output_dir / "section_customer_review_UNPUBLISHED.json", list(section_rows))
+        except Exception as exc:
+            summary["section_recovery_review"] = {
+                "verified_review_rows": 0,
+                "source_sealed": False,
+                "benchmark_score_granted": False,
+                "error_type": type(exc).__name__,
+            }
+
     summary["claim_status"] = getattr(
         getattr(claim, "status", None),
         "value",
