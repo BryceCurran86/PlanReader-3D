@@ -18,7 +18,11 @@ from pb_source_closed_run_export import SourceClosedRunConflictError, combine_so
 from pb_customer_output_verification import verify_sealed_customer_output
 
 
-def project_live_section_customer_output(*,source,claim,workspace_id,project_id):
+def project_live_section_customer_output(*,claim,workspace_id,project_id,source=None):
+    if source is None:
+        source=getattr(claim,"section_source_runtime",None)
+    if source is None:
+        return None,(),(("source","original section source unavailable"),)
     runs=[]
     output=[]
     occupied=[]
