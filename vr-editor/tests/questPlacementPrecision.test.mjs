@@ -64,3 +64,17 @@ test("Quest can pick vertical draft walls and drag by hand motion without floor 
   assert.deepEqual(preview.action.wall.end, [4.3, 0.1]);
   assert.deepEqual(wall.start, [0, 0]); // never mutate original draft/source
 });
+
+test("horizontal grab follows controller translation even when aim rotates",()=>{
+ const edit={...drafts,tool:"move"};
+ const original=towardsWall();
+ const gesture=beginDraftGesture(edit,"ground",original);
+ gesture.fromController=[2,2];
+ gesture.grabPoint=[2,1,0];
+ gesture.grabRayOrigin=original.origin.toArray();
+ gesture.grabRayDirection=original.direction.toArray();
+ const rotated=new Ray(original.origin.clone(),new Vector3(.4,0,-1).normalize());
+ const preview=draftGesturePreview(gesture,STARTING_SIZES,rotated,edit,[2.5,2]);
+ assert.equal(preview?.action?.kind,"adjust");
+ assert.deepEqual(preview.action.wall.start,[.5,0]);
+});

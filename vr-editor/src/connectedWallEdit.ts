@@ -58,19 +58,70 @@ export function connectedWallEdit(walls:readonly PlacedWall[],previous:PlacedWal
   if(same(p,previous.end))return edited.end;
   if(allowT&&interior(previous.start,previous.end,p)){
    const dx=previous.end[0]-previous.start[0],dz=previous.end[1]-previous.start[1];
-   const t=((p[0]-previous.start[0])*dx+(p[1]-previous.start[1])*dz)/(dx*dx+dz*dz);
+   const ex=edited.end[0]-edited.start[0],ez=edited.end[1]-edited.start[1];
+   const parallel=Math.abs(dx*ez-dz*ex)<=EPS*Math.max(1,Math.hypot(dx,dz)*Math.hypot(ex,ez));
+   const t=parallel?Math.max(0,Math.min(1,((p[0]-edited.start[0])*ex+(p[1]-edited.start[1])*ez)/(ex*ex+ez*ez))):((p[0]-previous.start[0])*dx+(p[1]-previous.start[1])*dz)/(dx*dx+dz*dz);
    return [edited.start[0]+t*(edited.end[0]-edited.start[0]),edited.start[1]+t*(edited.end[1]-edited.start[1])];
   }
   return p;
  };
+ // Propagate moved corner coordinates through perpendicular hosts, including
+ // endpoint-to-interior contacts on walls that were not directly grabbed.
+ const mapped=new Map<PlacedWall,PlacedWall>();
+ for(const w of peers){
+  if(w===previous){mapped.set(w,edited);continue;}
+  const start=map(w.start),end=map(w.end);
+  const n=same(start,w.start)&&same(end,w.end)?w:reshape(w,start,end);
+  if(!n)return null;mapped.set(w,n);
+ }
+ if(allowT){
+  const contacts=peers.flatMap(branch=>peers.flatMap(host=>branch===host?[]:
+   (["start","end"] as const).filter(end=>interior(host.start,host.end,branch[end])&&attachment(branch,host)?.branch==="a").map(end=>({branch,host,end}))));
+  for(let pass=0;pass<=peers.length;pass++){
+   let dirty=false;
+   for(const {branch,host,end} of contacts){
+    const b=mapped.get(branch)!,h=mapped.get(host)!;
+    if(on(h.start,h.end,b[end]))continue;
+    // A deliberately dragged branch endpoint moves its host in parallel;
+    // otherwise project the dependent branch onto its changed host.
+    if(branch===previous){
+     // Only a deliberate one-end extension may push the attached host.
+     if(same(previous.start,edited.start)===same(previous.end,edited.end)||distance(edited.start,edited.end)<=distance(previous.start,previous.end)+EPS)return null;
+     const dx=h.end[0]-h.start[0],dz=h.end[1]-h.start[1],l=dx*dx+dz*dz;
+     if(l<EPS)return null;
+     const t=((b[end][0]-h.start[0])*dx+(b[end][1]-h.start[1])*dz)/l;
+     const shift:PlanPoint=[b[end][0]-h.start[0]-t*dx,b[end][1]-h.start[1]-t*dz];
+     if(distance(shift,[0,0])<=EPS)return null;
+     const old=h, start:PlanPoint=[h.start[0]+shift[0],h.start[1]+shift[1]],finish:PlanPoint=[h.end[0]+shift[0],h.end[1]+shift[1]];
+     for(const w of peers){
+      if(w===previous)continue;
+      const q=mapped.get(w)!;
+      const move=(p:PlanPoint):PlanPoint=>same(p,old.start)?start:same(p,old.end)?finish:p;
+      const a=move(q.start),z=move(q.end);
+      if(same(a,q.start)&&same(z,q.end))continue;
+      const n=reshape(w,a,z);if(!n)return null;mapped.set(w,n);
+     }
+    }else{
+     const dx=h.end[0]-h.start[0],dz=h.end[1]-h.start[1],l=dx*dx+dz*dz;
+     if(l<EPS)return null;
+     const t=((b[end][0]-h.start[0])*dx+(b[end][1]-h.start[1])*dz)/l;
+     if(t< -EPS||t>1+EPS)return null;
+     const point:PlanPoint=[h.start[0]+t*dx,h.start[1]+t*dz];
+     const n=reshape(branch,end==="start"?point:b.start,end==="end"?point:b.end);
+     if(!n)return null;mapped.set(branch,n);
+    }
+    dirty=true;
+   }
+   if(!dirty)break;
+   if(pass===peers.length)return null;
+  }
+ }
  const changed=new Set<PlacedWall>();
  const next:PlacedWall[]=[];
  for(const w of walls){
   if(w===previous){changed.add(w);next.push(edited);continue;}
   if(!peers.includes(w)){next.push(w);continue;}
-  const start=map(w.start),end=map(w.end);
-  if(same(start,w.start)&&same(end,w.end)){next.push(w);continue;}
-  const replacement=reshape(w,start,end);
+  const replacement=mapped.get(w)!; if(replacement===w){next.push(w);continue;}
   if(!replacement)return null;
   changed.add(w);next.push(replacement);
  }

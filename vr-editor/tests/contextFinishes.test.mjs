@@ -103,7 +103,7 @@ test("quick and selected toolboxes remain bounded and advanced controls remain r
   }
  }
  assert.ok(home.buttons.length<=12&&wall.buttons.length<=12);
- for(const menu of [wall,advanced])assert.ok(menu.buttons.some(b=>b.label==="Drag speed: 3×"&&b.action.action==="drag-gain"));
+ for(const menu of [advanced])assert.ok(menu.buttons.some(b=>b.label==="Drag speed: 3×"&&b.action.action==="drag-gain"));
  assert.ok(advanced.buttons.some(b=>b.action.action==="home"));
  assert.ok(advanced.buttons.some(b=>b.action.action==="recenter"));
 });

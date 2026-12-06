@@ -25,9 +25,13 @@ _LIMIT = 128 * 1024 * 1024
 
 
 def _private_directory(root: Path) -> Path:
-    if os.name != "posix":
-        raise ValueError("native page checkpoint requires POSIX private directory permissions")
     root = root.absolute()
+    if os.name == "nt":
+        from pb_windows_private_checkpoint import verify_directory
+        verify_directory(root)
+        return root
+    if os.name != "posix":
+        raise ValueError("unsupported native page checkpoint platform")
     if any(p.is_symlink() for p in (root, *root.parents)):
         raise ValueError("symbolic native page checkpoint directory")
     info = root.stat()
@@ -37,11 +41,21 @@ def _private_directory(root: Path) -> Path:
 
 
 def _read(path: Path, limit: int) -> bytes:
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    if os.name == "nt":
+        from pb_windows_private_checkpoint import reject_reparse, verify_handle
+        import msvcrt
+        reject_reparse(path)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
         info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > limit):
+        if os.name == "nt":
+            verify_handle(msvcrt.get_osfhandle(stream.fileno()))
+            reject_reparse(path)
+            private = os.path.samestat(info, path.lstat())
+        else:
+            private = info.st_uid == os.getuid() and not info.st_mode & 0o077
+        if (not private or not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1 or info.st_size > limit):
             raise ValueError("untrusted native page checkpoint file")
         data = stream.read(limit + 1)
     if len(data) > limit:
@@ -52,8 +66,13 @@ def _read(path: Path, limit: int) -> bytes:
 def _publish(path: Path, data: bytes, *, replace_invalid: bool = False) -> None:
     staged = None
     try:
+        _private_directory(path.parent)
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
             staged = Path(stream.name)
+            if os.name == "nt":
+                import msvcrt
+                from pb_windows_private_checkpoint import verify_handle
+                verify_handle(msvcrt.get_osfhandle(stream.fileno()))
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
@@ -64,14 +83,18 @@ def _publish(path: Path, data: bytes, *, replace_invalid: bool = False) -> None:
             os.replace(staged, path)
         else:
             try:
-                os.link(staged, path)
+                if os.name == "nt":
+                    os.rename(staged, path)
+                else:
+                    os.link(staged, path)
             except FileExistsError:
                 pass  # another worker published a create-only receipt first
-        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        if os.name == "posix":
+            fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
     finally:
         if staged is not None:
             staged.unlink(missing_ok=True)
@@ -95,8 +118,11 @@ def native_page_checkpoint_scope(root: Path | None, app_identity: str, *, protec
                 if (destination.resolve().is_relative_to(protected)
                         or protected.is_relative_to(destination.resolve())):
                     raise ValueError("native page checkpoint overlaps protected path")
-            if os.name != "posix":
-                raise ValueError("native page checkpoint requires POSIX private directory permissions")
+            if os.name not in ("posix", "nt"):
+                raise ValueError("unsupported native page checkpoint platform")
+            if os.name == "nt":
+                from pb_windows_private_checkpoint import reject_reparse
+                reject_reparse(destination.parent)
             destination.mkdir(mode=0o700, exist_ok=True)
             destination = _private_directory(destination)
             key_path = destination / ".local-key"

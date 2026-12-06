@@ -67,6 +67,7 @@ from pb_source_wall_endpoint_aperture_review_shadow import (
     OriginalSourceWallEndpointAudit,
     reconcile_original_wall_ink_endpoints_with_hosted_apertures,
 )
+from pb_source_shopfront_glazing_continuity import detect_exterior_shopfront_glazing_bridges
 from pb_source_window_footprint_continuity import (
     WindowFootprintBridge,
     detect_exterior_window_footprint_bridges,
@@ -146,6 +147,57 @@ def _independent_outside_nonwall_audit_complete(
         )
     except (TypeError, ValueError, AttributeError):
         return False
+
+
+# Two native wall bands that the drawing abuts but leaves a sub-millimetre
+# hairline between (a CAD junction seam, not an aperture) are joined for
+# topology only. This is far below any opening and is not the 2.5 pt snap.
+HAIRLINE_SEAM_PT = 0.5
+
+
+def _hairline_wall_seams(bars: Sequence[Any]) -> list[Any]:
+    from shapely.strtree import STRtree
+
+    polys = [bar.polygon for bar in bars]
+    if len(polys) < 2:
+        return []
+    tree = STRtree(polys)
+    seams = []
+    for i, a in enumerate(polys):
+        for j in tree.query(a.buffer(HAIRLINE_SEAM_PT)):
+            j = int(j)
+            if j <= i:
+                continue
+            b = polys[j]
+            d = a.distance(b)
+            if 0.0 < d <= HAIRLINE_SEAM_PT:
+                r = d + CONTACT_PT
+                lens = a.buffer(r, join_style=2).intersection(b.buffer(r, join_style=2))
+                if not lens.is_empty:
+                    seams.append(lens)
+    return seams
+
+
+def _has_room_sized_void(union: Any, bars: Sequence[Any]) -> bool:
+    """True when some enclosed void is wider than a wall band (not a pinhole)."""
+    from shapely.ops import polylabel
+
+    thick = sorted(
+        2.0 * bar.polygon.area / bar.polygon.length
+        for bar in bars
+        if getattr(bar, "polygon", None) is not None and bar.polygon.length > 0
+    )
+    band = thick[len(thick) // 2] if thick else 0.0
+    parts = list(union.geoms) if hasattr(union, "geoms") else [union]
+    for part in parts:
+        for ring in getattr(part, "interiors", ()):
+            hole = Polygon(ring)
+            if not hole.is_valid or hole.is_empty:
+                continue
+            centre = polylabel(hole, tolerance=max(0.05, 0.1 * band))
+            if hole.exterior.distance(centre) > band:
+                return True
+    return False
 
 
 def _unique_enclosing_closed_component(closed: Sequence[Polygon]) -> Polygon | None:
@@ -311,6 +363,11 @@ def attempt_source_native_outer_wall_first(
     window_bridges = detect_exterior_window_footprint_bridges(
         opening_drawings, source_words, page_index=source_page_index, wall_bars=bars,
     ) if source_words else ()
+    # Shopfront/curtain-wall runs have no wall fill beside each pane, so the
+    # punched-window detector cannot host them; add them as window continuity.
+    window_bridges = (*window_bridges, *detect_exterior_shopfront_glazing_bridges(
+        opening_drawings, source_words, page_index=source_page_index, wall_bars=bars,
+    )) if source_words else window_bridges
     garage_bridges = detect_exterior_garage_door_footprint_bridges(
         opening_drawings, source_words, page_index=source_page_index,
     ) if source_words else ()
@@ -494,6 +551,13 @@ def attempt_source_native_outer_wall_first(
         + list(door_host_ink)
         + [Polygon(j.outline_pdf_pts).buffer(CONTACT_PT, join_style=2) for j in joint_paint]
     )
+    # Fallback only: when the painted network has no room-sized void at all
+    # (just pinholes), close sub-millimetre CAD junction seams between bands.
+    # A network that already encloses a room is left exactly as drawn.
+    if not _has_room_sized_void(union, bars):
+        seams = _hairline_wall_seams(bars)
+        if seams:
+            union = unary_union([union, *seams])
     counts["source_wall_endpoint_aperture_review"] = _review(union)
     # No duplicate original-page decode/union. This outside-face walker
     # reuses the source-native wall-and-hosted-opening network computed above.

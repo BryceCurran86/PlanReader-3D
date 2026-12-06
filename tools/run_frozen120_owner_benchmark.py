@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import nullcontext
 import multiprocessing
 from datetime import datetime, timezone
 import json
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import re
 import zipfile
 import os
@@ -235,11 +235,16 @@ def _project_role_diagnostics(status: dict) -> dict:
     if type(rows) is not list:
         rows = []
     first_failure = None
+    timings = []
     peaks = {"peak_working_set_kb": None, "peak_private_kb": None}
     min_free = None
     for index, row in enumerate(rows, 1):
         if type(row) is not dict:
             continue
+        elapsed = row.get("elapsed_seconds")
+        if type(elapsed) in (int, float) and 0 <= elapsed < float("inf"):
+            timings.append({"role_index": index, "elapsed_seconds": elapsed,
+                            "resumed": row.get("resumed") is True})
         usage = row.get("resource_usage")
         if type(usage) is dict:
             for key in peaks:
@@ -264,6 +269,7 @@ def _project_role_diagnostics(status: dict) -> dict:
                 first_failure["process_exit_code"] = code
     return {
         "reported_role_count": len(rows),
+        "role_timings": timings,
         "first_failed_role": first_failure,
         "role_process_resource_usage": {
             **peaks, "min_system_free_commit_kb": min_free,
@@ -325,7 +331,8 @@ def _checkpoint_context(app_identity: str, identity_map_dir: Path, projects: tup
 def _receipt_digest(path: Path) -> str:
     if not path.is_file() or path.is_symlink():
         raise ValueError("checkpoint evidence missing or symbolic link")
-    return sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
 
 
 def _checkpoint_paths(root: Path, project: str) -> tuple[Path, Path]:
@@ -504,7 +511,8 @@ def run_benchmark(
     with pool as executor:
         # Submit all independent projects to the bounded pool so a free
         # worker can start the next one without waiting for its batch partner.
-        # Only the parent publishes, in the unchanged frozen project order.
+        # Only the parent publishes; report order remains frozen even when
+        # a later project completes before an earlier one.
         jobs = {}
         if executor is not None:
             for project in selected:
@@ -517,7 +525,14 @@ def run_benchmark(
                     output_dir / "production" / project, timeout_min,
                     **worker_options,
                 )
-        for project in selected:
+        if executor is not None:
+            from itertools import chain
+            by_future = {future: name for name, future in jobs.items()}
+            completion_order = chain((name for name in selected if name in resumed),
+                                     (by_future[future] for future in as_completed(by_future)))
+        else:
+            completion_order = iter(selected)
+        for project in completion_order:
             if check_execution is not None:
                 check_execution()
             role_dir = output_dir / "production" / project
@@ -560,8 +575,10 @@ def run_benchmark(
                     raise
                 outcome.update(status="ROLE_REPLAY_FAILED", failure_type=type(exc).__name__)
             outcomes.append(outcome)
+            outcomes.sort(key=lambda row: selected.index(row['project_id']))
             if project not in resumed:
                 fresh_outcomes.append(outcome)
+                fresh_outcomes.sort(key=lambda row: selected.index(row['project_id']))
             print(json.dumps(outcome, sort_keys=True), flush=True)
             status_path = output_dir / "attempt_status.json"
             staged = status_path.with_suffix(".tmp")
@@ -614,7 +631,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="Reuse completed role checkpoints from earlier pinned runs")
     parser.add_argument("--source-role", type=int, help="Run one original document role (one-based); requires --project")
     parser.add_argument("--native-page-cache", type=Path,
-                        help="Private POSIX directory for authenticated raw page extraction checkpoints")
+                        help="Owner-private directory for authenticated raw page extraction checkpoints")
     parser.add_argument("--prewarm-native-page", type=int, action="append", default=[],
                         help="Prepare one original page (one-based), repeatable; no scoring")
     parser.add_argument("--prewarm-source-visibility", action="store_true",
