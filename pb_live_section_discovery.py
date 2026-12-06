@@ -33,6 +33,8 @@ def discover_native_section_ownership(*,source,revision_id,snapshot_id,page_id,
     elif (type(material_producer) is not SourceMaterialSemanticProducer
           or material_producer._source is not source):
         raise ValueError("original material producer required")
+    else:
+        material_producer.publish(revision_id)
     rows={}
     for scope in material_producer.published_occurrence_results():
         scoped=[o for o in scope.records

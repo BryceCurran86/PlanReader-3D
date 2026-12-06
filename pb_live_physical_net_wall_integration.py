@@ -186,6 +186,22 @@ class LivePhysicalNetWallClaim:
     section_metric_runtime: tuple[Any, ...] = field(default=(), repr=False, compare=False)
 
 
+def release_live_section_runtime(claim):
+    """Drop optional heavyweight original producers without touching any signed quantities.
+
+    Also tolerate caller test doubles and non-section claims unchanged.
+    """
+    if type(claim) is not LivePhysicalNetWallClaim:
+        return claim
+    if (claim.section_source_runtime is None
+            and claim.section_geometry_source_runtime is None
+            and not claim.section_metric_runtime):
+        return claim
+    from dataclasses import replace
+    return replace(claim, section_source_runtime=None,
+                   section_geometry_source_runtime=None, section_metric_runtime=())
+
+
 def _selected_page_indices(
     page_count: int,
     pages: Optional[Sequence[int]],
@@ -453,6 +469,7 @@ def _collect_live_physical_net_wall_claim(
     room_area_support_pages: Optional[Sequence[int]] = None,
     surface_semantic_pages: Optional[Sequence[int]] = None,
     include_surface_finishes: bool = True,
+    retain_section_runtime: bool = False,
     source_native_finish_text_shadow: bool = False,
     source_glyph_ledger_text_trust: bool = False,
     single_width_uniform_page_door_height_shadow: bool = False,
@@ -489,6 +506,8 @@ def _collect_live_physical_net_wall_claim(
         raise ValueError("cross-sheet registered only must be an explicit boolean")
     if type(single_width_uniform_page_door_height_shadow) is not bool:
         raise ValueError("single width uniform page door height shadow must be an explicit boolean")
+    if type(retain_section_runtime) is not bool:
+        raise ValueError("section runtime retention requires explicit boolean")
     if type(include_surface_finishes) is not bool:
         raise ValueError("include_surface_finishes requires explicit boolean")
     if type(source_native_finish_text_shadow) is not bool:
@@ -1287,6 +1306,15 @@ def _collect_live_physical_net_wall_claim(
     correspondence_records = ()
     floor_finishes = None
     ceiling_finishes = None
+    # The ordinary floor and RCP producers consume the same default original
+    # material publication. Share it only when both consumers are eligible.
+    finish_material_session = None
+    if (include_surface_finishes and room_area_bridges and
+            ((same_view_area is not None and same_view_area.records)
+             or (cross_view_area is not None and cross_view_area.records))):
+        from pb_section_material_session import SectionMaterialSession
+        finish_material_session = SectionMaterialSession()
+
 
     support_pids = tuple(
         str(index + 1) for index in room_area_support_selected
@@ -1337,7 +1365,14 @@ def _collect_live_physical_net_wall_claim(
             if "page_ids" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
                 floor_kwargs["page_ids"] = support_pids
         if include_surface_finishes:
-            floor_finishes = CrossViewFloorFinishProducer.from_source(**floor_kwargs).publish()
+            floor_producer = CrossViewFloorFinishProducer.from_source(**floor_kwargs)
+            import inspect
+            floor_finishes = floor_producer.publish(**(
+                {"material_session": finish_material_session}
+                if finish_material_session is not None
+                and "material_session" in inspect.signature(floor_producer.publish).parameters
+                else {}))
+            del floor_producer
             canonical_floors = enrich_live_canonical_floor_finishes(
                 canonical_floors,
                 floor_finishes,
@@ -1358,10 +1393,19 @@ def _collect_live_physical_net_wall_claim(
                         for q in scope.claim.floor_finish_quantity_evidence)
 
     if include_surface_finishes and room_area_bridges:
-        ceiling_finishes = CrossViewCeilingFinishProducer.from_source(
+        ceiling_producer = CrossViewCeilingFinishProducer.from_source(
             source=surface_semantic_source,
             rooms=canonical_rooms,
-        ).publish()
+        )
+        import inspect
+        ceiling_finishes = ceiling_producer.publish(**(
+            {"material_session": finish_material_session}
+            if finish_material_session is not None
+            and "material_session" in inspect.signature(ceiling_producer.publish).parameters
+            else {}))
+        del ceiling_producer
+        if finish_material_session is not None:
+            finish_material_session.clear()
         if ceiling_finishes.records:
             ceiling_quantities = publish_cross_view_ceiling_quantities(
                 rooms=canonical_rooms,
@@ -1596,9 +1640,9 @@ def _collect_live_physical_net_wall_claim(
             floor_finish_quantity_evidence=tuple(floor_finish_quantity_evidence),
             floor_finish_boundary_owner_conflicts=floor_finish_boundary_owner_conflicts,
             floor_finish_scope_recoveries=floor_finish_scope_recoveries,
-            section_source_runtime=surface_semantic_source,
-            section_geometry_source_runtime=source,
-            section_metric_runtime=tuple(x for x in (same_view_area, cross_view_area) if x is not None),
+            section_source_runtime=surface_semantic_source if retain_section_runtime else None,
+            section_geometry_source_runtime=source if retain_section_runtime else None,
+            section_metric_runtime=(tuple(x for x in (same_view_area, cross_view_area) if x is not None) if retain_section_runtime else ()),
             ceiling_lining_quantity_evidence=tuple(
                 ceiling_lining_quantity_evidence
             ),
@@ -1662,9 +1706,9 @@ def _collect_live_physical_net_wall_claim(
         floor_finish_quantity_evidence=tuple(floor_finish_quantity_evidence),
         floor_finish_boundary_owner_conflicts=floor_finish_boundary_owner_conflicts,
         floor_finish_scope_recoveries=floor_finish_scope_recoveries,
-        section_source_runtime=surface_semantic_source,
-        section_geometry_source_runtime=source,
-        section_metric_runtime=tuple(x for x in (same_view_area, cross_view_area) if x is not None),
+        section_source_runtime=surface_semantic_source if retain_section_runtime else None,
+        section_geometry_source_runtime=source if retain_section_runtime else None,
+        section_metric_runtime=(tuple(x for x in (same_view_area, cross_view_area) if x is not None) if retain_section_runtime else ()),
         ceiling_lining_quantity_evidence=tuple(
             ceiling_lining_quantity_evidence
         ),
@@ -1760,6 +1804,7 @@ def collect_live_physical_net_wall_claim(
     room_area_support_pages: Optional[Sequence[int]] = None,
     surface_semantic_pages: Optional[Sequence[int]] = None,
     include_surface_finishes: bool = True,
+    retain_section_runtime: bool = False,
     recover_additional_opening_areas: bool = False,
     recover_supported_opening_areas: bool = False,
     source_native_finish_text_shadow: bool = False,
@@ -1795,6 +1840,8 @@ def collect_live_physical_net_wall_claim(
         raise ValueError("cross-sheet registered only must be an explicit boolean")
     if type(single_width_uniform_page_door_height_shadow) is not bool:
         raise ValueError("single width uniform page door height shadow must be an explicit boolean")
+    if type(retain_section_runtime) is not bool:
+        raise ValueError("section runtime retention requires explicit boolean")
     if type(include_surface_finishes) is not bool:
         raise ValueError("include_surface_finishes requires explicit boolean")
     if type(source_native_finish_text_shadow) is not bool:
@@ -1868,6 +1915,7 @@ def collect_live_physical_net_wall_claim(
         room_area_support_pages=room_area_support_pages,
         surface_semantic_pages=surface_semantic_pages,
         include_surface_finishes=include_surface_finishes,
+        **({"retain_section_runtime": True} if retain_section_runtime else {}),
         single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
         **({"source_native_finish_text_shadow": True}
            if source_native_finish_text_shadow else {}),

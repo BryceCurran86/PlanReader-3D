@@ -35,7 +35,7 @@ def _require_section_trace_scope(trace, floor, metric_viewport):
 
 
 def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
-                             project_id, ownership=None):
+                             project_id, ownership=None, material_session=None):
     """Connect one exact canonical floor to independently bounded finishes.
 
     Reject source conflicts rather than accept a caller-supplied metric area,
@@ -129,14 +129,23 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
     # Only attempt material discovery after the exact physical, metric and
     # existing-owner gates. This avoids full PDF material extraction for every
     # ineligible room and uses the authenticated trace viewport, not an alias.
+    from pb_section_material_session import SectionMaterialSession
+    if material_session is None:
+        material_session = SectionMaterialSession()
+    if type(material_session) is not SectionMaterialSession:
+        raise TypeError("original section material session required")
+    producer = None
     if ownership is None:
+        producer = material_session.producer_for(source, floor.revision_id, floor.snapshot_id)
         from pb_live_section_discovery import discover_native_section_ownership
         ownership = discover_native_section_ownership(
             source=source, revision_id=floor.revision_id, snapshot_id=floor.snapshot_id,
             page_id=floor.page_id, viewport_id=trace.viewport_id,
-            physical_room_id=rooms[0].physical_room_id, parent_ring=floor.polygon_pdf_pts)
+            physical_room_id=rooms[0].physical_room_id, parent_ring=floor.polygon_pdf_pts,
+            material_producer=producer)
     return seal_authenticated_section_finishes(
         source=source,parent=parent,parent_trace=trace,
         parent_ring=floor.polygon_pdf_pts,ownership=ownership,
         parent_metric_receipt_id=evidence,
-        existing_finish_quantities=claim.floor_finish_quantity_evidence)
+        existing_finish_quantities=claim.floor_finish_quantity_evidence,
+        material_producer=producer)

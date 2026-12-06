@@ -56,6 +56,33 @@ _ALL_GROUP_FAMILY_COUNTS = (
 )
 
 
+
+def _safe_memory_diagnostics(value):
+    """Publish only bounded numeric telemetry; never source text or paths."""
+    if type(value) is not dict:
+        return None
+
+    def number(item):
+        return item if type(item) is int and item >= 0 else None
+
+    def sample(item):
+        if type(item) is not dict:
+            return None
+        return {key: number(item.get(key)) for key in (
+            "elapsed_ms", "working_set_kb", "private_kb", "system_free_commit_kb",
+        )}
+
+    recent = value.get("recent_samples")
+    return {
+        "max_private_mb": number(value.get("max_private_mb")),
+        "min_free_commit_mb": number(value.get("min_free_commit_mb")),
+        "sample_count": number(value.get("sample_count")),
+        "first_sample": sample(value.get("first_sample")),
+        "recent_samples": [sample(item) for item in recent[-32:] if type(item) is dict]
+                          if type(recent) is list else [],
+    }
+
+
 def _sha256(path: Path) -> str:
     h = sha256()
     with path.open("rb") as stream:
@@ -580,6 +607,9 @@ def produce_all_source_roles(
         for key in ("peak_working_set_kb", "peak_private_kb", "min_system_free_commit_kb"):
             value = measured.get(key)
             safe_usage[key] = value if type(value) is int and value >= 0 else None
+        diagnostics = _safe_memory_diagnostics(measured.get("memory_diagnostics"))
+        if diagnostics is not None:
+            safe_usage["memory_diagnostics"] = diagnostics
         row = {
             "role": role["role"], "sha256": role["sha256"],
             "process_status": status, "process_exit_code": rc,
