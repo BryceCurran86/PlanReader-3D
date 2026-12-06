@@ -107,6 +107,7 @@ def build_commercial_section_quantities(*, parent, parent_ring, bindings,
                         finish_occurrence_evidence_id=binding.observation_id,
                         finish_definition_record_id=binding.definition_id,
                         finish_code=binding.finish_code,semantic_finish=binding.semantic_finish)
+        metadata["canonical_floor_id" if family == "floor_finish_area" else "canonical_ceiling_id"] = identity
         evidence = tuple(dict.fromkeys((*parent.evidence_ids,
             *binding.metric.boundary_receipt_ids,binding.observation_id,binding.definition_id)))
         rows.append(QuantityEvidence(
