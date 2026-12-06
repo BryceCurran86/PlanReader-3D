@@ -49,24 +49,32 @@ export function createOutdoorEnvironment(scene:THREE.Scene){
  const bedGeometry=new THREE.BoxGeometry(1,.045,1);
  const pathGeometry=new THREE.BoxGeometry(1,.045,1);
  function populate(b:Bounds|null){
-  garden.clear();lastBounds=b?{...b}:null;if(!b){scene.remove(garden);return;}scene.add(garden);
+  for(const child of garden.children)if(child instanceof THREE.InstancedMesh)child.dispose();garden.clear();lastBounds=b?{...b}:null;if(!b){scene.remove(garden);return;}scene.add(garden);
   const width=b.maxX-b.minX,depth=b.maxZ-b.minZ;if(![b.minX,b.maxX,b.minZ,b.maxZ].every(Number.isFinite)||width<2||depth<2||width>100||depth>100)return;
-  const put=(g:THREE.BufferGeometry,m:THREE.Material,x:number,y:number,z:number,sx:number,sy:number,sz:number)=>{
-   const mesh=new THREE.Mesh(g,m);mesh.position.set(x,y,z);mesh.scale.set(sx,sy,sz);mesh.receiveShadow=true;garden.add(mesh);return mesh;
+  // Batch identical meshes without removing any geometry, material or shadow caster.
+  const batches=new Map<THREE.BufferGeometry,Map<THREE.Material,Map<boolean,THREE.Matrix4[]>>>();
+  const put=(g:THREE.BufferGeometry,m:THREE.Material,x:number,y:number,z:number,sx:number,sy:number,sz:number,cast=false,rotation=0)=>{
+   let materials=batches.get(g);if(!materials){materials=new Map();batches.set(g,materials);}
+   let shadow=materials.get(m);if(!shadow){shadow=new Map();materials.set(m,shadow);}
+   let matrices=shadow.get(cast);if(!matrices){matrices=[];shadow.set(cast,matrices);}
+   matrices.push(new THREE.Matrix4().compose(new THREE.Vector3(x,y,z),new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),rotation),new THREE.Vector3(sx,sy,sz)));
   };
-  // Illustrative planting only, outside the editable starter-house envelope.
   const trees=[[b.minX-3,b.minZ-3],[b.maxX+3,b.maxZ+3]];
-  for(const [x,z] of trees){put(trunkGeometry,trunkMaterial,x,1.18,z,1,1,1).castShadow=true;
-   for(let i=0;i<7;i++){const a=i*2.39996;const leaf=put(leafGeometry,leafMaterial,x+Math.cos(a)*.72,2.3+i%3*.28,z+Math.sin(a)*.72,1.1,.85,1.05);leaf.castShadow=true;}
+  for(const [x,z] of trees){put(trunkGeometry,trunkMaterial,x,1.18,z,1,1,1,true);
+   for(let i=0;i<7;i++){const a=i*2.39996;put(leafGeometry,leafMaterial,x+Math.cos(a)*.72,2.3+i%3*.28,z+Math.sin(a)*.72,1.1,.85,1.05,true);}
   }
   const z=b.maxZ+1.8;
   put(bedGeometry,mulchMaterial,(b.minX+b.maxX)/2,-.012,z,Math.min(width,12),1,.9);
   const count=Math.min(16,Math.max(3,Math.floor(width/.85)));
   for(let i=0;i<count;i++){const x=(b.minX+b.maxX)/2+((i+.5)/count-.5)*Math.min(width,12);
-   const shrub=put(leafGeometry,leafMaterial,x,.26,z,.35,.32,.36);shrub.rotation.y=i*1.7;
+   put(leafGeometry,leafMaterial,x,.26,z,.35,.32,.36,false,i*1.7);
   }
-  // Separate garden stepping stones, not a claimed driveway or access route.
   for(let i=0;i<6;i++)put(pathGeometry,pavingMaterial,b.minX-1.4,-.01,b.minZ+1+i*.65,.55,1,.42);
+  for(const [geometry,materials] of batches)for(const [material,shadows] of materials)for(const [cast,matrices] of shadows){
+   const mesh=new THREE.InstancedMesh(geometry,material,matrices.length);
+   matrices.forEach((matrix,i)=>mesh.setMatrixAt(i,matrix));mesh.instanceMatrix.needsUpdate=true;
+   mesh.castShadow=cast;mesh.receiveShadow=true;mesh.computeBoundingSphere();garden.add(mesh);
+  }
  }
  let previous:string|null=null;
  return {update(enabled:boolean,night:boolean,x:number,z:number,photographicSky=false,bounds:Bounds|null=null,detail=true){
@@ -78,5 +86,5 @@ export function createOutdoorEnvironment(scene:THREE.Scene){
   sky.position.set(x,0,z);
   const key=String(night);
   if(previous!==key){sky.material.uniforms.night.value=night?1:0;grass.material.color.setHex(night?0x64727c:0xffffff);previous=key;}
- },dispose(){scene.remove(grass,sky,garden);for(const g of [trunkGeometry,leafGeometry,bedGeometry,pathGeometry])g.dispose();for(const m of [trunkMaterial,leafMaterial,mulchMaterial,pavingMaterial])m.dispose();grass.geometry.dispose();grass.material.dispose();sky.geometry.dispose();sky.material.dispose();texture.dispose();photo?.dispose();pavingPhoto?.dispose();}};
+ },dispose(){scene.remove(grass,sky,garden);for(const child of garden.children)if(child instanceof THREE.InstancedMesh)child.dispose();garden.clear();for(const g of [trunkGeometry,leafGeometry,bedGeometry,pathGeometry])g.dispose();for(const m of [trunkMaterial,leafMaterial,mulchMaterial,pavingMaterial])m.dispose();grass.geometry.dispose();grass.material.dispose();sky.geometry.dispose();sky.material.dispose();texture.dispose();photo?.dispose();pavingPhoto?.dispose();}};
 }

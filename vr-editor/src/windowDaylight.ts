@@ -23,7 +23,10 @@ export function windowDaylightCandidates(walls:readonly WallVisual[],scope:strin
    const distance=eye.distanceToSquared(position);
    if(!Number.isFinite(distance)||distance>144)continue;
    result.push({key:JSON.stringify([w.proposalId,o.openingId]),position,direction:inward.clone(),area,score:Math.min(area,5)/(1+distance*.16),finish:o.glassFinish==="frosted"?"frosted":o.glassFinish==="tinted"?"tinted":"clear"});
-   result.sort((a,b)=>b.score-a.score||a.key.localeCompare(b.key));
+   // Maintain a bounded ordered top-k without sorting the complete list each time.
+   const last=result.pop()!;
+   const at=result.findIndex(other=>last.score>other.score||last.score===other.score&&last.key.localeCompare(other.key)<0);
+   if(at<0)result.push(last);else result.splice(at,0,last);
    if(result.length>MAX_DAYLIGHT_BOUNCES)result.pop();
   }
  }

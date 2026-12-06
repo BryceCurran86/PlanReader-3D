@@ -9,7 +9,15 @@ export function previewLightingRole(item:CatalogueItem):"light"|"switch"|null{
 export function nearestPreviewLights<T extends {id:string;position:readonly [number,number,number]}>(fixtures:readonly T[],eye:readonly [number,number,number]):T[]{
  const distance=(p:readonly number[])=>(p[0]-eye[0])**2+(p[1]-eye[1])**2+(p[2]-eye[2])**2;
  if(!eye.every(Number.isFinite))return [];
- return fixtures.filter(f=>f.position.every(Number.isFinite)).map(f=>({f,d:distance(f.position)})).filter(x=>x.d<=100).sort((a,b)=>a.d-b.d||a.f.id.localeCompare(b.f.id)).slice(0,MAX_PREVIEW_LIGHTS).map(x=>x.f);
+ const nearest:{f:T;d:number}[]=[];
+ for(const f of fixtures){
+  if(!f.position.every(Number.isFinite))continue;
+  const d=distance(f.position);if(d>100)continue;
+  const at=nearest.findIndex(x=>d<x.d||d===x.d&&f.id.localeCompare(x.f.id)<0);
+  if(at<0)nearest.push({f,d});else nearest.splice(at,0,{f,d});
+  if(nearest.length>MAX_PREVIEW_LIGHTS)nearest.pop();
+ }
+ return nearest.map(x=>x.f);
 }
 
 /** Illustrative fixture beam profiles, not certified photometric ratings. */

@@ -2725,7 +2725,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         // Local reference space is guaranteed by immersive VR; floor tracking is optional.
         renderer.xr.setReferenceSpaceType(session.enabledFeatures?.includes("local-floor")?"local-floor":"local");
         await renderer.xr.setSession(session);
-        if(renderer.xr.getFoveation()!==undefined)renderer.xr.setFoveation(visualSettings.current.quality==="performance"?1:.65);
+        if(renderer.xr.getFoveation()!==undefined)renderer.xr.setFoveation(visualSettings.current.quality==="performance"?1:visualSettings.current.quality==="high"?0:.25);
         if(vrClosed)await session.end().catch(()=>{});
         else if(!renderer.xr.isPresenting)throw new Error("Headset compositor did not start");
       } catch(error) {
@@ -2802,15 +2802,15 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const state=[interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
         const pendingLining=sourceLiningCursor<sourceLiningPending.length&&sourceLiningCache.size<120&&sourceLiningVertices<1_000_000;
         if(!desktopDemand.shouldDraw(now,state,!!startPointer||pendingLining)){desktopGovernor.idle();return;}
-      }else{desktopGovernor.reset();desktopDemand.reset();}
+      }else if(!wasPresenting){desktopGovernor.reset();desktopDemand.reset();}
       const renderStarted=performance.now();
       stationaryNavigation(now);
       const { mood: activeMood, quality: requestedQuality, detail: activeDetail,
         inspection: activeInspection } = visualSettings.current;
-      if(!presenting||presenting!==wasPresenting||qualityPreference!==requestedQuality){adaptiveCap=presenting?Math.min(1,xrQualityLimit(requestedQuality)):xrQualityLimit(requestedQuality);qualityPreference=requestedQuality;slowWindows=fastWindows=0;frameStart=previousFrame=frameCount=worstFrame=0;}
+      if(presenting!==wasPresenting||qualityPreference!==requestedQuality){adaptiveCap=xrQualityLimit(requestedQuality);qualityPreference=requestedQuality;slowWindows=fastWindows=0;frameStart=previousFrame=frameCount=worstFrame=0;}
       wasPresenting=presenting;
       // During an active desktop grab, defer resolution/shadow changes until release.
-      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:adaptiveRenderQuality(requestedQuality,presenting?(modelDragActive()?0:adaptiveCap):desktopGovernor.cap);
+      const activeQuality=requestedQuality; // Selected visual quality remains stable while editing.
       // Fallback xr-standard grips when SteamVR omits native squeeze events.
       // Native grip events always take precedence. Neither path changes source.
       const { buildState, buildLevel } = build.current;
@@ -3167,7 +3167,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const budget=realismBudget(activeQuality,renderer.xr.isPresenting);
       const daylightActive=budget.detail&&!topEditing()&&!appliedProjection&&currentStage==="finished"&&layerVisible(construction.current.layers,"openings",true);
       const daylightKey=[buildState.walls,buildLevel,activeMood,activeQuality,daylightActive];
-      const daylightChanged=!daylightKey.every((v,i)=>v===windowLightKey[i]);
+      const daylightChanged=daylightKey.length!==windowLightKey.length||!daylightKey.every((v,i)=>v===windowLightKey[i]);
       if(daylightChanged||daylightActive&&now-lastWindowLightAt>=250){
         windowLightKey=daylightKey;lastWindowLightAt=now;
         windowDaylight.update(buildState.walls,sceneScope,buildLevel,activeMood,activeQuality,lightEye,daylightActive);
@@ -3330,7 +3330,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
             const target=(renderer.xr.getSession() as (XRSession & {frameRate?:number})|null)?.frameRate||72;
             const tuning=xrQualityWindow(requestedQuality,{cap:adaptiveCap,slow:slowWindows,fast:fastWindows},fps,target,renderer.xr.getFoveation());
             adaptiveCap=tuning.cap;slowWindows=tuning.slow;fastWindows=tuning.fast;
-            if(tuning.nextFoveation!==undefined)renderer.xr.setFoveation(tuning.nextFoveation);
+            // Report cadence without silently changing the selected image quality.
             report(true,{fps:Math.round(fps),frameMs:elapsed/frameCount,worstMs:worstFrame,
               drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,
               geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures,

@@ -3,7 +3,7 @@ import {photoTexture} from "./architecturalAssets.ts";
 import {plankAtlasPixels} from "./plankAtlas.ts";
 export type DetailPattern="plaster"|"plank"|"grain"|"tile"|"woven"|"fleck"|"stone"|"roof"|"roof-tile"|"concrete";
 const SIZE=256;
-const noise=(x:number,y:number)=>((Math.imul(x+197,374761393)^Math.imul(y+123,668265263))>>>0)%1021/1020;
+const noise=(x:number,y:number)=>{let h=Math.imul(x+197,374761393)^Math.imul(y+123,668265263);h=Math.imul(h^(h>>>13),1274126177);return ((h^(h>>>16))>>>0)/4294967295;};
 const clamp=(v:number)=>Math.max(0,Math.min(255,Math.round(v)));
 /** Deterministic neutral tintable albedo and relief, bounded 256² per map.
  * Physical dimensions are assigned by the renderer UV, not by evidence. */
@@ -15,7 +15,7 @@ export function detailPixels(pattern:DetailPattern,size=SIZE){
   let shade=245+n*5,height=126+fine*12;
   if(pattern==="plaster"){
    const cloud=Math.sin(u*Math.PI*8+Math.cos(v*Math.PI*6))*Math.cos(v*Math.PI*8);
-   shade=246+cloud*1.8+n*3;height=128+cloud*2+fine*18;
+   shade=246+cloud*2.4+n*3;height=128+cloud*3+fine*18;
   }else if(pattern==="plank"||pattern==="grain"){
    const warp=.012*Math.sin(v*2*Math.PI)+.005*Math.sin(v*6*Math.PI);
    const ring=Math.sin((u+warp)*Math.PI*2*13+Math.sin(v*2*Math.PI)*.7);
@@ -27,7 +27,7 @@ export function detailPixels(pattern:DetailPattern,size=SIZE){
   }else if(pattern==="tile"){
    const edge=Math.min(u,v,1-u,1-v),grout=edge<.004;
    const cloud=Math.cos(u*Math.PI*4+Math.sin(v*Math.PI*2))*Math.cos(v*Math.PI*6);
-   shade=grout?185+n*6:239+cloud*5+n*4;height=grout?92:190+Math.min(1,edge/.012)*16;
+   shade=grout?177+n*9:239+cloud*6+n*4;height=grout?92:190+Math.min(1,edge/.018)*16;
   }else if(pattern==="woven"){
    const thread=(Math.sin(u*Math.PI*64)*Math.sin(v*Math.PI*64)+1)*.5;
    shade=224+thread*12+n*8;height=116+thread*42+fine*8;
@@ -43,7 +43,7 @@ export function detailPixels(pattern:DetailPattern,size=SIZE){
   }else if(pattern==="concrete"){
    // Subtle trowelled mottling and fine aggregate; tileable at the edges.
    const tau=Math.PI*2,cloud=Math.sin(tau*u*3+Math.sin(tau*v*2))*Math.cos(tau*v*3)+.4*Math.cos(tau*(u*5+v*4));
-   const pore=fine>.985?18:0;shade=224+cloud*7+n*8-pore;height=136+cloud*4+fine*18-pore;
+   const pore=fine>.985?18:0;shade=224+cloud*8+n*8-pore;height=136+cloud*5+fine*18-pore;
   }else if(pattern==="roof-tile"){
    const edge=Math.min(u,1-u),lap=Math.min(v,1-v),profile=Math.pow(Math.max(0,Math.sin(Math.PI*u)),2);
    shade=219+profile*14+n*8-(lap<.025?32:0)-(edge<.016?20:0);height=115+profile*76+(v<.04?35:0);
@@ -81,20 +81,25 @@ function microSurfaceFromRelief(pattern:DetailPattern,size:number,relief:Uint8Ar
  return {normal,roughness};
 }
 type DetailMaps=Record<"map"|"bumpMap"|"normalMap"|"roughnessMap",THREE.Texture>;
-export function materialDetailMaps(pattern:DetailPattern):DetailMaps{
+// CPU pixels are immutable private templates; each caller keeps its own
+// texture wrappers and sampler settings. No reduction in map resolution.
+const templates=new Map<string,{size:number;albedo:Uint8Array;relief:Uint8Array;normal:Uint8Array;roughness:Uint8Array}>();
+function detailTemplate(pattern:DetailPattern,plank=false){
+ const key=plank?"plank-atlas":pattern;
+ let cached=templates.get(key);if(cached)return cached;
  const p=detailPixels(pattern),m=microSurfaceFromRelief(pattern,SIZE,p.relief);
- return {map:texture(p.albedo,THREE.SRGBColorSpace),bumpMap:texture(p.relief,THREE.NoColorSpace),
-  normalMap:texture(m.normal,THREE.NoColorSpace),roughnessMap:texture(m.roughness,THREE.NoColorSpace)};
+ cached=plank?{size:512,albedo:plankAtlasPixels(p.albedo,SIZE,SIZE,"colour",512),relief:plankAtlasPixels(p.relief,SIZE,SIZE,"relief",512),
+  normal:plankAtlasPixels(m.normal,SIZE,SIZE,"normal",512),roughness:plankAtlasPixels(m.roughness,SIZE,SIZE,"roughness",512)}
+  :{size:SIZE,...p,...m};
+ templates.set(key,cached);return cached;
 }
+function mapsFromTemplate(p:ReturnType<typeof detailTemplate>):DetailMaps{
+ return {map:texture(p.albedo.slice(),THREE.SRGBColorSpace,p.size),bumpMap:texture(p.relief.slice(),THREE.NoColorSpace,p.size),
+  normalMap:texture(p.normal.slice(),THREE.NoColorSpace,p.size),roughnessMap:texture(p.roughness.slice(),THREE.NoColorSpace,p.size)};
+}
+export function materialDetailMaps(pattern:DetailPattern):DetailMaps{return mapsFromTemplate(detailTemplate(pattern));}
 /** Fallback retains the very same board dimensions and stagger as photo atlases. */
-export function plankDetailMaps():DetailMaps{
- const p=detailPixels("grain"),m=microSurfaceFromRelief("grain",SIZE,p.relief);
- const size=512;
- return {map:texture(plankAtlasPixels(p.albedo,SIZE,SIZE,"colour",size),THREE.SRGBColorSpace,size),
- bumpMap:texture(plankAtlasPixels(p.relief,SIZE,SIZE,"relief",size),THREE.NoColorSpace,size),
- normalMap:texture(plankAtlasPixels(m.normal,SIZE,SIZE,"normal",size),THREE.NoColorSpace,size),
- roughnessMap:texture(plankAtlasPixels(m.roughness,SIZE,SIZE,"roughness",size),THREE.NoColorSpace,size)};
-}
+export function plankDetailMaps():DetailMaps{return mapsFromTemplate(detailTemplate("grain",true));}
 export function createMaterialDetailLibrary(){
  const cache=new Map<DetailPattern,DetailMaps>();
  function get(pattern:DetailPattern){

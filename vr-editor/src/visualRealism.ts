@@ -152,7 +152,7 @@ export class DesktopRenderGovernor {
   if(elapsed>=250){this.cap=0;this.slow=this.fast=0;}
   else if(elapsed>=100||this.slow>=3){this.cap=Math.max(0,this.cap-1);this.slow=0;this.fast=0;}
   else if(this.fast>=90){this.cap=Math.min(2,this.cap+1);this.fast=0;}
-  const interval=this.requested==="performance"||this.cap===0?1000/30:1000/45;
+  const interval=this.requested==="performance"?1000/30:1000/45;
   // Reserve an actual event-processing interval after an expensive frame.
   this.nextAt=now+Math.max(interval,elapsed+(elapsed>=100?Math.min(1000,Math.max(8,elapsed*.85)):Math.min(100,Math.max(8,elapsed*.65))))-1;
  }
