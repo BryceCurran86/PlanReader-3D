@@ -92,6 +92,14 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
             raise SourceClosedRunConflictError("section parent figured area disagrees with published area")
     else:
         raise SourceClosedRunConflictError("unsupported section parent metric authority")
+    # Existing whole-parent finishes use canonical floor IDs, while floor
+    # area quantities use physical surface IDs. Check both identities.
+    owner_ids={floor_id,floor.physical_floor_surface_id}
+    if any(owner_ids.intersection(q.input_entity_ids) or
+           any(q.metadata.get(k) in owner_ids for k in
+               ("canonical_floor_id","physical_floor_surface_id","parent_surface_id"))
+           for q in claim.floor_finish_quantity_evidence):
+        raise SourceClosedRunConflictError("existing canonical floor finish owner")
     original = parents[0]
     traces = build_live_floor_area_source_traces(
         claim, workspace_id=workspace_id, project_id=project_id)
