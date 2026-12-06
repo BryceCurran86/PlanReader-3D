@@ -93,3 +93,12 @@ def test_a_deep_room_behind_the_same_break_is_still_one_room(tf):
     rows = strip(0, 0, 300, 2, tf) + strip(0, 198, 300, 200, tf) + strip(0, 2, 2, 198, tf) + strip(298, 2, 300, 198, tf)
     rows += strip(2, 99, 100, 101, tf) + strip(160, 99, 298, 101, tf)
     assert len(candidates(_build(rows))) == 1
+
+
+@pytest.mark.parametrize("tf", PLACEMENTS)
+@pytest.mark.parametrize("span,is_room", [(6.0, False), (7.9, False), (8.1, True), (40.0, True)])
+def test_a_break_narrower_than_four_of_its_own_bands_is_not_a_passage(tf, span, is_room):
+    # 2 pt partition band; a tick or extension line broken by a dimension string is only a few bands wide
+    lo = 50.0 - span / 2.0
+    rows = room(tf, door=False, extra=strip(49, 2, 51, lo, tf) + strip(49, lo + span, 51, 98, tf))
+    assert (len(candidates(_build(rows))) == 1) is is_room

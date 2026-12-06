@@ -2398,6 +2398,9 @@ def _split_at_closures(
     return tuple(out)
 
 
+MIN_PASSAGE_SPAN_IN_BANDS = 4.0  # an open internal passage is at least this many of its own wall bands wide
+
+
 def _gap_carries_opening_ink(
     drawings: Sequence[Mapping[str, Any] | None], wall_paths: frozenset[int], gap: _Gap,
 ) -> bool:
@@ -2469,6 +2472,10 @@ def _unresolved_collinear_gap_breaches_outer_ring(
     # Opening ink inside the span (a leaf, frame or sill whose closure was refused) is an
     # unresolved doorway: it never becomes a free passage that joins two rooms.
     if opening_ink:
+        return True
+    # A break only a few band thicknesses wide (a tick or extension line broken by a
+    # dimension string) is not a passage between rooms.
+    if gap.hi - gap.lo < MIN_PASSAGE_SPAN_IN_BANDS * (gap.band[1] - gap.band[0]):
         return True
     if gap.hi - gap.lo > 4 * NOISE_PT:
         lo, hi = gap.lo + 2 * NOISE_PT, gap.hi - 2 * NOISE_PT
