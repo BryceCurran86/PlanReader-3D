@@ -63,7 +63,7 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
             pending.append((scope,shape))
             is_floor=q.family=="floor_finish_area"
             meta.update(section="Internal",
-                element=("Floor finish area" if is_floor else "Ceiling lining")+f' ({meta["finish_code"]})',
+                element=("Floor finish area" if is_floor else "Ceiling lining area")+f' ({meta["finish_code"]})',
                 location=meta["section_id"],substrate="Floor" if is_floor else "Ceiling",
                 finish_system=meta["semantic_finish"],inclusion_status="INCLUSION",
                 row_role="floor_area" if is_floor else "ceiling_area",
