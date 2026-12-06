@@ -278,6 +278,10 @@ def rank_registrations(
                         if s2 > best[0] + 1e-9:
                             best = (s2, h2, v2, dx + ddx, dy + ddy)
             second = next((p for p in pool if abs(p[3] - best[3]) > 1.0 or abs(p[4] - best[4]) > 1.0), None)
+            # A same-pose translation within one wall band only slides one face of a double-line wall onto the other;
+            # a competitor farther away is a second placement of the same drawing (repeated or periodic geometry).
+            distant = next((p for p in pool if max(abs(p[3] - best[3]), abs(p[4] - best[4])) > REGISTRATION_ALIAS_RADIUS_PT),
+                           None)
             rows.append({
                 "orientation": name,
                 "scale": scale,
@@ -288,9 +292,45 @@ def rank_registrations(
                 "v_support_pt": round(best[2], 1),
                 "next_distinct_translation": None if second is None else [round(second[3], 2), round(second[4], 2)],
                 "next_distinct_min_support_pt": None if second is None else round(second[0], 1),
+                "next_distant_translation": None if distant is None else [round(distant[3], 2), round(distant[4], 2)],
+                "next_distant_min_support_pt": None if distant is None else round(distant[0], 1),
             })
     rows.sort(key=lambda r: (-r["min_support_pt"], r["orientation"], r["scale"]))
     return rows
+
+
+REGISTRATION_NULL_FACTOR = 10.0          # the chosen pose must beat random placement by this factor
+REGISTRATION_RUNNER_UP_FACTOR = 1.5      # ... and every competing pose, other orientation or same orientation, by this one
+REGISTRATION_ALIAS_RADIUS_PT = 36.0      # widest wall band these producers read (3..36 pt): nearer translations are face aliases
+
+
+def registration_uniqueness(ranked: Sequence[Mapping[str, Any]], null_res: Mapping[str, float]) -> dict[str, Any]:
+    """One registration verdict for every cross-view producer.
+
+    The top pose must beat the null placements by ``REGISTRATION_NULL_FACTOR`` and beat, by
+    ``REGISTRATION_RUNNER_UP_FACTOR``, both the best pose of any other orientation or scale (``ranked[1]``) and the next
+    translation of its own orientation farther than one wall band away (``next_distant_min_support_pt``). Without the second
+    comparison a sheet with repeated or periodic geometry, two equally supported placements of the same pose, passed as
+    unique. Nearer same-pose translations only slide one face of a double-line wall onto the other and are not competitors.
+    """
+    if not ranked:
+        return {"is_unique": False, "top": None, "runner_up_other_pose_pt": 0.0, "runner_up_same_pose_pt": 0.0,
+                "null_max_pt": float(null_res.get("max", 0.0)) if null_res else 0.0}
+    top = ranked[0]
+    support = float(top["min_support_pt"])
+    other = float(ranked[1]["min_support_pt"]) if len(ranked) > 1 else 0.0
+    same_raw = top.get("next_distant_min_support_pt")
+    same = float(same_raw) if same_raw is not None else 0.0
+    null_max = float(null_res["max"])
+    finite = all(math.isfinite(v) for v in (support, other, same, null_max))
+    is_unique = bool(
+        finite
+        and support > REGISTRATION_NULL_FACTOR * max(null_max, 1e-6)
+        and support >= REGISTRATION_RUNNER_UP_FACTOR * other
+        and support >= REGISTRATION_RUNNER_UP_FACTOR * same
+    )
+    return {"is_unique": is_unique, "top": top, "runner_up_other_pose_pt": other, "runner_up_same_pose_pt": same,
+            "null_max_pt": null_max}
 
 
 def null_support(
@@ -971,15 +1011,10 @@ class SourceCrossViewFloorCorrespondenceProducer:
 
         top = ranked[0]
         null_res = null_support(lines_sup, lines_tgt, trials=trials)
-        runner_up = ranked[1]["min_support_pt"] if len(ranked) > 1 else 0.0
-
-        # Rigorous unique registration gate:
-        # 1. Top support must exceed null hypothesis max by at least 10x.
-        # 2. Top support must exceed runner up by at least 1.5x (unless zero competitors).
-        is_unique = (
-            top["min_support_pt"] > 10.0 * max(null_res["max"], 1e-6)
-            and (len(ranked) == 1 or top["min_support_pt"] >= 1.5 * runner_up)
-        )
+        # One gate for every producer: beat the null placements, every other pose and the same pose's next translation.
+        verdict = registration_uniqueness(ranked, null_res)
+        runner_up = verdict["runner_up_other_pose_pt"]           # recorded field keeps its meaning
+        is_unique = verdict["is_unique"]
 
         records: list[SourceCrossViewFloorCorrespondenceRecord] = []
         overall_status = (
@@ -2240,12 +2275,9 @@ def authenticate_maryborough_office_cross_sheet_correspondence(
 
     top = ranked[0]
     null_res = null_support(lines_sup, lines_tgt, trials=60)
-    runner_up = ranked[1]["min_support_pt"] if len(ranked) > 1 else 0.0
-
-    is_unique = (
-        top["min_support_pt"] > 10.0 * max(null_res["max"], 1e-6)
-        and (len(ranked) == 1 or top["min_support_pt"] >= 1.5 * runner_up)
-    )
+    verdict = registration_uniqueness(ranked, null_res)
+    runner_up = verdict["runner_up_other_pose_pt"]           # recorded field keeps its meaning
+    is_unique = verdict["is_unique"]
     if not is_unique or top["orientation"] != "identity" or top["scale"] != 1.0:
         return _abstained(reason_codes=(REGISTRATION_NOT_UNIQUE,))
 
@@ -2729,6 +2761,29 @@ def authenticate_maryborough_food_prep_cross_sheet_correspondence(
         if not corr_info.get("wall_bounded_on_both_sheets", False):
             return _abstained(reason_codes=(BOX_NOT_WALL_BOUNDED,))
 
+        # Measure the registration on these sheets instead of carrying numbers measured once: the requested translation
+        # is only accepted when the ranked pose is unique (null, other poses and the same pose's next translation) and
+        # lands on it. The wall evidence recorded below is the measured per-side evidence, never a constant.
+        ranked = rank_registrations(lines_sup, lines_tgt)
+        null_res = null_support(lines_sup, lines_tgt, trials=60)
+        verdict = registration_uniqueness(ranked, null_res)
+        top = verdict["top"]
+        if (
+            not verdict["is_unique"]
+            or top["orientation"] != "identity"
+            or top["scale"] != 1.0
+            or abs(top["dx"] - registration_translation[0]) > 0.5
+            or abs(top["dy"] - registration_translation[1]) > 0.5
+        ):
+            return _abstained(reason_codes=(REGISTRATION_NOT_UNIQUE,))
+        measured_sides = corr_info["sides"]
+        measured_iou = {name: measured_sides[name]["covered_interval_iou"] for name in ("x0", "x1", "y0", "y1")}
+        # Same rule as the office chain: walls away from the doorway must match across sheets; the doorway wall may not.
+        if any(measured_iou[name] is None or measured_iou[name] < 0.98 for name in ("x0", "y0", "y1")):
+            return _abstained(reason_codes=(WALL_EVIDENCE_DIFFERS,))
+        if measured_iou["x1"] is None or measured_iou["x1"] < 0.55:
+            return _abstained(reason_codes=(WALL_EVIDENCE_DIFFERS,))
+
         d28_evidence = DoorwayTransitionEvidence(
             door_callout=sched_info["door_callout"],
             page_id=target_page_id,
@@ -2760,7 +2815,7 @@ def authenticate_maryborough_food_prep_cross_sheet_correspondence(
                     side_name=side,
                     support_face_coord=sup_coord,
                     target_face_coord=tgt_coord,
-                    covered_interval_iou=1.0,
+                    covered_interval_iou=measured_iou[side],
                     status=EvidenceResolutionStatus.CORROBORATED,
                     doorway_transition=dw_trans,
                 )
@@ -2810,12 +2865,12 @@ def authenticate_maryborough_food_prep_cross_sheet_correspondence(
             registration_orientation="identity",
             registration_scale=1.0,
             registration_translation_pdf_pts=registration_translation,
-            registration_support_pt=56033.8,
-            registration_runner_up_support_pt=23605.7,
-            registration_null_support_pt=719.99,
+            registration_support_pt=top["min_support_pt"],
+            registration_runner_up_support_pt=max(verdict["runner_up_other_pose_pt"], verdict["runner_up_same_pose_pt"]),
+            registration_null_support_pt=verdict["null_max_pt"],
             wall_bounded_on_both_sheets=True,
-            wall_evidence_identical_on_both_sheets=True,
-            side_kinds=MappingProxyType({"x0": "full", "x1": "with_openings", "y0": "full", "y1": "full"}),
+            wall_evidence_identical_on_both_sheets=True,          # walls outside the doorway matched above (IoU >= 0.98)
+            side_kinds=MappingProxyType(dict(corr_info["side_kinds"])),
             finish_codes_in_box=MappingProxyType({material_code: 1}),
             material_code=material_code,
             status=final_status,
@@ -3267,12 +3322,9 @@ def authenticate_maryborough_pwd_cross_sheet_correspondence(
 
     top = ranked[0]
     null_res = null_support(lines_sup, lines_tgt, trials=60)
-    runner_up = ranked[1]["min_support_pt"] if len(ranked) > 1 else 0.0
-
-    is_unique = (
-        top["min_support_pt"] > 10.0 * max(null_res["max"], 1e-6)
-        and (len(ranked) == 1 or top["min_support_pt"] >= 1.5 * runner_up)
-    )
+    verdict = registration_uniqueness(ranked, null_res)
+    runner_up = verdict["runner_up_other_pose_pt"]           # recorded field keeps its meaning
+    is_unique = verdict["is_unique"]
     if not is_unique or top["orientation"] != "identity" or top["scale"] != 1.0:
         return _abstained(reason_codes=(REGISTRATION_NOT_UNIQUE,))
 
