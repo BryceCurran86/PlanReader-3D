@@ -32,7 +32,7 @@ export function draftHandlePoints(shape:HandleShape,advanced=false,overhead=fals
 }
 export function activeDraftHandles(shape:HandleShape,advanced=false,overhead=false,mode:DraftGripMode="all"):DraftHandle[]{
  if(mode==="rake"){
-  if(shape.kind!=="ceiling")return [];
+  if(shape.kind==="wall"){const w=shape.object;return [w.start,w.end].map((p,i):DraftHandle=>({position:[p[0],(i?w.endHeightM??w.heightM:w.heightM)+.16,p[1]],mode:"move",anchor:p,axis:"rake",stretchStart:i===0,overheadHeight:false}));}
   const c=shape.object,x0=Math.min(c.start[0],c.end[0]),x1=Math.max(c.start[0],c.end[0]),z0=Math.min(c.start[1],c.end[1]),z1=Math.max(c.start[1],c.end[1]);
   const cx=(x0+x1)/2,cz=(z0+z1)/2;
   const edge=(axis:"x"|"z",side:"min"|"max",p:PlanPoint,direction:PlanPoint):DraftHandle=>({mode:"move",axis:"rake",ceilingEdge:{axis,side},position:[p[0],c.heightM+ceilingProfileOffset(c,...p)+.16,p[1]],anchor:p,planDirection:direction,overheadHeight:overhead});
@@ -41,12 +41,12 @@ export function activeDraftHandles(shape:HandleShape,advanced=false,overhead=fal
  const all=draftHandlePoints(shape,advanced,overhead);
  return mode==="all"?all:all.filter(h=>mode==="move"?h.mode==="move"&&!h.axis:mode==="stretch"?h.mode==="stretch":h.axis===mode);
 }
-export function pickDraftEditHandle(shape:HandleShape,ray:THREE.Ray,advanced=false,overhead=false,mode:DraftGripMode="all"):DraftGesture|null{
+export function pickDraftEditHandle(shape:HandleShape,ray:THREE.Ray,advanced=false,overhead=false,mode:DraftGripMode="all",pickRadius=PICK_RADIUS):DraftGesture|null{
  const points=activeDraftHandles(shape,advanced,overhead,mode);
  // A vertical/near-vertical ray cannot reliably control height; do not let
  // the height grip occlude the coincident move grip in plan view.
  const hits=points.filter(h=>(h.axis!=="height"&&h.axis!=="rake")||h.overheadHeight||(!overhead&&Math.hypot(ray.direction.x,ray.direction.z)>.12)).map(h=>({h,p:new THREE.Vector3(...h.position)}))
-  .filter(({p})=>p.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(p)<=PICK_RADIUS*PICK_RADIUS)
+  .filter(({p})=>p.clone().sub(ray.origin).dot(ray.direction)>=0&&ray.distanceSqToPoint(p)<=pickRadius*pickRadius)
   .sort((a,b)=>{const da=ray.distanceSqToPoint(a.p),db=ray.distanceSqToPoint(b.p);const exactA=da<=RADIUS*RADIUS,exactB=db<=RADIUS*RADIUS;if(exactA!==exactB)return exactA?-1:1;if(!exactA)return da-db;const entry=(p:THREE.Vector3)=>p.clone().sub(ray.origin).dot(ray.direction)-Math.sqrt(Math.max(0,RADIUS*RADIUS-ray.distanceSqToPoint(p)));return entry(a.p)-entry(b.p);});
  if(!hits.length)return null;
  const h=hits[0].h;

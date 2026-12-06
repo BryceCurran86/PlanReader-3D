@@ -46,3 +46,21 @@ test("verandah is opt-in and posts meet beam without entering house",()=>{
  assert.ok(Math.abs(Math.max(...posts.vertices.map(v=>v[1]))-Math.min(...beam.vertices.map(v=>v[1])))<1e-9);
  assert.ok(!validRoofOptions({...options,verandah:{...options.verandah,depthM:-1}}));
 });
+
+test("downpipe continuous rings stay outside thick exterior walls and meet the gutter",()=>{
+ const bearingWalls=[{start:[0,0],end:[8,0],assembly:{thicknessMm:200}}];
+ const model={...shell,bearingWalls};
+ const vertices=roofPresentationParts(model).find(p=>p.id==="downpipe@north").vertices;
+ assert.equal(vertices.length,288);
+ assert.ok(vertices.flat().every(Number.isFinite));
+ const bottom=vertices.filter(v=>Math.abs(v[1]-.15)<1e-8);
+ assert.ok(bottom.length>=16);
+ assert.ok(bottom.every(v=>v[2]<=-.1-.014));
+ assert.ok(Math.abs(Math.min(...bottom.map(v=>v[0]))-(4-.045))<1e-8);
+ // Each internal ring must share coordinates between adjacent tube sections.
+ const key=v=>v.map(n=>n.toFixed(8)).join(",");
+ const first=new Set(vertices.slice(0,96).map(key)),second=new Set(vertices.slice(96,192).map(key));
+ assert.equal([...first].filter(v=>second.has(v)).length,16);
+ const flipped={...model,surfaces:[{kind:"roof",vertices:roof.slice().reverse()}]};
+ assert.deepEqual(roofPresentationParts(flipped).find(p=>p.id==="downpipe@north").vertices,vertices);
+});

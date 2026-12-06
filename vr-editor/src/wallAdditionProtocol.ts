@@ -13,6 +13,8 @@ export interface WallAdditionSketch {
   start:[number,number];
   end:[number,number];
   heightM:number;
+  /** Local design only: end elevation, with heightM at start. */
+  endHeightM?:number;
 }
 export type DoorHardwareFinish="chrome"|"matte-black"|"brushed-brass"|"brushed-nickel";
 export type DoorMechanism="swing"|"sliding"|"garage"|"cavity"|"barn"|"stacker"|"wide-stacker";
@@ -107,6 +109,7 @@ export function makeWallAdditionCommand(
   manifest:SceneManifest,sketch:WallAdditionSketch,
   assemblyProfileId:string,openings:WallAdditionOpening[] = [],
 ):WallAdditionCommand{
+  if(sketch.endHeightM!==undefined&&Math.abs(sketch.endHeightM-sketch.heightM)>1e-7)throw Error("Raked walls are local design studies, not supported by the rectangular server command");
   if(sketch.scopeKey!==scopeKey(manifest))
     throw new Error("Stale new-wall draft from another source revision");
   validateAdditionSketch(manifest,sketch);

@@ -508,6 +508,7 @@ def test_worker_reports_first_failed_role_and_resource_peaks_without_private_pay
 def test_missing_role_telemetry_is_unknown_not_zero():
     assert runner._project_role_diagnostics({}) == {
         "reported_role_count": 0, "first_failed_role": None,
+        "role_timings": [],
         "role_process_resource_usage": {
             "peak_working_set_kb": None, "peak_private_kb": None,
             "min_system_free_commit_kb": None,

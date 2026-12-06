@@ -25,8 +25,8 @@ test("recovered #4668 grouped full tools retain all original actions and safe hi
  assert.ok(root(state,q,true,"upper").buttons.find(b=>b.label==="Door").disabled);
  assertTargets(layout);
 });
-test("magnetic distance is accessible in full, compact and selected-wall toolboxes",()=>{
- for(const quest of [q,{...q,compact:true},{...q,simpleHome:true,selectedWall:wall}]){
+test("magnetic distance is accessible in full and compact advanced toolboxes",()=>{
+ for(const quest of [q,{...q,compact:true}]){
   const layout=root(state,quest,true);
   const b=layout.buttons.find(b=>b.action.area==="quest"&&b.action.action==="magnet-distance");
   assert.ok(b);assert.equal(b.label,"Attraction 220mm");assert.equal(!!b.disabled,false);
@@ -37,9 +37,18 @@ test("magnetic distance is accessible in full, compact and selected-wall toolbox
 test("selected wall workbench retains bounded controls and advanced object snap",()=>{
  const selected=root(state,{...q,simpleHome:true,selectedWall:wall},true);
  assert.ok(selected.buttons.length<=12);
- assert.ok(selected.buttons.some(b=>b.action.action==="magnet-distance"));
+ assert.ok(!selected.buttons.some(b=>b.action.action==="magnet-distance"));assert.ok(selected.buttons.some(b=>b.label==="Advanced"));assert.ok(selected.buttons.some(b=>b.action.area==="draft"&&b.action.action==="delete"));
  for(const menu of [root(state,q,true),root(state,{...q,compact:true},true)]){
   assert.ok(menu.buttons.some(b=>b.action.action==="object-grid"));
   assert.ok(menu.buttons.some(b=>b.action.action==="magnetic"));
  }
+});
+
+test("advanced selected wall retains historical rake and shared manipulation settings",()=>{
+ const layout=root(state,{...q,simpleHome:false,compact:true,selectedWall:wall},true);
+ assert.ok(layout.buttons.some(b=>b.action.area==="draft-grip"&&b.action.mode==="rake"));
+ for(const action of ["drag-gain","magnetic","magnet-distance","object-grid"]){
+   assert.ok(layout.buttons.some(b=>b.action.area==="quest"&&b.action.action===action&&!b.disabled),action);
+ }
+ assertTargets(layout);
 });

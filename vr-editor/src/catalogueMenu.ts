@@ -43,6 +43,7 @@ type BrowseAction = { kind: "toggle" } | { kind: "groups" } | { kind: "category"
   | { kind: "choose-group"; index: number };
 export type CabinetPage="home"|"dimensions"|"movement"|"fronts"|"finishes";
 export type MenuAction =
+  | {area:"floor-polygon";action:"start"|"finish"|"undo"|"cancel"|"material";itemId?:string}
   | {area:"object-grip";mode:ObjectGripMode}
   | {area:"ceiling-feature";action:"bulkhead"|"recess"|"led"|"finish"|"remove";finish?:"plaster"|"timber"|"dark"|"white"}
   | {area:"draft-grip";mode:DraftGripMode|"flatten"}
@@ -68,6 +69,7 @@ export type MenuAction =
   | { area: "starter-reset"; action: "ask" | "cancel" | "confirm" }
   | { area: "history"; action: HistoryAction }
   | { area: "level"; id: string }
+  | { area:"storey"; copy:boolean }
   | { area: "done" }
   | { area: "quest"; action: "grid" | "axis" | "nudge-size" | "pin" | "recenter" | "help" | "back" |
       "drag-gain" | "object-grid" | "magnet-distance" | "compact" | "next-stage" | "next-floor" | "openings" | "next-opening" |
@@ -93,6 +95,7 @@ export type MenuLayout = { title: string; width: number; height: number;
 export type NumericDraftField = "angle" | "length" | "height" | "x" | "z" |
   "opening-offset" | "opening-width" | "opening-height" | "opening-sill";
 export type QuestMenuState = {
+  floorPolygon?:{count:number;itemId:string;materials:readonly {id:string;label:string}[]};
   canResetStarter?: boolean;
   confirmStarterReset?: boolean;
   restoreStarterObjectId?: string;
@@ -142,7 +145,7 @@ export function buildMenuLayout(
   item: CatalogueItem | undefined, itemUndo: boolean, turn: number, hint: string,
   stage: ConstructionStage = "finished", viewsOpen = false,
   footprint = { available: false, enabled: false, changed: false },
-  interaction?: { mode: ControlMode; canUndo: boolean; canRedo: boolean; levels?: readonly string[]; level?: string },
+  interaction?: { mode: ControlMode; canUndo: boolean; canRedo: boolean; levels?: readonly string[]; level?: string; canAddStorey?:boolean },
   quest?: QuestMenuState,
 ): MenuLayout {
   const buttons: MenuButton[] = [];
@@ -154,6 +157,15 @@ export function buildMenuLayout(
   const items = (action: ItemAction): MenuAction => ({ area: "items", action });
   const questAction = (action: Extract<MenuAction, {area:"quest"}>["action"]): MenuAction =>
     ({ area: "quest", action });
+  if(quest?.floorPolygon){
+    const p=quest.floorPolygon;
+    add("Continue picking corners",24,88,440,70,questAction("hide-tools"));
+    add("Apply "+p.count+" corners",484,88,440,70,{area:"floor-polygon",action:"finish"},{disabled:p.count<3});
+    add("Undo last corner",24,170,440,70,{area:"floor-polygon",action:"undo"},{disabled:!p.count});
+    add("Cancel polygon",484,170,440,70,{area:"floor-polygon",action:"cancel"});
+    p.materials.forEach((m,i)=>add(m.label,24+(i%2)*460,252+Math.floor(i/2)*76,440,66,{area:"floor-polygon",action:"material",itemId:m.id},{active:m.id===p.itemId}));
+    return {buttons,title:"FLOOR FINISH POLYGON",width:936,height:280+Math.ceil(p.materials.length/2)*76,note:"Choose material. Close toolbox, aim at floor, trigger each corner. Open toolbox to finish."};
+  }
   if(quest?.confirmStarterReset){
     add("Cancel",24,100,440,70,{area:"starter-reset",action:"cancel"});
     add("Restore starter house",484,100,440,70,{area:"starter-reset",action:"confirm"},{disabled:!quest.canResetStarter});
@@ -356,10 +368,9 @@ export function buildMenuLayout(
       {label:"Stretch wall",action:{area:"draft-grip",mode:"stretch"}},
       {label:"Rotate wall",action:{area:"draft-grip",mode:"rotate"}},
       {label:"Height",action:{area:"draft-grip",mode:"height"}},
+      {label:"Doors & windows",action:questAction("openings"),disabled:!quest.selectedWall?.openings.length},
       {label:"Thickness",action:{area:"draft-grip",mode:"thickness"}},
-      {label:"More tools",action:questAction("more-tools")},
-      ...(!quest.restoreStarterObjectId?[{label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")}]:[]),
-      {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
+      {label:quest.deleteArmed?"Confirm remove":"Remove wall",action:{area:"draft",action:"delete"}},
       ...(quest.restoreStarterObjectId&&quest.restoreStarterObjectId===quest.selectedWall?.proposalId?[{label:"Return to original geometry",
         action:{area:"starter-object-reset",id:quest.restoreStarterObjectId} as const}]:[]),
     ]:ceiling?[
@@ -386,7 +397,7 @@ export function buildMenuLayout(
     const footer=98+Math.ceil(entries.length/2)*86;
     add("Undo",24,footer,210,70,{area:"history",action:"undo"},{disabled:!interaction?.canUndo});
     add("Redo",250,footer,210,70,{area:"history",action:"redo"},{disabled:!interaction?.canRedo});
-    add(selected||ceiling?"Home":quest.quality==="performance"?"Performance":quest.quality==="high"?"Ultra":"Realistic",476,footer,210,70,questAction(selected||ceiling?"home":"quality"));
+    add(selected?"Advanced":ceiling?"Home":quest.quality==="performance"?"Performance":quest.quality==="high"?"Ultra":"Realistic",476,footer,210,70,questAction(selected?"more-tools":ceiling?"home":"quality"));
     add("Close",702,footer,210,70,questAction("hide-tools"));
     return {buttons,title:selected?"WALL WORKBENCH":ceiling?"CEILING WORKBENCH":"PLANREADER · TOOL TRAY",width:936,height:footer+122,note:selected||ceiling?"Choose an operation, then drag its small grips. Right grip: finishes.":"Left grip: tools · Right grip on an object: finishes · Trigger: choose"};
   }
@@ -567,6 +578,11 @@ export function buildMenuLayout(
       {label:"Review + cost",action:questAction("review")},
       ...(quest.budget?[{label:"Live budget",action:questAction("budget")}]:[]),
       {label:"Stretch end",action:edit("stretch")},
+      {label:"Rake wall ends",action:{area:"draft-grip",mode:"rake"}},
+      {label:"Drag speed: "+(quest.dragGain??1)+"x",action:questAction("drag-gain")},
+      {label:"Magnetic "+(quest.magnetic===false?"off":"on"),action:questAction("magnetic")},
+      {label:"Attraction "+Math.round((quest.magnetDistance??.22)*1000)+"mm",action:questAction("magnet-distance")},
+      {label:"Object snap: "+(quest.objectGrid===0?"off":Math.round((quest.objectGrid??.01)*1000)+"mm"),action:questAction("object-grid")},
       {label:"Nudge left",action:edit("nudge","left")},
       {label:"Nudge right",action:edit("nudge","right")},
       {label:"Nudge forward",action:edit("nudge","forward")},
@@ -666,6 +682,8 @@ export function buildMenuLayout(
     actions.push({ label: interaction.level === "all" ? "All levels ↻" : (interaction.level ?? "Level") + " ↻",
       target: { area: "level", id } });
   }
+  if(interaction?.canAddStorey&&!footprint.enabled&&!footprint.changed)actions.push({label:"Copy storey above",target:{area:"storey",copy:true}},{label:"Add blank storey",target:{area:"storey",copy:false}});
+  actions.push({label:"Floor polygon",target:{area:"floor-polygon",action:"start"},disabled:!levelId||footprint.enabled||footprint.changed});
   if (footprint.available) actions.push({ label: footprint.enabled ? "Done resizing" : "Footprint",
     target: { area: "footprint" }, active: footprint.enabled });
   if (footprint.changed) actions.push({ label: "Reset size", target: { area: "footprint", reset: true } });
@@ -673,6 +691,7 @@ export function buildMenuLayout(
   if (quest?.compact) {
     const compact: {label:string;action:MenuAction;disabled?:boolean}[]=[
       {label:"Build tools",action:questAction("compact")},
+      ...(interaction?.canAddStorey&&!footprint.enabled&&!footprint.changed?[{label:"Copy storey above",action:{area:"storey",copy:true} as const},{label:"Add blank storey",action:{area:"storey",copy:false} as const}]:[]),
       {label:"Property fence",action:{area:"fence"}},
       {label:"Drag speed: "+(quest.dragGain??1)+"×",action:questAction("drag-gain")},
       {label:"Object snap: "+(quest.objectGrid===0?"off":Math.round((quest.objectGrid??.01)*1000)+"mm"),action:questAction("object-grid")},
