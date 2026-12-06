@@ -1171,6 +1171,7 @@ def _generate_project_handoff_locked(
             # support-page contract.
             room_area_support_pages=execution_room_support_pages,
             surface_semantic_pages=semantic_execution_pages,
+            **({"retain_section_runtime": True} if clean_family_group in {"all", "surfaces"} else {}),
             single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
             **({"source_native_finish_text_shadow": True}
                if source_native_finish_text_shadow else {}),
@@ -1215,6 +1216,12 @@ def _generate_project_handoff_locked(
                 "benchmark_score_granted": False,
                 "error_type": type(exc).__name__,
             }
+
+        finally:
+            from pb_live_physical_net_wall_integration import release_live_section_runtime
+            claim = release_live_section_runtime(claim)
+            _gc_stage_boundary()
+        stage_started = _runtime_checkpoint(stage_started, "section_recovery_and_gc")
 
     summary["claim_status"] = getattr(
         getattr(claim, "status", None),
