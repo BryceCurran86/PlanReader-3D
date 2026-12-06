@@ -48,3 +48,35 @@ def test_family_selection_excludes_ceiling(monkeypatch):
     sealed,rows,diagnostics=module.project_live_section_customer_output(
         claim=claim,workspace_id=1,project_id="test",families=("floor_finish_area",))
     assert sealed is None and not rows and not diagnostics
+
+
+def test_select_exact_original_geometry_snapshot(monkeypatch):
+    claim=setup(monkeypatch)
+    parent=claim.canonical_floors[0]
+    parent.snapshot_id="geometry"
+    parent.revision_id="r"
+    parent.source_sha256="a"*64
+    parent.document_id="d"
+    def source(snapshot):
+        return NS(published_snapshot_for_revision=lambda revision:NS(
+            snapshot=NS(snapshot_id=snapshot),
+            revision=NS(source_sha256="a"*64,document_id="d")) if revision=="r" else None)
+    claim.section_source_runtime=source("semantic")
+    claim.section_geometry_source_runtime=source("geometry")
+    original=module.seal_live_floor_sections
+    def exporter(**kw):
+        assert kw["source"] is claim.section_geometry_source_runtime
+        return original(**kw)
+    monkeypatch.setattr(module,"seal_live_floor_sections",exporter)
+    _,rows,diagnostics=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test")
+    assert len(rows)==1 and not diagnostics
+    claim.section_geometry_source_runtime=source("another")
+    run,rows,diagnostics=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test")
+    assert run is None and not rows and diagnostics
+    claim.section_source_runtime=source("geometry")
+    claim.section_geometry_source_runtime=source("geometry")
+    run,rows,diagnostics=module.project_live_section_customer_output(
+        claim=claim,workspace_id=1,project_id="test")
+    assert run is None and not rows and diagnostics
