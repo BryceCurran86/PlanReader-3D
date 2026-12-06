@@ -12,7 +12,9 @@ def mark(**kw):
     return NS(**fields)
 
 def discover(monkeypatch,marks,*,complete=True,status=Status.CORROBORATED):
-    source=object()
+    source=NS(published_snapshot_for_revision=lambda revision: NS(
+        snapshot=NS(snapshot_id="s"),coverage=NS(decoded_pages=("1",)))
+        if revision=="r" else None)
     class Producer:
         def __init__(self): self._source=source
         @classmethod
