@@ -22,6 +22,18 @@ from pb_section_figured_metric_connection import resolve_figured_section_metric_
 from pb_source_closed_run_export import SourceClosedRunConflictError
 
 
+def _require_section_trace_scope(trace, floor, metric_viewport):
+    """Final trace must match the independently resolved metric owner."""
+    if (type(metric_viewport) is not str or not metric_viewport
+            or metric_viewport.strip() != metric_viewport
+            or (floor.viewport_id is not None and floor.viewport_id != metric_viewport)
+            or (trace.document_id, trace.source_sha256, trace.revision_id,
+                trace.current_revision_id, trace.source_page, trace.viewport_id)
+            != (floor.document_id, floor.source_sha256, floor.revision_id,
+                floor.revision_id, floor.page_id, metric_viewport)):
+        raise SourceClosedRunConflictError("section parent trace metric scope mismatch")
+
+
 def seal_live_floor_sections(*, source, claim, floor_id, ownership,
                              workspace_id, project_id):
     """Connect one exact canonical floor to independently bounded finishes.
@@ -77,7 +89,9 @@ def seal_live_floor_sections(*, source, claim, floor_id, ownership,
         if not math.isclose(measured, parents[0].value, rel_tol=1e-9, abs_tol=1e-9):
             raise SourceClosedRunConflictError("section parent metric plane disagrees with published area")
         evidence = receipt.physical_scale_evidence.record_id
+        metric_viewport = receipt.viewport_id
     elif floor.metric_area_authority == MeasurementAuthorityType.DOCUMENTED_DIMENSION.value:
+        metric_viewport = floor.viewport_id
         evidence = resolve_figured_section_metric_receipt(
             floor=floor, room=rooms[0], quantity=upstream[0])
         if evidence is None:
@@ -92,6 +106,7 @@ def seal_live_floor_sections(*, source, claim, floor_id, ownership,
     trace = traces.get(original.quantity_id)
     if trace is None:
         raise SourceClosedRunConflictError("section parent trace unavailable")
+    _require_section_trace_scope(trace, floor, metric_viewport)
     # The independently resolved metric receipt must already be retained
     # in the parent evidence inventory.
     if evidence not in original.evidence_ids:
