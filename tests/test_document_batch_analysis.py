@@ -149,7 +149,7 @@ class DocumentsPageUsesTheBatchTests(unittest.TestCase):
 
 
 _COMPOSED_RUN = r'''
-import json, os, re, sys
+import hashlib, json, os, re, sys
 from pathlib import Path
 sys.path.insert(0, REPO)
 os.chdir(REPO)
@@ -171,14 +171,14 @@ for a, b in (((ox, oy), (ox + w, oy)), ((ox + w, oy), (ox + w, oy + h)), ((ox + 
 plan.insert_text(fitz.Point(ox + split / 2 - 20, oy + h / 2), "LOUNGE", fontsize=9)
 plan.insert_text(fitz.Point(ox + split + (w - split) / 2 - 22, oy + h / 2), "BEDROOM", fontsize=9)
 plan.insert_text(fitz.Point(ox, oy + h + 40), "GROUND FLOOR PLAN   SCALE 1:100", fontsize=9)
-doc.save(plan_pdf); doc.close()
+doc.save(plan_pdf, no_new_id=True); doc.close()
 doc = fitz.open(); elevation = doc.new_page(width=842, height=595)
 eh = 27 * mm
 for a, b in (((ox, oy), (ox + w, oy)), ((ox + w, oy), (ox + w, oy + eh)), ((ox + w, oy + eh), (ox, oy + eh)), ((ox, oy + eh), (ox, oy))):
     elevation.draw_line(fitz.Point(*a), fitz.Point(*b), color=(0, 0, 0), width=1)
 elevation.insert_text(fitz.Point(ox, oy + eh + 40), "NORTH ELEVATION   SCALE 1:100", fontsize=9)
 elevation.insert_text(fitz.Point(ox, oy + eh + 60), "LINEABOARD CLADDING 42.5 m2", fontsize=9)
-doc.save(elevation_pdf); doc.close()
+doc.save(elevation_pdf, no_new_id=True); doc.close()
 
 ws = app.create_standalone_workspace("PB-BATCH", "Batch analysis", "b", "")
 docs = [app.lexecute("INSERT INTO documents(workspace_id,file_name,mime_type,path,page_count,extracted_text,uploaded_at) VALUES(?,?,?,?,?,?,?)",
@@ -218,6 +218,7 @@ def table(sql):
     return sorted(json.dumps(clean(dict(r)), sort_keys=True, default=str) for r in app.lquery(sql, (ws,)))
 state = {
     "analyses": len(analyses),
+    "source_sha256": [hashlib.sha256(p.read_bytes()).hexdigest() for p in (plan_pdf, elevation_pdf)],
     "takeoff_rows": table("SELECT * FROM takeoff_rows WHERE workspace_id=?"),
     "model_masses": table("SELECT * FROM model_masses WHERE workspace_id=?"),
     "pages": table("SELECT * FROM pages WHERE workspace_id=?"),
@@ -242,6 +243,7 @@ class ComposedBatchEquivalenceTests(unittest.TestCase):
     def test_batch_processing_ends_in_the_same_state_with_one_analysis(self):
         each, batch = self._run("each"), self._run("batch")
 
+        self.assertEqual(batch["source_sha256"], each["source_sha256"], "identical source bytes required")
         self.assertEqual((each.pop("analyses"), batch.pop("analyses")), (2, 1))
         self.assertTrue(each["takeoff_rows"], "the documents produce automatic take-off rows")
         for part in each:
