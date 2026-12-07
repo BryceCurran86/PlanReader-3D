@@ -136,6 +136,8 @@ class LiveCanonicalOpeningObject:
     # external-door estimate. Never copied into width_m / height_m.
     figured_single_axis_mm: Optional[float] = None
     external_wall_role_record_id: Optional[str] = None
+    elevation_frame_width_mm: Optional[float] = None
+    elevation_frame_height_mm: Optional[float] = None
 
     def to_dict(self) -> dict:
         result = {
@@ -202,6 +204,9 @@ class LiveCanonicalOpeningObject:
             result["figured_single_axis_mm"] = self.figured_single_axis_mm
         if self.external_wall_role_record_id is not None:
             result["external_wall_role_record_id"] = self.external_wall_role_record_id
+        if self.elevation_frame_width_mm is not None and self.elevation_frame_height_mm is not None:
+            result["elevation_frame_width_mm"] = self.elevation_frame_width_mm
+            result["elevation_frame_height_mm"] = self.elevation_frame_height_mm
         return result
 
 
@@ -1085,6 +1090,10 @@ def compose_live_physical_opening_voids(
                     schedule_row_dimension_basis=schedule_row_dimension_basis,
                     schedule_row_basis_source=schedule_row_basis_source,
                     schedule_row_description=schedule_row_description,
+                    elevation_frame_width_mm=(elevation_frame_record.axis_x_mm
+                        if area_basis == "authenticated_elevation_frame" and elevation_frame_record is not None else None),
+                    elevation_frame_height_mm=(elevation_frame_record.axis_y_mm
+                        if area_basis == "authenticated_elevation_frame" and elevation_frame_record is not None else None),
                 owner_approved_second_axis_record_id=owner_approval_id,
                 owner_approved_width_mm=owner_width_mm,
                 owner_approved_height_mm=owner_height_mm,
