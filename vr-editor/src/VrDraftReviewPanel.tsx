@@ -41,7 +41,7 @@ export function VrDraftReviewPanel({build,rate,onRate,onSave,onRestore,status}:P
       ? "No approved rate loaded. Draft costs remain unpriced."
       : "Illustrative lining-only subtotal: A$"+total+
         " · owner-supplied rate; excludes all other trades, labour assumptions and tax verification."}</p>
-    <details open><summary>Independent opening finishes - local design</summary>
+    <details><summary>Independent opening finishes - local design</summary>
       <p>Developed moulding surfaces for full mitred profiles, projected areas for clipped trim, and exposed rectangular frame surfaces. Covered frame faces and concealed contacts excluded. Nominal profiles only; accessory stock surfaces are separately listed, before mutual contact deductions; hardware is not wall paint. Wall paint face allowance after trim coverage: {indicativePaintArea.toFixed(3)} m2 (before junction corrections). Structural lining quantity above is unchanged.</p>
       {Array.from(finishTotals).map(([name,area])=>{const rate=finishRates[name]??"";const valid=/^(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?$/.test(rate);return <div key={name}><label>{name}: {area.toFixed(3)} m2 <input value={rate} inputMode="decimal" placeholder="AUD/m2" onChange={e=>setFinishRates(old=>({...old,[name]:e.target.value}))}/></label><span>{valid?" A$"+(area*Number(rate)).toFixed(2):" Unpriced"}</span></div>;})}
       <p>Partial finish subtotal: A${Array.from(finishTotals).reduce((n,[k,a])=>n+(/^(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?$/.test(finishRates[k]??"")?a*Number(finishRates[k]):0),0).toFixed(2)}</p>
