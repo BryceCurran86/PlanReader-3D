@@ -375,6 +375,53 @@ def find_unique_native_tiled_room_face(
     return matches[0] if len(matches) == 1 else None
 
 
+def native_polygon_boundary_coverage(polygon_pts, drawings, path_ids, *, tolerance_pts=0.15):
+    """Recheck each polygon edge against its retained original wall paths.
+
+    Only native straight segments on the same axis can own an edge; endpoint
+    contacts, transverse crossings and invented links cannot supply coverage.
+    """
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+    if not math.isfinite(tolerance_pts) or not 0 < tolerance_pts <= 0.15:
+        return False
+    poly = Polygon(polygon_pts)
+    if not poly.is_valid or poly.area <= 0 or not path_ids:
+        return False
+    if any(type(i) is not int or not 0 <= i < len(drawings) for i in path_ids):
+        return False
+    segments = []
+    for i in set(path_ids):
+        for item in drawings[i].get("items", ()):
+            if item[0] == "l":
+                segments.append((tuple(item[1]), tuple(item[2])))
+            elif item[0] == "re":
+                r = item[1]
+                corners = [(r.x0,r.y0),(r.x1,r.y0),(r.x1,r.y1),(r.x0,r.y1)]
+                segments.extend(zip(corners, corners[1:]+corners[:1]))
+    coords = list(poly.exterior.coords)
+    for a,b in zip(coords,coords[1:]):
+        edge = LineString((a,b))
+        length = edge.length
+        if length <= 1e-8:
+            return False
+        ux,uy = (b[0]-a[0])/length,(b[1]-a[1])/length
+        supports = []
+        for c,d in segments:
+            span = math.hypot(d[0]-c[0],d[1]-c[1])
+            if span <= 1e-8 or abs(ux*(d[1]-c[1])-uy*(d[0]-c[0]))/span > .001:
+                continue
+            if max(abs(ux*(v[1]-a[1])-uy*(v[0]-a[0])) for v in (c,d)) > tolerance_pts:
+                continue
+            lo,hi = sorted((ux*(v[0]-a[0])+uy*(v[1]-a[1]) for v in (c,d)))
+            lo,hi = max(0.,lo),min(length,hi)
+            if hi > lo:
+                supports.append(LineString(((lo,0),(hi,0))))
+        if not supports or length-unary_union(supports).length > tolerance_pts:
+            return False
+    return True
+
+
 def find_footprint_bounded_native_tiled_room_face(
     *, pdf_bytes: bytes, source_sha256: str, page: fitz.Page,
     page_number: int, room_label: str,
@@ -435,6 +482,10 @@ def find_footprint_bounded_native_tiled_room_face(
             continue
         poly = Polygon(ring.polygon_pdf_pts)
         if not poly.is_valid or poly.area <= 0 or not poly.contains(anchors[0]):
+            continue
+        if not require_plan_tile_hatch and not native_polygon_boundary_coverage(
+            ring.polygon_pdf_pts, drawings, ring.bounding_wall_path_indices,
+        ):
             continue
         # Hatch evidence must be inside the polygon, not just its bounding box.
         hatch = tuple(i for i in _tiled_hatch_ids(drawings, poly.bounds)
