@@ -1152,9 +1152,18 @@ def audit_target_structural_clearance(candidate, drawings, words, legend_lines, 
                     line=LineString([tuple(item[1]),tuple(item[2])])
                     if window.covers(line) and line.length>.3:strokes.append((i,line))
         if not strokes:continue
-        faces=[p for p in polygonize(unary_union([l for _,l in strokes])) if p.covers(label) and 0<p.area<=window.area*.5]
-        if len(faces)!=1:continue
-        face=faces[0]; ids={i for i,l in strokes if face.boundary.buffer(.05).covers(l)}
+        # Polygonize nested outlines as a union of bounded cells. Recover
+        # enclosing rectangles from the cells, including their inner rings.
+        cells=list(polygonize(unary_union([l for _,l in strokes])))
+        shells=[]
+        for cell in cells:
+            outer=Polygon(cell.exterior)
+            if outer.covers(label) and outer.equals(outer.envelope) and 0<outer.area<=window.area*.5:
+                shells.append(outer)
+        if not shells:continue
+        face=max(shells,key=lambda q:q.area)
+        if any(not face.covers(q) for q in shells):continue
+        ids={i for i,l in strokes if face.buffer(.05).covers(l) and any(Polygon(c.exterior).boundary.buffer(.05).covers(l) for c in cells)}
         if len(ids)>=4:
             fixture_paths.update(ids);fixture_receipts.append({"code":code,"source_path_ids":tuple(sorted(ids)),"bounds":tuple(face.bounds)})
     holes=[Polygon(r["polygon_pdf_pts"]) for r in candidate.get("exclusion_classifications",()) if r.get("classification")=="nonstructural_fixture"]
