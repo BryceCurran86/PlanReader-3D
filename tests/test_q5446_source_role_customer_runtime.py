@@ -259,10 +259,19 @@ def test_private_sha_original_single_role_optional(tmp_path):
     assert result["status"] == "sealed"
     expected_counts = {"floor_area": 1}
     if runtime._authenticated_companion_roles(source) is not None:
-        expected_counts["floor_finish_area"] = 3
+        expected_counts["floor_finish_area"] = 5
     assert result["family_counts"] == expected_counts
     sealed = load_verified_sealed_run(role / (Q5446_PROJECT_ID + ".json"))
     rows = json.loads((role / "verified_customer_rows.json").read_text(encoding="utf-8"))
+    if "floor_finish_area" in expected_counts:
+        finishes = [row for row in rows if row["quantity_family"] == "floor_finish_area"]
+        assert {(row["source_page"], row["location"]) for row in finishes} == {
+            ("1", "Ground-floor ensuite"), ("1", "Ground-floor laundry"),
+            ("2", "First-floor ensuite"), ("2", "First-floor bathroom"),
+            ("1", "Ground-floor Living"),
+        }
+        assert len({row["quantity_id"] for row in finishes}) == len(finishes)
+        assert len({tuple(row["canonical_entity_ids"]) for row in finishes}) == len(finishes)
     verified = verify_sealed_customer_output(sealed, rows)
     assert verified.customer_row_count == result["verified_customer_row_count"] == sum(expected_counts.values())
     assert result["benchmark_score_granted"] is False
