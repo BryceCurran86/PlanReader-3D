@@ -39,3 +39,15 @@ def test_office_production_floor_finish_customer_path():
     assert len(office) == 1, diagnostics
     assert office[0]["quantity"] == pytest.approx(9.05352, abs=1e-9)
     assert office[0]["unit"] == "m2"
+
+    # Check the independently sourced RCP output from the same production claim.
+    from pb_live_ceiling_customer_projection import project_live_ceiling_customer_rows
+    from pb_live_ceiling_lining_source_closed_export import seal_live_ceiling_lining_run
+    ceiling_rows = project_live_ceiling_customer_rows(claim, workspace_id=1, project_id="owner_original")
+    ceiling_sealed = seal_live_ceiling_lining_run(claim, workspace_id=1, project_id="owner_original")
+    verify_sealed_customer_output(ceiling_sealed, ceiling_rows)
+    office_ceilings = [r for r in ceiling_rows if r["location"].strip().casefold() == "office"]
+    assert len(office_ceilings) == 1, diagnostics
+    assert office_ceilings[0]["quantity"] == pytest.approx(9.05352, abs=1e-9)
+    assert office_ceilings[0]["unit"] == "m2"
+    assert "GRID" in office_ceilings[0]["element"]
