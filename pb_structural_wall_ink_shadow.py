@@ -454,12 +454,15 @@ def classify_structural_wall_ink(
                 if min(d, math.pi - d) > ANGLE_TOL_RAD:
                     continue
                 off = abs((r[0] - q[0]) * -uy + (r[1] - q[1]) * ux)
-                if off > FACE_BUNDLE_MAX_SPACING_FRACTION * lq or off > MAX_FACE_GAP_PT:
+                lr = _length(r)
+                # Coincident strokes and short overlapping fragments do not
+                # establish two distinct faces of a wall body.
+                if not MIN_FACE_OFFSET_PT <= off <= min(MAX_FACE_GAP_PT, FACE_BUNDLE_MAX_SPACING_FRACTION * min(lq, lr)):
                     continue
                 t1 = (r[0] - q[0]) * ux + (r[1] - q[1]) * uy
                 t2 = (r[2] - q[0]) * ux + (r[3] - q[1]) * uy
                 overlap = min(lq, max(t1, t2)) - max(0.0, min(t1, t2))
-                if overlap >= 0.5 * min(lq, _length(r)):
+                if overlap >= 0.75 * max(lq, lr):
                     out.add(key)
                     break
         return out

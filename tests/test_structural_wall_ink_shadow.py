@@ -831,3 +831,13 @@ def test_mixed_lettering_and_divider_decisions_do_not_depend_on_input_order():
         shuffled = list(scene)
         random.Random(seed).shuffle(shuffled)
         assert _decisions(run(shuffled)) == base
+
+
+@pytest.mark.parametrize("offset", [0.0, 0.1, 0.2])
+def test_coincident_glyph_strokes_cannot_prove_distinct_wall_faces(offset):
+    lines = [seg(f"duplicate{i}", 500 + offset*i, 512, 500 + offset*i, 520,
+                 path=f"duplicate{i}") for i in range(3)]
+    # Keep the entire cluster below the minimum distinct face spacing.
+    if offset == 0.2:
+        lines[2] = seg("duplicate2", 500.2, 512, 500.2, 520, path="duplicate2")
+    assert all(labels(run(building() + lines))[s["id"]] == NOT_WALL_INK for s in lines)
