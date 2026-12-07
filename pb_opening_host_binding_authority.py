@@ -4047,6 +4047,20 @@ def _resolve_raster_source_band_host_from_records(
                             and min(s_hi, p_hi, hi) - max(s_lo, p_lo, lo) > pixel_tol):
                         locally_owned = True
                         break
+                if not locally_owned:
+                    # A snapped short return may have no exactly parallel
+                    # centreline segment. Reuse the single-source straight
+                    # chain proof: monotone, bounded by its authenticated
+                    # primitive, and within the existing snap tolerance.
+                    straight = _source_straight_axis_data(record, opening, source_lines_by_primitive)
+                    if straight is not None:
+                        s_lo, s_hi, s_offset = straight
+                        s_edge = s_hi if role == "left" else s_lo
+                        locally_owned = (
+                            abs(s_edge - edge) <= snap_tol
+                            and cross_lo - pixel_tol <= s_offset <= cross_hi + pixel_tol
+                            and min(s_hi, p_hi, hi) - max(s_lo, p_lo, lo) > pixel_tol
+                        )
                 if locally_owned:
                     # The primitive witnesses membership, not the wall centre.
                     # Use the sealed flank's two faces so reordering equivalent
