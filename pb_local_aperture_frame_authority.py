@@ -140,3 +140,65 @@ def local_swing_width(frame, peers, drawings, callouts):
         return None
     w,c = candidates[0]
     return c.value_mm, c.callout_id, _leaf_evidence_id('',w)
+
+
+def raster_local_swing_width(frame, record, producer, callouts):
+    """Reuse the original raster arc/leaf solver in the authenticated aperture box."""
+    import cv2
+    import numpy as np
+    import pb_physical_opening_authority as po
+    from pb_source_swing_figured_width_shadow import _callouts_in_witness
+    from pb_opening_kind_authority import SOURCE_QUARTER_SWING_AND_RADIAL_LEAF
+    try:
+        png, _, native_frame, dpi = producer.render_raster_opening_source_page(record.revision_id, record.page_id)
+        if native_frame.rotation:
+            return None
+        gray = cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        placements = producer.raster_opening_image_placements(record.revision_id, record.page_id)
+        scales = producer.raster_opening_registration_scale(record.revision_id, record.page_id) or (1.,1.)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if gray is None:
+        return None
+    a = frame.origin_pt
+    b = tuple(a[i]+frame.width_pt*frame.axis[i] for i in range(2))
+    vertical = abs(frame.axis[1]) > abs(frame.axis[0])
+    axis = 'vertical' if vertical else 'horizontal'
+    if abs(frame.axis[0 if vertical else 1]) > .01:
+        return None
+    # Use original jamb face bounds, not an invented swing centre.
+    flanks = dict(frame.flanks)
+    # The signed normal interval is relative to the local origin on the wall axis.
+    n = (-frame.axis[1], frame.axis[0])
+    corners = [tuple(pt[i]+n[i]*v for i in range(2)) for pt in (a,b) for v in (min(flanks['left'][2],flanks['right'][2]),max(flanks['left'][3],flanks['right'][3]))]
+    box = (min(pt[0] for pt in corners),min(pt[1] for pt in corners),max(pt[0] for pt in corners),max(pt[1] for pt in corners))
+    ratio = po._raster_swing_perpendicular_scale_ratio(box,axis,placements)
+    if ratio is None:
+        return None
+    k=dpi/72.; xy=tuple(round(v*k) for v in box)
+    x0,y0,x1,y1 = (xy[1],xy[0],xy[3],xy[2]) if vertical else xy
+    # Crop to the aperture and adjacent swing to avoid full-sheet morphology.
+    margin=round((x1-x0)*1.4)+10
+    work=gray.T if vertical else gray
+    ox=max(0,x0-margin); oy=max(0,y0-margin)
+    crop=work[oy:min(work.shape[0],y1+margin+1),ox:min(work.shape[1],x1+margin+1)]
+    mass=(crop<po.RASTER_MASS_THRESHOLD).astype(np.uint8)
+    line=(crop<po.RASTER_LINE_THRESHOLD).astype(np.uint8)
+    sx,sy=(scales[1],scales[0]) if vertical else scales
+    thick=cv2.morphologyEx(mass,cv2.MORPH_OPEN,cv2.getStructuringElement(cv2.MORPH_RECT,(po._raster_odd(po._raster_scaled_px(po.RASTER_POCHE_MIN_PT,dpi,sx)),po._raster_odd(po._raster_scaled_px(po.RASTER_POCHE_MIN_PT,dpi,sy)))))
+    thin=po._raster_hairline_mask(line,thick)
+    pair=po._RasterBandPair((),(),x0-ox+1,x1-ox-1,y0-oy,y1-oy,0,0,())
+    solutions=po._raster_door_swing_solutions(thin,pair,dpi=dpi,perpendicular_scale_ratio=ratio,along_scale=sx)
+    if len(solutions)!=1:
+        return None
+    q=solutions[0]
+    def pt(x,y):
+        v=((x+ox)/k,(y+oy)/k)
+        return v[::-1] if vertical else v
+    h=pt(q.hinge_x,q.face_y); c=pt(q.hinge_x+q.direction*q.radius_px,q.face_y); o=pt(q.hinge_x,q.face_y+q.side*q.perpendicular_radius_px)
+    w=dict(centre=h,closed_tip=c,open_tip=o,radius=max(q.radius_px,q.perpendicular_radius_px)/k,pattern=SOURCE_QUARTER_SWING_AND_RADIAL_LEAF)
+    hits=_callouts_in_witness(w,callouts)
+    if len(hits)!=1:
+        return None
+    hit=hits[0]
+    return hit.value_mm,hit.callout_id,stable_contract_id('raster_local_swing',{'frame':frame.record_id,'hinge':h,'closed':c,'open':o},digest_chars=32)

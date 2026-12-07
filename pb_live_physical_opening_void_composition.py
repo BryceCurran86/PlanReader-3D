@@ -964,7 +964,7 @@ def compose_live_physical_opening_voids(
             local_frame = prove_local_aperture_frame(physical, opening_selector, tuple(opening_selectors.values()))
             figured_width = local_figured_width_mm(figured_label, opening_id, opening_kind) if local_frame else None
             if local_frame is not None and figured_width is None and opening_kind in (None, "door") and figured_label.status is not EvidenceResolutionStatus.CONFLICT:
-                from pb_local_aperture_frame_authority import local_swing_width
+                from pb_local_aperture_frame_authority import local_swing_width, raster_local_swing_width
                 from pb_source_swing_figured_width_shadow import SwingFiguredWidthCallout
                 import fitz
                 import re
@@ -980,6 +980,8 @@ def compose_live_physical_opening_voids(
                             callouts.append(SwingFiguredWidthCallout(stable_contract_id("source_swing_width_text", {"ids":line.observation_ids},digest_chars=32),float(line.text),line.bbox))
                     peers = [f for sel in opening_selectors.values() if (f:=prove_local_aperture_frame(physical,sel,tuple(opening_selectors.values()))) is not None]
                     swing = local_swing_width(local_frame,peers,drawings,callouts)
+                    if swing is None:
+                        swing = raster_local_swing_width(local_frame, existence_record, source_visibility_producer, callouts)
                     if swing is not None:
                         figured_width, local_width_id, _ = swing
                         opening_kind = "door"
