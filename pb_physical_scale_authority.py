@@ -1176,7 +1176,7 @@ class PhysicalScaleProducer:
             dimension_witnesses=substantial, explicit_scale_ratios=ratios, **scope)
         if result.status is EvidenceResolutionStatus.CORROBORATED:
             return result
-        if result.status is EvidenceResolutionStatus.CONFLICT or substantial:
+        if result.status is EvidenceResolutionStatus.CONFLICT:
             return None
         # Raster overall chains are page scoped, never viewport scoped. Replay
         # on a separate producer so existing opening and wall receipts survive.
@@ -1211,7 +1211,7 @@ class PhysicalScaleProducer:
             pdf_span_pts=c.span_pt, figured_mm=c.value_mm, axis=c.orientation,
             **scope) for c in chains)
         result = corroborate_dimension_witness_scale_shadow(
-            dimension_witnesses=raster_witnesses, explicit_scale_ratios=ratios, **scope)
+            dimension_witnesses=(*substantial, *raster_witnesses), explicit_scale_ratios=ratios, **scope)
         return result if result.status is EvidenceResolutionStatus.CORROBORATED else None
 
     def authority(self) -> PhysicalScaleAuthority:
