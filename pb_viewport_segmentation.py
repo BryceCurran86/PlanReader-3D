@@ -1347,6 +1347,14 @@ def _text_fragments(page: Any) -> list[tuple[tuple[float, float, float, float], 
                 if text:
                     fragments.append(((float(block[0]), float(block[1]), float(block[2]), float(block[3])), text))
 
+    # A legend's constituent span is not an independent drawing title.
+    # Preserve the full legend heading for ownership, but suppress plan-only
+    # fragments geometrically contained in that same native line.
+    legend_lines = [(b, t) for b, t in fragments if re.match(r"^(?:SYMBOL\s+)?LEGEND\s*[-:?]", t, re.I)]
+    fragments = [(b, t) for b, t in fragments if not any(
+        t != heading and _bbox_contains(region, b, margin=.5)
+        and DrawingViewClassifier.classify_text(t).value in _PLAN_VIEW_TYPES
+        for region, heading in legend_lines)]
     unique: list[tuple[tuple[float, float, float, float], str]] = []
     seen: set[tuple[float, float, float, float, str]] = set()
     for bbox, text in fragments:

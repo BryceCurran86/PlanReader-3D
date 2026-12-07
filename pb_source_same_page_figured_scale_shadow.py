@@ -577,6 +577,241 @@ def measure_room_face_from_same_page_scale_shadow(
     )
 
 
+def recover_native_crossed_scale_witnesses(drawings, words, *, source_sha256,
+        page_number, viewport_id, viewport_bbox):
+    """Recover unique native text dimensions with crossed native shaft ends.
+
+    Retain drawing path provenance and reject conflicting spans rather than
+    selecting by expected scale. All inputs must belong to the supplied view.
+    """
+    from pb_source_cross_view_floor_correspondence_shadow import (
+        _extract_segments_from_drawings, _crossed_dimension_spans, build_lines, LineIndex)
+    from collections import Counter
+    scoped=[]; path_segments={}
+    for i,d in enumerate(drawings):
+        r=d.get("rect")
+        if r is None or not _inside_rect(tuple(r),viewport_bbox):
+            continue
+        parts=_extract_segments_from_drawings((d,))
+        scoped.extend(parts)
+        for seg in parts:
+            path_segments.setdefault(tuple(seg[k] for k in ("x1","y1","x2","y2")),set()).add(i)
+    native=[w for w in words if len(w)>=5 and _inside_rect(tuple(w[:4]),viewport_bbox)]
+    counts=Counter(str(w[4]) for w in native)
+    index=LineIndex(build_lines(scoped,min_len=1))
+    out=[]
+    for w in native:
+        token=str(w[4])
+        if not re.fullmatch(r"[1-9][0-9]{2,4}",token) or counts[token]!=1:
+            continue
+        mm=int(token)
+        for horizontal in (True,False):
+            spans=set(_crossed_dimension_spans(scoped,index,native,mm,horizontal))
+            if len(spans)!=1:continue
+            a,b=next(iter(spans)); along,normal=(0,1) if horizontal else (1,0)
+            thickness=w[normal+2]-w[normal]
+            ids=set(); stations=[]
+            for coords, owners in path_segments.items():
+                x,y,X,Y=coords; u,v,U,V=(x,y,X,Y) if horizontal else (y,x,Y,X)
+                if abs(v-V)<.02 and min(u,U)<=a+.02 and max(u,U)>=b-.02 and w[normal]-thickness<=v<=w[normal+2]+thickness:
+                    stations.append(v);ids.update(owners)
+            if not stations:continue
+            for coords,owners in path_segments.items():
+                x,y,X,Y=coords;u,v,U,V=(x,y,X,Y) if horizontal else (y,x,Y,X)
+                if any(abs(u-end)<.03 and abs(U-end)<.03 and min(v,V)<=st and max(v,V)>=st for st in stations for end in (a,b)):
+                    ids.update(owners)
+            if len(ids)<3:continue
+            box=(a,min(w[1],*stations),b,max(w[3],*stations)) if horizontal else (min(w[0],*stations),a,max(w[2],*stations),b)
+            if not _inside_rect(box,viewport_bbox):continue
+            axis="x" if horizontal else "y"
+            out.append(OrthogonalFiguredSpanWitness(f"native-cross:{axis}:{token}:{a}:{b}",source_sha256,page_number,viewport_id,axis,mm,b-a,tuple(sorted(ids)),box))
+    return tuple(out)
+
+
+def recover_ticked_dimension_ink(drawings):
+    """Identify connected dimension chains from opposing ticks and cross strokes.
+
+    Require native diagonal half-ticks and a perpendicular extension at each
+    station. Only single straight strokes on the witnessed chain are owned.
+    """
+    from collections import defaultdict
+    from math import hypot
+    ends=defaultdict(list); rails={"x":[],"y":[]}
+    def key(p):return tuple(round(float(v),2) for v in p)
+    for i,d in enumerate(drawings):
+        items=d.get("items",())
+        if d.get("type")!="s" or d.get("color")!=(0.,0.,0.) or len(items)!=1 or items[0][0]!="l":continue
+        a,b=map(key,items[0][1:3]);dx=b[0]-a[0];dy=b[1]-a[1]
+        for u,v in ((a,b),(b,a)):ends[u].append((i,v))
+        if abs(dy)<.02 and abs(dx)>.1:rails["x"].append((i,a,b))
+        if abs(dx)<.02 and abs(dy)>.1:rails["y"].append((i,a,b))
+    owned=set()
+    for axis,rows in rails.items():
+        along=0 if axis=="x" else 1;normal=1-along
+        stations=defaultdict(dict)
+        for p,neighbors in ends.items():
+            diagonal={};cross={}
+            for i,q in neighbors:
+                dx=q[along]-p[along];dy=q[normal]-p[normal]
+                if 1<=abs(dx)<=8 and 1<=abs(dy)<=8 and abs(abs(dx)-abs(dy))<=.6:diagonal[(dx>0,dy>0)]=i
+                if abs(dx)<.02 and 2<=abs(dy)<=30:cross[dy>0]=i
+            if len(cross)==2 and any((not a,not b) in diagonal for a,b in diagonal):stations[p[normal]][p[along]]=set(cross.values())|set(diagonal.values())
+        grouped=defaultdict(list)
+        for i,a,b in rows:grouped[a[normal]].append((min(a[along],b[along]),max(a[along],b[along]),i))
+        for station,ticks in stations.items():
+            if len(ticks)<2:continue
+            chain=grouped.get(station,());points=sorted(ticks)
+            for lo,hi in zip(points,points[1:]):
+                pieces=sorted((a,b,i) for a,b,i in chain if a>=lo-.03 and b<=hi+.03 and b>lo and a<hi)
+                reach=lo;ids=set()
+                for a,b,i in pieces:
+                    if a>reach+.03:break
+                    reach=max(reach,b);ids.add(i)
+                if reach>=hi-.03:owned.update(ids|ticks[lo]|ticks[hi])
+            # An overrun can be split at an arbitrary CAD path boundary,
+            # including a long shaft whose tick falls inside the path.
+            # Require two witnessed stations on the continuous rail, and
+            # bound the unsupported extension beyond the outermost ticks.
+            runs=[]
+            for a,b,i in sorted(chain):
+                if runs and a<=runs[-1][1]+.03:
+                    lo,hi,ids=runs[-1];runs[-1]=(lo,max(hi,b),ids|{i})
+                else:runs.append((a,b,{i}))
+            for lo,hi,ids in runs:
+                marks=[t for t in points if lo-.03<=t<=hi+.03]
+                if len(marks)>=2 and marks[0]-lo<=12 and hi-marks[-1]<=12:
+                    owned.update(ids)
+                    for t in marks:owned.update(ticks[t])
+            for a,b,i in chain:
+                if b-a<=12 and ((a in ticks and ticks[a]<=owned) or (b in ticks and ticks[b]<=owned)):owned.add(i)
+    return frozenset(owned)
+
+
+def recover_native_ticked_scale_witnesses(drawings, words, *, source_sha256,
+        page_number, viewport_id, viewport_bbox):
+    """Bind dimension text to consecutive opposing-tick stations, not wall ink.
+
+    Preserve exact native shaft, extension and diagonal path IDs. A figure must
+    be aligned with its shaft and own exactly one adjacent tick interval; no
+    expected scale or majority ratio is used to select a witness.
+    """
+    from collections import defaultdict
+    ends=defaultdict(list);rails={"x":defaultdict(list),"y":defaultdict(list)}
+    def key(p):return tuple(round(float(v),2) for v in p)
+    for i,d in enumerate(drawings):
+        items=d.get("items",())
+        if d.get("type")!="s" or d.get("color")!=(0.,0.,0.) or len(items)!=1 or items[0][0]!="l":continue
+        if not _inside_rect(tuple(d["rect"]),viewport_bbox):continue
+        a,b=map(key,items[0][1:3]);dx=b[0]-a[0];dy=b[1]-a[1]
+        for u,v in ((a,b),(b,a)):ends[u].append((i,v))
+        if abs(dy)<.02 and abs(dx)>.1:rails["x"][a[1]].append((min(a[0],b[0]),max(a[0],b[0]),i))
+        if abs(dx)<.02 and abs(dy)>.1:rails["y"][a[0]].append((min(a[1],b[1]),max(a[1],b[1]),i))
+    intervals=[]
+    for axis,by_station in rails.items():
+        along=0 if axis=="x" else 1;normal=1-along
+        stations=defaultdict(dict)
+        for p,neighbors in ends.items():
+            diagonal={};cross={}
+            for i,q in neighbors:
+                dx=q[along]-p[along];dy=q[normal]-p[normal]
+                if 1<=abs(dx)<=8 and 1<=abs(dy)<=8 and abs(abs(dx)-abs(dy))<=.6:diagonal[(dx>0,dy>0)]=i
+                if abs(dx)<.02 and 2<=abs(dy)<=30:cross[dy>0]=i
+            if len(cross)==2 and any((not a,not b) in diagonal for a,b in diagonal):
+                stations[p[normal]][p[along]]=set(cross.values())|set(diagonal.values())
+        for st,ticks in stations.items():
+            for lo,hi in zip(sorted(ticks),sorted(ticks)[1:]):
+                if hi-lo<1:continue
+                pieces=sorted((a,b,i) for a,b,i in by_station.get(st,()) if a<hi and b>lo and a>=lo-12 and b<=hi+12)
+                reach=lo;ids=set()
+                for a,b,i in pieces:
+                    if a>reach+.03:break
+                    if b>reach:reach=b;ids.add(i)
+                if reach>=hi-.03:intervals.append((axis,st,lo,hi,ids|ticks[lo]|ticks[hi]))
+    out=[]
+    for w in words:
+        if len(w)<5 or not re.fullmatch(r"[1-9][0-9]{2,4}",str(w[4])) or not _inside_rect(tuple(w[:4]),viewport_bbox):continue
+        width=w[2]-w[0];height=w[3]-w[1]
+        if abs(width-height)<.1:continue
+        axis="x" if width>height else "y";along=0 if axis=="x" else 1;normal=1-along
+        thickness=w[normal+2]-w[normal];mid=(w[along]+w[along+2])/2
+        matches=[(st,lo,hi,ids) for ax,st,lo,hi,ids in intervals if ax==axis
+                 and lo<=w[along] and w[along+2]<=hi and abs(mid-(lo+hi)/2)<=thickness*.5
+                 and w[normal]-thickness*.5<=st<=w[normal+2]+thickness*.5]
+        if len(matches)!=1:continue
+        st,lo,hi,ids=matches[0];bbox=(lo,min(st,w[1]),hi,max(st,w[3])) if axis=="x" else (min(st,w[0]),lo,max(st,w[2]),hi)
+        if not _inside_rect(bbox,viewport_bbox):continue
+        out.append(OrthogonalFiguredSpanWitness(f"native-tick:{axis}:{st}:{lo}:{hi}:{w[4]}",source_sha256,page_number,viewport_id,axis,int(w[4]),hi-lo,tuple(sorted(ids)),bbox))
+    # Competing text labels for the same interval cannot both authenticate it.
+    from collections import Counter
+    counts=Counter((w.axis,w.source_path_ids) for w in out)
+    return tuple(w for w in out if counts[(w.axis,w.source_path_ids)]==1)
+
+
+def resolve_registered_metric_review(candidate, drawings, words, *, source_sha256,
+        page_number, page_rect, viewport_id, viewport_bbox):
+    """Automatically bind a registered polygon to its own scoped scale receipt."""
+    from shapely.geometry import Polygon
+    from dataclasses import asdict
+    ring=candidate.get("finished_face_candidate_pdf_pts")
+    if not ring:return {"status":"ABSTAIN","reason":"missing_finished_polygon"}
+    shape=Polygon(ring)
+    if not shape.is_valid or shape.is_empty:return {"status":"ABSTAIN","reason":"invalid_finished_polygon"}
+    witnesses=recover_native_ticked_scale_witnesses(drawings,words,source_sha256=source_sha256,page_number=page_number,viewport_id=viewport_id,viewport_bbox=viewport_bbox)
+    scale=corroborate_same_page_figured_scale_shadow(source_sha256=source_sha256,page_number=page_number,target_viewport_id=viewport_id,page_rect_pts=page_rect,target_viewport_bbox_pdf_pts=viewport_bbox,target_room_bbox_pdf_pts=shape.bounds,witnesses=witnesses)
+    metric=measure_polygon_from_same_page_scale_shadow(scale_report=scale,polygon_pdf_pts=ring,source_sha256=source_sha256,page_number=page_number,viewport_id=viewport_id)
+    net=None
+    exclusions=candidate.get("net_exclusion_review",{})
+    if metric is not None and exclusions.get("status")=="NET_EXCLUSION_REVIEW_CORROBORATED" and exclusions.get("structural_holes_pdf_pts")==():
+        # Only source-corroborated no-deduction reviews are supported here.
+        # Structural holes require a separate independently verified receipt.
+        from pb_source_room_trace_acceptance_runtime import reconcile_registered_net_exclusions
+        verified=reconcile_registered_net_exclusions(candidate)
+        if verified.get("status")=="NET_EXCLUSION_REVIEW_CORROBORATED":
+            net=measure_polygon_from_same_page_scale_shadow(scale_report=scale,polygon_pdf_pts=ring,interior_holes_pdf_pts=(),source_sha256=source_sha256,page_number=page_number,viewport_id=viewport_id)
+    return {"status":"METRIC_REVIEW_COMPUTED" if metric else "ABSTAIN","scale":asdict(scale),"gross_metric":metric,"net_metric":net,"commercial_publishable":False}
+
+
+def measure_polygon_from_same_page_scale_shadow(*, scale_report, polygon_pdf_pts,
+        interior_holes_pdf_pts=(), source_sha256, page_number, viewport_id):
+    """Measure a nonrectangular source polygon on its own corroborated metric plane.
+
+    No bounding-box area substitution, cross-page scale inheritance or commercial
+    authority. The scale receipt must explicitly cover this polygon's bounds.
+    """
+    from shapely.geometry import Polygon
+    if not isinstance(scale_report, SamePageFiguredScaleReport):
+        return None
+    if (scale_report.status != "CORROBORATED_SAME_PAGE_FIGURED_SCALE_SHADOW"
+            or (scale_report.source_sha256, scale_report.page_number, scale_report.viewport_id)
+            != (source_sha256, page_number, viewport_id)
+            or not scale_report.target_page_rect_matches_calibration
+            or not scale_report.horizontal_witness_ids or not scale_report.vertical_witness_ids
+            or not scale_report.supporting_source_path_ids):
+        return None
+    sx = _finite_positive_number(scale_report.mm_per_pt_x)
+    sy = _finite_positive_number(scale_report.mm_per_pt_y)
+    if sx is None or sy is None or abs(sx-sy)/max(sx,sy)>MAX_ALLOWED_REL_SCALE_TOLERANCE:
+        return None
+    try:
+        shape = Polygon(polygon_pdf_pts, holes=interior_holes_pdf_pts)
+        if not shape.is_valid or shape.is_empty or not math.isfinite(shape.area) or shape.area<=0:
+            return None
+        bounds=scale_report.target_room_bbox_pdf_pts
+        if bounds is None or any(abs(a-b)>.001 for a,b in zip(shape.bounds,bounds)):
+            return None
+        area=shape.area*sx*sy/1e6
+        if not math.isfinite(area) or area<=0:
+            return None
+        payload={"source_sha256":source_sha256,"page_number":page_number,"viewport_id":viewport_id,
+                 "polygon_pdf_pts":tuple(tuple(v) for v in shape.exterior.coords),
+                 "interior_holes_pdf_pts":tuple(tuple(tuple(v) for v in h.coords) for h in shape.interiors),
+                 "scale_receipt_sha256":scale_report.receipt_sha256,"area_m2":area}
+        return {**payload,"metric_receipt_sha256":hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest(),
+                "status":"SHADOW_POLYGON_METRIC_COMPUTED","commercial_projection_allowed":False}
+    except (ValueError,TypeError,OverflowError,AttributeError):
+        return None
+
+
 def _is_dark_stroke(color: Any) -> bool:
     if not color or not isinstance(color, (tuple, list)):
         return False
