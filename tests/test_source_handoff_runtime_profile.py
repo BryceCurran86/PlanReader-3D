@@ -37,3 +37,34 @@ def test_cpu_profile_does_not_modify_returned_evidence(monkeypatch, capsys):
         result = payload
     assert result is payload
     assert "SOURCE_CPU_PROFILE" in capsys.readouterr().err
+
+
+def test_resource_checkpoint_reports_snapshot(monkeypatch, capsys):
+    import json
+    from tools import four_job_windows_launcher as launcher
+    monkeypatch.setenv("PB_SOURCE_HANDOFF_PROFILE", "resources")
+    monkeypatch.setattr(handoff, "perf_counter", lambda: 8.25)
+    monkeypatch.setattr(launcher, "sample_memory_kb", lambda pid: (120, 240, 360))
+    assert handoff._runtime_checkpoint(5.0, "physical_claim") == 8.25
+    timing, memory = capsys.readouterr().err.splitlines()
+    assert timing == "SOURCE_STAGE physical_claim elapsed_seconds=3.250000"
+    report = json.loads(memory.removeprefix("SOURCE_STAGE_MEMORY "))
+    assert report == {"stage": "physical_claim", "working_set_kb": 120,
+                      "private_kb": 240 if handoff.os.name == "nt" else None,
+                      "system_available_kb": 360}
+
+
+def test_resource_sampling_failure_does_not_interrupt_stage(monkeypatch, capsys):
+    import json
+    from tools import four_job_windows_launcher as launcher
+    monkeypatch.setenv("PB_SOURCE_HANDOFF_PROFILE", "resources")
+    monkeypatch.setattr(handoff, "perf_counter", lambda: 8.25)
+    def fail(pid):
+        raise OSError("private diagnostic detail")
+    monkeypatch.setattr(launcher, "sample_memory_kb", fail)
+    assert handoff._runtime_checkpoint(5.0, "physical_claim") == 8.25
+    output = capsys.readouterr().err
+    assert "private diagnostic detail" not in output
+    report = json.loads(output.splitlines()[1].removeprefix("SOURCE_STAGE_MEMORY "))
+    assert report == {"stage": "physical_claim", "working_set_kb": None,
+                      "private_kb": None, "system_available_kb": None}

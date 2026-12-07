@@ -14,6 +14,7 @@ on:
       - "tools/diag_gpt2_*.py"
       - "tools/diag_original_room_four_edge_source_ink_shadow.py"
       - "tools/run_source_closed_project_handoff.py"
+      - "tools/four_job_windows_launcher.py"
       - "tools/diag_gpt2_room_measurement_gates.py"
       - "tools/diag_gpt3_maryborough_floor_customer_gate.py"
       - "tools/run_gpt3_maryborough_original_floor_score_input.py"
