@@ -24,7 +24,7 @@ grants room authority, or measures; MAX seals.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -68,6 +68,8 @@ class W4ScopeOwnerMap:
     sealed: bool = False
     room_authority_granted: bool = False
     measurement_authorized: bool = False
+    _source_scope: Optional[PhysicalWallCandidateScopeResult] = field(default=None, repr=False, compare=False)
+    _records_by_wall: Optional[Mapping[str, PhysicalWallCandidateRecord]] = field(default=None, repr=False, compare=False)
 
 
 def _clean(value: object) -> str:
@@ -140,7 +142,8 @@ def w4_scope_owner_map(scope: PhysicalWallCandidateScopeResult) -> W4ScopeOwnerM
     shared = tuple(sorted(p for p, walls in final.items() if len(walls) > 1))
     owning = tuple(sorted({w for p, walls in final.items() if len(walls) == 1 for w in walls}))
     return W4ScopeOwnerMap(STATUS_OWNER_MAP, (), binding, MappingProxyType(dict(sorted(final.items()))), owning, shared,
-                           tuple(sorted(non_owning)))
+                           tuple(sorted(non_owning)), _source_scope=scope,
+                           _records_by_wall=MappingProxyType({r.wall_candidate_id: r for r in records}))
 
 
 def w4_room_face_edges(
@@ -185,7 +188,11 @@ def issue_exact_w4_face_edges(*, scope, owner_map, polygon, boundary_wall_ids,
 
     if owner_map.status != STATUS_OWNER_MAP or owner_map.owner_binding != w4_scope_binding(scope):
         return None
-    records = {r.wall_candidate_id: r for r in scope.records}
+    # Reuse only the exact producer scope's immutable record index. A map
+    # originating from another scope cannot supply cached wall records.
+    records = (owner_map._records_by_wall
+               if owner_map._source_scope is scope and owner_map._records_by_wall is not None
+               else {r.wall_candidate_id: r for r in scope.records})
     by_edge = {}
     for wall_id, edge in boundary_wall_edges:
         key = tuple(sorted(edge))
