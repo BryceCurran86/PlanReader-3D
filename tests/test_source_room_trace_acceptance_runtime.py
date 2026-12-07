@@ -512,3 +512,17 @@ def test_net_exclusion_reconciliation_requires_native_identity_and_target_cleara
     bad=deepcopy(c);bad["registration_translation_pdf_pts"]=(11,20);assert f(bad)["status"]=="ABSTAIN"
     bad=deepcopy(c);bad["exclusion_classifications"][0].update(classification="nonstructural_fixture",legend_code="BT");assert f(bad)["status"]=="ABSTAIN"
     bad=deepcopy(c);bad["architectural_exclusion_classifications"][0]["source_path_ids"]=();assert f(bad)["status"]=="ABSTAIN"
+
+
+def test_native_capped_opening_with_opposite_face_bridge():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import native_capped_opening_face_segments
+    with fitz.open() as doc:
+        page=doc.new_page(width=300,height=300)
+        for a,b in [((20,100),(80,100)),((20,106),(80,106)),((120,100),(200,100)),((120,106),(200,106)),((80,100),(80,106)),((120,100),(120,106)),((80,106),(120,106))]:
+            page.draw_line(a,b,width=.5)
+        rows=native_capped_opening_face_segments(page.get_drawings())
+        assert len(rows)==1
+        assert rows[0]["segment"]==dict(x1=80,y1=100,x2=120,y2=100)
+        assert 6 in rows[0]["source_path_ids"]
+        assert rows[0]["topology_only"]

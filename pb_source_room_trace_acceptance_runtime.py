@@ -1402,7 +1402,14 @@ def native_capped_opening_face_segments(drawings):
                 for b,side2,other2,ids2 in caps:
                     if side2!=-1 or other2!=other or not max(4,2*abs(other-st))<=b-a<=140:continue
                     if any(u<b-.03 and v>a+.03 for u,v,_ in rows):continue
-                    if any(u<b-.03 and v>a+.03 for u,v,_ in parallel.get(other,())):continue
+                    # A one-sided opening may retain a continuous opposite
+                    # lining (pass-through, recess or closed door projection).
+                    # Require an actual native bridge between the same caps,
+                    # not an arbitrary overlapping parallel segment.
+                    opposite=[(u,v,i) for u,v,i in parallel.get(other,()) if u<b-.03 and v>a+.03]
+                    bridge=[i for u,v,i in opposite if abs(u-a)<=.03 and abs(v-b)<=.03]
+                    if opposite and not bridge:continue
+                    if bridge:ids2=tuple(sorted(set(ids2)|set(bridge)))
                     # No intervening complete jamb can be skipped.
                     if any(a<t<b and o==other for t,_,o,_ in caps):continue
                     seg={"x1":a if k==0 else st,"y1":st if k==0 else a,"x2":b if k==0 else st,"y2":st if k==0 else b}
