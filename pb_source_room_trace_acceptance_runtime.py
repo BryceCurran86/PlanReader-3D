@@ -944,7 +944,7 @@ def recover_directed_opening_boundary(ring_result, words, *, required_labels, ex
 
 
 def register_directed_perimeter_to_finish(plan_review, target_drawings, target_words, *,
-                                          required_labels, excluded_labels, finish_code):
+                                          required_labels, excluded_labels, finish_code, architectural_drawings=None):
     """Register an architectural polygon using independent target wall strokes.
 
     The virtual opening chord is excluded from wall matching. Every substantial
@@ -981,8 +981,17 @@ def register_directed_perimeter_to_finish(plan_review, target_drawings, target_w
     dst=build_lines(_extract_segments_from_drawings([r for r in target_drawings if dark(r)]),min_len=3)
     if not all(src[o] and dst[o] for o in "HV"):
         return None
-    ranked=rank_registrations(src,dst,topn=16,tol=.75)
-    verdict=registration_uniqueness(ranked,null_support(src,dst,trials=24))
+    # Register the drawing, not a small repeated room silhouette. Same-view
+    # native linework gives a much stronger pose discriminator; the individual
+    # room face checks below remain independent and mandatory.
+    if architectural_drawings is not None:
+        source_sheet=build_lines(_extract_segments_from_drawings([r for r in architectural_drawings if dark(r)]),min_len=30)
+        target_sheet=build_lines(_extract_segments_from_drawings([r for r in target_drawings if dark(r)]),min_len=30)
+        ranked=rank_registrations(source_sheet,target_sheet,identity_only=True,topn=12,tol=.3)
+        verdict=registration_uniqueness(ranked,null_support(source_sheet,target_sheet,trials=100))
+    else:
+        ranked=rank_registrations(src,dst,topn=16,tol=.75)
+        verdict=registration_uniqueness(ranked,null_support(src,dst,trials=24))
     top=verdict.get("top")
     if not top or top["orientation"]!="identity" or top["scale"]!=1:
         return None
@@ -1109,7 +1118,8 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                     page_id=architectural_page_id,room_label=room_label,family="floor",
                     required_labels=required_labels,excluded_labels=excluded_labels)
                 registered=register_directed_perimeter_to_finish(plan,drawings,words,
-                    required_labels=required_labels,excluded_labels=excluded_labels,finish_code=finish_code)
+                    required_labels=required_labels,excluded_labels=excluded_labels,finish_code=finish_code,
+                    architectural_drawings=document[int(architectural_page_id)-1].get_drawings())
                 if registered:
                     result.update(registered,status="CANDIDATE",reason="registered_directed_perimeter_finish_presence",
                                   quantity_scope="shared_physical_room")
