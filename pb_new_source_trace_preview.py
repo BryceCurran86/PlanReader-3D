@@ -179,6 +179,9 @@ def _source_scope_progress_canvas(document, page_index, frame, rows, *, excluded
     output = fitz.open()
     canvas = output.new_page(width=frame.native_width, height=frame.native_height)
     canvas.set_rotation(frame.rotation)
+    # A single PDF content stream avoids quadratic wrap_contents scans.
+    batch = canvas.new_shape()
+    contents = []
     for row in rows:
         items = row.get("items") or ()
         if not items:
@@ -199,13 +202,17 @@ def _source_scope_progress_canvas(document, page_index, frame, rows, *, excluded
                          fill_opacity=float(row.get("fill_opacity") if row.get("fill_opacity") is not None else 1),
                          stroke_opacity=float(row.get("stroke_opacity") if row.get("stroke_opacity") is not None else 1),
                          dashes=row.get("dashes"), even_odd=bool(row.get("even_odd")))
-            shape.commit()
+            contents.append(shape.totalcont)
         except (TypeError, ValueError, RuntimeError, AttributeError):
             continue
     for row in excluded:
         bounds = row.get("rect")
         if bounds is not None and not fitz.Rect(bounds).is_empty:
-            canvas.draw_rect(fitz.Rect(bounds), color=(.9,.15,.12), width=.7, stroke_opacity=.8)
+            batch.draw_rect(fitz.Rect(bounds))
+    if batch.draw_cont:
+        batch.finish(color=(.9,.15,.12), width=.7, stroke_opacity=.8)
+    batch.totalcont = "".join(contents) + batch.totalcont
+    batch.commit()
     return output, canvas
 
 
