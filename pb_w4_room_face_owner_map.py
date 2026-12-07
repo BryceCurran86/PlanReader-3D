@@ -170,6 +170,51 @@ def w4_room_face_edges(
     return owner_map, handoff, w4_boundary_wall_edges(handoff)
 
 
+def issue_exact_w4_face_edges(*, scope, owner_map, polygon, boundary_wall_ids,
+                              boundary_wall_edges, face_id, area_page_pts2):
+    """Reissue already-proved planar face edges through the W4 receipt contract.
+
+    The planar face producer, not this adapter, proves the actual geometry and
+    containment. This adapter never invents a region, room label, or doorway.
+    Source aliases/competing primitive owners stay in the existing authority
+    path; they cannot acquire a singly-owned W4 receipt here.
+    """
+    from pb_structural_room_boundary_handoff import BoundarySegment, KIND_PHYSICAL, STATUS_READY
+    from pb_w4_room_face_edge_receipts import STATUS_RECEIPTS
+    import math
+
+    if owner_map.status != STATUS_OWNER_MAP or owner_map.owner_binding != w4_scope_binding(scope):
+        return None
+    records = {r.wall_candidate_id: r for r in scope.records}
+    by_edge = {}
+    for wall_id, edge in boundary_wall_edges:
+        key = tuple(sorted(edge))
+        if key in by_edge:
+            return None  # no arbitrary representative of a source alias
+        by_edge[key] = wall_id
+    segments = []
+    for index, first in enumerate(polygon):
+        second = polygon[(index + 1) % len(polygon)]
+        wall_id = by_edge.get(tuple(sorted((first, second))))
+        record = records.get(wall_id)
+        if record is None or not record.physical_identity.usable:
+            return None
+        primitives = record.physical_identity.source_primitive_ids
+        if not primitives or any(owner_map.wall_owner_of.get(p) != (wall_id,) for p in primitives):
+            return None
+        segments.append(BoundarySegment(first, second, KIND_PHYSICAL, tuple(primitives), wall_id,
+                                        math.dist(first, second)))
+    if len(by_edge) != len(segments):
+        return None
+    handoff = RoomBoundaryHandoff(
+        handoff_id=face_id, region_id=face_id, binding=owner_map.owner_binding,
+        room_label_texts=(), segments=tuple(segments), bounding_wall_ids=tuple(boundary_wall_ids),
+        virtual_edge_ids=(), area_page_pts2=area_page_pts2, status=STATUS_READY, reason_codes=(),
+    )
+    receipt = w4_boundary_wall_edges(handoff)
+    return receipt if receipt.status == STATUS_RECEIPTS else None
+
+
 __all__ = [
     "W4ScopeOwnerMap",
     "w4_scope_binding",

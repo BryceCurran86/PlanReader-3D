@@ -136,3 +136,26 @@ def test_h10_equipment_not_forwarded_as_door_evidence(monkeypatch):
         footprint_polygon_pdf_pts=((0,0),(100,0),(100,100),(0,100)), drawings=(equipment,wall))
     assert [s['id'] for s in captured] == ['path:1:0']
     assert equipment['items']
+
+
+def test_h09_actual_room_face_issuer_consumes_w4_receipt(tmp_path, monkeypatch):
+    import pb_w4_room_face_owner_map as owner
+    from tests.test_source_room_face_authority_v1 import _write_plan, _scope
+    path = tmp_path / 'partition.pdf'
+    _write_plan(path, with_partition=True)
+    original = owner.issue_exact_w4_face_edges
+    receipts = []
+    def observe(**kwargs):
+        result = original(**kwargs)
+        if result is not None:
+            receipts.append(result)
+        return result
+    monkeypatch.setattr(owner, 'issue_exact_w4_face_edges', observe)
+    result = _scope(path)
+    assert len(result.records) == len(receipts) == 2
+    by_face = {r.region_id:r for r in receipts}
+    for face in result.records:
+        receipt = by_face[face.face_id]
+        assert face.bounding_wall_ids == receipt.bounding_wall_ids
+        assert face.boundary_wall_edges == tuple((wall,tuple(sorted(edge))) for wall,edge in receipt.boundary_wall_edges)
+        assert not receipt.measurement_authorized

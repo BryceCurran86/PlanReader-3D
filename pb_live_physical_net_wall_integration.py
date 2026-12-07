@@ -1774,7 +1774,7 @@ def collect_live_physical_net_wall_claim(
     layered_wall_end_stroke_closures: bool = False,
     layered_wall_mounted_symbol_exclusion: bool = False,
     layered_door_jamb_returns: bool = False,
-    viewport_wall_identity_links: bool = False,
+    viewport_wall_identity_links: bool = True,
     cross_sheet_registered_only: bool = False,
     floor_grid_cell_veto_shadow: bool = False,
 ) -> LivePhysicalNetWallClaim:
