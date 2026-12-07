@@ -1,0 +1,84 @@
+from types import SimpleNamespace
+from dataclasses import replace
+import fitz
+import pytest
+from pb_section_source_authentication import _recover_closed_material_regions
+from pb_authenticated_section_metric import SectionMetric
+from test_commercial_section_quantity import parent, binding, rect
+from test_section_source_closed_export import seal
+
+
+@pytest.mark.parametrize('role,family,parent_family', [('floor','floor_finish_area','floor_area'),('ceiling','ceiling_lining','ceiling_area')])
+def test_material_owned_boundary_reaches_metric_and_customer_seal(monkeypatch, role, family, parent_family):
+    ring=rect(0,0,10,10)
+    owner={'physical_room_id':'shared','sections':({'section_id':'room','label_bounds_pdf_pts':(1,1,2,2)},)}
+    native=fitz.Rect(4,0,10,10)
+    outline=dict(type='s',stroke_opacity=1.,width=.5,color=(0,0,0),items=[('re',native,1)])
+    fill=dict(type='f',fill_opacity=1.,fill=(.4,.6,.8),items=[('re',native,1)])
+    words=((5,3,6,4,'F1',2,0,0),)
+    mark=SimpleNamespace(code='F1',bbox_pdf_pts=words[0][:4],record_id='occ-a')
+    def recover(drawings,marks=(mark,)):
+        return _recover_closed_material_regions(drawings,words,owner,ring,role=role,occurrences=marks)
+    result=recover([outline,fill])
+    assert len(result)==1
+    section=result[0]
+    assert len(section.source_section_boundary_ids)==2
+    assert section.source_section_id!='room'
+    b=replace(binding(family=family),metric=SectionMetric(section.source_section_id,section.source_section_boundary_ids,section.source_pdf_ring))
+    rows,traces,sealed,remainder=seal(monkeypatch,(b,),p=parent(parent_family))
+    assert len(rows)==len(traces)==len(sealed.quantities)==1
+    assert rows[0].value==pytest.approx(12)
+    assert remainder==pytest.approx(8)
+    assert sealed.quantities[0].lineage_ok
+    assert not recover([outline])
+    assert not recover([outline,dict(fill,fill=(1.,1.,1.))])
+    assert not recover([outline,dict(fill,layer='Equipment')])
+    assert not recover([outline,fill,fill])
+    assert not recover([outline,outline,fill])
+    assert not recover([outline,fill],(mark,SimpleNamespace(code='F2',bbox_pdf_pts=(7,5,8,6),record_id='other')))
+
+
+@pytest.mark.parametrize('role,parent_family', [('floor','floor_area'),('ceiling','ceiling_area')])
+def test_adapter_recomputes_pdf_and_seals_without_mocking_binding(monkeypatch, role, parent_family):
+    import hashlib
+    import pb_section_source_authentication as auth
+    import pb_cross_view_floor_finish_authority as floor
+    import pb_cross_view_ceiling_finish_authority as ceiling
+    from pb_migration_contracts import EvidenceResolutionStatus as Status
+    from pb_section_source_closed_export import seal_authenticated_section_finishes
+    from test_section_source_closed_export import trace
+    with fitz.open() as doc:
+        page=doc.new_page(width=100,height=100)
+        r=fitz.Rect(40,5,95,95)
+        page.draw_rect(r,color=None,fill=(.4,.6,.8))
+        page.insert_text((55,30),'F1',fontsize=8)
+        page.draw_line((1,1),(2,2),color=(0,0,0),width=.5)
+        page.draw_rect(r,color=(0,0,0),width=.5)
+        page.insert_text((5,30),'ROOM',fontsize=8)
+        payload=doc.tobytes()
+    with fitz.open(stream=payload,filetype='pdf') as doc:
+        words=doc[0].get_text('words')
+    glyph=next(w for w in words if w[4]=='F1')[:4]
+    room=next(w for w in words if w[4]=='ROOM')[:4]
+    digest=hashlib.sha256(payload).hexdigest()
+    p=parent(parent_family)
+    p=replace(p,metadata={**p.metadata,'source_sha256':digest})
+    source=object.__new__(auth.SourceVisibilityProducer)
+    N=SimpleNamespace
+    published=N(snapshot=N(snapshot_id='snap'),revision=N(revision_id='rev',source_sha256=digest),coverage=N(decoded_pages=(1,)))
+    monkeypatch.setattr(auth.SourceVisibilityProducer,'published_snapshot_for_revision',lambda self,rev:published)
+    monkeypatch.setattr(ceiling,'_source_bytes',lambda *a:payload)
+    monkeypatch.setattr(ceiling,'_rcp_viewports',lambda *a,**k:{('1','v'):(0,0,100,100)})
+    monkeypatch.setattr(floor,'_floor_finish_viewports',lambda *a,**k:{('1','v'):(0,0,100,100)})
+    monkeypatch.setattr(ceiling,'_definition_is_ceiling_finish',lambda d:True)
+    monkeypatch.setattr(floor,'_definition_is_floor_finish',lambda d:True)
+    occ=N(code='F1',bbox_pdf_pts=glyph,record_id='occ',page_id='1',viewport_id='v',revision_id='rev',source_sha256=digest,snapshot_id='snap',document_id='doc',definition_record_id='def',semantic_finish='finish',source_evidence_id='obs')
+    definition=N(record_id='def',semantic_finish='finish')
+    producer=N(publish=lambda rev:N(resolve_definition=lambda selector:N(status=Status.CORROBORATED,record=definition)),published_occurrence_results=lambda:(N(records=(occ,),status=Status.CORROBORATED,scope_complete=True),))
+    monkeypatch.setattr(auth.SourceMaterialSemanticProducer,'from_source_visibility_producer',lambda src:producer)
+    owner={'physical_room_id':'shared','sections':({'section_id':'room','label':'ROOM','label_bounds_pdf_pts':room},)}
+    rows,traces,sealed,remainder=seal_authenticated_section_finishes(source=source,parent=p,parent_trace=replace(trace(p),source_bbox=(0,0,100,100)),parent_ring=rect(0,0,100,100),ownership=owner,parent_metric_receipt_id='metric',existing_finish_quantities=())
+    assert len(rows)==len(traces)==len(sealed.quantities)==1
+    assert rows[0].value==pytest.approx(9.9)
+    assert remainder==pytest.approx(10.1)
+    assert sealed.quantities[0].lineage_ok
