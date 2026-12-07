@@ -302,6 +302,62 @@ def _polygon_has_self_intersection(points: Sequence[tuple[float, float]]) -> boo
     return False
 
 
+def _recover_native_footprint(page, source_sha256: str, index: int) -> ExternalFootprintTrace | None:
+    """Reuse the canonical preview's source hygiene and approved corner continuity.
+
+    A recovery is a topology candidate only; never replace a valid raster trace
+    or promote an open, ambiguous or unauthenticated native envelope.
+    """
+    from pb_new_source_modality_router import classify_source_page_modality
+    from pb_new_typed_vector_ink_scope import scope_outlined_vector_lettering
+    from pb_layered_wall_doorway_room_ring_shadow import _source_wall_ink_candidate_drawings
+    from pb_new_source_dark_ink_scope import include_source_neutral_dark_strokes
+    from pb_new_source_annotation_layer_scope import blank_explicit_annotation_layers, blank_text_frame_strokes
+    from pb_source_ocr_glyph_fastpath import get_source_words_with_glyph_fastpath
+    from pb_new_exterior_wall_preflight import attempt_source_native_outer_wall_first
+    from pb_wall_topology_diagnostics import list_page_viewports
+    drawings = page.get_drawings()
+    if classify_source_page_modality(page, vector_path_count=len(drawings)).route == "tiled_raster_underlay":
+        return None
+    views = [r for r in list_page_viewports(page, page_number=index + 1)
+             if r.get("safe_floor_plan") and r.get("bounding_box")]
+    if len(views) > 1:
+        return None
+    viewport = tuple(views[0]["bounding_box"]) if views else None
+    scoped = scope_outlined_vector_lettering(page, drawings).drawings
+    from pb_wall_mounted_symbol_ink_shadow import without_wall_mounted_diagonal_boxes
+    scoped = without_wall_mounted_diagonal_boxes(scoped)
+    strict, _, _ = _source_wall_ink_candidate_drawings(scoped)
+    walls, added = include_source_neutral_dark_strokes(scoped, strict)
+    words = page.get_text("words")
+    strict, _ = blank_explicit_annotation_layers(scoped, strict)
+    walls, _ = blank_explicit_annotation_layers(scoped, walls)
+    strict, _ = blank_text_frame_strokes(scoped, strict, words)
+    walls, _ = blank_text_frame_strokes(scoped, walls, words)
+    attempt = attempt_source_native_outer_wall_first(
+        walls, baseline_source_drawings=strict if added else None,
+        source_ink_already_scoped=True,
+        source_words=get_source_words_with_glyph_fastpath(page, page_index=index),
+        window_source_drawings=drawings, source_page_index=index,
+        viewport_pdf_pts=viewport, admit_wall_joint_paint=True,
+    )
+    if attempt.status != "CANDIDATE" or len(attempt.source_wall_path_ids) < 4:
+        return None
+    ok, matrix = _read_page_frame(page)
+    if not ok:
+        return None
+    seed = ExternalFootprintTrace(source_sha256, index, "CANDIDATE",
+        "external_footprint_native_wall_ring_needs_physical_wall_owner_and_scale",
+        page_derotation_matrix=matrix)
+    points = native_points_to_display_space(seed, attempt.polygon_pdf_pts)
+    if not points or len(set(points)) < 4 or _polygon_has_self_intersection(points):
+        return None
+    bbox = (min(x for x, y in points), min(y for x, y in points),
+            max(x for x, y in points), max(y for x, y in points))
+    return replace(seed, polygon_pdf_pts=points, bbox_pdf_pts=bbox,
+                   candidate_count=1, page_drawings_examined=len(drawings))
+
+
 def trace_external_footprint_first(
     pdf_bytes: bytes,
     *,
@@ -423,7 +479,16 @@ def trace_external_footprint_first(
                 results.append(_abstain(source_sha256, index, "external_footprint_invalid_polygon"))
                 continue
             if _polygon_has_self_intersection(points):
-                results.append(_abstain(source_sha256, index, "external_footprint_self_intersecting_candidate"))
+                try:
+                    recovered = _recover_native_footprint(page, source_sha256, index)
+                except (ImportError, RuntimeError, ValueError, TypeError, AttributeError, IndexError, OverflowError):
+                    recovered = None
+                if recovered is not None and require_native_edge_support:
+                    vetoed, _ = _native_edge_support_vetoes(page, recovered)
+                    if vetoed:
+                        recovered = None
+                results.append(recovered if recovered is not None else _abstain(
+                    source_sha256, index, "external_footprint_self_intersecting_candidate"))
                 continue
             bbox = tuple(round(float(v) / scale, 3) for v in (x, y, x + w, y + h))
             frame_readable, frame_matrix = _read_page_frame(page)
