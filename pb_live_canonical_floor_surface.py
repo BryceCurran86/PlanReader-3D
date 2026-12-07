@@ -12,18 +12,26 @@ Structural slabs remain a separate canonical object family.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
 import math
-from typing import Optional, TYPE_CHECKING
+from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Optional
 
-from pb_geometry_takeoff_model import MeasurementAuthorityType
+from pb_geometry_takeoff_model import AuthorityStatus, MeasurementAuthorityType
 from pb_live_canonical_room_composition import (
     LiveCanonicalRoomComposition,
     LiveCanonicalRoomObject,
 )
-from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
+from pb_migration_contracts import (
+    EvidenceResolutionStatus,
+    QuantityEvidence,
+    stable_contract_id,
+)
 from pb_source_room_area_bridge import SourceRoomAreaBridgeResult
+
+if TYPE_CHECKING:
+    from pb_live_external_physical_net_wall_publication import LiveCanonicalWallObject
 
 
 if TYPE_CHECKING:
@@ -245,6 +253,97 @@ def ambiguous_canonical_wall_owner_ids(
                 left or right for left, right in zip(prior, witness)
             )
     return frozenset(conflicts)
+
+
+def quarantine_unverified_floor_finish_boundaries(
+    quantities: Sequence[QuantityEvidence],
+    *,
+    floors: Sequence[LiveCanonicalFloorSurfaceObject],
+    rooms: Sequence[LiveCanonicalRoomObject],
+    walls_by_id: Mapping[str, LiveCanonicalWallObject],
+    ambiguous_wall_ids: frozenset[str] = frozenset(),
+) -> tuple[QuantityEvidence, ...]:
+    """Withhold live floor finishes that cannot pass the owned wall-face check."""
+    if not quantities:
+        return tuple(quantities)
+    # Normalize only for collision detection. Never silently repair an invalid
+    # producer identity or allow whitespace variants to impersonate owners.
+    floor_owner_counts = Counter(str(floor.canonical_floor_id).strip() for floor in floors)
+    room_owner_counts = Counter(str(room.canonical_room_id).strip() for room in rooms)
+    # Two canonical floor IDs must never independently claim one physical surface.
+    # Missing physical identities are handled by the existing resolved-owner gate.
+    physical_floor_owner_counts = Counter(
+        str(getattr(floor, "physical_floor_surface_id", "") or "").strip()
+        for floor in floors
+        if str(getattr(floor, "physical_floor_surface_id", "") or "").strip()
+    )
+    floors_by_id = {floor.canonical_floor_id: floor for floor in floors}
+    rooms_by_id = {room.canonical_room_id: room for room in rooms}
+
+    result = []
+    for quantity in quantities:
+        if (
+            quantity.family != "floor_finish_area"
+            or quantity.status != AuthorityStatus.FIRM.value
+            or quantity.abstained
+            or quantity.value is None
+        ):
+            result.append(quantity)
+            continue
+        floor_id = quantity.input_entity_ids[0] if len(quantity.input_entity_ids) == 1 else ""
+        floor = floors_by_id.get(floor_id)
+        room_id = floor.room_entity_id if floor is not None else ""
+        room = rooms_by_id.get(room_id) if room_id else None
+        if not isinstance(floor_id, str) or not floor_id or floor_id != floor_id.strip():
+            reason = "floor_finish_canonical_floor_scope_missing"
+        elif floor is None:
+            reason = "floor_finish_canonical_floor_owner_missing"
+        elif floor_owner_counts[floor_id.strip()] > 1:
+            reason = "floor_finish_canonical_floor_owner_ambiguous"
+        elif (str(getattr(floor, "physical_floor_surface_id", "") or "").strip()
+              and physical_floor_owner_counts[str(floor.physical_floor_surface_id).strip()] > 1):
+            reason = "floor_finish_physical_floor_owner_ambiguous"
+        elif str(getattr(floor, "canonical_floor_id", "") or "") != str(floor_id):
+            reason = "floor_finish_canonical_floor_identity_mismatch"
+        elif getattr(floor, "physical_floor_surface_identity_resolved", None) is not True:
+            reason = "floor_finish_physical_floor_identity_unresolved"
+        elif not isinstance(room_id, str) or not room_id or room_id != room_id.strip():
+            reason = "floor_finish_canonical_room_owner_missing"
+        elif room is None:
+            reason = "floor_finish_canonical_room_owner_missing"
+        elif room_owner_counts[room_id.strip()] > 1:
+            reason = "floor_finish_canonical_room_owner_ambiguous"
+        elif any(
+            wall_id in ambiguous_wall_ids
+            for wall_id in (
+                (
+                    getattr(room, "canonical_bounding_wall_ids", None)
+                    if getattr(room, "canonical_bounding_wall_ids", None) is not None
+                    else getattr(room, "bounding_wall_ids", ())
+                )
+                or ()
+            )
+        ):
+            reason = "floor_finish_canonical_wall_owner_ambiguous"
+        else:
+            failure = floor_finish_boundary_wall_failure(
+                room, walls_by_id, quantity_id=quantity.quantity_id,
+            )
+            reason = failure[0] if failure is not None else None
+        if reason is None and quantity.blocking_reasons:
+            reason = "floor_finish_preexisting_authority_block"
+        if reason is None:
+            result.append(quantity)
+        else:
+            result.append(replace(
+                quantity,
+                value=None,
+                status=EvidenceResolutionStatus.ABSTAINED.value,
+                confidence=0.0,
+                abstained=True,
+                blocking_reasons=tuple(dict.fromkeys((*quantity.blocking_reasons, reason))),
+            ))
+    return tuple(result)
 
 
 def _floor_from_room(room: LiveCanonicalRoomObject) -> LiveCanonicalFloorSurfaceObject:
@@ -670,4 +769,7 @@ __all__ = [
     "LiveCanonicalFloorSurfaceObject",
     "compose_live_canonical_floor_surfaces",
     "enrich_live_canonical_floor_metric_areas",
+    "ambiguous_canonical_wall_owner_ids",
+    "floor_finish_boundary_wall_failure",
+    "quarantine_unverified_floor_finish_boundaries",
 ]
