@@ -142,6 +142,7 @@ class LiveCanonicalOpeningObject:
     local_aperture_width_m: Optional[float] = None
     local_aperture_height_m: Optional[float] = None
     local_aperture_area_m2: Optional[float] = None
+    local_aperture_scale_record_id: Optional[str] = None
 
     def to_dict(self) -> dict:
         result = {
@@ -215,7 +216,8 @@ class LiveCanonicalOpeningObject:
             result.update(local_aperture_frame_record_id=self.local_aperture_frame_record_id,
                 local_aperture_width_m=self.local_aperture_width_m,
                 local_aperture_height_m=self.local_aperture_height_m,
-                local_aperture_area_m2=self.local_aperture_area_m2)
+                local_aperture_area_m2=self.local_aperture_area_m2,
+                local_aperture_scale_record_id=self.local_aperture_scale_record_id)
         return result
 
 
@@ -674,6 +676,7 @@ def compose_live_physical_opening_voids(
         for trace in wall_opening_composition.host_frames
         if trace.opening_identity_id
     }
+    local_scale_cache = {}
     for opening_id, opening_selector in opening_selectors.items():
         page_id = opening_pages[opening_id]
         binding_selector = wall_opening_composition.binding_selectors.get(opening_id)
@@ -952,12 +955,28 @@ def compose_live_physical_opening_voids(
 
         local_frame = None
         local_axes = (None, None, None)
+        local_scale_id = None
         if existence_record is not None and not host_frame_record_id and area_m2 is None:
             from pb_local_aperture_frame_authority import prove_local_aperture_frame, local_metric_axes
             local_frame = prove_local_aperture_frame(physical, opening_selector, tuple(opening_selectors.values()))
             if local_frame is not None and scale is not None and scale.status is EvidenceResolutionStatus.CORROBORATED and scale_evidence is not None:
                 local_axes = local_metric_axes(local_frame, mm_per_point=scale_evidence.mm_per_point,
                     height_mm=height_m * 1000 if height_m is not None else None)
+                local_scale_id = scale_evidence.record_id
+            elif local_frame is not None and scale is not None and scale.status is EvidenceResolutionStatus.ABSTAINED:
+                local_selector = PhysicalScaleSelector(existence_record.document_id,
+                    existence_record.revision_id, existence_record.source_sha256,
+                    existence_record.snapshot_id, page_id, existence_record.viewport_id)
+                if local_selector.key not in local_scale_cache:
+                    local_scale_cache[local_selector.key] = scale_producer.local_dimension_scale(local_selector)
+                recovered = local_scale_cache[local_selector.key]
+                if recovered is not None:
+                    local_scale_id = stable_contract_id("local_dimension_scale", {
+                        "selector": local_selector.key, "witnesses": recovered.corroborating_witness_ids,
+                        "ratios": recovered.corroborating_ratio_denominators,
+                        "mm_per_point": recovered.mm_per_point}, digest_chars=32)
+                    local_axes = local_metric_axes(local_frame, mm_per_point=recovered.mm_per_point,
+                        height_mm=height_m * 1000 if height_m is not None else None)
         if existence_record is not None:
             evidence_ids = _canonical_provenance_ids(
                 (
@@ -1108,6 +1127,7 @@ def compose_live_physical_opening_voids(
                     local_aperture_width_m=local_axes[0],
                     local_aperture_height_m=local_axes[1],
                     local_aperture_area_m2=local_axes[2],
+                    local_aperture_scale_record_id=local_scale_id,
                     schedule_row_dimension_basis=schedule_row_dimension_basis,
                     schedule_row_basis_source=schedule_row_basis_source,
                     schedule_row_description=schedule_row_description,

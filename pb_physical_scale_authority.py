@@ -1067,6 +1067,35 @@ class PhysicalScaleProducer:
         self._attempt_cache[selector.key] = result
         return result
 
+    def local_dimension_scale(self, selector: PhysicalScaleSelector):
+        """Independent local-frame scale fallback; never changes whole-wall scale."""
+        from pb_source_dimension_witness_scale_shadow import (
+            extract_dimension_witnesses_from_native_components,
+            corroborate_dimension_witness_scale_shadow,
+        )
+        inputs = self._revision_inputs(selector)
+        if inputs is None or selector.viewport_id is None:
+            return None
+        published, source_bytes = inputs
+        bounds, _ = self._scope_bbox(selector, source_bytes)
+        if bounds is None:
+            return None
+        words = _scope_words(self._trusted_words(selector, published), bounds)
+        segments = _scope_segments(self._visible_segments(selector, published), bounds)
+        scope = dict(document_id=selector.document_id, revision_id=selector.revision_id,
+            source_sha256=selector.source_sha256, page_id=selector.page_id,
+            viewport_id=selector.viewport_id)
+        witnesses = extract_dimension_witnesses_from_native_components(
+            segments={s.observation_id: (*s.start, *s.end) for s in segments},
+            words=[dict(id=w.observation_id, text=w.text, bbox=w.bbox,
+                        center=w.center, axis=(1., 0.) if w.bbox[2]-w.bbox[0] >= w.bbox[3]-w.bbox[1] else (0., 1.)) for w in words],
+            **scope)
+        result = corroborate_dimension_witness_scale_shadow(
+            dimension_witnesses=witnesses, explicit_scale_ratios=_ratios(words), **scope)
+        if result.status is not EvidenceResolutionStatus.CORROBORATED:
+            return None
+        return result
+
     def authority(self) -> PhysicalScaleAuthority:
         return PhysicalScaleAuthority(
             MappingProxyType(dict(self._results)),
