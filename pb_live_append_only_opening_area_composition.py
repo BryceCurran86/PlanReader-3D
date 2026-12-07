@@ -655,6 +655,9 @@ def recover_source_opening_areas(
     source = SourceVisibilityProducer(
         producer_method="live-physical-net-wall", producer_version=producer_version,
         raster_paired_outer_faces_shadow=True,
+        # Exact original ink recovery belongs only in the isolated reproof.
+        # Never change baseline wall identities or signed quantity receipts.
+        exact_g17_nomination_shadow=True,
     )
     published = source.ingest_native_pdf_bytes(
         document_id=f"live-source:{digest[:32]}", source_bytes=pdf_bytes,
