@@ -28,7 +28,7 @@ import type {WallCornerJoins} from "./wallCornerJoin.ts";
 import {MENU_ATLAS_SIZE,menuAtlasScale} from "./menuAtlas.ts";
 import {openingFrameVisual,nominalDoorSlab,windowDetailVisual,openingTrimVisual} from "./openingFinishVisual.ts";
 import {createArchitecturalGlass} from "./architecturalGlazing.ts";
-import {doorJunctionDetails} from "./doorJunctionDetails.ts";
+import {openingAccessoryVisual} from "./openingAccessoryVisual.ts";
 import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 import {physicalUV} from "./materialDetail.ts";
@@ -169,7 +169,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
       const glass:number[]=[];panel(glazing,glass);addMesh(glass,0xb5d0d9,.42);
       const pane=group.children[group.children.length-1];pane.userData.catalogueWindow=true;pane.userData.openingComponent={openingId:opening.openingId,part:"glass"};
       if(pane instanceof THREE.Mesh&&pane.material instanceof THREE.MeshStandardMaterial){pane.material.dispose();pane.material=createArchitecturalGlass(opening.glassFinish??"clear");pane.castShadow=false;}
-      for(const detail of windowDetailVisual(wall,opening))group.add(detail);
+      for(const detail of openingAccessoryVisual(wall,opening))group.add(detail);
     }
     if (opening.openingKind === "door") {
       const panels=stackerPanels(wall,opening);
@@ -191,7 +191,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
           }
           group.add(slab);
         }
-        for(const detail of doorJunctionDetails(wall,opening))group.add(detail);
+        for(const detail of openingAccessoryVisual(wall,opening))group.add(detail);
         continue;
       }
       const leaf: number[] = [];
@@ -204,7 +204,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
         (Array.isArray(slab.material)?slab.material:[slab.material]).forEach(m=>m.dispose());door.userData.nominalDoorSlab=true;
         if(door.material instanceof THREE.MeshStandardMaterial){door.material.roughness=.52;door.castShadow=true;door.receiveShadow=true;}
       }
-      for(const detail of doorJunctionDetails(wall,opening))group.add(detail);
+      for(const detail of openingAccessoryVisual(wall,opening))group.add(detail);
       door.userData.doorHinge=atOffset(wall,opening.offsetM,opening.sillHeightM);
       door.userData.localDoorMotion=localDoorMotion(wall,opening,wallAssembly(wall.assembly).thicknessMm/2000);
       if(opening.doorMechanism!=="garage"&&opening.widthM>=.4&&opening.heightM>=1.2){
