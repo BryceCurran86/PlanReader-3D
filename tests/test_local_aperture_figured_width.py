@@ -98,7 +98,7 @@ def test_dimension_endpoint_requires_unique_feature_station():
     assert reaches((0,0),(0,1),(1,0),lines,(),feature_ids={'exact','near','far'})
 
 
-def test_robe_slider_kind_requires_geometry_descriptor_and_unique_storage_label():
+def test_robe_slider_kind_accepts_either_slider_channel_with_nearest_robe_label():
     from types import SimpleNamespace as N
     from pb_local_aperture_frame_authority import LocalApertureFrame, local_robe_slider_kind
     frame=LocalApertureFrame('f','opening-a',(),(0.,0.),(1.,0.),30.,
@@ -116,9 +116,34 @@ def test_robe_slider_kind_requires_geometry_descriptor_and_unique_storage_label(
     assert result is not None and result.opening_subtype=='robe_slider'
     assert result.source_text_observation_ids==('count','sld','drs','robe')
     assert local_robe_slider_kind(frame,words[:-1],drawings) is None
-    assert local_robe_slider_kind(frame,words,drawings[:2]) is None
+    # Text can recover the kind when vector returns are incomplete.
+    assert local_robe_slider_kind(frame,words,drawings[:2]) is not None
+    # Vector geometry can recover the kind when descriptor OCR is incomplete.
+    geometry_only=local_robe_slider_kind(frame,[words[-1]],drawings)
+    assert geometry_only is not None
+    assert geometry_only.source_text_observation_ids==('robe',)
+    assert geometry_only.source_path_ids
+    # A clearly nearer robe label owns the aperture; a distant second label
+    # must not suppress the genuine candidate.
+    nearer=words+[N(text='WIR',center=(15,-20),bbox=(12,-22,18,-18),observation_id='wir')]
+    assert local_robe_slider_kind(frame,nearer,drawings).source_text_observation_ids[-1]=='robe'
+    # Equidistant labels remain genuinely ambiguous.
     assert local_robe_slider_kind(frame,words+[N(text='WIR',center=(15,-10),bbox=(12,-12,18,-8),observation_id='wir')],drawings) is None
     assert local_robe_slider_kind(frame,words[:-1]+[N(text='STOREY',center=(15,10),bbox=(12,8,18,12),observation_id='storey')],drawings) is None
+    assert local_robe_slider_kind(frame,words[:-1]+[N(text='PANTRY',center=(15,10),bbox=(12,8,18,12),observation_id='pantry')],drawings) is None
+
+
+def test_robe_slider_kind_accepts_common_source_label_variants():
+    from types import SimpleNamespace as N
+    from pb_local_aperture_frame_authority import LocalApertureFrame, local_robe_slider_kind
+    frame=LocalApertureFrame('f','opening-a',(),(0.,0.),(1.,0.),30.,
+        (('left',(0,0,-2,2,0)),('right',(0,0,-2,2,30))),())
+    def line(a,b): return dict(type='s',color=(0,0,0),items=[('l',a,b)])
+    drawings=[line((0,-1),(17,-1)),line((13,1),(30,1)),
+              line((17,-1),(17,0)),line((13,0),(13,1))]
+    for index, label in enumerate(('ROBES','WARDROBE','W.I.R.','BUILT-IN ROBE')):
+        word=N(text=label,center=(15,10),bbox=(8,8,22,12),observation_id=f'robe-{index}')
+        assert local_robe_slider_kind(frame,[word],drawings) is not None
 
 
 def test_local_scale_receipt_rejects_foreign_scope_and_weak_corroboration():
