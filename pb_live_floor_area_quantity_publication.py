@@ -123,6 +123,10 @@ def publish_live_floor_area_quantities(
     if type(claim) is not LivePhysicalNetWallClaim:
         raise TypeError("claim must be LivePhysicalNetWallClaim")
 
+    if getattr(claim, "floor_finish_scope_recoveries", ()):
+        from pb_registered_floor_finish_scope import plain_floor_recovery_scope_view
+        claim = plain_floor_recovery_scope_view(claim)
+
     source_quantities: dict[str, QuantityEvidence] = {}
     conflicting_quantity_ids: set[str] = set()
     for quantity in claim.room_area_quantity_evidence:
@@ -422,6 +426,10 @@ def publish_live_canonical_room_area_quantities(
     """Reissue already-FIRM room area onto exact canonical room identity."""
     if type(claim) is not LivePhysicalNetWallClaim:
         raise TypeError("claim must be LivePhysicalNetWallClaim")
+
+    if getattr(claim, "floor_finish_scope_recoveries", ()):
+        from pb_registered_floor_finish_scope import plain_floor_recovery_scope_view
+        claim = plain_floor_recovery_scope_view(claim)
 
     rooms = _canonical_rooms_by_id(claim)
     # Full canonical universe identity must be checked *before* filtering to

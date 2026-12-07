@@ -1462,6 +1462,14 @@ def test_registered_source_scope_recovers_actual_office_from_wrong_internal_outl
     assert len(rows)==1 and rows[0]["quantity"]==9.05352
     assert floor_finish_scope_view(live).canonical_floors[0].polygon_pdf_pts!=polygon
     assert live.canonical_floors[0].polygon_pdf_pts==polygon
+    from pb_live_floor_area_customer_projection import project_live_floor_area_customer_rows
+    from pb_live_floor_area_source_closed_export import seal_live_floor_area_run
+    plain_rows = project_live_floor_area_customer_rows(live, workspace_id=1, project_id="owner_original")
+    plain_seal = seal_live_floor_area_run(live, workspace_id=1, project_id="owner_original")
+    verify_sealed_customer_output(plain_seal, plain_rows)
+    assert len(plain_rows) == 1 and plain_rows[0]["quantity"] == 9.05352
+    assert plain_seal.quantities[0].object_identity_refs == (scope.correspondence.canonical_floor_id,)
+
     from pb_registered_floor_finish_scope import recover_registered_scope_ceilings
     from pb_live_ceiling_customer_projection import project_live_ceiling_customer_rows
     from pb_live_ceiling_lining_source_closed_export import seal_live_ceiling_lining_run

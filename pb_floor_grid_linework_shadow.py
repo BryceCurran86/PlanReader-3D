@@ -124,17 +124,36 @@ def _crosses(rule: tuple, others: list) -> int:
                and any(q[2] - NOISE_PT <= position <= q[3] + NOISE_PT for q in other_pieces))
 
 
+def _has_minimum_crossings(rule: tuple, others: list) -> bool:
+    """Exact threshold predicate: further crossings cannot change eligibility."""
+    position, pieces = rule
+    count = 0
+    for other, other_pieces in others:
+        if (any(p[2] - NOISE_PT <= other <= p[3] + NOISE_PT for p in pieces)
+                and any(q[2] - NOISE_PT <= position <= q[3] + NOISE_PT for q in other_pieces)):
+            count += 1
+            if count >= MIN_CROSSINGS:
+                return True
+    return False
+
+
 def floor_grid_lattices(drawings: Sequence[Any]) -> list[dict[str, Any]]:
     """Typed lattice records, in a stable order. Report only."""
     records = []
     for pen, pieces in sorted(_pieces(drawings).items()):
+        # Fewer than four pieces in either direction cannot form a lattice.
+        horizontal_count = sum(p[0] for p in pieces)
+        if min(horizontal_count, len(pieces) - horizontal_count) < MIN_RULES:
+            continue
         for group in _groups(pieces):
             across = _constant_pitch_runs(_rules(group, True))
+            if not across:
+                continue
             down = _constant_pitch_runs(_rules(group, False))
             for pitch_y, h_rules in across:
                 for pitch_x, v_rules in down:
-                    h = [r for r in h_rules if _crosses(r, v_rules) >= MIN_CROSSINGS]
-                    v = [r for r in v_rules if _crosses(r, h_rules) >= MIN_CROSSINGS]
+                    h = [r for r in h_rules if _has_minimum_crossings(r, v_rules)]
+                    v = [r for r in v_rules if _has_minimum_crossings(r, h_rules)]
                     if len(h) < MIN_RULES or len(v) < MIN_RULES:
                         continue
                     members = [p for _pos, rule_pieces in (*h, *v) for p in rule_pieces]
@@ -195,9 +214,19 @@ def _dark_segments(drawings: Sequence[Any]):
 def floor_grid_boundary_shares(polygons: Sequence[Sequence[Sequence[float]]], drawings: Sequence[Any],
                                lattices: Sequence[Mapping[str, Any]]) -> list[float]:
     """Per outline, the share of its length drawn by lattice lines alone (dark ink on the same stretch never counts)."""
+    grid, dark = floor_grid_boundary_indexes(drawings, lattices)
+    return floor_grid_boundary_shares_from_indexes(polygons, grid, dark)
+
+
+def floor_grid_boundary_indexes(drawings, lattices):
+    """Compact source geometry, retaining no parent PDF drawing objects."""
     grid = _axis_index((tuple(drawings[path]["items"][item][1]), tuple(drawings[path]["items"][item][2]))
                        for record in lattices for path, item in record["items"])
     dark = _axis_index(_dark_segments(drawings))
+    return grid, dark
+
+
+def floor_grid_boundary_shares_from_indexes(polygons, grid, dark):
     shares = []
     for polygon in polygons:
         points = [(float(x), float(y)) for x, y in polygon]
@@ -211,8 +240,14 @@ def floor_grid_boundary_shares(polygons: Sequence[Sequence[Sequence[float]]], dr
                 continue
             position = (ay + by) / 2.0 if horizontal else (ax + bx) / 2.0
             lo, hi = sorted((ax, bx) if horizontal else (ay, by))
-            for a, b in _spans(grid, horizontal, position, lo, hi):
-                hidden = sum(max(0.0, min(b, d1) - max(a, d0)) for d0, d1 in _spans(dark, horizontal, position, lo, hi))
+            grid_spans = _spans(grid, horizontal, position, lo, hi)
+            if not grid_spans:
+                continue
+            # Every grid interval on this edge queries exactly the same dark
+            # source spans. Resolve them once, retaining identical arithmetic.
+            dark_spans = _spans(dark, horizontal, position, lo, hi)
+            for a, b in grid_spans:
+                hidden = sum(max(0.0, min(b, d1) - max(a, d0)) for d0, d1 in dark_spans)
                 covered += max(0.0, (b - a) - hidden)
         shares.append(covered / total if total > 0.0 else 0.0)
     return shares

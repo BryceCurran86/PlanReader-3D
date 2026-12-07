@@ -98,6 +98,7 @@ def recalculate_review(
             return {"summary": copy.deepcopy(applied["summary"]), "png": applied["png"]}
     summary, png = preview.source_native_trace_preview(
         pdf_path, pdf_page - 1, review_packet=packet, piece_cache=state["cache"], progress_callback=progress_callback,
+        source_owned_doorway_chord_closures=True,
     )
     block = summary.get("user_assisted_review") or {}
     if (summary.get("source_sha256") != registered or summary.get("page_index") != pdf_page - 1

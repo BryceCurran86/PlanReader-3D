@@ -1568,7 +1568,8 @@ class SourceVisibilityProducer:
         page_id = next(iter(page_ids))
         cache_key = (selector.source_sha256, page_id)
         paint = self._native_paint_page_cache.get(cache_key)
-        if paint is None:
+        rich_paint = self._native_paint_facts_page_cache.get(cache_key) if paint is None else None
+        if paint is None and rich_paint is None:
             try:
                 with fitz.open(stream=source_bytes, filetype='pdf') as pdf:
                     page = pdf[int(page_id) - 1]
@@ -1588,12 +1589,25 @@ class SourceVisibilityProducer:
             self._native_paint_page_cache[cache_key] = paint
             while len(self._native_paint_page_cache) > 2:
                 self._native_paint_page_cache.popitem(last=False)
-        self._native_paint_page_cache.move_to_end(cache_key)
+        if paint is not None:
+            self._native_paint_page_cache.move_to_end(cache_key)
+        else:
+            self._native_paint_facts_page_cache.move_to_end(cache_key)
         owned = []
         supported_fills = []
         for observation_id, record in sorted(records.items()):
             primitive = record.source_primitive_ref.removeprefix('visible:segment:')
-            facts = paint.get(primitive)
+            if paint is not None:
+                facts = paint.get(primitive)
+            else:
+                # Read the richer existing cache directly, only for the
+                # requested primitive. Do not duplicate the page inventory.
+                held = rich_paint.get(primitive)
+                facts = None if held is None else (
+                    held['geometry'], held['kind'], held['paint_type'],
+                    held['stroke_color'], held['fill'], held['fill_opacity'],
+                    held['sequence_number'],
+                )
             if facts is None or tuple(record.geometry) != facts[0]:
                 raise RuntimeError(PRODUCER_INTEGRITY_FAILURE)
             geometry, kind, paint_type, color, fill, opacity, seqno = facts
@@ -2637,6 +2651,32 @@ class SourceVisibilityProducer:
             physical_opening_authority=self.physical_opening_authority(),
             _seal=_OPENING_DIMENSION_AUTHORITY_SEAL,
         )
+
+    def release_transient_geometry_caches(self) -> None:
+        """Drop reconstructible working data, never source records or receipts."""
+        if self._native_dimension_proof_batch is not None:
+            raise RuntimeError("cannot release caches during active source proof")
+        for cache in (
+            self._physical_wall_page_segments_cache,
+            self._physical_wall_page_viewports_cache,
+            self._native_paint_page_cache,
+            self._native_paint_facts_page_cache,
+            self._native_dimension_component_page_cache,
+            self._native_dimension_page_text_dirs_cache,
+            self._native_dimension_page_word_cache,
+            self._g17_original_render_pair_cache,
+            self._visibility_page_cache,
+            self._producer._native_page_decode_cache,
+            self._producer._native_clip_display_lists,
+            self._producer._native_image_only_png_cache,
+            self._producer._native_clip_png_cache,
+            self._producer._native_image_scope_cache,
+        ):
+            cache.clear()
+        store = self._producer._store
+        store.visible_authentication_cache.clear()
+        store.visible_page_index.clear()
+        store.visible_page_bound_rows = None
 
     def ingest_native_pdf_bytes(
         self,

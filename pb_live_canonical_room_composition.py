@@ -105,6 +105,8 @@ class LiveCanonicalRoomObject:
     # Recovery inventory only: never replaces the all-or-nothing canonical
     # boundary set or grants finished-face/metric/quantity authority.
     partial_boundary_wall_links: tuple[tuple[str, str], ...] = ()
+    section_labels: tuple[str, ...] = ()
+    section_label_evidence_ids: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         return {
@@ -122,6 +124,9 @@ class LiveCanonicalRoomObject:
             "canonical_bounding_wall_ids": list(self.canonical_bounding_wall_ids),
             **({"partial_boundary_wall_links": [list(link) for link in self.partial_boundary_wall_links]}
                if self.partial_boundary_wall_links else {}),
+            **({"section_labels": list(self.section_labels),
+                "section_label_evidence_ids": list(self.section_label_evidence_ids)}
+               if self.section_labels else {}),
             "wall_relationships_complete": self.wall_relationships_complete,
             "area_page_pts2": self.area_page_pts2,
             "source_room_face_record_id": self.source_room_face_record_id,
@@ -694,6 +699,23 @@ def _source_room_geometry_complete_diagnostic_only(record) -> bool:
         return False
 
 
+def _section_labels_by_face(label_result):
+    by_face = {}
+    for record in getattr(label_result, "section_label_records", ()):
+        by_face.setdefault(record.face_id, []).append(record)
+    return {face: tuple(records) for face, records in by_face.items()}
+
+
+class _NormalizedUnresolvedWallIds(frozenset):
+    pass
+
+
+def _normalized_unresolved_wall_ids(values):
+    if type(values) is _NormalizedUnresolvedWallIds:
+        return values
+    return _NormalizedUnresolvedWallIds(str(value) for value in (values or ()) if str(value))
+
+
 def _room_object_from_record(
     record,
     *,
@@ -701,6 +723,7 @@ def _room_object_from_record(
     canonical_wall_ids_by_candidate: Optional[Mapping[str, str]],
     unresolved_wall_candidate_ids: Optional[Collection[str]],
     room_label_record: Optional[SourceRoomLabelRecord] = None,
+    section_label_records: tuple[SourceRoomLabelRecord, ...] = (),
 ) -> LiveCanonicalRoomObject:
     canonical_boundary_ids: tuple[str, ...] = ()
     wall_relationships_complete = False
@@ -718,11 +741,7 @@ def _room_object_from_record(
             ))
         if mapped and all(mapped):
             canonical_boundary_ids = tuple(dict.fromkeys(mapped))
-            unresolved_ids = {
-                str(value)
-                for value in (unresolved_wall_candidate_ids or ())
-                if str(value)
-            }
+            unresolved_ids = _normalized_unresolved_wall_ids(unresolved_wall_candidate_ids)
             wall_relationships_complete = not any(
                 wall_id in unresolved_ids for wall_id in record.bounding_wall_ids
             )
@@ -743,6 +762,16 @@ def _room_object_from_record(
             ]
         )
         label_reason_codes = tuple(room_label_record.reason_codes)
+    from shapely.geometry import Polygon, box
+    shape = Polygon(record.polygon_pdf_pts)
+    sections = tuple(r for r in section_label_records
+                     if _verified_source_room_label_for_face(record, r) is not None
+                     and shape.is_valid and shape.contains(box(*r.source_bbox)))
+    if (len(sections) < 2 or len(sections) != len(section_label_records)
+            or len({r.label.casefold() for r in sections}) != len(sections)
+            or len({o for r in sections for o in r.observation_ids})
+            != sum(len(r.observation_ids) for r in sections)):
+        sections = ()
     return LiveCanonicalRoomObject(
         canonical_room_id=physical_room_id,
         physical_room_id=physical_room_id,
@@ -775,6 +804,8 @@ def _room_object_from_record(
         ),
         room_label_evidence_ids=label_evidence_ids,
         room_label_reason_codes=label_reason_codes,
+        section_labels=tuple(r.label for r in sections),
+        section_label_evidence_ids=tuple(r.record_id for r in sections),
     )
 
 
@@ -903,11 +934,7 @@ def _room_object_from_composite_record(
             ))
         if mapped and all(mapped):
             canonical_boundary_ids = tuple(dict.fromkeys(mapped))
-            unresolved_ids = {
-                str(value)
-                for value in (unresolved_wall_candidate_ids or ())
-                if str(value)
-            }
+            unresolved_ids = _normalized_unresolved_wall_ids(unresolved_wall_candidate_ids)
             wall_relationships_complete = not any(
                 wall_id in unresolved_ids for wall_id in record.bounding_wall_ids
             )
@@ -938,6 +965,8 @@ def _room_object_from_composite_record(
         room_label_binding_record_id=str(record.label_candidate_record_id),
         room_label_evidence_ids=tuple(record.label_evidence_ids),
         room_label_reason_codes=(SOURCE_COMPOSITE_ROOM_FACE_RESOLVED,),
+        section_labels=getattr(record, 'section_labels', ()),
+        section_label_evidence_ids=getattr(record, 'section_label_evidence_ids', ()),
     )
 
 
@@ -956,6 +985,7 @@ def compose_live_canonical_rooms(
     layered_wall_mounted_symbol_exclusion: bool = False,
     layered_door_jamb_returns: bool = False,
     viewport_wall_identity_links: bool = False,
+    automatic_doorway_room_recovery: bool = False,
 ) -> LiveCanonicalRoomComposition:
     """Project sealed room-face authority into persistent canonical room objects.
 
@@ -1023,7 +1053,37 @@ def compose_live_canonical_rooms(
             source_pages=(),
         )
 
+    if type(automatic_doorway_room_recovery) is not bool:
+        raise ValueError("automatic doorway recovery requires explicit boolean")
+    unresolved_wall_candidate_ids = _normalized_unresolved_wall_ids(unresolved_wall_candidate_ids)
+    baseline = None
     ring_overrides = {}
+    if automatic_doorway_room_recovery and not layered_doorway_room_rings:
+        # Keep every existing authenticated page face. Recover only a page
+        # where the original authority has no publishable geometry.
+        from pb_layered_wall_doorway_room_face_scope_shadow import layered_ring_scope_overrides
+        baseline = build_source_room_face_authority(
+            wall_opening_composition.physical_wall_candidate_authority)
+        missing = []
+        for page_id in wall_opening_composition.page_ids:
+            selector = SourceRoomFaceSelector(
+                document_id=published.revision.document_id,
+                revision_id=published.revision.revision_id,
+                source_sha256=published.revision.source_sha256,
+                snapshot_id=published.snapshot.snapshot_id,
+                page_id=page_id, decision_scope_id=f"wall-source:page-{page_id}")
+            if not baseline.resolve_scope(selector).records:
+                missing.append(page_id)
+        if missing:
+            ring_overrides = layered_ring_scope_overrides(
+                source_visibility_producer,
+                revision_id=wall_opening_composition.revision_id,
+                page_ids=tuple(missing), finished_face_gate=True,
+                dark_painted_wall_source=True, sliding_leaf_frame_closure=True,
+                partition_witness=True, wall_end_stroke_closures=True,
+                wall_mounted_symbol_exclusion=True, door_jamb_returns=True,
+                aperture_complete_closures=True,
+            )
     if layered_doorway_room_rings:
         from pb_layered_wall_doorway_room_face_scope_shadow import (
             layered_ring_scope_overrides,
@@ -1041,7 +1101,7 @@ def compose_live_canonical_rooms(
             **({"wall_mounted_symbol_exclusion": True} if layered_wall_mounted_symbol_exclusion else {}),
             **({"door_jamb_returns": True} if layered_door_jamb_returns else {}),
         )
-    authority = build_source_room_face_authority(
+    authority = baseline if baseline is not None and not ring_overrides else build_source_room_face_authority(
         wall_opening_composition.physical_wall_candidate_authority,
         **({"scope_overrides": ring_overrides} if ring_overrides else {}),
     )
@@ -1156,6 +1216,7 @@ def compose_live_canonical_rooms(
             canonical_source_records, composite_records = (
                 _canonical_composite_supersedence(result.records, composite_records)
             )
+            sections_by_face = _section_labels_by_face(label_result)
             rooms.extend(
                 _room_object_from_record(
                     record,
@@ -1163,6 +1224,7 @@ def compose_live_canonical_rooms(
                     canonical_wall_ids_by_candidate=canonical_wall_ids_by_candidate,
                     unresolved_wall_candidate_ids=unresolved_wall_candidate_ids,
                     room_label_record=label_records_by_face.get(str(record.face_id)),
+                    section_label_records=sections_by_face.get(record.face_id, ()),
                 )
                 for record in canonical_source_records
             )
@@ -1347,13 +1409,14 @@ def compose_live_canonical_rooms(
                             and viewport_wall not in canonical_wall_ids_by_candidate
                         }
                     if wall_links:
-                        page_unresolved = {str(value) for value in (unresolved_wall_candidate_ids or ())}
+                        page_unresolved = unresolved_wall_candidate_ids
                         wall_ids_by_candidate = {
                             **canonical_wall_ids_by_candidate,
                             **{v: canonical_wall_ids_by_candidate[w] for v, w in wall_links.items()},
                         }
                         # A link never resolves a wall: an unresolved page wall stays unresolved.
-                        unresolved_ids = page_unresolved | {v for v, w in wall_links.items() if w in page_unresolved}
+                        unresolved_ids = _normalized_unresolved_wall_ids(page_unresolved | {v for v, w in wall_links.items() if w in page_unresolved})
+                    sections_by_face = _section_labels_by_face(label_result)
                     viewport_rooms = [
                         _room_object_from_record(
                             record,
@@ -1361,6 +1424,7 @@ def compose_live_canonical_rooms(
                             canonical_wall_ids_by_candidate=wall_ids_by_candidate,
                             unresolved_wall_candidate_ids=unresolved_ids,
                             room_label_record=label_records_by_face.get(str(record.face_id)),
+                            section_label_records=sections_by_face.get(record.face_id, ()),
                         )
                         for record in canonical_source_records
                     ]

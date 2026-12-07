@@ -66,7 +66,7 @@ def test_verified_quantity_checkpoint_survives_interrupted_publication(tmp_path,
             assert (cold / path).read_bytes() == (resumed / path).read_bytes()
         # Changed controls select a different checkpoint, never old authority.
         with pytest.raises(AssertionError, match='physical extraction'):
-            handoff.generate_project_handoff(**kwargs, output_dir=tmp_path / 'changed', viewport_wall_identity_links=True)
+            handoff.generate_project_handoff(**kwargs, output_dir=tmp_path / 'changed', viewport_wall_identity_links=False)
         for path in cache.glob('*.quantity'):
             path.write_bytes(b'corrupt')
         with pytest.raises(AssertionError, match='physical extraction'):

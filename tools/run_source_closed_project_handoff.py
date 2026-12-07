@@ -947,7 +947,7 @@ def _generate_project_handoff_locked(
     source_plan_page_index: Optional[int] = None,
     source_native_finish_text_shadow: bool = False,
     source_glyph_ledger_text_trust: bool = False,
-    viewport_wall_identity_links: bool = False,
+    viewport_wall_identity_links: bool = True,
     owner_door_height_approvals: Optional[Any] = None,
     owner_door_approvals_template: bool = False,
 ) -> dict[str, Any]:
@@ -1175,6 +1175,10 @@ def _generate_project_handoff_locked(
     # policy. Another door's page height cannot supply a target's second axis.
     single_width_uniform_page_door_height_shadow = False
     stage_started = _runtime_checkpoint(stage_started, "source_preflight_and_scope")
+    def physical_stage_checkpoint(name):
+        nonlocal stage_started
+        stage_started = _runtime_checkpoint(stage_started, "physical_" + name)
+
     try:
         claim = collect_live_physical_net_wall_claim(
             pdf_path,
@@ -1198,6 +1202,7 @@ def _generate_project_handoff_locked(
             **({"source_glyph_ledger_text_trust": True}
                if source_glyph_ledger_text_trust else {}),
             viewport_wall_identity_links=viewport_wall_identity_links,
+            stage_checkpoint=physical_stage_checkpoint,
         )
         _gc_stage_boundary()
         stage_started = _runtime_checkpoint(stage_started, "physical_claim_and_gc")
@@ -2486,7 +2491,7 @@ def generate_project_handoff(
     source_plan_page_index: Optional[int] = None,
     source_native_finish_text_shadow: bool = False,
     source_glyph_ledger_text_trust: bool = False,
-    viewport_wall_identity_links: bool = False,
+    viewport_wall_identity_links: bool = True,
     owner_door_height_approvals_file: Optional[Path] = None,
     owner_door_approvals_template: bool = False,
 ) -> dict[str, Any]:
@@ -2546,8 +2551,7 @@ def generate_project_handoff(
                    if source_native_finish_text_shadow else {}),
                 **({"source_glyph_ledger_text_trust": True}
                    if source_glyph_ledger_text_trust else {}),
-                **({"viewport_wall_identity_links": True}
-                   if viewport_wall_identity_links else {}),
+                viewport_wall_identity_links=viewport_wall_identity_links,
                 **({"owner_door_height_approvals": owner_door_height_approvals}
                    if owner_door_height_approvals is not None else {}),
                 **({"owner_door_approvals_template": True}
@@ -2593,8 +2597,8 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
-        "--viewport-wall-identity-links", action="store_true",
-        help="Link identical original viewport/page wall primitives; default off; grants no finished-face authority",
+        "--viewport-wall-identity-links", action=argparse.BooleanOptionalAction, default=True,
+        help="Link identical original viewport/page wall primitives; default on; grants no finished-face authority",
     )
     parser.add_argument(
         "--owner-door-height-approvals", type=Path, default=None,
@@ -2630,8 +2634,7 @@ def main() -> int:
            if args.source_native_finish_text_shadow else {}),
         **({"source_glyph_ledger_text_trust": True}
            if args.source_glyph_ledger_text_trust else {}),
-        **({"viewport_wall_identity_links": True}
-           if args.viewport_wall_identity_links else {}),
+        viewport_wall_identity_links=args.viewport_wall_identity_links,
         **({"owner_door_height_approvals_file": args.owner_door_height_approvals}
            if args.owner_door_height_approvals is not None else {}),
         **({"owner_door_approvals_template": True}

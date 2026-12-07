@@ -950,8 +950,535 @@ def recover_directed_opening_boundary(ring_result, words, *, required_labels, ex
         commercial_publishable=False, measurement_authorized=False)
 
 
+def resolve_registered_finished_face_polygon(ring, face_matches, translation, *,
+        max_face_offset_pts=18.0, virtual_edges=(), interior_holes=()):
+    """Reconstruct a closed orthogonal face candidate from registered native lines.
+
+    Coalesce sub-point drawing seams, retain the nearest independently supported
+    face within the registration uncertainty, and reject equally plausible
+    separated faces. Virtual thresholds are topology only. This produces review
+    geometry, not a measurement receipt; exclusions require separate authority.
+    """
+    from shapely.geometry import Polygon
+    from shapely.affinity import translate
+    import math
+    original=Polygon(ring)
+    if not original.is_valid or original.area<=0:
+        return None
+    dx,dy=translation
+    points=list(original.simplify(1.05,preserve_topology=True).exterior.coords)[:-1]
+    if len(points)<4:
+        return None
+    lines=[]
+    for a,b in zip(points,points[1:]+points[:1]):
+        horizontal=abs(a[1]-b[1])<=1.05
+        vertical=abs(a[0]-b[0])<=1.05
+        if horizontal==vertical:
+            return None
+        axis="H" if horizontal else "V"
+        coord=(a[1]+b[1])/2 if horizontal else (a[0]+b[0])/2
+        predicted=coord+(dy if horizontal else dx)
+        matches=[m for m in face_matches if m["axis"]==axis and abs(m["source_coord"]-coord)<=1.05]
+        if not matches:
+            # An explicitly recorded virtual threshold can be retained, but
+            # never substitute an unsupported physical edge.
+            if not any(abs(v[0][0]-a[0])+abs(v[0][1]-a[1])+abs(v[1][0]-b[0])+abs(v[1][1]-b[1])<=2 or abs(v[1][0]-a[0])+abs(v[1][1]-a[1])+abs(v[0][0]-b[0])+abs(v[0][1]-b[1])<=2 for v in virtual_edges):
+                return None
+            chosen=predicted
+        else:
+            # Every collinear subedge must support the selected face. Merge
+            # only sub-point aliases, not distinct wall faces.
+            options=sorted({float(c) for m in matches for c,cov in m["alternatives"] if cov>=.9 and abs(c-predicted)<=max_face_offset_pts and all(math.isfinite(v) for v in (c,cov))})
+            options=[c for c in options if all(any(abs(c-float(t))<=.5 and cov>=.9 for t,cov in m["alternatives"]) for m in matches)]
+            if not options:
+                return None
+            options.sort(key=lambda c:abs(c-predicted))
+            chosen=options[0]
+            if any(abs(c-chosen)>.5 and abs(abs(c-predicted)-abs(chosen-predicted))<=.25 for c in options[1:]):
+                return None
+        if lines and lines[-1][0]==axis:
+            if abs(lines[-1][1]-chosen)>.5:return None
+            continue
+        lines.append((axis,chosen))
+    if lines[0][0]==lines[-1][0]:
+        if abs(lines[0][1]-lines[-1][1])>.5:return None
+        lines.pop()
+    vertices=[]
+    for a,b in zip(lines[-1:]+lines[:-1],lines):
+        if a[0]==b[0]:return None
+        vertices.append((a[1],b[1]) if a[0]=="V" else (b[1],a[1]))
+    shape=Polygon(vertices)
+    projected=translate(original,xoff=dx,yoff=dy)
+    if not shape.is_valid or shape.area<=0 or shape.intersection(projected).area/shape.union(projected).area<.95:
+        return None
+    return {"finished_face_candidate_pdf_pts":tuple(shape.exterior.coords)[:-1],
+            "finished_face_candidate_area_pdf_pts2":shape.area,
+            "finished_face_selection":"nearest_registered_native_face_review_only",
+            "target_finished_geometry_authenticated":False,
+            "target_interior_exclusions_authenticated":False}
+
+
+def classify_registered_exclusions(projected_holes, target_words, legend_lines):
+    """Classify target-sheet fixtures only when a native label and legend agree.
+
+    Absence of a matching symbol is not evidence of a clear surface. Unknown
+    exclusions remain unresolved; neither projected holes nor proximity alone
+    authorizes a structural deduction.
+    """
+    from shapely.geometry import Polygon, box
+    import re
+    fixtures={}
+    definitions={}
+    lines=[str(v).strip().upper() for v in legend_lines]
+    for code, description in zip(lines,lines[1:]):
+        if re.fullmatch(r"[A-Z][A-Z0-9]{1,5}",code) and re.match(r"^(BUCKET TRAP|HAND BASIN|TUNDISH|DISHWASHER|SINK)(?:\s|$)",description):
+            definitions.setdefault(code,set()).add(description)
+    fixtures={code:next(iter(values)) for code,values in definitions.items() if len(values)==1}
+    rows=[]
+    for hole in projected_holes:
+        shape=Polygon(hole)
+        if not shape.is_valid or shape.is_empty or shape.area<=0:
+            rows.append({"classification":"unresolved_invalid_polygon"});continue
+        labels=[(str(w[4]).strip().upper(),tuple(w[:4])) for w in target_words if len(w)>=5 and str(w[4]).strip().upper() in fixtures and shape.covers(box(*w[:4]))]
+        if len(labels)==1:
+            code,bounds=labels[0]
+            rows.append({"classification":"nonstructural_fixture","legend_code":code,"legend_description":fixtures[code],"native_label_bbox":bounds,"polygon_pdf_pts":tuple(hole),"structural_deduction_authorized":False})
+        else:
+            rows.append({"classification":"unresolved","polygon_pdf_pts":tuple(hole),"structural_deduction_authorized":False})
+    return {"exclusion_classifications":tuple(rows),"target_interior_exclusions_authenticated":all(r["classification"]=="nonstructural_fixture" for r in rows) and bool(rows),"structural_holes_pdf_pts":()}
+
+
+def classify_architectural_symbol_holes(holes, drawings, words, legend_lines):
+    """Identify source-owned fixture fragments and rectangular swing leaves.
+
+    A source classification never proves the target sheet has no other island.
+    Preserve native mask and swing path IDs for subsequent independent review.
+    """
+    from math import hypot, atan2, pi
+    from shapely.geometry import Polygon, box
+    from collections import defaultdict
+    masks=[]; strokes=[]
+    for i,d in enumerate(drawings):
+        r=d.get("rect"); items=d.get("items",())
+        if r is not None and d.get("fill")== (1.,1.,1.) and d.get("fill_opacity")==1 and len(items)==1 and items[0][0]=="re" and r.width>0 and r.height>0:
+            masks.append((i,box(*r)))
+        if d.get("color")!=(0.,0.,0.) or len(items)!=1 or items[0][0]!="l":continue
+        a,b=map(tuple,items[0][1:3]); strokes.append((i,a,b))
+    # Adjacent legend-authenticated fixture labels are accepted only for a
+    # compact mask with its own local black outline, never for a long wall.
+    codes={}
+    import re
+    lines=[str(x).strip().upper() for x in legend_lines]
+    for code,desc in zip(lines,lines[1:]):
+        if re.fullmatch(r"[A-Z][A-Z0-9]{1,5}",code) and re.match(r"^(BUCKET TRAP|HAND BASIN|TUNDISH|DISHWASHER|SINK)(?:\s|$)",desc):codes.setdefault(code,set()).add(desc)
+    labels=[(str(w[4]).upper(),box(*w[:4])) for w in words if len(w)>=5 and len(codes.get(str(w[4]).upper(),()))==1]
+    def classify_mask(mid,m):
+        x,y,X,Y=m.bounds; width=X-x;height=Y-y; small=min(width,height);long=max(width,height)
+        nearby=[(i,a,b) for i,a,b in strokes if x-long-3<=a[0]<=X+long+3 and y-long-3<=a[1]<=Y+long+3 and x-long-3<=b[0]<=X+long+3 and y-long-3<=b[1]<=Y+long+3]
+        if long/small<=2:
+            from shapely.geometry import LineString
+            outline=[i for i,a,b in nearby if m.buffer(.6).covers(LineString([a,b])) and LineString([a,b]).length>.5]
+            hits=[(code,b) for code,b in labels if m.distance(b)<=small*.3 and (m.covers(b) or abs(m.centroid.y-b.centroid.y)<=height*.35 or abs(m.centroid.x-b.centroid.x)<=width*.35)]
+            if len(hits)==1 and len(outline)>=8:
+                code,b=hits[0];return {"classification":"nonstructural_fixture","legend_code":code,"legend_description":next(iter(codes[code])),"native_label_bbox":tuple(b.bounds),"source_path_ids":(mid,*outline)}
+        if long/small<6:return None
+        # A door leaf has a narrow filled rectangle and a connected quarter
+        # circle starting at its free end. The hinge can sit beyond the mask.
+        axis=0 if width>height else 1; normal=1-axis
+        center=((x+X)/2,(y+Y)/2); limits=(x,X) if axis==0 else (y,Y)
+        matches=[]
+        for tip,hinge in (limits,limits[::-1]):
+            for sign in (-1,1):
+                for extra in (0,small*.4,small*.8):
+                    h=list(center);h[axis]=hinge+sign*extra;h=tuple(h);radius=abs(tip-h[axis]);tol=max(.4,small*.25)
+                    if radius<long*.9 or radius>long*1.1:continue
+                    arc=[]
+                    for i,a,b in nearby:
+                        ra=hypot(a[0]-h[0],a[1]-h[1]);rb=hypot(b[0]-h[0],b[1]-h[1]);length=hypot(a[0]-b[0],a[1]-b[1])
+                        if abs(ra-radius)<=tol and abs(rb-radius)<=tol and radius*.04<length<radius*.35:arc.append((i,a,b))
+                    for side in (-1,1):
+                        start=list(center);start[axis]=tip; current=tuple(start);used=[]
+                        while True:
+                            options=[(i,b if hypot(a[0]-current[0],a[1]-current[1])<tol else a) for i,a,b in arc if i not in used and min(hypot(a[0]-current[0],a[1]-current[1]),hypot(b[0]-current[0],b[1]-current[1]))<tol]
+                            options=[(i,q) for i,q in options if side*(q[normal]-current[normal])>0 and abs(q[axis]-h[axis])<abs(current[axis]-h[axis])+tol]
+                            if len(options)!=1:break
+                            i,current=options[0];used.append(i)
+                        if len(used)>=5 and abs(current[axis]-h[axis])<=tol*2 and abs(abs(current[normal]-h[normal])-radius)<=tol*2:matches.append(tuple(used))
+        if matches and len(set(matches))==1:return {"classification":"nonstructural_door_leaf","source_path_ids":(mid,*matches[0])}
+        return None
+    output=[];cache={}
+    for hole in holes:
+        shape=Polygon(hole); candidates=[]
+        if shape.is_valid and shape.area>0:
+            for mid,m in masks:
+                if m.buffer(.3).intersection(shape).area/shape.area<.98:continue
+                if mid not in cache:cache[mid]=classify_mask(mid,m)
+                if cache[mid]:candidates.append(cache[mid])
+        output.append({**(candidates[0] if len(candidates)==1 else {"classification":"unresolved"}),"polygon_pdf_pts":tuple(hole),"structural_deduction_authorized":False})
+    return tuple(output)
+
+
+def recover_native_annotation_leader_paths(drawings, words):
+    """Own a bent leader only from an open arrowhead to nearby native prose.
+
+    Trace exact connected thin strokes, rejecting branches and ambiguous arrows.
+    Do not remove a wall merely because text is nearby.
+    """
+    from collections import defaultdict
+    from math import hypot
+    from shapely.geometry import Point, box
+    import re
+    graph=defaultdict(list)
+    for i,d in enumerate(drawings):
+        items=d.get("items",())
+        if d.get("type")!="s" or d.get("color")!=(0.,0.,0.) or not 0<(d.get("width") or 0)<=.65 or len(items)!=1 or items[0][0]!="l":continue
+        a,b=(tuple(round(float(v),2) for v in p) for p in items[0][1:3])
+        if a==b:continue
+        graph[a].append((i,b));graph[b].append((i,a))
+    prose=[box(*w[:4]) for w in words if len(w)>=5 and re.fullmatch(r"[A-Za-z]{2,}[.,]?",str(w[4]))]
+    owned=set()
+    for tip,edges in graph.items():
+        if len(edges)!=3:continue
+        for rail,end in edges:
+            dx=end[0]-tip[0];dy=end[1]-tip[1]
+            length=hypot(dx,dy)
+            if length<10 or min(abs(dx),abs(dy))>.03:continue
+            axis=0 if abs(dx)>abs(dy) else 1;normal=1-axis;direction=1 if end[axis]>tip[axis] else -1
+            wings=[(i,q) for i,q in edges if i!=rail]
+            offsets=[(direction*(q[axis]-tip[axis]),q[normal]-tip[normal]) for i,q in wings]
+            if not all(2<=a<=10 and 2<=abs(b)<=10 and abs(a-abs(b))<=1 for a,b in offsets):continue
+            if offsets[0][1]*offsets[1][1]>=0 or abs(offsets[0][0]-offsets[1][0])>1 or abs(abs(offsets[0][1])-abs(offsets[1][1]))>1:continue
+            if any(len(graph[q])!=1 for _,q in wings):continue
+            ids={rail};prev=tip;current=end;turns=0;distance=length
+            while len(graph[current])==2 and len(ids)<12 and distance<=250:
+                i,q=next((i,q) for i,q in graph[current] if q!=prev)
+                if i in ids:break
+                vx=q[0]-current[0];vy=q[1]-current[1]
+                if min(abs(vx),abs(vy))>.03:break
+                oldaxis=0 if abs(current[0]-prev[0])>abs(current[1]-prev[1]) else 1
+                newaxis=0 if abs(vx)>abs(vy) else 1
+                turns+=oldaxis!=newaxis
+                if turns>1:break
+                ids.add(i);distance+=hypot(vx,vy);prev,current=current,q
+            if turns!=1 or len(graph[current])!=1 or distance>250:continue
+            point=Point(current)
+            nearby=[b for b in prose if b.distance(point)<=18]
+            if len(nearby)>=2:owned.update(ids|{i for i,_ in wings})
+    return frozenset(owned)
+
+
+def recover_nested_mechanical_frame_paths(strokes, label):
+    """Recover complete paired rectangular frames even when other ink crosses them.
+
+    Require four independently supported sides on both frames, consistent inset,
+    and an enclosed native label. Never claim crossing strokes outside the frames.
+    """
+    from collections import defaultdict
+    from shapely.geometry import box
+    rails={0:defaultdict(list),1:defaultdict(list)}
+    for i,line in strokes:
+        a,b=line.coords[0],line.coords[-1]
+        for axis in (0,1):
+            n=1-axis
+            if abs(a[n]-b[n])<.02 and abs(a[axis]-b[axis])>.3:
+                rails[axis][round(a[n],2)].append((min(a[axis],b[axis]),max(a[axis],b[axis]),i))
+    def covers(axis,station,lo,hi):
+        reach=lo;ids=set()
+        for a,b,i in sorted(rails[axis].get(station,())):
+            if a<lo-.04 or b>hi+.04 or b<=reach:continue
+            if a>reach+.04:break
+            reach=b;ids.add(i)
+        return reach>=hi-.04
+    # A complete frame has original endpoints at its corners; use endpoints
+    # rather than polygonized cells, which split at unrelated crossing ink.
+    x0,y0,x1,y1=label.bounds
+    frames=[]
+    for y in rails[0]:
+        if y>=y0:continue
+        for a,b,_ in rails[0][y]:
+            if a>=x0 or b<=x1 or b-a>240:continue
+            x,X=round(a,2),round(b,2)
+            for Y in rails[0]:
+                if Y<=y1 or Y-y>160:continue
+                if covers(0,y,x,X) and covers(0,Y,x,X) and covers(1,x,y,Y) and covers(1,X,y,Y):
+                    frames.append((x,y,X,Y))
+    frames=sorted(set(frames));pairs=[]
+    for outer in frames:
+        for inner in frames:
+            gaps=(inner[0]-outer[0],inner[1]-outer[1],outer[2]-inner[2],outer[3]-inner[3])
+            if min(gaps)>=.5 and max(gaps)<=8 and max(gaps)-min(gaps)<=.7:pairs.append((outer,inner))
+    if len(pairs)!=1:return None
+    outer,inner=map(lambda b:box(*b),pairs[0]);boundary=outer.boundary.union(inner.boundary).buffer(.04)
+    ids={i for i,line in strokes if boundary.covers(line)}
+    if len(ids)<8:return None
+    return outer,ids
+
+
+def audit_target_structural_clearance(candidate, drawings, words, legend_lines, *, dimension_witnesses=()):
+    """Inventory independent target wall hypotheses, excluding proven symbol ink.
+
+    A partially owned strip remains unresolved. A lack of detected strips is
+    a clearance review, not proof of complete finish or structural coverage.
+    """
+    import re
+    from shapely.geometry import Polygon, box, LineString
+    from shapely.ops import polygonize, unary_union
+    from pb_layered_wall_doorway_room_ring_shadow import (
+        _collect_strips, _collect_dark_painted_source_wall_strips,
+        _collect_stroke_pair_strips, _collect_merged_collinear_dark_face_strips)
+    ring=candidate.get("finished_face_candidate_pdf_pts")
+    if not ring:return {"status":"ABSTAIN","reason":"missing_target_polygon"}
+    shape=Polygon(ring)
+    if not shape.is_valid or shape.is_empty:return {"status":"ABSTAIN","reason":"invalid_target_polygon"}
+    zone=shape.buffer(20); interior=shape.buffer(-2)
+    if interior.is_empty:return {"status":"ABSTAIN","reason":"empty_interior"}
+    local=[v if v.get("rect") is not None and zone.intersects(box(*v["rect"])) else {} for v in drawings]
+    strips,other=_collect_strips(local)
+    strips+=_collect_dark_painted_source_wall_strips(local)+_collect_stroke_pair_strips(local)+_collect_merged_collinear_dark_face_strips(local)
+    # Only dimension paths from the same native drawing are eligible. A
+    # dimension extension is never sufficient to erase a dark filled wall.
+    dim_ids={i for w in dimension_witnesses for i in w.source_path_ids if 0<=i<len(drawings) and drawings[i].get("type")=="s"}
+    from pb_source_same_page_figured_scale_shadow import recover_ticked_dimension_ink
+    dim_ids.update(recover_ticked_dimension_ink(drawings))
+    # Closed native mechanical outlines must contain their own legend code.
+    # No nearest-label or whole-room erasure of ceiling linework.
+    definitions={}; lines=[str(v).strip().upper() for v in legend_lines]
+    for code,desc in zip(lines,lines[1:]):
+        if re.fullmatch(r"[A-Z][A-Z0-9]{1,5}",code) and re.search(r"(?:REGISTER|GRILLE|DIFFUSER|EXHAUST HOOD).*MECH\.",desc):definitions.setdefault(code,set()).add(desc)
+    labels=[(str(w[4]).upper(),box(*w[:4])) for w in words if len(w)>=5 and len(definitions.get(str(w[4]).upper(),()))==1 and shape.buffer(80).intersects(box(*w[:4]))]
+    fixture_paths=set(); fixture_receipts=[]
+    for code,label in labels:
+        # A bounded local search avoids joining independent room walls.
+        window=label.buffer(160); strokes=[]
+        # The label and part of the fixture may cross the measured room
+        # boundary. Recover the entire closed outline from the source sheet,
+        # not just the portion clipped by the structural scan window.
+        for i,d in enumerate(drawings):
+            if d.get("type")!="s" or d.get("color")!=(0.,0.,0.):continue
+            r=d.get("rect")
+            if r is None or not window.intersects(box(*r)):continue
+            for item in d.get("items",()):
+                if item[0]=="l":
+                    line=LineString([tuple(item[1]),tuple(item[2])])
+                    if window.covers(line) and line.length>.3:strokes.append((i,line))
+        if not strokes:continue
+        frame=recover_nested_mechanical_frame_paths(strokes,label)
+        if frame is not None:
+            face,ids=frame
+            if face.intersects(shape):
+                fixture_paths.update(ids);fixture_receipts.append({"code":code,"source_path_ids":tuple(sorted(ids)),"bounds":tuple(face.bounds)})
+        # Polygonize nested outlines as a union of bounded cells. Recover
+        # enclosing rectangles from the cells, including their inner rings.
+        cells=list(polygonize(unary_union([l for _,l in strokes])))
+        shells=[]
+        for cell in cells:
+            outer=Polygon(cell.exterior)
+            if outer.covers(label) and outer.equals(outer.envelope) and 0<outer.area<=window.area*.5:
+                shells.append(outer)
+        if not shells:continue
+        face=max(shells,key=lambda q:q.area)
+        if not face.intersects(shape):continue
+        if any(not face.covers(q) for q in shells):continue
+        # Preserve nested ring boundaries and joined segments split into
+        # multiple polygonized cells. Never remove a path extending outside.
+        boundary=unary_union([c.boundary for c in cells if face.buffer(.05).covers(c)])
+        ids={i for i,l in strokes if face.buffer(.05).covers(l) and boundary.buffer(.05).covers(l)}
+        if len(ids)>=4:
+            fixture_paths.update(ids);fixture_receipts.append({"code":code,"source_path_ids":tuple(sorted(ids)),"bounds":tuple(face.bounds)})
+    annotation_ids=recover_native_annotation_leader_paths(drawings,words)
+    holes=[Polygon(r["polygon_pdf_pts"]) for r in candidate.get("exclusion_classifications",()) if r.get("classification")=="nonstructural_fixture"]
+    resolved=[];unresolved=[]
+    for strip in strips:
+        overlap=strip.polygon.intersection(interior)
+        if overlap.area<=1:continue
+        ids=set(strip.native_path_indices()); row={"source_path_ids":tuple(sorted(ids)),"bounds":tuple(strip.polygon.bounds),"interior_overlap_pdf_pts2":overlap.area}
+        if ids and ids<=dim_ids:row["classification"]="dimension_ink"
+        elif ids and ids<=fixture_paths:row["classification"]="mechanical_fixture_ink"
+        elif ids and ids<=annotation_ids:row["classification"]="annotation_leader_ink"
+        elif any(h.buffer(.3).covers(strip.polygon) for h in holes):row["classification"]="legend_owned_plumbing_fixture"
+        else:unresolved.append(row);continue
+        resolved.append(row)
+    for i,p in other:
+        if p.intersection(interior).area>1:unresolved.append({"source_path_ids":(i,),"bounds":tuple(p.bounds),"classification":"other_native_fill"})
+    return {"status":"CLEARANCE_REVIEW_NO_REMAINING_STRIPS" if not unresolved else "CLEARANCE_REVIEW_UNRESOLVED","resolved":tuple(resolved),"unresolved":tuple(unresolved),"mechanical_fixture_receipts":tuple(fixture_receipts),"commercial_publishable":False}
+
+
+def reconcile_registered_net_exclusions(candidate):
+    """Reconcile source symbol holes without treating projected ink as voids.
+
+    This is net surface review, not commercial authority. Require unique
+    source registration, one-to-one translated hole correspondence, native
+    architectural symbol ownership and independent target clearance. Unknown
+    architectural holes or competing target structural evidence block net area.
+    """
+    from shapely.geometry import Polygon
+    from shapely.affinity import translate
+    import math
+    def blocked(reason):return {"status":"ABSTAIN","reason":reason,"structural_holes_pdf_pts":None}
+    if candidate.get("registration",{}).get("is_unique") is not True:
+        return blocked("registration_not_unique")
+    clearance=candidate.get("target_clearance_review",{})
+    if clearance.get("status")!="CLEARANCE_REVIEW_NO_REMAINING_STRIPS" or clearance.get("unresolved")!=() and clearance.get("unresolved")!=[]:
+        return blocked("target_structural_clearance_unresolved")
+    if any(r.get("classification") not in {"dimension_ink","mechanical_fixture_ink","annotation_leader_ink","legend_owned_plumbing_fixture"} or not r.get("source_path_ids") for r in clearance.get("resolved",())):
+        return blocked("target_clearance_ownership_missing")
+    source=candidate.get("architectural_exclusion_classifications")
+    target=candidate.get("exclusion_classifications")
+    projected=candidate.get("interior_holes_pdf_pts")
+    if source is None or target is None or projected is None or len(source)!=len(target) or len(source)!=len(projected):
+        return blocked("incomplete_exclusion_inventory")
+    try:
+        dx,dy=candidate["registration_translation_pdf_pts"]
+        if not all(math.isfinite(v) for v in (dx,dy)):return blocked("invalid_registration")
+        remaining=list(range(len(target)));receipts=[]
+        for row in source:
+            if row.get("classification") not in {"nonstructural_fixture","nonstructural_door_leaf"} or not row.get("source_path_ids") or row.get("structural_deduction_authorized") is not False:
+                return blocked("unclassified_architectural_exclusion")
+            if row["classification"]=="nonstructural_fixture" and not row.get("legend_code"):
+                return blocked("missing_fixture_legend")
+            original=Polygon(row["polygon_pdf_pts"])
+            if not original.is_valid or original.area<=0:return blocked("invalid_architectural_hole")
+            moved=translate(original,xoff=dx,yoff=dy)
+            matches=[i for i in remaining if moved.equals_exact(Polygon(projected[i]),.001,normalize=True) and moved.equals_exact(Polygon(target[i]["polygon_pdf_pts"]),.001,normalize=True)]
+            if len(matches)!=1:return blocked("ambiguous_projected_exclusion")
+            i=matches[0];remaining.remove(i);tr=target[i]
+            if tr.get("classification") not in {"unresolved","nonstructural_fixture"} or tr.get("structural_deduction_authorized") is not False:
+                return blocked("competing_target_exclusion")
+            if tr.get("classification")=="nonstructural_fixture" and (row["classification"]!="nonstructural_fixture" or tr.get("legend_code")!=row.get("legend_code")):
+                return blocked("conflicting_fixture_identity")
+            receipts.append({"classification":row["classification"],"architectural_source_path_ids":tuple(row["source_path_ids"]),"target_classification":tr["classification"],"polygon_pdf_pts":tuple(projected[i]),"structural_deduction_authorized":False})
+        if remaining:return blocked("unmatched_target_exclusion")
+    except (KeyError,TypeError,ValueError,AttributeError):return blocked("invalid_exclusion_evidence")
+    return {"status":"NET_EXCLUSION_REVIEW_CORROBORATED","structural_holes_pdf_pts":(),"exclusion_receipts":tuple(receipts),"commercial_publishable":False}
+
+
+def review_registered_polygon_metric(candidate, *, scale_report, source_sha256,
+        page_number, viewport_id, independently_verified_holes=None):
+    """Keep gross review area distinct from net authenticated exclusion area."""
+    from pb_source_same_page_figured_scale_shadow import measure_polygon_from_same_page_scale_shadow
+    ring=candidate.get("finished_face_candidate_pdf_pts")
+    if not ring:return None
+    args=dict(scale_report=scale_report,polygon_pdf_pts=ring,source_sha256=source_sha256,
+              page_number=page_number,viewport_id=viewport_id)
+    gross=measure_polygon_from_same_page_scale_shadow(**args)
+    if gross is None:return None
+    net=None
+    if independently_verified_holes is not None and candidate.get("target_interior_exclusions_authenticated") is True:
+        net=measure_polygon_from_same_page_scale_shadow(**args,interior_holes_pdf_pts=independently_verified_holes)
+    return {"gross_review_area_m2":gross["area_m2"],"net_review_area_m2":None if net is None else net["area_m2"],
+            "gross_metric_receipt":gross,"net_metric_receipt":net,"measurement_authorized":False}
+
+
+def native_capped_opening_face_segments(drawings):
+    """Recover virtual face continuity across two source-owned jamb caps.
+
+    Both sides of the wall band must terminate at the same two caps. Only
+    short, bounded gaps between opposed caps qualify. The returned segments
+    are for face matching, not physical wall or material area.
+    """
+    from collections import defaultdict
+    from pb_source_same_page_figured_scale_shadow import recover_ticked_dimension_ink
+    dim_ids=recover_ticked_dimension_ink(drawings)
+    rails={"H":defaultdict(list),"V":defaultdict(list)}
+    for i,d in enumerate(drawings):
+        if i in dim_ids or d.get("type")!="s" or d.get("color")!=(0.,0.,0.):continue
+        for item in d.get("items",()):
+            if item[0]!="l":continue
+            a,b=(tuple(round(float(v),2) for v in p) for p in item[1:3])
+            for axis,k in (("H",0),("V",1)):
+                if abs(a[1-k]-b[1-k])<=.02 and abs(a[k]-b[k])>.1:
+                    rails[axis][a[1-k]].append((min(a[k],b[k]),max(a[k],b[k]),i))
+    result=[]
+    for axis,k in (("H",0),("V",1)):
+        cross=rails["V" if axis=="H" else "H"]
+        parallel=rails[axis]
+        for st,rows in parallel.items():
+            # Native caps provide the opposite wall face and exact jamb position.
+            caps=[]
+            for lo,hi,i in rows:
+                for tip,side in ((lo,-1),(hi,1)):
+                    for a,b,j in cross.get(tip,()):
+                        if not .5<=b-a<=18:continue
+                        other=b if abs(a-st)<=.03 else a if abs(b-st)<=.03 else None
+                        if other is None:continue
+                        for u,v,l in parallel.get(other,()):
+                            if abs((u if side==-1 else v)-tip)<=.03 and (max(hi-lo,v-u)>=2*(b-a) or any(c<=st+.03 and d>=st-.03 and d-c>=2*(b-a) for c,d,_ in cross.get(lo if side==1 else hi,()))):
+                                caps.append((tip,side,other,(i,j,l)))
+            for a,side,other,ids in caps:
+                if side!=1:continue
+                for b,side2,other2,ids2 in caps:
+                    if side2!=-1 or other2!=other or not max(4,2*abs(other-st))<=b-a<=140:continue
+                    if any(u<b-.03 and v>a+.03 for u,v,_ in rows):continue
+                    # A one-sided opening may retain a continuous opposite
+                    # lining (pass-through, recess or closed door projection).
+                    # Require an actual native bridge between the same caps,
+                    # not an arbitrary overlapping parallel segment.
+                    opposite=[(u,v,i) for u,v,i in parallel.get(other,()) if u<b-.03 and v>a+.03]
+                    bridge=[i for u,v,i in opposite if abs(u-a)<=.03 and abs(v-b)<=.03]
+                    if opposite and not bridge:continue
+                    if bridge:ids2=tuple(sorted(set(ids2)|set(bridge)))
+                    # No intervening complete jamb can be skipped.
+                    if any(a<t<b and o==other for t,_,o,_ in caps):continue
+                    seg={"x1":a if k==0 else st,"y1":st if k==0 else a,"x2":b if k==0 else st,"y2":st if k==0 else b}
+                    result.append({"segment":seg,"source_path_ids":tuple(sorted(set(ids+ids2))),"topology_only":True})
+    merged={}
+    for row in result:
+        key=tuple(row["segment"].values())
+        if key not in merged:merged[key]=row
+        else:merged[key]["source_path_ids"]=tuple(sorted(set(merged[key]["source_path_ids"])|set(row["source_path_ids"])))
+    return tuple(merged.values())
+
+
+def authenticate_registered_face_coverage(candidate, drawings, threshold):
+    """Require complete native edge coverage, including source-owned virtual cuts.
+
+    Keep this receipt distinct from material/lining and commercial authority.
+    A registered threshold may close a measurement group, never a physical wall.
+    """
+    from shapely.geometry import Polygon, LineString, box
+    from shapely.ops import unary_union
+    from shapely.affinity import translate
+    from pb_source_same_page_figured_scale_shadow import recover_ticked_dimension_ink
+    def blocked(reason):return {"status":"ABSTAIN","reason":reason}
+    if candidate.get("registration",{}).get("is_unique") is not True:return blocked("registration_not_unique")
+    if threshold.get("kind")!="native_wall_end_to_opposing_face" or threshold.get("topology_only") is not True or not threshold.get("cap_owner_ids") or not threshold.get("opposing_face_owner_ids"):return blocked("threshold_ownership_missing")
+    shape=Polygon(candidate["finished_face_candidate_pdf_pts"])
+    if not shape.is_valid or shape.area<=0:return blocked("invalid_polygon")
+    dx,dy=candidate["registration_translation_pdf_pts"]
+    chord=translate(LineString(threshold["endpoints_pdf_pts"]),xoff=dx,yoff=dy)
+    dims=recover_ticked_dimension_ink(drawings)
+    openings=native_capped_opening_face_segments(drawings)
+    native=[]
+    for i,d in enumerate(drawings):
+        if i in dims or d.get("type")!="s" or d.get("color")!=(0.,0.,0.) or d.get("rect") is None:continue
+        if not shape.buffer(1).intersects(box(*d["rect"])):continue
+        for item in d.get("items",()):
+            if item[0]=="l":native.append((i,LineString([tuple(item[1]),tuple(item[2])])))
+    rows=[]; coords=list(shape.exterior.coords)
+    for a,b in zip(coords,coords[1:]):
+        edge=LineString([a,b]);zone=edge.buffer(.4);parts=[];ids=set();virtual=[]
+        def parallel(line):
+            u,v=line.coords[0],line.coords[-1]
+            return line.length>0 and abs((b[0]-a[0])*(v[1]-u[1])-(b[1]-a[1])*(v[0]-u[0]))<=.03*edge.length*line.length
+        for i,line in native:
+            if parallel(line) and zone.intersects(line):
+                hit=line.intersection(zone)
+                if hit.length>.01:parts.append(hit);ids.add(i)
+        for o in openings:
+            seg=o["segment"];line=LineString([(seg["x1"],seg["y1"]),(seg["x2"],seg["y2"])])
+            if parallel(line) and zone.covers(line):parts.append(line);virtual.append(o)
+        # Threshold endpoints may move only along their adjoining authenticated
+        # edges by the source registration seam tolerance. No arbitrary cut.
+        if parallel(chord) and chord.distance(edge)<=.001 and max(chord.distance(__import__("shapely").geometry.Point(a)),chord.distance(__import__("shapely").geometry.Point(b)))<=1.05 and max(edge.distance(__import__("shapely").geometry.Point(p)) for p in chord.coords)<=1.05:
+            parts.append(edge);virtual.append({"kind":"registered_architectural_threshold","source_owner_ids":tuple(threshold["cap_owner_ids"])+tuple(threshold["opposing_face_owner_ids"]),"topology_only":True})
+        uncovered=edge.difference(unary_union(parts).buffer(.45)).length if parts else edge.length
+        rows.append({"edge_pdf_pts":(a,b),"uncovered_pdf_pts":uncovered,"native_path_ids":tuple(sorted(ids)),"virtual_receipts":tuple(virtual)})
+    failed=[r for r in rows if r["uncovered_pdf_pts"]>.05]
+    return {"status":"FINISHED_FACE_COVERAGE_CORROBORATED" if not failed else "ABSTAIN","edge_receipts":tuple(rows),"unresolved_edges":tuple(failed),"commercial_publishable":False}
+
+
 def register_directed_perimeter_to_finish(plan_review, target_drawings, target_words, *,
-                                          required_labels, excluded_labels, finish_code):
+                                          required_labels, excluded_labels, finish_code, architectural_drawings=None):
     """Register an architectural polygon using independent target wall strokes.
 
     The virtual opening chord is excluded from wall matching. Every substantial
@@ -984,21 +1511,52 @@ def register_directed_perimeter_to_finish(plan_review, target_drawings, target_w
     # Only achromatic native structural strokes participate. Tile grids and
     # annotation strokes can still compete, so require independent face coverage.
     def dark(row):
-        return any(c is not None and len(c)==3 and max(c)<.35 for c in (row.get("color"),row.get("fill")))
-    dst=build_lines(_extract_segments_from_drawings([r for r in target_drawings if dark(r)]),min_len=8)
+        return any(c is not None and len(c)==3 and max(c)<=.5 and max(c)-min(c)<.01 for c in (row.get("color"),row.get("fill")))
+    from pb_source_same_page_figured_scale_shadow import recover_ticked_dimension_ink
+    dimension_ids=recover_ticked_dimension_ink(target_drawings)
+    opening_faces=native_capped_opening_face_segments(target_drawings)
+    dst=build_lines([*_extract_segments_from_drawings([r for i,r in enumerate(target_drawings) if dark(r) and i not in dimension_ids]),
+                     *(r["segment"] for r in opening_faces)],min_len=3)
     if not all(src[o] and dst[o] for o in "HV"):
         return None
-    ranked=rank_registrations(src,dst,topn=12,tol=.18)
-    verdict=registration_uniqueness(ranked,null_support(src,dst,trials=24))
+    # Register the drawing, not a small repeated room silhouette. Same-view
+    # native linework gives a much stronger pose discriminator; the individual
+    # room face checks below remain independent and mandatory.
+    if architectural_drawings is not None:
+        source_sheet=build_lines(_extract_segments_from_drawings([r for r in architectural_drawings if dark(r)]),min_len=30)
+        target_sheet=build_lines(_extract_segments_from_drawings([r for r in target_drawings if dark(r)]),min_len=30)
+        ranked=rank_registrations(source_sheet,target_sheet,identity_only=True,topn=12,tol=.3)
+        verdict=registration_uniqueness(ranked,null_support(source_sheet,target_sheet,trials=100))
+    else:
+        ranked=rank_registrations(src,dst,topn=16,tol=.75)
+        verdict=registration_uniqueness(ranked,null_support(src,dst,trials=24))
     top=verdict.get("top")
-    if not verdict["is_unique"] or top["orientation"]!="identity" or top["scale"]!=1:
+    if not top or top["orientation"]!="identity" or top["scale"]!=1:
         return None
     dx,dy=top["dx"],top["dy"]
     index=LineIndex(dst)
+    # Different drawing conventions shift the visible face within a wall band.
+    # Retain each independently matched face, without pretending the translated
+    # architectural polygon is the finished target surface.
+    face_matches=[]
     for edge in edges:
         single=build_lines([edge]); total=sum(hi-lo for o in "HV" for ivs in single[o].values() for lo,hi in ivs)
-        if total and sum(axis_support(single,index,o,dx,dy,tol=.18) for o in "HV")/total<.95:
+        if not total:
+            continue
+        orient=next(o for o in "HV" if single[o]); coord=next(iter(single[orient]))
+        shift=dy if orient=="H" else dx
+        alternatives=[]
+        for target_coord in index.near(orient,coord+shift,18):
+            offset=target_coord-coord
+            tx,ty=(dx,offset) if orient=="H" else (offset,dy)
+            coverage=axis_support(single,index,orient,tx,ty,tol=.3)/total
+            if coverage>=.90:
+                alternatives.append((target_coord,coverage))
+        if not alternatives:
             return None
+        face_matches.append({"axis":orient,"source_coord":coord,"alternatives":tuple(alternatives)})
+    if not verdict["is_unique"]:
+        return None
     moved=translate(parent,xoff=dx,yoff=dy)
     present=[]
     for label in required_labels:
@@ -1014,17 +1572,37 @@ def register_directed_perimeter_to_finish(plan_review, target_drawings, target_w
     marks=tuple(tuple(w[:4]) for w in target_words if len(w)>=5 and str(w[4]).strip().upper()==finish_code.upper() and moved.contains(box(*w[:4])))
     if not marks:
         return None
-    return {"parent_polygon_pdf_pts":tuple(moved.exterior.coords)[:-1],
+    face_candidate=resolve_registered_finished_face_polygon(coords,face_matches,(dx,dy),
+        virtual_edges=(threshold["endpoints_pdf_pts"],))
+    return {**(face_candidate or {}),"parent_polygon_pdf_pts":tuple(moved.exterior.coords)[:-1],
             "interior_holes_pdf_pts":tuple(tuple(h.coords)[:-1] for h in moved.interiors),
-            "registration_translation_pdf_pts":(dx,dy),"registration":verdict,
+            "registration_translation_pdf_pts":(dx,dy),"registration":verdict,"target_face_matches":tuple(face_matches),"target_native_opening_face_receipts":opening_faces,
+            "target_finished_geometry_authenticated":False,
+            "target_interior_exclusions_authenticated":False,
+            "interior_holes_provenance":"architectural_projection_only",
             "section_labels":tuple(required_labels),"independently_present_labels":tuple(present),
             "finish_code":finish_code,"finish_mark_boxes_pdf_pts":marks,
             "commercial_publishable":False,"measurement_authorized":False}
 
 
+def registered_polygon_within_viewport(polygon, viewport_bbox):
+    """Match native PDF geometry across float32 and rounded vector coordinates.
+
+    The 0.001 pt match-only slack follows the source plan title receipt
+    tolerance. It neither expands the issued viewport nor changes area.
+    """
+    from shapely.geometry import box
+    if polygon is None or polygon.is_empty or not polygon.is_valid:
+        return False
+    if viewport_bbox is None:
+        return False
+    extent = box(*viewport_bbox)
+    return extent.buffer(0.001, join_style=2).covers(polygon)
+
+
 def review_original_section_quantity(document, *, source_sha256, page_id, room_label,
                                      family, ring_result=None, finish_code=None,
-                                     required_labels=(), excluded_labels=(), architectural_page_id=None):
+                                     required_labels=(), excluded_labels=(), architectural_page_id=None, source_bytes=None):
     """Source-reachable review bridge for a named section, never a FIRM issuer.
 
     An open physical enclosure and a section are different entities. A missing
@@ -1039,6 +1617,11 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
               "candidate_area_m2": None}
     if family not in ("floor", "ceiling"):
         return result
+    if source_bytes is not None:
+        from hashlib import sha256
+        if type(source_bytes) is not bytes or sha256(source_bytes).hexdigest()!=source_sha256:
+            result["reason"]="immutable_source_bytes_mismatch"
+            return result
     try:
         page = document[int(page_id) - 1]
         words = page.get_text("words") or ()
@@ -1097,10 +1680,74 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                     page_id=architectural_page_id,room_label=room_label,family="floor",
                     required_labels=required_labels,excluded_labels=excluded_labels)
                 registered=register_directed_perimeter_to_finish(plan,drawings,words,
-                    required_labels=required_labels,excluded_labels=excluded_labels,finish_code=finish_code)
+                    required_labels=required_labels,excluded_labels=excluded_labels,finish_code=finish_code,
+                    architectural_drawings=document[int(architectural_page_id)-1].get_drawings())
                 if registered:
                     result.update(registered,status="CANDIDATE",reason="registered_directed_perimeter_finish_presence",
                                   quantity_scope="shared_physical_room")
+                    result.update(classify_registered_exclusions(registered.get("interior_holes_pdf_pts",()),
+                        words,page.get_text().splitlines()))
+                    architectural_page=document[int(architectural_page_id)-1]
+                    result["architectural_exclusion_classifications"]=classify_architectural_symbol_holes(
+                        plan.get("interior_holes_pdf_pts",()),architectural_page.get_drawings(),
+                        architectural_page.get_text("words"),architectural_page.get_text().splitlines())
+                    from pb_source_same_page_figured_scale_shadow import recover_native_crossed_scale_witnesses
+                    native_page_box=tuple(page.rect*page.derotation_matrix)
+                    witnesses=recover_native_crossed_scale_witnesses(drawings,words,source_sha256=source_sha256,
+                        page_number=int(page_id),viewport_id="unresolved-page-review",viewport_bbox=native_page_box)
+                    result["target_clearance_review"]=audit_target_structural_clearance(result,drawings,words,
+                        page.get_text().splitlines(),dimension_witnesses=witnesses)
+                    result["finished_face_coverage_review"]=authenticate_registered_face_coverage(result,drawings,plan.get("measurement_threshold",{}))
+                    result["net_exclusion_review"]=reconcile_registered_net_exclusions(result)
+                    from pb_source_same_page_figured_scale_shadow import resolve_registered_metric_review
+                    from pb_viewport_segmentation import segment_page_viewports, is_authoritative_derived_viewport, is_segment_page_viewports_product
+                    from shapely.geometry import Polygon, box
+                    polygon=Polygon(result["finished_face_candidate_pdf_pts"]) if result.get("finished_face_candidate_pdf_pts") else None
+                    expected_views={"reflected_ceiling_plan"} if family=="ceiling" else {"floor_plan","floor_finish_plan"}
+                    # Reuse the original-source material producer's three F.07
+                    # recovery gates. Keep their scope local to finish review;
+                    # ordinary viewport consumers retain their existing contract.
+                    views=[v for v in segment_page_viewports(page,page_number=int(page_id),
+                           source_connected_table_cell_shadow=True,
+                           source_native_multipath_semantic_frame_shadow=True,
+                           source_connected_text_cell_plan_frame_shadow=True)
+                           if v.view_type in expected_views and is_segment_page_viewports_product(v) and (v.status=="resolved" or is_authoritative_derived_viewport(v)) and v.bounding_box is not None and polygon is not None and registered_polygon_within_viewport(polygon, v.bounding_box)]
+                    if not views and family == "floor" and polygon is not None:
+                        # Reuse the historical immutable source producer, not a
+                        # guessed sheet crop or a fabricated drawing title.
+                        from hashlib import sha256
+                        from pathlib import Path
+                        from pb_source_visibility_authority import SourceVisibilityProducer
+                        from pb_viewport_segmentation import segment_source_page_viewports
+                        source_name = getattr(document, "name", None)
+                        payload = source_bytes
+                        if payload is None and source_name and Path(source_name).is_file():
+                            payload = Path(source_name).read_bytes()
+                        if type(payload) is bytes:
+                            if sha256(payload).hexdigest() == source_sha256:
+                                source = SourceVisibilityProducer(
+                                    producer_method="registered-finish-viewport",
+                                    producer_version="1.0",
+                                    source_native_finish_text_shadow=True,
+                                    source_glyph_ledger_text_trust=True)
+                                published = source.ingest_native_pdf_bytes(
+                                    document_id=source_sha256, source_bytes=payload,
+                                    source_locator=str(source_name or "immutable-pdf-bytes"), page_ids=(str(page_id),))
+                                if published is not None:
+                                    views = [v for v in segment_source_page_viewports(
+                                        source, revision_id=published.revision.revision_id,
+                                        page_id=str(page_id), physical_plan_view_shadow=True)
+                                        if v.view_type in expected_views
+                                        and is_segment_page_viewports_product(v)
+                                        and (v.status == "resolved" or is_authoritative_derived_viewport(v))
+                                        and v.bounding_box is not None and registered_polygon_within_viewport(polygon, v.bounding_box)]
+                    result["registered_metric_review"]={"status":"ABSTAIN","reason":"unresolved_target_viewport"}
+                    if len(views)==1:
+                        v=views[0]
+                        result["registered_viewport_bbox_pdf_pts"]=tuple(v.bounding_box)
+                        result["registered_metric_review"]=resolve_registered_metric_review(result,drawings,words,
+                            source_sha256=source_sha256,page_number=int(page_id),page_rect=native_page_box,
+                            viewport_id=v.view_id,viewport_bbox=tuple(v.bounding_box))
                     return result
             result["reason"] = "directed_native_opening_threshold_unresolved"
             return result

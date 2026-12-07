@@ -109,7 +109,12 @@ def issue_original_maryborough_ceiling_customer_quantities(
                 review = review_original_section_quantity(document, source_sha256=source_sha,
                     page_id="9", room_label=room_label, family="ceiling",
                     required_labels=required_labels, excluded_labels=excluded_labels,
-                    architectural_page_id="7", finish_code="FPB")
+                    architectural_page_id="7", finish_code="FPB", source_bytes=payload)
+                if review.get("registered_metric_review",{}).get("net_metric"):
+                    from pb_registered_finish_material import resolve_registered_finish_material
+                    material_source=SourceVisibilityProducer(producer_method="directed-finish-material",producer_version="1.0",source_native_finish_text_shadow=True,source_glyph_ledger_text_trust=True)
+                    material_snapshot=material_source.ingest_native_pdf_bytes(document_id=MARYBOROUGH_DOCUMENT_ID,source_bytes=payload,source_locator=str(path),page_ids=(review["page_id"],))
+                    review["material_ownership_review"]=resolve_registered_finish_material(source=material_source,revision_id=material_snapshot.revision.revision_id,review=review)
                 # Directed geometry remains review-only until independent metric
                 # and finish receipts are available. Never use the legacy box.
                 return MaryboroughCustomerResult("ABSTAIN",

@@ -845,3 +845,42 @@ def test_wardrobe_front_splits_the_alcove_frees_the_label_and_withdraws_the_docu
     assert evidence.normalized_value == pytest.approx(face_m2)
     assert evidence.normalized_value < 8.64
     assert evidence.metadata["face_polygon_area"] is True
+
+
+def test_automatic_doorway_recovery_preserves_existing_page_faces(tmp_path):
+    path = tmp_path / "doorway.pdf"
+    path.write_bytes(layered_room_pdf())
+    claim = collect_live_physical_net_wall_claim(path, pages=(0,))
+    legacy = collect_live_physical_net_wall_claim(
+        path, pages=(0,), automatic_doorway_room_recovery=False)
+    assert legacy.canonical_rooms
+    assert claim.canonical_rooms == legacy.canonical_rooms
+
+
+def test_automatic_doorway_recovery_uses_existing_sealed_producer_on_missing_page(monkeypatch):
+    from pb_source_room_face_authority import SourceRoomFaceAuthority
+    from dataclasses import replace
+    original = SourceRoomFaceAuthority.resolve_scope
+    # Simulate a page whose ordinary topology is incomplete; do not alter
+    # producer-issued recovered rings or their finished-face tokens.
+    def missing(self, selector):
+        result = original(self, selector)
+        if LAYERED_RING_SCOPE_REASON not in result.reason_codes:
+            return replace(result, records=(), scope_complete=False,
+                           status=EvidenceResolutionStatus.ABSTAINED)
+        return result
+    source, published, wall_opening, _ = _chain(layered_room_pdf(), rings=False)
+    monkeypatch.setattr(SourceRoomFaceAuthority, "resolve_scope", missing)
+    recovered = compose_live_canonical_rooms(
+        source_visibility_producer=source, wall_opening_composition=wall_opening,
+        automatic_doorway_room_recovery=True)
+    assert recovered.rooms
+    assert all(not r.wall_relationships_complete for r in recovered.rooms)
+    from pb_layered_wall_doorway_room_face_scope_shadow import RING_FINISHED_FACE_REQUIRED_PREFIX
+    for room in recovered.rooms:
+        binding = recovered.room_face_authority_binding_for(room)
+        assert binding is not None
+        scope = binding.authority.resolve_scope(SourceRoomFaceSelector(
+            room.document_id, room.revision_id, room.source_sha256,
+            room.snapshot_id, room.page_id, room.decision_scope_id))
+        assert RING_FINISHED_FACE_REQUIRED_PREFIX + room.source_room_face_record_id in scope.reason_codes

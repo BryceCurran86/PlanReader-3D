@@ -6500,6 +6500,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                     item_summary,item_png=source_native_trace_preview(
                         doc_path,pdf_page_number-1,
                         progress_callback=_show_live_trace,
+                        source_owned_doorway_chord_closures=True,
                     )
                     batch_results.append({
                         "page": pdf_page_number,
@@ -6544,6 +6545,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                     trace_summary,trace_png=source_native_trace_preview(
                         doc_path,int(page["page_no"])-1,
                         progress_callback=_show_live_trace,
+                        source_owned_doorway_chord_closures=True,
                     )
                 st.session_state[native_trace_key]={
                     "digest":digest,"summary":trace_summary,"png":trace_png,

@@ -102,3 +102,28 @@ def test_compare_verified_retention_same_count_is_not_retention():
     assert report["missing_ids"] == ["qty-2"]
     assert report["new_ids"] == ["qty-new"]
     assert not report["exact_protected_rows_retained"]
+
+
+def test_protected_roster_exact_and_missing_candidate(setup):
+    import shutil
+    _, root, _, _, _ = setup
+    candidate = root / "candidate"
+    for name in ("sealed", "customer"):
+        shutil.copytree(root / name, candidate / name)
+    manifest = {"project-7": ["qty-1", "qty-2"]}
+    result = audit.compare_protected_roster(root, candidate, root, manifest, expected_count=2)
+    assert result["retained_rows"] == 2
+    assert result["exact_protected_rows_retained"]
+    assert not result["live_app_verified"]
+    (candidate / "sealed" / "project-7.json").unlink()
+    result = audit.compare_protected_roster(root, candidate, root, manifest, expected_count=2)
+    assert result["retained_rows"] == 0
+    assert not result["exact_protected_rows_retained"]
+
+
+@pytest.mark.parametrize("manifest,count", [({"project-7": ["qty-1"]}, 2),
+    ({"project-7": ["qty-1", "qty-1"]}, 2), ({"../foreign": ["qty-1"]}, 1)])
+def test_protected_roster_rejects_invalid_scope(setup, manifest, count):
+    _, root, _, _, _ = setup
+    with pytest.raises(ValueError):
+        audit.compare_protected_roster(root, root, root, manifest, expected_count=count)
