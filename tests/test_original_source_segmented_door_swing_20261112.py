@@ -185,3 +185,21 @@ def test_original_legacy_door_mode_default_off_and_no_extra_witnesses():
     b=build_layered_wall_doorway_room_rings(rows,source_sha256=SHA,page_index=0,dark_painted_wall_source=True)
     assert not b.source_segmented_swing_witnesses
     assert a!=b
+
+
+def test_proved_chord_does_not_duplicate_its_exact_native_host_gap():
+    from pb_layered_wall_doorway_room_ring_shadow import _append_source_owned_chord_gaps
+    old = _Gap(True,(17.,23.),10.,62.,(7,),(9,),True)
+    chord = dict(horizontal=True,wall_band_pdf_pts=(17.,23.),door_interval_pdf_pts=(10.,62.),
+                 left_source_wall_path_indices=(7,8),right_source_wall_path_indices=(9,10))
+    gaps=[old]
+    _append_source_owned_chord_gaps(gaps,[chord])
+    assert len(gaps)==1 and gaps[0].left_path_indices==(7,8) and gaps[0].right_path_indices==(9,10)
+    assert set(_place_swings([_swing()],gaps)[0])=={0}
+    unrelated=_Gap(True,(17.,23.),10.,62.,(70,),(90,),True)
+    gaps=[unrelated]
+    _append_source_owned_chord_gaps(gaps,[chord])
+    assert len(gaps)==2 and not _place_swings([_swing()],gaps)[0]
+    gaps=[old,old]
+    _append_source_owned_chord_gaps(gaps,[chord])
+    assert len(gaps)==2 and not _place_swings([_swing()],gaps)[0]
