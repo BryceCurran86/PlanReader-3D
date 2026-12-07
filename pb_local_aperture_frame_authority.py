@@ -104,3 +104,29 @@ def local_figured_width_mm(label, opening_id, opening_kind):
     if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
         return None
     return float(value)
+
+
+def local_swing_width(frame, peers, drawings, callouts):
+    """A unique painted swing and its unique internal figure own a local aperture."""
+    from pb_source_quarter_swing_opening_kind_shadow import _witnesses, _leaf_evidence_id
+    from pb_source_swing_figured_width_shadow import _callouts_in_witness
+    from pb_opening_kind_authority import SOURCE_QUARTER_SWING_AND_RADIAL_LEAF
+    def owns(f, w):
+        a = f.origin_pt
+        b = tuple(a[i] + f.width_pt*f.axis[i] for i in range(2))
+        h, t = w['centre'], w['open_tip']
+        # Either orientation of the actual closed aperture is allowed.
+        return min(max(math.dist(a,h),math.dist(b,t)), max(math.dist(b,h),math.dist(a,t))) <= 4.0
+    candidates = []
+    for w in _witnesses(drawings):
+        if w['pattern'] != SOURCE_QUARTER_SWING_AND_RADIAL_LEAF or not owns(frame,w):
+            continue
+        if any(f.opening_id != frame.opening_id and owns(f,w) for f in peers):
+            continue
+        hits = _callouts_in_witness(w,callouts)
+        if len(hits) == 1:
+            candidates.append((w,hits[0]))
+    if len(candidates) != 1:
+        return None
+    w,c = candidates[0]
+    return c.value_mm, c.callout_id, _leaf_evidence_id('',w)

@@ -963,8 +963,28 @@ def compose_live_physical_opening_voids(
             from pb_local_aperture_frame_authority import prove_local_aperture_frame, local_metric_axes, local_figured_width_mm
             local_frame = prove_local_aperture_frame(physical, opening_selector, tuple(opening_selectors.values()))
             figured_width = local_figured_width_mm(figured_label, opening_id, opening_kind) if local_frame else None
+            if local_frame is not None and figured_width is None and opening_kind in (None, "door") and figured_label.status is not EvidenceResolutionStatus.CONFLICT:
+                from pb_local_aperture_frame_authority import local_swing_width
+                from pb_source_swing_figured_width_shadow import SwingFiguredWidthCallout
+                import fitz
+                import re
+                scope = PhysicalScaleSelector(existence_record.document_id, existence_record.revision_id,
+                    existence_record.source_sha256, existence_record.snapshot_id, page_id, existence_record.viewport_id)
+                inputs = scale_producer._revision_inputs(scope)
+                if inputs is not None:
+                    with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
+                        drawings = pdf[int(page_id)-1].get_drawings()
+                    callouts = []
+                    for line in label_dimension_producer._trusted_text_lines_for_opening(existence_record):
+                        if re.fullmatch(r"[0-9]{3,4}", line.text.strip()) and all(label_dimension_producer._authenticate_word_observation(existence_record, oid) for oid in line.observation_ids):
+                            callouts.append(SwingFiguredWidthCallout(stable_contract_id("source_swing_width_text", {"ids":line.observation_ids},digest_chars=32),float(line.text),line.bbox))
+                    peers = [f for sel in opening_selectors.values() if (f:=prove_local_aperture_frame(physical,sel,tuple(opening_selectors.values()))) is not None]
+                    swing = local_swing_width(local_frame,peers,drawings,callouts)
+                    if swing is not None:
+                        figured_width, local_width_id, _ = swing
+                        opening_kind = "door"
             if local_frame is not None and figured_width is not None:
-                local_width_id = figured_label_evidence.evidence_id
+                local_width_id = local_width_id or figured_label_evidence.evidence_id
                 local_axes = (figured_width / 1000, height_m, figured_width / 1000 * height_m if height_m is not None else None)
             elif local_frame is not None and schedule_record is not None and schedule_row_dimension_basis == "frame" and type(schedule_declared_width_mm) in (int,float) and math.isfinite(schedule_declared_width_mm) and schedule_declared_width_mm > 0:
                 local_width_id = schedule_record.record_id
