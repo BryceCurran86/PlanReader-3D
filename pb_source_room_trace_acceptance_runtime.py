@@ -1144,7 +1144,7 @@ def audit_target_structural_clearance(candidate, drawings, words, legend_lines, 
     fixture_paths=set(); fixture_receipts=[]
     for code,label in labels:
         # A bounded local search avoids joining independent room walls.
-        window=label.buffer(80); strokes=[]
+        window=label.buffer(160); strokes=[]
         for i,d in enumerate(local):
             if d.get("type")!="s" or d.get("color")!=(0.,0.,0.):continue
             for item in d.get("items",()):
@@ -1163,7 +1163,10 @@ def audit_target_structural_clearance(candidate, drawings, words, legend_lines, 
         if not shells:continue
         face=max(shells,key=lambda q:q.area)
         if any(not face.covers(q) for q in shells):continue
-        ids={i for i,l in strokes if face.buffer(.05).covers(l) and any(Polygon(c.exterior).boundary.buffer(.05).covers(l) for c in cells)}
+        # Preserve nested ring boundaries and joined segments split into
+        # multiple polygonized cells. Never remove a path extending outside.
+        boundary=unary_union([c.boundary for c in cells if face.buffer(.05).covers(c)])
+        ids={i for i,l in strokes if face.buffer(.05).covers(l) and boundary.buffer(.05).covers(l)}
         if len(ids)>=4:
             fixture_paths.update(ids);fixture_receipts.append({"code":code,"source_path_ids":tuple(sorted(ids)),"bounds":tuple(face.bounds)})
     holes=[Polygon(r["polygon_pdf_pts"]) for r in candidate.get("exclusion_classifications",()) if r.get("classification")=="nonstructural_fixture"]
