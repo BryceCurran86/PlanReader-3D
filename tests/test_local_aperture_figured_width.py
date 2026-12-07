@@ -40,3 +40,12 @@ def test_slider_descriptor_and_title_scale():
     words=[N(text=t,center=(x,10),observation_id=str(x)) for x,t in [(0,'SCALE'),(20,'1'),(30,':'),(40,'100'),(70,'@A3')]]
     assert local_title_ratio(words)[0]==100
     assert local_title_ratio(words[1:]) is None
+
+
+def test_vertical_slider_split_native_words():
+    from types import SimpleNamespace as N
+    from pb_local_aperture_frame_authority import LocalApertureFrame, local_slider_words
+    f=LocalApertureFrame('f','a',(),(0.,0.),(0.,1.),45.,(),())
+    words=[N(text=t,center=(-5,y),bbox=(-7,y-2,-3,y+2),observation_id=t) for t,y in [('2',29),('sld',23),('drs',16)]]
+    assert local_slider_words(f,words).text=='2 sld drs'
+    assert local_slider_words(f,words[:2]) is None

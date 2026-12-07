@@ -232,3 +232,30 @@ def local_title_ratio(words):
         m=re.fullmatch(r"1\s*:\s*(\d+(?:\.\d+)?)\s*@\s*A[0-5]",text,re.I)
         if m and float(m[1])>0: hits.append((float(m[1]),(w.observation_id,*(v.observation_id for v in row))))
     return hits[0] if len(hits)==1 else None
+
+
+def local_slider_words(frame, words):
+    """Assemble adjacent source-owned words along either reading direction."""
+    from types import SimpleNamespace
+    a=frame.origin_pt; u=frame.axis
+    local=[]
+    for w in words:
+        dx,dy=w.center[0]-a[0],w.center[1]-a[1]
+        along=dx*u[0]+dy*u[1]; across=dx*u[1]-dy*u[0]
+        if 0<=along<=frame.width_pt and abs(across)<=8:
+            local.append((along,across,w))
+    candidates=[]
+    for direction in (1,-1):
+        ordered=sorted(local,key=lambda r:direction*r[0])
+        for i in range(len(ordered)):
+            for n in (2,3):
+                group=ordered[i:i+n]
+                if len(group)!=n or max(r[1] for r in group)-min(r[1] for r in group)>2: continue
+                if any(abs(group[j+1][0]-group[j][0])>10 for j in range(n-1)): continue
+                ws=[r[2] for r in group]; text=' '.join(w.text for w in ws)
+                box=(min(w.bbox[0] for w in ws),min(w.bbox[1] for w in ws),max(w.bbox[2] for w in ws),max(w.bbox[3] for w in ws))
+                line=SimpleNamespace(text=text,bbox=box,observation_ids=tuple(w.observation_id for w in ws))
+                if local_slider_label(frame,[line]) is not None: candidates.append(line)
+    # Prefer a complete count+descriptor over its contained descriptor.
+    maximal=[c for c in candidates if not any(set(c.observation_ids)<set(d.observation_ids) for d in candidates)]
+    return maximal[0] if len(maximal)==1 else None
