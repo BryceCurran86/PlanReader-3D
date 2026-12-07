@@ -1008,7 +1008,7 @@ def register_directed_perimeter_to_finish(plan_review, target_drawings, target_w
         orient=next(o for o in "HV" if single[o]); coord=next(iter(single[orient]))
         shift=dy if orient=="H" else dx
         alternatives=[]
-        for target_coord in index.near(orient,coord+shift,12):
+        for target_coord in index.near(orient,coord+shift,18):
             offset=target_coord-coord
             tx,ty=(dx,offset) if orient=="H" else (offset,dy)
             coverage=axis_support(single,index,orient,tx,ty,tol=.3)/total
@@ -1038,6 +1038,8 @@ def register_directed_perimeter_to_finish(plan_review, target_drawings, target_w
             "interior_holes_pdf_pts":tuple(tuple(h.coords)[:-1] for h in moved.interiors),
             "registration_translation_pdf_pts":(dx,dy),"registration":verdict,"target_face_matches":tuple(face_matches),
             "target_finished_geometry_authenticated":False,
+            "target_interior_exclusions_authenticated":False,
+            "interior_holes_provenance":"architectural_projection_only",
             "section_labels":tuple(required_labels),"independently_present_labels":tuple(present),
             "finish_code":finish_code,"finish_mark_boxes_pdf_pts":marks,
             "commercial_publishable":False,"measurement_authorized":False}
