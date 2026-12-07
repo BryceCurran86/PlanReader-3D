@@ -482,3 +482,18 @@ def test_registered_viewport_match_only_float_precision():
     assert polygon.area == before
     assert not registered_polygon_within_viewport(box(10, 19.99, 50, 150), extent)
     assert not registered_polygon_within_viewport(box(10, 20, 101, 150), extent)
+
+
+def test_native_capped_opening_face_recovery_requires_both_jambs():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import native_capped_opening_face_segments
+    with fitz.open() as doc:
+        page=doc.new_page(width=300,height=300)
+        for a,b in [((20,100),(80,100)),((20,106),(80,106)),((120,100),(200,100)),((120,106),(200,106)),((80,100),(80,106)),((120,100),(120,106))]:
+            page.draw_line(a,b,width=.5)
+        ds=page.get_drawings()
+        rows=native_capped_opening_face_segments(ds)
+        assert len(rows)==2
+        assert all(r["topology_only"] and len(r["source_path_ids"])==6 for r in rows)
+        assert any(r["segment"]==dict(x1=80,y1=100,x2=120,y2=100) for r in rows)
+        assert not native_capped_opening_face_segments(ds[:-1])

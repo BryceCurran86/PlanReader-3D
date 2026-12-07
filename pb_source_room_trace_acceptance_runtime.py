@@ -1313,6 +1313,59 @@ def review_registered_polygon_metric(candidate, *, scale_report, source_sha256,
             "gross_metric_receipt":gross,"net_metric_receipt":net,"measurement_authorized":False}
 
 
+def native_capped_opening_face_segments(drawings):
+    """Recover virtual face continuity across two source-owned jamb caps.
+
+    Both sides of the wall band must terminate at the same two caps. Only
+    short, bounded gaps between opposed caps qualify. The returned segments
+    are for face matching, not physical wall or material area.
+    """
+    from collections import defaultdict
+    from pb_source_same_page_figured_scale_shadow import recover_ticked_dimension_ink
+    dim_ids=recover_ticked_dimension_ink(drawings)
+    rails={"H":defaultdict(list),"V":defaultdict(list)}
+    for i,d in enumerate(drawings):
+        if i in dim_ids or d.get("type")!="s" or d.get("color")!=(0.,0.,0.):continue
+        for item in d.get("items",()):
+            if item[0]!="l":continue
+            a,b=(tuple(round(float(v),2) for v in p) for p in item[1:3])
+            for axis,k in (("H",0),("V",1)):
+                if abs(a[1-k]-b[1-k])<=.02 and abs(a[k]-b[k])>.1:
+                    rails[axis][a[1-k]].append((min(a[k],b[k]),max(a[k],b[k]),i))
+    result=[]
+    for axis,k in (("H",0),("V",1)):
+        cross=rails["V" if axis=="H" else "H"]
+        parallel=rails[axis]
+        for st,rows in parallel.items():
+            # Native caps provide the opposite wall face and exact jamb position.
+            caps=[]
+            for lo,hi,i in rows:
+                for tip,side in ((lo,-1),(hi,1)):
+                    for a,b,j in cross.get(tip,()):
+                        if not .5<=b-a<=18:continue
+                        other=b if abs(a-st)<=.03 else a if abs(b-st)<=.03 else None
+                        if other is None:continue
+                        for u,v,l in parallel.get(other,()):
+                            if abs((u if side==-1 else v)-tip)<=.03 and (max(hi-lo,v-u)>=2*(b-a) or any(c<=st+.03 and d>=st-.03 and d-c>=2*(b-a) for c,d,_ in cross.get(lo if side==1 else hi,()))):
+                                caps.append((tip,side,other,(i,j,l)))
+            for a,side,other,ids in caps:
+                if side!=1:continue
+                for b,side2,other2,ids2 in caps:
+                    if side2!=-1 or other2!=other or not max(4,2*abs(other-st))<=b-a<=140:continue
+                    if any(u<b-.03 and v>a+.03 for u,v,_ in rows):continue
+                    if any(u<b-.03 and v>a+.03 for u,v,_ in parallel.get(other,())):continue
+                    # No intervening complete jamb can be skipped.
+                    if any(a<t<b and o==other for t,_,o,_ in caps):continue
+                    seg={"x1":a if k==0 else st,"y1":st if k==0 else a,"x2":b if k==0 else st,"y2":st if k==0 else b}
+                    result.append({"segment":seg,"source_path_ids":tuple(sorted(set(ids+ids2))),"topology_only":True})
+    merged={}
+    for row in result:
+        key=tuple(row["segment"].values())
+        if key not in merged:merged[key]=row
+        else:merged[key]["source_path_ids"]=tuple(sorted(set(merged[key]["source_path_ids"])|set(row["source_path_ids"])))
+    return tuple(merged.values())
+
+
 def register_directed_perimeter_to_finish(plan_review, target_drawings, target_words, *,
                                           required_labels, excluded_labels, finish_code, architectural_drawings=None):
     """Register an architectural polygon using independent target wall strokes.
@@ -1348,7 +1401,11 @@ def register_directed_perimeter_to_finish(plan_review, target_drawings, target_w
     # annotation strokes can still compete, so require independent face coverage.
     def dark(row):
         return any(c is not None and len(c)==3 and max(c)<=.5 and max(c)-min(c)<.01 for c in (row.get("color"),row.get("fill")))
-    dst=build_lines(_extract_segments_from_drawings([r for r in target_drawings if dark(r)]),min_len=3)
+    from pb_source_same_page_figured_scale_shadow import recover_ticked_dimension_ink
+    dimension_ids=recover_ticked_dimension_ink(target_drawings)
+    opening_faces=native_capped_opening_face_segments(target_drawings)
+    dst=build_lines([*_extract_segments_from_drawings([r for i,r in enumerate(target_drawings) if dark(r) and i not in dimension_ids]),
+                     *(r["segment"] for r in opening_faces)],min_len=3)
     if not all(src[o] and dst[o] for o in "HV"):
         return None
     # Register the drawing, not a small repeated room silhouette. Same-view
@@ -1408,7 +1465,7 @@ def register_directed_perimeter_to_finish(plan_review, target_drawings, target_w
         virtual_edges=(threshold["endpoints_pdf_pts"],))
     return {**(face_candidate or {}),"parent_polygon_pdf_pts":tuple(moved.exterior.coords)[:-1],
             "interior_holes_pdf_pts":tuple(tuple(h.coords)[:-1] for h in moved.interiors),
-            "registration_translation_pdf_pts":(dx,dy),"registration":verdict,"target_face_matches":tuple(face_matches),
+            "registration_translation_pdf_pts":(dx,dy),"registration":verdict,"target_face_matches":tuple(face_matches),"target_native_opening_face_receipts":opening_faces,
             "target_finished_geometry_authenticated":False,
             "target_interior_exclusions_authenticated":False,
             "interior_holes_provenance":"architectural_projection_only",
