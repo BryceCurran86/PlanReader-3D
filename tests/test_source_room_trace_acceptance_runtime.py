@@ -266,6 +266,22 @@ def test_finish_sections_respect_parent_structural_exclusions():
         assert unnamed(70)==()
 
 
+def test_explicit_finish_zone_rejects_duplicate_labels_and_equipment_layers():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import authenticate_marked_section_boundaries
+    parent = ((0,0),(100,0),(100,100),(0,100))
+    row = {"section_id":"a","label_bounds_pdf_pts":(10,10,20,20)}
+    owner = {"physical_room_id":"room","sections":(row,)}
+    path = {"layer":"Floor Finish Boundary","type":"s","stroke_opacity":1.,
+            "width":.5,"items":[("re",fitz.Rect(0,0,50,100),1)]}
+    assert len(authenticate_marked_section_boundaries([path],owner,parent,family="floor")) == 1
+    assert not authenticate_marked_section_boundaries([path],dict(owner,sections=(row,row)),parent,family="floor")
+    for kind in ("equipment","fixture","furniture"):
+        assert not authenticate_marked_section_boundaries([dict(path,layer="Floor Finish Boundary "+kind)],owner,parent,family="floor")
+    outside = dict(row,label_bounds_pdf_pts=(0,10,20,20))
+    assert not authenticate_marked_section_boundaries([path],dict(owner,sections=(outside,)),parent,family="floor")
+
+
 import pytest
 
 

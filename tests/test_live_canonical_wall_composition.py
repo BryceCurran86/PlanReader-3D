@@ -259,3 +259,32 @@ def test_exact_frame_geometry_does_not_cross_snapshot_lineage():
     second=replace(second,selector=replace(second.selector,snapshot_id='different-snapshot'))
     result=_host_frame_maps(composition((first,second)))
     assert 'member-1' in result[-2] and not result[-1]
+
+
+def test_boundary_clean_recovery_requires_independent_representative_and_exclusive_source():
+    from dataclasses import replace
+    from pb_live_canonical_wall_composition import _recover_boundary_clean_representatives
+    _, _, scope = _boundary_incomplete_source()
+    representative, = scope.equivalence.representative_wall_ids
+    # Exercise the local recovery predicate independently of the boundary
+    # evaluator. The real fixture's representative is boundary-tainted;
+    # the unchanged live test above verifies that it is not promoted.
+    clean = {representative}
+    assert _recover_boundary_clean_representatives(scope, clean, set(), {}) == (representative,)
+    assert not _recover_boundary_clean_representatives(scope, set(), set(), {})
+    assert not _recover_boundary_clean_representatives(scope, clean, {representative}, {})
+    assert not _recover_boundary_clean_representatives(scope, clean, set(), {representative:"frame"})
+    for change in (
+        {"ambiguous_wall_ids":(representative,)},
+        {"abstained_wall_ids":(representative,)},
+        {"equivalence_groups":((representative,"other"),)},
+        {"scope_viewport_id":"foreign"},
+    ):
+        modified = replace(scope, equivalence=replace(scope.equivalence, **change))
+        assert not _recover_boundary_clean_representatives(modified, clean, set(), {})
+    record = next(r for r in scope.records if r.wall_candidate_id == representative)
+    competitor = next(r for r in scope.records if r.wall_candidate_id != representative)
+    competing = replace(competitor, physical_identity=replace(
+        competitor.physical_identity, source_primitive_ids=record.physical_identity.source_primitive_ids))
+    modified = replace(scope, records=tuple(competing if r is competitor else r for r in scope.records))
+    assert not _recover_boundary_clean_representatives(modified, clean, set(), {})
