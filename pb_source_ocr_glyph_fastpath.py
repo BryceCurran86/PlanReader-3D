@@ -70,46 +70,61 @@ def get_source_words_with_glyph_fastpath(
     if not backend.is_available():
         return tuple(native_words)
 
-    try:
-        pix = page.get_pixmap(dpi=dpi)
+    # Use the shared OCR backend and its model/cache safeguards. A second
+    # independently rendered resolution must agree before a line can influence
+    # preview geometry. Keep the entire observed line; do not invent token boxes.
+    from pb_source_vector_outlined_text_ocr_shadow import normalize_outlined_token
+
+    def read_lines(render_dpi):
+        pix = page.get_pixmap(dpi=render_dpi)
         try:
-            if hasattr(pix, "samples") and hasattr(pix, "n") and hasattr(pix, "width") and hasattr(pix, "height"):
+            if all(hasattr(pix, name) for name in ("samples", "n", "width", "height")):
                 mode = "RGB" if pix.n == 3 else ("RGBA" if pix.n == 4 else "L")
                 img = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
             else:
                 img = Image.open(io.BytesIO(pix.tobytes("png")))
+            with img:
+                lines = backend.extract_lines(img, dpi=render_dpi)
         finally:
             del pix
-        lines = backend.extract_lines(img, dpi=dpi)
-    except (AttributeError, RuntimeError, OSError, ValueError, TypeError):
+        valid = []
+        for line in lines:
+            text = normalize_outlined_token(line.text)
+            bb = line.bbox_pt
+            if (not text or line.confidence is None or line.confidence < .65
+                    or bb is None or len(bb) != 4 or not all(map(math.isfinite, bb))
+                    or bb[2] <= bb[0] or bb[3] <= bb[1]):
+                continue
+            # Raster coordinates follow the displayed page, native text uses
+            # unrotated coordinates. Convert before comparing to source ink.
+            if getattr(page, "rotation", 0):
+                import fitz
+                r = fitz.Rect(*bb) * page.derotation_matrix
+                bb = tuple(r)
+            valid.append((text, tuple(bb)))
+        return valid
+
+    def overlaps(a, b):
+        intersection = max(0., min(a[2], b[2])-max(a[0], b[0])) * max(0., min(a[3], b[3])-max(a[1], b[1]))
+        return intersection / min((a[2]-a[0])*(a[3]-a[1]), (b[2]-b[0])*(b[3]-b[1])) >= .65
+
+    try:
+        first = read_lines(dpi)
+        if not first:
+            return tuple(native_words)
+        second = read_lines(max(dpi + 72, int(dpi * 1.5)))
+    except (AttributeError, RuntimeError, OSError, ValueError, TypeError, ImportError):
         return tuple(native_words)
-
-    ocr_words: list[tuple[float, float, float, float, str, int, int, int]] = []
-    base_idx = len(native_words)
-
-    for line_idx, line in enumerate(lines):
-        text = str(line.text or "").strip()
-        if not text:
+    ocr_words = []
+    for text, bb in first:
+        matches = [(t, b) for t, b in second if overlaps(bb, b)]
+        # Reject competing reads and ambiguous spatial matches in either render.
+        if len(matches) != 1 or matches[0][0] != text:
             continue
-        bb = line.bbox_pt
-        if not (len(bb) == 4 and all(map(math.isfinite, bb)) and bb[2] > bb[0] and bb[3] > bb[1]):
+        if sum(overlaps(b, matches[0][1]) for _, b in first) != 1:
             continue
-        # Emit full line text
-        ocr_words.append((bb[0], bb[1], bb[2], bb[3], text, 0, line_idx, base_idx + len(ocr_words)))
-
-        # Also emit individual tokens if line is multi-word
-        tokens = text.split()
-        if len(tokens) > 1:
-            total_chars = max(1, sum(len(t) for t in tokens))
-            span_x = bb[2] - bb[0]
-            cur_x = bb[0]
-            for tok_idx, tok in enumerate(tokens):
-                tok_len = len(tok)
-                frac = tok_len / total_chars
-                tok_x1 = cur_x + frac * span_x
-                ocr_words.append((
-                    cur_x, bb[1], tok_x1, bb[3], tok, 0, line_idx, base_idx + len(ocr_words)
-                ))
-                cur_x = tok_x1
-
+        if any(overlaps(bb, w[:4]) for w in native_words if w[2] > w[0] and w[3] > w[1]):
+            continue
+        idx = len(native_words) + len(ocr_words)
+        ocr_words.append((*bb, text, 0, idx, idx))
     return tuple(native_words + ocr_words)
