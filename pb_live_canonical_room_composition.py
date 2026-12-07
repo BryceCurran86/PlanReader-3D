@@ -956,8 +956,8 @@ def _room_object_from_composite_record(
         room_label_binding_record_id=str(record.label_candidate_record_id),
         room_label_evidence_ids=tuple(record.label_evidence_ids),
         room_label_reason_codes=(SOURCE_COMPOSITE_ROOM_FACE_RESOLVED,),
-        section_labels=record.section_labels,
-        section_label_evidence_ids=record.section_label_evidence_ids,
+        section_labels=getattr(record, 'section_labels', ()),
+        section_label_evidence_ids=getattr(record, 'section_label_evidence_ids', ()),
     )
 
 
