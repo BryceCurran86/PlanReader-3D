@@ -125,12 +125,12 @@ def reconstruction_figure(geometry, *, roof_axis=None):
     return fig
 
 
-def render_live_reconstruction(st, *, doc_path, digest, page_index, key):
+def render_live_reconstruction(st, *, doc_path, digest, page_index, key, correction=None):
     with st.expander('3D reconstruction - source geometry preview',expanded=False):
         st.caption('Source-bound visual review only. Unknown heights remain flat; no quantities or prices are authorised.')
         axis=st.selectbox('Roof / raked ceiling design preview (not source-verified)', ['Off','X','Y'],key=key+'_roof_axis')
         st.caption('Opening heights without source figures use existing VR preview defaults. Roof form and rake direction are design assumptions; no roof without closed footprint and documented pitch.')
-        cache_key=key+'_3d'; token=(digest,page_index,axis)
+        cache_key=key+'_3d'; token=(digest,page_index,axis,correction[1].get("packet_sha256") if correction else None)
         if st.button('Build 3D from recognised plan',key=key+'_build'):
             from pb_vr_source_plan_scene_builder import extract_source_plan_geometry
             try:
@@ -138,6 +138,10 @@ def render_live_reconstruction(st, *, doc_path, digest, page_index, key):
                     geometry=extract_source_plan_geometry(doc_path,page_index=page_index)
                 if geometry.source_sha256!=digest or geometry.page_index!=page_index:
                     raise ValueError('Source/page changed')
+                if correction:
+                    from pb_live_corrected_geometry import apply_corrected_topology
+                    geometry=apply_corrected_topology(geometry,*correction)
+                    for note in geometry.trace_summary.get('correction_notes',()): st.caption(note)
                 st.session_state[cache_key]=(token,reconstruction_figure(geometry,roof_axis=axis))
             except (ValueError,OSError,RuntimeError,TypeError) as exc:
                 st.session_state.pop(cache_key,None)

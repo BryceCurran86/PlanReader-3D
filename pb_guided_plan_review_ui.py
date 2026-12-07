@@ -283,6 +283,10 @@ def render_guided_plan_review(st, *, workspace, page, native_trace, doc_path,
                 st.caption(f"Correction status: {block['status']} | Original rooms: {block['automatic_room_count']} | User-assisted rooms: {block['user_assisted_room_count']}")
                 if block['status']=='applied':
                     st.image(corrected_review_png(Path(doc_path),block,source_sha256=digest,page_index=pdf_page-1),use_container_width=True,caption='Cyan: changed rooms; green: unchanged rooms; red: excluded; orange: unresolved; purple: finish split. Review only.')
+                if block['status']=='applied':
+                    from pb_live_reconstruction_3d import render_live_reconstruction
+                    st.caption('Corrected 3D review: user-drawn wall lines with unknown thickness remain outlines. Unclassified ceilings and unverified roof geometry are withheld.')
+                    render_live_reconstruction(st,doc_path=doc_path,digest=digest,page_index=pdf_page-1,key=prefix+'_corrected',correction=(block,packet))
                 if block.get('marks'):
                     st.dataframe(block['marks'],hide_index=True,use_container_width=True)
                 saved_frames=st.session_state.get(result_key)
