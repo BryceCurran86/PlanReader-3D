@@ -939,6 +939,10 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                 result.update(directed, status="CANDIDATE", reason="directed_native_opening_threshold",
                               quantity_scope="shared_physical_room")
                 return result
+            # A failed directed split must never fall back to an oversized
+            # undirected room. Keep source diagnostics but withhold geometry.
+            result["reason"] = "directed_native_opening_threshold_unresolved"
+            return result
         if len(matches) != 1:
             recovered = recover_bounded_section_parent(
                 drawings, words, label=label, labels=labels,
