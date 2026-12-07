@@ -1008,11 +1008,38 @@ def classify_structural_wall_ink(
         # A geometric exception to a lettering run is provisional until its
         # source strokes actually join a structural network. Isolated short
         # parallel drafting strokes must not inherit wall protection.
-        for key in sorted(withdrawn_glyph_keys, key=repr):
-            members = [m for m in paths[key] if m in pts]
-            if not any(label.get(m) == WALL_NETWORK_INK_CANDIDATE or touches_network(m) for m in members):
-                for m in members:
-                    set_label(m, NOT_WALL_INK, REASON_OUTLINED_GLYPH_RUN)
+        # Assess connected bundles together: a cap or second face may reach
+        # the network through another face rather than directly.
+        # Include adjacent deferred fragments when establishing connectivity,
+        # but only reclassify provisional exemptions. Door-frame assemblies
+        # can connect to the wall through a short deferred jamb piece.
+        provisional = {m for key in withdrawn_glyph_keys for m in paths[key]
+                       if m in pts and label.get(m) in (UNPROVEN, WALL_NETWORK_INK_CANDIDATE)}
+        withdrawn = sorted(provisional | {m for m in deferred_glyph if m in pts and label.get(m) != NOT_WALL_INK})
+        bundle_uf = _UnionFind(withdrawn)
+        bundle_cells = defaultdict(list)
+        for m in withdrawn:
+            q = pts[m]
+            width = (_num(segs[m].get("width")) or 0.0) if m in strokes else 0.0
+            x0, x1 = sorted((q[0], q[2]))
+            y0, y1 = sorted((q[1], q[3]))
+            seen = set()
+            for gx in range(int(x0 // _CONTACT_CELL_PT) - 1, int(x1 // _CONTACT_CELL_PT) + 2):
+                for gy in range(int(y0 // _CONTACT_CELL_PT) - 1, int(y1 // _CONTACT_CELL_PT) + 2):
+                    cell = bundle_cells[(gx, gy)]
+                    for neighbor in cell:
+                        if neighbor in seen:
+                            continue
+                        seen.add(neighbor)
+                        other_width = (_num(segs[neighbor].get("width")) or 0.0) if neighbor in strokes else 0.0
+                        if _segment_distance(q, pts[neighbor]) <= (width + other_width) / 2 + CONTACT_SLACK_PT:
+                            bundle_uf.union(m, neighbor)
+                    cell.append(m)
+        supported = {bundle_uf.find(m) for m in withdrawn
+                     if label.get(m) == WALL_NETWORK_INK_CANDIDATE or touches_network(m)}
+        for m in sorted(provisional):
+            if bundle_uf.find(m) not in supported:
+                set_label(m, NOT_WALL_INK, REASON_OUTLINED_GLYPH_RUN)
 
         # Glyph-sized pieces that touch each other form one cluster (a door frame is several small touching pieces);
         # a cluster that reaches the wall network anywhere is attached as a whole.
@@ -1064,7 +1091,8 @@ def classify_structural_wall_ink(
                         continue
                     if _segment_distance(pts[a], pts[b]) <= max_contact:
                         guf.union(a, b)
-        attached_roots = {guf.find(m) for m in glyph_list if touches_network(m)}
+        attached_roots = {guf.find(m) for m in glyph_list
+                          if touches_network(m) or (m in bundle_uf.parent and bundle_uf.find(m) in supported)}
         for key, members in glyph_members.items():
             for m in members:
                 if m in pts and guf.find(m) in attached_roots:

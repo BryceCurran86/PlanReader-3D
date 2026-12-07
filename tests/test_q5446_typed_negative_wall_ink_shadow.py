@@ -145,8 +145,21 @@ def test_original_q5446_page_1_drops_below_cap_under_typed_negative_filter():
     count_shadow = filtered_wall_topology_source_segment_count(
         segs, page_width=page.rect.width, page_height=page.rect.height, filter_typed_negative_non_wall_ink_shadow=True
     )
-    assert count_shadow == 8669
+    # The old census of 8669 excluded a connected face pair and three
+    # attached edges. Preserve their native identities, not the obsolete total.
+    assert count_shadow == 8674
     assert count_shadow < 20000
+    retained = _filter_repeated_non_physical_drafting_primitives(
+        segs, page_width=page.rect.width, page_height=page.rect.height,
+        filter_typed_negative_non_wall_ink_shadow=True,
+    )
+    retained_ids = {s["id"] for s in retained}
+    assert {"d1143i0", "d1146i0", "d2358i0", "d2670i0", "d2670i1"} <= retained_ids
+    assert not {"d2668i0", "d2671i0", "d2672i0", "d4366i0"} & retained_ids
+    from pb_structural_wall_ink_shadow import classify_structural_wall_ink, WALL_NETWORK_INK_CANDIDATE
+    report = classify_structural_wall_ink(segs, page_width=page.rect.width, page_height=page.rect.height)
+    decisions = {d.source_primitive_id: d for d in report.decisions}
+    assert all(decisions[k].classification == WALL_NETWORK_INK_CANDIDATE for k in ("d1143i0", "d1146i0"))
 
 
 def test_original_q5446_wall_scope_resolves_under_typed_negative_shadow():
