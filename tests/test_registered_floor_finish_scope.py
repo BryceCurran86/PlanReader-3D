@@ -111,3 +111,34 @@ def test_plain_area_view_rejects_unissued_scope():
     from pb_source_closed_run_export import SourceClosedRunConflictError
     with pytest.raises(SourceClosedRunConflictError, match="unissued floor-finish recovery scope"):
         plain_floor_recovery_scope_view(N(floor_finish_scope_recoveries=(N(),)))
+
+
+def test_final_boundary_guard_uses_recovered_inventory(monkeypatch):
+    import pb_registered_floor_finish_scope as scope
+    from pb_migration_contracts import QuantityEvidence
+    from pb_live_canonical_floor_surface import quarantine_unverified_floor_finish_boundaries
+    lineage = dict(document_id="doc", revision_id="rev", source_sha256="a"*64,
+                   snapshot_id="snap", page_id="1")
+    old_room = N(canonical_room_id="old-room")
+    old_floor = N(canonical_floor_id="old-floor")
+    new_room = N(canonical_room_id="new-room", canonical_bounding_wall_ids=("new-wall",),
+                 wall_relationships_complete=True, **lineage)
+    new_floor = N(canonical_floor_id="new-floor", room_entity_id="new-room",
+                  physical_floor_surface_id="new-floor", physical_floor_surface_identity_resolved=True)
+    new_wall = N(canonical_wall_id="new-wall", role="internal_finished_wall_face",
+                 physical_identity_resolved=True, **lineage)
+    q = QuantityEvidence(quantity_id="new-q", family="floor_finish_area", semantic_key="new",
+                         value=10., unit="m2", input_entity_ids=("new-floor",), authority="documented_dimension",
+                         status="firm", confidence=1.)
+    receipt = N(old_floor_id="old-floor", old_room_id="old-room", original_floor=old_floor,
+                original_room=old_room, original_quantity_id=None,
+                claim=N(canonical_floors=(new_floor,), canonical_rooms=(new_room,),
+                        canonical_walls=(new_wall,), floor_finish_quantity_evidence=(q,)))
+    monkeypatch.setattr(scope, "_require_issued_recovery_scopes", lambda scopes: None)
+    assert quarantine_unverified_floor_finish_boundaries((q,), floors=(old_floor,),
+        rooms=(old_room,), walls_by_id={})[0].abstained
+    kwargs = dict(floors=(old_floor,), rooms=(old_room,), walls=(), scopes=(receipt,))
+    assert scope.quarantine_registered_floor_finish_boundaries((q,), **kwargs) == (q,)
+    blocked = scope.quarantine_registered_floor_finish_boundaries((q,), **kwargs,
+        ambiguous_wall_ids=frozenset({"new-wall"}))
+    assert blocked[0].abstained and blocked[0].value is None

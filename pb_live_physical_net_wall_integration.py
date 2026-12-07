@@ -1622,16 +1622,24 @@ def _collect_live_physical_net_wall_claim(
         canonical_walls_by_id[wall_id]
         for wall_id in sorted(canonical_walls_by_id)
     )
-    final_floor_finish_quantities = quarantine_unverified_floor_finish_boundaries(
-        floor_finish_quantity_evidence,
-        floors=canonical_floors.floors,
-        rooms=canonical_rooms.rooms,
-        walls_by_id=canonical_walls_by_id,
-        ambiguous_wall_ids=ambiguous_canonical_wall_owner_ids((
-            canonical_wall_core.walls,
-            publication.canonical_walls,
-        )),
-    )
+    if floor_finish_scope_recoveries:
+        from pb_registered_floor_finish_scope import quarantine_registered_floor_finish_boundaries
+        final_floor_finish_quantities = quarantine_registered_floor_finish_boundaries(
+            floor_finish_quantity_evidence, floors=canonical_floors.floors,
+            rooms=canonical_rooms.rooms, walls=canonical_walls,
+            scopes=floor_finish_scope_recoveries,
+            ambiguous_wall_ids=floor_finish_boundary_owner_conflicts)
+    else:
+        final_floor_finish_quantities = quarantine_unverified_floor_finish_boundaries(
+            floor_finish_quantity_evidence,
+            floors=canonical_floors.floors,
+            rooms=canonical_rooms.rooms,
+            walls_by_id=canonical_walls_by_id,
+            ambiguous_wall_ids=ambiguous_canonical_wall_owner_ids((
+                canonical_wall_core.walls,
+                publication.canonical_walls,
+            )),
+        )
     surface_pipeline_diagnostics.update({
         "floor_finish_firm_quantities_count": sum(
             1 for q in final_floor_finish_quantities

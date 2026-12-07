@@ -349,6 +349,33 @@ def floor_finish_scope_view(claim):
         floor_finish_boundary_owner_conflicts=claim.floor_finish_boundary_owner_conflicts |
            ambiguous_canonical_wall_owner_ids((claim.canonical_walls,new_walls)))
 
+@dataclass(frozen=True)
+class _FloorBoundaryInventory:
+    canonical_floors: tuple
+    canonical_rooms: tuple
+    canonical_walls: tuple
+    floor_finish_quantity_evidence: tuple
+    floor_finish_scope_recoveries: tuple
+    floor_finish_boundary_owner_conflicts: frozenset
+
+
+def quarantine_registered_floor_finish_boundaries(quantities, *, floors, rooms,
+        walls, scopes, ambiguous_wall_ids=frozenset()):
+    """Apply the final wall guard to the actual source-owned replacement inventory.
+
+    Keep the original claim geometry unchanged; the normal projection validates
+    the same receipts again. Never exempt a recovered row from wall validation.
+    """
+    from pb_live_canonical_floor_surface import quarantine_unverified_floor_finish_boundaries
+    inventory = _FloorBoundaryInventory(tuple(floors), tuple(rooms), tuple(walls),
+        tuple(quantities), tuple(scopes), frozenset(ambiguous_wall_ids))
+    view = floor_finish_scope_view(inventory)
+    return quarantine_unverified_floor_finish_boundaries(
+        quantities, floors=view.canonical_floors, rooms=view.canonical_rooms,
+        walls_by_id={w.canonical_wall_id:w for w in view.canonical_walls},
+        ambiguous_wall_ids=view.floor_finish_boundary_owner_conflicts)
+
+
 def plain_floor_recovery_scope_view(claim):
     """Expose independently authenticated replacement geometry to plain area only.
 
