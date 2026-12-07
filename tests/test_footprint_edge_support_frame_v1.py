@@ -334,17 +334,33 @@ def test_default_off_is_unchanged_and_does_not_even_import_the_check():
     assert ok and default.status == CANDIDATE and default.page_derotation_matrix == matrix
 
 
-def test_the_flag_is_keyword_only_default_off_and_no_production_module_passes_it():
+def test_the_flag_is_keyword_only_default_off_and_only_guarded_room_face_opts_in():
     parameter = inspect.signature(trace_external_footprint_first).parameters["require_native_edge_support"]
     assert parameter.kind is inspect.Parameter.KEYWORD_ONLY and parameter.default is False
-    offenders = []
+    callers = []
     for path in sorted(Path(__file__).resolve().parents[1].glob("*.py")):
         if path.name == "pb_external_footprint_first_trace.py":
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         if "require_native_edge_support" not in text:
             continue
-        for node in ast.walk(ast.parse(text, filename=str(path))):
-            if isinstance(node, ast.Call) and any(k.arg == "require_native_edge_support" for k in node.keywords):
-                offenders.append(path.name)
-    assert offenders == []  # live predictions cannot change: nothing enables the veto
+        tree = ast.parse(text, filename=str(path))
+        parents = {child: parent for parent in ast.walk(tree)
+                   for child in ast.iter_child_nodes(parent)}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            for keyword in node.keywords:
+                if keyword.arg != "require_native_edge_support":
+                    continue
+                owner = parents.get(node)
+                while owner is not None and not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    owner = parents.get(owner)
+                callers.append((path.name, getattr(owner, "name", None),
+                                getattr(node.func, "id", None),
+                                isinstance(keyword.value, ast.Constant) and keyword.value.value is True))
+    # The explicit guarded room-face recovery is the only admitted consumer.
+    # Default footprint tracing and all other live callers remain unchanged.
+    assert callers == [("pb_source_native_tiled_room_face_authority.py",
+                        "find_footprint_bounded_native_tiled_room_face",
+                        "trace_external_footprint_first", True)]
