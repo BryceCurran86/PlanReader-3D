@@ -963,7 +963,7 @@ def compose_live_physical_opening_voids(
             from pb_local_aperture_frame_authority import prove_local_aperture_frame, local_metric_axes, local_figured_width_mm
             local_frame = prove_local_aperture_frame(physical, opening_selector, tuple(opening_selectors.values()))
             figured_width = local_figured_width_mm(figured_label, opening_id, opening_kind) if local_frame else None
-            if local_frame is not None and figured_width is None and opening_kind in (None, "door") and figured_label.status is not EvidenceResolutionStatus.CONFLICT:
+            if local_frame is not None and figured_width is None and opening_kind in (None, "door") and (figured_label.status is not EvidenceResolutionStatus.CONFLICT or (existence_record.structural_pattern == "raster_door_swing_wall_band_interruption" and all("ambiguous" in str(reason).lower() for reason in figured_label.reason_codes))):
                 from pb_local_aperture_frame_authority import local_swing_width, raster_local_swing_width
                 from pb_source_swing_figured_width_shadow import SwingFiguredWidthCallout
                 import fitz
