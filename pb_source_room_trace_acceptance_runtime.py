@@ -1514,7 +1514,13 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                     from shapely.geometry import Polygon, box
                     polygon=Polygon(result["finished_face_candidate_pdf_pts"]) if result.get("finished_face_candidate_pdf_pts") else None
                     expected_views={"reflected_ceiling_plan"} if family=="ceiling" else {"floor_plan","floor_finish_plan"}
-                    views=[v for v in segment_page_viewports(page,page_number=int(page_id))
+                    # Reuse the original-source material producer's three F.07
+                    # recovery gates. Keep their scope local to finish review;
+                    # ordinary viewport consumers retain their existing contract.
+                    views=[v for v in segment_page_viewports(page,page_number=int(page_id),
+                           source_connected_table_cell_shadow=True,
+                           source_native_multipath_semantic_frame_shadow=True,
+                           source_connected_text_cell_plan_frame_shadow=True)
                            if v.view_type in expected_views and is_segment_page_viewports_product(v) and (v.status=="resolved" or is_authoritative_derived_viewport(v)) and v.bounding_box is not None and polygon is not None and box(*v.bounding_box).covers(polygon)]
                     result["registered_metric_review"]={"status":"ABSTAIN","reason":"unresolved_target_viewport"}
                     if len(views)==1:
