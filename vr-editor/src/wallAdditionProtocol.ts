@@ -18,6 +18,8 @@ export interface WallAdditionSketch {
 }
 export type DoorHardwareFinish="chrome"|"matte-black"|"brushed-brass"|"brushed-nickel";
 export type DoorMechanism="swing"|"sliding"|"garage"|"cavity"|"barn"|"stacker"|"wide-stacker";
+export type OpeningCovering="painted-timber"|"clear-timber"|"powder-coated-aluminium"|"brushed-metal";
+export type OpeningFinishPart="frame"|"jamb-left"|"jamb-right"|"architrave-left"|"architrave-right";
 export interface WallAdditionOpening {
   openingId:string;
   offsetM:number;
@@ -29,6 +31,7 @@ export interface WallAdditionOpening {
   doorMechanism?:DoorMechanism;
   doorHardware?:DoorHardwareFinish;
   frameColor?:number;
+  coverings?:Partial<Record<OpeningFinishPart,OpeningCovering>>;
   trimColors?:Partial<Record<"jamb-left"|"jamb-right"|"architrave-left"|"architrave-right",number>>;
   glassFinish?:"clear"|"tinted"|"frosted";
 }
@@ -130,7 +133,7 @@ export function makeWallAdditionCommand(
     sourceSha256:s.sourceSha256,baseModelRevision:s.modelRevision,
     proposalId:sketch.proposalId,levelId:sketch.levelId,
     startPt:[...sketch.start],endPt:[...sketch.end],heightM:sketch.heightM,
-    openings:openings.map(({doorMechanism: _local,doorHardware: _hardware,frameColor:_frame,glassFinish:_glass,trimColors:_trim,...o})=>o),assemblyProfileId,
+    openings:openings.map(({doorMechanism: _local,doorHardware: _hardware,frameColor:_frame,glassFinish:_glass,trimColors:_trim,coverings:_coverings,...o})=>o),assemblyProfileId,
   };
 }
 function obj(raw:unknown):Record<string,unknown>{

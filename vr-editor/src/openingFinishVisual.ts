@@ -1,4 +1,24 @@
 import * as THREE from "three";
+import {openingFinishLayout,coveringFor,fullArchitrave,profileSection} from "./openingFinishGeometry.ts";
+import type {FinishPart} from "./openingFinishGeometry.ts";
+import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
+function finishMaterial(o:WallAdditionOpening,part:FinishPart,color:number){
+ const m=coveringFor(o,part);return new THREE.MeshStandardMaterial({color,roughness:m==="clear-timber"?.38:m==="brushed-metal"?.32:m==="powder-coated-aluminium"?.48:.63,metalness:m==="brushed-metal"?.85:m==="powder-coated-aluminium"?.25:0});
+}
+function mitredArchitrave(wall:WallVisual,o:WallAdditionOpening,side:"left"|"right"){
+ const l=planLength(wall.start,wall.end),dx=(wall.end[0]-wall.start[0])/l,dz=(wall.end[1]-wall.start[1])/l,sign=side==="left"?1:-1;
+ const a=.045,d=.016,w=o.widthM,h=o.heightM,window=o.openingKind==="window",z=wallAssembly(wall.assembly).thicknessMm/2000+.001;
+ const shape=new THREE.Shape();shape.moveTo(0,0);shape.lineTo(a,0);for(const [x,y] of [...profileSection].reverse())shape.lineTo(x*a,y*d);shape.closePath();
+ const parts:THREE.BufferGeometry[]=[];
+ function run(x:number,y:number,ax:number,ay:number,cx:number,cy:number,len:number,mitreStart:boolean,mitreEnd:boolean){
+  const g=new THREE.ExtrudeGeometry(shape,{depth:len,bevelEnabled:false});const p=g.getAttribute("position");
+  for(let i=0;i<p.count;i++){const u=p.getX(i),v=p.getY(i),t=p.getZ(i),start=mitreStart?-u:0,end=len+(mitreEnd?u:0),along=start+t/len*(end-start);const X=x+ax*along+cx*u,Y=y+ay*along+cy*u;p.setXYZ(i,wall.start[0]+dx*(o.offsetM+X)-dz*sign*(z+v),o.sillHeightM+Y,wall.start[1]+dz*(o.offsetM+X)+dx*sign*(z+v));}
+  p.needsUpdate=true;g.computeVertexNormals();parts.push(g);
+ }
+ run(0,0,0,1,-1,0,h,window,true);run(w,0,0,1,1,0,h,window,true);run(0,h,1,0,0,1,w,true,true);if(window)run(0,0,1,0,0,-1,w,true,true);
+ const g=mergeGeometries(parts,false);parts.forEach(p=>p.dispose());if(!g)return null;
+ const part=`architrave-${side}` as const,mesh=new THREE.Mesh(g,finishMaterial(o,part,o.trimColors?.[part]??o.frameColor??0xe8e6df));mesh.name=part;mesh.userData.openingComponent={openingId:o.openingId,part};mesh.userData.nominalOpeningFrame=true;mesh.castShadow=true;mesh.receiveShadow=true;return mesh;
+}
 import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
 import type {WallVisual} from "./buildPlacement.ts";
 import {openingFits,planLength} from "./buildPlacement.ts";
@@ -16,7 +36,7 @@ export function openingFrameVisual(wall:WallVisual,o:WallAdditionOpening):THREE.
  const boxes=[[t/2,h/2,t,h],[w-t/2,h/2,t,h],[w/2,h-t/2,w-2*t,t]];
  if(o.openingKind==="window")boxes.push([w/2,t/2,w-2*t,t]);
  const dx=(wall.end[0]-wall.start[0])/l,dz=(wall.end[1]-wall.start[1])/l;
- const frame=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:o.frameColor??(o.openingKind==="window"?0x4b5558:0xe8e6df),roughness:o.openingKind==="window"?.38:.58,metalness:o.openingKind==="window"?.45:0}),boxes.length);
+ const frame=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),finishMaterial(o,"frame",o.frameColor??(o.openingKind==="window"?0x4b5558:0xe8e6df)),boxes.length);
  const obj=new THREE.Object3D();obj.rotation.y=-Math.atan2(dz,dx);
  for(const [i,[x,y,sx,sy]] of boxes.entries()){
   obj.position.set(wall.start[0]+dx*(o.offsetM+x),o.sillHeightM+y,wall.start[1]+dz*(o.offsetM+x));
@@ -65,22 +85,20 @@ export function windowDetailVisual(wall:WallVisual,o:WallAdditionOpening):THREE.
 }
 
 /** Independently selectable face finishes. Dimensions are illustrative only. */
-export function openingTrimVisual(wall:WallVisual,o:WallAdditionOpening):THREE.InstancedMesh[]{
+export function openingTrimVisual(wall:WallVisual,o:WallAdditionOpening):THREE.Mesh[]{
  if(!openingFits(wall,o)||o.openingKind==="passage")return [];
  const l=planLength(wall.start,wall.end),w=o.widthM,h=o.heightM;
  if(l<.05||w<.25||h<.25)return [];
  const dx=(wall.end[0]-wall.start[0])/l,dz=(wall.end[1]-wall.start[1])/l;
- const depth=wallAssembly(wall.assembly).thicknessMm/1000,t=Math.min(.035,w/8,h/8),a=.045;
- const result:THREE.InstancedMesh[]=[];
- for(const side of ["left","right"] as const)for(const kind of ["jamb","architrave"] as const){
-  const part=`${kind}-${side}` as keyof NonNullable<WallAdditionOpening["trimColors"]>;
-  const sign=side==="left"?1:-1,offset=sign*(depth/2+(kind==="jamb"?.002:.009));
-  const boxes=kind==="jamb"?[[t/2,h/2,t,h],[w-t/2,h/2,t,h],[w/2,h-t/2,w-2*t,t]]:[[-a/2,h/2,a,h],[w+a/2,h/2,a,h],[w/2,h+a/2,w+2*a,a]];
-  if(o.openingKind==="window")boxes.push([w/2,kind==="jamb"?t/2:-a/2,kind==="jamb"?w-2*t:w+2*a,kind==="jamb"?t:a]);
-  const mesh=new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({color:o.trimColors?.[part]??o.frameColor??0xe8e6df,roughness:.58}),boxes.length);
+ const result:THREE.Mesh[]=[];
+ const layout=openingFinishLayout(wall,o);
+ for(const part of ["jamb-left","jamb-right","architrave-left","architrave-right"] as const){
+  if(part.startsWith("architrave")&&fullArchitrave(wall,o)){const mesh=mitredArchitrave(wall,o,part.endsWith("left")?"left":"right");if(mesh){result.push(mesh);continue;}}
+  const strips=layout.filter(s=>s.part===part);if(!strips.length)continue;
+  const mesh=new THREE.InstancedMesh(new RoundedBoxGeometry(1,1,1,2,.07),finishMaterial(o,part,o.trimColors?.[part]??o.frameColor??0xe8e6df),strips.length);
   const obj=new THREE.Object3D();obj.rotation.y=-Math.atan2(dz,dx);
-  boxes.forEach(([x,y,sx,sy],i)=>{obj.position.set(wall.start[0]+dx*(o.offsetM+x)-dz*offset,o.sillHeightM+y,wall.start[1]+dz*(o.offsetM+x)+dx*offset);obj.scale.set(sx,sy,kind==="jamb"?.004:.016);obj.updateMatrix();mesh.setMatrixAt(i,obj.matrix);});
-  mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingBox();mesh.computeBoundingSphere();mesh.userData.openingComponent={openingId:o.openingId,part};mesh.userData.nominalOpeningFrame=true;mesh.receiveShadow=true;mesh.name=part;result.push(mesh);
+  strips.forEach((s,i)=>{const x=(s.x0+s.x1)/2,y=(s.y0+s.y1)/2;obj.position.set(wall.start[0]+dx*(o.offsetM+x)-dz*s.offset,o.sillHeightM+y,wall.start[1]+dz*(o.offsetM+x)+dx*s.offset);obj.scale.set(s.x1-s.x0,s.y1-s.y0,s.depth);obj.updateMatrix();mesh.setMatrixAt(i,obj.matrix);});
+  mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingBox();mesh.computeBoundingSphere();mesh.userData.openingComponent={openingId:o.openingId,part};mesh.userData.nominalOpeningFrame=true;mesh.receiveShadow=true;mesh.castShadow=true;mesh.name=part;result.push(mesh);
  }
  return result;
 }

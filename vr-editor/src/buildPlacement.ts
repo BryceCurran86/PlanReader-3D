@@ -69,6 +69,7 @@ export type BuildAction =
   | { kind: "delete-local-wall"; proposalId: string }
   | { kind: "duplicate-local-wall"; proposalId: string; id: string }
   | { kind: "exact-local-wall"; proposalId: string; field: ExactWallField; valueMm: number }
+  | {kind:"set-opening-covering";proposalId:string;openingId:string;part:import("./wallAdditionProtocol.ts").OpeningFinishPart;material:import("./wallAdditionProtocol.ts").OpeningCovering}
   | {kind:"set-opening-trim";proposalId:string;openingId:string;part:"jamb-left"|"jamb-right"|"architrave-left"|"architrave-right";color:number}
   | {kind:"set-opening-finish";proposalId:string;openingId:string;frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted"}
   | {kind:"group-door-resize";doors:{proposalId:string;openingId:string}[];field:"widthM"|"heightM";deltaMm:number}
@@ -631,6 +632,14 @@ export function updateBuild(
       return openings.some((o,i)=>o!==w.openings[i])?{...w,openings}:w;
     });
     return found===keys.size&&changed?checkpoint(state,{walls,ceilings:state.ceilings}):state;
+  }
+  if(action.kind==="set-opening-covering"){
+    if(!["frame","jamb-left","jamb-right","architrave-left","architrave-right"].includes(action.part)||!["painted-timber","clear-timber","powder-coated-aluminium","brushed-metal"].includes(action.material))return state;
+    const wall=state.walls.find(w=>w.proposalId===action.proposalId&&w.scopeKey===scopeKey&&w.levelId===levelId);
+    const opening=wall?.openings.find(o=>o.openingId===action.openingId);
+    if(!wall||!opening||opening.openingKind==="passage"||opening.coverings?.[action.part]===action.material)return state;
+    const next={...wall,openings:wall.openings.map(o=>o===opening?{...o,coverings:{...o.coverings,[action.part]:action.material}}:o)};
+    return checkpoint(state,{walls:state.walls.map(w=>w===wall?next:w),ceilings:state.ceilings});
   }
   if(action.kind==="set-opening-trim"){
     if(!["jamb-left","jamb-right","architrave-left","architrave-right"].includes(action.part)||!Number.isInteger(action.color)||action.color<0||action.color>0xffffff)return state;
