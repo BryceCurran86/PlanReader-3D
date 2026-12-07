@@ -115,7 +115,7 @@ def _recover_closed_material_regions(drawings, words, ownership, parent_ring, *,
 
 
 def authenticate_section_finish_bindings(*, source, parent, parent_ring,
-                                         ownership, interior_holes=()):
+                                         ownership, interior_holes=(), material_producer=None):
     """Recompute explicit native boundaries and bind unique original marks.
 
     Parent geometry and metric authority must independently be established by
@@ -185,7 +185,11 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
         sections = authenticate_marked_section_boundaries(
             drawings, ownership, parent_ring,
             family=role, interior_holes=interior_holes)
-    producer = SourceMaterialSemanticProducer.from_source_visibility_producer(source)
+    producer = material_producer
+    if producer is None:
+        producer = SourceMaterialSemanticProducer.from_source_visibility_producer(source)
+    elif type(producer) is not SourceMaterialSemanticProducer or producer._source is not source:
+        raise ValueError("original material producer required")
     authority = producer.publish(revision)
     results = producer.published_occurrence_results()
     candidates = []

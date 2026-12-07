@@ -37,7 +37,8 @@ quantity is issued. Imported by no live path.
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
@@ -2398,7 +2399,125 @@ def _split_at_closures(
     return tuple(out)
 
 
-def _unresolved_collinear_gap_breaches_outer_ring(part: Polygon, gap: _Gap) -> bool:
+MIN_PASSAGE_SPAN_IN_BANDS = 4.0  # an open internal passage is at least this many of its own wall bands wide
+
+
+# Printed words that, on their own, mark an opening with no door: never a room name.
+_SOURCE_OPENING_TEXT = re.compile(
+    r"(?:CASED\s+)?OPENING(?:\s+ONLY)?|OPEN(?:ING)?\s+NO\s+DOOR|NO\s+DOOR|ARCH(?:WAY)?"
+    r"|(?:\d{3,4}\s*(?:MM\s+)?(?:H(?:IGH)?\s+)?)?(?:SQ\.?|SQUARE)\s*SET\s+OPENING"  # e.g. "2110 SQ. SET OPENING"
+)
+
+
+@dataclass(frozen=True)
+class SourceOpeningWord:
+    """One printed word or phrase from the SAME original page the drawings came from."""
+
+    word_id: str
+    text: str
+    bbox_pdf_pts: tuple[float, float, float, float]
+    source_sha256: str
+    page_index: int
+
+
+def _gap_source_opening_word_ids(words: Sequence[SourceOpeningWord], gap: _Gap) -> tuple[str, ...]:
+    """Opening words whose centre lies over THIS interruption: inside its open span, and off its band by at most half
+    the span and at most ``MIN_PASSAGE_SPAN_IN_BANDS`` band thicknesses (a note printed at the opening, not across a room).
+
+    Only explicit opening text counts (OPENING, CASED OPENING, ARCH, NO DOOR...). A room name, a dimension or
+    any other word beside a wall cut is not evidence that the cut is a doorless passage.
+    """
+    reach = min(0.5 * (gap.hi - gap.lo), MIN_PASSAGE_SPAN_IN_BANDS * (gap.band[1] - gap.band[0]))
+    out = []
+    for word in words:
+        text = " ".join(str(word.text).upper().split())
+        if not _SOURCE_OPENING_TEXT.fullmatch(text):
+            continue
+        x0, y0, x1, y1 = word.bbox_pdf_pts
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        along, perp = (cx, cy) if gap.horizontal else (cy, cx)
+        if gap.lo < along < gap.hi and gap.band[0] - reach <= perp <= gap.band[1] + reach:
+            out.append(str(word.word_id))
+    return tuple(sorted(out))
+
+
+def _gap_evidence_zone_touched(word: SourceOpeningWord, gap: _Gap) -> bool:
+    """Whether any part of the note's box reaches this cut's evidence zone (its span, within the reach of its band)."""
+    reach = min(0.5 * (gap.hi - gap.lo), MIN_PASSAGE_SPAN_IN_BANDS * (gap.band[1] - gap.band[0]))
+    x0, y0, x1, y1 = word.bbox_pdf_pts
+    a0, a1, p0, p1 = (x0, x1, y0, y1) if gap.horizontal else (y0, y1, x0, x1)
+    return a0 < gap.hi and a1 > gap.lo and p0 <= gap.band[1] + reach and p1 >= gap.band[0] - reach
+
+
+def source_opening_words_from_page(page: Any, *, source_sha256: str, page_index: int) -> tuple[SourceOpeningWord, ...]:
+    """The page's own printed opening notes, one record per native text line, bound to this source and page.
+
+    Lines are read from the same page object the drawings come from, so their coordinates share its frame. Only lines
+    that read as an opening phrase are returned; nothing is inferred from room names or layout.
+    """
+    out: list[SourceOpeningWord] = []
+    for b_index, block in enumerate((page.get_text("dict") or {}).get("blocks", ())):
+        lines = [(l_index, " ".join(str(span.get("text", "")) for span in line.get("spans", ()) or ()).strip(), line)
+                 for l_index, line in enumerate(block.get("lines", ()) or ())]
+        lines = [(i, t, line) for i, t, line in lines if t]
+        # A phrase wrapped over several lines of one block is ONE note: it is read whole, with the block's box, so its
+        # pieces can never vouch for two different cuts.
+        whole = " ".join(t for _i, t, _line in lines)
+        if len(lines) > 1 and _SOURCE_OPENING_TEXT.fullmatch(" ".join(whole.upper().split())):
+            x0, y0, x1, y1 = (float(v) for v in block["bbox"])
+            out.append(SourceOpeningWord(f"text:{b_index}", whole, (x0, y0, x1, y1), source_sha256, int(page_index)))
+            continue
+        for l_index, text, line in lines:
+            if not _SOURCE_OPENING_TEXT.fullmatch(" ".join(text.upper().split())):
+                continue
+            x0, y0, x1, y1 = (float(v) for v in line["bbox"])
+            out.append(SourceOpeningWord(f"text:{b_index}:{l_index}", text, (x0, y0, x1, y1), source_sha256, int(page_index)))
+    return tuple(out)
+
+
+def _gap_carries_opening_ink(
+    drawings: Sequence[Mapping[str, Any] | None], wall_paths: frozenset[int], gap: _Gap,
+) -> bool:
+    """Non-wall source ink lying in the interruption's own band: a leaf, track, frame, sill or swing.
+
+    Such an interruption is an unresolved opening, not a free passage. Only ink whose extent sits
+    within one band thickness of the wall band and overlaps the open span counts; ink that merely
+    crosses the band (floor hatching, a dimension leader) does not. Ink on any layer counts. The
+    wall strips' own native paths never count.
+    """
+    thickness = gap.band[1] - gap.band[0]
+    lo, hi = gap.lo + NOISE_PT, gap.hi - NOISE_PT
+    if hi <= lo:
+        return False
+    for index, row in enumerate(drawings):
+        if index in wall_paths or not isinstance(row, Mapping):
+            continue
+        for item in row.get("items", ()) or ():
+            try:
+                if item[0] == "re":
+                    rect = item[1]
+                    xs, ys = (float(rect[0]), float(rect[2])), (float(rect[1]), float(rect[3]))
+                elif item[0] == "qu":
+                    pts = [_xy(q) for q in item[1]]
+                    xs, ys = tuple(q[0] for q in pts), tuple(q[1] for q in pts)
+                else:
+                    pts = [_xy(q) for q in item[1:] if not isinstance(q, (int, float, str))]
+                    if not pts:
+                        continue
+                    xs, ys = tuple(q[0] for q in pts), tuple(q[1] for q in pts)
+            except (TypeError, ValueError, IndexError, AttributeError):
+                continue
+            along, perp = (xs, ys) if gap.horizontal else (ys, xs)
+            if min(perp) < gap.band[0] - thickness or max(perp) > gap.band[1] + thickness:
+                continue  # crosses or misses the band: not this opening's ink
+            if min(along) < hi and max(along) > lo:
+                return True
+    return False
+
+
+def _unresolved_collinear_gap_breaches_outer_ring(
+    part: Polygon, gap: _Gap, opening_ink: bool = False, source_opening: bool = False,
+) -> bool:
     """Only veto THIS room when both source wall-gap ends meet its exterior.
 
     A far-away collinear wall or an incomplete internal partition can share a
@@ -2424,6 +2543,18 @@ def _unresolved_collinear_gap_breaches_outer_ring(part: Polygon, gap: _Gap) -> b
     # wall ends) and free space on BOTH faces to belong to this same polygon.
     # Holes, obstructing ink, exterior gaps and one-sided recesses cannot
     # satisfy this test. Do not insert a chord or infer a door from the gap.
+    # Geometry alone never exempts a wall cut: a bare interruption whose ends both sit on this
+    # ring stays a breach unless the original page prints an opening word over THIS gap.
+    if not source_opening:
+        return True
+    # Opening ink inside the span (a leaf, frame or sill whose closure was refused) is an
+    # unresolved doorway: it never becomes a free passage that joins two rooms.
+    if opening_ink:
+        return True
+    # A break only a few band thicknesses wide (a tick or extension line broken by a
+    # dimension string) is not a passage between rooms.
+    if gap.hi - gap.lo < MIN_PASSAGE_SPAN_IN_BANDS * (gap.band[1] - gap.band[0]):
+        return True
     if gap.hi - gap.lo > 4 * NOISE_PT:
         lo, hi = gap.lo + 2 * NOISE_PT, gap.hi - 2 * NOISE_PT
         if gap.horizontal:
@@ -2432,7 +2563,17 @@ def _unresolved_collinear_gap_breaches_outer_ring(part: Polygon, gap: _Gap) -> b
         else:
             passage = box(gap.band[0] - 2 * NOISE_PT, lo,
                           gap.band[1] + 2 * NOISE_PT, hi)
-        if part.covers(passage):
+        # A passage opens into space at least as deep as it is wide on BOTH faces. A strip
+        # between two dimension strings (or any shallow sliver) whose lines break for text or
+        # ticks cannot: it stays a breach.
+        depth = hi - lo
+        if gap.horizontal:
+            faces = (box(lo, gap.band[0] - depth, hi, gap.band[0]),
+                     box(lo, gap.band[1], hi, gap.band[1] + depth))
+        else:
+            faces = (box(gap.band[0] - depth, lo, gap.band[0], hi),
+                     box(gap.band[1], lo, gap.band[1] + depth, hi))
+        if part.covers(passage) and all(part.covers(face) for face in faces):
             return False
     return True
 
@@ -2692,6 +2833,7 @@ def build_layered_wall_doorway_room_rings(
     source_heavy_stroke_wall_bands: bool = False,
     wall_mounted_symbol_exclusion: bool = False,
     aperture_complete_closures: bool = False,
+    source_opening_words: Sequence[SourceOpeningWord] = (),
 ) -> LayeredRoomRingResult:
     """Rings enclosed by wall ink plus source-attested doorway closures. Never mutates ``drawings``.
 
@@ -2995,6 +3137,34 @@ def build_layered_wall_doorway_room_rings(
 
     barrier = _closed_union([*polygons, *(rect for _cid, rect in closure_rects)])
     free = domain.difference(barrier)
+    wall_paths = frozenset(index for s in strips for index in s.native_path_indices())
+    for word in source_opening_words:
+        if not isinstance(word, SourceOpeningWord):
+            raise TypeError("source_opening_words must be SourceOpeningWord records")
+        if word.source_sha256 != source_sha256 or int(word.page_index) != int(page_index):
+            raise ValueError("source opening words must come from this source and page")
+    # One opening word may vouch for exactly one interruption; a word over two gaps proves neither.
+    word_gaps: dict[str, list[int]] = defaultdict(list)
+    gap_words: dict[int, tuple[str, ...]] = {}
+    for gap in unresolved:
+        if gap.collinear and source_opening_words:
+            found = _gap_source_opening_word_ids(source_opening_words, gap)
+            gap_words[id(gap)] = found
+            for word_id in found:
+                word_gaps[word_id].append(id(gap))
+    collinear_unresolved = [gap for gap in unresolved if gap.collinear]
+    spanning = {
+        str(word.word_id) for word in source_opening_words
+        if sum(1 for gap in collinear_unresolved if _gap_evidence_zone_touched(word, gap)) > 1
+    }
+    evidenced_gap_ids = {
+        gid for gid, found in gap_words.items()
+        if found and all(len(word_gaps[w]) == 1 and w not in spanning for w in found)
+    }
+    inked_gap_ids = {
+        id(gap) for gap in unresolved
+        if gap.collinear and _gap_carries_opening_ink(drawings, wall_paths, gap)
+    }
     rings: list[LayeredRoomRingRecord] = []
     thicknesses = sorted(min(s.x1 - s.x0, s.y1 - s.y0) for s in strips)
     median_thickness = thicknesses[len(thicknesses) // 2]
@@ -3037,7 +3207,10 @@ def build_layered_wall_doorway_room_rings(
         # outer face may invalidate it. Aligned walls outside the room, or
         # disconnected partitions inside it, are not openings in THIS perimeter.
         adjacent_open = any(
-            _unresolved_collinear_gap_breaches_outer_ring(part, gap)
+            _unresolved_collinear_gap_breaches_outer_ring(
+                part, gap, opening_ink=id(gap) in inked_gap_ids,
+                source_opening=id(gap) in evidenced_gap_ids,
+            )
             for gap in unresolved
         )
         if adjacent_open:
@@ -3129,19 +3302,24 @@ def build_from_pdf_bytes(
     source_heavy_stroke_wall_bands: bool = False,
     wall_mounted_symbol_exclusion: bool = False,
     aperture_complete_closures: bool = False,
+    read_source_opening_text: bool = False,
 ) -> LayeredRoomRingResult:
-    """Convenience: verify the declared digest against the bytes, then read the page's native drawings."""
+    """Convenience: verify the declared digest against the bytes, then read the page's native drawings (and, when
+    asked, its own printed opening notes, so an open passage can rest on source text bound to this exact page)."""
     if hashlib.sha256(source_bytes).hexdigest() != source_sha256:
         return LayeredRoomRingResult(EvidenceResolutionStatus.ABSTAINED, (REASON_SOURCE_HASH,), (), (), 0, 0, 0, 0, 0, 0)
     import fitz
 
     document = fitz.open(stream=source_bytes, filetype="pdf")
     try:
-        drawings = document[page_index].get_drawings()
+        page = document[page_index]
+        drawings = page.get_drawings()
+        words = (source_opening_words_from_page(page, source_sha256=source_sha256, page_index=page_index)
+                 if read_source_opening_text else ())
     finally:
         document.close()
     return build_layered_wall_doorway_room_rings(
-        drawings, source_sha256=source_sha256, page_index=page_index,
+        drawings, source_sha256=source_sha256, page_index=page_index, source_opening_words=words,
         sliding_leaf_frame_closure=sliding_leaf_frame_closure,
         dark_painted_wall_source=dark_painted_wall_source,
         door_jamb_returns=door_jamb_returns,
@@ -3166,5 +3344,7 @@ __all__ = [
     "REASON_OPEN_GAP",
     "REASON_RING_CLOSED",
     "build_from_pdf_bytes",
+    "SourceOpeningWord",
+    "source_opening_words_from_page",
     "build_layered_wall_doorway_room_rings",
 ]

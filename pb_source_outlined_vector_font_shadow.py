@@ -608,6 +608,10 @@ def admit_and_extract_outlined_drawing_set_shadow(
         select_role_pages_for_outlined_ocr_shadow,
     )
 
+    # Use one immutable snapshot for both admission and subsequent OCR.
+    # A mutable caller buffer must not change the source under the receipt.
+    if isinstance(pdf_bytes, bytearray):
+        pdf_bytes = bytes(pdf_bytes)
     admission = evaluate_outlined_drawing_admission_shadow(
         pdf_bytes,
         expected_source_sha256=expected_source_sha256,

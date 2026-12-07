@@ -82,6 +82,7 @@ class LiveCanonicalFloorSurfaceObject:
     commercial_quantity_authority: bool
     coordinate_space: str = "source_page_points"
     schema_version: str = LIVE_CANONICAL_FLOOR_SURFACE_SCHEMA_VERSION
+    metric_viewport_id: Optional[str] = None
 
     def to_dict(self) -> dict:
         return {
@@ -398,6 +399,15 @@ def _valid_metric_area_quantity(
     if not math.isfinite(value) or value <= 0.0:
         return False
     metadata = dict(quantity.metadata or {})
+    viewport_id = metadata.get("viewport_id")
+    # The bridge owns the measured room scope, including a derived full-page
+    # scope where the physical room has no explicit drawing viewport.
+    if (type(viewport_id) is not str or not viewport_id
+            or viewport_id != viewport_id.strip()
+            or source_metadata.get("viewport_id") != viewport_id
+            or (floor.viewport_id is not None and floor.viewport_id != viewport_id)
+            or (floor.metric_viewport_id is not None and floor.metric_viewport_id != viewport_id)):
+        return False
     if str(metadata.get("source_sha256") or "").lower() != floor.source_sha256.lower():
         return False
     if str(metadata.get("revision_id") or "") != floor.revision_id:
@@ -551,6 +561,7 @@ def enrich_live_canonical_floor_metric_areas(
                         )
                     )
                 ),
+                metric_viewport_id=quantity.metadata["viewport_id"],
                 metric_area_m2=value,
                 metric_area_quantity_id=str(quantity.quantity_id),
                 metric_area_authority=str(quantity.authority),

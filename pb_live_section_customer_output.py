@@ -25,6 +25,8 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
         source=getattr(claim,"section_source_runtime",None) or getattr(claim,"section_geometry_source_runtime",None)
     if source is None:
         return None,(),(("source","original section source unavailable"),)
+    from pb_section_material_session import SectionMaterialSession
+    material_session=SectionMaterialSession()
     runs=[]
     output=[]
     occupied=[]
@@ -63,7 +65,7 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
             selected_source=matching[0]
         try:
             quantities,traces,sealed,_=export(source=selected_source,claim=claim,
-                workspace_id=workspace_id,project_id=project_id,**{key:entity_id})
+                workspace_id=workspace_id,project_id=project_id,material_session=material_session,**{key:entity_id})
         except (SourceClosedRunConflictError, ValueError) as exc:
             diagnostics.append((entity_id,str(exc)))
             continue
@@ -117,6 +119,7 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
         surface_ids.update(batch_surfaces)
         output.extend(rows)
         runs.append(sealed)
+    material_session.clear()
     if not runs:
         return None,(),tuple(diagnostics)
     combined=combine_source_closed_runs(tuple(runs),project_id=project_id)

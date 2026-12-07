@@ -145,8 +145,6 @@ def test_a_wall_on_the_same_coordinates_from_another_source_owns_nothing(style, 
     """Identical geometry and primitive ids, but the W4 scope is another revision / file / document / page / scope."""
     (owner_map, handoff, receipts), _ = _chain(style, scope_kw={field: value})
     if field == "decision_scope_id":
-        # The records retain the original decision scope: they cannot own a
-        # primitive in the relabelled scope, even before the handoff.
         assert owner_map.status == om.STATUS_REFUSED
         assert not owner_map.wall_owner_of and handoff is None
     else:
