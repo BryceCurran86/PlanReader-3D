@@ -2496,10 +2496,11 @@ def _producer_opening_relation_overrides(
         for raw_id in record.physical_identity.source_primitive_ids:
             by_raw_id.setdefault(str(raw_id), []).append(record)
 
-    # An opening override is accepted only when its six source primitives map
-    # to six distinct wall candidates below. Fewer than six candidate records
-    # can therefore never contribute an override.
-    if len(records) < 6 or len(by_raw_id) < 6:
+    # The all-six mapping is required only for complete SAME/DISTINCT
+    # translation. A fully authenticated opening may also establish SAME
+    # between two uniquely owned existing faces, even in a small scope.
+    # No missing wall candidate is minted and no partial DISTINCT is inferred.
+    if len(records) < 2 or len(by_raw_id) < 2:
         return {}
 
     visibility = source_producer.authority()
