@@ -29,6 +29,7 @@ No confidence, nearest, first, or epsilon merge.
 from __future__ import annotations
 
 import heapq
+from bisect import bisect_right
 import hashlib
 import json
 import os
@@ -1321,6 +1322,13 @@ def resolve_physical_wall_equivalence(
         direction_groups: dict[tuple[float, float], list[int]] = {}
         for index in fast_single_indexes:
             direction_groups.setdefault(direction_key_by_index[index], []).append(index)
+        # Each exact direction is already handled by the interval sweep.
+        # Keep separate sorted groups within each angle bucket so a dominant
+        # CAD direction never incurs another quadratic membership scan.
+        directions_by_bucket: dict[int, dict[tuple[float, float], list[int]]] = {}
+        for direction, group in direction_groups.items():
+            for index in group:
+                directions_by_bucket.setdefault(angle_bucket_by_index[index], {}).setdefault(direction, []).append(index)
         for group in direction_groups.values():
             ordered_by_index = sorted(group)
             group_size = len(ordered_by_index)
@@ -1504,14 +1512,10 @@ def resolve_physical_wall_equivalence(
                 bucket,
                 (bucket + 1) % bucket_count,
             ):
-                for index in angle_buckets.get(neighbor, ()):
-                    if index <= left_index:
+                for direction, indexes in directions_by_bucket.get(neighbor, {}).items():
+                    if direction == left_direction:
                         continue
-                    if direction_key_by_index[index] == left_direction:
-                        # Exact-direction pairs were handled by the interval
-                        # sweep above (plus forced-pair restoration below).
-                        continue
-                    candidate_indexes.add(index)
+                    candidate_indexes.update(indexes[bisect_right(indexes, left_index):])
             for neighbor in (
                 (bucket - 1) % bucket_count,
                 bucket,
