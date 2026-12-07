@@ -1090,8 +1090,21 @@ class PhysicalScaleProducer:
             words=[dict(id=w.observation_id, text=w.text, bbox=w.bbox,
                         center=w.center, axis=(1., 0.) if w.bbox[2]-w.bbox[0] >= w.bbox[3]-w.bbox[1] else (0., 1.)) for w in words],
             **scope)
+        from pb_local_aperture_frame_authority import local_title_ratio
+        title = local_title_ratio(words) if selector.viewport_id in (None, f"page:{selector.page_id}") else None
+        ratios = (title[0],) if title is not None else _ratios(words)
+        # Deduplicate alternate source components for one printed dimension; retain conflicts.
+        from collections import defaultdict
+        by_word = defaultdict(list)
+        for witness in witnesses:
+            by_word[witness.witness_id.rsplit(":", 1)[0]].append(witness)
+        independent = []
+        for group in by_word.values():
+            values = [w.implied_mm_per_point() for w in group]
+            if max(values)-min(values) <= min(values)*.015:
+                independent.append(max(group,key=lambda w:w.pdf_span_pts))
         result = corroborate_dimension_witness_scale_shadow(
-            dimension_witnesses=witnesses, explicit_scale_ratios=_ratios(words), **scope)
+            dimension_witnesses=independent, explicit_scale_ratios=ratios, **scope)
         if result.status is not EvidenceResolutionStatus.CORROBORATED:
             return None
         return result

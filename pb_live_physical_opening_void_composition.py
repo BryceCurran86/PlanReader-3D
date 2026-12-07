@@ -996,7 +996,13 @@ def compose_live_physical_opening_voids(
                         opening_kind = "door"
                         if existence_record.viewport_id in (None, f"page:{page_id}"):
                             title = local_title_ratio(words)
-                            if title is not None:
+                            if selector.key not in local_scale_cache:
+                                local_scale_cache[selector.key] = scale_producer.local_dimension_scale(selector)
+                            corroborated = local_scale_cache[selector.key]
+                            if corroborated is not None:
+                                local_axes = local_metric_axes(local_frame, mm_per_point=corroborated.mm_per_point, height_mm=height_m*1000 if height_m is not None else None)
+                                local_scale_id = stable_contract_id("local_dimension_scale", {"selector":selector.key,"witnesses":corroborated.corroborating_witness_ids,"ratios":corroborated.corroborating_ratio_denominators,"mm_per_point":corroborated.mm_per_point},digest_chars=32)
+                            elif title is not None:
                                 from pb_page_scale_calibration_authority import POINTS_PER_METRE_AT_1_1
                                 local_axes = local_metric_axes(local_frame, mm_per_point=title[0]*1000/POINTS_PER_METRE_AT_1_1)
                                 local_scale_id = stable_contract_id("local_declared_scale_provisional", {"selector":selector.key,"ratio":title[0],"source_ids":title[1],"slider_ids":slider.observation_ids},digest_chars=32)

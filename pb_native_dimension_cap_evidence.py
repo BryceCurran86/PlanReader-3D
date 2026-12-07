@@ -83,7 +83,7 @@ def _source_lines(segments):
 
 
 def compile_native_dimension_cap_components(
-    *, segments: Mapping[str, Sequence[float]], words: Sequence[Mapping],
+    *, segments: Mapping[str, Sequence[float]], words: Sequence[Mapping], include_spans: bool = False,
 ):
     """Compile immutable source geometry facts; no authority or dimension value.
 
@@ -276,9 +276,17 @@ def compile_native_dimension_cap_components(
                     covered = set(line_ids)
                     covered.update(t[0] for pair in (*valid0, *valid1) for t in pair)
                     covered.update(t[0] for pair in cap_pairs for t in pair)
-                    components.append((tuple(sorted(line_ids)), str(word['id']), frozenset(covered)))
+                    component = (tuple(sorted(line_ids)), str(word['id']), frozenset(covered))
+                    if include_spans:
+                        # A figured chain owns only the adjacent tick interval containing its text.
+                        if any(u0 + tolerance < t[0] < u1 - tolerance for t in terminators):
+                            continue
+                        if abs(along - (u0+u1)/2) > max(height, (u1-u0)*.2):
+                            continue
+                        component += (u1-u0,)
+                    components.append(component)
     return tuple(sorted(set(components),
-        key=lambda row: (row[0], row[1], tuple(sorted(row[2])))))
+        key=lambda row: (row[0], row[1], tuple(sorted(row[2])), row[3:])))
 
 
 def native_dimension_cap_evidence_from_components(

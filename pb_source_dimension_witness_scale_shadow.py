@@ -238,9 +238,9 @@ def extract_dimension_witnesses_from_native_components(
     topology engine) and ``parse_figured_dimension_mm``.
     """
     word_by_id = {str(w["id"]): w for w in words if "id" in w}
-    components = compile_native_dimension_cap_components(segments=segments, words=words)
+    components = compile_native_dimension_cap_components(segments=segments, words=words, include_spans=True)
     witnesses: list[FiguredDimensionScaleWitness] = []
-    for idx, (line_ids, word_id, _covered) in enumerate(components):
+    for idx, (line_ids, word_id, _covered, tick_span) in enumerate(components):
         word = word_by_id.get(str(word_id))
         if word is None:
             continue
@@ -272,7 +272,7 @@ def extract_dimension_witnesses_from_native_components(
             continue
         ux, uy = axis_vec
         projections = [px * ux + py * uy for px, py in pts]
-        span_pts = max(projections) - min(projections)
+        span_pts = tick_span
         if not math.isfinite(span_pts) or span_pts <= 1e-3:
             continue
         if abs(uy) <= 0.05:
