@@ -128,3 +128,59 @@ def test_runtime_rings_are_unchanged_without_evidence_in_the_sections_view(monke
     a = baseline(drawings, source_sha256=sha, page_index=0)
     b = baseline(drawings, source_sha256=sha, page_index=0, source_opening_words=())
     assert [(r.status, r.bbox_pdf_pts, r.reason_codes) for r in a.rings] == [(r.status, r.bbox_pdf_pts, r.reason_codes) for r in b.rings]
+
+
+# --- MAX 7457211134: rotated sheets, a note overlapping the section label, no foreign evidence ---------------------------
+
+def _rotated_sheet(rotation, *, b_label="PANTRY"):
+    """Two views on one sheet, each with its label and an OPENING note printed over the label's own line box."""
+    doc = fitz.open()
+    page = doc.new_page(width=240, height=120)
+    ocg = doc.add_ocg(WALL_LAYER)
+    for ox in (0.0, 120.0):
+        for x0, y0, x1, y1 in [(0, 0, 100, 2), (0, 98, 100, 100), (0, 2, 2, 98), (98, 2, 100, 98),
+                               (49, 2, 51, 30), (49, 70, 51, 98)]:
+            page.draw_rect(fitz.Rect(x0 + ox, y0, x1 + ox, y1), color=(0, 0, 0), fill=(0, 0, 0), oc=ocg)
+    page.insert_text(fitz.Point(15, 20), "KITCHEN", fontsize=5)
+    page.insert_text(fitz.Point(25, 21.5), "OPENING", fontsize=4)            # overlaps the KITCHEN line box
+    page.insert_text(fitz.Point(135, 20), b_label, fontsize=5)
+    page.insert_text(fitz.Point(145, 21.5), "OPENING", fontsize=4)           # the other view's own note
+    page.set_rotation(rotation)
+    data = doc.tobytes()
+    doc.close()
+    return data, hashlib.sha256(data).hexdigest()
+
+
+def _select(data, sha, label, boxes=(VIEW_A, VIEW_B)):
+    doc = fitz.open(stream=data, filetype="pdf")
+    try:
+        page = doc[0]
+        notes = rings_mod.source_opening_words_from_page(page, source_sha256=sha, page_index=0)
+        picked = selected_view_opening_words(page, page.get_text("words"), label, source_sha256=sha, page_index=0,
+                                             viewport_boxes=list(boxes))
+        return notes, picked, page.rotation
+    finally:
+        doc.close()
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 270])
+def test_a_rotated_sheet_admits_only_the_sections_own_overlapping_note(rotation):
+    data, sha = _rotated_sheet(rotation)
+    notes, picked, actual = _select(data, sha, "KITCHEN")
+    assert actual == rotation and len(notes) == 2                            # both views' notes are read from the page
+    assert len(picked) == 1 and all(_inside_box(VIEW_A, w.bbox_pdf_pts) for w in picked)
+    assert not any(_inside_box(VIEW_B, w.bbox_pdf_pts) for w in picked)       # no foreign evidence
+    assert {(w.source_sha256, w.page_index) for w in picked} == {(sha, 0)}
+    _notes, other, _rot = _select(data, sha, "PANTRY")                        # the other view gets only its own
+    assert len(other) == 1 and _inside_box(VIEW_B, other[0].bbox_pdf_pts)
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 270])
+def test_a_rotated_sheet_with_the_label_in_both_views_admits_nothing(rotation):
+    data, sha = _rotated_sheet(rotation, b_label="KITCHEN")
+    _notes, picked, _rot = _select(data, sha, "KITCHEN")
+    assert picked == ()
+
+
+def _inside_box(outer, inner):
+    return outer[0] <= inner[0] and outer[1] <= inner[1] and inner[2] <= outer[2] and inner[3] <= outer[3]
