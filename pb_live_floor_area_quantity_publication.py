@@ -212,6 +212,30 @@ def publish_live_floor_area_quantities(
         if len(floors_by_quantity.get(source_id, ())) == 1
     )
 
+    # A source-proven multi-label parent owns its sections. A competing
+    # standalone floor derived from a section label inside that same ring
+    # must not issue a second whole-room area.
+    from shapely.geometry import Polygon
+    section_parents = []
+    for room in claim.canonical_rooms:
+        labels = getattr(room, "section_labels", ())
+        receipts = getattr(room, "section_label_evidence_ids", ())
+        if (len(labels) >= 2 and len(labels) == len(receipts)
+                and len(set(receipts)) == len(receipts)
+                and room.geometry_complete and room.wall_relationships_complete):
+            shape = Polygon(room.polygon_pdf_pts)
+            if shape.is_valid and shape.area > 0:
+                section_parents.append((room, {x.casefold().strip() for x in labels}, shape))
+    section_children = set()
+    for room in claim.canonical_rooms:
+        label = (room.room_label or "").casefold().strip()
+        for parent, labels, shape in section_parents:
+            if (room.canonical_room_id != parent.canonical_room_id and label in labels
+                    and (room.document_id, room.revision_id, room.snapshot_id, room.page_id, room.viewport_id)
+                    == (parent.document_id, parent.revision_id, parent.snapshot_id, parent.page_id, parent.viewport_id)):
+                child = Polygon(room.polygon_pdf_pts)
+                if child.is_valid and child.area > 0 and shape.covers(child):
+                    section_children.add(room.canonical_room_id)
     out: list[QuantityEvidence] = []
     for source_id, quantity in sorted(source_quantities.items()):
         if mapped_source_owner_counts[quantity.input_entity_ids[0]] != 1:
@@ -220,6 +244,8 @@ def publish_live_floor_area_quantities(
         if len(floors) != 1:
             continue
         floor = floors[0]
+        if floor.room_entity_id in section_children:
+            continue
         # A numeric match cannot be transferred by coercing or trimming an
         # imported canonical-floor receipt to look like the original physical
         # source room and quantity. Require unchanged typed identities.

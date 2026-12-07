@@ -93,17 +93,39 @@ def test_ceiling_recovery_preserves_independent_rooms_and_rejects_rival(monkeypa
     assert scope.ceiling_recovery_scope_view(independent) is independent
 
 
-def test_plain_area_view_preserves_existing_signed_owner(monkeypatch):
+def test_plain_area_view_reissues_independently_authenticated_owner(monkeypatch):
     import pb_registered_floor_finish_scope as scope
-    from pb_live_floor_area_quantity_publication import publish_live_floor_area_quantities
+    import pb_cross_view_room_area_authority as authority
+    from pb_migration_contracts import EvidenceResolutionStatus as Status
     from tests.test_live_floor_area_quantity_publication_integrity import _claim_with, _source_area
     claim = _claim_with(_source_area())
-    original = claim.canonical_floors[0]
-    recovery = N(original_floor=original)
-    monkeypatch.setattr(scope, "floor_finish_scope_view", lambda claim: claim)
-    recovered = replace(claim, floor_finish_scope_recoveries=(recovery,))
-    assert publish_live_floor_area_quantities(recovered) == publish_live_floor_area_quantities(claim)
-    assert scope.plain_floor_recovery_scope_view(recovered).room_area_quantity_evidence == claim.room_area_quantity_evidence
+    old = claim.canonical_floors[0]
+    original_room = N(source_room_face_record_id=old.source_room_face_record_id)
+    room = N(canonical_room_id="new-room", physical_room_id="new-room", document_id=old.document_id,
+             revision_id=old.revision_id, source_sha256=old.source_sha256, snapshot_id=old.snapshot_id,
+             page_id=old.page_id, viewport_id=old.viewport_id, source_room_face_record_id="new-face",
+             wall_relationships_complete=True)
+    floor = replace(old, canonical_floor_id="new-floor", physical_floor_surface_id="new-floor",
+                    room_entity_id="new-room", source_room_face_record_id="new-face",
+                    metric_area_quantity_id="new-area", evidence_ids=("new-evidence",),
+                    canonical_bounding_wall_ids=("wall",))
+    ev = N(evidence_id="new-evidence", status=Status.CORROBORATED, kind="explicit_room_area",
+           normalized_value=old.metric_area_m2, document_id=room.document_id, page_id=room.page_id,
+           viewport_id=room.viewport_id, confidence=1., reason_codes=(),
+           metadata={"source_sha256":room.source_sha256,"room_revision_id":room.revision_id,
+                     "room_snapshot_id":room.snapshot_id,"figured_dimension_ids":("x","y")})
+    record=N(area_evidence=ev, horizontal_dimension_id="x", vertical_dimension_id="y",
+             physical_room_id=room.physical_room_id, source_room_face_record_id=room.source_room_face_record_id)
+    recovery=N(original_floor=old, original_room=original_room, old_floor_id=old.canonical_floor_id,
+               old_room_id=old.room_entity_id, area_record=record,
+               claim=N(canonical_rooms=(room,),canonical_floors=(floor,)))
+    monkeypatch.setattr(authority,"get_authenticated_room_area_record",lambda *args:record)
+    monkeypatch.setattr(scope,"floor_finish_scope_view",lambda claim:replace(claim,canonical_rooms=(room,),canonical_floors=(floor,)))
+    recovered=replace(claim,floor_finish_scope_recoveries=(recovery,))
+    view=scope.plain_floor_recovery_scope_view(recovered)
+    assert view.canonical_floors==(floor,)
+    assert [q.quantity_id for q in view.room_area_quantity_evidence]==["new-area"]
+    assert view.room_area_quantity_evidence[0].value==old.metric_area_m2
 
 
 def test_plain_area_view_rejects_unissued_scope():

@@ -379,25 +379,21 @@ def quarantine_registered_floor_finish_boundaries(quantities, *, floors, rooms,
 def plain_floor_recovery_scope_view(claim):
     """Expose independently authenticated replacement geometry to plain area only.
 
-    Preserve already published historical plain areas, and never reuse an old
-    identity for new geometry. Finish material is not the area authority.
+    Reissue superseded plain areas only from independently authenticated
+    replacement geometry. Finish material is not the area authority.
     """
     scopes = claim.floor_finish_scope_recoveries
     if not scopes:
         return claim
     from pb_cross_view_room_area_authority import get_authenticated_room_area_record
-    from pb_live_floor_area_quantity_publication import publish_live_floor_area_quantities
     from pb_migration_contracts import QuantityEvidence
     from pb_source_closed_run_export import SourceClosedRunConflictError
     validated = floor_finish_scope_view(claim)
     base = replace(claim, floor_finish_scope_recoveries=())
-    existing = {q.input_entity_ids[0] for q in publish_live_floor_area_quantities(base)}
     rooms = list(base.canonical_rooms)
     floors = list(base.canonical_floors)
     quantities = list(base.room_area_quantity_evidence)
     for scope in scopes:
-        if scope.original_floor.physical_floor_surface_id in existing:
-            continue
         room, = scope.claim.canonical_rooms
         floor, = scope.claim.canonical_floors
         record = scope.area_record
@@ -440,6 +436,7 @@ def plain_floor_recovery_scope_view(claim):
         else:
             if any(q.quantity_id == floor.metric_area_quantity_id for q in quantities):
                 raise SourceClosedRunConflictError("duplicate recovered plain area identity")
+            quantities = [q for q in quantities if q.quantity_id != scope.original_floor.metric_area_quantity_id]
             quantities.append(QuantityEvidence(
                 quantity_id=floor.metric_area_quantity_id, family="room_area",
                 semantic_key=f"room_area:{room.physical_room_id}",
@@ -454,6 +451,7 @@ def plain_floor_recovery_scope_view(claim):
             rooms = [r for r in rooms if r.canonical_room_id != scope.old_room_id] + [room]
             floors = [f for f in floors if f.canonical_floor_id != scope.old_floor_id] + [floor]
     return replace(base, canonical_rooms=tuple(rooms), canonical_floors=tuple(floors),
+                   canonical_walls=validated.canonical_walls,
                    room_area_quantity_evidence=tuple(quantities))
 
 

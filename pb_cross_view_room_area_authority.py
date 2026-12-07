@@ -1648,6 +1648,8 @@ class CrossViewRoomAreaProducer:
             for room in rooms
             if str(room.physical_room_id) not in conflicted_ids
             and room.geometry_complete
+            # A section label cannot authorize a separate figured rectangle.
+            and not getattr(room, "section_labels", ())
             and str(room.physical_room_id or "").strip()
             and str(room.source_room_face_record_id or "").strip()
             and _norm_label(room.room_label)
