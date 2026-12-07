@@ -379,6 +379,47 @@ def _localize_candidate_id_collisions(
     return rekeyed, remap, True
 
 
+def _recover_boundary_clean_representatives(scope, clean_ids, conflicted_members, member_to_frame):
+    """Retain only independently resolved, exclusively owned W4 representatives.
+
+    Scope incompleteness remains explicit. Neither local boundary cleanliness
+    nor a candidate identity alone authorizes physical equivalence or a role.
+    """
+    from pb_w4_room_face_owner_map import w4_scope_owner_map, STATUS_OWNER_MAP
+    equivalence = scope.equivalence
+    if equivalence is None or equivalence.scope_viewport_id != scope.decision_scope_id:
+        return ()
+    owners = w4_scope_owner_map(scope)
+    if owners.status != STATUS_OWNER_MAP:
+        return ()
+    records = {r.wall_candidate_id: r for r in scope.records}
+    if len(records) != len(scope.records):
+        return ()
+    blocked = set(equivalence.abstained_wall_ids) | set(equivalence.ambiguous_wall_ids)
+    blocked |= set(conflicted_members) | set(member_to_frame)
+    groups = tuple(frozenset(g) for g in equivalence.equivalence_groups)
+    recovered = []
+    for representative in equivalence.representative_wall_ids:
+        # Only singleton physical representatives are admitted here. Shared
+        # primitives or multi-member equivalence require the full scope proof.
+        if (representative not in clean_ids or representative in blocked
+                or any(representative in g and len(g) != 1 for g in groups)
+                or equivalence.blockers_for(representative)):
+            continue
+        record = records.get(representative)
+        if record is None:
+            continue
+        identity = record.physical_identity
+        if (not identity.usable or identity.wall_candidate_id != representative
+                or identity.viewport_id != scope.decision_scope_id
+                or not identity.source_primitive_ids
+                or any(owners.wall_owner_of.get(p) != (representative,)
+                       for p in identity.source_primitive_ids)):
+            continue
+        recovered.append(representative)
+    return tuple(sorted(set(recovered)))
+
+
 def compose_live_canonical_walls(
     *,
     source_visibility_producer: SourceVisibilityProducer,
@@ -469,12 +510,26 @@ def compose_live_canonical_walls(
                 reasons.extend(scope.reason_codes)
                 reasons.append(LIVE_CANONICAL_WALL_BOUNDARY_CLEAN_PARTIAL)
 
-                # Every candidate from an incomplete scope remains unresolved
-                # as a physical wall identity even when its own boundary is
-                # clean. Tainted candidates stay withheld entirely.
+                # Boundary cleanliness alone never resolves an identity.
+                # Retain independently proven singleton representatives;
+                # tainted and competing candidates remain unresolved.
                 unresolved.update(records_by_id)
+                recovered = set(_recover_boundary_clean_representatives(
+                    scope, set(clean_ids), conflicted_members, member_to_frame))
                 for member_id in clean_ids:
                     record = records_by_id[member_id]
+                    if member_id in recovered:
+                        walls.append(_make_wall(
+                            canonical_wall_id=member_id, records=(record,),
+                            scope=scope, frame_id=None,
+                            opening_ids_by_frame=opening_ids_by_frame,
+                            frame_record_ids=frame_record_ids,
+                            physical_identity_resolved=True,
+                            identity_status="physical_resolved_by_boundary_clean_equivalence",
+                        ))
+                        mapping[member_id] = member_id
+                        unresolved.discard(member_id)
+                        continue
                     identity = record.physical_identity
                     canonical_id = (
                         _clean(identity.candidate_identity_id)

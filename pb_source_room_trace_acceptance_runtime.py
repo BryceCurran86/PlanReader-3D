@@ -466,15 +466,28 @@ def authenticate_marked_section_boundaries(drawings, ownership, parent_ring, *, 
     parent = Polygon(parent_ring, holes=interior_holes)
     if not parent.is_valid or parent.area <= 0 or family not in ("floor", "ceiling"):
         return ()
-    labels = {row["section_id"]: box(*row["label_bounds_pdf_pts"])
-              for row in ownership["sections"]}
+    labels = {}
+    for row in ownership["sections"]:
+        key = row["section_id"]
+        bounds = row["label_bounds_pdf_pts"]
+        if (type(key) is not str or not key or key.strip() != key
+                or key in labels or len(bounds) != 4
+                or not all(type(v) in (int, float) and math.isfinite(v) for v in bounds)
+                or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]):
+            return ()
+        glyph = box(*bounds)
+        if not parent.contains(glyph) or parent.boundary.intersects(glyph):
+            return ()
+        labels[key] = glyph
     candidates = {key: [] for key in labels}
     for index, drawing in enumerate(drawings):
         layer = "".join(c for c in str(drawing.get("layer") or "").lower() if c.isalnum())
         if not (family in layer and "finish" in layer and
                 ("boundary" in layer or "zone" in layer)):
             continue
-        if any(x in layer for x in ("furniture", "annotation", "dimension", "grid")):
+        from pb_layered_wall_doorway_room_ring_shadow import _explicit_equipment_layer
+        if _explicit_equipment_layer(drawing) or any(x in layer for x in (
+                "equipment", "fixture", "furniture", "furnishing", "annotation", "dimension", "grid")):
             continue
         if ("s" not in str(drawing.get("type", "")) or
                 not isinstance(drawing.get("stroke_opacity"), (int, float)) or
@@ -500,6 +513,9 @@ def authenticate_marked_section_boundaries(drawings, ownership, parent_ring, *, 
                 if not points:
                     points.append(a)
                 points.append(b)
+        # PDF closepath is an explicit native closing edge, not a guessed gap.
+        if len(points) >= 3 and points[0] != points[-1] and drawing.get("closePath") is True:
+            points.append(points[0])
         if len(points) < 4 or points[0] != points[-1] or not all(
                 math.isfinite(v) for pt in points for v in pt):
             continue
@@ -546,6 +562,10 @@ def recover_unlayered_section_boundaries(drawings, ownership, parent_ring, *,
         return ()
     labels = {row["section_id"]: box(*row["label_bounds_pdf_pts"])
               for row in ownership["sections"]}
+    if len(labels) != len(ownership["sections"]) or any(
+            not glyph.is_valid or glyph.area <= 0 or not parent.contains(glyph)
+            for glyph in labels.values()):
+        return ()
     marks = [(tuple(w[:4]), tuple(w[5:8])) for w in native_words
              if len(w) >= 8 and str(w[4]).strip().upper() == str(finish_code).upper()]
     if not marks:
@@ -564,7 +584,15 @@ def recover_unlayered_section_boundaries(drawings, ownership, parent_ring, *,
                 and color and all(math.isfinite(c) and 0 <= c <= 1 for c in color)
                 and "".join(str(d.get("dashes") or "").split()) in ("", "[]0")):
             continue
-        for j, item in enumerate(d.get("items") or ()):
+        items = tuple(d.get("items") or ())
+        # Preserve a PDF's explicit closepath only for a single continuous
+        # line subpath. Never connect disjoint subpaths or an open stroke.
+        if (d.get("closePath") is True and len(items) >= 2
+                and all(item[0] == "l" for item in items)
+                and all(tuple(a[2]) == tuple(b[1]) for a,b in zip(items,items[1:]))
+                and tuple(items[-1][2]) != tuple(items[0][1])):
+            items += (("l", items[-1][2], items[0][1]),)
+        for j, item in enumerate(items):
             if item[0] == "l":
                 pairs = [(tuple(item[1]),tuple(item[2]))]
             elif item[0] == "re":
@@ -616,8 +644,48 @@ def recover_unlayered_section_boundaries(drawings, ownership, parent_ring, *,
     return tuple(section for _,section in chosen)
 
 
+def recover_material_owned_section_candidates(drawings, ownership, parent_ring, *,
+                                               family, native_words, finish_code,
+                                               interior_holes=()):
+    """Review closed native finish regions by their material glyph, not room text.
+
+    The canonical parent remains the physical owner. A candidate cannot confer
+    wall, metric or commercial authority. All marks retain their native word
+    addresses and repeated marks remain distinct.
+    """
+    from shapely.geometry import Polygon, box
+    from pb_migration_contracts import stable_contract_id
+    parent = Polygon(parent_ring, holes=interior_holes)
+    if not parent.is_valid or parent.area <= 0 or not finish_code:
+        return ()
+    code = str(finish_code).strip().upper()
+    rows = []
+    seen = set()
+    for w in native_words:
+        if len(w) < 8 or str(w[4]).strip().upper() != code:
+            continue
+        glyph = box(*w[:4])
+        if glyph.area <= 0 or not parent.contains(glyph):
+            continue
+        address = tuple(w[5:8])
+        if address in seen:
+            return ()
+        seen.add(address)
+        rows.append({"section_id": stable_contract_id("native_material_section", {
+            "parent": ownership["physical_room_id"], "family": family,
+            "word": address, "bounds": tuple(w[:4]), "code": code}),
+            "label": code, "label_bounds_pdf_pts": tuple(w[:4])})
+    if not rows:
+        return ()
+    material_ownership = {"physical_room_id": ownership["physical_room_id"],
+                          "sections": tuple(rows)}
+    return recover_unlayered_section_boundaries(
+        drawings, material_ownership, parent_ring, family=family,
+        native_words=native_words, finish_code=code, interior_holes=interior_holes)
+
+
 def recover_bounded_section_parent(drawings, native_words, *, label, labels,
-                                   source_sha256, page_index, builder=None):
+                                   source_sha256, page_index, builder=None, source_opening_words=()):
     """Retry a label-owned enclosure in bounded original native drawing scopes.
 
     Preserve native path indices; no viewport edge is added to source ink.
@@ -663,14 +731,23 @@ def recover_bounded_section_parent(drawings, native_words, *, label, labels,
         result = builder(scope,source_sha256=source_sha256,page_index=page_index,
             dark_painted_wall_source=True,door_jamb_returns=True,
             jamb_caps_must_be_wall_ends=True,wall_mounted_symbol_exclusion=True,
-            sliding_leaf_frame_closure=True,aperture_complete_closures=True)
+            sliding_leaf_frame_closure=True,aperture_complete_closures=True,
+            wall_end_stroke_closures=True,
+            source_opening_words=tuple(note for note in source_opening_words
+                if viewport.covers(box(*note.bbox_pdf_pts))))
         audit = audit_open_plan_room_rings(scope,source_sha256=source_sha256,
             page_index=page_index,open_section_labels=labels,
             native_words=native_words,ring_result=result)
-        for owner in audit.source_section_ownership:
+        connected = [owner for owner in audit.connected_physical_rooms
+                     if label in owner["section_labels"]]
+        for owner in connected or audit.source_section_ownership:
             if not any(row["label"]==label for row in owner["sections"]):
                 continue
-            ring = next(r for r in result.rings if r.record_id==owner["physical_room_id"])
+            parent_id = owner.get("source_ring_id", owner.get("physical_room_id"))
+            parents = [r for r in result.rings if r.record_id == parent_id]
+            if len(parents) != 1:
+                continue
+            ring = parents[0]
             poly = Polygon(ring.polygon_pdf_pts, holes=getattr(ring, 'interior_hole_rings_pdf_pts', ()))
             if not viewport.contains(poly) or poly.distance(viewport.boundary)<=0.75:
                 continue
@@ -737,8 +814,217 @@ def selected_view_opening_words(page, words, label, *, source_sha256, page_index
     return tuple(note for note in notes if _inside(owners[0], note.bbox_pdf_pts))
 
 
+def _directed_wall_end_thresholds(ring, parent):
+    """Extend a source-owned wall cap to the first opposing finished wall face.
+
+    Unlike a collinear gap, a passage at the end of a partition has a
+    perpendicular host on the far side. Require a short cap, two long
+    parallel wall faces and native ownership at both endpoints. The
+    threshold is virtual and does not contribute physical wall area.
+    """
+    from shapely.geometry import LineString, Point
+    coords = tuple(ring.polygon_pdf_pts)
+    owners = getattr(ring, "edge_owner_ids", ())
+    if len(coords) != len(owners):
+        return
+    n=len(coords)
+    def native(i):
+        return tuple(o for o in owners[i%n] if o.startswith(("layered_wall_strip:", "layered_wall_fill:")))
+    for i,(a,b) in enumerate(zip(coords,coords[1:]+coords[:1])):
+        dx,dy=b[0]-a[0],b[1]-a[1]
+        width=(dx*dx+dy*dy)**.5
+        if not .5 <= width <= 18 or min(abs(dx),abs(dy))>.18 or not native(i):
+            continue
+        before,after=coords[(i-1)%n],coords[(i+2)%n]
+        v=(a[0]-before[0],a[1]-before[1]); w=(after[0]-b[0],after[1]-b[1])
+        if not native(i-1) or not native(i+1):
+            continue
+        if min((v[0]**2+v[1]**2)**.5,(w[0]**2+w[1]**2)**.5)<max(8,2*width):
+            continue
+        if abs(v[0]*dx+v[1]*dy)> .18*width or abs(w[0]*dx+w[1]*dy)>.18*width or v[0]*w[0]+v[1]*w[1]>=0:
+            continue
+        mid=((a[0]+b[0])/2,(a[1]+b[1])/2)
+        ux,uy=v[0]/((v[0]**2+v[1]**2)**.5),v[1]/((v[0]**2+v[1]**2)**.5)
+        if not parent.contains(Point(mid[0]+ux*.25,mid[1]+uy*.25)):
+            continue
+        ray=LineString([mid,(mid[0]+ux*140,mid[1]+uy*140)])
+        hits=[]
+        for j,(c,d) in enumerate(zip(coords,coords[1:]+coords[:1])):
+            if j in (i,(i-1)%n,(i+1)%n) or not native(j):
+                continue
+            # Opposing face must be parallel to the cap, not a corner or furniture stub.
+            ex,ey=d[0]-c[0],d[1]-c[1]
+            if abs(ex*ux+ey*uy)>.18 or (ex*ex+ey*ey)**.5<max(8,2*width):
+                continue
+            hit=ray.intersection(LineString([c,d]))
+            if hit.geom_type!="Point" or hit.is_empty:
+                continue
+            distance=Point(mid).distance(hit)
+            if max(4,2*width)<=distance<=140 and min(hit.distance(Point(c)),hit.distance(Point(d)))>.18:
+                hits.append((distance,j,hit))
+        if not hits:
+            continue
+        distance,j,hit=min(hits,key=lambda x:x[0])
+        chord=LineString([mid,(hit.x,hit.y)])
+        if not parent.buffer(.001).covers(chord):
+            continue
+        # Interior of the opening must be free on both sides of the chord.
+        if not parent.covers(chord.interpolate(.5,normalized=True).buffer(min(width/4,.5))):
+            continue
+        yield chord, {"kind":"native_wall_end_to_opposing_face", "endpoints_pdf_pts":tuple(chord.coords),
+            "cap_owner_ids":native(i),"opposing_face_owner_ids":native(j),"topology_only":True}
+
+
+def recover_directed_opening_boundary(ring_result, words, *, required_labels, excluded_labels):
+    """Find a unique native wall interruption separating explicitly directed groups.
+
+    This is a virtual measurement threshold, not a new physical wall. The
+    entire gap must lie inside the source room, both native wall ends must
+    touch its boundary, and the cut must yield exactly two valid components.
+    No arbitrary line between label centres is allowed.
+    """
+    from shapely.geometry import Polygon, box, LineString
+    required = tuple(dict.fromkeys(required_labels))
+    excluded = tuple(dict.fromkeys(excluded_labels))
+    if not required or not excluded or set(required)&set(excluded):
+        return None
+    glyphs = {label: _label_line_box(words, label) for label in (*required,*excluded)}
+    if any(glyphs[label] is None for label in required):
+        return None
+    glyphs = {label:box(*bounds) for label,bounds in glyphs.items() if bounds is not None}
+    if not any(label in glyphs for label in excluded):
+        return None
+    if getattr(ring_result,"unresolved_gap_witness_count",len(ring_result.unresolved_gap_witnesses)) > len(ring_result.unresolved_gap_witnesses):
+        return None  # a sampled inventory cannot establish uniqueness
+    candidates = []
+    for ring in ring_result.rings:
+        parent = Polygon(ring.polygon_pdf_pts, holes=getattr(ring,'interior_hole_rings_pdf_pts',()))
+        if not parent.is_valid or not all(parent.contains(glyphs[label]) for label in required):
+            continue
+        outside = [glyphs[label] for label in excluded if label in glyphs and parent.contains(glyphs[label])]
+        if not outside:
+            continue
+        from shapely.ops import split
+        for chord, witness in _directed_wall_end_thresholds(ring, parent):
+            pieces=split(parent,chord)
+            if len(pieces.geoms)!=2:
+                continue
+            for selected,other in (tuple(pieces.geoms),tuple(reversed(pieces.geoms))):
+                if selected.is_valid and other.is_valid and all(selected.contains(glyphs[label]) for label in required) and all(other.contains(glyph) for glyph in outside):
+                    candidates.append((selected,ring,witness))
+        for gap in ring_result.unresolved_gap_witnesses:
+            if not gap.get('source_path_side_partition_proven'):
+                continue
+            left = tuple(gap.get('left_wall_native_path_indices',()))
+            right = tuple(gap.get('right_wall_native_path_indices',()))
+            if not left or not right or set(left)&set(right):
+                continue
+            a,b = gap['band_pdf_pts']; lo,hi = gap['gap_interval_pdf_pts']
+            if not (0 < b-a and 0 < hi-lo <= 140):
+                continue
+            horizontal=gap['horizontal']
+            cut=box(lo,a,hi,b) if horizontal else box(a,lo,b,hi)
+            ends=(LineString(((lo,a),(lo,b))),LineString(((hi,a),(hi,b)))) if horizontal else (LineString(((a,lo),(b,lo))),LineString(((a,hi),(b,hi))))
+            if any(parent.boundary.distance(end) > .18 for end in ends):
+                continue
+            if not parent.buffer(.02).covers(cut):
+                continue
+            parts=parent.difference(cut)
+            if parts.geom_type!='MultiPolygon' or len(parts.geoms)!=2:
+                continue
+            for selected,other in (tuple(parts.geoms),tuple(reversed(parts.geoms))):
+                if not selected.is_valid or not other.is_valid:
+                    continue
+                if not all(selected.contains(glyphs[label]) for label in required):
+                    continue
+                if not all(other.contains(glyph) for glyph in outside):
+                    continue
+                candidates.append((selected,ring,gap))
+    if not candidates or any(not candidates[0][0].equals(c[0]) for c in candidates[1:]):
+        return None
+    poly,ring,gap=candidates[0]
+    return dict(parent_polygon_pdf_pts=tuple(poly.exterior.coords)[:-1],
+        interior_holes_pdf_pts=tuple(tuple(h.coords)[:-1] for h in poly.interiors),
+        source_ring_id=ring.record_id, measurement_threshold=gap,
+        section_labels=required, quantity_owner_count=1, invented_wall=False,
+        commercial_publishable=False, measurement_authorized=False)
+
+
+def register_directed_perimeter_to_finish(plan_review, target_drawings, target_words, *,
+                                          required_labels, excluded_labels, finish_code):
+    """Register an architectural polygon using independent target wall strokes.
+
+    The virtual opening chord is excluded from wall matching. Every substantial
+    physical face must be supported on the finish sheet, and a unique placement
+    must preserve the directed labels. A finish tag is evidence of material
+    presence only; it does not independently authenticate the whole region.
+    """
+    from shapely.geometry import Polygon, box, LineString
+    from shapely.affinity import translate
+    from pb_source_cross_view_floor_correspondence_shadow import (
+        build_lines, _extract_segments_from_drawings, rank_registrations,
+        registration_uniqueness, null_support, LineIndex, axis_support)
+    if plan_review.get("status")!="CANDIDATE" or not finish_code:
+        return None
+    coords=tuple(tuple(p) for p in plan_review.get("parent_polygon_pdf_pts",()))
+    if len(coords)<3:
+        return None
+    parent=Polygon(coords,holes=plan_review.get("interior_holes_pdf_pts",()))
+    threshold=plan_review.get("measurement_threshold",{})
+    if not parent.is_valid or threshold.get("kind")!="native_wall_end_to_opposing_face":
+        return None
+    chord=LineString(threshold["endpoints_pdf_pts"])
+    edges=[]
+    for a,b in zip(coords,coords[1:]+coords[:1]):
+        line=LineString([a,b])
+        if line.length<3 or chord.buffer(.02).covers(line):
+            continue
+        edges.append({"x1":a[0],"y1":a[1],"x2":b[0],"y2":b[1]})
+    src=build_lines(edges)
+    # Only achromatic native structural strokes participate. Tile grids and
+    # annotation strokes can still compete, so require independent face coverage.
+    def dark(row):
+        return any(c is not None and len(c)==3 and max(c)<.35 for c in (row.get("color"),row.get("fill")))
+    dst=build_lines(_extract_segments_from_drawings([r for r in target_drawings if dark(r)]),min_len=8)
+    if not all(src[o] and dst[o] for o in "HV"):
+        return None
+    ranked=rank_registrations(src,dst,topn=12,tol=.18)
+    verdict=registration_uniqueness(ranked,null_support(src,dst,trials=24))
+    top=verdict.get("top")
+    if not verdict["is_unique"] or top["orientation"]!="identity" or top["scale"]!=1:
+        return None
+    dx,dy=top["dx"],top["dy"]
+    index=LineIndex(dst)
+    for edge in edges:
+        single=build_lines([edge]); total=sum(hi-lo for o in "HV" for ivs in single[o].values() for lo,hi in ivs)
+        if total and sum(axis_support(single,index,o,dx,dy,tol=.18) for o in "HV")/total<.95:
+            return None
+    moved=translate(parent,xoff=dx,yoff=dy)
+    present=[]
+    for label in required_labels:
+        bounds=_label_line_box(target_words,label)
+        if bounds is not None:
+            if not moved.contains(box(*bounds)):
+                return None
+            present.append(label)
+    if len(present)<2:
+        return None
+    if any(moved.intersects(box(*b)) for label in excluded_labels if (b:=_label_line_box(target_words,label)) is not None):
+        return None
+    marks=tuple(tuple(w[:4]) for w in target_words if len(w)>=5 and str(w[4]).strip().upper()==finish_code.upper() and moved.contains(box(*w[:4])))
+    if not marks:
+        return None
+    return {"parent_polygon_pdf_pts":tuple(moved.exterior.coords)[:-1],
+            "interior_holes_pdf_pts":tuple(tuple(h.coords)[:-1] for h in moved.interiors),
+            "registration_translation_pdf_pts":(dx,dy),"registration":verdict,
+            "section_labels":tuple(required_labels),"independently_present_labels":tuple(present),
+            "finish_code":finish_code,"finish_mark_boxes_pdf_pts":marks,
+            "commercial_publishable":False,"measurement_authorized":False}
+
+
 def review_original_section_quantity(document, *, source_sha256, page_id, room_label,
-                                     family, ring_result=None, finish_code=None):
+                                     family, ring_result=None, finish_code=None,
+                                     required_labels=(), excluded_labels=(), architectural_page_id=None):
     """Source-reachable review bridge for a named section, never a FIRM issuer.
 
     An open physical enclosure and a section are different entities. A missing
@@ -762,6 +1048,7 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             result["reason"] = "section_label_missing_or_ambiguous"
             return result
         drawings = page.get_drawings() or ()
+        opening_words = ()
         if ring_result is None:
             # Open-passage evidence: only this section's own floor-plan viewport's printed opening notes.
             opening_words = selected_view_opening_words(
@@ -769,11 +1056,19 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             ring_result = build_layered_wall_doorway_room_rings(
                 drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
                 source_opening_words=opening_words)
-            if not ring_result.rings:
+            # Retry when unrelated rings exist but none owns the requested label.
+            initial = audit_open_plan_room_rings(drawings, source_sha256=source_sha256,
+                page_index=int(page_id)-1, native_words=words, open_section_labels=labels,
+                ring_result=ring_result)
+            if (required_labels and excluded_labels) or not any(any(row["label"] == label for row in owner["sections"])
+                       for owner in (*initial.connected_physical_rooms, *initial.source_section_ownership)):
                 ring_result = build_layered_wall_doorway_room_rings(
                     drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
                     dark_painted_wall_source=True, door_jamb_returns=True,
                     jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True,
+                    sliding_leaf_frame_closure=True, aperture_complete_closures=True,
+                    wall_end_stroke_closures=True,
+                    complete_gap_inventory=bool(required_labels and excluded_labels),
                     source_opening_words=opening_words)
         audit = audit_open_plan_room_rings(
             drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
@@ -788,10 +1083,32 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             if label in owner["section_labels"])
         matches = connected or [owner for owner in audit.source_section_ownership
                    if any(row["label"] == label for row in owner["sections"])]
+        if required_labels and excluded_labels:
+            directed = recover_directed_opening_boundary(ring_result, words,
+                required_labels=required_labels, excluded_labels=excluded_labels)
+            if directed:
+                result.update(directed, status="CANDIDATE", reason="directed_native_opening_threshold",
+                              quantity_scope="shared_physical_room")
+                return result
+            # A failed directed split must never fall back to an oversized
+            # undirected room. Keep source diagnostics but withhold geometry.
+            if architectural_page_id is not None and str(architectural_page_id)!=str(page_id) and finish_code:
+                plan=review_original_section_quantity(document,source_sha256=source_sha256,
+                    page_id=architectural_page_id,room_label=room_label,family="floor",
+                    required_labels=required_labels,excluded_labels=excluded_labels)
+                registered=register_directed_perimeter_to_finish(plan,drawings,words,
+                    required_labels=required_labels,excluded_labels=excluded_labels,finish_code=finish_code)
+                if registered:
+                    result.update(registered,status="CANDIDATE",reason="registered_directed_perimeter_finish_presence",
+                                  quantity_scope="shared_physical_room")
+                    return result
+            result["reason"] = "directed_native_opening_threshold_unresolved"
+            return result
         if len(matches) != 1:
             recovered = recover_bounded_section_parent(
                 drawings, words, label=label, labels=labels,
-                source_sha256=source_sha256, page_index=int(page_id)-1)
+                source_sha256=source_sha256, page_index=int(page_id)-1,
+                source_opening_words=opening_words)
             if recovered:
                 ring_result, owner = recovered
                 matches = [owner]
@@ -800,8 +1117,12 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             result["ring_reason"] = audit.reason
             return result
         result["source_section_ownership"] = matches[0]
-        parent = next(r for r in ring_result.rings
-                      if r.record_id == matches[0]["physical_room_id"])
+        parent_id = matches[0].get("source_ring_id", matches[0]["physical_room_id"])
+        parents = [r for r in ring_result.rings if r.record_id == parent_id]
+        if len(parents) != 1:
+            result["reason"] = "section_parent_ring_unresolved_or_ambiguous"
+            return result
+        parent = parents[0]
         # Hole-aware physical grouping does not yet authorize hole-blind
         # section extraction. Preserve all native exclusions for review.
         holes = getattr(parent, "interior_hole_rings_pdf_pts", ())
@@ -817,6 +1138,16 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             sections = recover_unlayered_section_boundaries(
                 drawings, matches[0], parent.polygon_pdf_pts, family=family,
                 native_words=words, finish_code=finish_code, interior_holes=holes)
+        if finish_code:
+            material_sections = recover_material_owned_section_candidates(
+                drawings, matches[0], parent.polygon_pdf_pts, family=family,
+                native_words=words, finish_code=finish_code, interior_holes=holes)
+            result["material_owned_boundary_candidates"] = tuple({
+                "section_id": section.source_section_id,
+                "polygon_pdf_pts": section.source_pdf_ring,
+                "boundary_receipt_ids": section.source_section_boundary_ids,
+                "commercial_publishable": False,
+            } for section in material_sections)
         result["section_boundaries"] = tuple({
             "section_id": section.source_section_id,
             "polygon_pdf_pts": section.source_pdf_ring,

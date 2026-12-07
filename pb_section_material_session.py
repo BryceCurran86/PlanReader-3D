@@ -10,9 +10,20 @@ class SectionMaterialSession:
     def __init__(self):
         self._source = self._revision = self._snapshot = self._producer = None
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        self.clear()
+
     def producer_for(self, source, revision, snapshot):
-        published = source.published_snapshot_for_revision(revision)
+        try:
+            published = source.published_snapshot_for_revision(revision)
+        except BaseException:
+            self.clear()
+            raise
         if published is None or published.snapshot.snapshot_id != snapshot:
+            self.clear()
             raise ValueError("original section material snapshot mismatch")
         if (self._source is source and self._revision == revision
                 and self._snapshot == snapshot and self._producer is not None):

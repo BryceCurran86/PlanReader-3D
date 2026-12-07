@@ -2689,6 +2689,7 @@ def _layered_passes(
         swing_rows, all_ink=stroke_pair_wall_faces,
     )
     native_swing_by_gap = {}
+    native_swing_duplicate_gaps = set()
     if source_native_internal_swing_closure and source_words:
         from pb_source_internal_swing_room_barrier import (
             detect_source_internal_swing_room_barriers,
@@ -2710,16 +2711,19 @@ def _layered_passes(
                 and min(gap.band[1], band[1]) - max(gap.band[0], band[0])
                     >= .6 * (band[1] - band[0])
             ]
-            if len(exact) > 1:
+            # Source-owned host and arc identities establish the threshold;
+            # overlapping reconstructed bands are not independent door owners.
+            # Use the authenticated geometry, suppressing equivalent inferred gaps.
+            if any(i in native_cs_by_gap or i in native_cs_duplicate_gaps for i in exact):
                 continue
-            if exact:
-                selected = exact[0]
-            else:
-                selected = len(gaps)
-                gaps.append(_Gap(
-                    horizontal, band, lo, hi,
-                    (receipt.first_host_path_id,), (receipt.second_host_path_id,), True,
-                ))
+            if any(i in native_swing_by_gap for i in exact):
+                continue
+            native_swing_duplicate_gaps.update(exact)
+            selected = len(gaps)
+            gaps.append(_Gap(
+                horizontal, band, lo, hi,
+                (receipt.first_host_path_id,), (receipt.second_host_path_id,), True,
+            ))
             native_swing_by_gap[selected] = receipt
     conflicted_swing_gaps: set[int] = set()
     swing_by_gap, unplaced, ambiguous = _place_swings(
@@ -2763,7 +2767,9 @@ def _layered_passes(
             and all(cs_leaf_uses[index] == 1 for index in evidence[0])
         }
     for gap_index, gap in enumerate(gaps):
-        if gap_index in conflicted_swing_gaps:
+        if gap_index in native_swing_duplicate_gaps:
+            continue
+        if gap_index in conflicted_swing_gaps and gap_index not in native_swing_by_gap:
             # A competing host is evidence against closure, not an absent swing.
             # Do not let an alternative local detector silently resolve the tie.
             unresolved.append(gap)
