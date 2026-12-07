@@ -65,3 +65,13 @@ def test_dimension_endpoint_rejects_untyped_annotation():
     lines={'extension':(0,0,0,20),'annotation':(-10,22,10,22)}
     assert not reaches((0,0),(0,1),(1,0),lines,(),feature_ids=set())
     assert reaches((0,0),(0,1),(1,0),lines,(),feature_ids={'annotation'})
+
+
+def test_slider_geometry_needs_two_offset_leaves_and_returns():
+    from pb_local_aperture_frame_authority import LocalApertureFrame, local_slider_geometry
+    f=LocalApertureFrame('f','a',(),(0.,0.),(1.,0.),30.,(('left',(0,0,-2,2,0)),('right',(0,0,-2,2,30))),())
+    def line(a,b): return dict(type='s',color=(0,0,0),items=[('l',a,b)])
+    rows=[line((0,-1),(17,-1)),line((13,1),(30,1)),line((17,-1),(17,0)),line((13,0),(13,1))]
+    assert local_slider_geometry(f,rows)==(0,1,2,3)
+    assert local_slider_geometry(f,rows[:2]) is None
+    assert local_slider_geometry(f,[rows[0],line((13,-1),(30,-1)),*rows[2:]]) is None

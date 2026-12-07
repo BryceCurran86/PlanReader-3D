@@ -259,3 +259,48 @@ def local_slider_words(frame, words):
     # Prefer a complete count+descriptor over its contained descriptor.
     maximal=[c for c in candidates if not any(set(c.observation_ids)<set(d.observation_ids) for d in candidates)]
     return maximal[0] if len(maximal)==1 else None
+
+
+def local_slider_geometry(frame, drawings):
+    """Require two overlapping, offset leaves with source-owned end returns.
+
+    A single wall face, glazing line or room label cannot prove a slider.
+    Return original path identities only; the caller retains metric authority.
+    """
+    if type(frame) is not LocalApertureFrame or not frame.flanks:
+        return None
+    a, u, w = frame.origin_pt, frame.axis, frame.width_pt
+    n = (-u[1], u[0])
+    def project(p):
+        dx, dy = float(p[0])-a[0], float(p[1])-a[1]
+        return dx*u[0]+dy*u[1], dx*n[0]+dy*n[1]
+    leaves, returns = [], []
+    flanks = dict(frame.flanks)
+    low = min(flanks[k][2] for k in ('left','right'))
+    high = max(flanks[k][3] for k in ('left','right'))
+    for i, row in enumerate(drawings):
+        if row.get('type') not in ('s','fs') or not row.get('color') or max(row['color']) > .25:
+            continue
+        for item in row.get('items', ()):
+            if item[0] != 'l': continue
+            (x,y),(xx,yy) = project(item[1]),project(item[2])
+            if min(x,xx)<-.5 or max(x,xx)>w+.5 or min(y,yy)<low-.5 or max(y,yy)>high+.5:
+                continue
+            if abs(y-yy)<=.15 and .35*w<=abs(x-xx)<=.75*w:
+                leaves.append((min(x,xx),max(x,xx),(y+yy)/2,i))
+            elif abs(x-xx)<=.15 and .25<=abs(y-yy)<=high-low+.5:
+                returns.append(((x+xx)/2,min(y,yy),max(y,yy),i))
+    candidates=set()
+    for l in leaves:
+        for r in leaves:
+            if l[3]==r[3] or l[0]>.08*w or r[1]<.92*w: continue
+            if not .25<=abs(l[2]-r[2])<=high-low: continue
+            if not .03*w<=l[1]-r[0]<=.30*w: continue
+            caps=[]
+            for leaf, end in ((l,l[1]),(r,r[0])):
+                matches={t[3] for t in returns if abs(t[0]-end)<=.25 and t[1]-.15<=leaf[2]<=t[2]+.15}
+                if len(matches)!=1: break
+                caps.extend(matches)
+            if len(caps)==2 and caps[0]!=caps[1]:
+                candidates.add(tuple(sorted({l[3],r[3],*caps})))
+    return next(iter(candidates)) if len(candidates)==1 else None

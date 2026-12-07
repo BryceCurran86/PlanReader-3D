@@ -985,16 +985,19 @@ def compose_live_physical_opening_voids(
                     if swing is not None and (figured_width is None or math.isclose(figured_width, swing[0], abs_tol=0.01)):
                         figured_width, local_width_id, _ = swing
                         opening_kind = "door"
-            if local_frame is not None and figured_width is None and opening_kind is None:
-                from pb_local_aperture_frame_authority import local_slider_words, local_title_ratio
+            if local_frame is not None and opening_kind is None:
+                from pb_local_aperture_frame_authority import local_slider_words, local_title_ratio, local_slider_geometry
                 selector = PhysicalScaleSelector(existence_record.document_id, existence_record.revision_id, existence_record.source_sha256, existence_record.snapshot_id, page_id, existence_record.viewport_id)
                 inputs = scale_producer._revision_inputs(selector)
                 if inputs is not None:
                     words = scale_producer._trusted_words(selector, inputs[0])
                     slider = local_slider_words(local_frame, words)
-                    if slider is not None:
+                    import fitz
+                    with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
+                        slider_paths = local_slider_geometry(local_frame, pdf[int(page_id)-1].get_drawings())
+                    if slider is not None or slider_paths is not None:
                         opening_kind = "door"
-                        if existence_record.viewport_id in (None, f"page:{page_id}"):
+                        if figured_width is None and existence_record.viewport_id in (None, f"page:{page_id}"):
                             title = local_title_ratio(words)
                             if selector.key not in local_scale_cache:
                                 local_scale_cache[selector.key] = scale_producer.local_dimension_scale(selector)
@@ -1005,7 +1008,7 @@ def compose_live_physical_opening_voids(
                             elif title is not None:
                                 from pb_page_scale_calibration_authority import POINTS_PER_METRE_AT_1_1
                                 local_axes = local_metric_axes(local_frame, mm_per_point=title[0]*1000/POINTS_PER_METRE_AT_1_1)
-                                local_scale_id = stable_contract_id("local_declared_scale_provisional", {"selector":selector.key,"ratio":title[0],"source_ids":title[1],"slider_ids":slider.observation_ids},digest_chars=32)
+                                local_scale_id = stable_contract_id("local_declared_scale_provisional", {"selector":selector.key,"ratio":title[0],"source_ids":title[1],"slider_ids":slider.observation_ids if slider is not None else slider_paths},digest_chars=32)
             if local_axes[0] is not None:
                 pass
             elif local_frame is not None and figured_width is not None:
