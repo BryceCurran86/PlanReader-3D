@@ -105,6 +105,8 @@ class LiveCanonicalRoomObject:
     # Recovery inventory only: never replaces the all-or-nothing canonical
     # boundary set or grants finished-face/metric/quantity authority.
     partial_boundary_wall_links: tuple[tuple[str, str], ...] = ()
+    section_labels: tuple[str, ...] = ()
+    section_label_evidence_ids: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         return {
@@ -122,6 +124,9 @@ class LiveCanonicalRoomObject:
             "canonical_bounding_wall_ids": list(self.canonical_bounding_wall_ids),
             **({"partial_boundary_wall_links": [list(link) for link in self.partial_boundary_wall_links]}
                if self.partial_boundary_wall_links else {}),
+            **({"section_labels": list(self.section_labels),
+                "section_label_evidence_ids": list(self.section_label_evidence_ids)}
+               if self.section_labels else {}),
             "wall_relationships_complete": self.wall_relationships_complete,
             "area_page_pts2": self.area_page_pts2,
             "source_room_face_record_id": self.source_room_face_record_id,
@@ -701,6 +706,7 @@ def _room_object_from_record(
     canonical_wall_ids_by_candidate: Optional[Mapping[str, str]],
     unresolved_wall_candidate_ids: Optional[Collection[str]],
     room_label_record: Optional[SourceRoomLabelRecord] = None,
+    section_label_records: tuple[SourceRoomLabelRecord, ...] = (),
 ) -> LiveCanonicalRoomObject:
     canonical_boundary_ids: tuple[str, ...] = ()
     wall_relationships_complete = False
@@ -743,6 +749,16 @@ def _room_object_from_record(
             ]
         )
         label_reason_codes = tuple(room_label_record.reason_codes)
+    from shapely.geometry import Polygon, box
+    shape = Polygon(record.polygon_pdf_pts)
+    sections = tuple(r for r in section_label_records
+                     if _verified_source_room_label_for_face(record, r) is not None
+                     and shape.is_valid and shape.contains(box(*r.source_bbox)))
+    if (len(sections) < 2 or len(sections) != len(section_label_records)
+            or len({r.label.casefold() for r in sections}) != len(sections)
+            or len({o for r in sections for o in r.observation_ids})
+            != sum(len(r.observation_ids) for r in sections)):
+        sections = ()
     return LiveCanonicalRoomObject(
         canonical_room_id=physical_room_id,
         physical_room_id=physical_room_id,
@@ -775,6 +791,8 @@ def _room_object_from_record(
         ),
         room_label_evidence_ids=label_evidence_ids,
         room_label_reason_codes=label_reason_codes,
+        section_labels=tuple(r.label for r in sections),
+        section_label_evidence_ids=tuple(r.record_id for r in sections),
     )
 
 
@@ -1193,6 +1211,7 @@ def compose_live_canonical_rooms(
                     canonical_wall_ids_by_candidate=canonical_wall_ids_by_candidate,
                     unresolved_wall_candidate_ids=unresolved_wall_candidate_ids,
                     room_label_record=label_records_by_face.get(str(record.face_id)),
+                    section_label_records=tuple(r for r in getattr(label_result, 'section_label_records', ()) if r.face_id == record.face_id),
                 )
                 for record in canonical_source_records
             )
@@ -1391,6 +1410,7 @@ def compose_live_canonical_rooms(
                             canonical_wall_ids_by_candidate=wall_ids_by_candidate,
                             unresolved_wall_candidate_ids=unresolved_ids,
                             room_label_record=label_records_by_face.get(str(record.face_id)),
+                            section_label_records=tuple(r for r in getattr(label_result, 'section_label_records', ()) if r.face_id == record.face_id),
                         )
                         for record in canonical_source_records
                     ]
