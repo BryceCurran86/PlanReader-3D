@@ -454,16 +454,20 @@ def classify_structural_wall_ink(
                 if min(d, math.pi - d) > ANGLE_TOL_RAD:
                     continue
                 off = abs((r[0] - q[0]) * -uy + (r[1] - q[1]) * ux)
-                if off > FACE_BUNDLE_MAX_SPACING_FRACTION * lq or off > MAX_FACE_GAP_PT:
+                lr = _length(r)
+                # Coincident strokes and short overlapping fragments do not
+                # establish two distinct faces of a wall body.
+                if not MIN_FACE_OFFSET_PT <= off <= min(MAX_FACE_GAP_PT, FACE_BUNDLE_MAX_SPACING_FRACTION * min(lq, lr)):
                     continue
                 t1 = (r[0] - q[0]) * ux + (r[1] - q[1]) * uy
                 t2 = (r[2] - q[0]) * ux + (r[3] - q[1]) * uy
                 overlap = min(lq, max(t1, t2)) - max(0.0, min(t1, t2))
-                if overlap >= 0.5 * min(lq, _length(r)):
+                if overlap >= 0.75 * max(lq, lr):
                     out.add(key)
                     break
         return out
     glyph_keys: set = set()
+    withdrawn_glyph_keys: set = set()
     run_groups: List[List[int]] = []
     if small:
         guf = _UnionFind(range(len(small)))
@@ -494,8 +498,34 @@ def classify_structural_wall_ink(
                 median = extents[len(extents) // 2]
                 oversized = {small[a][0] for a in members
                              if median > 0.0 and max(small[a][3] - small[a][1], small[a][4] - small[a][2]) > GLYPH_MAX_SIZE_RATIO * median}
-                members = [a for a in members if small[a][0] not in faces and small[a][0] not in oversized]
-            if len(members) >= GLYPH_MIN_RUN:
+                # End caps of an independently paired face bundle are not glyphs.
+                # Require both cap endpoints to meet distinct face endpoints.
+                face_ends = [(key, pts[m]) for key in faces for m in paths[key] if m in pts]
+                caps = set()
+                for a in members:
+                    key = small[a][0]
+                    if key in faces or len(paths[key]) != 1:
+                        continue
+                    m = paths[key][0]
+                    if m not in pts:
+                        continue
+                    q = pts[m]
+                    length = _length(q)
+                    if not MIN_FACE_OFFSET_PT <= length <= MAX_FACE_GAP_PT:
+                        continue
+                    hits = []
+                    for end in (q[:2], q[2:]):
+                        hits.append({k for k, r in face_ends
+                            if abs(math.cos(_angle(q) - _angle(r))) <= math.sin(ANGLE_TOL_RAD)
+                            and min(math.dist(end, r[:2]), math.dist(end, r[2:])) <= COLLINEAR_OFFSET_TOL_PT})
+                    if any(k != j for k in hits[0] for j in hits[1]):
+                        caps.add(key)
+                withdrawn_glyph_keys.update(faces | oversized | caps)
+                members = [a for a in members if small[a][0] not in faces and small[a][0] not in oversized and small[a][0] not in caps]
+            # The original baseline cluster establishes the glyph-run evidence.
+            # Withdrawing individual structural faces must not erase that evidence
+            # for its remaining lettering fragments, even if fewer than three remain.
+            if members and len(groups[guf.find(members[0])]) >= GLYPH_MIN_RUN:
                 run_groups.append(sorted(members))
                 for a in members:
                     glyph_keys.add(small[a][0])
@@ -948,7 +978,7 @@ def classify_structural_wall_ink(
         if i not in label:
             set_label(i, UNPROVEN, REASON_NO_PARTNER)
     # ---- judge the deferred glyph-sized runs now that the networks are known ------------------------------------------
-    if glyph_members:
+    if glyph_members or withdrawn_glyph_keys:
         cand_cells: Dict[Tuple[int, int], List[int]] = defaultdict(list)
         for r, run in enumerate(runs):
             if not any(label.get(m) == WALL_NETWORK_INK_CANDIDATE for m in run.members):
@@ -974,6 +1004,42 @@ def classify_structural_wall_ink(
                         if _segment_distance(p, runs[r].p) <= (width + runs[r].width) / 2 + CONTACT_SLACK_PT:
                             return True
             return False
+
+        # A geometric exception to a lettering run is provisional until its
+        # source strokes actually join a structural network. Isolated short
+        # parallel drafting strokes must not inherit wall protection.
+        # Assess connected bundles together: a cap or second face may reach
+        # the network through another face rather than directly.
+        # Include adjacent deferred fragments when establishing connectivity,
+        # but only reclassify provisional exemptions. Door-frame assemblies
+        # can connect to the wall through a short deferred jamb piece.
+        provisional = {m for key in withdrawn_glyph_keys for m in paths[key]
+                       if m in pts and label.get(m) in (UNPROVEN, WALL_NETWORK_INK_CANDIDATE)}
+        withdrawn = sorted(provisional | {m for m in deferred_glyph if m in pts and label.get(m) != NOT_WALL_INK})
+        bundle_uf = _UnionFind(withdrawn)
+        bundle_cells = defaultdict(list)
+        for m in withdrawn:
+            q = pts[m]
+            width = (_num(segs[m].get("width")) or 0.0) if m in strokes else 0.0
+            x0, x1 = sorted((q[0], q[2]))
+            y0, y1 = sorted((q[1], q[3]))
+            seen = set()
+            for gx in range(int(x0 // _CONTACT_CELL_PT) - 1, int(x1 // _CONTACT_CELL_PT) + 2):
+                for gy in range(int(y0 // _CONTACT_CELL_PT) - 1, int(y1 // _CONTACT_CELL_PT) + 2):
+                    cell = bundle_cells[(gx, gy)]
+                    for neighbor in cell:
+                        if neighbor in seen:
+                            continue
+                        seen.add(neighbor)
+                        other_width = (_num(segs[neighbor].get("width")) or 0.0) if neighbor in strokes else 0.0
+                        if _segment_distance(q, pts[neighbor]) <= (width + other_width) / 2 + CONTACT_SLACK_PT:
+                            bundle_uf.union(m, neighbor)
+                    cell.append(m)
+        supported = {bundle_uf.find(m) for m in withdrawn
+                     if label.get(m) == WALL_NETWORK_INK_CANDIDATE or touches_network(m)}
+        for m in sorted(provisional):
+            if bundle_uf.find(m) not in supported:
+                set_label(m, NOT_WALL_INK, REASON_OUTLINED_GLYPH_RUN)
 
         # Glyph-sized pieces that touch each other form one cluster (a door frame is several small touching pieces);
         # a cluster that reaches the wall network anywhere is attached as a whole.
@@ -1025,7 +1091,8 @@ def classify_structural_wall_ink(
                         continue
                     if _segment_distance(pts[a], pts[b]) <= max_contact:
                         guf.union(a, b)
-        attached_roots = {guf.find(m) for m in glyph_list if touches_network(m)}
+        attached_roots = {guf.find(m) for m in glyph_list
+                          if touches_network(m) or (m in bundle_uf.parent and bundle_uf.find(m) in supported)}
         for key, members in glyph_members.items():
             for m in members:
                 if m in pts and guf.find(m) in attached_roots:
