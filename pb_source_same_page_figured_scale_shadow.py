@@ -687,6 +687,66 @@ def recover_ticked_dimension_ink(drawings):
     return frozenset(owned)
 
 
+def recover_native_ticked_scale_witnesses(drawings, words, *, source_sha256,
+        page_number, viewport_id, viewport_bbox):
+    """Bind dimension text to consecutive opposing-tick stations, not wall ink.
+
+    Preserve exact native shaft, extension and diagonal path IDs. A figure must
+    be aligned with its shaft and own exactly one adjacent tick interval; no
+    expected scale or majority ratio is used to select a witness.
+    """
+    from collections import defaultdict
+    ends=defaultdict(list);rails={"x":defaultdict(list),"y":defaultdict(list)}
+    def key(p):return tuple(round(float(v),2) for v in p)
+    for i,d in enumerate(drawings):
+        items=d.get("items",())
+        if d.get("type")!="s" or d.get("color")!=(0.,0.,0.) or len(items)!=1 or items[0][0]!="l":continue
+        if not _inside_rect(tuple(d["rect"]),viewport_bbox):continue
+        a,b=map(key,items[0][1:3]);dx=b[0]-a[0];dy=b[1]-a[1]
+        for u,v in ((a,b),(b,a)):ends[u].append((i,v))
+        if abs(dy)<.02 and abs(dx)>.1:rails["x"][a[1]].append((min(a[0],b[0]),max(a[0],b[0]),i))
+        if abs(dx)<.02 and abs(dy)>.1:rails["y"][a[0]].append((min(a[1],b[1]),max(a[1],b[1]),i))
+    intervals=[]
+    for axis,by_station in rails.items():
+        along=0 if axis=="x" else 1;normal=1-along
+        stations=defaultdict(dict)
+        for p,neighbors in ends.items():
+            diagonal={};cross={}
+            for i,q in neighbors:
+                dx=q[along]-p[along];dy=q[normal]-p[normal]
+                if 1<=abs(dx)<=8 and 1<=abs(dy)<=8 and abs(abs(dx)-abs(dy))<=.6:diagonal[(dx>0,dy>0)]=i
+                if abs(dx)<.02 and 2<=abs(dy)<=30:cross[dy>0]=i
+            if len(cross)==2 and any((not a,not b) in diagonal for a,b in diagonal):
+                stations[p[normal]][p[along]]=set(cross.values())|set(diagonal.values())
+        for st,ticks in stations.items():
+            for lo,hi in zip(sorted(ticks),sorted(ticks)[1:]):
+                if hi-lo<1:continue
+                pieces=sorted((a,b,i) for a,b,i in by_station.get(st,()) if a<hi and b>lo and a>=lo-12 and b<=hi+12)
+                reach=lo;ids=set()
+                for a,b,i in pieces:
+                    if a>reach+.03:break
+                    if b>reach:reach=b;ids.add(i)
+                if reach>=hi-.03:intervals.append((axis,st,lo,hi,ids|ticks[lo]|ticks[hi]))
+    out=[]
+    for w in words:
+        if len(w)<5 or not re.fullmatch(r"[1-9][0-9]{2,4}",str(w[4])) or not _inside_rect(tuple(w[:4]),viewport_bbox):continue
+        width=w[2]-w[0];height=w[3]-w[1]
+        if abs(width-height)<.1:continue
+        axis="x" if width>height else "y";along=0 if axis=="x" else 1;normal=1-along
+        thickness=w[normal+2]-w[normal];mid=(w[along]+w[along+2])/2
+        matches=[(st,lo,hi,ids) for ax,st,lo,hi,ids in intervals if ax==axis
+                 and lo<=w[along] and w[along+2]<=hi and abs(mid-(lo+hi)/2)<=thickness*.5
+                 and w[normal]-thickness*.5<=st<=w[normal+2]+thickness*.5]
+        if len(matches)!=1:continue
+        st,lo,hi,ids=matches[0];bbox=(lo,min(st,w[1]),hi,max(st,w[3])) if axis=="x" else (min(st,w[0]),lo,max(st,w[2]),hi)
+        if not _inside_rect(bbox,viewport_bbox):continue
+        out.append(OrthogonalFiguredSpanWitness(f"native-tick:{axis}:{st}:{lo}:{hi}:{w[4]}",source_sha256,page_number,viewport_id,axis,int(w[4]),hi-lo,tuple(sorted(ids)),bbox))
+    # Competing text labels for the same interval cannot both authenticate it.
+    from collections import Counter
+    counts=Counter((w.axis,w.source_path_ids) for w in out)
+    return tuple(w for w in out if counts[(w.axis,w.source_path_ids)]==1)
+
+
 def resolve_registered_metric_review(candidate, drawings, words, *, source_sha256,
         page_number, page_rect, viewport_id, viewport_bbox):
     """Automatically bind a registered polygon to its own scoped scale receipt."""
@@ -696,7 +756,7 @@ def resolve_registered_metric_review(candidate, drawings, words, *, source_sha25
     if not ring:return {"status":"ABSTAIN","reason":"missing_finished_polygon"}
     shape=Polygon(ring)
     if not shape.is_valid or shape.is_empty:return {"status":"ABSTAIN","reason":"invalid_finished_polygon"}
-    witnesses=recover_native_crossed_scale_witnesses(drawings,words,source_sha256=source_sha256,page_number=page_number,viewport_id=viewport_id,viewport_bbox=viewport_bbox)
+    witnesses=recover_native_ticked_scale_witnesses(drawings,words,source_sha256=source_sha256,page_number=page_number,viewport_id=viewport_id,viewport_bbox=viewport_bbox)
     scale=corroborate_same_page_figured_scale_shadow(source_sha256=source_sha256,page_number=page_number,target_viewport_id=viewport_id,page_rect_pts=page_rect,target_viewport_bbox_pdf_pts=viewport_bbox,target_room_bbox_pdf_pts=shape.bounds,witnesses=witnesses)
     metric=measure_polygon_from_same_page_scale_shadow(scale_report=scale,polygon_pdf_pts=ring,source_sha256=source_sha256,page_number=page_number,viewport_id=viewport_id)
     return {"status":"METRIC_REVIEW_COMPUTED" if metric else "ABSTAIN","scale":asdict(scale),"gross_metric":metric,"commercial_publishable":False}

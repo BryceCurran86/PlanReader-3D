@@ -331,3 +331,24 @@ def test_ticked_dimension_chain_with_interior_tick_and_split_overrun():
     assert {0,1}<=recover_ticked_dimension_ink(drawings)
     assert 10 not in recover_ticked_dimension_ink(drawings)
     assert not recover_ticked_dimension_ink(drawings[:2]+drawings[-1:])
+
+
+def test_native_tick_metric_uses_true_stations_not_nearby_wall_crossings():
+    import fitz
+    from pb_source_same_page_figured_scale_shadow import recover_native_ticked_scale_witnesses
+    with fitz.open() as doc:
+        page=doc.new_page(width=400,height=400)
+        page.draw_line((95,100),(205,100),width=.5)
+        for x in (100,200):
+            for end in ((x-3,103),(x+3,97),(x,90),(x,110)):
+                page.draw_line((x,100),end,width=.5)
+        page.draw_line((102,80),(102,120),width=.5)
+        page.draw_line((198,80),(198,120),width=.5)
+        words=[(140,95,160,105,"1785"),(99,130,109,150,"900")]
+        kwargs=dict(source_sha256="a"*64,page_number=1,viewport_id="v",viewport_bbox=(0,0,400,400))
+        witnesses=recover_native_ticked_scale_witnesses(page.get_drawings(),words,**kwargs)
+        assert len(witnesses)==1
+        assert witnesses[0].span_pdf_pts==100
+        assert witnesses[0].figured_mm==1785
+        assert not set(witnesses[0].source_path_ids)&{9,10}
+        assert not recover_native_ticked_scale_witnesses(page.get_drawings()[:8],words,**kwargs)
