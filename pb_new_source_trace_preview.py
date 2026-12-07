@@ -153,6 +153,23 @@ def _draw_unsealed_source_ring_preview(canvas, outside_walk) -> bool:
     return True
 
 
+def _draw_unsealed_preflight_ring(canvas, attempt) -> bool:
+    """Expose a rejected commercial shell without granting footprint authority."""
+    if (attempt.status != "ABSTAINED"
+            or attempt.reason != "source_exterior_other_wall_ink_outside_candidate"
+            or attempt.measurement_authorized or attempt.physical_wall_authenticated):
+        return False
+    ring = attempt.diagnostic_unsealed_ring_pdf_pts
+    if not 5 <= len(ring) <= 20_000 or ring[0] != ring[-1]:
+        return False
+    if not all(math.isfinite(x) and math.isfinite(y) for x, y in ring):
+        return False
+    canvas.draw_polyline([fitz.Point(x, y) for x, y in ring],
+                         color=(0.92, 0.58, 0.08), dashes="[6 4] 0",
+                         width=2.2, stroke_opacity=0.88)
+    return True
+
+
 def source_native_trace_preview(
     pdf_path: str | Path,
     page_index: int,
@@ -633,7 +650,8 @@ def source_native_trace_preview(
                 )
         # Do NOT turn unresolved components into a blue/firm footprint.
         # Amber dashed tracing is the exact-source unsealed review receipt.
-        _draw_unsealed_source_ring_preview(canvas, outside_walk)
+        if not _draw_unsealed_source_ring_preview(canvas, outside_walk):
+            _draw_unsealed_preflight_ring(canvas, outer_wall)
         # Proposed 0.5pt joins are SMALL CYAN dots/segments only; never
         # applied to native geometry and never counted as physical walls.
         for ax,ay,bx,by,distance in (
