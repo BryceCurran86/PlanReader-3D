@@ -6400,6 +6400,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
         stage_names={
             "reading_original_page": "Loading original drawing",
             "classifying_page_ink": "Separating plan walls from annotations",
+            "highlighting_removed_source_ink": "Highlighting recognised non-wall markings in red",
+            "cleaned_source_ink_ready": "Removed recognised markings; surviving source ink",
             "tracing_outer_boundary": "Checking exterior boundary",
             "outer_boundary_evidence_ready": "Exterior evidence checked",
             "resolving_wall_and_room_topology": "Tracing walls and doorway gaps",

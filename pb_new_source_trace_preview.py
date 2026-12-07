@@ -170,6 +170,45 @@ def _draw_unsealed_preflight_ring(canvas, attempt) -> bool:
     return True
 
 
+def _source_scope_progress_canvas(document, page_index, frame, rows, *, excluded=()):
+    """Render exactly the surviving source-vector items, preserving native rotation.
+
+    Red boxes mark proven removed path extents in the preceding review frame;
+    they are not newly traced walls. Unrecognised ink remains visible.
+    """
+    output = fitz.open()
+    canvas = output.new_page(width=frame.native_width, height=frame.native_height)
+    canvas.set_rotation(frame.rotation)
+    for row in rows:
+        items = row.get("items") or ()
+        if not items:
+            continue
+        shape = canvas.new_shape()
+        try:
+            for item in items:
+                if item[0] == "l": shape.draw_line(*item[1:3])
+                elif item[0] == "re": shape.draw_rect(item[1])
+                elif item[0] == "qu": shape.draw_quad(item[1])
+                elif item[0] == "c": shape.draw_bezier(*item[1:5])
+                else: continue
+            if not shape.draw_cont:
+                continue
+            shape.finish(color=row.get("color"), fill=row.get("fill"),
+                         width=float(row.get("width") or .2),
+                         closePath=bool(row.get("closePath")),
+                         fill_opacity=float(row.get("fill_opacity") if row.get("fill_opacity") is not None else 1),
+                         stroke_opacity=float(row.get("stroke_opacity") if row.get("stroke_opacity") is not None else 1),
+                         dashes=row.get("dashes"), even_odd=bool(row.get("even_odd")))
+            shape.commit()
+        except (TypeError, ValueError, RuntimeError, AttributeError):
+            continue
+    for row in excluded:
+        bounds = row.get("rect")
+        if bounds is not None and not fitz.Rect(bounds).is_empty:
+            canvas.draw_rect(fitz.Rect(bounds), color=(.9,.15,.12), width=.7, stroke_opacity=.8)
+    return output, canvas
+
+
 def source_native_trace_preview(
     pdf_path: str | Path,
     page_index: int,
@@ -329,6 +368,26 @@ def source_native_trace_preview(
         legend_lines = page.get_text("text").splitlines()
         strict_wall_drawings, _ = blank_legend_fixture_paths(drawings, strict_wall_drawings, frame_words, legend_lines)
         wall_drawings, fixture_paths_blanked = blank_legend_fixture_paths(drawings, wall_drawings, frame_words, legend_lines)
+        if progress_callback is not None and source_modality.route != "tiled_raster_underlay":
+            # Actual path-index difference, not an invented fixture animation.
+            removed = tuple(row for row, kept in zip(drawings, wall_drawings)
+                            if row.get("items") and not kept.get("items"))
+            try:
+                # Bound rendering work on unusually complex drawings. No paths
+                # are dropped from the recognition engine by this display cap.
+                if len(drawings) <= 150_000:
+                    before, view = _source_scope_progress_canvas(document, page_index, frame, drawings, excluded=removed)
+                    try:
+                        _report("highlighting_removed_source_ink", .16, snapshot=view)
+                    finally:
+                        before.close()
+                    after, view = _source_scope_progress_canvas(document, page_index, frame, wall_drawings)
+                    try:
+                        _report("cleaned_source_ink_ready", .20, snapshot=view)
+                    finally:
+                        after.close()
+            except (RuntimeError, ValueError, TypeError, AttributeError):
+                pass  # display is never a prerequisite for source tracing
         _report("tracing_outer_boundary", .22)
         if source_modality.route == "tiled_raster_underlay":
             # First geometry is from raster SOURCE PIXELS. Do not silently
