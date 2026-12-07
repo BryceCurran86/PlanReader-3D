@@ -1142,9 +1142,41 @@ class PhysicalScaleProducer:
         substantial = [w for w in independent if w.pdf_span_pts >= 25.0]
         result = corroborate_dimension_witness_scale_shadow(
             dimension_witnesses=substantial, explicit_scale_ratios=ratios, **scope)
-        if result.status is not EvidenceResolutionStatus.CORROBORATED:
+        if result.status is EvidenceResolutionStatus.CORROBORATED:
+            return result
+        if result.status is EvidenceResolutionStatus.CONFLICT or substantial:
             return None
-        return result
+        # Raster overall chains are page scoped, never viewport scoped. Replay
+        # on a separate producer so existing opening and wall receipts survive.
+        if selector.viewport_id not in (None, f"page:{selector.page_id}"):
+            return None
+        from pb_raster_plan_dimension_authority import RasterPlanDimensionProducer
+        from pb_source_dimension_witness_scale_shadow import FiguredDimensionScaleWitness
+        try:
+            fork, _ = self._source.fork_native_source_shadow(selector.revision_id)
+            raster = RasterPlanDimensionProducer.create(source_visibility=fork).publish(
+                revision_id=selector.revision_id, page_id=selector.page_id)
+        except (ValueError, RuntimeError):
+            return None
+        if self._source.published_snapshot_for_revision(selector.revision_id) is not published:
+            raise RuntimeError("raster calibration changed original source snapshot")
+        if (raster.status is not EvidenceResolutionStatus.CANDIDATE
+                or (raster.document_id, raster.revision_id, raster.source_sha256, raster.page_id)
+                != (selector.document_id, selector.revision_id, selector.source_sha256, selector.page_id)
+                or raster.horizontal is None or raster.vertical is None):
+            return None
+        chains = (raster.horizontal, raster.vertical)
+        if tuple(c.orientation for c in chains) != ("horizontal", "vertical"):
+            return None
+        raster_witnesses = tuple(FiguredDimensionScaleWitness(
+            witness_id=stable_contract_id("raster_dimension_chain", {
+                "snapshot": raster.snapshot_id, "chain": c.overall_dimension_id,
+                "children": c.child_dimension_ids}, digest_chars=32),
+            pdf_span_pts=c.span_pt, figured_mm=c.value_mm, axis=c.orientation,
+            **scope) for c in chains)
+        result = corroborate_dimension_witness_scale_shadow(
+            dimension_witnesses=raster_witnesses, explicit_scale_ratios=ratios, **scope)
+        return result if result.status is EvidenceResolutionStatus.CORROBORATED else None
 
     def authority(self) -> PhysicalScaleAuthority:
         return PhysicalScaleAuthority(
