@@ -1216,9 +1216,8 @@ def _generate_project_handoff_locked(
         ]
         _write_json(output_dir / "production_summary.json", summary)
         raise
-    # Run the same section customer recovery used by the app, but keep its
-    # receipts in a separate review artifact until native-source retention
-    # and identity reconciliation have accepted the new quantity families.
+    # Retain independently sealed section output for the ordinary family handoff.
+    section_run, section_rows = None, ()
     if clean_family_group in {"all", "surfaces"}:
         try:
             from pb_live_section_customer_output import project_live_section_customer_output
@@ -1234,6 +1233,7 @@ def _generate_project_handoff_locked(
             if section_rows:
                 _write_json(output_dir / "section_customer_review_UNPUBLISHED.json", list(section_rows))
         except Exception as exc:
+            section_run, section_rows = None, ()
             summary["section_recovery_review"] = {
                 "verified_review_rows": 0,
                 "source_sealed": False,
@@ -1771,6 +1771,49 @@ def _generate_project_handoff_locked(
             )
         )
         family_runs.append(("ceiling_area", ceiling_run))
+
+    # Integrate disjoint, verified section rows into the ordinary family seals.
+    # Existing source-positive rows are never replaced or scored here.
+    if section_run is not None and section_rows:
+        from pb_live_section_customer_output import admitted_section_family
+        for family, native_family in (("floor_finish_area", "floor_finish_area"),
+                                      ("ceiling_area", "ceiling_lining")):
+            if family == "floor_finish_area" and floor_finish_family_abstained:
+                continue
+            if family in summary.get("registered_source_family_failures", ()):
+                continue
+            try:
+                existing_runs = tuple(run for key,run in family_runs if key==family)
+                if family == "floor_finish_area":
+                    existing = (verified_floor_finish_customer_rows_from_original
+                        if verified_floor_finish_customer_rows_from_original is not None else
+                        project_live_floor_finish_customer_rows(claim,workspace_id=workspace_id,project_id=project_id)
+                        if floor_finish_quantities else ())
+                else:
+                    if verified_ceiling_customer_rows_from_original is not None:
+                        existing=verified_ceiling_customer_rows_from_original
+                    else:
+                        existing=tuple(project_live_ceiling_customer_rows(claim,workspace_id=workspace_id,project_id=project_id)) if new_ceiling_quantities else ()
+                        if legacy_ceiling_quantities:
+                            existing+=tuple(project_live_ceiling_area_customer_rows(ceiling_result,workspace_id=workspace_id,project_id=project_id))
+                extra, extra_run, extra_rows = admitted_section_family(section_run,section_rows,existing,family=native_family)
+                if extra_run is None:
+                    continue
+                merged=combine_source_closed_runs((*existing_runs,extra_run),project_id=project_id)
+                merged_rows=tuple(existing)+extra_rows
+                verify_sealed_customer_output(merged,merged_rows)
+                family_runs=[(key,run) for key,run in family_runs if key!=family]+[(family,merged)]
+                if family == "floor_finish_area":
+                    floor_finish_quantities=tuple(floor_finish_quantities)+extra
+                    verified_floor_finish_customer_rows_from_original=merged_rows
+                    summary["family_counts"][family]=len(floor_finish_quantities)
+                else:
+                    ceiling_quantities=tuple(ceiling_quantities)+extra
+                    verified_ceiling_customer_rows_from_original=merged_rows
+                    summary["family_counts"][family]=len(ceiling_quantities)
+                summary.setdefault("section_customer_admitted",{})[family]=len(extra_rows)
+            except Exception as exc:
+                summary.setdefault("section_customer_admission_errors",{})[family]=type(exc).__name__
 
     stage_started = _runtime_checkpoint(stage_started, "ceiling_families")
     # The extractor may reread the file across page/source passes. Reject

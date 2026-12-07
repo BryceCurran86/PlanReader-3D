@@ -101,3 +101,19 @@ def test_geometry_only_runtime_reaches_live_app_gate(monkeypatch, ceiling):
     sealed, rows, diagnostics = module.project_live_section_customer_output(
         claim=claim, workspace_id=1, project_id="test")
     assert sealed is not None and len(rows)==1 and not diagnostics
+
+
+@pytest.mark.parametrize("ceiling", [False, True])
+def test_section_family_admission_preserves_sealed_identity_and_rejects_overlap(monkeypatch, ceiling):
+    claim=setup(monkeypatch,ceiling=ceiling)
+    run,rows,_=module.project_live_section_customer_output(claim=claim,workspace_id=1,project_id="test")
+    family=rows[0]["quantity_family"]
+    q,subset,accepted=module.admitted_section_family(run,rows,(),family=family)
+    assert len(q)==len(subset.quantities)==len(accepted)==1
+    assert q[0].quantity_id==subset.quantities[0].quantity_id
+    assert accepted==rows
+    assert module.admitted_section_family(run,rows,rows,family=family)==((),None,())
+    old=dict(rows[0],quantity_id="other")
+    assert module.admitted_section_family(run,rows,(old,),family=family)==((),None,())
+    disjoint=dict(old,source_bbox=[1000,1000,1100,1100],canonical_entity_ids=[],commercial_projection_provenance={})
+    assert module.admitted_section_family(run,rows,(disjoint,),family=family)[2]==rows

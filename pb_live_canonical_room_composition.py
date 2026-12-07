@@ -970,6 +970,20 @@ def _room_object_from_composite_record(
     )
 
 
+def _needs_automatic_room_recovery(result, wall_ids, unresolved_ids):
+    """A nonempty planar face inventory is not proof of a physical room universe."""
+    if (result.status is not EvidenceResolutionStatus.CORROBORATED
+            or not result.scope_complete or not result.records):
+        return True
+    if not result.face_universe_complete:
+        return True
+    return not any(_source_room_geometry_complete_diagnostic_only(record)
+                   and record.bounding_wall_ids
+                   and all(wall_ids.get(w) and w not in unresolved_ids
+                           for w in record.bounding_wall_ids)
+                   for record in result.records)
+
+
 def compose_live_canonical_rooms(
     *,
     source_visibility_producer: SourceVisibilityProducer,
@@ -1072,7 +1086,9 @@ def compose_live_canonical_rooms(
                 source_sha256=published.revision.source_sha256,
                 snapshot_id=published.snapshot.snapshot_id,
                 page_id=page_id, decision_scope_id=f"wall-source:page-{page_id}")
-            if not baseline.resolve_scope(selector).records:
+            result = baseline.resolve_scope(selector)
+            if _needs_automatic_room_recovery(result, canonical_wall_ids_by_candidate or {},
+                                               unresolved_wall_candidate_ids):
                 missing.append(page_id)
         if missing:
             ring_overrides = layered_ring_scope_overrides(
@@ -1084,6 +1100,17 @@ def compose_live_canonical_rooms(
                 wall_mounted_symbol_exclusion=True, door_jamb_returns=True,
                 aperture_complete_closures=True,
             )
+            # Reconcile on the same producer-owned scope rather than replacing
+            # previously authenticated room identities with a shadow inventory.
+            from pb_layered_wall_doorway_room_face_scope_shadow import reconcile_automatic_ring_scope
+            reconciled = {}
+            for key, issued in ring_overrides.items():
+                selector = SourceRoomFaceSelector(*key)
+                original = baseline.resolve_scope(selector)
+                merged = reconcile_automatic_ring_scope(baseline, selector, issued)
+                if merged is not None:
+                    reconciled[key] = merged
+            ring_overrides = reconciled
     if layered_doorway_room_rings:
         from pb_layered_wall_doorway_room_face_scope_shadow import (
             layered_ring_scope_overrides,

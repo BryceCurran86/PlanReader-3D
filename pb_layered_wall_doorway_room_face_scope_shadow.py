@@ -1461,3 +1461,51 @@ __all__ = [
     "layered_ring_scope_overrides",
     "ring_face_bounding_box",
 ]
+
+
+def reconcile_automatic_ring_scope(baseline, selector, issued):
+    """Admit disjoint recovered native rings without deleting prior source faces.
+
+    Keep both source inventories in one sealed scope so downstream metric
+    consumers see exactly one authority binding. A competing polygon never
+    replaces a baseline face merely because it has a larger area.
+    """
+    from dataclasses import replace
+    from pb_source_room_face_authority import SourceRoomFaceAuthority
+    if (type(baseline) is not SourceRoomFaceAuthority
+            or type(issued) is not SourceRoomFaceScopeOverride
+            or issued._seal is not SCOPE_OVERRIDE_SEAL
+            or issued.receipt_digest != scope_override_digest(issued.scope)):
+        raise ValueError("original sealed room scopes required")
+    original=baseline.resolve_scope(selector)
+    recovered=issued.scope
+    fields=("document_id","revision_id","source_sha256","snapshot_id","page_id","decision_scope_id")
+    if any(getattr(original,k)!=getattr(recovered,k) for k in fields):
+        raise ValueError("competing room scope lineage")
+    if not original.records:
+        return issued
+    if (original.status is not EvidenceResolutionStatus.CORROBORATED or not original.scope_complete
+            or recovered.status is not EvidenceResolutionStatus.CORROBORATED or not recovered.scope_complete):
+        return None
+    shapes=[]
+    for record in original.records:
+        polygon=Polygon(record.polygon_pdf_pts)
+        if not polygon.is_valid or polygon.is_empty:
+            return None
+        shapes.append(polygon)
+    added=[]
+    ids={r.record_id for r in original.records}
+    faces={r.face_id for r in original.records}
+    for record in recovered.records:
+        shape=Polygon(record.polygon_pdf_pts)
+        if (record.record_id in ids or record.face_id in faces or not shape.is_valid or shape.is_empty
+                or any(shape.intersection(prior).area>0 for prior in shapes)):
+            continue
+        added.append(record); shapes.append(shape); ids.add(record.record_id); faces.add(record.face_id)
+    if not added:
+        return None
+    scope=replace(original,records=(*original.records,*added),
+        reason_codes=tuple(dict.fromkeys((*original.reason_codes,*recovered.reason_codes,
+                                         SOURCE_ROOM_FACE_UNIVERSE_PARTIAL))),
+        abstained_faces=(*original.abstained_faces,*recovered.abstained_faces))
+    return SourceRoomFaceScopeOverride(scope=scope,receipt_digest=scope_override_digest(scope),_seal=SCOPE_OVERRIDE_SEAL)
