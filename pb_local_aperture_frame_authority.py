@@ -99,7 +99,7 @@ def local_figured_width_mm(label, opening_id, opening_kind):
     if e is None or e.opening_record_id != opening_id or not e.source_text_observation_ids:
         return None
     value = e.width_mm
-    if value is None and opening_kind == 'door' and e.semantic_kind in (None, 'door') and len(e.dimension_values_mm) == 1:
+    if value is None and opening_kind in (None, 'door') and e.semantic_kind in (None, 'door') and len(e.dimension_values_mm) == 1:
         value = e.dimension_values_mm[0]
     if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
         return None

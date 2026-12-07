@@ -9,7 +9,8 @@ def test_owned_single_door_width_needs_no_scale():
     result = OpeningLabelDimensionResult(S.CORROBORATED,(),evidence)
     assert local_figured_width_mm(result,'door','door') == 870
     assert local_figured_width_mm(result,'other','door') is None
-    assert local_figured_width_mm(result,'door',None) is None
+    assert local_figured_width_mm(result,'door',None) == 870
+    assert local_figured_width_mm(result,'door','window') is None
     assert local_figured_width_mm(replace(result,status=S.CONFLICT),'door','door') is None
     assert local_figured_width_mm(replace(result,evidence=replace(evidence,source_text_observation_ids=())),'door','door') is None
 
