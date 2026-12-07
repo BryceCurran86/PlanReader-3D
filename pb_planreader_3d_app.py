@@ -6595,6 +6595,9 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
     native_trace=st.session_state[native_trace_key]
     if doc_path and doc_path.is_file() and doc_path.suffix.lower()==".pdf" and native_trace.get("digest")==digest and (not stored_sha or stored_sha==digest):
         render_trace_history(st, st.session_state.get(history_key,()), history_key)
+        from pb_live_reconstruction_3d import render_live_reconstruction
+        render_live_reconstruction(st,doc_path=doc_path,digest=digest,page_index=selected_pdf_page-1,key=history_key)
+
 
     zones=lquery("SELECT * FROM mapped_zones WHERE page_id=? ORDER BY id",(int(page["id"]),))
     tab_review,tab0,tab1,tab2,tab3=st.tabs(["Guided plan review","Draw measurements","Scale","Map zone","Saved zones"])
