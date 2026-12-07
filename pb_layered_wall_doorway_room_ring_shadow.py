@@ -91,6 +91,9 @@ KIND_APERTURE_MEMBER = "aperture_member_closure"
 _APERTURE_WIDEN_BAND_FACTOR = 2.0
 KIND_STROKE = "source_stroke_closure"
 KIND_SLIDING_LEAF = "sliding_leaf_frame_closure"
+KIND_STACKER_LEAF = "stacker_leaf_frame_closure"
+_STACKER_CLUSTER_SPLIT_PT = 10.0
+_STACKER_MIN_FRAMES = 3
 
 _RECORD_SEAL = object()
 
@@ -2342,6 +2345,122 @@ def _sliding_leaf_evidence(drawings: Sequence[Mapping[str, Any]], gap: _Gap) -> 
     return tuple(sorted({low[0][2], high[0][2], first[3], second[3]}))
 
 
+def _stacker_cluster_gaps(
+    drawings: Sequence[Mapping[str, Any]], union: Any,
+) -> list[tuple[_Gap, tuple[int, ...]]]:
+    """Unique 3+ collinear white-frame clusters bounded by named wall-fill ink.
+
+    Frames on one wall band stay in one cluster while they overlap or sit closer
+    than ``_STACKER_CLUSTER_SPLIT_PT``. A two-frame pair is a sliding candidate,
+    not a stacker. Shared frames across two clusters abstain both. Fill-union
+    only: dark stroke-pair paint inside a multi-panel opening is not wall.
+    """
+    boxes = _white_frame_boxes(drawings)
+    found: list[tuple[_Gap, tuple[int, ...]]] = []
+    for horizontal in (True, False):
+        members: list[tuple[float, float, float, float, int]] = []
+        for x0, y0, x1, y1, index in boxes:
+            lo, hi = (x0, x1) if horizontal else (y0, y1)
+            p0, p1 = (y0, y1) if horizontal else (x0, x1)
+            if hi - lo <= NOISE_PT or p1 - p0 <= NOISE_PT:
+                continue
+            members.append((lo, hi, p0, p1, index))
+        members.sort()
+        used = [False] * len(members)
+        bands: list[tuple[float, float, list[tuple[float, float, float, float, int]]]] = []
+        for i, member in enumerate(members):
+            if used[i]:
+                continue
+            group = [member]
+            used[i] = True
+            gp0, gp1 = member[2], member[3]
+            changed = True
+            while changed:
+                changed = False
+                for j, other in enumerate(members):
+                    if used[j]:
+                        continue
+                    overlap = min(gp1, other[3]) - max(gp0, other[2])
+                    if overlap > NOISE_PT:
+                        used[j] = True
+                        group.append(other)
+                        gp0, gp1 = min(gp0, other[2]), max(gp1, other[3])
+                        changed = True
+            bands.append((gp0, gp1, group))
+        for gp0, gp1, group in bands:
+            group.sort()
+            clusters: list[list[tuple[float, float, float, float, int]]] = []
+            current = [group[0]]
+            for nxt in group[1:]:
+                if nxt[0] - current[-1][1] <= _STACKER_CLUSTER_SPLIT_PT:
+                    current.append(nxt)
+                else:
+                    clusters.append(current)
+                    current = [nxt]
+            clusters.append(current)
+            for cluster in clusters:
+                native = tuple(sorted({item[4] for item in cluster}))
+                if len(native) < _STACKER_MIN_FRAMES:
+                    continue
+                lo1, hi2 = cluster[0][0], cluster[-1][1]
+                span = hi2 - lo1
+                if not (_STROKE_PAIR_MIN_SPAN <= span <= 140.0):
+                    continue
+                abut: list[tuple[float, float]] = []
+                for edge, direction in ((lo1, -1), (hi2, 1)):
+                    a, b = (edge - 0.1, edge) if direction < 0 else (edge, edge + 0.1)
+                    slab = box(a, gp0, b, gp1) if horizontal else box(gp0, a, gp1, b)
+                    inter = union.intersection(slab)
+                    if inter.is_empty or inter.area < 0.5 * slab.area:
+                        abut = []
+                        break
+                    bx0, by0, bx1, by1 = inter.bounds
+                    abut.append((by0, by1) if horizontal else (bx0, bx1))
+                if len(abut) != 2 or not (
+                    _close(abut[0][0], abut[1][0], 0.02)
+                    and _close(abut[0][1], abut[1][1], 0.02)
+                ):
+                    continue
+                band = abut[0]
+                if band[1] - band[0] <= NOISE_PT:
+                    continue
+                gap = _Gap(horizontal, band, lo1, hi2, (), (), True)
+                rect = gap.rect()
+                door_area = rect.area
+                if door_area <= NOISE_PT:
+                    continue
+                if rect.intersection(union).area > max(
+                    NOISE_PT * 2.0 * (band[1] - band[0]), 0.25 * door_area,
+                ):
+                    continue
+                mid = (lo1 + hi2) / 2.0
+                probes = (
+                    (Point(mid, band[0] - 2 * NOISE_PT), Point(mid, band[1] + 2 * NOISE_PT))
+                    if horizontal
+                    else (Point(band[0] - 2 * NOISE_PT, mid), Point(band[1] + 2 * NOISE_PT, mid))
+                )
+                if any(union.contains(probe) for probe in probes):
+                    continue
+                found.append((gap, native))
+    uses = Counter(index for _gap, native in found for index in native)
+    return [(gap, native) for gap, native in found if all(uses[index] == 1 for index in native)]
+
+
+def _same_gap(left: _Gap, right: _Gap, *, tol: float = 0.5) -> bool:
+    """Same interruption: matching span, overlapping wall band.
+
+    Named fill-runs and white-frame clusters often report the same opening on
+    bands that differ by a lining sliver. Exact band equality would mint both a
+    stroke closure and a stacker on one doorway.
+    """
+    if left.horizontal != right.horizontal:
+        return False
+    if not (_close(left.lo, right.lo, tol) and _close(left.hi, right.hi, tol)):
+        return False
+    overlap = min(left.band[1], right.band[1]) - max(left.band[0], right.band[0])
+    return overlap > NOISE_PT
+
+
 def _closed_union(polygons: Iterable[Polygon]) -> Any:
     merged = unary_union([p.buffer(_CLOSING_PT, join_style=2) for p in polygons])
     return merged.buffer(-_CLOSING_PT, join_style=2)
@@ -2826,6 +2945,7 @@ def build_layered_wall_doorway_room_rings(
     source_sha256: str,
     page_index: int,
     sliding_leaf_frame_closure: bool = False,
+    stacker_leaf_frame_closure: bool = False,
     dark_painted_wall_source: bool = False,
     door_jamb_returns: bool = False,
     jamb_caps_must_be_wall_ends: bool = False,
@@ -2859,6 +2979,8 @@ def build_layered_wall_doorway_room_rings(
         raise ValueError("wall_mounted_symbol_exclusion must be an explicit boolean")
     if wall_mounted_symbol_exclusion and not dark_painted_wall_source:
         raise ValueError("wall_mounted_symbol_exclusion requires dark_painted_wall_source")
+    if type(stacker_leaf_frame_closure) is not bool or (stacker_leaf_frame_closure and not sliding_leaf_frame_closure):
+        raise ValueError("stacker_leaf_frame_closure requires sliding_leaf_frame_closure")
     if type(sliding_leaf_frame_closure) is not bool:
         raise ValueError("sliding_leaf_frame_closure must be an explicit boolean")
     if type(dark_painted_wall_source) is not bool:
@@ -2907,6 +3029,8 @@ def build_layered_wall_doorway_room_rings(
         from pb_wall_mounted_symbol_ink_shadow import without_wall_mounted_diagonal_boxes
         drawings = without_wall_mounted_diagonal_boxes(drawings)
     strips, other_fills = _collect_strips(drawings)
+    fill_union = (_closed_union([x.polygon for x in strips] + [poly for _, poly in other_fills])
+                  if stacker_leaf_frame_closure and (strips or other_fills) else None)
     merged_face_strips: list[_Strip] = []
     segmented_witnesses: tuple[Mapping[str, Any], ...] = ()
     wall_ink = drawings
@@ -3030,6 +3154,17 @@ def build_layered_wall_doorway_room_rings(
         uses = Counter(index for evidence in sliding_by_gap.values() for index in evidence)
         sliding_by_gap = {g: e for g, e in sliding_by_gap.items() if all(uses[i] == 1 for i in e)}
 
+    stacker_by_gap = {}
+    if fill_union is not None:
+        for cluster, native in _stacker_cluster_gaps(drawings, fill_union):
+            matches = [i for i, gap in enumerate(gaps) if _same_gap(gap, cluster)]
+            if len(matches) > 1:
+                continue
+            if not matches:
+                matches = [len(gaps)]
+                gaps.append(cluster)
+            stacker_by_gap[matches[0]] = native
+
     def _append_closure(gap: _Gap, kind: str, native: tuple[int, ...]) -> None:
         closure_id = stable_contract_id(
             "layered_doorway_closure",
@@ -3080,11 +3215,14 @@ def build_layered_wall_doorway_room_rings(
         if stroke is None and swing is None and host_wall:
             stroke = jamb_by_id.get(id(gap))
         sliding = sliding_by_gap.get(gap_index)
-        if sliding is not None and (swing is not None or stroke is not None):
+        stacker = stacker_by_gap.get(gap_index)
+        if stacker is not None and stroke is not None:
+            stroke = None
+        if sum(x is not None for x in (sliding, swing, stroke, stacker)) > 1:
             competing_gap_ids.add(id(gap))
             unresolved.append(gap)  # competing doorway evidence in one interruption: neither is chosen
             continue
-        if swing is None and stroke is None and sliding is None:
+        if swing is None and stroke is None and sliding is None and stacker is None:
             unresolved.append(gap)
             continue
         if swing is not None:
@@ -3094,8 +3232,10 @@ def build_layered_wall_doorway_room_rings(
             }))
         elif stroke is not None:
             kind, native = KIND_STROKE, tuple(stroke)
-        else:
+        elif sliding is not None:
             kind, native = KIND_SLIDING_LEAF, tuple(sliding)
+        else:
+            kind, native = KIND_STACKER_LEAF, tuple(stacker)
         _append_closure(gap, kind, native)
 
     # A thick wall has two collinear faces. Closing one face of an opening
@@ -3295,6 +3435,7 @@ def build_layered_wall_doorway_room_rings(
 
 def build_from_pdf_bytes(
     source_bytes: bytes, *,     source_sha256: str, page_index: int, sliding_leaf_frame_closure: bool = False,
+    stacker_leaf_frame_closure: bool = False,
     dark_painted_wall_source: bool = False,
     door_jamb_returns: bool = False,
     jamb_caps_must_be_wall_ends: bool = False,
@@ -3321,6 +3462,7 @@ def build_from_pdf_bytes(
     return build_layered_wall_doorway_room_rings(
         drawings, source_sha256=source_sha256, page_index=page_index, source_opening_words=words,
         sliding_leaf_frame_closure=sliding_leaf_frame_closure,
+        stacker_leaf_frame_closure=stacker_leaf_frame_closure,
         dark_painted_wall_source=dark_painted_wall_source,
         door_jamb_returns=door_jamb_returns,
         jamb_caps_must_be_wall_ends=jamb_caps_must_be_wall_ends,
@@ -3335,6 +3477,7 @@ __all__ = [
     "KIND_APERTURE_MEMBER",
     "KIND_STROKE",
     "KIND_SLIDING_LEAF",
+    "KIND_STACKER_LEAF",
     "KIND_SWING",
     "LAYERED_ROOM_RING_SCHEMA_VERSION",
     "LayeredDoorwayClosure",
