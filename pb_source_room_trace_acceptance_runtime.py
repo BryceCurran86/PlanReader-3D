@@ -1041,6 +1041,76 @@ def classify_registered_exclusions(projected_holes, target_words, legend_lines):
     return {"exclusion_classifications":tuple(rows),"target_interior_exclusions_authenticated":all(r["classification"]=="nonstructural_fixture" for r in rows) and bool(rows),"structural_holes_pdf_pts":()}
 
 
+def classify_architectural_symbol_holes(holes, drawings, words, legend_lines):
+    """Identify source-owned fixture fragments and rectangular swing leaves.
+
+    A source classification never proves the target sheet has no other island.
+    Preserve native mask and swing path IDs for subsequent independent review.
+    """
+    from math import hypot, atan2, pi
+    from shapely.geometry import Polygon, box
+    from collections import defaultdict
+    masks=[]; strokes=[]
+    for i,d in enumerate(drawings):
+        r=d.get("rect"); items=d.get("items",())
+        if r is not None and d.get("fill")== (1.,1.,1.) and d.get("fill_opacity")==1 and len(items)==1 and items[0][0]=="re" and r.width>0 and r.height>0:
+            masks.append((i,box(*r)))
+        if d.get("color")!=(0.,0.,0.) or len(items)!=1 or items[0][0]!="l":continue
+        a,b=map(tuple,items[0][1:3]); strokes.append((i,a,b))
+    # Adjacent legend-authenticated fixture labels are accepted only for a
+    # compact mask with its own local black outline, never for a long wall.
+    codes={}
+    import re
+    lines=[str(x).strip().upper() for x in legend_lines]
+    for code,desc in zip(lines,lines[1:]):
+        if re.fullmatch(r"[A-Z][A-Z0-9]{1,5}",code) and re.match(r"^(BUCKET TRAP|HAND BASIN|TUNDISH|DISHWASHER|SINK)(?:\s|$)",desc):codes.setdefault(code,set()).add(desc)
+    labels=[(str(w[4]).upper(),box(*w[:4])) for w in words if len(w)>=5 and len(codes.get(str(w[4]).upper(),()))==1]
+    def classify_mask(mid,m):
+        x,y,X,Y=m.bounds; width=X-x;height=Y-y; small=min(width,height);long=max(width,height)
+        nearby=[(i,a,b) for i,a,b in strokes if x-long-3<=a[0]<=X+long+3 and y-long-3<=a[1]<=Y+long+3 and x-long-3<=b[0]<=X+long+3 and y-long-3<=b[1]<=Y+long+3]
+        if long/small<=2:
+            from shapely.geometry import LineString
+            outline=[i for i,a,b in nearby if m.buffer(.6).covers(LineString([a,b])) and LineString([a,b]).length>.5]
+            hits=[(code,b) for code,b in labels if m.distance(b)<=small*.3 and (m.covers(b) or abs(m.centroid.y-b.centroid.y)<=height*.35 or abs(m.centroid.x-b.centroid.x)<=width*.35)]
+            if len(hits)==1 and len(outline)>=8:
+                code,b=hits[0];return {"classification":"nonstructural_fixture","legend_code":code,"legend_description":next(iter(codes[code])),"native_label_bbox":tuple(b.bounds),"source_path_ids":(mid,*outline)}
+        if long/small<6:return None
+        # A door leaf has a narrow filled rectangle and a connected quarter
+        # circle starting at its free end. The hinge can sit beyond the mask.
+        axis=0 if width>height else 1; normal=1-axis
+        center=((x+X)/2,(y+Y)/2); limits=(x,X) if axis==0 else (y,Y)
+        matches=[]
+        for tip,hinge in (limits,limits[::-1]):
+            for sign in (-1,1):
+                for extra in (0,small*.4,small*.8):
+                    h=list(center);h[axis]=hinge+sign*extra;h=tuple(h);radius=abs(tip-h[axis]);tol=max(.4,small*.25)
+                    if radius<long*.9 or radius>long*1.1:continue
+                    arc=[]
+                    for i,a,b in nearby:
+                        ra=hypot(a[0]-h[0],a[1]-h[1]);rb=hypot(b[0]-h[0],b[1]-h[1]);length=hypot(a[0]-b[0],a[1]-b[1])
+                        if abs(ra-radius)<=tol and abs(rb-radius)<=tol and radius*.04<length<radius*.35:arc.append((i,a,b))
+                    for side in (-1,1):
+                        start=list(center);start[axis]=tip; current=tuple(start);used=[]
+                        while True:
+                            options=[(i,b if hypot(a[0]-current[0],a[1]-current[1])<tol else a) for i,a,b in arc if i not in used and min(hypot(a[0]-current[0],a[1]-current[1]),hypot(b[0]-current[0],b[1]-current[1]))<tol]
+                            options=[(i,q) for i,q in options if side*(q[normal]-current[normal])>0 and abs(q[axis]-h[axis])<abs(current[axis]-h[axis])+tol]
+                            if len(options)!=1:break
+                            i,current=options[0];used.append(i)
+                        if len(used)>=5 and abs(current[axis]-h[axis])<=tol*2 and abs(abs(current[normal]-h[normal])-radius)<=tol*2:matches.append(tuple(used))
+        if matches and len(set(matches))==1:return {"classification":"nonstructural_door_leaf","source_path_ids":(mid,*matches[0])}
+        return None
+    output=[];cache={}
+    for hole in holes:
+        shape=Polygon(hole); candidates=[]
+        if shape.is_valid and shape.area>0:
+            for mid,m in masks:
+                if m.buffer(.3).intersection(shape).area/shape.area<.98:continue
+                if mid not in cache:cache[mid]=classify_mask(mid,m)
+                if cache[mid]:candidates.append(cache[mid])
+        output.append({**(candidates[0] if len(candidates)==1 else {"classification":"unresolved"}),"polygon_pdf_pts":tuple(hole),"structural_deduction_authorized":False})
+    return tuple(output)
+
+
 def review_registered_polygon_metric(candidate, *, scale_report, source_sha256,
         page_number, viewport_id, independently_verified_holes=None):
     """Keep gross review area distinct from net authenticated exclusion area."""
@@ -1244,6 +1314,10 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                                   quantity_scope="shared_physical_room")
                     result.update(classify_registered_exclusions(registered.get("interior_holes_pdf_pts",()),
                         words,page.get_text().splitlines()))
+                    architectural_page=document[int(architectural_page_id)-1]
+                    result["architectural_exclusion_classifications"]=classify_architectural_symbol_holes(
+                        plan.get("interior_holes_pdf_pts",()),architectural_page.get_drawings(),
+                        architectural_page.get_text("words"),architectural_page.get_text().splitlines())
                     return result
             result["reason"] = "directed_native_opening_threshold_unresolved"
             return result

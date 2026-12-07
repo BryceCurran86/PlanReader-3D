@@ -420,3 +420,27 @@ def test_registered_exclusions_require_native_label_inside_and_unambiguous_legen
     assert not result["target_interior_exclusions_authenticated"]
     assert f((h,),words,["BT","COLUMN"])["exclusion_classifications"][0]["classification"]=="unresolved"
     assert f((h,),words,["BT","BUCKET TRAP","BT","HAND BASIN"])["exclusion_classifications"][0]["classification"]=="unresolved"
+
+
+def test_source_symbol_holes_require_geometric_ownership():
+    import fitz
+    import math
+    from pb_source_room_trace_acceptance_runtime import classify_architectural_symbol_holes as classify
+    def mask(x,y,X,Y):
+        r=fitz.Rect(x,y,X,Y)
+        return {"rect":r,"fill":(1.,1.,1.),"fill_opacity":1,"items":[("re",r,1)]}
+    def stroke(a,b):
+        return {"color":(0.,0.,0.),"items":[("l",fitz.Point(*a),fitz.Point(*b))]}
+    def rect(x,y,X,Y):return ((x,y),(X,y),(X,Y),(x,Y))
+    draws=[mask(0,-2,50,2),mask(100,100,125,125)]
+    arc=[(50+50*math.cos(math.pi+i*math.pi/18),50*math.sin(math.pi+i*math.pi/18)) for i in range(10)]
+    draws.extend(stroke(a,b) for a,b in zip(arc,arc[1:]))
+    pts=[(112+10*math.cos(i*math.pi/8),112+10*math.sin(i*math.pi/8)) for i in range(17)]
+    draws.extend(stroke(a,b) for a,b in zip(pts,pts[1:]))
+    holes=[rect(0,-2,50,2),rect(101,101,103,121),rect(101,122,123,124),rect(200,200,210,210)]
+    words=[(127,108,135,116,"HB")];legend=["HB","HAND BASIN - REFER HYD. ENG. DETAILS"]
+    rows=classify(holes,draws,words,legend)
+    assert [r["classification"] for r in rows]==["nonstructural_door_leaf","nonstructural_fixture","nonstructural_fixture","unresolved"]
+    assert all(not r["structural_deduction_authorized"] for r in rows)
+    assert classify(holes,draws[:2],words,legend)[0]["classification"]=="unresolved"
+    assert classify(holes,draws,words,["HB","COLUMN"])[1]["classification"]=="unresolved"
