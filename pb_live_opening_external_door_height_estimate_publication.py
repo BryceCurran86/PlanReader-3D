@@ -33,7 +33,9 @@ _NON_PERSONNEL_DOOR_RE = re.compile(
 )
 _HEIGHT_EXCEPTION_NOTE_RE = re.compile(
     r"\b(?:as per|refer to|to suit)\s+(?:the\s+)?(?:manufacturer|supplier)\b"
-    r"|\bfull[\s-]+height\b",
+    r"|\bfull[\s-]+height\b"
+    r"|\b(?:height|high)\s*[:=]?\s*\d+(?:[.,]\d+)?\s*(?:mm|m)\b"
+    r"|\b\d+(?:[.,]\d+)?\s*(?:mm|m)?\s*(?:high|height)\b",
     re.IGNORECASE,
 )
 
@@ -108,9 +110,9 @@ def _external_wall_role_record_ids(
         mapping[key] = record_id
 
     # The producer must uniquely bind every role receipt to one source wall.
-    owners: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    owners: dict[str, list[tuple[str, str]]] = {}
     for key, record_id in mapping.items():
-        owners.setdefault((key[0], record_id), []).append(key)
+        owners.setdefault(record_id, []).append(key)
     for shared in owners.values():
         if len(shared) > 1:
             for key in shared:
