@@ -1522,6 +1522,33 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                            source_native_multipath_semantic_frame_shadow=True,
                            source_connected_text_cell_plan_frame_shadow=True)
                            if v.view_type in expected_views and is_segment_page_viewports_product(v) and (v.status=="resolved" or is_authoritative_derived_viewport(v)) and v.bounding_box is not None and polygon is not None and box(*v.bounding_box).covers(polygon)]
+                    if not views and family == "floor" and polygon is not None:
+                        # Reuse the historical immutable source producer, not a
+                        # guessed sheet crop or a fabricated drawing title.
+                        from hashlib import sha256
+                        from pathlib import Path
+                        from pb_source_visibility_authority import SourceVisibilityProducer
+                        from pb_viewport_segmentation import segment_source_page_viewports
+                        source_name = getattr(document, "name", None)
+                        if source_name and Path(source_name).is_file():
+                            payload = Path(source_name).read_bytes()
+                            if sha256(payload).hexdigest() == source_sha256:
+                                source = SourceVisibilityProducer(
+                                    producer_method="registered-finish-viewport",
+                                    producer_version="1.0",
+                                    source_native_finish_text_shadow=True,
+                                    source_glyph_ledger_text_trust=True)
+                                published = source.ingest_native_pdf_bytes(
+                                    document_id=source_sha256, source_bytes=payload,
+                                    source_locator=str(source_name), page_ids=(str(page_id),))
+                                if published is not None:
+                                    views = [v for v in segment_source_page_viewports(
+                                        source, revision_id=published.revision.revision_id,
+                                        page_id=str(page_id), physical_plan_view_shadow=True)
+                                        if v.view_type in expected_views
+                                        and is_segment_page_viewports_product(v)
+                                        and (v.status == "resolved" or is_authoritative_derived_viewport(v))
+                                        and v.bounding_box is not None and box(*v.bounding_box).covers(polygon)]
                     result["registered_metric_review"]={"status":"ABSTAIN","reason":"unresolved_target_viewport"}
                     if len(views)==1:
                         v=views[0]
