@@ -2988,8 +2988,13 @@ def _apply_trusted_relation_overrides(
 
     related_links = same_links + ambiguous_links
     components = _union_find_groups(related_links, member_ids) if member_ids else []
-    ambiguous_edges = {frozenset(pair) for pair in ambiguous_links}
-    same_edges = {frozenset(pair) for pair in same_links}
+    # Every SAME/AMBIGUOUS edge is inside exactly one connected component.
+    # Endpoint membership answers the same question without enumerating
+    # O(component_size**2) pairs or allocating temporary frozensets.
+    ambiguous_edge_members = {member for left, right in ambiguous_links
+                              if left != right for member in (left, right)}
+    same_edge_members = {member for left, right in same_links
+                         if left != right for member in (left, right)}
     # Recompute usable-pair publication from the reconciled graph, but preserve
     # the original fail-closed blockers for identities that were unusable
     # before trusted relation reconciliation.
@@ -3003,17 +3008,9 @@ def _apply_trusted_relation_overrides(
     representatives: list[str] = []
 
     for component in components:
-        has_ambiguous = any(
-            frozenset((left, right)) in ambiguous_edges
-            for index, left in enumerate(component)
-            for right in component[index + 1 :]
-        )
-        has_same = any(
-            frozenset((left, right)) in same_edges
-            for index, left in enumerate(component)
-            for right in component[index + 1 :]
-        )
         component_set = set(component)
+        has_ambiguous = not component_set.isdisjoint(ambiguous_edge_members)
+        has_same = not component_set.isdisjoint(same_edge_members)
         has_distinct_conflict = has_same and any(
             neighbour in component_set
             for wall_id in component

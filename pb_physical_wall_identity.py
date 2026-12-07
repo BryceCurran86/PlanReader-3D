@@ -1656,6 +1656,7 @@ def resolve_physical_wall_equivalence(
     )
     same_groups = sorted(set(same_groups))
 
+    representative_set = set(representatives)
     abstained: list[str] = []
     for identity in identities:
         if identity is None:
@@ -1665,7 +1666,7 @@ def resolve_physical_wall_equivalence(
         if reasons:
             blockers[wall_id] = list(reasons)
             abstained.append(wall_id)
-        elif identity.usable and wall_id in representatives:
+        elif identity.usable and wall_id in representative_set:
             continue
         elif not identity.usable:
             abstained.append(wall_id)
