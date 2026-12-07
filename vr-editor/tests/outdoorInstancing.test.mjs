@@ -1,0 +1,20 @@
+﻿import test from "node:test";
+import assert from "node:assert/strict";
+import * as THREE from "three";
+import {createOutdoorEnvironment} from "../src/outdoorEnvironment.ts";
+test("outdoor instancing retains all landscaping and shadow flags",()=>{
+ const scene=new THREE.Scene(),env=createOutdoorEnvironment(scene);
+ const bounds={minX:0,maxX:30,minZ:0,maxZ:12};
+ env.update(true,false,0,0,false,bounds,true);
+ const garden=scene.getObjectByName("Illustrative landscaping");
+ assert.equal(garden.children.length,5);
+ assert.ok(garden.children.every(m=>m.isInstancedMesh&&m.receiveShadow&&m.boundingSphere));
+ assert.equal(garden.children.reduce((n,m)=>n+m.count,0),39);
+ assert.equal(garden.children.filter(m=>m.castShadow).reduce((n,m)=>n+m.count,0),16);
+ const before=garden.children.slice();
+ env.update(true,false,1,1,false,bounds,true);
+ assert.deepEqual(garden.children,before);
+ env.update(true,false,1,1,false,{...bounds,maxX:8},true);
+ assert.notEqual(garden.children[0],before[0]);
+ env.dispose();assert.equal(scene.children.length,0);
+});

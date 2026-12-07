@@ -12,11 +12,11 @@ export const WALL_PROFILES=[
  {id:"concrete",label:"Solid concrete",role:"external",core:"masonry",thicknessMm:150,frameMm:0,outerColor:0xa6a6a0},
 ] as const;
 export type WallProfileId=typeof WALL_PROFILES[number]["id"];
-export type WallAssembly={profile:WallProfileId;thicknessMm:number;exteriorSide:"left"|"right"};
+export type WallAssembly={profile:WallProfileId;thicknessMm:number;exteriorSide:"left"|"right";sourceRole?:"exterior"|"internal"|"party_wall"};
 export function isWallAssembly(value:unknown):value is WallAssembly{
  if(!value||typeof value!=="object")return false;
  const a=value as WallAssembly;
- return WALL_PROFILES.some(p=>p.id===a.profile)&&Number.isInteger(a.thicknessMm)&&a.thicknessMm>=50&&a.thicknessMm<=600&&["left","right"].includes(a.exteriorSide);
+ return WALL_PROFILES.some(p=>p.id===a.profile)&&Number.isInteger(a.thicknessMm)&&a.thicknessMm>=50&&a.thicknessMm<=600&&["left","right"].includes(a.exteriorSide)&&(a.sourceRole===undefined||["exterior","internal","party_wall"].includes(a.sourceRole));
 }
 export function defaultWallAssembly(profile:WallProfileId="internal-timber"):WallAssembly{
  const p=WALL_PROFILES.find(p=>p.id===profile)??WALL_PROFILES[0];
@@ -31,4 +31,13 @@ export function profileDetails(value:unknown){
 }
 export function wallDimensionText(lengthM:number,heightM:number,assembly:unknown){
  return `${Math.round(lengthM*1000)} × ${Math.round(heightM*1000)} × ${wallAssembly(assembly).thicknessMm} mm`;
+}
+
+/** Imported topology role is independent of the physical wall material. */
+export function isExteriorBoundaryWall(w:{proposalId:string;assembly?:WallAssembly}){
+ const a=wallAssembly(w.assembly);
+ if(a.sourceRole)return a.sourceRole==="exterior";
+ // Compatibility with existing source design copies whose IDs encode the source role.
+ if(/^(?:level-\d+-)?design-party_wall-wall-/.test(w.proposalId))return false;
+ return profileDetails(a).role==="external";
 }

@@ -345,6 +345,8 @@ def run_logged(
             "min_free_commit_mb": min_free_commit_mb,
             "sample_count": 0,
             "first_sample": None,
+            "peak_private_sample": None,
+            "minimum_free_commit_sample": None,
             "recent_samples": [],
         }
     with log.open("w", encoding="utf-8", errors="replace") as fh:
@@ -380,6 +382,12 @@ def run_logged(
                     diagnostics["sample_count"] += 1
                     if diagnostics["first_sample"] is None:
                         diagnostics["first_sample"] = sample
+                    peak = diagnostics["peak_private_sample"]
+                    if private_kb > 0 and (peak is None or private_kb > peak["private_kb"]):
+                        diagnostics["peak_private_sample"] = sample
+                    minimum = diagnostics["minimum_free_commit_sample"]
+                    if free_kb is not None and (minimum is None or free_kb < minimum["system_free_commit_kb"]):
+                        diagnostics["minimum_free_commit_sample"] = sample
                     recent = diagnostics["recent_samples"]
                     recent.append(sample)
                     if len(recent) > 32:

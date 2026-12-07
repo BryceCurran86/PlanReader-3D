@@ -1,3 +1,4 @@
+import {localOutline} from "./localOutline.ts";
 import {validSkylights} from "./skylightGeometry.ts";
 import type {SkylightSpec} from "./skylightGeometry.ts";
 import type {DraftShell} from "./connectedDraftShell.ts";
@@ -42,7 +43,7 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
   const [a,b,c]=skin.slice(i,i+3);area+=Math.abs((b[0]-a[0])*(c[2]-a[2])-(b[2]-a[2])*(c[0]-a[0]))/2;
   for(const [p,q] of [[a,b],[b,c],[c,a]]){const k=[key(p),key(q)].sort().join("|"),e=edges.get(k);if(e)e.n++;else edges.set(k,{a:p,b:q,n:1});}
  }
- if(Math.abs(area-w*d)>1e-5*Math.max(1,w*d))return [];
+ if(Math.abs(area-w*d)>1e-5*Math.max(1,w*d))return irregularRoofTrim(shell,options,skin);
  const boundary=[...edges.values()].filter(e=>e.n===1);
  if(!boundary.length||boundary.some(({a,b})=>!((near(a[0],b[0])&&(near(a[0],minX)||near(a[0],maxX)))||(near(a[2],b[2])&&(near(a[2],minZ)||near(a[2],maxZ))))))return [];
  const low=Math.min(...skin.map(p=>p[1])),high=Math.max(...skin.map(p=>p[1])),rise=high-low;
@@ -135,6 +136,52 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
   }
  }
  return [...result.values(),...verandahParts(shell,options)];
+}
+
+/** Bounded schematic trim following an actual closed bearing ring, never a
+ * bounding rectangle. Use the roof skin's own elevations at every edge. */
+function irregularRoofTrim(shell:DraftShell,options:RoofOptions,skin:V[]):Part[]{
+ const ring=localOutline(shell.bearingWalls??[]);if(!ring)return [];
+ const points=ring.points,n=points.length;
+ const signed=points.reduce((sum,p,i)=>{const q=points[(i+1)%n];return sum+p[0]*q[1]-q[0]*p[1];},0);
+ const normals=points.map((p,i)=>{const q=points[(i+1)%n],dx=q[0]-p[0],dz=q[1]-p[1],l=Math.hypot(dx,dz),sign=Math.sign(signed);return [sign*dz/l,-sign*dx/l];});
+ const result=new Map<string,Part>();
+ const quad=(kind:Kind,side:string,a:V,b:V,c:V,d:V)=>{const id=kind+"@"+side;let part=result.get(id);if(!part){part={kind,id,vertices:[]};result.set(id,part);}part.vertices.push(a,b,c,a,c,d);};
+ const down=(p:V,h:number):V=>[p[0],p[1]-h,p[2]];
+ // Determine the roof elevation by interpolation on actual skin triangles.
+ const yAt=(x:number,z:number):number|null=>{
+  for(let k=0;k+2<skin.length;k+=3){
+   const [a,b,c]=skin.slice(k,k+3),den=(b[2]-c[2])*(a[0]-c[0])+(c[0]-b[0])*(a[2]-c[2]);if(Math.abs(den)<1e-12)continue;
+   const u=((b[2]-c[2])*(x-c[0])+(c[0]-b[0])*(z-c[2]))/den,v=((c[2]-a[2])*(x-c[0])+(a[0]-c[0])*(z-c[2]))/den;
+   if(u>=-1e-6&&v>=-1e-6&&u+v<=1+1e-6)return u*a[1]+v*b[1]+(1-u-v)*c[1];
+  }return null;
+ };
+ const corners=points.map((p,i)=>{const a=normals[(i+n-1)%n],b=normals[i],den=1+a[0]*b[0]+a[1]*b[1];return den>.25?[(a[0]+b[0])/den,(a[1]+b[1])/den]:b;});
+ for(let i=0;i<n;i++){
+  const p=points[i],q=points[(i+1)%n],dx=q[0]-p[0],dz=q[1]-p[1],l=Math.hypot(dx,dz),[nx,nz]=normals[i];
+  const side=Math.abs(nx)>Math.abs(nz)?(nx<0?"west":"east"):(nz<0?"north":"south");
+  const ts=[0,1];for(const v of skin){const t=((v[0]-p[0])*dx+(v[2]-p[1])*dz)/(l*l);if(t>EPS&&t<1-EPS&&Math.abs((v[0]-p[0])*dz-(v[2]-p[1])*dx)<EPS*l&&!ts.some(x=>Math.abs(x-t)<EPS))ts.push(t);}ts.sort((a,b)=>a-b);
+  const at=(t:number):V|null=>{const x=p[0]+dx*t,z=p[1]+dz*t,y=yAt(x,z);return y===null?null:[x,y,z];};
+  for(let j=0;j+1<ts.length;j++){
+   const t=ts[j],u=ts[j+1],a=at(t),b=at(u);if(!a||!b)continue;
+   const m=at((t+u)/2)!;if(!m)continue;
+   const step=Math.min(.01,l*(u-t)/10),inY=yAt(m[0]-nx*step,m[2]-nz*step);
+   const slope=inY===null?0:(inY-m[1])/step;
+   const outer=(v:V,t:number):V=>{const normal=t<EPS?corners[i]:t>1-EPS?corners[(i+1)%n]:[nx,nz];return [v[0]+normal[0]*options.overhangM,v[1]-slope*options.overhangM,v[2]+normal[1]*options.overhangM];};
+   const A=outer(a,t),B=outer(b,u);
+   quad("skin",side,a,b,B,A);quad("soffit",side,down(a,.08),down(A,.14),down(B,.14),down(b,.08));
+   const drains=shell.roofKind==="flat"||slope>.001;
+   const trim=drains?"fascia":"bargeboard";
+   const h=roofDimension(options,trim+"@"+side,drains?"fasciaM":"bargeHeightM");
+   quad(trim,side,A,B,down(B,h),down(A,h));
+   if(!drains)continue;
+   const width=roofDimension(options,"gutter@"+side,"gutterWidthM"),depth=roofDimension(options,"gutter@"+side,"gutterDepthM");
+   const offset=(v:V,w:number,h:number):V=>[v[0]+nx*w,v[1]-h,v[2]+nz*w];
+   const C=offset(A,width,depth),D=offset(B,width,depth),E=offset(A,.015,depth),F=offset(B,.015,depth);
+   quad("gutter",side,E,F,D,C);quad("gutter",side,C,D,offset(B,width,depth*.3),offset(A,width,depth*.3));quad("gutter",side,offset(A,.015,depth*.3),offset(B,.015,depth*.3),F,E);
+  }
+ }
+ return [...result.values()];
 }
 
 export function roofComponentKey(id:string):string|null{

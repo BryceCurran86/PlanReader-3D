@@ -41,6 +41,21 @@ def compare_retained_source_files(produced, archived):
     return result
 
 
+def compare_signed_customer_files(produced, archived, expected_source_sha256):
+    """Audit independently verified signed rows from the actual producer."""
+    from pb_combine_source_closed_runs import load_verified_sealed_run
+    from tools.report_gpt3_four_project_evidence import _json_customer_rows
+    from tools.audit_owner_retention_receipts import compare_verified_customer_retention
+    old, new = Path(archived), Path(produced)
+    baseline = load_verified_sealed_run(old / SIGNED_FILES[0])
+    candidate = load_verified_sealed_run(new / SIGNED_FILES[0])
+    if set(baseline.source_sha256s) != {expected_source_sha256} or set(candidate.source_sha256s) != {expected_source_sha256}:
+        raise ValueError("signed retention source digest mismatch")
+    return compare_verified_customer_retention(
+        baseline, _json_customer_rows(old / SIGNED_FILES[1]),
+        candidate, _json_customer_rows(new / SIGNED_FILES[1]))
+
+
 def _environment(project):
     packages = ("PyMuPDF","numpy","opencv-python-headless","shapely","Pillow")
     versions = {name:importlib.metadata.version(name) for name in packages}
@@ -88,6 +103,13 @@ def run_retention_check(*, project, pdf, expected_source_sha256, archived, outpu
         files = compare_retained_source_files(production,archived) if completed.returncode == 0 else []
     except ValueError as exc:
         files, comparison_error = [], str(exc)
+    customer_retention = None
+    customer_retention_error = None
+    if completed.returncode == 0:
+        try:
+            customer_retention = compare_signed_customer_files(production, archived, expected_source_sha256)
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
+            customer_retention_error = type(exc).__name__
     source_unchanged = hashlib.sha256(pdf.read_bytes()).hexdigest() == expected_source_sha256
     archive_unchanged = all(hashlib.sha256((archived/name).read_bytes()).hexdigest() == sha
                             for name,sha in archive_hashes.items())
@@ -96,9 +118,13 @@ def run_retention_check(*, project, pdf, expected_source_sha256, archived, outpu
         "source_replay_completed":completed.returncode == 0, "producer_returncode":completed.returncode,
         "source_bytes_unchanged":source_unchanged, "comparison_error":comparison_error,
         "producer_head_unchanged":unchanged, "archived_source_receipts_unchanged":archive_unchanged,
-        "files":files, "retention_verified":completed.returncode == 0 and unchanged
+        "files":files, "signed_customer_retention":customer_retention,
+        "signed_customer_retention_error":customer_retention_error,
+        "retention_verified":completed.returncode == 0 and unchanged
             and source_unchanged and archive_unchanged and len(files) == len(SIGNED_FILES)
-            and all(r["byte_identical"] for r in files),
+            and all(r["byte_identical"] for r in files)
+            and customer_retention is not None
+            and customer_retention["exact_protected_rows_retained"],
         "benchmark_score_granted":False, "commercial_promotion_granted":False}
     _publish_new(output/"retention_receipt.json",receipt)
     return receipt

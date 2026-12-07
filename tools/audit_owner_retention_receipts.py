@@ -66,6 +66,58 @@ def audit_receipts(baseline: dict, run_dir: Path, source_dir: Path) -> dict:
             'commercial_promotion_granted': False}
 
 
+def compare_verified_customer_retention(baseline_run, baseline_rows,
+                                        candidate_run, candidate_rows, *,
+                                        protected_ids=None, expected_count=None):
+    """Compare independently sealed rows, never restore rows from an archive.
+
+    A subset can be requested by exact signed quantity IDs; new source-backed
+    rows are reported separately, not counted as recovered historical rows.
+    """
+    old_check = verify_sealed_customer_output(baseline_run, baseline_rows)
+    new_check = verify_sealed_customer_output(candidate_run, candidate_rows)
+    if (baseline_run.project_id != candidate_run.project_id
+            or set(baseline_run.source_sha256s) != set(candidate_run.source_sha256s)):
+        raise ValueError("retention source universe mismatch")
+    def index(run, rows, verified):
+        indexed = {}
+        for row in rows:
+            key = row.get("quantity_id")
+            if type(key) is not str or not key or key != key.strip() or key in indexed:
+                raise ValueError("invalid retention customer identity")
+            indexed[key] = json.dumps(row, sort_keys=True, separators=(",", ":"),
+                                      ensure_ascii=False, allow_nan=False)
+        quantities = {q.quantity_id: q for q in run.quantities if not q.abstained}
+        if set(indexed) != set(verified.verified_quantity_ids) or set(indexed) != set(quantities):
+            raise ValueError("retention customer identity mismatch")
+        return indexed, quantities
+    old, old_quantities = index(baseline_run, baseline_rows, old_check)
+    new, new_quantities = index(candidate_run, candidate_rows, new_check)
+    if protected_ids is None:
+        ids = set(old)
+    else:
+        if (not isinstance(protected_ids, (tuple, list))
+                or not protected_ids
+                or any(type(key) is not str or key not in old for key in protected_ids)
+                or len(set(protected_ids)) != len(protected_ids)):
+            raise ValueError("protected IDs must be unique signed baseline customer identities")
+        ids = set(protected_ids)
+    if not ids:
+        raise ValueError("nonempty historical customer baseline required")
+    if expected_count is not None and (type(expected_count) is not int or expected_count != len(ids)):
+        raise ValueError("historical protected count mismatch")
+    missing = ids - set(new)
+    changed = {key for key in ids & set(new)
+               if old[key] != new[key] or old_quantities[key] != new_quantities[key]}
+    retained = ids - missing - changed
+    return {"expected_rows": len(ids), "retained_rows": len(retained),
+            "retained_ids": sorted(retained), "missing_ids": sorted(missing),
+            "changed_ids": sorted(changed), "new_ids": sorted(set(new) - set(old)),
+            "exact_protected_rows_retained": not missing and not changed,
+            "fresh_replay_verified": False, "live_app_verified": False,
+            "benchmark_score_granted": False, "commercial_promotion_granted": False}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline', type=Path, required=True)

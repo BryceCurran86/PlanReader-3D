@@ -78,6 +78,8 @@ def _safe_memory_diagnostics(value):
         "min_free_commit_mb": number(value.get("min_free_commit_mb")),
         "sample_count": number(value.get("sample_count")),
         "first_sample": sample(value.get("first_sample")),
+        "peak_private_sample": sample(value.get("peak_private_sample")),
+        "minimum_free_commit_sample": sample(value.get("minimum_free_commit_sample")),
         "recent_samples": [sample(item) for item in recent[-32:] if type(item) is dict]
                           if type(recent) is list else [],
     }
@@ -388,6 +390,26 @@ def _save_role_checkpoint(directory: Path, context: dict, native_input: dict, ro
     _write_exclusive(directory / "ROLE_CHECKPOINT.json", json.dumps(receipt, sort_keys=True) + "\n")
 
 
+def _copy_verified_checkpoint(source: Path, destination: Path, digest: str) -> None:
+    """Bound memory during resume; remove only our own incomplete copy."""
+    h = sha256()
+    created = False
+    try:
+        with source.open("rb") as src, destination.open("xb") as dst:
+            created = True
+            for block in iter(lambda: src.read(1024 * 1024), b""):
+                h.update(block)
+                dst.write(block)
+            if h.hexdigest() != digest:
+                raise ValueError("role checkpoint artifact changed during restore")
+            dst.flush()
+            os.fsync(dst.fileno())
+    except BaseException:
+        if created:
+            destination.unlink()
+        raise
+
+
 def _restore_role_checkpoint(roots: tuple[Path, ...], directory: Path, context: dict,
                              native_input: dict) -> dict | None:
     matches = []
@@ -412,13 +434,7 @@ def _restore_role_checkpoint(roots: tuple[Path, ...], directory: Path, context: 
     for name, digest in receipt["files"].items():
         if name == "production_summary.json":
             continue
-        payload = _checkpoint_file(previous, name).read_bytes()
-        if sha256(payload).hexdigest() != digest:
-            raise ValueError("role checkpoint artifact changed during restore")
-        with (directory / name).open("xb") as stream:
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
+        _copy_verified_checkpoint(_checkpoint_file(previous, name), directory / name, digest)
     if _sha256(_checkpoint_file(previous, "production_summary.json")) != receipt["files"]["production_summary.json"]:
         raise ValueError("role checkpoint summary changed during restore")
     # Rebase only local output pointers; never change sealed/customer bytes.
