@@ -1,5 +1,6 @@
 """Original A120 signage cladding must not acquire any ceiling area role."""
 import hashlib
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -25,7 +26,12 @@ def _definition(description,semantics):
 
 
 def test_original_a120_cld3_schedule_signage_material_is_not_ceiling():
-    raw=ORIGINAL.read_bytes()
+    path = Path(os.environ.get("PLANREADER_ORIGINAL_MARYBOROUGH", str(ORIGINAL)))
+    if not path.is_file():
+        if "PLANREADER_ORIGINAL_MARYBOROUGH" in os.environ:
+            pytest.fail("explicit owner original unavailable")
+        pytest.skip("owner-private original absent; source-positive acceptance not executed")
+    raw=path.read_bytes()
     assert hashlib.sha256(raw).hexdigest()==SHA
     with fitz.open(stream=raw,filetype="pdf") as d:
         groups={}
@@ -35,11 +41,15 @@ def test_original_a120_cld3_schedule_signage_material_is_not_ceiling():
                  and "SIGNAGE" in v and "CLADDING" in v]
         assert len(matches)==1
         description=" ".join(matches[0])
-    assert "MARINE" in description and "BLUE" in description
+        # The colour continuation is a separate native text block in the
+        # pinned original. The selected CLD3 block owns the cladding purpose;
+        # do not attach another block merely to satisfy a colour assertion.
+        assert "TENANT SPECIFICATIONS" in description
+    assert "CLADDING BY SIGNAGE CONTRACTOR" in description
     assert not _definition_is_ceiling_finish(_definition(description,"ceiling_grid"))
     assert not _definition_is_ceiling_finish(_definition(description,"plasterboard"))
     assert not _definition_is_ceiling_finish(_definition(description,"fibre_cement"))
-    assert hashlib.sha256(ORIGINAL.read_bytes()).hexdigest()==SHA
+    assert hashlib.sha256(path.read_bytes()).hexdigest()==SHA
 
 
 def test_existing_valid_ceiling_definitions_remain_eligible():

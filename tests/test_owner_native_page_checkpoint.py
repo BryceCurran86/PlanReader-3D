@@ -1,5 +1,6 @@
 from hashlib import sha256
 import os
+import sys
 from pathlib import Path
 
 import fitz
@@ -8,7 +9,7 @@ import pytest
 import pb_source_observation_authority as authority
 from pb_owner_native_page_checkpoint import native_page_checkpoint_scope
 
-pytestmark = pytest.mark.skipif(os.name != "posix", reason="private POSIX cache")
+pytestmark = pytest.mark.skipif(os.name not in ("posix", "nt") or (os.name == "nt" and sys.version_info < (3, 13)), reason="private checkpoint platform")
 
 
 def _pdf():
@@ -103,6 +104,8 @@ def test_checkpoint_path_cannot_overlap_protected_input(tmp_path):
         with native_page_checkpoint_scope(protected / "cache", "1" * 40, protected_roots=(protected,)):
             pytest.fail("protected path accepted")
     assert not (protected / "cache").exists()
+    if os.name != "posix":
+        return  # Windows ACL rejection is covered by test_windows_private_checkpoint.
     open_cache = tmp_path / "public"
     open_cache.mkdir(mode=0o755)
     with pytest.raises(ValueError, match="owner-private"):
