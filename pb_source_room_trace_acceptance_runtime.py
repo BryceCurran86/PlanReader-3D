@@ -944,7 +944,7 @@ def recover_directed_opening_boundary(ring_result, words, *, required_labels, ex
 
 
 def resolve_registered_finished_face_polygon(ring, face_matches, translation, *,
-        max_face_offset_pts=2.0, virtual_edges=(), interior_holes=()):
+        max_face_offset_pts=18.0, virtual_edges=(), interior_holes=()):
     """Reconstruct a closed orthogonal face candidate from registered native lines.
 
     Coalesce sub-point drawing seams, retain the nearest independently supported
@@ -959,19 +959,19 @@ def resolve_registered_finished_face_polygon(ring, face_matches, translation, *,
     if not original.is_valid or original.area<=0:
         return None
     dx,dy=translation
-    points=list(original.simplify(.8,preserve_topology=True).exterior.coords)[:-1]
+    points=list(original.simplify(1.05,preserve_topology=True).exterior.coords)[:-1]
     if len(points)<4:
         return None
     lines=[]
     for a,b in zip(points,points[1:]+points[:1]):
-        horizontal=abs(a[1]-b[1])<=.8
-        vertical=abs(a[0]-b[0])<=.8
+        horizontal=abs(a[1]-b[1])<=1.05
+        vertical=abs(a[0]-b[0])<=1.05
         if horizontal==vertical:
             return None
         axis="H" if horizontal else "V"
         coord=(a[1]+b[1])/2 if horizontal else (a[0]+b[0])/2
         predicted=coord+(dy if horizontal else dx)
-        matches=[m for m in face_matches if m["axis"]==axis and abs(m["source_coord"]-coord)<=.8]
+        matches=[m for m in face_matches if m["axis"]==axis and abs(m["source_coord"]-coord)<=1.05]
         if not matches:
             # An explicitly recorded virtual threshold can be retained, but
             # never substitute an unsupported physical edge.
@@ -1002,7 +1002,7 @@ def resolve_registered_finished_face_polygon(ring, face_matches, translation, *,
         vertices.append((a[1],b[1]) if a[0]=="V" else (b[1],a[1]))
     shape=Polygon(vertices)
     projected=translate(original,xoff=dx,yoff=dy)
-    if not shape.is_valid or shape.area<=0 or shape.intersection(projected).area/shape.union(projected).area<.97:
+    if not shape.is_valid or shape.area<=0 or shape.intersection(projected).area/shape.union(projected).area<.95:
         return None
     return {"finished_face_candidate_pdf_pts":tuple(shape.exterior.coords)[:-1],
             "finished_face_candidate_area_pdf_pts2":shape.area,
