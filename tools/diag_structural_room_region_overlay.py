@@ -102,12 +102,18 @@ def run(pdf: Path, page_number: int, png: Path | None, summary_path: Path | None
         ocr_candidates: bool = False, ocr_backend: Any = None, private_detail: bool = False) -> dict:
     document = fitz.open(str(pdf))
     page = document[page_number - 1]
-    segments = extract_native_page(page)["segments"]
+    # Use the same positive wall-mounted symbol witness as production room recovery.
+    # Exclude only its owned paths, not the independent supporting wall strokes.
+    from pb_wall_mounted_symbol_ink_shadow import wall_mounted_diagonal_box_paths
+    drawings = page.get_drawings()
+    excluded_paths = {i for group in wall_mounted_diagonal_box_paths(drawings) for i in group}
+    segments = [s for s in extract_native_page(page)["segments"]
+                if s.get("path_index") not in excluded_paths]
     width, height = page.rect.width, page.rect.height
     ink = classify_structural_wall_ink(segments, page_width=width, page_height=height)
     partition = classify_attached_partition_ink(segments, ink, page_width=width, page_height=height)
     labels = room_name_candidates(page)
-    swings = door_swing_closures(page.get_drawings(), segments)
+    swings = door_swing_closures(drawings, segments)
     regions = derive_structural_room_regions(segments, ink, partition, labels=labels, door_swings=swings.closures)
     ocr = _ocr_candidates(page, regions, backend=ocr_backend) if ocr_candidates else {}
     if not private_detail:
@@ -210,8 +216,12 @@ def _draw(page, segments, ink, partition, regions, labels, ocr, png: Path, dpi: 
         sid = str(segment.get("id"))
         d = ink_by_id.get(sid)
         q = part_by_id.get(sid)
-        if d is not None and d.classification == WALL_NETWORK_INK_CANDIDATE:
-            colour, width = ((200, 0, 0, 255), 3) if sid in exterior else ((220, 60, 60, 255), 2)
+        # Exterior adjacency is a geometric role, independent of ink tier.
+        # A partition-tier line can bound the outside face of the building.
+        if sid in exterior:
+            colour, width = (200, 0, 0, 255), 3
+        elif d is not None and d.classification == WALL_NETWORK_INK_CANDIDATE:
+            colour, width = (220, 60, 60, 255), 2
         elif q is not None and q.classification == PARTITION_INK_CANDIDATE:
             colour, width = (0, 90, 255, 255), 2
         elif q is not None and q.classification == NOT_PARTITION_INK:
