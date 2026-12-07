@@ -1296,6 +1296,18 @@ def _collect_live_physical_net_wall_claim(
     )
     mark_stage("room_area_authority")
     surface_semantic_source = source
+
+    def release_surface_working_data(*producers):
+        import gc
+        for producer in dict.fromkeys(producers):
+            producer.release_transient_geometry_caches()
+        gc.collect()
+
+    # The full-page path also enters surface processing with W4 and room
+    # caches resident. Release reconstructible data before either path.
+    if has_documented_surface_area:
+        release_surface_working_data(source)
+        mark_stage("surface_geometry_cache_release")
     if has_documented_surface_area and surface_semantic_selected:
         surface_semantic_page_ids = tuple(
             str(index + 1) for index in surface_semantic_selected
@@ -1303,10 +1315,6 @@ def _collect_live_physical_net_wall_claim(
         if not set(surface_semantic_page_ids).issubset(set(decoded_page_ids)):
             # Keep authenticated source records, but release reconstructible
             # geometry before the independent semantic snapshot raises peak RAM.
-            source.release_transient_geometry_caches()
-            import gc
-            gc.collect()
-            mark_stage("surface_geometry_cache_release")
             surface_semantic_source = SourceVisibilityProducer(
                 producer_method="live-surface-semantic",
                 producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
@@ -1395,6 +1403,7 @@ def _collect_live_physical_net_wall_claim(
             sig = inspect.signature(CrossViewFloorFinishProducer.from_source)
             if "page_ids" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
                 floor_kwargs["page_ids"] = support_pids
+        mark_stage("surface_floor_correspondence")
         if include_surface_finishes:
             floor_producer = CrossViewFloorFinishProducer.from_source(**floor_kwargs)
             import inspect
@@ -1422,6 +1431,11 @@ def _collect_live_physical_net_wall_claim(
                     floor_finish_quantity_evidence.extend(
                         q for scope in floor_finish_scope_recoveries
                         for q in scope.claim.floor_finish_quantity_evidence)
+
+    if include_surface_finishes and has_documented_surface_area:
+        mark_stage("surface_floor_finishes")
+        release_surface_working_data(source, surface_semantic_source)
+        mark_stage("surface_floor_cache_release")
 
     if include_surface_finishes and room_area_bridges:
         ceiling_producer = CrossViewCeilingFinishProducer.from_source(
@@ -1557,6 +1571,11 @@ def _collect_live_physical_net_wall_claim(
             sum(1 for q in ceiling_lining_quantity_evidence if q.abstained)
         ),
     }
+
+    if include_surface_finishes and has_documented_surface_area:
+        mark_stage("surface_ceiling_finishes")
+        release_surface_working_data(source, surface_semantic_source)
+        mark_stage("surface_ceiling_cache_release")
 
     physical_void = compose_live_physical_opening_voids(
         single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
