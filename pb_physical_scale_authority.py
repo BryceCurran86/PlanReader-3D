@@ -712,6 +712,28 @@ class PhysicalScaleAuthority:
         )
 
 
+def independent_dimension_feature_ids(observations, native_segments, decisions):
+    """Bind only uniquely matched native structural edges to visible observations."""
+    from collections import defaultdict
+    from pb_structural_wall_ink_shadow import WALL_NETWORK_INK_CANDIDATE
+    def key(a, b):
+        return tuple(sorted((tuple(round(float(v), 3) for v in a),
+                             tuple(round(float(v), 3) for v in b))))
+    positive = {d.source_primitive_id for d in decisions if d.classification == WALL_NETWORK_INK_CANDIDATE}
+    native_by_key = defaultdict(list)
+    visible_by_key = defaultdict(list)
+    for row in native_segments:
+        try:
+            k = key((row['x1'], row['y1']), (row['x2'], row['y2']))
+        except (KeyError, TypeError, ValueError):
+            continue
+        native_by_key[k].append(str(row.get('id')))
+    for row in observations:
+        visible_by_key[key(row.start, row.end)].append(row.observation_id)
+    return {ids[0] for k, ids in visible_by_key.items()
+            if len(ids) == 1 and len(native_by_key[k]) == 1 and native_by_key[k][0] in positive}
+
+
 class PhysicalScaleProducer:
     """Trusted writer derived only from a producer-owned source-visibility root."""
 
@@ -1085,22 +1107,16 @@ class PhysicalScaleProducer:
         scope = dict(document_id=selector.document_id, revision_id=selector.revision_id,
             source_sha256=selector.source_sha256, page_id=selector.page_id,
             viewport_id=selector.viewport_id or f"page:{selector.page_id}")
-        # Require architectural edges independently from thin annotation ink.
+        # Use source-derived structural network membership, not an absolute
+        # stroke-weight threshold. Ambiguous coincident native observations
+        # cannot supply independent endpoint authority.
+        from pb_vector_geometry_v130 import extract_native_page
+        from pb_structural_wall_ink_shadow import classify_structural_wall_ink, WALL_NETWORK_INK_CANDIDATE
         with fitz.open(stream=source_bytes, filetype="pdf") as pdf:
-            drawings = pdf[int(selector.page_id)-1].get_drawings()
-        def edge_key(a,b):
-            return tuple(sorted((tuple(round(float(v),2) for v in a),tuple(round(float(v),2) for v in b))))
-        feature_keys=set()
-        for drawing in drawings:
-            if (drawing.get("width") or 0) < .5:
-                continue
-            for item in drawing["items"]:
-                if item[0]=="l":
-                    feature_keys.add(edge_key(item[1],item[2]))
-                elif item[0]=="re":
-                    r=item[1]; pts=(r.tl,r.tr,r.br,r.bl)
-                    feature_keys.update(edge_key(pts[i],pts[(i+1)%4]) for i in range(4))
-        features={s.observation_id for s in segments if edge_key(s.start,s.end) in feature_keys}
+            page = pdf[int(selector.page_id)-1]
+            native = extract_native_page(page).get("segments", ())
+            report = classify_structural_wall_ink(native, page_width=page.rect.width, page_height=page.rect.height)
+        features = independent_dimension_feature_ids(segments, native, report.decisions)
         witnesses = extract_dimension_witnesses_from_native_components(
             feature_ids=features,
             segments={s.observation_id: (*s.start, *s.end) for s in segments},

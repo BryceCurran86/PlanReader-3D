@@ -75,3 +75,15 @@ def test_slider_geometry_needs_two_offset_leaves_and_returns():
     assert local_slider_geometry(f,rows)==(0,1,2,3)
     assert local_slider_geometry(f,rows[:2]) is None
     assert local_slider_geometry(f,[rows[0],line((13,-1),(30,-1)),*rows[2:]]) is None
+
+
+def test_independent_dimension_features_require_unique_structural_source():
+    from types import SimpleNamespace as N
+    from pb_physical_scale_authority import independent_dimension_feature_ids
+    from pb_structural_wall_ink_shadow import WALL_NETWORK_INK_CANDIDATE, UNPROVEN
+    def native(i,y): return dict(id=i,x1=0,y1=y,x2=20,y2=y)
+    def obs(i,y): return N(observation_id=i,start=(20,y),end=(0,y))
+    rows=[native('wall',2),native('text',4),native('duplicate',6),native('coincident',6)]
+    ds=[N(source_primitive_id=r['id'],classification=UNPROVEN if r['id']=='text' else WALL_NETWORK_INK_CANDIDATE) for r in rows]
+    assert independent_dimension_feature_ids([obs('w',2),obs('t',4),obs('d',6)],rows,ds)=={'w'}
+    assert independent_dimension_feature_ids([obs('w',2),obs('w2',2)],rows,ds)==set()
