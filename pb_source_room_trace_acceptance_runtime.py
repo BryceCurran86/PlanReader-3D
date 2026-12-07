@@ -1048,7 +1048,7 @@ def classify_registered_exclusions(projected_holes, target_words, legend_lines):
     return {"exclusion_classifications":tuple(rows),"target_interior_exclusions_authenticated":all(r["classification"]=="nonstructural_fixture" for r in rows) and bool(rows),"structural_holes_pdf_pts":()}
 
 
-def classify_architectural_symbol_holes(holes, drawings, words, legend_lines):
+def classify_architectural_symbol_holes(holes, drawings, words, legend_lines, *, discover_fixture_masks=False):
     """Identify source-owned fixture fragments and rectangular swing leaves.
 
     A source classification never proves the target sheet has no other island.
@@ -1072,13 +1072,22 @@ def classify_architectural_symbol_holes(holes, drawings, words, legend_lines):
     for code,desc in zip(lines,lines[1:]):
         if re.fullmatch(r"[A-Z][A-Z0-9]{1,5}",code) and re.match(r"^(BUCKET TRAP|HAND BASIN|TUNDISH|DISHWASHER|SINK)(?:\s|$)",desc):codes.setdefault(code,set()).add(desc)
     labels=[(str(w[4]).upper(),box(*w[:4])) for w in words if len(w)>=5 and len(codes.get(str(w[4]).upper(),()))==1]
+    # Spatial index is a broad-phase only: keep the original endpoint tests
+    # and source ordering. Avoid a full stroke scan for every white mask.
+    from shapely.strtree import STRtree
+    stroke_tree = STRtree([box(min(a[0],b[0]),min(a[1],b[1]),max(a[0],b[0]),max(a[1],b[1])) for _,a,b in strokes])
+    label_tree = STRtree([b for _,b in labels])
+    def local_labels(m, distance):
+        x,y,X,Y=m.bounds
+        return [labels[int(i)] for i in sorted(label_tree.query(box(x-distance,y-distance,X+distance,Y+distance)))]
     def classify_mask(mid,m):
         x,y,X,Y=m.bounds; width=X-x;height=Y-y; small=min(width,height);long=max(width,height)
-        nearby=[(i,a,b) for i,a,b in strokes if x-long-3<=a[0]<=X+long+3 and y-long-3<=a[1]<=Y+long+3 and x-long-3<=b[0]<=X+long+3 and y-long-3<=b[1]<=Y+long+3]
+        nearby=[(i,a,b) for i,a,b in (strokes[int(j)] for j in sorted(stroke_tree.query(box(x-long-3,y-long-3,X+long+3,Y+long+3)))) if x-long-3<=a[0]<=X+long+3 and y-long-3<=a[1]<=Y+long+3 and x-long-3<=b[0]<=X+long+3 and y-long-3<=b[1]<=Y+long+3]
         if long/small<=2:
             from shapely.geometry import LineString
-            outline=[i for i,a,b in nearby if m.buffer(.6).covers(LineString([a,b])) and LineString([a,b]).length>.5]
-            hits=[(code,b) for code,b in labels if m.distance(b)<=small*.3 and (m.covers(b) or abs(m.centroid.y-b.centroid.y)<=height*.35 or abs(m.centroid.x-b.centroid.x)<=width*.35)]
+            expanded=m.buffer(.6)
+            outline=[i for i,a,b in nearby if expanded.covers(LineString([a,b])) and LineString([a,b]).length>.5]
+            hits=[(code,b) for code,b in local_labels(m,small*.3) if m.distance(b)<=small*.3 and (m.covers(b) or abs(m.centroid.y-b.centroid.y)<=height*.35 or abs(m.centroid.x-b.centroid.x)<=width*.35)]
             if len(hits)==1 and len(outline)>=8:
                 code,b=hits[0];return {"classification":"nonstructural_fixture","legend_code":code,"legend_description":next(iter(codes[code])),"native_label_bbox":tuple(b.bounds),"source_path_ids":(mid,*outline)}
         if long/small<6:return None
@@ -1106,6 +1115,19 @@ def classify_architectural_symbol_holes(holes, drawings, words, legend_lines):
                         if len(used)>=5 and abs(current[axis]-h[axis])<=tol*2 and abs(abs(current[normal]-h[normal])-radius)<=tol*2:matches.append(tuple(used))
         if matches and len(set(matches))==1:return {"classification":"nonstructural_door_leaf","source_path_ids":(mid,*matches[0])}
         return None
+    if discover_fixture_masks:
+        # Discovery uses the SAME compact-mask and legend ownership proof as
+        # registered finish exclusions, without requiring an existing room.
+        output = []
+        for mid, m in masks:
+            x,y,X,Y = m.bounds
+            small, long = min(X-x,Y-y), max(X-x,Y-y)
+            if long/small > 2 or not any(m.distance(b)<=small*.3 for _,b in local_labels(m,small*.3)):
+                continue
+            receipt = classify_mask(mid,m)
+            if receipt and receipt["classification"] == "nonstructural_fixture":
+                output.append(receipt)
+        return tuple(output)
     output=[];cache={}
     for hole in holes:
         shape=Polygon(hole); candidates=[]

@@ -21,6 +21,10 @@ def test_live_trace_reports_page_count_progress_and_incremental_images(tmp_path)
     assert events[-1]["stage"] == "trace_complete"
     stages = [event["stage"] for event in events]
     assert "classifying_page_ink" in stages
+    assert "highlighting_removed_source_ink" in stages
+    assert "cleaned_source_ink_ready" in stages
+    assert stages.index("highlighting_removed_source_ink") < stages.index("cleaned_source_ink_ready") < stages.index("tracing_outer_boundary")
+    assert all(e["overlay_png"] for e in events if e["stage"] in {"highlighting_removed_source_ink", "cleaned_source_ink_ready"})
     assert "tracing_outer_boundary" in stages
     assert "outer_boundary_evidence_ready" in stages
     assert "resolving_wall_and_room_topology" in stages

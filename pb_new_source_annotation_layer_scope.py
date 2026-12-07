@@ -186,9 +186,13 @@ def blank_text_frame_strokes(
         return tuple(candidates), 0
     blank_idx: set[int] = set()
     m = _FRAME_MARGIN_PT
+    from shapely.geometry import box as bounds_box
+    from shapely.strtree import STRtree
+    index = STRtree([bounds_box(*ext) for _,_,ext in edges])
     for box in labels:
         found: list[tuple[int, str, list[tuple[float, float, float, float]]]] = []
-        for idx, segs, ext in edges:
+        for j in sorted(index.query(bounds_box(box[0]-m,box[1]-m,box[2]+m,box[3]+m))):
+            idx, segs, ext = edges[int(j)]
             if ext[2] < box[0] - m or ext[0] > box[2] + m or ext[3] < box[1] - m or ext[1] > box[3] + m:
                 continue
             row_sides = {_frame_side(s, box) for s in segs}
