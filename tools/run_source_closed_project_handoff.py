@@ -1197,8 +1197,7 @@ def _generate_project_handoff_locked(
                if source_native_finish_text_shadow else {}),
             **({"source_glyph_ledger_text_trust": True}
                if source_glyph_ledger_text_trust else {}),
-            **({"viewport_wall_identity_links": True}
-               if viewport_wall_identity_links else {}),
+            viewport_wall_identity_links=viewport_wall_identity_links,
         )
         _gc_stage_boundary()
         stage_started = _runtime_checkpoint(stage_started, "physical_claim_and_gc")

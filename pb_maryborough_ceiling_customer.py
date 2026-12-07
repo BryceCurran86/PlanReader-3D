@@ -71,6 +71,8 @@ def issue_original_maryborough_ceiling_customer_quantities(
     *,
     workspace_id: int = 1,
     room_label: str = "OFFICE",
+    required_labels: tuple[str, ...] = (),
+    excluded_labels: tuple[str, ...] = (),
 ) -> MaryboroughCustomerResult:
     """Authenticate genuine source-owned Maryborough Office GRID ceiling lining."""
     if type(workspace_id) is not int or workspace_id <= 0:
@@ -99,6 +101,19 @@ def issue_original_maryborough_ceiling_customer_quantities(
         with fitz.open(stream=payload, filetype="pdf") as document:
             if document.page_count < 30:
                 return _blocked("maryborough_page_count_too_short")
+
+            if required_labels or excluded_labels:
+                from pb_source_room_trace_acceptance_runtime import review_original_section_quantity
+                if not required_labels or not excluded_labels:
+                    return _blocked("incomplete_directed_measurement_scope")
+                review = review_original_section_quantity(document, source_sha256=source_sha,
+                    page_id="9", room_label=room_label, family="ceiling",
+                    required_labels=required_labels, excluded_labels=excluded_labels,
+                    architectural_page_id="7", finish_code="FPB")
+                # Directed geometry remains review-only until independent metric
+                # and finish receipts are available. Never use the legacy box.
+                return MaryboroughCustomerResult("ABSTAIN",
+                    (MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE,), section_review=(review,))
 
             # Native drawing observations check (get_drawings / get_cdrawings)
             try:
@@ -353,12 +368,16 @@ def issue_original_maryborough_food_prep_ceiling_customer_quantities(
     pdf_path: str | Path,
     *,
     workspace_id: int = 1,
+    required_labels: tuple[str, ...] = (),
+    excluded_labels: tuple[str, ...] = (),
 ) -> MaryboroughCustomerResult:
     """Authenticate genuine source-owned Maryborough Food Prep FPB ceiling lining."""
     return issue_original_maryborough_ceiling_customer_quantities(
         pdf_path,
         workspace_id=workspace_id,
         room_label="FOOD PREP",
+        **({"required_labels": required_labels, "excluded_labels": excluded_labels}
+           if required_labels or excluded_labels else {}),
     )
 
 

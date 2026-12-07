@@ -19,12 +19,107 @@ from pb_source_visibility_authority import SourceVisibilityProducer
 from pb_source_room_trace_acceptance_runtime import authenticate_marked_section_boundaries
 
 
+def _native_closed_polygon(drawing):
+    """Read one actual native closed subpath; never close a stroke by proximity."""
+    import math
+    items = tuple(drawing.get("items") or ())
+    try:
+        if len(items) == 1 and items[0][0] == "re":
+            r = items[0][1]
+            points = [(r.x0,r.y0),(r.x1,r.y0),(r.x1,r.y1),(r.x0,r.y1)]
+        elif len(items) >= 3 and all(i[0] == "l" for i in items):
+            if any(tuple(a[2]) != tuple(b[1]) for a,b in zip(items,items[1:])):
+                return None
+            points = [tuple(i[1]) for i in items] + [tuple(items[-1][2])]
+            if points[0] != points[-1] and drawing.get("closePath") is not True:
+                return None
+        else:
+            return None
+        if not all(math.isfinite(v) for pt in points for v in pt):
+            return None
+        polygon = Polygon(points)
+        return polygon if polygon.is_valid and polygon.area > 0 else None
+    except (TypeError, ValueError, AttributeError, IndexError):
+        return None
+
+
+def _recover_closed_material_regions(drawings, words, ownership, parent_ring, *,
+                                     role, occurrences, interior_holes=()):
+    """Require corroborating native outline AND visible finish paint.
+
+    A polygonized stroke cycle alone is diagnostic, not a finish boundary.
+    A unique original material occurrence is independently resolved by the
+    caller; a separate coincident filled path must corroborate its outline.
+    Reject competing geometry, shared marks and the whole parent extent.
+    """
+    import math
+    from pb_source_room_trace_acceptance_runtime import recover_material_owned_section_candidates
+    from pb_gpt1_figured_metric_plane_shadow import OriginalInternalSourceSection
+    from pb_migration_contracts import stable_contract_id
+    parent = Polygon(parent_ring, holes=interior_holes)
+    if not parent.is_valid or parent.area <= 0:
+        return ()
+    strokes, fills = [], []
+    for index, d in enumerate(drawings):
+        if d.get("layer"):
+            continue
+        typ = str(d.get("type", ""))
+        try:
+            opacity = float(d.get("fill_opacity") or 0)
+            paint = tuple(float(v) for v in d.get("fill") or ())
+        except (ValueError, TypeError):
+            continue
+        # White label masks and black structural ink cannot corroborate a finish.
+        fill_ok = (typ == "f" and 0 < opacity <= 1 and bool(paint)
+                   and all(math.isfinite(v) and 0 <= v <= 1 for v in paint)
+                   and max(paint) > .15 and min(paint) < .95)
+        if not fill_ok and "s" not in typ:
+            continue
+        poly = _native_closed_polygon(d)
+        if poly is None or not parent.covers(poly) or poly.equals(parent):
+            continue
+        if fill_ok:
+            fills.append((index,poly))
+        elif "s" in typ:
+            strokes.append((index,poly))
+    if not strokes or not fills:
+        return ()
+    # Preserve original indices, exclude unrelated stroke networks before recovery.
+    supported = {i for i,p in strokes if sum(p.equals(f) for _,f in fills)==1}
+    if not supported:
+        return ()
+    scoped = tuple(d if i in supported else {} for i,d in enumerate(drawings))
+    output=[]
+    for code in sorted({o.code for o in occurrences}):
+        sections = recover_material_owned_section_candidates(scoped,ownership,parent_ring,
+            family=role,native_words=words,finish_code=code,interior_holes=interior_holes)
+        for section in sections:
+            poly=Polygon(section.source_pdf_ring)
+            marks=[o for o in occurrences if poly.intersects(box(*o.bbox_pdf_pts))]
+            if len(marks)!=1 or marks[0].code!=code or not poly.contains(box(*marks[0].bbox_pdf_pts)):
+                continue
+            outline=[i for i,p in strokes if p.equals(poly)]
+            paint=[i for i,p in fills if p.equals(poly)]
+            if len(outline)!=1 or len(paint)!=1:
+                continue
+            if any(p.intersection(poly).area>0 and not p.equals(poly) for _,p in (*strokes,*fills)):
+                continue
+            receipt=stable_contract_id("native_material_outline_paint", {
+                "parent":ownership["physical_room_id"],"family":role,
+                "stroke":outline[0],"fill":paint[0],"occurrence":marks[0].record_id,
+                "polygon":section.source_pdf_ring})
+            output.append(OriginalInternalSourceSection(section.source_section_id,
+                (*section.source_section_boundary_ids,receipt),section.source_pdf_ring,
+                section.source_section_mark_receipts))
+    return tuple(output)
+
+
 def authenticate_section_finish_bindings(*, source, parent, parent_ring,
                                          ownership, interior_holes=(), material_producer=None):
     """Recompute explicit native boundaries and bind unique original marks.
 
     Parent geometry and metric authority must independently be established by
-    the canonical producer. No unlayered shadow candidate is accepted here.
+    the canonical producer. Unlayered candidates require independent native paint proof.
     A partial or disputed material inventory cannot issue section bindings.
     """
     if type(source) is not SourceVisibilityProducer:
@@ -86,11 +181,10 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
             text = " ".join(str(w[4]) for w in contained).upper().split()
             if not text or text != str(row["label"]).upper().split():
                 raise ValueError("section label is not original source text")
+        drawings = page.get_drawings()
         sections = authenticate_marked_section_boundaries(
-            page.get_drawings(), ownership, parent_ring,
+            drawings, ownership, parent_ring,
             family=role, interior_holes=interior_holes)
-    if not sections:
-        return ()
     producer = material_producer
     if producer is None:
         producer = SourceMaterialSemanticProducer.from_source_visibility_producer(source)
@@ -105,6 +199,9 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
         if scoped and (result.status is not Status.CORROBORATED or not result.scope_complete):
             raise ValueError("section material scope incomplete")
         candidates.extend(scoped)
+    if not sections:
+        sections = _recover_closed_material_regions(drawings, words, ownership, parent_ring,
+            role=role, occurrences=candidates, interior_holes=interior_holes)
     out = []
     for section in sections:
         shape = Polygon(section.source_pdf_ring)
