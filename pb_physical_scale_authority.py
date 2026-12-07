@@ -1074,7 +1074,7 @@ class PhysicalScaleProducer:
             corroborate_dimension_witness_scale_shadow,
         )
         inputs = self._revision_inputs(selector)
-        if inputs is None or selector.viewport_id is None:
+        if inputs is None:
             return None
         published, source_bytes = inputs
         bounds, _ = self._scope_bbox(selector, source_bytes)
@@ -1084,7 +1084,7 @@ class PhysicalScaleProducer:
         segments = _scope_segments(self._visible_segments(selector, published), bounds)
         scope = dict(document_id=selector.document_id, revision_id=selector.revision_id,
             source_sha256=selector.source_sha256, page_id=selector.page_id,
-            viewport_id=selector.viewport_id)
+            viewport_id=selector.viewport_id or f"page:{selector.page_id}")
         witnesses = extract_dimension_witnesses_from_native_components(
             segments={s.observation_id: (*s.start, *s.end) for s in segments},
             words=[dict(id=w.observation_id, text=w.text, bbox=w.bbox,
