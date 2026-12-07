@@ -325,6 +325,10 @@ def source_native_trace_preview(
         wall_drawings, text_frame_paths_blanked = blank_text_frame_strokes(
             vector_scope.drawings, wall_drawings, frame_words,
         )
+        from pb_source_fixture_wall_scope import blank_legend_fixture_paths
+        legend_lines = page.get_text("text").splitlines()
+        strict_wall_drawings, _ = blank_legend_fixture_paths(drawings, strict_wall_drawings, frame_words, legend_lines)
+        wall_drawings, fixture_paths_blanked = blank_legend_fixture_paths(drawings, wall_drawings, frame_words, legend_lines)
         _report("tracing_outer_boundary", .22)
         if source_modality.route == "tiled_raster_underlay":
             # First geometry is from raster SOURCE PIXELS. Do not silently
