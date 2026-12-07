@@ -706,6 +706,16 @@ def _section_labels_by_face(label_result):
     return {face: tuple(records) for face, records in by_face.items()}
 
 
+class _NormalizedUnresolvedWallIds(frozenset):
+    pass
+
+
+def _normalized_unresolved_wall_ids(values):
+    if type(values) is _NormalizedUnresolvedWallIds:
+        return values
+    return _NormalizedUnresolvedWallIds(str(value) for value in (values or ()) if str(value))
+
+
 def _room_object_from_record(
     record,
     *,
@@ -731,11 +741,7 @@ def _room_object_from_record(
             ))
         if mapped and all(mapped):
             canonical_boundary_ids = tuple(dict.fromkeys(mapped))
-            unresolved_ids = {
-                str(value)
-                for value in (unresolved_wall_candidate_ids or ())
-                if str(value)
-            }
+            unresolved_ids = _normalized_unresolved_wall_ids(unresolved_wall_candidate_ids)
             wall_relationships_complete = not any(
                 wall_id in unresolved_ids for wall_id in record.bounding_wall_ids
             )
@@ -928,11 +934,7 @@ def _room_object_from_composite_record(
             ))
         if mapped and all(mapped):
             canonical_boundary_ids = tuple(dict.fromkeys(mapped))
-            unresolved_ids = {
-                str(value)
-                for value in (unresolved_wall_candidate_ids or ())
-                if str(value)
-            }
+            unresolved_ids = _normalized_unresolved_wall_ids(unresolved_wall_candidate_ids)
             wall_relationships_complete = not any(
                 wall_id in unresolved_ids for wall_id in record.bounding_wall_ids
             )
@@ -1053,6 +1055,7 @@ def compose_live_canonical_rooms(
 
     if type(automatic_doorway_room_recovery) is not bool:
         raise ValueError("automatic doorway recovery requires explicit boolean")
+    unresolved_wall_candidate_ids = _normalized_unresolved_wall_ids(unresolved_wall_candidate_ids)
     baseline = None
     ring_overrides = {}
     if automatic_doorway_room_recovery and not layered_doorway_room_rings:
@@ -1406,13 +1409,13 @@ def compose_live_canonical_rooms(
                             and viewport_wall not in canonical_wall_ids_by_candidate
                         }
                     if wall_links:
-                        page_unresolved = {str(value) for value in (unresolved_wall_candidate_ids or ())}
+                        page_unresolved = unresolved_wall_candidate_ids
                         wall_ids_by_candidate = {
                             **canonical_wall_ids_by_candidate,
                             **{v: canonical_wall_ids_by_candidate[w] for v, w in wall_links.items()},
                         }
                         # A link never resolves a wall: an unresolved page wall stays unresolved.
-                        unresolved_ids = page_unresolved | {v for v, w in wall_links.items() if w in page_unresolved}
+                        unresolved_ids = _normalized_unresolved_wall_ids(page_unresolved | {v for v, w in wall_links.items() if w in page_unresolved})
                     sections_by_face = _section_labels_by_face(label_result)
                     viewport_rooms = [
                         _room_object_from_record(

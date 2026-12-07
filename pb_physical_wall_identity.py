@@ -1515,6 +1515,15 @@ def resolve_physical_wall_equivalence(
                 for direction, indexes in directions_by_bucket.get(neighbor, {}).items():
                     if direction == left_direction:
                         continue
+                    # Exact orientation rejection is identical for every
+                    # member of this direction group. Forced pairs are
+                    # restored below, before the existing exact pair gate.
+                    dot = max(-1.0, min(1.0, abs(
+                        left_direction[0] * direction[0]
+                        + left_direction[1] * direction[1]
+                    )))
+                    if math.degrees(math.acos(dot)) > angle_tol:
+                        continue
                     candidate_indexes.update(indexes[bisect_right(indexes, left_index):])
             for neighbor in (
                 (bucket - 1) % bucket_count,
