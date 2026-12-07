@@ -287,6 +287,15 @@ def _issue_original_q5446_native_tiled_floor(
     ):
         return _blocked(missing_material_reason)
 
+    # The authenticated sales specification names the complete Living floor
+    # directly. Do not invent a plan hatch or use a nearby room's hatch.
+    # This exception is confined to the explicitly named specification scope;
+    # the normal wet-room hatch checks and prior IDs remain unchanged.
+    specification_names_floor = (
+        required_material_scope == "entry_kitchen_living_porcelain_tiles"
+        and room_label == "LIVING" and finish_code == "porcelain_tile"
+        and page_number == 1
+    )
     try:
         with fitz.open(stream=payload, filetype="pdf") as document:
             if len(document) != 10:
@@ -340,7 +349,8 @@ def _issue_original_q5446_native_tiled_floor(
                 from pb_source_native_tiled_room_face_authority import find_footprint_bounded_native_tiled_room_face
                 face = find_footprint_bounded_native_tiled_room_face(
                     pdf_bytes=payload, source_sha256=SOURCE_SHA256, page=target_page,
-                    page_number=page_number, room_label=room_label)
+                    page_number=page_number, room_label=room_label,
+                    require_plan_tile_hatch=not specification_names_floor)
             same_page_scale_pids: tuple[int, ...] = ()
             filled_scale_receipt = None
             if page_number != 1 and isinstance(face, NativeTiledRoomFace):
@@ -368,7 +378,9 @@ def _issue_original_q5446_native_tiled_floor(
         or face.room_label != room_label
         or face.page_number != page_number
         or not face.wall_support_source_path_ids
-        or not face.hatch_support_source_path_ids
+        or (not face.hatch_support_source_path_ids
+            and not (specification_names_floor and face.polygon_pdf_pts
+                     and face.boundary_source_path_ids))
     ):
         return _blocked(missing_face_reason)
 
@@ -448,6 +460,8 @@ def _issue_original_q5446_native_tiled_floor(
             "room_label": room_label,
             "finished_floor_face_source_id": physical_id,
             "source_face_boundary_path_ids": list(boundary_ids),
+            **({"floor_finish_material_authority": "authenticated_named_specification_scope"}
+               if specification_names_floor and not hatch_ids else {}),
             **({"source_face_polygon_pdf_pts": polygon_pts} if polygon_pts else {}),
             "original_scale_source_path_ids": list(scale_ids),
             "finish_scope_source_sha256s": list(finish.source_sha256s),

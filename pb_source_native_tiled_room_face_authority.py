@@ -378,8 +378,15 @@ def find_unique_native_tiled_room_face(
 def find_footprint_bounded_native_tiled_room_face(
     *, pdf_bytes: bytes, source_sha256: str, page: fitz.Page,
     page_number: int, room_label: str,
+    require_plan_tile_hatch: bool = True,
 ) -> NativeTiledRoomFace | None:
-    """Recover a nonrectangular face from native wall ink; no guessed closures."""
+    """Recover physical geometry; material authorization remains with the issuer.
+
+    A named specification scope may independently establish the finish.
+    The default still requires genuine in-polygon hatch evidence.
+    """
+    if type(require_plan_tile_hatch) is not bool:
+        raise TypeError("require_plan_tile_hatch must be boolean")
     from pb_external_footprint_first_trace import (
         trace_external_footprint_first, bound_native_drawings_to_footprint,
     )
@@ -434,7 +441,9 @@ def find_footprint_bounded_native_tiled_room_face(
                       if any(poly.contains(LineString(((x,y),(X,Y))))
                              for x,y,X,Y in _segments(drawings[i])))
         if len(hatch) < 20:
-            continue
+            if require_plan_tile_hatch:
+                continue
+            hatch = ()
         dpis = _source_ocr_label(page, poly, poly.bounds, label, ocr)
         if not dpis:
             continue
