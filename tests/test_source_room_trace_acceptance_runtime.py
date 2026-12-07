@@ -497,3 +497,18 @@ def test_native_capped_opening_face_recovery_requires_both_jambs():
         assert all(r["topology_only"] and len(r["source_path_ids"])==6 for r in rows)
         assert any(r["segment"]==dict(x1=80,y1=100,x2=120,y2=100) for r in rows)
         assert not native_capped_opening_face_segments(ds[:-1])
+
+
+def test_net_exclusion_reconciliation_requires_native_identity_and_target_clearance():
+    from copy import deepcopy
+    from pb_source_room_trace_acceptance_runtime import reconcile_registered_net_exclusions as f
+    hole=((1,1),(2,1),(2,2),(1,2));moved=tuple((x+10,y+20) for x,y in hole)
+    c=dict(registration={"is_unique":True},registration_translation_pdf_pts=(10,20),interior_holes_pdf_pts=(moved,),architectural_exclusion_classifications=({"classification":"nonstructural_fixture","legend_code":"HB","source_path_ids":(4,5),"polygon_pdf_pts":hole,"structural_deduction_authorized":False},),exclusion_classifications=({"classification":"unresolved","polygon_pdf_pts":moved,"structural_deduction_authorized":False},),target_clearance_review={"status":"CLEARANCE_REVIEW_NO_REMAINING_STRIPS","resolved":(),"unresolved":()})
+    assert f(c)["status"]=="NET_EXCLUSION_REVIEW_CORROBORATED"
+    assert f(c)["structural_holes_pdf_pts"]==()
+    assert not f(c)["commercial_publishable"]
+    bad=deepcopy(c);bad["architectural_exclusion_classifications"][0]["classification"]="unresolved";assert f(bad)["status"]=="ABSTAIN"
+    bad=deepcopy(c);bad["target_clearance_review"]["unresolved"]=[{"source_path_ids":(8,)}];assert f(bad)["status"]=="ABSTAIN"
+    bad=deepcopy(c);bad["registration_translation_pdf_pts"]=(11,20);assert f(bad)["status"]=="ABSTAIN"
+    bad=deepcopy(c);bad["exclusion_classifications"][0].update(classification="nonstructural_fixture",legend_code="BT");assert f(bad)["status"]=="ABSTAIN"
+    bad=deepcopy(c);bad["architectural_exclusion_classifications"][0]["source_path_ids"]=();assert f(bad)["status"]=="ABSTAIN"

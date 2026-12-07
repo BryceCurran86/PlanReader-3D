@@ -1296,6 +1296,55 @@ def audit_target_structural_clearance(candidate, drawings, words, legend_lines, 
     return {"status":"CLEARANCE_REVIEW_NO_REMAINING_STRIPS" if not unresolved else "CLEARANCE_REVIEW_UNRESOLVED","resolved":tuple(resolved),"unresolved":tuple(unresolved),"mechanical_fixture_receipts":tuple(fixture_receipts),"commercial_publishable":False}
 
 
+def reconcile_registered_net_exclusions(candidate):
+    """Reconcile source symbol holes without treating projected ink as voids.
+
+    This is net surface review, not commercial authority. Require unique
+    source registration, one-to-one translated hole correspondence, native
+    architectural symbol ownership and independent target clearance. Unknown
+    architectural holes or competing target structural evidence block net area.
+    """
+    from shapely.geometry import Polygon
+    from shapely.affinity import translate
+    import math
+    def blocked(reason):return {"status":"ABSTAIN","reason":reason,"structural_holes_pdf_pts":None}
+    if candidate.get("registration",{}).get("is_unique") is not True:
+        return blocked("registration_not_unique")
+    clearance=candidate.get("target_clearance_review",{})
+    if clearance.get("status")!="CLEARANCE_REVIEW_NO_REMAINING_STRIPS" or clearance.get("unresolved")!=() and clearance.get("unresolved")!=[]:
+        return blocked("target_structural_clearance_unresolved")
+    if any(r.get("classification") not in {"dimension_ink","mechanical_fixture_ink","annotation_leader_ink","legend_owned_plumbing_fixture"} or not r.get("source_path_ids") for r in clearance.get("resolved",())):
+        return blocked("target_clearance_ownership_missing")
+    source=candidate.get("architectural_exclusion_classifications")
+    target=candidate.get("exclusion_classifications")
+    projected=candidate.get("interior_holes_pdf_pts")
+    if source is None or target is None or projected is None or len(source)!=len(target) or len(source)!=len(projected):
+        return blocked("incomplete_exclusion_inventory")
+    try:
+        dx,dy=candidate["registration_translation_pdf_pts"]
+        if not all(math.isfinite(v) for v in (dx,dy)):return blocked("invalid_registration")
+        remaining=list(range(len(target)));receipts=[]
+        for row in source:
+            if row.get("classification") not in {"nonstructural_fixture","nonstructural_door_leaf"} or not row.get("source_path_ids") or row.get("structural_deduction_authorized") is not False:
+                return blocked("unclassified_architectural_exclusion")
+            if row["classification"]=="nonstructural_fixture" and not row.get("legend_code"):
+                return blocked("missing_fixture_legend")
+            original=Polygon(row["polygon_pdf_pts"])
+            if not original.is_valid or original.area<=0:return blocked("invalid_architectural_hole")
+            moved=translate(original,xoff=dx,yoff=dy)
+            matches=[i for i in remaining if moved.equals_exact(Polygon(projected[i]),.001,normalize=True) and moved.equals_exact(Polygon(target[i]["polygon_pdf_pts"]),.001,normalize=True)]
+            if len(matches)!=1:return blocked("ambiguous_projected_exclusion")
+            i=matches[0];remaining.remove(i);tr=target[i]
+            if tr.get("classification") not in {"unresolved","nonstructural_fixture"} or tr.get("structural_deduction_authorized") is not False:
+                return blocked("competing_target_exclusion")
+            if tr.get("classification")=="nonstructural_fixture" and (row["classification"]!="nonstructural_fixture" or tr.get("legend_code")!=row.get("legend_code")):
+                return blocked("conflicting_fixture_identity")
+            receipts.append({"classification":row["classification"],"architectural_source_path_ids":tuple(row["source_path_ids"]),"target_classification":tr["classification"],"polygon_pdf_pts":tuple(projected[i]),"structural_deduction_authorized":False})
+        if remaining:return blocked("unmatched_target_exclusion")
+    except (KeyError,TypeError,ValueError,AttributeError):return blocked("invalid_exclusion_evidence")
+    return {"status":"NET_EXCLUSION_REVIEW_CORROBORATED","structural_holes_pdf_pts":(),"exclusion_receipts":tuple(receipts),"commercial_publishable":False}
+
+
 def review_registered_polygon_metric(candidate, *, scale_report, source_sha256,
         page_number, viewport_id, independently_verified_holes=None):
     """Keep gross review area distinct from net authenticated exclusion area."""
@@ -1581,6 +1630,7 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                         page_number=int(page_id),viewport_id="unresolved-page-review",viewport_bbox=native_page_box)
                     result["target_clearance_review"]=audit_target_structural_clearance(result,drawings,words,
                         page.get_text().splitlines(),dimension_witnesses=witnesses)
+                    result["net_exclusion_review"]=reconcile_registered_net_exclusions(result)
                     from pb_source_same_page_figured_scale_shadow import resolve_registered_metric_review
                     from pb_viewport_segmentation import segment_page_viewports, is_authoritative_derived_viewport, is_segment_page_viewports_product
                     from shapely.geometry import Polygon, box

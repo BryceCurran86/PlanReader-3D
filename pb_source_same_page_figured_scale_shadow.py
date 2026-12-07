@@ -759,7 +759,16 @@ def resolve_registered_metric_review(candidate, drawings, words, *, source_sha25
     witnesses=recover_native_ticked_scale_witnesses(drawings,words,source_sha256=source_sha256,page_number=page_number,viewport_id=viewport_id,viewport_bbox=viewport_bbox)
     scale=corroborate_same_page_figured_scale_shadow(source_sha256=source_sha256,page_number=page_number,target_viewport_id=viewport_id,page_rect_pts=page_rect,target_viewport_bbox_pdf_pts=viewport_bbox,target_room_bbox_pdf_pts=shape.bounds,witnesses=witnesses)
     metric=measure_polygon_from_same_page_scale_shadow(scale_report=scale,polygon_pdf_pts=ring,source_sha256=source_sha256,page_number=page_number,viewport_id=viewport_id)
-    return {"status":"METRIC_REVIEW_COMPUTED" if metric else "ABSTAIN","scale":asdict(scale),"gross_metric":metric,"commercial_publishable":False}
+    net=None
+    exclusions=candidate.get("net_exclusion_review",{})
+    if metric is not None and exclusions.get("status")=="NET_EXCLUSION_REVIEW_CORROBORATED" and exclusions.get("structural_holes_pdf_pts")==():
+        # Only source-corroborated no-deduction reviews are supported here.
+        # Structural holes require a separate independently verified receipt.
+        from pb_source_room_trace_acceptance_runtime import reconcile_registered_net_exclusions
+        verified=reconcile_registered_net_exclusions(candidate)
+        if verified.get("status")=="NET_EXCLUSION_REVIEW_CORROBORATED":
+            net=measure_polygon_from_same_page_scale_shadow(scale_report=scale,polygon_pdf_pts=ring,interior_holes_pdf_pts=(),source_sha256=source_sha256,page_number=page_number,viewport_id=viewport_id)
+    return {"status":"METRIC_REVIEW_COMPUTED" if metric else "ABSTAIN","scale":asdict(scale),"gross_metric":metric,"net_metric":net,"commercial_publishable":False}
 
 
 def measure_polygon_from_same_page_scale_shadow(*, scale_report, polygon_pdf_pts,
