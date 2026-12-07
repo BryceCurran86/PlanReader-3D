@@ -3921,6 +3921,15 @@ def _build_authenticated_viewport_scope_results(
         else source_producer.physical_scale_producer()
     )
 
+    # Classify immutable page segments once for all sibling viewports.
+    # The target-specific boundary/frame predicates below remain unchanged.
+    classified = [
+        (segment, tuple(other.view_id for other in eligible
+                        if other.bounding_box is not None
+                        and _segment_fully_inside_bbox(segment, other.bounding_box)),
+         is_structural_candidate_segment(segment)[0])
+        for segment in page_segments
+    ]
     results: list[PhysicalWallCandidateScopeResult] = []
     for viewport in eligible:
         assert viewport.bounding_box is not None
@@ -3952,16 +3961,9 @@ def _build_authenticated_viewport_scope_results(
         excluded_primitives: list[ExcludedBoundaryPrimitive] = []
         frame_edge_count = 0
 
-        for segment in page_segments:
+        for segment, owners, structural in classified:
             observation_id = str(segment.get("source_observation_id") or "")
-            owners = [
-                other
-                for other in eligible
-                if other.bounding_box is not None
-                and _segment_fully_inside_bbox(segment, other.bounding_box)
-            ]
-            target_owned = any(other.view_id == viewport.view_id for other in owners)
-            structural, _exclude_reasons = is_structural_candidate_segment(segment)
+            target_owned = viewport.view_id in owners
 
             if target_owned and len(owners) == 1 and not _segment_lies_on_bbox_edge(
                 segment, viewport.bounding_box
