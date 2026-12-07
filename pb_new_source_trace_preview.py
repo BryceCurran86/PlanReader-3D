@@ -433,7 +433,28 @@ def source_native_trace_preview(
                 viewport_pdf_pts=viewport_pdf_pts,
                 admit_wall_joint_paint=admit_wall_joint_paint,
             )
-        _report("outer_boundary_evidence_ready", .38)
+        if progress_callback is not None:
+            live_doc = fitz.open()
+            try:
+                live_page = live_doc.new_page(width=frame.native_width, height=frame.native_height)
+                live_page.set_rotation(frame.rotation)
+                outline = outer_wall.polygon_pdf_pts
+                if outline:
+                    points = [fitz.Point(*pt) for pt in outline]
+                    points.append(points[0])
+                    stride = max(1, (len(points)-1+7)//8)
+                    for end in range(1,len(points),stride):
+                        last=min(end+stride,len(points))
+                        live_page.draw_polyline(points[end-1:last], color=(.95,.07,.13), width=2.8)
+                        _report("tracing_exterior_segments", .23+.14*last/len(points), snapshot=live_page)
+                else:
+                    _draw_unsealed_preflight_ring(live_page, outer_wall)
+                    _draw_unsealed_source_ring_preview(live_page, outer_wall.source_outside_face_walk)
+                _report("outer_boundary_evidence_ready", .38, snapshot=live_page)
+            finally:
+                live_doc.close()
+        else:
+            _report("outer_boundary_evidence_ready", .38)
         # The same original-native preview also exposes independently paired
         # printed two-axis window figures ↔ native hosted aperture witnesses.
         # This stage is deliberately non-authoritative and cannot alter wall,
@@ -563,6 +584,11 @@ def source_native_trace_preview(
         _report("wall_room_topology_ready", .56)
         preview = fitz.open()
         canvas = _new_native_frame_canvas(preview, document, page_index, frame)
+        clean_doc = fitz.open() if progress_callback is not None else None
+        clean_canvas = None
+        if clean_doc is not None:
+            clean_canvas = clean_doc.new_page(width=frame.native_width, height=frame.native_height)
+            clean_canvas.set_rotation(frame.rotation)
         native_wall_counts = {}
         seen = set()
         for pane_number, pane in enumerate(panes, start=1):
@@ -599,6 +625,8 @@ def source_native_trace_preview(
                     try:
                         points = [fitz.Point(float(x), float(y)) for x, y in polygon.exterior.coords]
                         canvas.draw_polyline(points, color=color, width=1.7, stroke_opacity=0.78)
+                        if clean_canvas is not None:
+                            clean_canvas.draw_polyline(points, color=(.12,.12,.12), width=1.7)
                     except (ValueError, TypeError, AttributeError):
                         continue
             if progress_callback is not None and (
@@ -608,9 +636,21 @@ def source_native_trace_preview(
                 _report(
                     "drawing_wall_candidates",
                     .58 + .22 * pane_number / max(1, len(panes)),
-                    snapshot=canvas,
+                    snapshot=clean_canvas if clean_canvas is not None else canvas,
                     wall_candidates=sum(native_wall_counts.values()),
                 )
+        if clean_canvas is not None:
+            for bridge in outer_wall.window_footprint_bridges:
+                clean_canvas.draw_rect(fitz.Rect(*bridge.bounds_pdf_pts), color=(.02,.43,.95), fill=(.15,.7,1.), fill_opacity=.3, width=2.2)
+            for bridge in (*outer_wall.garage_door_footprint_bridges, *outer_wall.swing_door_footprint_bridges, *outer_wall.sliding_door_footprint_bridges):
+                clean_canvas.draw_rect(fitz.Rect(*bridge.bounds_pdf_pts), color=(.85,.65,.02), fill=(1.,.85,.1), fill_opacity=.4, width=2.2)
+            for closure in result.closures:
+                lo,hi=closure.gap_interval; a,b=closure.band
+                rect_gap=fitz.Rect(lo,a,hi,b) if closure.horizontal else fitz.Rect(a,lo,b,hi)
+                if not rect_gap.is_empty:
+                    clean_canvas.draw_rect(rect_gap,color=(.85,.65,.02),width=1.4)
+            _report("clean_wall_opening_evidence", .81, snapshot=clean_canvas, wall_candidates=sum(native_wall_counts.values()))
+            clean_doc.close()
         # Raster branch shows actual source image line-candidate geometry,
         # not any native-vector page furniture or old envelope contour.
         # The render is a diagnostic: magenta may include dimension lines.
