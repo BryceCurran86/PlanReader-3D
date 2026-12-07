@@ -138,6 +138,14 @@ class LiveCanonicalOpeningObject:
     external_wall_role_record_id: Optional[str] = None
     elevation_frame_width_mm: Optional[float] = None
     elevation_frame_height_mm: Optional[float] = None
+    local_aperture_frame_record_id: Optional[str] = None
+    local_aperture_width_m: Optional[float] = None
+    local_aperture_height_m: Optional[float] = None
+    local_aperture_area_m2: Optional[float] = None
+    local_aperture_scale_record_id: Optional[str] = None
+    local_aperture_width_record_id: Optional[str] = None
+    opening_subtype: Optional[str] = None
+    opening_subtype_record_id: Optional[str] = None
 
     def to_dict(self) -> dict:
         result = {
@@ -207,7 +215,32 @@ class LiveCanonicalOpeningObject:
         if self.elevation_frame_width_mm is not None and self.elevation_frame_height_mm is not None:
             result["elevation_frame_width_mm"] = self.elevation_frame_width_mm
             result["elevation_frame_height_mm"] = self.elevation_frame_height_mm
+        if self.local_aperture_frame_record_id is not None:
+            result.update(local_aperture_frame_record_id=self.local_aperture_frame_record_id,
+                local_aperture_width_m=self.local_aperture_width_m,
+                local_aperture_height_m=self.local_aperture_height_m,
+                local_aperture_area_m2=self.local_aperture_area_m2,
+                local_aperture_scale_record_id=self.local_aperture_scale_record_id,
+                local_aperture_width_record_id=self.local_aperture_width_record_id)
+        if self.opening_subtype_record_id is not None:
+            result.update(
+                opening_subtype=self.opening_subtype,
+                opening_subtype_record_id=self.opening_subtype_record_id,
+            )
         return result
+
+
+def _local_aperture_recovery_allowed(*, host_frame_record_id, area_m2,
+                                     width_m, height_m, width_record_id,
+                                     height_record_id, scale_record_id,
+                                     opening_void_record_id,
+                                     figured_area_record_id) -> bool:
+    """Local review may fill an empty slot, never revisit retained axes."""
+    return all(value is None for value in (
+        host_frame_record_id, area_m2, width_m, height_m, width_record_id,
+        height_record_id, scale_record_id, opening_void_record_id,
+        figured_area_record_id,
+    ))
 
 
 @dataclass(frozen=True)
@@ -665,6 +698,7 @@ def compose_live_physical_opening_voids(
         for trace in wall_opening_composition.host_frames
         if trace.opening_identity_id
     }
+    local_scale_cache = {}
     for opening_id, opening_selector in opening_selectors.items():
         page_id = opening_pages[opening_id]
         binding_selector = wall_opening_composition.binding_selectors.get(opening_id)
@@ -941,6 +975,98 @@ def compose_live_physical_opening_voids(
                 owner_width_mm = owner_review["width_mm"]
                 owner_height_mm = owner_review["height_mm"]
 
+        local_frame = None
+        local_axes = (None, None, None)
+        local_scale_id = None
+        local_width_id = None
+        local_kind = None
+        if existence_record is not None and _local_aperture_recovery_allowed(
+                host_frame_record_id=host_frame_record_id, area_m2=area_m2,
+                width_m=width_m, height_m=height_m,
+                width_record_id=width_record_id, height_record_id=height_record_id,
+                scale_record_id=(scale_evidence.record_id
+                                 if scale_evidence is not None else None),
+                opening_void_record_id=(void_record.record_id
+                                        if void_record is not None else None),
+                figured_area_record_id=figured_area_record_id):
+            from pb_local_aperture_frame_authority import prove_local_aperture_frame, local_metric_axes, local_figured_width_mm
+            local_frame = prove_local_aperture_frame(physical, opening_selector, tuple(opening_selectors.values()))
+            figured_width = local_figured_width_mm(figured_label, opening_id, opening_kind) if local_frame else None
+            if local_frame is not None and (figured_width is None or opening_kind is None) and opening_kind in (None, "door") and (figured_label.status is not EvidenceResolutionStatus.CONFLICT or (existence_record.structural_pattern == "raster_door_swing_wall_band_interruption" and all("ambiguous" in str(reason).lower() for reason in figured_label.reason_codes))):
+                from pb_local_aperture_frame_authority import local_swing_width, raster_local_swing_width
+                from pb_source_swing_figured_width_shadow import SwingFiguredWidthCallout
+                import fitz
+                import re
+                scope = PhysicalScaleSelector(existence_record.document_id, existence_record.revision_id,
+                    existence_record.source_sha256, existence_record.snapshot_id, page_id, existence_record.viewport_id)
+                inputs = scale_producer._revision_inputs(scope)
+                if inputs is not None:
+                    with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
+                        drawings = pdf[int(page_id)-1].get_drawings()
+                    callouts = []
+                    for line in label_dimension_producer._trusted_text_lines_for_opening(existence_record):
+                        if re.fullmatch(r"[0-9]{3,4}", line.text.strip()) and all(label_dimension_producer._authenticate_word_observation(existence_record, oid) for oid in line.observation_ids):
+                            callouts.append(SwingFiguredWidthCallout(stable_contract_id("source_swing_width_text", {"ids":line.observation_ids},digest_chars=32),float(line.text),line.bbox))
+                    peers = [f for sel in opening_selectors.values() if (f:=prove_local_aperture_frame(physical,sel,tuple(opening_selectors.values()))) is not None]
+                    swing = local_swing_width(local_frame,peers,drawings,callouts)
+                    if swing is None:
+                        swing = raster_local_swing_width(local_frame, existence_record, source_visibility_producer, callouts)
+                    if swing is not None and (figured_width is None or math.isclose(figured_width, swing[0], abs_tol=0.01)):
+                        figured_width, local_width_id, _ = swing
+                        opening_kind = "door"
+            if local_frame is not None and opening_kind is None:
+                from pb_local_aperture_frame_authority import local_slider_words, local_title_ratio, local_slider_geometry, local_robe_slider_kind
+                selector = PhysicalScaleSelector(existence_record.document_id, existence_record.revision_id, existence_record.source_sha256, existence_record.snapshot_id, page_id, existence_record.viewport_id)
+                inputs = scale_producer._revision_inputs(selector)
+                if inputs is not None:
+                    words = scale_producer._trusted_words(selector, inputs[0])
+                    slider = local_slider_words(local_frame, words)
+                    import fitz
+                    with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
+                        drawings = pdf[int(page_id)-1].get_drawings()
+                        slider_paths = local_slider_geometry(local_frame, drawings)
+                    local_kind = local_robe_slider_kind(local_frame, words, drawings)
+                    if slider is not None or slider_paths is not None:
+                        opening_kind = "door"
+                        if figured_width is None and existence_record.viewport_id in (None, f"page:{page_id}"):
+                            title = local_title_ratio(words)
+                            if selector.key not in local_scale_cache:
+                                local_scale_cache[selector.key] = scale_producer.local_dimension_scale(selector)
+                            corroborated = local_scale_cache[selector.key]
+                            from pb_physical_scale_authority import verified_local_dimension_scale
+                            verified = verified_local_dimension_scale(corroborated, selector)
+                            if verified is not None:
+                                mm_per_point, local_scale_id = verified
+                                local_axes = local_metric_axes(local_frame, mm_per_point=mm_per_point, height_mm=height_m*1000 if height_m is not None else None)
+                            elif title is not None:
+                                from pb_page_scale_calibration_authority import POINTS_PER_METRE_AT_1_1
+                                local_axes = local_metric_axes(local_frame, mm_per_point=title[0]*1000/POINTS_PER_METRE_AT_1_1)
+                                local_scale_id = stable_contract_id("local_declared_scale_provisional", {"selector":selector.key,"ratio":title[0],"source_ids":title[1],"slider_ids":slider.observation_ids if slider is not None else slider_paths},digest_chars=32)
+            if local_axes[0] is not None:
+                pass
+            elif local_frame is not None and figured_width is not None:
+                local_width_id = local_width_id or figured_label_evidence.evidence_id
+                local_axes = (figured_width / 1000, height_m, figured_width / 1000 * height_m if height_m is not None else None)
+            elif local_frame is not None and schedule_record is not None and schedule_row_dimension_basis == "frame" and type(schedule_declared_width_mm) in (int,float) and math.isfinite(schedule_declared_width_mm) and schedule_declared_width_mm > 0:
+                local_width_id = schedule_record.record_id
+                local_axes = (schedule_declared_width_mm / 1000, height_m, schedule_declared_width_mm / 1000 * height_m if height_m is not None else None)
+            elif local_frame is not None and scale is not None and scale.status is EvidenceResolutionStatus.CORROBORATED and scale_evidence is not None:
+                local_axes = local_metric_axes(local_frame, mm_per_point=scale_evidence.mm_per_point,
+                    height_mm=height_m * 1000 if height_m is not None else None)
+                local_scale_id = scale_evidence.record_id
+            elif local_frame is not None and scale is not None and scale.status is EvidenceResolutionStatus.ABSTAINED:
+                local_selector = PhysicalScaleSelector(existence_record.document_id,
+                    existence_record.revision_id, existence_record.source_sha256,
+                    existence_record.snapshot_id, page_id, existence_record.viewport_id)
+                if local_selector.key not in local_scale_cache:
+                    local_scale_cache[local_selector.key] = scale_producer.local_dimension_scale(local_selector)
+                recovered = local_scale_cache[local_selector.key]
+                from pb_physical_scale_authority import verified_local_dimension_scale
+                verified = verified_local_dimension_scale(recovered, local_selector)
+                if verified is not None:
+                    mm_per_point, local_scale_id = verified
+                    local_axes = local_metric_axes(local_frame, mm_per_point=mm_per_point,
+                        height_mm=height_m * 1000 if height_m is not None else None)
         if existence_record is not None:
             evidence_ids = _canonical_provenance_ids(
                 (
@@ -966,6 +1092,15 @@ def compose_live_physical_opening_voids(
                     *schedule_row_observation_ids,
                     figured_area_record_id,
                     owner_approval_id,
+                    local_frame.record_id if local_frame is not None else None,
+                    local_scale_id,
+                    local_width_id,
+                    local_kind.record_id if local_kind is not None else None,
+                    *(
+                        local_kind.source_text_observation_ids
+                        if local_kind is not None
+                        else ()
+                    ),
                     *(
                         elevation_frame_record.source_observation_ids
                         if elevation_frame_record is not None
@@ -1087,6 +1222,14 @@ def compose_live_physical_opening_voids(
                     tag_observation_id=tag_observation_id,
                     evidence_ids=evidence_ids,
                     geometry_complete=void_record is not None,
+                    local_aperture_frame_record_id=local_frame.record_id if local_frame else None,
+                    local_aperture_width_m=local_axes[0],
+                    local_aperture_height_m=local_axes[1],
+                    local_aperture_area_m2=local_axes[2],
+                    local_aperture_scale_record_id=local_scale_id,
+                    local_aperture_width_record_id=local_width_id or local_scale_id,
+                    opening_subtype=local_kind.opening_subtype if local_kind else None,
+                    opening_subtype_record_id=local_kind.record_id if local_kind else None,
                     schedule_row_dimension_basis=schedule_row_dimension_basis,
                     schedule_row_basis_source=schedule_row_basis_source,
                     schedule_row_description=schedule_row_description,

@@ -231,6 +231,7 @@ def extract_dimension_witnesses_from_native_components(
     source_sha256: str,
     page_id: str,
     viewport_id: str,
+    feature_ids=None,
 ) -> tuple[FiguredDimensionScaleWitness, ...]:
     """Extract FiguredDimensionScaleWitness objects from native dimension cap components.
 
@@ -238,9 +239,28 @@ def extract_dimension_witnesses_from_native_components(
     topology engine) and ``parse_figured_dimension_mm``.
     """
     word_by_id = {str(w["id"]): w for w in words if "id" in w}
-    components = compile_native_dimension_cap_components(segments=segments, words=words)
+    components = compile_native_dimension_cap_components(segments=segments, words=words, include_spans=True, feature_ids=feature_ids)
+    # Compare only independently cap-proven alternative axes. Raw parallel
+    # ink (including text strokes) is not a competing dimension chain.
+    def axis_distance(component):
+        lines, word_id, _, span = component
+        w = word_by_id[word_id]
+        x0,y0,x1,y1 = w['bbox']
+        cx,cy=(x0+x1)/2,(y0+y1)/2
+        distances=[]
+        for sid in lines:
+            a,b,c,d=segments[sid]
+            length=math.hypot(c-a,d-b)
+            if length>1e-6:
+                distances.append(abs((cx-a)*(d-b)-(cy-b)*(c-a))/length)
+        return min(distances, default=math.inf)
+    best = {}
+    for component in components:
+        wid=component[1]; distance=axis_distance(component)
+        best[wid]=min(best.get(wid,math.inf),distance)
+    components=tuple(c for c in components if axis_distance(c)<=best[c[1]]+0.25)
     witnesses: list[FiguredDimensionScaleWitness] = []
-    for idx, (line_ids, word_id, _covered) in enumerate(components):
+    for idx, (line_ids, word_id, _covered, tick_span) in enumerate(components):
         word = word_by_id.get(str(word_id))
         if word is None:
             continue
@@ -272,7 +292,7 @@ def extract_dimension_witnesses_from_native_components(
             continue
         ux, uy = axis_vec
         projections = [px * ux + py * uy for px, py in pts]
-        span_pts = max(projections) - min(projections)
+        span_pts = tick_span
         if not math.isfinite(span_pts) or span_pts <= 1e-3:
             continue
         if abs(uy) <= 0.05:

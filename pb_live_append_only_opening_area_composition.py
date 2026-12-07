@@ -281,6 +281,10 @@ class _OriginalOpeningReplayProof:
                 or claim.quantity_m2 != self._baseline.quantity_m2
             ):
                 return False
+            previous = self._baseline.opening_area_replay_source_proof
+            if previous is not None and (type(previous) is not _OriginalOpeningReplayProof
+                                         or not previous.verify(self._baseline)):
+                return False
             old_ids = {q.quantity_id for q in self._baseline.opening_quantity_evidence}
             fresh = {
                 o.canonical_opening_id: o
@@ -629,6 +633,7 @@ def recover_source_opening_areas(
     single_width_uniform_page_door_height_shadow: bool = False,
     page_local_source_path=None,
     telemetry_sink=None,
+    _exact_reproof=False,
 ):
     """Re-prove a single original topology page, then append only new areas."""
     t_start = perf_counter()
@@ -655,6 +660,9 @@ def recover_source_opening_areas(
     source = SourceVisibilityProducer(
         producer_method="live-physical-net-wall", producer_version=producer_version,
         raster_paired_outer_faces_shadow=True,
+        # Exact original ink recovery belongs only in the isolated reproof.
+        # Never change baseline wall identities or signed quantity receipts.
+        **({"exact_g17_nomination_shadow": True} if _exact_reproof else {}),
     )
     published = source.ingest_native_pdf_bytes(
         document_id=f"live-source:{digest[:32]}", source_bytes=pdf_bytes,
@@ -704,6 +712,13 @@ def recover_source_opening_areas(
         source_visibility_producer=source, revision_id=published.revision.revision_id,
         page_ids=(page_id,), include_unmeasured_ink_closed_flanks_shadow=True,
         source_fragment_roles_shadow=True,
+        # The alternate source scope must use the same endpoint tolerance
+        # and original straight-primitive ownership in host and frame proof.
+        # The baseline remains untouched; the append gate checks overlap and
+        # retains every existing signed customer body.
+        flank_snap_end_tolerance_shadow=True,
+        flank_source_straight_shadow=True,
+        micro_gap_opening_opposition_shadow=True,
     )
     telemetry["wall_opening_compose_s"] = round(perf_counter() - t_compose, 4)
     t_voids = perf_counter()
@@ -770,4 +785,15 @@ def recover_source_opening_areas(
     telemetry["total_s"] = round(perf_counter() - t_start, 4)
     if isinstance(telemetry_sink, dict):
         telemetry_sink.update(telemetry)
+    # Preserve the historical pass, including its original producer receipts.
+    # The exact policy is a second independent source reproof, never a replacement.
+    if not _exact_reproof and any(not o.host_wall_id for o in result.canonical_openings):
+        try:
+            return recover_source_opening_areas(
+                result, pdf_bytes, page_id=page_id, producer_version=producer_version,
+                single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
+                _exact_reproof=True,
+            )
+        except SourceClosedRunConflictError:
+            return result
     return result

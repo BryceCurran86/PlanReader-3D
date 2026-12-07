@@ -141,6 +141,10 @@ def test_a05_extract_dimension_witnesses_from_native_components_end_to_end() -> 
         "v_t1b": (60.0, 200.0 + span_v, 62.0, 200.0 + span_v + 2.0),
         "v_c0": (60.0, 200.0, 80.0, 200.0),
         "v_c1": (60.0, 200.0 + span_v, 80.0, 200.0 + span_v),
+        "h_feature0": (90.,122.,110.,122.),
+        "h_feature1": (90.+span_h,122.,110.+span_h,122.),
+        "v_feature0": (82.,190.,82.,210.),
+        "v_feature1": (82.,190.+span_v,82.,210.+span_v),
     }
     words = [
         {

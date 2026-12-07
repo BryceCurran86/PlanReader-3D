@@ -89,3 +89,29 @@ def test_out_of_page_gap_cannot_supply_fake_wall_face_evidence():
         row0=150, row1=164, thickness_a=15, thickness_b=15, reasons=(),
     )
     assert not _raster_double_continuous_face_gap(image, out_of_page)
+
+
+@pytest.mark.parametrize("defect", ["glazing", "jamb", "crossing", "broken_core"])
+def test_solid_core_opposition_does_not_reject_opening_ink(defect):
+    from pb_physical_opening_authority import _raster_solid_gap_opposition
+    pair = _pair()
+    ink = np.zeros((360,640), dtype=np.uint8)
+    if defect == "glazing":
+        ink[152:154,241:400] = 1
+        ink[161:163,241:400] = 1
+    elif defect == "jamb":
+        ink[150:165,241:245] = 1
+    elif defect == "crossing":
+        ink[150:165,300:320] = 1
+    else:
+        ink[152:163,241:350] = 1
+    assert not _raster_solid_gap_opposition(ink,pair)
+
+
+def test_original_contiguous_solid_core_blocks_false_opening():
+    from pb_physical_opening_authority import _raster_solid_gap_opposition
+    pair = _pair()
+    ink = np.zeros((360,640), dtype=np.uint8)
+    ink[152:163,241:400] = 1
+    assert _raster_solid_gap_opposition(ink,pair)
+    assert not _raster_solid_gap_opposition(ink[:160],pair)
