@@ -956,6 +956,7 @@ def compose_live_canonical_rooms(
     layered_wall_mounted_symbol_exclusion: bool = False,
     layered_door_jamb_returns: bool = False,
     viewport_wall_identity_links: bool = False,
+    automatic_doorway_room_recovery: bool = False,
 ) -> LiveCanonicalRoomComposition:
     """Project sealed room-face authority into persistent canonical room objects.
 
@@ -1023,7 +1024,36 @@ def compose_live_canonical_rooms(
             source_pages=(),
         )
 
+    if type(automatic_doorway_room_recovery) is not bool:
+        raise ValueError("automatic doorway recovery requires explicit boolean")
+    baseline = None
     ring_overrides = {}
+    if automatic_doorway_room_recovery and not layered_doorway_room_rings:
+        # Keep every existing authenticated page face. Recover only a page
+        # where the original authority has no publishable geometry.
+        from pb_layered_wall_doorway_room_face_scope_shadow import layered_ring_scope_overrides
+        baseline = build_source_room_face_authority(
+            wall_opening_composition.physical_wall_candidate_authority)
+        missing = []
+        for page_id in wall_opening_composition.page_ids:
+            selector = SourceRoomFaceSelector(
+                document_id=published.revision.document_id,
+                revision_id=published.revision.revision_id,
+                source_sha256=published.revision.source_sha256,
+                snapshot_id=published.snapshot.snapshot_id,
+                page_id=page_id, decision_scope_id=f"wall-source:page-{page_id}")
+            if not baseline.resolve_scope(selector).records:
+                missing.append(page_id)
+        if missing:
+            ring_overrides = layered_ring_scope_overrides(
+                source_visibility_producer,
+                revision_id=wall_opening_composition.revision_id,
+                page_ids=tuple(missing), finished_face_gate=True,
+                dark_painted_wall_source=True, sliding_leaf_frame_closure=True,
+                partition_witness=True, wall_end_stroke_closures=True,
+                wall_mounted_symbol_exclusion=True, door_jamb_returns=True,
+                aperture_complete_closures=True,
+            )
     if layered_doorway_room_rings:
         from pb_layered_wall_doorway_room_face_scope_shadow import (
             layered_ring_scope_overrides,
@@ -1041,7 +1071,7 @@ def compose_live_canonical_rooms(
             **({"wall_mounted_symbol_exclusion": True} if layered_wall_mounted_symbol_exclusion else {}),
             **({"door_jamb_returns": True} if layered_door_jamb_returns else {}),
         )
-    authority = build_source_room_face_authority(
+    authority = baseline if baseline is not None and not ring_overrides else build_source_room_face_authority(
         wall_opening_composition.physical_wall_candidate_authority,
         **({"scope_overrides": ring_overrides} if ring_overrides else {}),
     )

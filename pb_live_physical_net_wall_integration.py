@@ -485,6 +485,7 @@ def _collect_live_physical_net_wall_claim(
     viewport_wall_identity_links: bool = False,
     cross_sheet_registered_only: bool = False,
     floor_grid_cell_veto_shadow: bool = False,
+    automatic_doorway_room_recovery: bool = False,
 ) -> LivePhysicalNetWallClaim:
     """Run the complete source-owned physical external wall chain for one PDF.
 
@@ -555,6 +556,8 @@ def _collect_live_physical_net_wall_claim(
         raise ValueError(
             "layered wall end stroke closures need layered dark painted wall source"
         )
+    if type(automatic_doorway_room_recovery) is not bool:
+        raise ValueError("automatic doorway recovery requires explicit boolean")
     if type(floor_grid_cell_veto_shadow) is not bool:
         raise ValueError("floor grid cell veto shadow must be an explicit boolean")
     native_text_kwargs = {
@@ -748,6 +751,8 @@ def _collect_live_physical_net_wall_claim(
            if layered_door_jamb_returns else {}),
         **({"viewport_wall_identity_links": True}
            if viewport_wall_identity_links else {}),
+        **({"automatic_doorway_room_recovery": True}
+           if automatic_doorway_room_recovery else {}),
     )
     floor_grid_withheld: tuple = ()
     if floor_grid_cell_veto_shadow:
@@ -779,7 +784,7 @@ def _collect_live_physical_net_wall_claim(
             rooms=canonical_rooms,
         ).publish(
             **({"layered_ring_box_selection_shadow": True}
-               if layered_doorway_room_rings else {}),
+               if layered_doorway_room_rings or automatic_doorway_room_recovery else {}),
         )
         same_view_by_record = dict(
             same_view_area.evidence_by_source_room_face_record_id
@@ -856,7 +861,7 @@ def _collect_live_physical_net_wall_claim(
 
             gated_record_ids: frozenset[str] = frozenset()
             finished_polygons: dict[str, tuple[tuple[float, float], ...]] = {}
-            if layered_finished_face_gate:
+            if layered_finished_face_gate or automatic_doorway_room_recovery:
                 from pb_layered_wall_doorway_room_face_scope_shadow import (
                     RING_FINISHED_FACE_REQUIRED_PREFIX,
                 )
@@ -1822,6 +1827,7 @@ def collect_live_physical_net_wall_claim(
     viewport_wall_identity_links: bool = True,
     cross_sheet_registered_only: bool = False,
     floor_grid_cell_veto_shadow: bool = True,
+    automatic_doorway_room_recovery: bool = True,
 ) -> LivePhysicalNetWallClaim:
     """Collect the original claim, optionally appending source-reproved areas.
 
@@ -1892,6 +1898,8 @@ def collect_live_physical_net_wall_claim(
         raise ValueError(
             "layered wall end stroke closures need layered dark painted wall source"
         )
+    if type(automatic_doorway_room_recovery) is not bool:
+        raise ValueError("automatic doorway recovery requires explicit boolean")
     if type(floor_grid_cell_veto_shadow) is not bool:
         raise ValueError("floor grid cell veto shadow must be an explicit boolean")
     recovery_page_id = None
@@ -1944,6 +1952,8 @@ def collect_live_physical_net_wall_claim(
            if layered_door_jamb_returns else {}),
         **({"viewport_wall_identity_links": True}
            if viewport_wall_identity_links else {}),
+        **({"automatic_doorway_room_recovery": True}
+           if automatic_doorway_room_recovery else {}),
         **({"cross_sheet_registered_only": True}
            if cross_sheet_registered_only else {}),
         **({"floor_grid_cell_veto_shadow": True}
