@@ -159,3 +159,13 @@ def test_h09_actual_room_face_issuer_consumes_w4_receipt(tmp_path, monkeypatch):
         assert face.bounding_wall_ids == receipt.bounding_wall_ids
         assert face.boundary_wall_edges == tuple((wall,tuple(sorted(edge))) for wall,edge in receipt.boundary_wall_edges)
         assert not receipt.measurement_authorized
+
+
+def test_transition_requires_both_endpoints_within_tolerance():
+    from tests.test_source_open_passage_connection_shadow import _make_selector, _make_adjoining_walls
+    from pb_source_open_passage_connection_shadow import evaluate_source_open_passage_connection_shadow, UNPARTITIONED_FINISH_CONFLICT
+    p,c,span = _make_adjoining_walls()
+    result = evaluate_source_open_passage_connection_shadow(_make_selector(), passage_endpoints=span,
+        primary_wall_edges=p, connected_wall_edges=c, transition_mark_geometry=((100,50),(100,113)),
+        snap_tolerance_pt=2, primary_finish_code='A', connected_finish_code='B')
+    assert UNPARTITIONED_FINISH_CONFLICT in result.reason_codes

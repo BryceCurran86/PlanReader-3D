@@ -321,10 +321,10 @@ def evaluate_source_open_passage_connection_shadow(
         if tp1 is not None and tp2 is not None:
             # Must align with the passage span
             d1 = min(
-                _distance(tp1, p1) + _distance(tp2, p2),
-                _distance(tp1, p2) + _distance(tp2, p1),
+                max(_distance(tp1, p1), _distance(tp2, p2)),
+                max(_distance(tp1, p2), _distance(tp2, p1)),
             )
-            if d1 <= 2.0 * snap_tolerance_pt:
+            if d1 <= snap_tolerance_pt:
                 trans_stroke = (tp1, tp2)
 
     norm_primary = _clean(primary_finish_code).upper() if primary_finish_code else None

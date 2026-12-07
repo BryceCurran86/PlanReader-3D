@@ -468,13 +468,19 @@ def authenticate_marked_section_boundaries(drawings, ownership, parent_ring, *, 
         return ()
     labels = {row["section_id"]: box(*row["label_bounds_pdf_pts"])
               for row in ownership["sections"]}
+    if len(labels) != len(ownership["sections"]) or any(
+            not glyph.is_valid or glyph.area <= 0 or not parent.contains(glyph)
+            for glyph in labels.values()):
+        return ()
     candidates = {key: [] for key in labels}
     for index, drawing in enumerate(drawings):
         layer = "".join(c for c in str(drawing.get("layer") or "").lower() if c.isalnum())
         if not (family in layer and "finish" in layer and
                 ("boundary" in layer or "zone" in layer)):
             continue
-        if any(x in layer for x in ("furniture", "annotation", "dimension", "grid")):
+        from pb_layered_wall_doorway_room_ring_shadow import _explicit_equipment_layer
+        if _explicit_equipment_layer(drawing) or any(x in layer for x in (
+                "equipment", "furniture", "furnishing", "annotation", "dimension", "grid")):
             continue
         if ("s" not in str(drawing.get("type", "")) or
                 not isinstance(drawing.get("stroke_opacity"), (int, float)) or
@@ -546,6 +552,10 @@ def recover_unlayered_section_boundaries(drawings, ownership, parent_ring, *,
         return ()
     labels = {row["section_id"]: box(*row["label_bounds_pdf_pts"])
               for row in ownership["sections"]}
+    if len(labels) != len(ownership["sections"]) or any(
+            not glyph.is_valid or glyph.area <= 0 or not parent.contains(glyph)
+            for glyph in labels.values()):
+        return ()
     marks = [(tuple(w[:4]), tuple(w[5:8])) for w in native_words
              if len(w) >= 8 and str(w[4]).strip().upper() == str(finish_code).upper()]
     if not marks:
