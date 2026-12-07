@@ -162,15 +162,19 @@ def _canonical_cycle(points: Iterable[Point]) -> tuple[Point, ...]:
     cleaned = tuple(points)
     if len(cleaned) < 3:
         return ()
-    variants: list[tuple[Point, ...]] = []
-    for start in range(len(cleaned)):
-        variants.append(
-            tuple(cleaned[(start + i) % len(cleaned)] for i in range(len(cleaned)))
-        )
-        variants.append(
-            tuple(cleaned[(start - i) % len(cleaned)] for i in range(len(cleaned)))
-        )
-    return min(variants)
+    # Only rotations beginning at the minimum point can win.
+    # Preserve both directions and repeated minimum vertices exactly.
+    least = min(cleaned)
+    best = None
+    size = len(cleaned)
+    for start, point in enumerate(cleaned):
+        if point != least:
+            continue
+        for direction in (1, -1):
+            candidate = tuple(cleaned[(start + direction * i) % size] for i in range(size))
+            if best is None or candidate < best:
+                best = candidate
+    return best
 
 
 def _canonical_polygon(points: Iterable[Iterable[float]]) -> tuple[Point, ...]:
@@ -961,7 +965,7 @@ def _exact_endpoint_components(
     return component_walls
 
 
-def _derive_scope_outcome(scope: object) -> SourceRoomFaceScopeResult:
+def _derive_scope_outcome(scope: object, *, planarize=None) -> SourceRoomFaceScopeResult:
     records = tuple(getattr(scope, "records", ()) or ())
     if (
         getattr(scope, "status", None) is not EvidenceResolutionStatus.CORROBORATED
@@ -1013,7 +1017,7 @@ def _derive_scope_outcome(scope: object) -> SourceRoomFaceScopeResult:
     if duplicate_edges:
         # Geometry-only planarization; source ownership remains plural above.
         raw_segments = list(dict.fromkeys(raw_segments))
-    raw_faces = extract_planar_faces(raw_segments, min_area=1e-6)
+    raw_faces = (planarize or extract_planar_faces)(raw_segments, min_area=1e-6)
 
     polygons: dict[str, tuple[Point, ...]] = {}
     face_walls: dict[str, tuple[str, ...]] = {}
@@ -1614,7 +1618,7 @@ def _evaluate_face_ownership(
     )
 
 
-def _shadow_ownership_evaluation(scope: object) -> SourceRoomFaceOwnershipEvaluation:
+def _shadow_ownership_evaluation(scope: object, *, planarize=None) -> SourceRoomFaceOwnershipEvaluation:
     """Shadow-only: never influences the scope decision; may only be unavailable."""
     try:
         if getattr(scope, "status", None) is not EvidenceResolutionStatus.CORROBORATED:
@@ -1656,7 +1660,7 @@ def _shadow_ownership_evaluation(scope: object) -> SourceRoomFaceOwnershipEvalua
         ]
         if duplicate_edges:
             raw_segments = list(dict.fromkeys(raw_segments))
-        raw_faces = extract_planar_faces(raw_segments, min_area=1e-6)
+        raw_faces = (planarize or extract_planar_faces)(raw_segments, min_area=1e-6)
         evaluation = _evaluate_face_ownership(
             scope,
             wall_edges=wall_edges,
@@ -1736,8 +1740,19 @@ def audit_source_room_face_owned_witnesses(
 
 def _derive_scope(scope: object) -> SourceRoomFaceScopeResult:
     """Live room-face derivation plus the additive ownership audit evaluation."""
-    result = _derive_scope_outcome(scope)
-    return replace(result, ownership_evaluation=_shadow_ownership_evaluation(scope))
+    cached_segments = None
+    cached_faces = None
+
+    def planarize(segments, *, min_area):
+        nonlocal cached_segments, cached_faces
+        key = (tuple(segments), min_area)
+        if key != cached_segments:
+            cached_faces = tuple(tuple(face) for face in extract_planar_faces(segments, min_area=min_area))
+            cached_segments = key
+        return cached_faces
+
+    result = _derive_scope_outcome(scope, planarize=planarize)
+    return replace(result, ownership_evaluation=_shadow_ownership_evaluation(scope, planarize=planarize))
 
 
 SCOPE_OVERRIDE_SEAL = object()
