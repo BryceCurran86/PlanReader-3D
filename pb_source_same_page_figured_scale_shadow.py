@@ -424,6 +424,18 @@ def corroborate_same_page_figured_scale_shadow(
             page_rect_match=page_rect_match,
         )
 
+    # Orthogonal readings must not reuse the same source primitive as
+    # independent proof of both axes.
+    horizontal_paths = {pid for _, w in hx for pid in w.source_path_ids}
+    vertical_paths = {pid for _, w in vy for pid in w.source_path_ids}
+    if horizontal_paths & vertical_paths:
+        return _abstain_scale(
+            source_sha256=clean_sha, page_number=page_number,
+            viewport_id=clean_vp, reasons=("orthogonal_witness_source_overlap",),
+            target_room_bbox_pdf_pts=clean_room_box,
+            page_rect_match=page_rect_match,
+        )
+
     def _axis_summary(items: list[tuple[float, OrthogonalFiguredSpanWitness]]) -> tuple[float, float]:
         vals = sorted(r for r, _ in items)
         median = vals[len(vals) // 2] if len(vals) % 2 == 1 else 0.5 * (vals[len(vals) // 2 - 1] + vals[len(vals) // 2])

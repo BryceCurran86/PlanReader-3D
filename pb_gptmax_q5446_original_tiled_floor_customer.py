@@ -162,6 +162,81 @@ def _corroborate_same_page_room_figure_scale(
     return (*matched_h, *matched_v)
 
 
+def _filled_same_page_scale_receipt(page, drawings, face, viewport_id, ref_x, ref_y):
+    from pb_source_filled_dimension_spans import recover_filled_dimension_spans
+    from pb_source_same_page_figured_scale_shadow import corroborate_same_page_figured_scale_shadow
+
+    readings = []
+    for vertical in (False, True):
+        groups = {}
+        for i, drawing in enumerate(drawings):
+            digit = _decode_vector_digit(drawing, vertical)
+            if digit is not None:
+                r = drawing["rect"]
+                groups.setdefault(round(r.x0 if vertical else r.y0, 1), []).append(
+                    (-r.y0 if vertical else r.x0, i, digit, r))
+        for group in groups.values():
+            group.sort()
+            runs = []
+            run = []
+            for item in group:
+                if run and item[1] != run[-1][1] + 1:
+                    runs.append(run)
+                    run = []
+                run.append(item)
+            runs.append(run)
+            for run in runs:
+                if not 3 <= len(run) <= 5 or run[0][2] == "0":
+                    continue
+                box = fitz.Rect(run[0][3])
+                for item in run[1:]:
+                    box |= item[3]
+                # Reject partial words when another full-sized source glyph
+                # immediately precedes/follows the numeric run.
+                glyph_gap = max(box.width if vertical else box.height, 1)
+                ids = tuple(item[1] for item in run)
+                if any(
+                    j >= 0 and j < len(drawings)
+                    and drawings[j].get("rect") is not None
+                    and drawings[j].get("width") is not None
+                    and abs(float(drawings[j]["width"]) - .72) < .05
+                    and fitz.Rect(drawings[j]["rect"]).intersects(box + (-glyph_gap,-glyph_gap,glyph_gap,glyph_gap))
+                    for j in (ids[0]-1,ids[-1]+1)
+                ):
+                    continue
+                readings.append(("y" if vertical else "x", int("".join(x[2] for x in run)),
+                                 tuple(box), ids))
+    # Authenticate the complete glyph run independently from its native
+    # stroke shape. No scale-driven rejection or selection of readings.
+    from PIL import Image
+    from pb_portable_raster_ocr_authority import RapidOCRBackend
+    backend = RapidOCRBackend()
+    verified = []
+    if backend.is_available() and not page.rotation:
+        for axis, number, bbox, ids in readings:
+            clip = fitz.Rect(*bbox) + (-1,-1,1,1)
+            votes = []
+            for dpi in (360, 540):
+                pix = page.get_pixmap(dpi=dpi, clip=clip, alpha=False)
+                image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                if axis == "y":
+                    image = image.rotate(-90, expand=True)
+                lines = backend.extract_lines(image, dpi=dpi)
+                tokens = [str(line.text).strip() for line in lines
+                          if line.confidence is not None and line.confidence >= .85]
+                votes.append(tokens == [str(number)])
+            if all(votes):
+                verified.append((axis, number, bbox, ids))
+    witnesses = recover_filled_dimension_spans(
+        drawings, verified, source_sha256=SOURCE_SHA256,
+        page_number=face.page_number, viewport_id=viewport_id)
+    return corroborate_same_page_figured_scale_shadow(
+        source_sha256=SOURCE_SHA256, page_number=face.page_number,
+        target_viewport_id=viewport_id, page_rect_pts=tuple(page.rect),
+        target_room_bbox_pdf_pts=face.source_bbox_pts, witnesses=witnesses,
+        reference_mm_per_pt_x=ref_x, reference_mm_per_pt_y=ref_y)
+
+
 def _issue_original_q5446_native_tiled_floor(
     original_plan: str | Path,
     original_inclusions: str | Path,
@@ -212,6 +287,15 @@ def _issue_original_q5446_native_tiled_floor(
     ):
         return _blocked(missing_material_reason)
 
+    # The authenticated sales specification names the complete Living floor
+    # directly. Do not invent a plan hatch or use a nearby room's hatch.
+    # This exception is confined to the explicitly named specification scope;
+    # the normal wet-room hatch checks and prior IDs remain unchanged.
+    specification_names_floor = (
+        required_material_scope == "entry_kitchen_living_porcelain_tiles"
+        and room_label == "LIVING" and finish_code == "porcelain_tile"
+        and page_number == 1
+    )
     try:
         with fitz.open(stream=payload, filetype="pdf") as document:
             if len(document) != 10:
@@ -261,13 +345,28 @@ def _issue_original_q5446_native_tiled_floor(
             face = find_unique_native_tiled_room_face(
                 page=target_page, page_number=page_number, room_label=room_label,
             )
+            if face is None:
+                from pb_source_native_tiled_room_face_authority import find_footprint_bounded_native_tiled_room_face
+                face = find_footprint_bounded_native_tiled_room_face(
+                    pdf_bytes=payload, source_sha256=SOURCE_SHA256, page=target_page,
+                    page_number=page_number, room_label=room_label,
+                    require_plan_tile_hatch=not specification_names_floor)
             same_page_scale_pids: tuple[int, ...] = ()
+            filled_scale_receipt = None
             if page_number != 1 and isinstance(face, NativeTiledRoomFace):
                 corroborated_pids = _corroborate_same_page_room_figure_scale(
                     target_drawings, face, mm_per_pt_x, mm_per_pt_y,
                 )
                 if corroborated_pids is None:
-                    return _blocked("original_same_page_figured_scale_unavailable")
+                    receipt = _filled_same_page_scale_receipt(
+                        target_page, target_drawings, face, viewport_id,
+                        mm_per_pt_x, mm_per_pt_y)
+                    if receipt.status != "CORROBORATED_SAME_PAGE_FIGURED_SCALE_SHADOW":
+                        return _blocked("original_same_page_figured_scale_unavailable")
+                    corroborated_pids = receipt.supporting_source_path_ids
+                    filled_scale_receipt = receipt
+                    mm_per_pt_x = receipt.mm_per_pt_x
+                    mm_per_pt_y = receipt.mm_per_pt_y
                 same_page_scale_pids = corroborated_pids
     except (RuntimeError, OSError, ValueError, TypeError, KeyError, IndexError):
         return _blocked("source_native_face_extraction_unavailable")
@@ -279,13 +378,23 @@ def _issue_original_q5446_native_tiled_floor(
         or face.room_label != room_label
         or face.page_number != page_number
         or not face.wall_support_source_path_ids
-        or not face.hatch_support_source_path_ids
+        or (not face.hatch_support_source_path_ids
+            and not (specification_names_floor and face.polygon_pdf_pts
+                     and face.boundary_source_path_ids))
     ):
         return _blocked(missing_face_reason)
 
     width_m = face.finished_width_pts * mm_per_pt_x / 1000.0
     depth_m = face.finished_depth_pts * mm_per_pt_y / 1000.0
-    measured_m2 = round(width_m * depth_m, 6)
+    polygon_pts = face.polygon_pdf_pts
+    if polygon_pts:
+        from shapely.geometry import Polygon
+        polygon = Polygon(polygon_pts)
+        if not polygon.is_valid or polygon.area <= 0:
+            return _blocked("original_finished_face_polygon_invalid")
+        measured_m2 = round(polygon.area * mm_per_pt_x * mm_per_pt_y / 1e6, 6)
+    else:
+        measured_m2 = round(width_m * depth_m, 6)
     if (
         not all(math.isfinite(v) and v > 0 for v in (width_m, depth_m, measured_m2))
         or measured_m2 > 250.0
@@ -300,7 +409,7 @@ def _issue_original_q5446_native_tiled_floor(
     def face_plan_path(idx: int) -> str:
         return f"q5446_original_{SOURCE_SHA256[:20]}_p{page_number}_path_{idx}"
 
-    boundary_ids = (face_plan_path(face.source_boundary_path_id),)
+    boundary_ids = tuple(face_plan_path(i) for i in (face.boundary_source_path_ids or (face.source_boundary_path_id,)))
     wall_ids = tuple(face_plan_path(i) for i in face.wall_support_source_path_ids)
     hatch_ids = tuple(face_plan_path(i) for i in face.hatch_support_source_path_ids)
     scale_ids = (
@@ -318,7 +427,8 @@ def _issue_original_q5446_native_tiled_floor(
         {"document": SOURCE_SHA256, "page": page_number, "room": face.room_label,
          "boundary": boundary_ids, "walls": list(wall_ids),
          "hatch": list(hatch_ids),
-         "raster_render_dpis": face.raster_ocr_render_dpis},
+         "raster_render_dpis": face.raster_ocr_render_dpis,
+         **({"polygon_pdf_pts": polygon_pts} if polygon_pts else {})},
         digest_chars=32,
     )
     evidence = tuple(dict.fromkeys((
@@ -332,10 +442,10 @@ def _issue_original_q5446_native_tiled_floor(
     )
     quantity = QuantityEvidence(
         quantity_id=quantity_id, family="floor_finish_area",
-        semantic_key=f"floor_finish_area:{physical_id}:tile",
+        semantic_key=f"floor_finish_area:{physical_id}:{finish_code}",
         value=measured_m2, unit="m2",
         input_entity_ids=(physical_id,),
-        formula="source_native_finished_face_extents_times_independent_source_scale",
+        formula=("source_native_finished_face_polygon_times_independent_source_scale" if polygon_pts else "source_native_finished_face_extents_times_independent_source_scale"),
         formula_version="1.0.0", evidence_ids=evidence,
         authority="source_native_metric",
         status="firm", confidence=1.0, abstained=False,
@@ -350,6 +460,9 @@ def _issue_original_q5446_native_tiled_floor(
             "room_label": room_label,
             "finished_floor_face_source_id": physical_id,
             "source_face_boundary_path_ids": list(boundary_ids),
+            **({"floor_finish_material_authority": "authenticated_named_specification_scope"}
+               if specification_names_floor and not hatch_ids else {}),
+            **({"source_face_polygon_pdf_pts": polygon_pts} if polygon_pts else {}),
             "original_scale_source_path_ids": list(scale_ids),
             "finish_scope_source_sha256s": list(finish.source_sha256s),
             "finish_code": finish_code,
@@ -367,7 +480,16 @@ def _issue_original_q5446_native_tiled_floor(
             "substrate": "Unspecified",
             "finish_system": finish_system,
             "row_role": "floor_area",
-            "original_dimension_source": "independent_alfresco_figured_scale",
+            "original_dimension_source": (
+                "same_page_filled_terminator_figured_spans"
+                if filled_scale_receipt is not None else "independent_alfresco_figured_scale"
+            ),
+            **({"same_page_scale_receipt_sha256": filled_scale_receipt.receipt_sha256,
+                "same_page_scale_witness_ids": list(
+                    filled_scale_receipt.horizontal_witness_ids +
+                    filled_scale_receipt.vertical_witness_ids),
+                "same_page_scale_mm_per_pt": [mm_per_pt_x, mm_per_pt_y]}
+               if filled_scale_receipt is not None else {}),
             "source_label_method": "two_render_ocr_with_source_native_closed_face",
         },
     )

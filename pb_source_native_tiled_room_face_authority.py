@@ -59,6 +59,8 @@ class NativeTiledRoomFace:
     raster_ocr_render_dpis: tuple[int, ...]
     physical_source_verified: bool = True
     commercial_permission: bool = False
+    polygon_pdf_pts: tuple[tuple[float, float], ...] = ()
+    boundary_source_path_ids: tuple[int, ...] = ()
 
 
 def _norm_room_label(word: str) -> str:
@@ -371,6 +373,87 @@ def find_unique_native_tiled_room_face(
             raster_ocr_render_dpis=accepted_dpis,
         ))
     return matches[0] if len(matches) == 1 else None
+
+
+def find_footprint_bounded_native_tiled_room_face(
+    *, pdf_bytes: bytes, source_sha256: str, page: fitz.Page,
+    page_number: int, room_label: str,
+    require_plan_tile_hatch: bool = True,
+) -> NativeTiledRoomFace | None:
+    """Recover physical geometry; material authorization remains with the issuer.
+
+    A named specification scope may independently establish the finish.
+    The default still requires genuine in-polygon hatch evidence.
+    """
+    if type(require_plan_tile_hatch) is not bool:
+        raise TypeError("require_plan_tile_hatch must be boolean")
+    from pb_external_footprint_first_trace import (
+        trace_external_footprint_first, bound_native_drawings_to_footprint,
+    )
+    from pb_layered_wall_doorway_room_ring_shadow import build_layered_wall_doorway_room_rings
+    from pb_migration_contracts import EvidenceResolutionStatus
+    from pb_source_ocr_glyph_fastpath import get_source_words_with_glyph_fastpath
+    from shapely.geometry import LineString
+    from hashlib import sha256
+    if sha256(pdf_bytes).hexdigest() != source_sha256 or page.number != page_number-1:
+        return None
+    label = _norm_room_label(room_label)
+    if not label:
+        return None
+    # Label discovery is only a candidate selector; independently verify inside
+    # the actual polygon below. Preserve original path IDs through the crop.
+    words = get_source_words_with_glyph_fastpath(page, dpi=216)
+    anchors = [Point((w[0]+w[2])/2, (w[1]+w[3])/2)
+               for w in words if _norm_room_label(w[4]) == label]
+    if len(anchors) != 1:
+        return None
+    trace, = trace_external_footprint_first(
+        pdf_bytes, source_sha256=source_sha256, page_indices=(page_number-1,),
+        require_native_edge_support=True)
+    drawings = shared_native_drawings(page)
+    scope = bound_native_drawings_to_footprint(
+        drawings, trace=trace, expected_source_sha256=source_sha256)
+    if scope.status != "CANDIDATE":
+        return None
+    result = build_layered_wall_doorway_room_rings(
+        scope.drawings, source_sha256=source_sha256, page_index=page_number-1,
+        dark_painted_wall_source=True, door_jamb_returns=True,
+        jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True,
+        sliding_leaf_frame_closure=True, aperture_complete_closures=True)
+    matches = []
+    ocr = RapidOCRBackend()
+    if not ocr.is_available():
+        return None
+    retained = set(scope.selected_source_path_indices)
+    for ring in result.rings:
+        if (ring.status is not EvidenceResolutionStatus.CANDIDATE
+                or ring.hole_count or ring.bounding_closure_ids
+                or len(ring.edge_owner_ids) != len(ring.polygon_pdf_pts)
+                or not all(ring.edge_owner_ids)
+                or not ring.bounding_wall_path_indices
+                or not set(ring.bounding_wall_path_indices) <= retained):
+            continue
+        poly = Polygon(ring.polygon_pdf_pts)
+        if not poly.is_valid or poly.area <= 0 or not poly.contains(anchors[0]):
+            continue
+        # Hatch evidence must be inside the polygon, not just its bounding box.
+        hatch = tuple(i for i in _tiled_hatch_ids(drawings, poly.bounds)
+                      if any(poly.contains(LineString(((x,y),(X,Y))))
+                             for x,y,X,Y in _segments(drawings[i])))
+        if len(hatch) < 20:
+            if require_plan_tile_hatch:
+                continue
+            hatch = ()
+        dpis = _source_ocr_label(page, poly, poly.bounds, label, ocr)
+        if not dpis:
+            continue
+        x0,y0,x1,y1 = poly.bounds
+        ids = tuple(sorted(set(ring.bounding_wall_path_indices)))
+        matches.append(NativeTiledRoomFace(
+            page_number, ids[0], label, tuple(poly.bounds), x1-x0, y1-y0,
+            ids, hatch, dpis, polygon_pdf_pts=tuple(ring.polygon_pdf_pts),
+            boundary_source_path_ids=ids))
+    return matches[0] if len(matches)==1 else None
 
 
 def compose_multi_wall_open_room_face_evidence(

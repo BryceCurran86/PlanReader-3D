@@ -146,6 +146,30 @@ def compose_multi_wall_open_room_face_shadow(
                 reasons=("unwitnessed_threshold_chord_rejected",),
             )
 
+    # Invalid geometry or reused evidence IDs must never form a source face.
+    def valid_number(value):
+        return type(value) in (int, float) and math.isfinite(value)
+
+    def valid_point(point):
+        return (isinstance(point, (tuple, list)) and len(point) == 2
+                and all(valid_number(v) for v in point))
+
+    ids = [w.segment_id for w in wall_segments] + [t.threshold_id for t in thresholds]
+    if (not valid_point(room_label_anchor_pts)
+            or not valid_number(endpoint_snap_pt) or not 0.05 <= endpoint_snap_pt <= 1.0
+            or not valid_number(min_wall_perimeter_fraction)
+            or not 0.45 <= min_wall_perimeter_fraction <= 1.0
+            or any(type(i) is not str or not i or i.strip() != i for i in ids)
+            or len(set(ids)) != len(ids)
+            or any(not valid_point(v.p1_pts) or not valid_point(v.p2_pts)
+                   or v.p1_pts == v.p2_pts for v in (*wall_segments, *thresholds))
+            or any(not valid_number(w.stroke_width_pt) or w.stroke_width_pt <= 0
+                   for w in wall_segments)):
+        return _abstain(
+            source_sha256=source_sha256, page_id=page_id, viewport_id=viewport_id,
+            room_label=clean_label, reasons=("invalid_or_duplicate_boundary_evidence",),
+        )
+
     # Quantize endpoints gently only at sub-point CAD rounding (endpoint_snap_pt <= 1.0)
     snap = min(max(float(endpoint_snap_pt), 0.05), 1.0)
 
@@ -250,8 +274,8 @@ def compose_multi_wall_open_room_face_shadow(
     area_pts2 = round(float(chosen.area), 4)
     area_m2: float | None = None
     if (
-        isinstance(mm_per_pt_x, (int, float))
-        and isinstance(mm_per_pt_y, (int, float))
+        valid_number(mm_per_pt_x)
+        and valid_number(mm_per_pt_y)
         and float(mm_per_pt_x) > 0.0
         and float(mm_per_pt_y) > 0.0
     ):

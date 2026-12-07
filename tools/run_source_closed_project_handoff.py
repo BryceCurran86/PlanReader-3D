@@ -101,18 +101,28 @@ def _runtime_log(message: str) -> None:
 
 def _runtime_checkpoint(previous: float, stage: str) -> float:
     now = perf_counter()
-    if os.environ.get("PB_SOURCE_HANDOFF_PROFILE") in {"stages", "cpu"}:
+    mode = os.environ.get("PB_SOURCE_HANDOFF_PROFILE")
+    if mode in {"stages", "cpu", "resources"}:
         _runtime_log(f"SOURCE_STAGE {stage} elapsed_seconds={now - previous:.6f}")
-    # Always publish bounded stage telemetry, separately from optional CPU profiling.
+    # Share one native process-tree sample with the legacy opt-in resource log.
     try:
-        from pb_planreader_pdf_extractor import _best_effort_process_memory_mb
-        memory = _best_effort_process_memory_mb()
-        _runtime_log("SOURCE_STAGE_TELEMETRY " + json.dumps({
-            "stage": stage, "elapsed_seconds": round(now - previous, 6),
-            "working_set_mb": memory.get("rss_mb"), "private_mb": memory.get("private_mb"),
-        }, allow_nan=False, separators=(",", ":")))
+        from tools.four_job_windows_launcher import sample_memory_kb
+        working, private, free = sample_memory_kb(os.getpid())
+        def safe(value):
+            return value if type(value) is int and value > 0 else None
+        memory = {"stage": stage, "working_set_kb": safe(working),
+                  "private_kb": safe(private) if os.name == "nt" else None,
+                  "system_available_kb": safe(free)}
     except Exception:
-        pass  # telemetry never changes measurement authority or exit status
+        memory = {"stage": stage, "working_set_kb": None, "private_kb": None,
+                  "system_available_kb": None}
+    if mode == "resources":
+        _runtime_log("SOURCE_STAGE_MEMORY " + json.dumps(memory, sort_keys=True))
+    _runtime_log("SOURCE_STAGE_TELEMETRY " + json.dumps({
+        "stage": stage, "elapsed_seconds": round(now - previous, 6),
+        "working_set_mb": memory["working_set_kb"] / 1024 if memory["working_set_kb"] is not None else None,
+        "private_mb": memory["private_kb"] / 1024 if memory["private_kb"] is not None else None,
+    }, allow_nan=False, separators=(",", ":")))
     return now
 
 
@@ -2609,6 +2619,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = _parser().parse_args()
+    os.environ.setdefault("PB_SOURCE_HANDOFF_PROFILE", "resources")
     summary = generate_project_handoff(
         pdf_path=args.pdf,
         project_id=args.project_id,
