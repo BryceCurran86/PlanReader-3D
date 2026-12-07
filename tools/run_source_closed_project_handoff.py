@@ -104,25 +104,25 @@ def _runtime_checkpoint(previous: float, stage: str) -> float:
     mode = os.environ.get("PB_SOURCE_HANDOFF_PROFILE")
     if mode in {"stages", "cpu", "resources"}:
         _runtime_log(f"SOURCE_STAGE {stage} elapsed_seconds={now - previous:.6f}")
+    # Share one native process-tree sample with the legacy opt-in resource log.
+    try:
+        from tools.four_job_windows_launcher import sample_memory_kb
+        working, private, free = sample_memory_kb(os.getpid())
+        def safe(value):
+            return value if type(value) is int and value > 0 else None
+        memory = {"stage": stage, "working_set_kb": safe(working),
+                  "private_kb": safe(private) if os.name == "nt" else None,
+                  "system_available_kb": safe(free)}
+    except Exception:
+        memory = {"stage": stage, "working_set_kb": None, "private_kb": None,
+                  "system_available_kb": None}
     if mode == "resources":
-        # These are end-of-stage process-tree snapshots, not stage peaks.
-        # The independent launcher continues to sample and enforce memory limits.
-        try:
-            from tools.four_job_windows_launcher import sample_memory_kb
-            working, private, free = sample_memory_kb(os.getpid())
-            def safe(value):
-                return value if type(value) is int and value > 0 else None
-            _runtime_log("SOURCE_STAGE_MEMORY " + json.dumps({
-                "stage": stage,
-                "working_set_kb": safe(working),
-                "private_kb": safe(private) if os.name == "nt" else None,
-                "system_available_kb": safe(free),
-            }, sort_keys=True))
-        except Exception:
-            _runtime_log("SOURCE_STAGE_MEMORY " + json.dumps({
-                "stage": stage, "working_set_kb": None,
-                "private_kb": None, "system_available_kb": None,
-            }, sort_keys=True))
+        _runtime_log("SOURCE_STAGE_MEMORY " + json.dumps(memory, sort_keys=True))
+    _runtime_log("SOURCE_STAGE_TELEMETRY " + json.dumps({
+        "stage": stage, "elapsed_seconds": round(now - previous, 6),
+        "working_set_mb": memory["working_set_kb"] / 1024 if memory["working_set_kb"] is not None else None,
+        "private_mb": memory["private_kb"] / 1024 if memory["private_kb"] is not None else None,
+    }, allow_nan=False, separators=(",", ":")))
     return now
 
 
