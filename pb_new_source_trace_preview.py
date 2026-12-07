@@ -308,6 +308,9 @@ def source_native_trace_preview(
         wall_drawings, text_frame_paths_blanked = blank_text_frame_strokes(
             vector_scope.drawings, wall_drawings, frame_words,
         )
+        from pb_source_sheet_frame_roles_shadow import blank_source_sheet_rules
+        strict_wall_drawings, _ = blank_source_sheet_rules(drawings, strict_wall_drawings, frame_words)
+        wall_drawings, sheet_rule_paths_blanked = blank_source_sheet_rules(drawings, wall_drawings, frame_words)
         _report("tracing_outer_boundary", .22)
         if source_modality.route == "tiled_raster_underlay":
             # First geometry is from raster SOURCE PIXELS. Do not silently
@@ -878,6 +881,7 @@ def source_native_trace_preview(
             "source_neutral_dark_stroke_paths_added": neutral_dark_added,
             "source_annotation_layer_paths_blanked": annotation_layer_paths_blanked,
             "source_text_frame_paths_blanked": text_frame_paths_blanked,
+            "source_sheet_rule_paths_blanked": sheet_rule_paths_blanked,
             "source_stroke_pair_strict_count": (
                 len(_collect_stroke_pair_strips(strict_wall_drawings))
                 if neutral_dark_added else None
