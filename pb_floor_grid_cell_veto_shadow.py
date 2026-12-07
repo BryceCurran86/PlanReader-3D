@@ -38,8 +38,10 @@ _MAX_INDEX_SEGMENTS = 100000
 def capture_floor_grid_evidence(source_bytes, page_indices):
     state = (hashlib.sha256(source_bytes).hexdigest(), frozenset(page_indices), OrderedDict())
     token = _GRID_CAPTURE.set(state)
+    from pb_vector_geometry_v130 import observe_native_drawings
     try:
-        yield state[2]
+        with observe_native_drawings(capture_native_grid_drawings):
+            yield state[2]
     finally:
         _GRID_CAPTURE.reset(token)
 

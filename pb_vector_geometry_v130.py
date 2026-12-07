@@ -440,14 +440,31 @@ def extract_native_page(pdf_page: Any) -> Dict[str, Any]:
     return _extract_native_page_and_drawings(pdf_page)[0]
 
 
+from contextvars import ContextVar
+from contextlib import contextmanager
+
+_native_drawing_observer = ContextVar("native_drawing_observer", default=None)
+
+
+@contextmanager
+def observe_native_drawings(observer):
+    token = _native_drawing_observer.set(observer)
+    try:
+        yield
+    finally:
+        _native_drawing_observer.reset(token)
+
+
 def _extract_native_page_and_drawings(pdf_page: Any):
     """Internal source decode returning the exact parent drawing inventory."""
     segments: List[Dict[str, Any]] = []
     rects: List[Dict[str, Any]] = []
     drawings, clip_table = _extract_drawings_and_clip_table(pdf_page)
-    # Optional replay-local observer; never changes primitive enumeration.
-    from pb_floor_grid_cell_veto_shadow import capture_native_grid_drawings
-    capture_native_grid_drawings(pdf_page, drawings)
+    # Optional replay-local observer; the generic decoder never imports
+    # downstream consumers, even when used by isolated diagnostic adapters.
+    observer = _native_drawing_observer.get()
+    if observer is not None:
+        observer(pdf_page, drawings)
     for draw_index, drawing in enumerate(drawings):
         width = _num(drawing.get("width"), 0.0) if isinstance(drawing, dict) else 0.0
         stroke = drawing.get("color") if isinstance(drawing, dict) else None
