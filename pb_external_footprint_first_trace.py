@@ -399,6 +399,23 @@ def trace_external_footprint_first(
             if index >= len(doc):
                 raise ValueError("external_footprint_page_outside_original")
             page = doc[index]
+            # On native architectural sheets the original source-owned structural
+            # mask must be tried BEFORE a raw-page raster contour. The native
+            # route keeps all opening evidence separately and preserves path IDs.
+            # The legacy raster route remains available for image-backed and
+            # simple unlayered drawings whose native wall ownership is incomplete.
+            try:
+                recovered = _recover_native_footprint(page, source_sha256, index)
+            except (ImportError, RuntimeError, ValueError, TypeError, AttributeError, IndexError, OverflowError):
+                recovered = None
+            if recovered is not None:
+                if require_native_edge_support:
+                    vetoed, _ = _native_edge_support_vetoes(page, recovered)
+                    if vetoed:
+                        recovered = None
+                if recovered is not None:
+                    results.append(recovered)
+                    continue
             # Bound raster memory on high-resolution A0/A1 plans.
             scale = _bounded_raster_scale(float(page.rect.width), float(page.rect.height))
             raster = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False, colorspace=fitz.csRGB)
@@ -479,16 +496,8 @@ def trace_external_footprint_first(
                 results.append(_abstain(source_sha256, index, "external_footprint_invalid_polygon"))
                 continue
             if _polygon_has_self_intersection(points):
-                try:
-                    recovered = _recover_native_footprint(page, source_sha256, index)
-                except (ImportError, RuntimeError, ValueError, TypeError, AttributeError, IndexError, OverflowError):
-                    recovered = None
-                if recovered is not None and require_native_edge_support:
-                    vetoed, _ = _native_edge_support_vetoes(page, recovered)
-                    if vetoed:
-                        recovered = None
-                results.append(recovered if recovered is not None else _abstain(
-                    source_sha256, index, "external_footprint_self_intersecting_candidate"))
+                results.append(_abstain(source_sha256, index,
+                    "external_footprint_self_intersecting_candidate"))
                 continue
             bbox = tuple(round(float(v) / scale, 3) for v in (x, y, x + w, y + h))
             frame_readable, frame_matrix = _read_page_frame(page)
