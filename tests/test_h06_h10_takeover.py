@@ -101,3 +101,38 @@ def test_h06_section_customer_batch_refuses_foreign_or_repeated_identity(monkeyp
     monkeypatch.setattr(module, 'seal_live_floor_sections', exporter)
     with pytest.raises(SourceClosedRunConflictError, match='competing section'):
         module.project_live_section_customer_output(claim=claim, workspace_id=1, project_id='test')
+
+
+def test_h08_h09_live_identity_link_uses_actual_decision_scope_and_owner_map(monkeypatch):
+    from tests.test_viewport_wall_identity_links_v1 import fallback, _compose
+    import pb_w4_room_face_owner_map as owner
+    original = owner.w4_scope_owner_map
+    seen = []
+    def observed(scope):
+        result = original(scope)
+        seen.append((scope, result))
+        return result
+    monkeypatch.setattr(owner, 'w4_scope_owner_map', observed)
+    result = _compose(fallback.__wrapped__(), viewport_wall_identity_links=True)
+    assert result.viewport_wall_identity_links
+    assert len(seen) >= 2
+    assert any(scope.viewport_id and scope.viewport_id != scope.decision_scope_id
+               and receipt.wall_owner_of for scope, receipt in seen)
+    assert all(not receipt.measurement_authorized for _, receipt in seen)
+
+
+def test_h10_equipment_not_forwarded_as_door_evidence(monkeypatch):
+    import fitz
+    import pb_source_fabricated_wall_box_closure_runtime as module
+    wall = {'layer': 'a-wall', 'color': (0, 0, 0), 'items': (('l', fitz.Point(0, 0), fitz.Point(100, 0)),)}
+    equipment = {**wall, 'layer': 'A-EQUIPMENT'}
+    captured = []
+    def capture(drawings, segments):
+        captured.extend(segments)
+        assert len(drawings) == 2 and not drawings[0]['items']
+        return SimpleNamespace(closures=())
+    monkeypatch.setattr(module, 'door_swing_closures', capture)
+    module.run_fabricated_wall_box_closure_from_footprint_trace(
+        footprint_polygon_pdf_pts=((0,0),(100,0),(100,100),(0,100)), drawings=(equipment,wall))
+    assert [s['id'] for s in captured] == ['path:1:0']
+    assert equipment['items']

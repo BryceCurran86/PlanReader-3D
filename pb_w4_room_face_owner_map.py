@@ -107,7 +107,7 @@ def w4_scope_owner_map(scope: PhysicalWallCandidateScopeResult) -> W4ScopeOwnerM
     if reasons:
         return _refused(reasons)
 
-    scope_viewport = _clean(scope.viewport_id) or None
+    scope_viewport = _clean(scope.decision_scope_id) or None
     owners: Dict[str, Set[str]] = {}
     tainted: Dict[str, Set[str]] = {}                          # primitive -> walls that touch it but may not own
     non_owning: List[Tuple[str, str]] = []
@@ -115,7 +115,7 @@ def w4_scope_owner_map(scope: PhysicalWallCandidateScopeResult) -> W4ScopeOwnerM
         identity = record.physical_identity
         primitives = {_clean(p) for p in (identity.source_primitive_ids or ())} - {""}
         why = None
-        if identity.status is not EvidenceResolutionStatus.CORROBORATED:
+        if not identity.usable:
             why = WALL_IDENTITY_NOT_CORROBORATED
         elif _clean(identity.wall_candidate_id) != wall_id:
             why = WALL_IDENTITY_NAMES_OTHER_WALL

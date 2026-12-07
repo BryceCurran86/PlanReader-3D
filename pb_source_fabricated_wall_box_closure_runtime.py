@@ -334,12 +334,21 @@ def run_fabricated_wall_box_closure_from_footprint_trace(
     # unless a caller supplies typed ones. EVERY edge of a wall path counts: walls are usually drawn as closed
     # four-line (or rectangle) strips, and keeping only a path's first line left three faces out, so no room
     # could ever enclose.
+    from pb_layered_wall_doorway_room_ring_shadow import _explicit_equipment_layer
+    from pb_wall_layer_evidence_shadow import is_explicit_wall_layer_name
+
+    # Keep original indices while excluding explicit nonstructural artwork.
+    filtered_drawings = tuple(
+        {**row, "items": (), "color": None, "fill": None}
+        if isinstance(row, Mapping) and _explicit_equipment_layer(row) else row
+        for row in drawings
+    )
     segments: list[dict[str, Any]] = []
-    for index, row in enumerate(drawings):
+    for index, row in enumerate(filtered_drawings):
         if not isinstance(row, Mapping):
             continue
         layer = str(row.get("layer") or "")
-        if "Wall" not in layer and "WALL" not in layer:
+        if not is_explicit_wall_layer_name(layer):
             continue
         edge = 0
         for item in row.get("items") or ():
@@ -355,6 +364,6 @@ def run_fabricated_wall_box_closure_from_footprint_trace(
         wall_network_segments=tuple(segments),
         room_labels=tuple(labels),
         room_label_inputs=label_inputs,
-        door_swings=door_swing_closures(drawings, _visible_stroke_segments(drawings)).closures if segments else (),
+        door_swings=door_swing_closures(filtered_drawings, _visible_stroke_segments(filtered_drawings)).closures if segments else (),
     )
     return receipt.to_dict()
