@@ -336,6 +336,11 @@ def _issue_original_q5446_native_tiled_floor(
             face = find_unique_native_tiled_room_face(
                 page=target_page, page_number=page_number, room_label=room_label,
             )
+            if face is None:
+                from pb_source_native_tiled_room_face_authority import find_footprint_bounded_native_tiled_room_face
+                face = find_footprint_bounded_native_tiled_room_face(
+                    pdf_bytes=payload, source_sha256=SOURCE_SHA256, page=target_page,
+                    page_number=page_number, room_label=room_label)
             same_page_scale_pids: tuple[int, ...] = ()
             filled_scale_receipt = None
             if page_number != 1 and isinstance(face, NativeTiledRoomFace):
@@ -369,7 +374,15 @@ def _issue_original_q5446_native_tiled_floor(
 
     width_m = face.finished_width_pts * mm_per_pt_x / 1000.0
     depth_m = face.finished_depth_pts * mm_per_pt_y / 1000.0
-    measured_m2 = round(width_m * depth_m, 6)
+    polygon_pts = face.polygon_pdf_pts
+    if polygon_pts:
+        from shapely.geometry import Polygon
+        polygon = Polygon(polygon_pts)
+        if not polygon.is_valid or polygon.area <= 0:
+            return _blocked("original_finished_face_polygon_invalid")
+        measured_m2 = round(polygon.area * mm_per_pt_x * mm_per_pt_y / 1e6, 6)
+    else:
+        measured_m2 = round(width_m * depth_m, 6)
     if (
         not all(math.isfinite(v) and v > 0 for v in (width_m, depth_m, measured_m2))
         or measured_m2 > 250.0
@@ -384,7 +397,7 @@ def _issue_original_q5446_native_tiled_floor(
     def face_plan_path(idx: int) -> str:
         return f"q5446_original_{SOURCE_SHA256[:20]}_p{page_number}_path_{idx}"
 
-    boundary_ids = (face_plan_path(face.source_boundary_path_id),)
+    boundary_ids = tuple(face_plan_path(i) for i in (face.boundary_source_path_ids or (face.source_boundary_path_id,)))
     wall_ids = tuple(face_plan_path(i) for i in face.wall_support_source_path_ids)
     hatch_ids = tuple(face_plan_path(i) for i in face.hatch_support_source_path_ids)
     scale_ids = (
@@ -402,7 +415,8 @@ def _issue_original_q5446_native_tiled_floor(
         {"document": SOURCE_SHA256, "page": page_number, "room": face.room_label,
          "boundary": boundary_ids, "walls": list(wall_ids),
          "hatch": list(hatch_ids),
-         "raster_render_dpis": face.raster_ocr_render_dpis},
+         "raster_render_dpis": face.raster_ocr_render_dpis,
+         **({"polygon_pdf_pts": polygon_pts} if polygon_pts else {})},
         digest_chars=32,
     )
     evidence = tuple(dict.fromkeys((
@@ -416,10 +430,10 @@ def _issue_original_q5446_native_tiled_floor(
     )
     quantity = QuantityEvidence(
         quantity_id=quantity_id, family="floor_finish_area",
-        semantic_key=f"floor_finish_area:{physical_id}:tile",
+        semantic_key=f"floor_finish_area:{physical_id}:{finish_code}",
         value=measured_m2, unit="m2",
         input_entity_ids=(physical_id,),
-        formula="source_native_finished_face_extents_times_independent_source_scale",
+        formula=("source_native_finished_face_polygon_times_independent_source_scale" if polygon_pts else "source_native_finished_face_extents_times_independent_source_scale"),
         formula_version="1.0.0", evidence_ids=evidence,
         authority="source_native_metric",
         status="firm", confidence=1.0, abstained=False,
@@ -434,6 +448,7 @@ def _issue_original_q5446_native_tiled_floor(
             "room_label": room_label,
             "finished_floor_face_source_id": physical_id,
             "source_face_boundary_path_ids": list(boundary_ids),
+            **({"source_face_polygon_pdf_pts": polygon_pts} if polygon_pts else {}),
             "original_scale_source_path_ids": list(scale_ids),
             "finish_scope_source_sha256s": list(finish.source_sha256s),
             "finish_code": finish_code,
