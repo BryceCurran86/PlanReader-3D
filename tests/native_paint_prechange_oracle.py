@@ -197,4 +197,3 @@ def _prechange_extract_native_page(pdf_page: Any) -> Dict[str, Any]:
         "segment_count": len(segments), "word_count": len(words),
         "rect_count": len(rects),
     }
-

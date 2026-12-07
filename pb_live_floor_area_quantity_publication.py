@@ -334,7 +334,11 @@ def publish_live_floor_area_quantities(
         q_viewport = metadata.get("viewport_id")
         if type(q_viewport) is not str or not q_viewport or q_viewport != q_viewport.strip():
             continue
-        if floor.viewport_id != q_viewport:
+        if floor.viewport_id is not None and floor.viewport_id != q_viewport:
+            continue
+        if floor.metric_viewport_id is not None and floor.metric_viewport_id != q_viewport:
+            continue
+        if floor.viewport_id is None and floor.metric_viewport_id != q_viewport:
             continue
         # Empty receipts must not vacuously pass the source lineage subset
         # test and become commercially publishable metric quantities.
