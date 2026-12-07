@@ -555,3 +555,21 @@ def test_a06_integrated_authenticated_drawing_region_detection_tier1_and_tier2()
         assert res.commercial_projection_allowed is False
     finally:
         doc.close()
+
+
+def test_unresolved_nearer_dimension_lane_vetoes_farther_span(monkeypatch):
+    import pb_source_dimension_witness_scale_shadow as module
+    segments = {"near": (0., 0., 100., 0.), "far": (0., 12., 100., 12.)}
+    words = [{"id": "word", "text": "3500", "bbox": (45., 1., 55., 5.),
+              "center": (50., 3.), "axis": (1., 0.)}]
+    near = (("near",), "word", frozenset({"near"}))
+    far = (("far",), "word", frozenset({"far"}))
+
+    def compile_components(**kwargs):
+        return ((*far, 100.),) if kwargs["include_spans"] else (near, far)
+
+    monkeypatch.setattr(module, "compile_native_dimension_cap_components", compile_components)
+    scope = dict(document_id="doc", revision_id="rev", source_sha256=_SHA,
+                 page_id="1", viewport_id="page:1")
+    assert module.extract_dimension_witnesses_from_native_components(
+        segments=segments, words=words, **scope) == ()
