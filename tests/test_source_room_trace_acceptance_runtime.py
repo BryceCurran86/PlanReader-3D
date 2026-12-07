@@ -396,3 +396,15 @@ def test_registered_directed_perimeter_requires_target_geometry_and_finish(monke
     assert not result["measurement_authorized"]
     assert run(drawings,tuple(w for w in words if w[4]!="FT3")) is None
     assert run([],words) is None
+
+
+def test_registered_face_reconstruction_rejects_ambiguous_or_missing_faces():
+    from pb_source_room_trace_acceptance_runtime import resolve_registered_finished_face_polygon as f
+    ring=((0,0),(50,0),(50,60),(0,60))
+    matches=[dict(axis=a,source_coord=c,alternatives=((v,1.),)) for a,c,v in (("H",0,101),("V",50,150),("H",60,160),("V",0,100))]
+    result=f(ring,matches,(100,100))
+    assert result and result["finished_face_candidate_area_pdf_pts2"]==2950
+    assert not result["target_finished_geometry_authenticated"]
+    assert f(ring,matches[:-1],(100,100)) is None
+    matches[0]["alternatives"]=((99,1.),(101,1.))
+    assert f(ring,matches,(100,100)) is None

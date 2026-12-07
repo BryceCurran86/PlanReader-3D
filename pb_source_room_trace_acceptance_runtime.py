@@ -943,6 +943,74 @@ def recover_directed_opening_boundary(ring_result, words, *, required_labels, ex
         commercial_publishable=False, measurement_authorized=False)
 
 
+def resolve_registered_finished_face_polygon(ring, face_matches, translation, *,
+        max_face_offset_pts=2.0, virtual_edges=(), interior_holes=()):
+    """Reconstruct a closed orthogonal face candidate from registered native lines.
+
+    Coalesce sub-point drawing seams, retain the nearest independently supported
+    face within the registration uncertainty, and reject equally plausible
+    separated faces. Virtual thresholds are topology only. This produces review
+    geometry, not a measurement receipt; exclusions require separate authority.
+    """
+    from shapely.geometry import Polygon
+    from shapely.affinity import translate
+    import math
+    original=Polygon(ring)
+    if not original.is_valid or original.area<=0:
+        return None
+    dx,dy=translation
+    points=list(original.simplify(.8,preserve_topology=True).exterior.coords)[:-1]
+    if len(points)<4:
+        return None
+    lines=[]
+    for a,b in zip(points,points[1:]+points[:1]):
+        horizontal=abs(a[1]-b[1])<=.8
+        vertical=abs(a[0]-b[0])<=.8
+        if horizontal==vertical:
+            return None
+        axis="H" if horizontal else "V"
+        coord=(a[1]+b[1])/2 if horizontal else (a[0]+b[0])/2
+        predicted=coord+(dy if horizontal else dx)
+        matches=[m for m in face_matches if m["axis"]==axis and abs(m["source_coord"]-coord)<=.8]
+        if not matches:
+            # An explicitly recorded virtual threshold can be retained, but
+            # never substitute an unsupported physical edge.
+            if not any(abs(v[0][0]-a[0])+abs(v[0][1]-a[1])+abs(v[1][0]-b[0])+abs(v[1][1]-b[1])<=2 or abs(v[1][0]-a[0])+abs(v[1][1]-a[1])+abs(v[0][0]-b[0])+abs(v[0][1]-b[1])<=2 for v in virtual_edges):
+                return None
+            chosen=predicted
+        else:
+            # Every collinear subedge must support the selected face. Merge
+            # only sub-point aliases, not distinct wall faces.
+            options=sorted({float(c) for m in matches for c,cov in m["alternatives"] if cov>=.9 and abs(c-predicted)<=max_face_offset_pts and all(math.isfinite(v) for v in (c,cov))})
+            options=[c for c in options if all(any(abs(c-float(t))<=.5 and cov>=.9 for t,cov in m["alternatives"]) for m in matches)]
+            if not options:
+                return None
+            options.sort(key=lambda c:abs(c-predicted))
+            chosen=options[0]
+            if any(abs(c-chosen)>.5 and abs(abs(c-predicted)-abs(chosen-predicted))<=.25 for c in options[1:]):
+                return None
+        if lines and lines[-1][0]==axis:
+            if abs(lines[-1][1]-chosen)>.5:return None
+            continue
+        lines.append((axis,chosen))
+    if lines[0][0]==lines[-1][0]:
+        if abs(lines[0][1]-lines[-1][1])>.5:return None
+        lines.pop()
+    vertices=[]
+    for a,b in zip(lines[-1:]+lines[:-1],lines):
+        if a[0]==b[0]:return None
+        vertices.append((a[1],b[1]) if a[0]=="V" else (b[1],a[1]))
+    shape=Polygon(vertices)
+    projected=translate(original,xoff=dx,yoff=dy)
+    if not shape.is_valid or shape.area<=0 or shape.intersection(projected).area/shape.union(projected).area<.97:
+        return None
+    return {"finished_face_candidate_pdf_pts":tuple(shape.exterior.coords)[:-1],
+            "finished_face_candidate_area_pdf_pts2":shape.area,
+            "finished_face_selection":"nearest_registered_native_face_review_only",
+            "target_finished_geometry_authenticated":False,
+            "target_interior_exclusions_authenticated":False}
+
+
 def register_directed_perimeter_to_finish(plan_review, target_drawings, target_words, *,
                                           required_labels, excluded_labels, finish_code, architectural_drawings=None):
     """Register an architectural polygon using independent target wall strokes.
@@ -1034,7 +1102,9 @@ def register_directed_perimeter_to_finish(plan_review, target_drawings, target_w
     marks=tuple(tuple(w[:4]) for w in target_words if len(w)>=5 and str(w[4]).strip().upper()==finish_code.upper() and moved.contains(box(*w[:4])))
     if not marks:
         return None
-    return {"parent_polygon_pdf_pts":tuple(moved.exterior.coords)[:-1],
+    face_candidate=resolve_registered_finished_face_polygon(coords,face_matches,(dx,dy),
+        virtual_edges=(threshold["endpoints_pdf_pts"],))
+    return {**(face_candidate or {}),"parent_polygon_pdf_pts":tuple(moved.exterior.coords)[:-1],
             "interior_holes_pdf_pts":tuple(tuple(h.coords)[:-1] for h in moved.interiors),
             "registration_translation_pdf_pts":(dx,dy),"registration":verdict,"target_face_matches":tuple(face_matches),
             "target_finished_geometry_authenticated":False,
