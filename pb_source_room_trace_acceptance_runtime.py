@@ -1422,6 +1422,54 @@ def native_capped_opening_face_segments(drawings):
     return tuple(merged.values())
 
 
+def authenticate_registered_face_coverage(candidate, drawings, threshold):
+    """Require complete native edge coverage, including source-owned virtual cuts.
+
+    Keep this receipt distinct from material/lining and commercial authority.
+    A registered threshold may close a measurement group, never a physical wall.
+    """
+    from shapely.geometry import Polygon, LineString, box
+    from shapely.ops import unary_union
+    from shapely.affinity import translate
+    from pb_source_same_page_figured_scale_shadow import recover_ticked_dimension_ink
+    def blocked(reason):return {"status":"ABSTAIN","reason":reason}
+    if candidate.get("registration",{}).get("is_unique") is not True:return blocked("registration_not_unique")
+    if threshold.get("kind")!="native_wall_end_to_opposing_face" or threshold.get("topology_only") is not True or not threshold.get("cap_owner_ids") or not threshold.get("opposing_face_owner_ids"):return blocked("threshold_ownership_missing")
+    shape=Polygon(candidate["finished_face_candidate_pdf_pts"])
+    if not shape.is_valid or shape.area<=0:return blocked("invalid_polygon")
+    dx,dy=candidate["registration_translation_pdf_pts"]
+    chord=translate(LineString(threshold["endpoints_pdf_pts"]),xoff=dx,yoff=dy)
+    dims=recover_ticked_dimension_ink(drawings)
+    openings=native_capped_opening_face_segments(drawings)
+    native=[]
+    for i,d in enumerate(drawings):
+        if i in dims or d.get("type")!="s" or d.get("color")!=(0.,0.,0.) or d.get("rect") is None:continue
+        if not shape.buffer(1).intersects(box(*d["rect"])):continue
+        for item in d.get("items",()):
+            if item[0]=="l":native.append((i,LineString([tuple(item[1]),tuple(item[2])])))
+    rows=[]; coords=list(shape.exterior.coords)
+    for a,b in zip(coords,coords[1:]):
+        edge=LineString([a,b]);zone=edge.buffer(.4);parts=[];ids=set();virtual=[]
+        def parallel(line):
+            u,v=line.coords[0],line.coords[-1]
+            return line.length>0 and abs((b[0]-a[0])*(v[1]-u[1])-(b[1]-a[1])*(v[0]-u[0]))<=.03*edge.length*line.length
+        for i,line in native:
+            if parallel(line) and zone.intersects(line):
+                hit=line.intersection(zone)
+                if hit.length>.01:parts.append(hit);ids.add(i)
+        for o in openings:
+            seg=o["segment"];line=LineString([(seg["x1"],seg["y1"]),(seg["x2"],seg["y2"])])
+            if parallel(line) and zone.covers(line):parts.append(line);virtual.append(o)
+        # Threshold endpoints may move only along their adjoining authenticated
+        # edges by the source registration seam tolerance. No arbitrary cut.
+        if parallel(chord) and chord.distance(edge)<=.001 and max(chord.distance(__import__("shapely").geometry.Point(a)),chord.distance(__import__("shapely").geometry.Point(b)))<=1.05 and max(edge.distance(__import__("shapely").geometry.Point(p)) for p in chord.coords)<=1.05:
+            parts.append(edge);virtual.append({"kind":"registered_architectural_threshold","source_owner_ids":tuple(threshold["cap_owner_ids"])+tuple(threshold["opposing_face_owner_ids"]),"topology_only":True})
+        uncovered=edge.difference(unary_union(parts).buffer(.45)).length if parts else edge.length
+        rows.append({"edge_pdf_pts":(a,b),"uncovered_pdf_pts":uncovered,"native_path_ids":tuple(sorted(ids)),"virtual_receipts":tuple(virtual)})
+    failed=[r for r in rows if r["uncovered_pdf_pts"]>.05]
+    return {"status":"FINISHED_FACE_COVERAGE_CORROBORATED" if not failed else "ABSTAIN","edge_receipts":tuple(rows),"unresolved_edges":tuple(failed),"commercial_publishable":False}
+
+
 def register_directed_perimeter_to_finish(plan_review, target_drawings, target_words, *,
                                           required_labels, excluded_labels, finish_code, architectural_drawings=None):
     """Register an architectural polygon using independent target wall strokes.
@@ -1637,6 +1685,7 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                         page_number=int(page_id),viewport_id="unresolved-page-review",viewport_bbox=native_page_box)
                     result["target_clearance_review"]=audit_target_structural_clearance(result,drawings,words,
                         page.get_text().splitlines(),dimension_witnesses=witnesses)
+                    result["finished_face_coverage_review"]=authenticate_registered_face_coverage(result,drawings,plan.get("measurement_threshold",{}))
                     result["net_exclusion_review"]=reconcile_registered_net_exclusions(result)
                     from pb_source_same_page_figured_scale_shadow import resolve_registered_metric_review
                     from pb_viewport_segmentation import segment_page_viewports, is_authoritative_derived_viewport, is_segment_page_viewports_product

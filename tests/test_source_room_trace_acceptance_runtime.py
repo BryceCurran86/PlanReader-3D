@@ -526,3 +526,22 @@ def test_native_capped_opening_with_opposite_face_bridge():
         assert rows[0]["segment"]==dict(x1=80,y1=100,x2=120,y2=100)
         assert 6 in rows[0]["source_path_ids"]
         assert rows[0]["topology_only"]
+
+
+def test_registered_face_coverage_requires_complete_native_perimeter():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import authenticate_registered_face_coverage as f
+    ring=((10,10),(90,10),(90,90),(10,90))
+    c=dict(registration={"is_unique":True},registration_translation_pdf_pts=(0,0),finished_face_candidate_pdf_pts=ring)
+    threshold=dict(kind="native_wall_end_to_opposing_face",topology_only=True,cap_owner_ids=("cap",),opposing_face_owner_ids=("host",),endpoints_pdf_pts=((90,10),(90,90)))
+    with fitz.open() as doc:
+        page=doc.new_page(width=150,height=150)
+        for a,b in ((ring[0],ring[1]),(ring[2],ring[3]),(ring[3],ring[0])):page.draw_line(a,b,width=.5)
+        ds=page.get_drawings()
+        result=f(c,ds,threshold)
+        assert result["status"]=="FINISHED_FACE_COVERAGE_CORROBORATED"
+        assert len(result["edge_receipts"])==4
+        assert not result["commercial_publishable"]
+        assert f(c,ds[:-1],threshold)["status"]=="ABSTAIN"
+        assert f(c,ds,{**threshold,"cap_owner_ids":()})["status"]=="ABSTAIN"
+        assert f(c,ds,{**threshold,"endpoints_pdf_pts":((89,10),(89,90))})["status"]=="ABSTAIN"
