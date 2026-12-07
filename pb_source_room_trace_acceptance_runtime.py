@@ -678,7 +678,7 @@ def recover_material_owned_section_candidates(drawings, ownership, parent_ring, 
 
 
 def recover_bounded_section_parent(drawings, native_words, *, label, labels,
-                                   source_sha256, page_index, builder=None):
+                                   source_sha256, page_index, builder=None, source_opening_words=()):
     """Retry a label-owned enclosure in bounded original native drawing scopes.
 
     Preserve native path indices; no viewport edge is added to source ink.
@@ -724,14 +724,22 @@ def recover_bounded_section_parent(drawings, native_words, *, label, labels,
         result = builder(scope,source_sha256=source_sha256,page_index=page_index,
             dark_painted_wall_source=True,door_jamb_returns=True,
             jamb_caps_must_be_wall_ends=True,wall_mounted_symbol_exclusion=True,
-            sliding_leaf_frame_closure=True,aperture_complete_closures=True)
+            sliding_leaf_frame_closure=True,aperture_complete_closures=True,
+            source_opening_words=tuple(note for note in source_opening_words
+                if viewport.covers(box(*note.bbox_pdf_pts))))
         audit = audit_open_plan_room_rings(scope,source_sha256=source_sha256,
             page_index=page_index,open_section_labels=labels,
             native_words=native_words,ring_result=result)
-        for owner in audit.source_section_ownership:
+        connected = [owner for owner in audit.connected_physical_rooms
+                     if label in owner["section_labels"]]
+        for owner in connected or audit.source_section_ownership:
             if not any(row["label"]==label for row in owner["sections"]):
                 continue
-            ring = next(r for r in result.rings if r.record_id==owner["physical_room_id"])
+            parent_id = owner.get("source_ring_id", owner.get("physical_room_id"))
+            parents = [r for r in result.rings if r.record_id == parent_id]
+            if len(parents) != 1:
+                continue
+            ring = parents[0]
             poly = Polygon(ring.polygon_pdf_pts, holes=getattr(ring, 'interior_hole_rings_pdf_pts', ()))
             if not viewport.contains(poly) or poly.distance(viewport.boundary)<=0.75:
                 continue
@@ -823,6 +831,7 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             result["reason"] = "section_label_missing_or_ambiguous"
             return result
         drawings = page.get_drawings() or ()
+        opening_words = ()
         if ring_result is None:
             # Open-passage evidence: only this section's own floor-plan viewport's printed opening notes.
             opening_words = selected_view_opening_words(
@@ -830,11 +839,17 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             ring_result = build_layered_wall_doorway_room_rings(
                 drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
                 source_opening_words=opening_words)
-            if not ring_result.rings:
+            # Retry when unrelated rings exist but none owns the requested label.
+            initial = audit_open_plan_room_rings(drawings, source_sha256=source_sha256,
+                page_index=int(page_id)-1, native_words=words, open_section_labels=labels,
+                ring_result=ring_result)
+            if not any(any(row["label"] == label for row in owner["sections"])
+                       for owner in (*initial.connected_physical_rooms, *initial.source_section_ownership)):
                 ring_result = build_layered_wall_doorway_room_rings(
                     drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
                     dark_painted_wall_source=True, door_jamb_returns=True,
                     jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True,
+                    sliding_leaf_frame_closure=True, aperture_complete_closures=True,
                     source_opening_words=opening_words)
         audit = audit_open_plan_room_rings(
             drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
@@ -852,7 +867,8 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
         if len(matches) != 1:
             recovered = recover_bounded_section_parent(
                 drawings, words, label=label, labels=labels,
-                source_sha256=source_sha256, page_index=int(page_id)-1)
+                source_sha256=source_sha256, page_index=int(page_id)-1,
+                source_opening_words=opening_words)
             if recovered:
                 ring_result, owner = recovered
                 matches = [owner]
@@ -861,8 +877,12 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             result["ring_reason"] = audit.reason
             return result
         result["source_section_ownership"] = matches[0]
-        parent = next(r for r in ring_result.rings
-                      if r.record_id == matches[0]["physical_room_id"])
+        parent_id = matches[0].get("source_ring_id", matches[0]["physical_room_id"])
+        parents = [r for r in ring_result.rings if r.record_id == parent_id]
+        if len(parents) != 1:
+            result["reason"] = "section_parent_ring_unresolved_or_ambiguous"
+            return result
+        parent = parents[0]
         # Hole-aware physical grouping does not yet authorize hole-blind
         # section extraction. Preserve all native exclusions for review.
         holes = getattr(parent, "interior_hole_rings_pdf_pts", ())

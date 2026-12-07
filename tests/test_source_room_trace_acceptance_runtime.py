@@ -307,3 +307,30 @@ def test_material_owned_region_does_not_require_room_label_inside():
         assert not run([path],words+((80,60,90,70,"F1",3,0,0),))
         assert not run([path],((5,30,15,40,"F1",2,0,0),))
         assert not run([dict(path,layer="Equipment")],words)
+
+
+def test_review_retries_dark_wall_tracer_when_unrelated_ring_exists(monkeypatch):
+    from types import SimpleNamespace as N
+    from pb_migration_contracts import EvidenceResolutionStatus as S
+    import pb_source_room_trace_acceptance_runtime as runtime
+    import pb_layered_wall_doorway_room_ring_shadow as tracer
+    words=((10,10,20,15,"PREP",0,0,0),(70,60,80,65,"STORE",1,0,0))
+    page=N(get_text=lambda mode:words,get_drawings=lambda:())
+    def ring(name, coords):
+        return N(status=S.CANDIDATE,hole_count=0,record_id=name,polygon_pdf_pts=coords,
+                 edge_owner_ids=(("wall",),)*4,bounding_closure_ids=())
+    unrelated=ring("other",((200,200),(300,200),(300,300),(200,300)))
+    parent=ring("shared",((0,0),(100,0),(100,100),(0,100)))
+    note=N(bbox_pdf_pts=(40,40,50,50))
+    monkeypatch.setattr(runtime,"selected_view_opening_words",lambda *a,**k:(note,))
+    calls=[]
+    def build(drawings,**kwargs):
+        calls.append(kwargs)
+        return N(status=S.CANDIDATE,rings=(parent if kwargs.get("dark_painted_wall_source") else unrelated,),closures=())
+    monkeypatch.setattr(tracer,"build_layered_wall_doorway_room_rings",build)
+    review=runtime.review_original_section_quantity([page],source_sha256="a"*64,page_id="1",room_label="PREP",family="floor")
+    assert review["quantity_scope"]=="shared_physical_room"
+    assert review["section_labels"]==("PREP","STORE")
+    assert len(calls)==2 and calls[1]["aperture_complete_closures"]
+    assert calls[1]["source_opening_words"]==(note,)
+    assert not review["commercial_publishable"]
