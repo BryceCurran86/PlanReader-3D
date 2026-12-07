@@ -87,3 +87,12 @@ def test_independent_dimension_features_require_unique_structural_source():
     ds=[N(source_primitive_id=r['id'],classification=UNPROVEN if r['id']=='text' else WALL_NETWORK_INK_CANDIDATE) for r in rows]
     assert independent_dimension_feature_ids([obs('w',2),obs('t',4),obs('d',6)],rows,ds)=={'w'}
     assert independent_dimension_feature_ids([obs('w',2),obs('w2',2)],rows,ds)==set()
+
+
+def test_dimension_endpoint_requires_unique_feature_station():
+    from pb_native_dimension_cap_evidence import _dimension_end_reaches_geometry as reaches
+    lines={'extension':(0,0,0,20),'near':(-10,21,10,21),'far':(-10,22,10,22)}
+    assert not reaches((0,0),(0,1),(1,0),lines,(),feature_ids={'near','far'})
+    assert reaches((0,0),(0,1),(1,0),lines,(),feature_ids={'near'})
+    lines['exact']=(-10,20,10,20)
+    assert reaches((0,0),(0,1),(1,0),lines,(),feature_ids={'exact','near','far'})

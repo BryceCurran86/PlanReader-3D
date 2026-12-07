@@ -113,8 +113,18 @@ def _dimension_end_reaches_geometry(point, direction, axis, segments, excluded, 
     if end<=0: return False
     # A qualifying building feature must be beyond the originating hash,
     # near the extension terminus, and not itself another dimension hash.
-    return any(t>1 and abs(t-end)<=gap and not any(abs(t-v)<=.1 for v in diagonals)
-               for t,_,_ in edges)
+    # The extension must terminate at a unique feature station. Multiple
+    # fragments of one collinear edge are harmless; competing parallel faces
+    # within the drafting gap are not independently owned endpoints.
+    stations = sorted(t for t,_,_ in edges
+                      if t>1 and abs(t-end)<=gap
+                      and not any(abs(t-v)<=.1 for v in diagonals))
+    if not stations:
+        return False
+    exact = [t for t in stations if abs(t-end)<=.03]
+    if exact:
+        return max(exact)-min(exact)<=.03
+    return stations[-1]-stations[0]<=.03
 
 
 def compile_native_dimension_cap_components(
