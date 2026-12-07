@@ -467,6 +467,7 @@ def classify_structural_wall_ink(
                     break
         return out
     glyph_keys: set = set()
+    withdrawn_glyph_keys: set = set()
     run_groups: List[List[int]] = []
     if small:
         guf = _UnionFind(range(len(small)))
@@ -497,8 +498,34 @@ def classify_structural_wall_ink(
                 median = extents[len(extents) // 2]
                 oversized = {small[a][0] for a in members
                              if median > 0.0 and max(small[a][3] - small[a][1], small[a][4] - small[a][2]) > GLYPH_MAX_SIZE_RATIO * median}
-                members = [a for a in members if small[a][0] not in faces and small[a][0] not in oversized]
-            if len(members) >= GLYPH_MIN_RUN:
+                # End caps of an independently paired face bundle are not glyphs.
+                # Require both cap endpoints to meet distinct face endpoints.
+                face_ends = [(key, pts[m]) for key in faces for m in paths[key] if m in pts]
+                caps = set()
+                for a in members:
+                    key = small[a][0]
+                    if key in faces or len(paths[key]) != 1:
+                        continue
+                    m = paths[key][0]
+                    if m not in pts:
+                        continue
+                    q = pts[m]
+                    length = _length(q)
+                    if not MIN_FACE_OFFSET_PT <= length <= MAX_FACE_GAP_PT:
+                        continue
+                    hits = []
+                    for end in (q[:2], q[2:]):
+                        hits.append({k for k, r in face_ends
+                            if abs(math.cos(_angle(q) - _angle(r))) <= math.sin(ANGLE_TOL_RAD)
+                            and min(math.dist(end, r[:2]), math.dist(end, r[2:])) <= COLLINEAR_OFFSET_TOL_PT})
+                    if any(k != j for k in hits[0] for j in hits[1]):
+                        caps.add(key)
+                withdrawn_glyph_keys.update(faces | oversized | caps)
+                members = [a for a in members if small[a][0] not in faces and small[a][0] not in oversized and small[a][0] not in caps]
+            # The original baseline cluster establishes the glyph-run evidence.
+            # Withdrawing individual structural faces must not erase that evidence
+            # for its remaining lettering fragments, even if fewer than three remain.
+            if members and len(groups[guf.find(members[0])]) >= GLYPH_MIN_RUN:
                 run_groups.append(sorted(members))
                 for a in members:
                     glyph_keys.add(small[a][0])
@@ -951,7 +978,7 @@ def classify_structural_wall_ink(
         if i not in label:
             set_label(i, UNPROVEN, REASON_NO_PARTNER)
     # ---- judge the deferred glyph-sized runs now that the networks are known ------------------------------------------
-    if glyph_members:
+    if glyph_members or withdrawn_glyph_keys:
         cand_cells: Dict[Tuple[int, int], List[int]] = defaultdict(list)
         for r, run in enumerate(runs):
             if not any(label.get(m) == WALL_NETWORK_INK_CANDIDATE for m in run.members):
@@ -977,6 +1004,15 @@ def classify_structural_wall_ink(
                         if _segment_distance(p, runs[r].p) <= (width + runs[r].width) / 2 + CONTACT_SLACK_PT:
                             return True
             return False
+
+        # A geometric exception to a lettering run is provisional until its
+        # source strokes actually join a structural network. Isolated short
+        # parallel drafting strokes must not inherit wall protection.
+        for key in sorted(withdrawn_glyph_keys, key=repr):
+            members = [m for m in paths[key] if m in pts]
+            if not any(label.get(m) == WALL_NETWORK_INK_CANDIDATE or touches_network(m) for m in members):
+                for m in members:
+                    set_label(m, NOT_WALL_INK, REASON_OUTLINED_GLYPH_RUN)
 
         # Glyph-sized pieces that touch each other form one cluster (a door frame is several small touching pieces);
         # a cluster that reaches the wall network anywhere is attached as a whole.
