@@ -243,6 +243,13 @@ def evaluate_source_open_passage_connection_shadow(
             selector=selector,
         )
 
+    if (type(snap_tolerance_pt) not in (int, float)
+            or not math.isfinite(snap_tolerance_pt) or snap_tolerance_pt <= 0):
+        return SourceOpenPassageResult(
+            EvidenceResolutionStatus.ABSTAINED, (INVALID_PASSAGE_GEOMETRY,),
+            selector=selector,
+        )
+
     width = _distance(p1, p2)
     if width <= snap_tolerance_pt or not math.isfinite(width):
         return SourceOpenPassageResult(
@@ -252,7 +259,20 @@ def evaluate_source_open_passage_connection_shadow(
         )
 
     # Verify both endpoints align with wall terminations from either room's boundary edges
-    all_edges = list(primary_wall_edges) + list(connected_wall_edges)
+    all_edges = []
+    for edge in (*primary_wall_edges, *connected_wall_edges):
+        if not isinstance(edge, SourcePassageWallEdge):
+            return SourceOpenPassageResult(
+                EvidenceResolutionStatus.ABSTAINED, (INVALID_PASSAGE_GEOMETRY,),
+                selector=selector,
+            )
+        first, last = _point(edge.start_pt), _point(edge.end_pt)
+        if first is None or last is None or first == last:
+            return SourceOpenPassageResult(
+                EvidenceResolutionStatus.ABSTAINED, (INVALID_PASSAGE_GEOMETRY,),
+                selector=selector,
+            )
+        all_edges.append(SourcePassageWallEdge(edge.wall_id, first, last, edge.stroke_id))
     if not (
         _point_matches_wall_endpoints(p1, all_edges, snap_tolerance_pt)
         and _point_matches_wall_endpoints(p2, all_edges, snap_tolerance_pt)
@@ -263,6 +283,15 @@ def evaluate_source_open_passage_connection_shadow(
             selector=selector,
         )
 
+    # Boundary edges are themselves structural evidence. A crossing edge
+    # cannot become invisible merely because the caller omitted it from the
+    # separate candidate list.
+    if any(_segment_intersects_passage(edge.start_pt, edge.end_pt, p1, p2,
+                                       snap_tolerance_pt) for edge in all_edges):
+        return SourceOpenPassageResult(
+            EvidenceResolutionStatus.ABSTAINED, (OPEN_PASSAGE_OBSTRUCTED_BY_WALL,),
+            selector=selector,
+        )
     # Verify no structural wall candidate obstructs the passage opening
     for cand in existing_wall_candidates:
         c_pts = getattr(cand, "endpoints_pt", None) or getattr(cand, "geometry", None)
