@@ -615,7 +615,15 @@ def _parallel_overlap_separation(
     skew does not hide a genuine face pair.  Returns ``None`` when the pair is
     not parallel within tolerance.
     """
-    lu, ru = _unit(left), _unit(right)
+    return _parallel_overlap_separation_with_units(
+        left, right, _unit(left), _unit(right),
+        angle_tolerance_deg=angle_tolerance_deg,
+    )
+
+
+def _parallel_overlap_separation_with_units(
+    left, right, lu, ru, *, angle_tolerance_deg: float,
+) -> Optional[tuple[float, float]]:
     if lu is None or ru is None:
         return None
     dot = max(-1.0, min(1.0, abs(lu[0] * ru[0] + lu[1] * ru[1])))
@@ -920,10 +928,12 @@ def _physical_wall_pair_identity_candidacy_with_features(
         return False, PAIR_EXCLUDED_NO_LONGITUDINAL_OVERLAP
 
     saw_overlap = False
-    for a in left_features.segments:
-        for b in right_features.segments:
-            relation = _parallel_overlap_separation(
-                a, b, angle_tolerance_deg=_EQUIVALENCE_ANGLE_TOL_DEG
+    for left_index, a in enumerate(left_features.segments):
+        lu = left_features.segment_units[left_index]
+        for right_index, b in enumerate(right_features.segments):
+            relation = _parallel_overlap_separation_with_units(
+                a, b, lu, right_features.segment_units[right_index],
+                angle_tolerance_deg=_EQUIVALENCE_ANGLE_TOL_DEG,
             )
             if relation is None:
                 continue

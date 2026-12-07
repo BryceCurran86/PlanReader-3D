@@ -614,7 +614,10 @@ def test_physical_stage_checkpoint_is_observational(tmp_path):
     baseline = collect_live_physical_net_wall_claim(path, pages=(0,))
     profiled = collect_live_physical_net_wall_claim(path, pages=(0,), stage_checkpoint=stages.append)
     assert stages == [
-        "footprint_trace", "native_source_ingestion", "wall_opening_authority",
+        "footprint_trace", "native_source_ingestion",
+        "wall_raster_opening_capture", "wall_ordinary_w4", "wall_supplemental_w4",
+        "wall_semantic_inventory", "wall_host_binding", "wall_host_frames",
+        "wall_opening_authority",
         "canonical_wall_composition", "canonical_room_composition", "floor_grid_veto",
         "canonical_space_floor_composition", "room_area_authority",
         "surface_authority", "physical_publication",

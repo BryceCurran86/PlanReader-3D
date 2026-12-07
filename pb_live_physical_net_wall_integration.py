@@ -680,6 +680,7 @@ def _collect_live_physical_net_wall_claim(
             revision_id=published.revision.revision_id,
             page_ids=topology_page_ids,
             evidence_page_ids=evidence_page_ids,
+            **({"stage_checkpoint": stage_checkpoint} if stage_checkpoint is not None else {}),
         )
     except Exception as exc:
         from pb_live_wall_opening_authority_composition import (
