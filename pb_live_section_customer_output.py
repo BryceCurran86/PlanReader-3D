@@ -124,3 +124,69 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
     combined=combine_source_closed_runs(tuple(runs),project_id=project_id)
     verify_sealed_customer_output(combined,output)
     return combined,tuple(output),tuple(diagnostics)
+
+
+def admit_nonoverlapping_section_rows(section_run, section_rows, existing_rows):
+    """Preserve all existing rows; only admit independently sealed, disjoint finishes.
+
+    Bounding boxes are a conservative overlap veto, not measurement authority.
+    Missing same-document geometry blocks admission rather than guessing.
+    """
+    if section_run is None:
+        if section_rows:
+            raise SourceClosedRunConflictError("section rows without source seal")
+        return ()
+    verify_sealed_customer_output(section_run, section_rows)
+    admitted=[]
+    for row in section_rows:
+        q = row["commercial_projection_provenance"]["quantity"]
+        meta=q["metadata"]
+        conflict=False
+        for old in existing_rows:
+            if old.get("quantity_family") != row.get("quantity_family"):
+                continue
+            if old.get("quantity_id") == row.get("quantity_id"):
+                conflict=True; break
+            if old.get("source_sha256") != row.get("source_sha256"):
+                continue
+            old_meta=old.get("commercial_projection_provenance",{}).get("quantity",{}).get("metadata",{})
+            if (meta.get("parent_surface_id") in old.get("canonical_entity_ids",())
+                    or any(meta.get(k) and meta.get(k)==old_meta.get(k) for k in
+                           ("finish_occurrence_record_id","finish_occurrence_evidence_id"))):
+                conflict=True; break
+            if str(old.get("source_page")) != str(row.get("source_page")):
+                # Cross-view whole-ceiling rows may own the same physical room.
+                # Without a common plane or independent room proof, keep the old row.
+                if row.get("quantity_family")=="ceiling_lining":
+                    conflict=True; break
+                continue
+            a,b=old.get("source_bbox"),row.get("source_bbox")
+            if not a or not b or len(a)!=4 or len(b)!=4:
+                conflict=True; break
+            from shapely.geometry import box
+            if box(*a).intersection(box(*b)).area>0:
+                conflict=True; break
+        if not conflict:
+            admitted.append(row)
+    return tuple(admitted)
+
+
+def admitted_section_family(section_run, section_rows, existing_rows, *, family):
+    """Return exact producer evidence and sealed family subset for handoff."""
+    from pb_migration_contracts import QuantityEvidence
+    from pb_source_closed_run_export import _build_sealed_run
+    accepted=tuple(r for r in admit_nonoverlapping_section_rows(section_run, section_rows, existing_rows)
+                   if r["quantity_family"]==family)
+    if not accepted:
+        return (),None,()
+    ids={r["quantity_id"] for r in accepted}
+    quantities=[]
+    for row in accepted:
+        payload=dict(row["commercial_projection_provenance"]["quantity"])
+        for key in ("input_entity_ids","evidence_ids","blocking_reasons","reason_codes"):
+            payload[key]=tuple(payload[key])
+        quantities.append(QuantityEvidence(**payload))
+    run=_build_sealed_run(tuple(q for q in section_run.quantities if q.quantity_id in ids),
+                          project_id=section_run.project_id)
+    verify_sealed_customer_output(run,accepted)
+    return tuple(quantities),run,accepted
