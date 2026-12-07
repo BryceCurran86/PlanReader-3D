@@ -466,12 +466,19 @@ def authenticate_marked_section_boundaries(drawings, ownership, parent_ring, *, 
     parent = Polygon(parent_ring, holes=interior_holes)
     if not parent.is_valid or parent.area <= 0 or family not in ("floor", "ceiling"):
         return ()
-    labels = {row["section_id"]: box(*row["label_bounds_pdf_pts"])
-              for row in ownership["sections"]}
-    if len(labels) != len(ownership["sections"]) or any(
-            not glyph.is_valid or glyph.area <= 0 or not parent.contains(glyph)
-            for glyph in labels.values()):
-        return ()
+    labels = {}
+    for row in ownership["sections"]:
+        key = row["section_id"]
+        bounds = row["label_bounds_pdf_pts"]
+        if (type(key) is not str or not key or key.strip() != key
+                or key in labels or len(bounds) != 4
+                or not all(type(v) in (int, float) and math.isfinite(v) for v in bounds)
+                or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]):
+            return ()
+        glyph = box(*bounds)
+        if not parent.contains(glyph) or parent.boundary.intersects(glyph):
+            return ()
+        labels[key] = glyph
     candidates = {key: [] for key in labels}
     for index, drawing in enumerate(drawings):
         layer = "".join(c for c in str(drawing.get("layer") or "").lower() if c.isalnum())
@@ -480,7 +487,7 @@ def authenticate_marked_section_boundaries(drawings, ownership, parent_ring, *, 
             continue
         from pb_layered_wall_doorway_room_ring_shadow import _explicit_equipment_layer
         if _explicit_equipment_layer(drawing) or any(x in layer for x in (
-                "equipment", "furniture", "furnishing", "annotation", "dimension", "grid")):
+                "equipment", "fixture", "furniture", "furnishing", "annotation", "dimension", "grid")):
             continue
         if ("s" not in str(drawing.get("type", "")) or
                 not isinstance(drawing.get("stroke_opacity"), (int, float)) or
