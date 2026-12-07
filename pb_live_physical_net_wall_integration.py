@@ -665,6 +665,7 @@ def _collect_live_physical_net_wall_claim(
             revision_id=published.revision.revision_id,
             page_ids=topology_page_ids,
             evidence_page_ids=evidence_page_ids,
+            micro_gap_opening_opposition_shadow=True,
         )
     except Exception as exc:
         from pb_live_wall_opening_authority_composition import (

@@ -704,6 +704,13 @@ def recover_source_opening_areas(
         source_visibility_producer=source, revision_id=published.revision.revision_id,
         page_ids=(page_id,), include_unmeasured_ink_closed_flanks_shadow=True,
         source_fragment_roles_shadow=True,
+        # The alternate source scope must use the same endpoint tolerance
+        # and original straight-primitive ownership in host and frame proof.
+        # The baseline remains untouched; the append gate checks overlap and
+        # retains every existing signed customer body.
+        flank_snap_end_tolerance_shadow=True,
+        flank_source_straight_shadow=True,
+        micro_gap_opening_opposition_shadow=True,
     )
     telemetry["wall_opening_compose_s"] = round(perf_counter() - t_compose, 4)
     t_voids = perf_counter()
