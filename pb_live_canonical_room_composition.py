@@ -699,6 +699,13 @@ def _source_room_geometry_complete_diagnostic_only(record) -> bool:
         return False
 
 
+def _section_labels_by_face(label_result):
+    by_face = {}
+    for record in getattr(label_result, "section_label_records", ()):
+        by_face.setdefault(record.face_id, []).append(record)
+    return {face: tuple(records) for face, records in by_face.items()}
+
+
 def _room_object_from_record(
     record,
     *,
@@ -1206,6 +1213,7 @@ def compose_live_canonical_rooms(
             canonical_source_records, composite_records = (
                 _canonical_composite_supersedence(result.records, composite_records)
             )
+            sections_by_face = _section_labels_by_face(label_result)
             rooms.extend(
                 _room_object_from_record(
                     record,
@@ -1213,7 +1221,7 @@ def compose_live_canonical_rooms(
                     canonical_wall_ids_by_candidate=canonical_wall_ids_by_candidate,
                     unresolved_wall_candidate_ids=unresolved_wall_candidate_ids,
                     room_label_record=label_records_by_face.get(str(record.face_id)),
-                    section_label_records=tuple(r for r in getattr(label_result, 'section_label_records', ()) if r.face_id == record.face_id),
+                    section_label_records=sections_by_face.get(record.face_id, ()),
                 )
                 for record in canonical_source_records
             )
@@ -1405,6 +1413,7 @@ def compose_live_canonical_rooms(
                         }
                         # A link never resolves a wall: an unresolved page wall stays unresolved.
                         unresolved_ids = page_unresolved | {v for v, w in wall_links.items() if w in page_unresolved}
+                    sections_by_face = _section_labels_by_face(label_result)
                     viewport_rooms = [
                         _room_object_from_record(
                             record,
@@ -1412,7 +1421,7 @@ def compose_live_canonical_rooms(
                             canonical_wall_ids_by_candidate=wall_ids_by_candidate,
                             unresolved_wall_candidate_ids=unresolved_ids,
                             room_label_record=label_records_by_face.get(str(record.face_id)),
-                            section_label_records=tuple(r for r in getattr(label_result, 'section_label_records', ()) if r.face_id == record.face_id),
+                            section_label_records=sections_by_face.get(record.face_id, ()),
                         )
                         for record in canonical_source_records
                     ]

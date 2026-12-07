@@ -13,6 +13,7 @@ Reuses ``EvidenceAtom`` / ``EvidenceResolutionStatus`` / ``stable_contract_id``.
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -350,6 +351,29 @@ def _source_grid_perpendicular_intersections(
     return len(crossings)
 
 
+def _source_grid_crossing_index(perpendicular, orientation):
+    other_orientation = "vertical" if orientation == "horizontal" else "horizontal"
+    rows = sorted(
+        (_source_grid_axis_coordinate(r, other_orientation),
+         *_source_grid_interval(r, other_orientation))
+        for r in perpendicular
+    )
+    return tuple(r[0] for r in rows), tuple(rows)
+
+
+def _indexed_source_grid_crossings(record, orientation, index):
+    coordinates, rows = index
+    start, end = _source_grid_interval(record, orientation)
+    fixed = _source_grid_axis_coordinate(record, orientation)
+    lo = bisect_left(coordinates, start - _SOURCE_GRID_COORD_TOL)
+    hi = bisect_right(coordinates, end + _SOURCE_GRID_COORD_TOL)
+    return len({
+        round(other_fixed, 6)
+        for other_fixed, other_start, other_end in rows[lo:hi]
+        if other_start - _SOURCE_GRID_COORD_TOL <= fixed <= other_end + _SOURCE_GRID_COORD_TOL
+    })
+
+
 def _source_lineage_grid_nominations(
     context: Sequence[Mapping[str, Any]],
 ) -> Dict[str, Dict[str, Any]]:
@@ -472,14 +496,11 @@ def _source_lineage_grid_nominations(
                 for other in perpendicular
             })
             parallel_count = len(set(coordinates))
+            crossing_index = _source_grid_crossing_index(perpendicular, orientation)
             for record in records:
                 if _source_grid_axis_coordinate(record, orientation) not in eligible_coordinates:
                     continue
-                intersections = _source_grid_perpendicular_intersections(
-                    record,
-                    orientation=orientation,
-                    perpendicular=perpendicular,
-                )
+                intersections = _indexed_source_grid_crossings(record, orientation, crossing_index)
                 if intersections < _SOURCE_GRID_MIN_PERPENDICULAR_INTERSECTIONS:
                     continue
                 source_id = record_id_by_key.get(_source_grid_record_key(record))
