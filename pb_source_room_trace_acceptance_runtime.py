@@ -807,6 +807,67 @@ def selected_view_opening_words(page, words, label, *, source_sha256, page_index
     return tuple(note for note in notes if _inside(owners[0], note.bbox_pdf_pts))
 
 
+def _directed_wall_end_thresholds(ring, parent):
+    """Extend a source-owned wall cap to the first opposing finished wall face.
+
+    Unlike a collinear gap, a passage at the end of a partition has a
+    perpendicular host on the far side. Require a short cap, two long
+    parallel wall faces and native ownership at both endpoints. The
+    threshold is virtual and does not contribute physical wall area.
+    """
+    from shapely.geometry import LineString, Point
+    coords = tuple(ring.polygon_pdf_pts)
+    owners = getattr(ring, "edge_owner_ids", ())
+    if len(coords) != len(owners):
+        return
+    n=len(coords)
+    def native(i):
+        return tuple(o for o in owners[i%n] if o.startswith(("layered_wall_strip:", "layered_wall_fill:")))
+    for i,(a,b) in enumerate(zip(coords,coords[1:]+coords[:1])):
+        dx,dy=b[0]-a[0],b[1]-a[1]
+        width=(dx*dx+dy*dy)**.5
+        if not .5 <= width <= 18 or min(abs(dx),abs(dy))>.18 or not native(i):
+            continue
+        before,after=coords[(i-1)%n],coords[(i+2)%n]
+        v=(a[0]-before[0],a[1]-before[1]); w=(after[0]-b[0],after[1]-b[1])
+        if not native(i-1) or not native(i+1):
+            continue
+        if min((v[0]**2+v[1]**2)**.5,(w[0]**2+w[1]**2)**.5)<max(8,2*width):
+            continue
+        if abs(v[0]*dx+v[1]*dy)> .18*width or abs(w[0]*dx+w[1]*dy)>.18*width or v[0]*w[0]+v[1]*w[1]>=0:
+            continue
+        mid=((a[0]+b[0])/2,(a[1]+b[1])/2)
+        ux,uy=v[0]/((v[0]**2+v[1]**2)**.5),v[1]/((v[0]**2+v[1]**2)**.5)
+        if not parent.contains(Point(mid[0]+ux*.25,mid[1]+uy*.25)):
+            continue
+        ray=LineString([mid,(mid[0]+ux*140,mid[1]+uy*140)])
+        hits=[]
+        for j,(c,d) in enumerate(zip(coords,coords[1:]+coords[:1])):
+            if j in (i,(i-1)%n,(i+1)%n) or not native(j):
+                continue
+            # Opposing face must be parallel to the cap, not a corner or furniture stub.
+            ex,ey=d[0]-c[0],d[1]-c[1]
+            if abs(ex*ux+ey*uy)>.18 or (ex*ex+ey*ey)**.5<max(8,2*width):
+                continue
+            hit=ray.intersection(LineString([c,d]))
+            if hit.geom_type!="Point" or hit.is_empty:
+                continue
+            distance=Point(mid).distance(hit)
+            if max(4,2*width)<=distance<=140 and min(hit.distance(Point(c)),hit.distance(Point(d)))>.18:
+                hits.append((distance,j,hit))
+        if not hits:
+            continue
+        distance,j,hit=min(hits,key=lambda x:x[0])
+        chord=LineString([mid,(hit.x,hit.y)])
+        if not parent.buffer(.001).covers(chord):
+            continue
+        # Interior of the opening must be free on both sides of the chord.
+        if not parent.covers(chord.interpolate(.5,normalized=True).buffer(min(width/4,.5))):
+            continue
+        yield chord, {"kind":"native_wall_end_to_opposing_face", "endpoints_pdf_pts":tuple(chord.coords),
+            "cap_owner_ids":native(i),"opposing_face_owner_ids":native(j),"topology_only":True}
+
+
 def recover_directed_opening_boundary(ring_result, words, *, required_labels, excluded_labels):
     """Find a unique native wall interruption separating explicitly directed groups.
 
@@ -836,6 +897,14 @@ def recover_directed_opening_boundary(ring_result, words, *, required_labels, ex
         outside = [glyphs[label] for label in excluded if label in glyphs and parent.contains(glyphs[label])]
         if not outside:
             continue
+        from shapely.ops import split
+        for chord, witness in _directed_wall_end_thresholds(ring, parent):
+            pieces=split(parent,chord)
+            if len(pieces.geoms)!=2:
+                continue
+            for selected,other in (tuple(pieces.geoms),tuple(reversed(pieces.geoms))):
+                if selected.is_valid and other.is_valid and all(selected.contains(glyphs[label]) for label in required) and all(other.contains(glyph) for glyph in outside):
+                    candidates.append((selected,ring,witness))
         for gap in ring_result.unresolved_gap_witnesses:
             if not gap.get('source_path_side_partition_proven'):
                 continue

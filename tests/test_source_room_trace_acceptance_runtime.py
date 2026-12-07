@@ -361,3 +361,19 @@ def test_directed_recovery_rejects_truncated_gap_inventory():
     words=((10,10,20,15,"PREP",0,0,0),(80,40,90,45,"SALES",1,0,0))
     r=N(rings=(),unresolved_gap_witnesses=(),unresolved_gap_witness_count=65)
     assert recover_directed_opening_boundary(r,words,required_labels=("PREP",),excluded_labels=("SALES",)) is None
+
+
+def test_directed_wall_end_to_perpendicular_host():
+    from types import SimpleNamespace as N
+    from shapely.geometry import box,Polygon
+    from pb_source_room_trace_acceptance_runtime import recover_directed_opening_boundary
+    parent=box(0,0,100,100).difference(box(49,0,51,70))
+    coords=tuple(parent.exterior.coords)[:-1]
+    ring=N(record_id="r",polygon_pdf_pts=coords,interior_hole_rings_pdf_pts=(),edge_owner_ids=tuple((f"layered_wall_strip:{i}",) for i in range(len(coords))))
+    words=((10,10,20,15,"PREP",0,0,0),(10,40,20,45,"WASH",1,0,0),(10,80,20,85,"STORE",2,0,0),(80,40,90,45,"SALES",3,0,0))
+    r=N(rings=(ring,),unresolved_gap_witnesses=())
+    result=recover_directed_opening_boundary(r,words,required_labels=("PREP","WASH","STORE"),excluded_labels=("SALES",))
+    assert result and result["measurement_threshold"]["kind"]=="native_wall_end_to_opposing_face"
+    assert Polygon(result["parent_polygon_pdf_pts"]).area==4930
+    ring.edge_owner_ids=tuple(() for _ in coords)
+    assert recover_directed_opening_boundary(r,words,required_labels=("PREP","WASH","STORE"),excluded_labels=("SALES",)) is None
