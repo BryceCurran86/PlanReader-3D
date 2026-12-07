@@ -1011,6 +1011,23 @@ def resolve_registered_finished_face_polygon(ring, face_matches, translation, *,
             "target_interior_exclusions_authenticated":False}
 
 
+def review_registered_polygon_metric(candidate, *, scale_report, source_sha256,
+        page_number, viewport_id, independently_verified_holes=None):
+    """Keep gross review area distinct from net authenticated exclusion area."""
+    from pb_source_same_page_figured_scale_shadow import measure_polygon_from_same_page_scale_shadow
+    ring=candidate.get("finished_face_candidate_pdf_pts")
+    if not ring:return None
+    args=dict(scale_report=scale_report,polygon_pdf_pts=ring,source_sha256=source_sha256,
+              page_number=page_number,viewport_id=viewport_id)
+    gross=measure_polygon_from_same_page_scale_shadow(**args)
+    if gross is None:return None
+    net=None
+    if independently_verified_holes is not None and candidate.get("target_interior_exclusions_authenticated") is True:
+        net=measure_polygon_from_same_page_scale_shadow(**args,interior_holes_pdf_pts=independently_verified_holes)
+    return {"gross_review_area_m2":gross["area_m2"],"net_review_area_m2":None if net is None else net["area_m2"],
+            "gross_metric_receipt":gross,"net_metric_receipt":net,"measurement_authorized":False}
+
+
 def register_directed_perimeter_to_finish(plan_review, target_drawings, target_words, *,
                                           required_labels, excluded_labels, finish_code, architectural_drawings=None):
     """Register an architectural polygon using independent target wall strokes.

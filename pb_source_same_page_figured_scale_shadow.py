@@ -577,6 +577,57 @@ def measure_room_face_from_same_page_scale_shadow(
     )
 
 
+def recover_native_crossed_scale_witnesses(drawings, words, *, source_sha256,
+        page_number, viewport_id, viewport_bbox):
+    """Recover unique native text dimensions with crossed native shaft ends.
+
+    Retain drawing path provenance and reject conflicting spans rather than
+    selecting by expected scale. All inputs must belong to the supplied view.
+    """
+    from pb_source_cross_view_floor_correspondence_shadow import (
+        _extract_segments_from_drawings, _crossed_dimension_spans, build_lines, LineIndex)
+    from collections import Counter
+    scoped=[]; path_segments={}
+    for i,d in enumerate(drawings):
+        r=d.get("rect")
+        if r is None or not _inside_rect(tuple(r),viewport_bbox):
+            continue
+        parts=_extract_segments_from_drawings((d,))
+        scoped.extend(parts)
+        for seg in parts:
+            path_segments.setdefault(tuple(seg[k] for k in ("x1","y1","x2","y2")),set()).add(i)
+    native=[w for w in words if len(w)>=5 and _inside_rect(tuple(w[:4]),viewport_bbox)]
+    counts=Counter(str(w[4]) for w in native)
+    index=LineIndex(build_lines(scoped,min_len=1))
+    out=[]
+    for w in native:
+        token=str(w[4])
+        if not re.fullmatch(r"[1-9][0-9]{2,4}",token) or counts[token]!=1:
+            continue
+        mm=int(token)
+        for horizontal in (True,False):
+            spans=set(_crossed_dimension_spans(scoped,index,native,mm,horizontal))
+            if len(spans)!=1:continue
+            a,b=next(iter(spans)); along,normal=(0,1) if horizontal else (1,0)
+            thickness=w[normal+2]-w[normal]
+            ids=set(); stations=[]
+            for coords, owners in path_segments.items():
+                x,y,X,Y=coords; u,v,U,V=(x,y,X,Y) if horizontal else (y,x,Y,X)
+                if abs(v-V)<.02 and min(u,U)<=a+.02 and max(u,U)>=b-.02 and w[normal]-thickness<=v<=w[normal+2]+thickness:
+                    stations.append(v);ids.update(owners)
+            if not stations:continue
+            for coords,owners in path_segments.items():
+                x,y,X,Y=coords;u,v,U,V=(x,y,X,Y) if horizontal else (y,x,Y,X)
+                if any(abs(u-end)<.03 and abs(U-end)<.03 and min(v,V)<=st and max(v,V)>=st for st in stations for end in (a,b)):
+                    ids.update(owners)
+            if len(ids)<3:continue
+            box=(a,min(w[1],*stations),b,max(w[3],*stations)) if horizontal else (min(w[0],*stations),a,max(w[2],*stations),b)
+            if not _inside_rect(box,viewport_bbox):continue
+            axis="x" if horizontal else "y"
+            out.append(OrthogonalFiguredSpanWitness(f"native-cross:{axis}:{token}:{a}:{b}",source_sha256,page_number,viewport_id,axis,mm,b-a,tuple(sorted(ids)),box))
+    return tuple(out)
+
+
 def measure_polygon_from_same_page_scale_shadow(*, scale_report, polygon_pdf_pts,
         interior_holes_pdf_pts=(), source_sha256, page_number, viewport_id):
     """Measure a nonrectangular source polygon on its own corroborated metric plane.
