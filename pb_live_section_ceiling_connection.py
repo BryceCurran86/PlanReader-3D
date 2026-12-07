@@ -88,7 +88,7 @@ def resolve_ceiling_metric_receipt(ceiling, room, quantity, runtime_results=()):
     return found[0] if len(found)==1 else None
 
 
-def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id,ownership=None):
+def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id,ownership=None,material_session=None):
     """Produce separate section rows without altering existing whole ceilings."""
     if type(claim) is not LivePhysicalNetWallClaim:
         raise TypeError("live physical claim required")
@@ -129,12 +129,21 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
            q.metadata.get("parent_surface_id")==ceiling_id
            for q in claim.ceiling_lining_quantity_evidence):
         raise SourceClosedRunConflictError("existing canonical ceiling finish owner")
+    from pb_section_material_session import SectionMaterialSession
+    if material_session is None:
+        material_session = SectionMaterialSession()
+    if type(material_session) is not SectionMaterialSession:
+        raise TypeError("original section material session required")
+    producer = None
     if ownership is None:
+        producer = material_session.producer_for(source, ceiling.revision_id, ceiling.snapshot_id)
         from pb_live_section_discovery import discover_native_section_ownership
         ownership=discover_native_section_ownership(
             source=source,revision_id=ceiling.revision_id,snapshot_id=ceiling.snapshot_id,
             page_id=str(ceiling.source_page),viewport_id=ceiling.viewport_id,
-            physical_room_id=rooms[0].physical_room_id,parent_ring=ceiling.polygon_pdf_pts)
+            physical_room_id=rooms[0].physical_room_id,parent_ring=ceiling.polygon_pdf_pts,
+            material_producer=producer)
     return seal_authenticated_section_finishes(source=source,parent=parent,parent_trace=trace,
         parent_ring=ceiling.polygon_pdf_pts,ownership=ownership,
-        parent_metric_receipt_id=metric,existing_finish_quantities=claim.ceiling_lining_quantity_evidence)
+        parent_metric_receipt_id=metric,existing_finish_quantities=claim.ceiling_lining_quantity_evidence,
+        material_producer=producer)
