@@ -245,3 +245,36 @@ def test_witnessed_threshold_keeps_separate_faces_and_identities():
     assert all(r.resolved and r.area_pts2 == 4000 for r in results)
     assert all(r.contributing_threshold_ids == ("transition",) for r in results)
     assert results[0].face_digest_sha256 != results[1].face_digest_sha256
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "nan_point", "zero_stroke", "bad_snap", "weak_support"])
+def test_invalid_boundary_evidence_abstains(fault):
+    walls = (
+        _w("a", (0, 0), (100, 0)), _w("b", (100, 0), (100, 80)),
+        _w("c", (100, 80), (0, 80)), _w("d", (0, 80), (0, 0)),
+    )
+    kwargs = {}
+    if fault == "duplicate":
+        walls = (*walls, replace(walls[0], p2_pts=(50, 0)))
+    elif fault == "nan_point":
+        walls = (replace(walls[0], p1_pts=(float("nan"), 0)), *walls[1:])
+    elif fault == "zero_stroke":
+        walls = (replace(walls[0], stroke_width_pt=0), *walls[1:])
+    elif fault == "bad_snap":
+        kwargs["endpoint_snap_pt"] = float("nan")
+    else:
+        kwargs["min_wall_perimeter_fraction"] = 0.01
+    result = _compose(walls, **kwargs)
+    assert not result.resolved
+    assert result.reason_codes == ("invalid_or_duplicate_boundary_evidence",)
+
+
+@pytest.mark.parametrize("scale", [True, float("inf"), float("nan")])
+def test_invalid_scale_cannot_compute_metric_area(scale):
+    walls = (
+        _w("a", (0, 0), (100, 0)), _w("b", (100, 0), (100, 80)),
+        _w("c", (100, 80), (0, 80)), _w("d", (0, 80), (0, 0)),
+    )
+    result = _compose(walls, mm_per_pt_x=scale, mm_per_pt_y=35.0)
+    assert result.resolved
+    assert result.area_m2_non_commercial is None

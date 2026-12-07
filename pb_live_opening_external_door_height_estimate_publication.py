@@ -34,7 +34,9 @@ _NON_PERSONNEL_DOOR_RE = re.compile(
 _HEIGHT_EXCEPTION_NOTE_RE = re.compile(
     r"\b(?:as per|refer to|to suit)\s+(?:the\s+)?(?:manufacturer|supplier)\b"
     r"|\bfull[\s-]+height\b"
-    r"|\b(?:height|high)\s*[:=]?\s*\d+(?:[.,]\d+)?\s*(?:mm|m)\b"
+    r"|\b(?:height|high|ht)\s*[:=]?\s*\d+(?:[.,]\d+)?(?:\s*(?:mm|m))?\b"
+    r"|\b(?:\d{3,5}|\d+[.,]\d+\s*m)\s*[x?]\s*\d{3,5}\b"
+    r"|\b(?:custom|non[ -]?standard|variable)\s+(?:door\s+)?height\b"
     r"|\b\d+(?:[.,]\d+)?\s*(?:mm|m)?\s*(?:high|height)\b",
     re.IGNORECASE,
 )
@@ -163,7 +165,9 @@ def _apply_one(
         return opening
     if str(opening.opening_kind or "").strip().lower() != "door":
         return opening
-    if opening.height_m is not None or opening.height_record_id:
+    if (opening.height_m is not None or opening.height_record_id
+            or opening.elevation_frame_height_mm is not None
+            or opening.elevation_frame_width_mm is not None):
         return opening
     if _blocked_non_personnel_door(opening):
         return opening
@@ -217,7 +221,10 @@ def _apply_one(
         external_door_authenticated=True,
         external_door_identity_evidence_id=role_record_id,
         specific_exception_noted=bool(
-            _HEIGHT_EXCEPTION_NOTE_RE.search(_clean(opening.schedule_row_description))
+            _HEIGHT_EXCEPTION_NOTE_RE.search(" ".join(
+                _clean(value) for value in (opening.schedule_row_description,
+                                            opening.type_mark, opening.profile_kind)
+            ))
         ),
         **_schedule_height_kwargs(opening),
     )

@@ -69,6 +69,15 @@ def test_actual_session_model_and_configuration_bound(tmp_path, monkeypatch):
     assert binding is not None
     original = binding.fingerprint(engine)
     assert original is not None
+    original_manifest = manifest.read_bytes()
+    manifest.write_bytes(b"changed manifest")
+    assert binding.fingerprint(engine) is None
+    manifest.write_bytes(original_manifest)
+    assert binding.fingerprint(engine) == original
+    engine.use_det = False
+    assert binding.fingerprint(engine) is None
+    engine.use_det = True
+    assert binding.fingerprint(engine) == original
     engine.cfg["Global"]["text_score"] = 0.6
     assert binding.fingerprint(engine) != original
     chars.reverse()

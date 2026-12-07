@@ -319,3 +319,20 @@ def test_internal_host_cannot_be_overridden_by_external_frame():
         ),
     )
     assert result.canonical_openings[0] == original
+
+
+@pytest.mark.parametrize("changes", [
+    {"schedule_row_description": "Height: 2400"},
+    {"schedule_row_description": "870 x 2340"},
+    {"schedule_row_description": "Custom height"},
+    {"type_mark": "Ht 2400"},
+    {"elevation_frame_height_mm": 2100.0},
+    {"elevation_frame_width_mm": 870.0},
+])
+def test_documented_or_unresolved_frame_dimensions_veto_assumed_height(changes):
+    opening = _bare_external_door(**changes)
+    result = apply_live_external_door_height_estimates(
+        composition=_composition(opening),
+        whole_wall_role_composition=_roles("wall-1"),
+    )
+    assert result.canonical_openings[0] == opening

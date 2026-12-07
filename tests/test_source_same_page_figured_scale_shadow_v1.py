@@ -28,7 +28,7 @@ def _w(
     axis: str = "x",
     mm: float = 3000.0,
     pts: float = 85.03937,
-    pids: tuple[int, ...] = (10, 11, 12, 13),
+    pids: tuple[int, ...] | None = None,
     bbox: tuple[float, float, float, float] = (100.0, 100.0, 185.0, 110.0),
     sha: str = _SHA,
 ) -> OrthogonalFiguredSpanWitness:
@@ -40,7 +40,7 @@ def _w(
         axis=axis,
         figured_mm=mm,
         span_pdf_pts=pts,
-        source_path_ids=pids,
+        source_path_ids=pids if pids is not None else ((10, 11, 12, 13) if axis == "x" else (20, 21, 22, 23)),
         bbox_pdf_pts=bbox,
     )
 
@@ -285,3 +285,13 @@ def test_open_plan_multi_wall_boundary_candidate_extraction() -> None:
     assert res.commercial_projection_allowed is False
     with pytest.raises(ValueError):
         replace(res, commercial_projection_allowed=True)
+
+def test_orthogonal_scale_rejects_reused_source_primitive():
+    report = corroborate_same_page_figured_scale_shadow(
+        source_sha256=_SHA, page_number=2, target_viewport_id=_VP_ID,
+        page_rect_pts=_PAGE_RECT,
+        witnesses=(_w("h", pids=(10,11)),
+                   _w("v", axis="y", pids=(11,12))),
+    )
+    assert report.reason_codes == ("orthogonal_witness_source_overlap",)
+    assert report.mm_per_pt_x is None

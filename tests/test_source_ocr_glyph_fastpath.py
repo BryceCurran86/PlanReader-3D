@@ -62,15 +62,15 @@ def test_native_words_without_arch_keywords_use_ocr(monkeypatch):
     monkeypatch.setattr(RapidOCRBackend, "extract_lines", lambda self, img, dpi=150: ocr_lines)
 
     got = get_source_words_with_glyph_fastpath(page)
-    # 2 native + (W2) + (BEDROOM 2 full + BEDROOM + 2) = 2 + 1 + 3 = 6 words
-    assert len(got) == 6
+    # Two native words and two independently observed whole OCR lines.
+    assert len(got) == 4
     texts = [w[4] for w in got]
     assert "PROJECT" in texts
     assert "NOTES" in texts
     assert "W2" in texts
     assert "BEDROOM 2" in texts
-    assert "BEDROOM" in texts
-    assert "2" in texts
+    assert "BEDROOM" not in texts
+    assert "2" not in texts
 
 
 def test_ocr_unavailable_returns_native_words(monkeypatch):
@@ -83,3 +83,21 @@ def test_ocr_unavailable_returns_native_words(monkeypatch):
     got = get_source_words_with_glyph_fastpath(page)
     assert len(got) == 1
     assert got[0][4] == "NOTES"
+
+
+def test_disagreeing_resolutions_do_not_create_preview_labels(monkeypatch):
+    from PIL import Image
+    import io
+    class Pix:
+        def tobytes(self, fmt):
+            buf = io.BytesIO()
+            Image.new("RGB", (100, 100)).save(buf, format="PNG")
+            return buf.getvalue()
+    page = DummyPageWithWords([])
+    page.get_pixmap = lambda **kw: Pix()
+    monkeypatch.setattr(RapidOCRBackend, "is_available", lambda self: True)
+    def extract(self, img, dpi):
+        return (OCRLine(text="D1" if dpi == 150 else "D7", confidence=.95,
+                        bbox_px=(10, 10, 30, 20), bbox_pt=(10, 10, 30, 20)),)
+    monkeypatch.setattr(RapidOCRBackend, "extract_lines", extract)
+    assert get_source_words_with_glyph_fastpath(page) == ()
