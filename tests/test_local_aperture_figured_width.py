@@ -12,3 +12,17 @@ def test_owned_single_door_width_needs_no_scale():
     assert local_figured_width_mm(result,'door',None) is None
     assert local_figured_width_mm(replace(result,status=S.CONFLICT),'door','door') is None
     assert local_figured_width_mm(replace(result,evidence=replace(evidence,source_text_observation_ids=())),'door','door') is None
+
+
+def test_swing_width_accepts_hinge_without_exact_second_jamb(monkeypatch):
+    from pb_local_aperture_frame_authority import LocalApertureFrame, local_swing_width
+    from pb_source_swing_figured_width_shadow import SwingFiguredWidthCallout
+    import pb_source_quarter_swing_opening_kind_shadow as sw
+    from pb_opening_kind_authority import SOURCE_QUARTER_SWING_AND_RADIAL_LEAF
+    f=LocalApertureFrame('f','a',(),(0.,0.),(1.,0.),30.,(),())
+    w=dict(centre=(0.,0.),open_tip=(0.,24.),closed_tip=(24.,0.),radius=24.,pattern=SOURCE_QUARTER_SWING_AND_RADIAL_LEAF,arc=1,leaf=2)
+    monkeypatch.setattr(sw,'_witnesses',lambda drawings:(w,))
+    callout=SwingFiguredWidthCallout('label',870.,(8.,8.,12.,12.))
+    assert local_swing_width(f,[f],[],[callout])[:2] == (870.,'label')
+    assert local_swing_width(f,[f,replace(f,opening_id='b')],[],[callout]) is None
+    assert local_swing_width(f,[f],[],[callout,replace(callout,callout_id='second')]) is None

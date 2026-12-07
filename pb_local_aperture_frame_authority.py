@@ -114,9 +114,19 @@ def local_swing_width(frame, peers, drawings, callouts):
     def owns(f, w):
         a = f.origin_pt
         b = tuple(a[i] + f.width_pt*f.axis[i] for i in range(2))
-        h, t = w['centre'], w['open_tip']
-        # Either orientation of the actual closed aperture is allowed.
-        return min(max(math.dist(a,h),math.dist(b,t)), max(math.dist(b,h),math.dist(a,t))) <= 4.0
+        h = w['centre']
+        # The hinge must adjoin a jamb; the drawn leaf need not terminate on
+        # the opposite jamb (door leaf and rough opening are not identical).
+        if min(math.dist(a,h),math.dist(b,h)) > 5.0:
+            return False
+        # At least one radial direction must follow the opening axis.
+        for t in (w['open_tip'], w['closed_tip']):
+            v = tuple(t[i]-h[i] for i in range(2))
+            length = math.hypot(*v)
+            if length > 0 and abs(sum(v[i]*f.axis[i] for i in range(2)))/length >= .9:
+                if .65 <= length/f.width_pt <= 1.35:
+                    return True
+        return False
     candidates = []
     for w in _witnesses(drawings):
         if w['pattern'] != SOURCE_QUARTER_SWING_AND_RADIAL_LEAF or not owns(frame,w):
