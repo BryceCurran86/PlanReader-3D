@@ -351,6 +351,10 @@ def project_live_floor_area_customer_rows(
     # silently discard a duplicate source identity merely because NO room
     # survived the FIRM floor filter. Mirror the source-closed exporter's
     # original family and exact-ID census before the empty-return path.
+    if getattr(claim, "floor_finish_scope_recoveries", ()):
+        from pb_registered_floor_finish_scope import plain_floor_recovery_scope_view
+        claim = plain_floor_recovery_scope_view(claim)
+
     original_room_area_ids: set[str] = set()
     original_by_id: dict[str, QuantityEvidence] = {}
     for source in claim.room_area_quantity_evidence:

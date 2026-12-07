@@ -89,3 +89,23 @@ def test_ceiling_recovery_preserves_independent_rooms_and_rejects_rival(monkeypa
         scope.ceiling_recovery_scope_view(rival)
     independent=replace(claim,canonical_ceilings=(N(room_entity_id="other"),))
     assert scope.ceiling_recovery_scope_view(independent) is independent
+
+
+def test_plain_area_view_preserves_existing_signed_owner(monkeypatch):
+    import pb_registered_floor_finish_scope as scope
+    from pb_live_floor_area_quantity_publication import publish_live_floor_area_quantities
+    from tests.test_live_floor_area_quantity_publication_integrity import _claim_with, _source_area
+    claim = _claim_with(_source_area())
+    original = claim.canonical_floors[0]
+    recovery = N(original_floor=original)
+    monkeypatch.setattr(scope, "floor_finish_scope_view", lambda claim: claim)
+    recovered = replace(claim, floor_finish_scope_recoveries=(recovery,))
+    assert publish_live_floor_area_quantities(recovered) == publish_live_floor_area_quantities(claim)
+    assert scope.plain_floor_recovery_scope_view(recovered).room_area_quantity_evidence == claim.room_area_quantity_evidence
+
+
+def test_plain_area_view_rejects_unissued_scope():
+    from pb_registered_floor_finish_scope import plain_floor_recovery_scope_view
+    from pb_source_closed_run_export import SourceClosedRunConflictError
+    with pytest.raises(SourceClosedRunConflictError, match="unissued floor-finish recovery scope"):
+        plain_floor_recovery_scope_view(N(floor_finish_scope_recoveries=(N(),)))

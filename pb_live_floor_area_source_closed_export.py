@@ -190,6 +190,10 @@ def build_live_floor_area_source_traces(
     # of a room measurement. A commercial floor-area seal cannot: two
     # producer-owned receipts using one original room-area source ID must
     # remain a conflict even when one has ABSTAINED before publication.
+    if getattr(claim, "floor_finish_scope_recoveries", ()):
+        from pb_registered_floor_finish_scope import plain_floor_recovery_scope_view
+        claim = plain_floor_recovery_scope_view(claim)
+
     original_room_area_ids: set[str] = set()
     for original in claim.room_area_quantity_evidence:
         if not isinstance(original, QuantityEvidence):
@@ -470,6 +474,10 @@ def seal_live_floor_area_run(
     project_id: str,
 ) -> SealedSourceClosedRun:
     """Seal final canonical floor-area quantities on physical floor identity."""
+    if getattr(claim, "floor_finish_scope_recoveries", ()):
+        from pb_registered_floor_finish_scope import plain_floor_recovery_scope_view
+        claim = plain_floor_recovery_scope_view(claim)
+
     quantities = tuple(
         quantity
         for quantity in publish_live_floor_area_quantities(claim)
