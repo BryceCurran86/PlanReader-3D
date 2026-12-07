@@ -1417,6 +1417,21 @@ def register_directed_perimeter_to_finish(plan_review, target_drawings, target_w
             "commercial_publishable":False,"measurement_authorized":False}
 
 
+def registered_polygon_within_viewport(polygon, viewport_bbox):
+    """Match native PDF geometry across float32 and rounded vector coordinates.
+
+    The 0.001 pt match-only slack follows the source plan title receipt
+    tolerance. It neither expands the issued viewport nor changes area.
+    """
+    from shapely.geometry import box
+    if polygon is None or polygon.is_empty or not polygon.is_valid:
+        return False
+    if viewport_bbox is None:
+        return False
+    extent = box(*viewport_bbox)
+    return extent.buffer(0.001, join_style=2).covers(polygon)
+
+
 def review_original_section_quantity(document, *, source_sha256, page_id, room_label,
                                      family, ring_result=None, finish_code=None,
                                      required_labels=(), excluded_labels=(), architectural_page_id=None):
@@ -1521,7 +1536,7 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                            source_connected_table_cell_shadow=True,
                            source_native_multipath_semantic_frame_shadow=True,
                            source_connected_text_cell_plan_frame_shadow=True)
-                           if v.view_type in expected_views and is_segment_page_viewports_product(v) and (v.status=="resolved" or is_authoritative_derived_viewport(v)) and v.bounding_box is not None and polygon is not None and box(*v.bounding_box).covers(polygon)]
+                           if v.view_type in expected_views and is_segment_page_viewports_product(v) and (v.status=="resolved" or is_authoritative_derived_viewport(v)) and v.bounding_box is not None and polygon is not None and registered_polygon_within_viewport(polygon, v.bounding_box)]
                     if not views and family == "floor" and polygon is not None:
                         # Reuse the historical immutable source producer, not a
                         # guessed sheet crop or a fabricated drawing title.
@@ -1548,7 +1563,7 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                                         if v.view_type in expected_views
                                         and is_segment_page_viewports_product(v)
                                         and (v.status == "resolved" or is_authoritative_derived_viewport(v))
-                                        and v.bounding_box is not None and box(*v.bounding_box).covers(polygon)]
+                                        and v.bounding_box is not None and registered_polygon_within_viewport(polygon, v.bounding_box)]
                     result["registered_metric_review"]={"status":"ABSTAIN","reason":"unresolved_target_viewport"}
                     if len(views)==1:
                         v=views[0]

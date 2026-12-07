@@ -470,3 +470,15 @@ def test_nested_mechanical_frames_preserve_crossing_structural_stroke():
     assert face.bounds==(0,0,100,50)
     assert ids==set(range(8))
     assert recover_nested_mechanical_frame_paths(strokes[:7],box(40,20,50,30)) is None
+
+
+def test_registered_viewport_match_only_float_precision():
+    from shapely.geometry import box
+    from pb_source_room_trace_acceptance_runtime import registered_polygon_within_viewport
+    extent = (10, 20.00008, 100, 200)
+    polygon = box(10, 20, 50, 150)
+    before = polygon.area
+    assert registered_polygon_within_viewport(polygon, extent)
+    assert polygon.area == before
+    assert not registered_polygon_within_viewport(box(10, 19.99, 50, 150), extent)
+    assert not registered_polygon_within_viewport(box(10, 20, 101, 150), extent)
