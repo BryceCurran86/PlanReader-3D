@@ -408,3 +408,15 @@ def test_registered_face_reconstruction_rejects_ambiguous_or_missing_faces():
     assert f(ring,matches[:-1],(100,100)) is None
     matches[0]["alternatives"]=((99,1.),(101,1.))
     assert f(ring,matches,(100,100)) is None
+
+
+def test_registered_exclusions_require_native_label_inside_and_unambiguous_legend():
+    from pb_source_room_trace_acceptance_runtime import classify_registered_exclusions as f
+    h=((0,0),(20,0),(20,20),(0,20)); h2=((30,30),(40,30),(40,40),(30,40))
+    words=[(4,4,10,10,"BT",0,0,0),(41,31,45,34,"BT",1,0,0)]
+    result=f((h,h2),words,["BT","BUCKET TRAP - REFER HYD. ENG. DETAILS"])
+    assert [r["classification"] for r in result["exclusion_classifications"]]==["nonstructural_fixture","unresolved"]
+    assert result["structural_holes_pdf_pts"]==()
+    assert not result["target_interior_exclusions_authenticated"]
+    assert f((h,),words,["BT","COLUMN"])["exclusion_classifications"][0]["classification"]=="unresolved"
+    assert f((h,),words,["BT","BUCKET TRAP","BT","HAND BASIN"])["exclusion_classifications"][0]["classification"]=="unresolved"

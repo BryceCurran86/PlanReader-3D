@@ -1011,6 +1011,36 @@ def resolve_registered_finished_face_polygon(ring, face_matches, translation, *,
             "target_interior_exclusions_authenticated":False}
 
 
+def classify_registered_exclusions(projected_holes, target_words, legend_lines):
+    """Classify target-sheet fixtures only when a native label and legend agree.
+
+    Absence of a matching symbol is not evidence of a clear surface. Unknown
+    exclusions remain unresolved; neither projected holes nor proximity alone
+    authorizes a structural deduction.
+    """
+    from shapely.geometry import Polygon, box
+    import re
+    fixtures={}
+    definitions={}
+    lines=[str(v).strip().upper() for v in legend_lines]
+    for code, description in zip(lines,lines[1:]):
+        if re.fullmatch(r"[A-Z][A-Z0-9]{1,5}",code) and re.match(r"^(BUCKET TRAP|HAND BASIN|TUNDISH|DISHWASHER|SINK)(?:\s|$)",description):
+            definitions.setdefault(code,set()).add(description)
+    fixtures={code:next(iter(values)) for code,values in definitions.items() if len(values)==1}
+    rows=[]
+    for hole in projected_holes:
+        shape=Polygon(hole)
+        if not shape.is_valid or shape.is_empty or shape.area<=0:
+            rows.append({"classification":"unresolved_invalid_polygon"});continue
+        labels=[(str(w[4]).strip().upper(),tuple(w[:4])) for w in target_words if len(w)>=5 and str(w[4]).strip().upper() in fixtures and shape.covers(box(*w[:4]))]
+        if len(labels)==1:
+            code,bounds=labels[0]
+            rows.append({"classification":"nonstructural_fixture","legend_code":code,"legend_description":fixtures[code],"native_label_bbox":bounds,"polygon_pdf_pts":tuple(hole),"structural_deduction_authorized":False})
+        else:
+            rows.append({"classification":"unresolved","polygon_pdf_pts":tuple(hole),"structural_deduction_authorized":False})
+    return {"exclusion_classifications":tuple(rows),"target_interior_exclusions_authenticated":all(r["classification"]=="nonstructural_fixture" for r in rows) and bool(rows),"structural_holes_pdf_pts":()}
+
+
 def review_registered_polygon_metric(candidate, *, scale_report, source_sha256,
         page_number, viewport_id, independently_verified_holes=None):
     """Keep gross review area distinct from net authenticated exclusion area."""
@@ -1212,6 +1242,8 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                 if registered:
                     result.update(registered,status="CANDIDATE",reason="registered_directed_perimeter_finish_presence",
                                   quantity_scope="shared_physical_room")
+                    result.update(classify_registered_exclusions(registered.get("interior_holes_pdf_pts",()),
+                        words,page.get_text().splitlines()))
                     return result
             result["reason"] = "directed_native_opening_threshold_unresolved"
             return result
