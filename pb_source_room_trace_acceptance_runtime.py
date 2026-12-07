@@ -506,6 +506,9 @@ def authenticate_marked_section_boundaries(drawings, ownership, parent_ring, *, 
                 if not points:
                     points.append(a)
                 points.append(b)
+        # PDF closepath is an explicit native closing edge, not a guessed gap.
+        if len(points) >= 3 and points[0] != points[-1] and drawing.get("closePath") is True:
+            points.append(points[0])
         if len(points) < 4 or points[0] != points[-1] or not all(
                 math.isfinite(v) for pt in points for v in pt):
             continue
@@ -574,7 +577,15 @@ def recover_unlayered_section_boundaries(drawings, ownership, parent_ring, *,
                 and color and all(math.isfinite(c) and 0 <= c <= 1 for c in color)
                 and "".join(str(d.get("dashes") or "").split()) in ("", "[]0")):
             continue
-        for j, item in enumerate(d.get("items") or ()):
+        items = tuple(d.get("items") or ())
+        # Preserve a PDF's explicit closepath only for a single continuous
+        # line subpath. Never connect disjoint subpaths or an open stroke.
+        if (d.get("closePath") is True and len(items) >= 2
+                and all(item[0] == "l" for item in items)
+                and all(tuple(a[2]) == tuple(b[1]) for a,b in zip(items,items[1:]))
+                and tuple(items[-1][2]) != tuple(items[0][1])):
+            items += (("l", items[-1][2], items[0][1]),)
+        for j, item in enumerate(items):
             if item[0] == "l":
                 pairs = [(tuple(item[1]),tuple(item[2]))]
             elif item[0] == "re":

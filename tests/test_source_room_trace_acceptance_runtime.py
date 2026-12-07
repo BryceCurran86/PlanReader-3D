@@ -263,3 +263,27 @@ def test_finish_sections_respect_parent_structural_exclusions():
                 native_words=((25,30,35,40,"F1",2,0,0),),finish_code="F1")
         assert len(unnamed(50))==1
         assert unnamed(70)==()
+
+
+import pytest
+
+
+@pytest.mark.parametrize("family", ("floor", "ceiling"))
+def test_native_pdf_closepath_is_source_owned_not_invented(family):
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import (
+        authenticate_marked_section_boundaries, recover_unlayered_section_boundaries)
+    parent=((0,0),(100,0),(100,100),(0,100))
+    owner={"physical_room_id":"p", "sections":({"section_id":"a", "label_bounds_pdf_pts":(10,10,20,20)},)}
+    pts=[fitz.Point(*p) for p in ((0,0),(50,0),(50,100),(0,100))]
+    path=dict(type="s", stroke_opacity=1., width=.5, color=(0,0,0), closePath=True,
+              items=[("l",a,b) for a,b in zip(pts,pts[1:])])
+    named=dict(path,layer=family+" finish boundary")
+    assert len(authenticate_marked_section_boundaries([named],owner,parent,family=family))==1
+    assert not authenticate_marked_section_boundaries([dict(named,closePath=False)],owner,parent,family=family)
+    def recover(p):
+        return recover_unlayered_section_boundaries([p],owner,parent,family=family,
+            native_words=((25,30,35,40,"F1",2,0,0),),finish_code="F1")
+    assert len(recover(path))==1
+    assert not recover(dict(path,closePath=False))
+    assert not recover(dict(path,items=path["items"][::2]))
