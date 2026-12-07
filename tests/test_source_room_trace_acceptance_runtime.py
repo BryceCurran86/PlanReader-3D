@@ -456,3 +456,17 @@ def test_native_annotation_leader_requires_arrow_bend_and_prose():
     assert not f(ds,[])
     assert not f(ds[1:],words)
     assert not f(ds+[stroke((0,20),(-10,20))],words)
+
+
+def test_nested_mechanical_frames_preserve_crossing_structural_stroke():
+    from shapely.geometry import LineString, box
+    from pb_source_room_trace_acceptance_runtime import recover_nested_mechanical_frame_paths
+    strokes=[]
+    for x,y,X,Y in [(0,0,100,50),(3,3,97,47)]:
+        points=[(x,y),(X,y),(X,Y),(x,Y),(x,y)]
+        for a,b in zip(points,points[1:]):strokes.append((len(strokes),LineString([a,b])))
+    strokes.append((8,LineString([(80,-10),(80,60)])))
+    face,ids=recover_nested_mechanical_frame_paths(strokes,box(40,20,50,30))
+    assert face.bounds==(0,0,100,50)
+    assert ids==set(range(8))
+    assert recover_nested_mechanical_frame_paths(strokes[:7],box(40,20,50,30)) is None

@@ -1160,6 +1160,53 @@ def recover_native_annotation_leader_paths(drawings, words):
     return frozenset(owned)
 
 
+def recover_nested_mechanical_frame_paths(strokes, label):
+    """Recover complete paired rectangular frames even when other ink crosses them.
+
+    Require four independently supported sides on both frames, consistent inset,
+    and an enclosed native label. Never claim crossing strokes outside the frames.
+    """
+    from collections import defaultdict
+    from shapely.geometry import box
+    rails={0:defaultdict(list),1:defaultdict(list)}
+    for i,line in strokes:
+        a,b=line.coords[0],line.coords[-1]
+        for axis in (0,1):
+            n=1-axis
+            if abs(a[n]-b[n])<.02 and abs(a[axis]-b[axis])>.3:
+                rails[axis][round(a[n],2)].append((min(a[axis],b[axis]),max(a[axis],b[axis]),i))
+    def covers(axis,station,lo,hi):
+        reach=lo;ids=set()
+        for a,b,i in sorted(rails[axis].get(station,())):
+            if a<lo-.04 or b>hi+.04 or b<=reach:continue
+            if a>reach+.04:break
+            reach=b;ids.add(i)
+        return reach>=hi-.04
+    # A complete frame has original endpoints at its corners; use endpoints
+    # rather than polygonized cells, which split at unrelated crossing ink.
+    x0,y0,x1,y1=label.bounds
+    frames=[]
+    for y in rails[0]:
+        if y>=y0:continue
+        for a,b,_ in rails[0][y]:
+            if a>=x0 or b<=x1 or b-a>240:continue
+            x,X=round(a,2),round(b,2)
+            for Y in rails[0]:
+                if Y<=y1 or Y-y>160:continue
+                if covers(0,y,x,X) and covers(0,Y,x,X) and covers(1,x,y,Y) and covers(1,X,y,Y):
+                    frames.append((x,y,X,Y))
+    frames=sorted(set(frames));pairs=[]
+    for outer in frames:
+        for inner in frames:
+            gaps=(inner[0]-outer[0],inner[1]-outer[1],outer[2]-inner[2],outer[3]-inner[3])
+            if min(gaps)>=.5 and max(gaps)<=8 and max(gaps)-min(gaps)<=.7:pairs.append((outer,inner))
+    if len(pairs)!=1:return None
+    outer,inner=map(lambda b:box(*b),pairs[0]);boundary=outer.boundary.union(inner.boundary).buffer(.04)
+    ids={i for i,line in strokes if boundary.covers(line)}
+    if len(ids)<8:return None
+    return outer,ids
+
+
 def audit_target_structural_clearance(candidate, drawings, words, legend_lines, *, dimension_witnesses=()):
     """Inventory independent target wall hypotheses, excluding proven symbol ink.
 
@@ -1208,6 +1255,11 @@ def audit_target_structural_clearance(candidate, drawings, words, legend_lines, 
                     line=LineString([tuple(item[1]),tuple(item[2])])
                     if window.covers(line) and line.length>.3:strokes.append((i,line))
         if not strokes:continue
+        frame=recover_nested_mechanical_frame_paths(strokes,label)
+        if frame is not None:
+            face,ids=frame
+            if face.intersects(shape):
+                fixture_paths.update(ids);fixture_receipts.append({"code":code,"source_path_ids":tuple(sorted(ids)),"bounds":tuple(face.bounds)})
         # Polygonize nested outlines as a union of bounded cells. Recover
         # enclosing rectangles from the cells, including their inner rings.
         cells=list(polygonize(unary_union([l for _,l in strokes])))
