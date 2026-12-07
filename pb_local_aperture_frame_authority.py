@@ -1,0 +1,90 @@
+"""Original-source aperture frame proof, independent of whole-wall completeness.
+
+Local closed solid flanks are structural evidence, not global W4 wall IDs.
+This authority cannot grant a wall deduction or invent a vertical axis.
+"""
+from dataclasses import dataclass
+import math
+from pb_migration_contracts import EvidenceResolutionStatus as Status, stable_contract_id
+from pb_source_observation_authority import ObservationSelector
+from pb_physical_opening_authority import PhysicalOpeningAuthority
+import pb_opening_host_binding_authority as host
+
+
+@dataclass(frozen=True)
+class LocalApertureFrame:
+    record_id: str
+    opening_id: str
+    source_observation_ids: tuple
+    origin_pt: tuple
+    axis: tuple
+    width_pt: float
+    flanks: tuple
+    partition_receipt_ids: tuple
+
+
+def prove_local_aperture_frame(authority, selector, peers):
+    if type(authority) is not PhysicalOpeningAuthority or type(selector) is not ObservationSelector:
+        return None
+    existence = authority.prove_existence(selector)
+    record = existence.existence_record
+    if existence.status is not Status.CORROBORATED or record is None:
+        return None
+    if record.structural_pattern not in host.RASTER_WALL_BAND_HOST_PATTERNS:
+        return None
+    geometry = host._opening_geometry(authority, record)
+    if geometry is None:
+        return None
+    visibility = authority.source_visibility_authority()
+    support = []
+    for oid in record.source_observation_ids:
+        proof = visibility.resolve_raster_opening_primitive(ObservationSelector(
+            record.document_id, record.revision_id, record.source_sha256, record.snapshot_id, oid))
+        obs = proof.observation
+        if (proof.status is not Status.CORROBORATED or obs is None
+                or obs.page_id != record.page_id or obs.observation_id != oid):
+            return None
+        support.append(obs)
+    flanks = host._raster_source_band_flanks(support, geometry)
+    if not flanks:
+        return None
+    # The jamb edges are the actual aperture limits. Different local face
+    # offsets are retained, not averaged into a fictional uniform wall.
+    left, right = flanks['left'], flanks['right']
+    width = right[4] - left[4]
+    if not math.isfinite(width) or width <= 0:
+        return None
+    if min(left[3], right[3]) <= max(left[2], right[2]):
+        return None
+    partitions = []
+    for peer in peers:
+        if peer == selector:
+            continue
+        other = authority.prove_existence(peer)
+        rival = other.existence_record
+        if other.status is not Status.CORROBORATED or rival is None:
+            return None
+        if rival.record_id == record.record_id or rival.page_id != record.page_id:
+            continue
+        if rival.viewport_id != record.viewport_id:
+            continue
+        # Shared piers are allowed only when the apertures themselves are
+        # independently partitioned by the physical source authority.
+        receipt = authority.partition_receipt(selector, peer)
+        if not receipt.is_physically_distinct or not authority.verify_partition_receipt(receipt, selector, peer):
+            return None
+        partitions.append(receipt.receipt_id)
+    payload = dict(opening_id=record.record_id, source_observation_ids=tuple(sorted(record.source_observation_ids)),
+        origin_pt=tuple(geometry.origin[i]+left[4]*geometry.axis[i] for i in range(2)),
+        axis=geometry.axis, width_pt=width, flanks=tuple(sorted(flanks.items())),
+        partition_receipt_ids=tuple(sorted(set(partitions))))
+    return LocalApertureFrame(stable_contract_id('local_aperture_frame', dict(payload, snapshot=record.snapshot_id), digest_chars=32), **payload)
+
+
+def local_metric_axes(frame, *, mm_per_point, height_mm=None):
+    """Calculate independent axes; no height inference from wall thickness."""
+    if type(frame) is not LocalApertureFrame or type(mm_per_point) not in (int,float) or not math.isfinite(mm_per_point) or mm_per_point <= 0:
+        return None, None, None
+    width = frame.width_pt * mm_per_point / 1000
+    height = height_mm / 1000 if type(height_mm) in (int,float) and math.isfinite(height_mm) and height_mm > 0 else None
+    return width, height, width * height if height is not None else None

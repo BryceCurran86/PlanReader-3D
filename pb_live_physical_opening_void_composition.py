@@ -138,6 +138,10 @@ class LiveCanonicalOpeningObject:
     external_wall_role_record_id: Optional[str] = None
     elevation_frame_width_mm: Optional[float] = None
     elevation_frame_height_mm: Optional[float] = None
+    local_aperture_frame_record_id: Optional[str] = None
+    local_aperture_width_m: Optional[float] = None
+    local_aperture_height_m: Optional[float] = None
+    local_aperture_area_m2: Optional[float] = None
 
     def to_dict(self) -> dict:
         result = {
@@ -207,6 +211,11 @@ class LiveCanonicalOpeningObject:
         if self.elevation_frame_width_mm is not None and self.elevation_frame_height_mm is not None:
             result["elevation_frame_width_mm"] = self.elevation_frame_width_mm
             result["elevation_frame_height_mm"] = self.elevation_frame_height_mm
+        if self.local_aperture_frame_record_id is not None:
+            result.update(local_aperture_frame_record_id=self.local_aperture_frame_record_id,
+                local_aperture_width_m=self.local_aperture_width_m,
+                local_aperture_height_m=self.local_aperture_height_m,
+                local_aperture_area_m2=self.local_aperture_area_m2)
         return result
 
 
@@ -941,6 +950,14 @@ def compose_live_physical_opening_voids(
                 owner_width_mm = owner_review["width_mm"]
                 owner_height_mm = owner_review["height_mm"]
 
+        local_frame = None
+        local_axes = (None, None, None)
+        if existence_record is not None and not host_frame_record_id and area_m2 is None:
+            from pb_local_aperture_frame_authority import prove_local_aperture_frame, local_metric_axes
+            local_frame = prove_local_aperture_frame(physical, opening_selector, tuple(opening_selectors.values()))
+            if local_frame is not None and scale is not None and scale.status is EvidenceResolutionStatus.CORROBORATED and scale_evidence is not None:
+                local_axes = local_metric_axes(local_frame, mm_per_point=scale_evidence.mm_per_point,
+                    height_mm=height_m * 1000 if height_m is not None else None)
         if existence_record is not None:
             evidence_ids = _canonical_provenance_ids(
                 (
@@ -1087,6 +1104,10 @@ def compose_live_physical_opening_voids(
                     tag_observation_id=tag_observation_id,
                     evidence_ids=evidence_ids,
                     geometry_complete=void_record is not None,
+                    local_aperture_frame_record_id=local_frame.record_id if local_frame else None,
+                    local_aperture_width_m=local_axes[0],
+                    local_aperture_height_m=local_axes[1],
+                    local_aperture_area_m2=local_axes[2],
                     schedule_row_dimension_basis=schedule_row_dimension_basis,
                     schedule_row_basis_source=schedule_row_basis_source,
                     schedule_row_description=schedule_row_description,
