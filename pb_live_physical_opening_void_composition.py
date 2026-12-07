@@ -143,6 +143,7 @@ class LiveCanonicalOpeningObject:
     local_aperture_height_m: Optional[float] = None
     local_aperture_area_m2: Optional[float] = None
     local_aperture_scale_record_id: Optional[str] = None
+    local_aperture_width_record_id: Optional[str] = None
 
     def to_dict(self) -> dict:
         result = {
@@ -217,7 +218,8 @@ class LiveCanonicalOpeningObject:
                 local_aperture_width_m=self.local_aperture_width_m,
                 local_aperture_height_m=self.local_aperture_height_m,
                 local_aperture_area_m2=self.local_aperture_area_m2,
-                local_aperture_scale_record_id=self.local_aperture_scale_record_id)
+                local_aperture_scale_record_id=self.local_aperture_scale_record_id,
+                local_aperture_width_record_id=self.local_aperture_width_record_id)
         return result
 
 
@@ -956,10 +958,18 @@ def compose_live_physical_opening_voids(
         local_frame = None
         local_axes = (None, None, None)
         local_scale_id = None
+        local_width_id = None
         if existence_record is not None and not host_frame_record_id and area_m2 is None:
-            from pb_local_aperture_frame_authority import prove_local_aperture_frame, local_metric_axes
+            from pb_local_aperture_frame_authority import prove_local_aperture_frame, local_metric_axes, local_figured_width_mm
             local_frame = prove_local_aperture_frame(physical, opening_selector, tuple(opening_selectors.values()))
-            if local_frame is not None and scale is not None and scale.status is EvidenceResolutionStatus.CORROBORATED and scale_evidence is not None:
+            figured_width = local_figured_width_mm(figured_label, opening_id, opening_kind) if local_frame else None
+            if local_frame is not None and figured_width is not None:
+                local_width_id = figured_label_evidence.evidence_id
+                local_axes = (figured_width / 1000, height_m, figured_width / 1000 * height_m if height_m is not None else None)
+            elif local_frame is not None and schedule_record is not None and schedule_row_dimension_basis == "frame" and type(schedule_declared_width_mm) in (int,float) and math.isfinite(schedule_declared_width_mm) and schedule_declared_width_mm > 0:
+                local_width_id = schedule_record.record_id
+                local_axes = (schedule_declared_width_mm / 1000, height_m, schedule_declared_width_mm / 1000 * height_m if height_m is not None else None)
+            elif local_frame is not None and scale is not None and scale.status is EvidenceResolutionStatus.CORROBORATED and scale_evidence is not None:
                 local_axes = local_metric_axes(local_frame, mm_per_point=scale_evidence.mm_per_point,
                     height_mm=height_m * 1000 if height_m is not None else None)
                 local_scale_id = scale_evidence.record_id
@@ -1128,6 +1138,7 @@ def compose_live_physical_opening_voids(
                     local_aperture_height_m=local_axes[1],
                     local_aperture_area_m2=local_axes[2],
                     local_aperture_scale_record_id=local_scale_id,
+                    local_aperture_width_record_id=local_width_id or local_scale_id,
                     schedule_row_dimension_basis=schedule_row_dimension_basis,
                     schedule_row_basis_source=schedule_row_basis_source,
                     schedule_row_description=schedule_row_description,

@@ -88,3 +88,19 @@ def local_metric_axes(frame, *, mm_per_point, height_mm=None):
     width = frame.width_pt * mm_per_point / 1000
     height = height_mm / 1000 if type(height_mm) in (int,float) and math.isfinite(height_mm) and height_mm > 0 else None
     return width, height, width * height if height is not None else None
+
+
+def local_figured_width_mm(label, opening_id, opening_kind):
+    """Use an already source-owned printed width, without requiring scale."""
+    from pb_opening_label_dimension_authority import OpeningLabelDimensionResult
+    if type(label) is not OpeningLabelDimensionResult or label.status is not Status.CORROBORATED:
+        return None
+    e = label.evidence
+    if e is None or e.opening_record_id != opening_id or not e.source_text_observation_ids:
+        return None
+    value = e.width_mm
+    if value is None and opening_kind == 'door' and e.semantic_kind in (None, 'door') and len(e.dimension_values_mm) == 1:
+        value = e.dimension_values_mm[0]
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        return None
+    return float(value)
