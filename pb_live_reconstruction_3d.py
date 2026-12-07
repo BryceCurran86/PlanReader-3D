@@ -142,10 +142,13 @@ def render_live_reconstruction(st, *, doc_path, digest, page_index, key, correct
                     from pb_live_corrected_geometry import apply_corrected_topology
                     geometry=apply_corrected_topology(geometry,*correction)
                     for note in geometry.trace_summary.get('correction_notes',()): st.caption(note)
-                st.session_state[cache_key]=(token,reconstruction_figure(geometry,roof_axis=axis))
+                st.session_state[cache_key]=(token,reconstruction_figure(geometry,roof_axis=axis),geometry)
             except (ValueError,OSError,RuntimeError,TypeError) as exc:
                 st.session_state.pop(cache_key,None)
                 st.warning(f'3D reconstruction unavailable: {exc}')
         cached=st.session_state.get(cache_key)
         if cached and cached[0]==token:
             st.plotly_chart(cached[1],use_container_width=True,key=key+'_scene')
+            if len(cached)==3:
+                from pb_live_design_quantities import render_design_cost
+                render_design_cost(st,cached[2],key+'_design_cost')
