@@ -26,81 +26,80 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
     if source is None:
         return None,(),(("source","original section source unavailable"),)
     from pb_section_material_session import SectionMaterialSession
-    material_session=SectionMaterialSession()
-    runs=[]
-    output=[]
-    occupied=[]
-    occurrences=set()
-    diagnostics=[]
-    allowed=set(families)
-    if not allowed <= {"floor_finish_area", "ceiling_lining"}:
-        raise ValueError("unsupported section customer family")
-    candidates=(
-        *((f.canonical_floor_id,seal_live_floor_sections,"floor_id",f) for f in claim.canonical_floors
-          if "floor_finish_area" in allowed),
-        *((c.canonical_ceiling_id,seal_live_ceiling_sections,"ceiling_id",c) for c in claim.canonical_ceilings
-          if "ceiling_lining" in allowed),
-    )
-    for entity_id,export,key,parent in candidates:
-        selected_source=source
-        # A support-page decode may have a different original snapshot. Use
-        # only a producer that independently owns the canonical parent's
-        # original snapshot; never repair the parent with a foreign snapshot.
-        if not explicit_source and hasattr(parent,"snapshot_id"):
-            matching=[]
-            for candidate in (source,getattr(claim,"section_geometry_source_runtime",None)):
-                if candidate is None or any(candidate is prior for prior in matching):
+    with SectionMaterialSession() as material_session:
+        runs=[]
+        output=[]
+        occupied=[]
+        occurrences=set()
+        diagnostics=[]
+        allowed=set(families)
+        if not allowed <= {"floor_finish_area", "ceiling_lining"}:
+            raise ValueError("unsupported section customer family")
+        candidates=(
+            *((f.canonical_floor_id,seal_live_floor_sections,"floor_id",f) for f in claim.canonical_floors
+              if "floor_finish_area" in allowed),
+            *((c.canonical_ceiling_id,seal_live_ceiling_sections,"ceiling_id",c) for c in claim.canonical_ceilings
+              if "ceiling_lining" in allowed),
+        )
+        for entity_id,export,key,parent in candidates:
+            selected_source=source
+            # A support-page decode may have a different original snapshot. Use
+            # only a producer that independently owns the canonical parent's
+            # original snapshot; never repair the parent with a foreign snapshot.
+            if not explicit_source and hasattr(parent,"snapshot_id"):
+                matching=[]
+                for candidate in (source,getattr(claim,"section_geometry_source_runtime",None)):
+                    if candidate is None or any(candidate is prior for prior in matching):
+                        continue
+                    published=candidate.published_snapshot_for_revision(parent.revision_id)
+                    if (published is not None
+                            and published.snapshot.snapshot_id==parent.snapshot_id
+                            and published.revision.source_sha256==parent.source_sha256
+                            and published.revision.document_id==parent.document_id):
+                        matching.append(candidate)
+                if len(matching)!=1:
+                    diagnostics.append((entity_id,"original parent snapshot unavailable or ambiguous"))
                     continue
-                published=candidate.published_snapshot_for_revision(parent.revision_id)
-                if (published is not None
-                        and published.snapshot.snapshot_id==parent.snapshot_id
-                        and published.revision.source_sha256==parent.source_sha256
-                        and published.revision.document_id==parent.document_id):
-                    matching.append(candidate)
-            if len(matching)!=1:
-                diagnostics.append((entity_id,"original parent snapshot unavailable or ambiguous"))
+                selected_source=matching[0]
+            try:
+                quantities,traces,sealed,_=export(source=selected_source,claim=claim,
+                    workspace_id=workspace_id,project_id=project_id,material_session=material_session,**{key:entity_id})
+            except (SourceClosedRunConflictError, ValueError) as exc:
+                diagnostics.append((entity_id,str(exc)))
                 continue
-            selected_source=matching[0]
-        try:
-            quantities,traces,sealed,_=export(source=selected_source,claim=claim,
-                workspace_id=workspace_id,project_id=project_id,material_session=material_session,**{key:entity_id})
-        except (SourceClosedRunConflictError, ValueError) as exc:
-            diagnostics.append((entity_id,str(exc)))
-            continue
-        if not quantities:
-            continue
-        pending=[]
-        marks=set()
-        projected=[]
-        authorities={}
-        for q in quantities:
-            meta=dict(q.metadata)
-            scope=(q.family,meta["source_sha256"],meta["revision_id"],meta["page_id"],meta["viewport_id"])
-            shape=Polygon(meta["section_polygon_pdf_pts"])
-            mark=(q.family,meta["finish_occurrence_record_id"])
-            if mark in occurrences or mark in marks or any(
-                    scope==s and shape.intersection(p).area>0 for s,p in (*occupied,*pending)):
-                raise SourceClosedRunConflictError("competing section material ownership")
-            marks.add(mark)
-            pending.append((scope,shape))
-            is_floor=q.family=="floor_finish_area"
-            meta.update(section="Internal",
-                element=("Floor finish area" if is_floor else "Ceiling lining area")+f' ({meta["finish_code"]})',
-                location=meta["section_id"],substrate="Floor" if is_floor else "Ceiling",
-                finish_system=meta["semantic_finish"],inclusion_status="INCLUSION",
-                row_role="floor_area" if is_floor else "ceiling_area",
-                commercial_projection_allowed=True)
-            customer=replace(q,metadata=meta)
-            authorities[q.quantity_id]=_measurement_authority(customer)
-            projected.append(customer)
-        rows=tuple(quantities_to_takeoff_output_rows(projected,
-            traces_by_quantity_id=traces,authorities_by_quantity_id=authorities))
-        verify_sealed_customer_output(sealed,rows)
-        occupied.extend(pending)
-        occurrences.update(marks)
-        output.extend(rows)
-        runs.append(sealed)
-    material_session.clear()
+            if not quantities:
+                continue
+            pending=[]
+            marks=set()
+            projected=[]
+            authorities={}
+            for q in quantities:
+                meta=dict(q.metadata)
+                scope=(q.family,meta["source_sha256"],meta["revision_id"],meta["page_id"],meta["viewport_id"])
+                shape=Polygon(meta["section_polygon_pdf_pts"])
+                mark=(q.family,meta["finish_occurrence_record_id"])
+                if mark in occurrences or mark in marks or any(
+                        scope==s and shape.intersection(p).area>0 for s,p in (*occupied,*pending)):
+                    raise SourceClosedRunConflictError("competing section material ownership")
+                marks.add(mark)
+                pending.append((scope,shape))
+                is_floor=q.family=="floor_finish_area"
+                meta.update(section="Internal",
+                    element=("Floor finish area" if is_floor else "Ceiling lining area")+f' ({meta["finish_code"]})',
+                    location=meta["section_id"],substrate="Floor" if is_floor else "Ceiling",
+                    finish_system=meta["semantic_finish"],inclusion_status="INCLUSION",
+                    row_role="floor_area" if is_floor else "ceiling_area",
+                    commercial_projection_allowed=True)
+                customer=replace(q,metadata=meta)
+                authorities[q.quantity_id]=_measurement_authority(customer)
+                projected.append(customer)
+            rows=tuple(quantities_to_takeoff_output_rows(projected,
+                traces_by_quantity_id=traces,authorities_by_quantity_id=authorities))
+            verify_sealed_customer_output(sealed,rows)
+            occupied.extend(pending)
+            occurrences.update(marks)
+            output.extend(rows)
+            runs.append(sealed)
     if not runs:
         return None,(),tuple(diagnostics)
     combined=combine_source_closed_runs(tuple(runs),project_id=project_id)
