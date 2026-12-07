@@ -1,4 +1,4 @@
-"""Default-off floor-grid cell veto (MAX 29 Nov 00:09). Synthetic only."""
+"""Production floor-grid cell veto and legacy diagnostic parity. Synthetic only."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -80,11 +80,11 @@ def test_every_room_withheld_abstains():
     assert result.rooms == () and result.status is EvidenceResolutionStatus.ABSTAINED and len(withheld) == 1
 
 
-def test_live_claim_is_unchanged_unless_asked(tmp_path):
+def test_live_claim_defaults_to_existing_grid_veto_with_legacy_opt_out(tmp_path):
     path = tmp_path / "tiled.pdf"
     path.write_bytes(_plan())
-    plain = collect_live_physical_net_wall_claim(path, pages=(0,))
-    on = collect_live_physical_net_wall_claim(path, pages=(0,), floor_grid_cell_veto_shadow=True)
+    plain = collect_live_physical_net_wall_claim(path, pages=(0,), floor_grid_cell_veto_shadow=False)
+    on = collect_live_physical_net_wall_claim(path, pages=(0,))
     assert "floor_grid_cell_veto" not in plain.surface_pipeline_diagnostics
     withheld = {r["canonical_room_id"] for r in on.surface_pipeline_diagnostics["floor_grid_cell_veto"]}
     before = {room.canonical_room_id: room for room in plain.canonical_rooms}
@@ -110,7 +110,7 @@ def test_withheld_cells_get_no_room_area_entry_and_other_rows_stay(tmp_path):
     path.write_bytes(document.tobytes())
     document.close()
     claims = [collect_live_physical_net_wall_claim(path, pages=(0,), room_area_support_pages=(1,),
-                                                   **({"floor_grid_cell_veto_shadow": True} if on else {}))
+                                                   floor_grid_cell_veto_shadow=on)
               for on in (False, True)]
     off, on = claims
     withheld = on.surface_pipeline_diagnostics["floor_grid_cell_veto"]

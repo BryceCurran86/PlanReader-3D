@@ -1,4 +1,4 @@
-"""Default-off experiment (MAX 29 Nov 00:09): withhold canonical rooms whose outline is a floor-grid cell.
+"""Source-evidenced floor-grid cell veto (historical MAX 29 Nov 00:09).
 
 A room is a cell when at least 90% of its outline lies on lattice lines of ``pb_floor_grid_linework_shadow`` alone;
 any stretch dark ink also draws never counts, so walls drawn over a grid keep their rooms. Withheld rooms are listed

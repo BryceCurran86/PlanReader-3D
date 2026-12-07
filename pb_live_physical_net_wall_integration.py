@@ -1821,9 +1821,12 @@ def collect_live_physical_net_wall_claim(
     layered_door_jamb_returns: bool = False,
     viewport_wall_identity_links: bool = True,
     cross_sheet_registered_only: bool = False,
-    floor_grid_cell_veto_shadow: bool = False,
+    floor_grid_cell_veto_shadow: bool = True,
 ) -> LivePhysicalNetWallClaim:
     """Collect the original claim, optionally appending source-reproved areas.
+
+    The existing source-evidenced floor-grid cell veto is enabled by default.
+    Explicit False retains the historical diagnostic room inventory.
 
     Recovery is explicit and single-topology-page only. Existing measured
     objects and their quantity/customer receipts are never reissued.
