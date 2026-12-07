@@ -278,21 +278,6 @@ def compile_native_dimension_cap_components(
                     covered.update(t[0] for pair in cap_pairs for t in pair)
                     component = (tuple(sorted(line_ids)), str(word['id']), frozenset(covered))
                     if include_spans:
-                        # A dimension label belongs to its nearest parallel dimension axis,
-                        # not a more distant parallel chain with coincident text centre.
-                        nearer = False
-                        for other in segments.values():
-                            oa, ob = other[:2], other[2:]
-                            od = _unit(_sub(ob, oa))
-                            if od is None or abs(_cross(axis, od)) > 1e-4:
-                                continue
-                            op = _dot(_sub(center, oa), od)
-                            distance = abs(_cross(_sub(center, oa), od))
-                            if 0 <= op <= math.hypot(*_sub(ob, oa)) and tolerance < distance < across - tolerance:
-                                nearer = True
-                                break
-                        if nearer:
-                            continue
                         # A figured chain owns only the adjacent tick interval containing its text.
                         if any(u0 + tolerance < t[0] < u1 - tolerance for t in terminators):
                             continue

@@ -239,6 +239,25 @@ def extract_dimension_witnesses_from_native_components(
     """
     word_by_id = {str(w["id"]): w for w in words if "id" in w}
     components = compile_native_dimension_cap_components(segments=segments, words=words, include_spans=True)
+    # Compare only independently cap-proven alternative axes. Raw parallel
+    # ink (including text strokes) is not a competing dimension chain.
+    def axis_distance(component):
+        lines, word_id, _, span = component
+        w = word_by_id[word_id]
+        x0,y0,x1,y1 = w['bbox']
+        cx,cy=(x0+x1)/2,(y0+y1)/2
+        distances=[]
+        for sid in lines:
+            a,b,c,d=segments[sid]
+            length=math.hypot(c-a,d-b)
+            if length>1e-6:
+                distances.append(abs((cx-a)*(d-b)-(cy-b)*(c-a))/length)
+        return min(distances, default=math.inf)
+    best = {}
+    for component in components:
+        wid=component[1]; distance=axis_distance(component)
+        best[wid]=min(best.get(wid,math.inf),distance)
+    components=tuple(c for c in components if axis_distance(c)<=best[c[1]]+0.25)
     witnesses: list[FiguredDimensionScaleWitness] = []
     for idx, (line_ids, word_id, _covered, tick_span) in enumerate(components):
         word = word_by_id.get(str(word_id))
