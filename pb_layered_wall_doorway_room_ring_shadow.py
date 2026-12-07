@@ -2859,6 +2859,7 @@ def build_layered_wall_doorway_room_rings(
     wall_mounted_symbol_exclusion: bool = False,
     aperture_complete_closures: bool = False,
     source_opening_words: Sequence[SourceOpeningWord] = (),
+    complete_gap_inventory: bool = False,
 ) -> LayeredRoomRingResult:
     """Rings enclosed by wall ink plus source-attested doorway closures. Never mutates ``drawings``.
 
@@ -3280,7 +3281,8 @@ def build_layered_wall_doorway_room_rings(
     rings.sort(key=lambda r: r.record_id)
     closures.sort(key=lambda c: c.closure_id)
     candidate = any(r.status is EvidenceResolutionStatus.CANDIDATE for r in rings)
-    gap_witnesses, gap_witness_count = _source_unresolved_gap_witnesses(unresolved)
+    gap_witnesses, gap_witness_count = _source_unresolved_gap_witnesses(
+        unresolved, limit=20000 if complete_gap_inventory else 64)
     tier_lt_100 = sum(1 for r in rings if r.area_pt2 < 100.0)
     tier_mid = sum(1 for r in rings if 100.0 <= r.area_pt2 < 1000.0)
     tier_ge_1000 = sum(1 for r in rings if r.area_pt2 >= 1000.0)

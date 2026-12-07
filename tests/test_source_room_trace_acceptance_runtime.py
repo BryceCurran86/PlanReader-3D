@@ -353,3 +353,11 @@ def test_directed_opening_boundary_keeps_group_and_excludes_other_room():
     assert not result["invented_wall"] and not result["commercial_publishable"]
     assert run((dict(gap,source_path_side_partition_proven=False),)) is None
     assert run((dict(gap,gap_interval_pdf_pts=(35,65)),)) is None
+
+
+def test_directed_recovery_rejects_truncated_gap_inventory():
+    from types import SimpleNamespace as N
+    from pb_source_room_trace_acceptance_runtime import recover_directed_opening_boundary
+    words=((10,10,20,15,"PREP",0,0,0),(80,40,90,45,"SALES",1,0,0))
+    r=N(rings=(),unresolved_gap_witnesses=(),unresolved_gap_witness_count=65)
+    assert recover_directed_opening_boundary(r,words,required_labels=("PREP",),excluded_labels=("SALES",)) is None

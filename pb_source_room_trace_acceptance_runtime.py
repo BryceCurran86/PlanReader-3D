@@ -826,6 +826,8 @@ def recover_directed_opening_boundary(ring_result, words, *, required_labels, ex
     glyphs = {label:box(*bounds) for label,bounds in glyphs.items() if bounds is not None}
     if not any(label in glyphs for label in excluded):
         return None
+    if getattr(ring_result,"unresolved_gap_witness_count",len(ring_result.unresolved_gap_witnesses)) > len(ring_result.unresolved_gap_witnesses):
+        return None  # a sampled inventory cannot establish uniqueness
     candidates = []
     for ring in ring_result.rings:
         parent = Polygon(ring.polygon_pdf_pts, holes=getattr(ring,'interior_hole_rings_pdf_pts',()))
@@ -910,7 +912,7 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             initial = audit_open_plan_room_rings(drawings, source_sha256=source_sha256,
                 page_index=int(page_id)-1, native_words=words, open_section_labels=labels,
                 ring_result=ring_result)
-            if not any(any(row["label"] == label for row in owner["sections"])
+            if (required_labels and excluded_labels) or not any(any(row["label"] == label for row in owner["sections"])
                        for owner in (*initial.connected_physical_rooms, *initial.source_section_ownership)):
                 ring_result = build_layered_wall_doorway_room_rings(
                     drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
@@ -918,6 +920,7 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                     jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True,
                     sliding_leaf_frame_closure=True, aperture_complete_closures=True,
                     wall_end_stroke_closures=True,
+                    complete_gap_inventory=bool(required_labels and excluded_labels),
                     source_opening_words=opening_words)
         audit = audit_open_plan_room_rings(
             drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
