@@ -1309,7 +1309,8 @@ def _try_physical_net_wall_rows(
         )
         # Keep existing finish rows authoritative. Section recovery is a
         # separate source-verified append-only path, never a fallback estimate.
-        if getattr(claim, "section_source_runtime", None) is not None:
+        if (getattr(claim, "section_source_runtime", None) is not None
+                or getattr(claim, "section_geometry_source_runtime", None) is not None):
             try:
                 from pb_live_section_customer_output import project_live_section_customer_output
                 _, section_rows, section_diagnostics = project_live_section_customer_output(
@@ -1491,7 +1492,8 @@ def _try_physical_net_wall_rows(
         # Legacy ceiling ownership is not yet mapped to every RCP section.
         # Recover sections only when no whole-ceiling output is available;
         # never replace a verified legacy or current ceiling quantity.
-        if not projected and getattr(claim, "section_source_runtime", None) is not None:
+        if not projected and (getattr(claim, "section_source_runtime", None) is not None
+                or getattr(claim, "section_geometry_source_runtime", None) is not None):
             try:
                 from pb_live_section_customer_output import project_live_section_customer_output
                 _, section_rows, section_diagnostics = project_live_section_customer_output(
