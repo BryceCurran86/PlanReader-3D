@@ -525,11 +525,21 @@ def _cached_native_read_matches(
         )
     except Exception:
         return False
-    return (
-        cached.get("version") == VERSION
-        and cached.get("native_signature")
-        == _native_read_signature(path, page, app)
-    )
+    if (cached.get("version") != VERSION
+            or cached.get("native_signature") != _native_read_signature(path, page, app)):
+        return False
+    # The older registration repair runs outside the native read wrapper and
+    # may replace enhanced metadata without changing the source signature.
+    # Manual registrations are intentionally owned by the estimator.
+    page_id = int(page["id"])
+    if str(app.workspace_setting(workspace_id, registration._manual_key(page_id), "")) == "1":
+        return True
+    try:
+        meta = json.loads(str(app.workspace_setting(
+            workspace_id, registration._meta_key(page_id), "{}") or "{}"))
+    except (ValueError, TypeError):
+        return False
+    return isinstance(meta, dict) and meta.get("version") == VERSION
 
 
 def _visual_read_allowed(app: Any, page: Dict[str, Any], native: Dict[str, Any]) -> bool:
