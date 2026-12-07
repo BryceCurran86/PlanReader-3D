@@ -251,7 +251,8 @@ def _project_role_diagnostics(status: dict) -> dict:
     peaks = {"peak_working_set_kb": None, "peak_private_kb": None}
     min_free = None
     critical_memory = []
-    from tools.gpt3_owner_all_source_role_handoff import _safe_memory_diagnostics
+    stage_telemetry = []
+    from tools.gpt3_owner_all_source_role_handoff import _safe_memory_diagnostics, _safe_stage_telemetry
     for index, row in enumerate(rows, 1):
         if type(row) is not dict:
             continue
@@ -261,6 +262,10 @@ def _project_role_diagnostics(status: dict) -> dict:
                             "resumed": row.get("resumed") is True})
         usage = row.get("resource_usage")
         if type(usage) is dict:
+            stages = _safe_stage_telemetry(usage.get("stage_telemetry"))
+            if stages:
+                stage_telemetry.append({"role_index": index, "resumed": row.get("resumed") is True,
+                    "memory_semantics": "process_snapshot_at_stage_end_not_peak", "stages": stages})
             diag = _safe_memory_diagnostics(usage.get("memory_diagnostics"))
             if diag is not None:
                 critical_memory.append({
@@ -291,6 +296,7 @@ def _project_role_diagnostics(status: dict) -> dict:
     return {
         "reported_role_count": len(rows),
         "role_timings": timings,
+        **({"role_stage_telemetry": stage_telemetry} if stage_telemetry else {}),
         **({"role_memory_diagnostics": critical_memory} if critical_memory else {}),
         "first_failed_role": first_failure,
         "role_process_resource_usage": {

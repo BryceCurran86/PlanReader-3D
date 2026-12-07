@@ -31,6 +31,8 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
     output=[]
     occupied=[]
     occurrences=set()
+    quantity_ids=set()
+    surface_ids=set()
     diagnostics=[]
     allowed=set(families)
     if not allowed <= {"floor_finish_area", "ceiling_lining"}:
@@ -71,10 +73,25 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
             continue
         pending=[]
         marks=set()
+        batch_ids=set()
+        batch_surfaces=set()
         projected=[]
         authorities={}
         for q in quantities:
             meta=dict(q.metadata)
+            expected_family = "floor_finish_area" if key == "floor_id" else "ceiling_lining"
+            surface_id = meta.get("section_surface_id")
+            if (q.family != expected_family or q.family not in allowed
+                    or type(q.quantity_id) is not str or not q.quantity_id.strip()
+                    or q.quantity_id != q.quantity_id.strip()
+                    or q.quantity_id in quantity_ids or q.quantity_id in batch_ids
+                    or type(surface_id) is not str or not surface_id.strip()
+                    or surface_id != surface_id.strip()
+                    or tuple(q.input_entity_ids) != (surface_id,)
+                    or surface_id in surface_ids or surface_id in batch_surfaces):
+                raise SourceClosedRunConflictError("competing section quantity or surface identity")
+            batch_ids.add(q.quantity_id)
+            batch_surfaces.add(surface_id)
             scope=(q.family,meta["source_sha256"],meta["revision_id"],meta["page_id"],meta["viewport_id"])
             shape=Polygon(meta["section_polygon_pdf_pts"])
             mark=(q.family,meta["finish_occurrence_record_id"])
@@ -98,6 +115,8 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
         verify_sealed_customer_output(sealed,rows)
         occupied.extend(pending)
         occurrences.update(marks)
+        quantity_ids.update(batch_ids)
+        surface_ids.update(batch_surfaces)
         output.extend(rows)
         runs.append(sealed)
     material_session.clear()

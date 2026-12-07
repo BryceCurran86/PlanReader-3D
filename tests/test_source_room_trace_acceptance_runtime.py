@@ -200,6 +200,7 @@ def test_bounded_parent_recovery_preserves_source_indices_and_rejects_competing_
     calls=[]
     def build(scope,**kw):
         assert scope[0]=={} and scope[1] is drawings[1]
+        assert kw["wall_end_stroke_closures"]
         calls.append(1)
         ring=N(status=S.CANDIDATE,hole_count=0,record_id="r",
             polygon_pdf_pts=((0,0),(100,0),(100,100),(0,100)),
@@ -279,3 +280,135 @@ def test_explicit_finish_zone_rejects_duplicate_labels_and_equipment_layers():
         assert not authenticate_marked_section_boundaries([dict(path,layer="Floor Finish Boundary "+kind)],owner,parent,family="floor")
     outside = dict(row,label_bounds_pdf_pts=(0,10,20,20))
     assert not authenticate_marked_section_boundaries([path],dict(owner,sections=(outside,)),parent,family="floor")
+
+
+import pytest
+
+
+@pytest.mark.parametrize("family", ("floor", "ceiling"))
+def test_native_pdf_closepath_is_source_owned_not_invented(family):
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import (
+        authenticate_marked_section_boundaries, recover_unlayered_section_boundaries)
+    parent=((0,0),(100,0),(100,100),(0,100))
+    owner={"physical_room_id":"p", "sections":({"section_id":"a", "label_bounds_pdf_pts":(10,10,20,20)},)}
+    pts=[fitz.Point(*p) for p in ((0,0),(50,0),(50,100),(0,100))]
+    path=dict(type="s", stroke_opacity=1., width=.5, color=(0,0,0), closePath=True,
+              items=[("l",a,b) for a,b in zip(pts,pts[1:])])
+    named=dict(path,layer=family+" finish boundary")
+    assert len(authenticate_marked_section_boundaries([named],owner,parent,family=family))==1
+    assert not authenticate_marked_section_boundaries([dict(named,closePath=False)],owner,parent,family=family)
+    def recover(p):
+        return recover_unlayered_section_boundaries([p],owner,parent,family=family,
+            native_words=((25,30,35,40,"F1",2,0,0),),finish_code="F1")
+    assert len(recover(path))==1
+    assert not recover(dict(path,closePath=False))
+    assert not recover(dict(path,items=path["items"][::2]))
+
+
+def test_material_owned_region_does_not_require_room_label_inside():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import recover_material_owned_section_candidates
+    parent=((0,0),(100,0),(100,100),(0,100))
+    owner={"physical_room_id":"shared", "sections":({"section_id":"room", "label_bounds_pdf_pts":(5,5,15,15)},)}
+    path={"type":"s", "stroke_opacity":1., "width":.5, "color":(0,0,0),
+          "items":[("re",fitz.Rect(50,0,100,100),1)]}
+    words=((65,30,75,40,"F1",2,0,0),)
+    for family in ("floor","ceiling"):
+        def run(ink, marks):
+            return recover_material_owned_section_candidates(ink,owner,parent,
+                family=family,native_words=marks,finish_code="F1")
+        result=run([path],words)
+        assert len(result)==1
+        assert result[0].source_section_id!="room"
+        assert not run([path],words+((80,60,90,70,"F1",3,0,0),))
+        assert not run([path],((5,30,15,40,"F1",2,0,0),))
+        assert not run([dict(path,layer="Equipment")],words)
+
+
+def test_review_retries_dark_wall_tracer_when_unrelated_ring_exists(monkeypatch):
+    from types import SimpleNamespace as N
+    from pb_migration_contracts import EvidenceResolutionStatus as S
+    import pb_source_room_trace_acceptance_runtime as runtime
+    import pb_layered_wall_doorway_room_ring_shadow as tracer
+    words=((10,10,20,15,"PREP",0,0,0),(70,60,80,65,"STORE",1,0,0))
+    page=N(get_text=lambda mode:words,get_drawings=lambda:())
+    def ring(name, coords):
+        return N(status=S.CANDIDATE,hole_count=0,record_id=name,polygon_pdf_pts=coords,
+                 edge_owner_ids=(("wall",),)*4,bounding_closure_ids=())
+    unrelated=ring("other",((200,200),(300,200),(300,300),(200,300)))
+    parent=ring("shared",((0,0),(100,0),(100,100),(0,100)))
+    note=N(bbox_pdf_pts=(40,40,50,50))
+    monkeypatch.setattr(runtime,"selected_view_opening_words",lambda *a,**k:(note,))
+    calls=[]
+    def build(drawings,**kwargs):
+        calls.append(kwargs)
+        return N(status=S.CANDIDATE,rings=(parent if kwargs.get("dark_painted_wall_source") else unrelated,),closures=())
+    monkeypatch.setattr(tracer,"build_layered_wall_doorway_room_rings",build)
+    review=runtime.review_original_section_quantity([page],source_sha256="a"*64,page_id="1",room_label="PREP",family="floor")
+    assert review["quantity_scope"]=="shared_physical_room"
+    assert review["section_labels"]==("PREP","STORE")
+    assert len(calls)==2 and calls[1]["aperture_complete_closures"]
+    assert calls[1]["wall_end_stroke_closures"]
+    assert calls[1]["source_opening_words"]==(note,)
+    assert not review["commercial_publishable"]
+
+
+def test_directed_opening_boundary_keeps_group_and_excludes_other_room():
+    from types import SimpleNamespace as N
+    from shapely.geometry import box, Polygon
+    from pb_source_room_trace_acceptance_runtime import recover_directed_opening_boundary
+    parent=box(0,0,100,100).difference(box(49,0,51,30).union(box(49,70,51,100)))
+    ring=N(record_id="r",polygon_pdf_pts=tuple(parent.exterior.coords)[:-1],interior_hole_rings_pdf_pts=())
+    words=((10,10,20,15,"PREP",0,0,0),(10,40,20,45,"WASH",1,0,0),(10,80,20,85,"STORE",2,0,0),(80,40,90,45,"SALES",3,0,0))
+    gap=dict(horizontal=False,band_pdf_pts=(49,51),gap_interval_pdf_pts=(30,70),source_path_side_partition_proven=True,left_wall_native_path_indices=(1,),right_wall_native_path_indices=(2,))
+    def run(gaps):
+        return recover_directed_opening_boundary(N(rings=(ring,),unresolved_gap_witnesses=gaps),words,required_labels=("PREP","WASH","STORE"),excluded_labels=("SALES",))
+    result=run((gap,))
+    assert result and Polygon(result["parent_polygon_pdf_pts"]).area==4900
+    assert not result["invented_wall"] and not result["commercial_publishable"]
+    assert run((dict(gap,source_path_side_partition_proven=False),)) is None
+    assert run((dict(gap,gap_interval_pdf_pts=(35,65)),)) is None
+
+
+def test_directed_recovery_rejects_truncated_gap_inventory():
+    from types import SimpleNamespace as N
+    from pb_source_room_trace_acceptance_runtime import recover_directed_opening_boundary
+    words=((10,10,20,15,"PREP",0,0,0),(80,40,90,45,"SALES",1,0,0))
+    r=N(rings=(),unresolved_gap_witnesses=(),unresolved_gap_witness_count=65)
+    assert recover_directed_opening_boundary(r,words,required_labels=("PREP",),excluded_labels=("SALES",)) is None
+
+
+def test_directed_wall_end_to_perpendicular_host():
+    from types import SimpleNamespace as N
+    from shapely.geometry import box,Polygon
+    from pb_source_room_trace_acceptance_runtime import recover_directed_opening_boundary
+    parent=box(0,0,100,100).difference(box(49,0,51,70))
+    coords=tuple(parent.exterior.coords)[:-1]
+    ring=N(record_id="r",polygon_pdf_pts=coords,interior_hole_rings_pdf_pts=(),edge_owner_ids=tuple((f"layered_wall_strip:{i}",) for i in range(len(coords))))
+    words=((10,10,20,15,"PREP",0,0,0),(10,40,20,45,"WASH",1,0,0),(10,80,20,85,"STORE",2,0,0),(80,40,90,45,"SALES",3,0,0))
+    r=N(rings=(ring,),unresolved_gap_witnesses=())
+    result=recover_directed_opening_boundary(r,words,required_labels=("PREP","WASH","STORE"),excluded_labels=("SALES",))
+    assert result and result["measurement_threshold"]["kind"]=="native_wall_end_to_opposing_face"
+    assert Polygon(result["parent_polygon_pdf_pts"]).area==4930
+    ring.edge_owner_ids=tuple(() for _ in coords)
+    assert recover_directed_opening_boundary(r,words,required_labels=("PREP","WASH","STORE"),excluded_labels=("SALES",)) is None
+
+
+def test_registered_directed_perimeter_requires_target_geometry_and_finish(monkeypatch):
+    import pb_source_cross_view_floor_correspondence_shadow as reg
+    from pb_source_room_trace_acceptance_runtime import register_directed_perimeter_to_finish
+    from types import SimpleNamespace as N
+    import fitz
+    plan={"status":"CANDIDATE","parent_polygon_pdf_pts":((0,0),(50,0),(50,80),(0,80)),"measurement_threshold":{"kind":"native_wall_end_to_opposing_face","endpoints_pdf_pts":((50,50),(50,80))}}
+    # Complete opposing face on the independent sheet, with distinctive labels.
+    drawings=[{"color":(0,0,0),"items":[("re",fitz.Rect(100,200,150,280),1)]}]
+    words=((105,205,115,210,"PREP",0,0,0),(105,240,115,245,"WASH",1,0,0),(120,240,125,245,"FT3",2,0,0),(170,240,180,245,"SALES",3,0,0))
+    monkeypatch.setattr(reg,"rank_registrations",lambda *a,**kw:[{"orientation":"identity","scale":1,"dx":100,"dy":200,"min_support_pt":1000}])
+    monkeypatch.setattr(reg,"null_support",lambda *a,**kw:{"max":1})
+    def run(ds,ws):return register_directed_perimeter_to_finish(plan,ds,ws,required_labels=("PREP","WASH"),excluded_labels=("SALES",),finish_code="FT3")
+    result=run(drawings,words)
+    assert result and result["registration_translation_pdf_pts"]==(100,200)
+    assert not result["measurement_authorized"]
+    assert run(drawings,tuple(w for w in words if w[4]!="FT3")) is None
+    assert run([],words) is None

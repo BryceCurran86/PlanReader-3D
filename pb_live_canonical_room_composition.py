@@ -319,7 +319,12 @@ def _viewport_to_page_wall_candidate_ids(page_scope, viewport_scope) -> dict[str
         result = tuple(reduced)
         return min(result, tuple(reversed(result)))
 
-    def unique_by_signature(records) -> dict:
+    def unique_by_signature(scope) -> dict:
+        from pb_physical_wall_candidate_authority import PhysicalWallCandidateScopeResult
+        from pb_w4_room_face_owner_map import w4_scope_owner_map
+        records = scope.records
+        owner_map = (w4_scope_owner_map(scope)
+                     if type(scope) is PhysicalWallCandidateScopeResult else None)
         by_signature: dict = {}
         candidate_counts = Counter(record.wall_candidate_id for record in records)
         for record in records:
@@ -348,6 +353,11 @@ def _viewport_to_page_wall_candidate_ids(page_scope, viewport_scope) -> dict[str
                 candidate_counts[record.wall_candidate_id] == 1
                 and identity.usable
                 and identity.wall_candidate_id == record.wall_candidate_id
+                and (not getattr(scope, "decision_scope_id", None)
+                     or identity.viewport_id == scope.decision_scope_id)
+                and (owner_map is None or all(
+                    owner_map.wall_owner_of.get(primitive) == (record.wall_candidate_id,)
+                    for primitive in primitives))
                 and type(record.wall_candidate_id) is str
                 and bool(record.wall_candidate_id.strip())
                 and record.wall_candidate_id.strip() == record.wall_candidate_id
@@ -360,10 +370,10 @@ def _viewport_to_page_wall_candidate_ids(page_scope, viewport_scope) -> dict[str
         return {signature: ids[0] for signature, ids in by_signature.items()
                 if len(ids) == 1 and ids[0] is not None}
 
-    page = unique_by_signature(page_scope.records)
+    page = unique_by_signature(page_scope)
     return {
         viewport_id: page[signature]
-        for signature, viewport_id in unique_by_signature(viewport_scope.records).items()
+        for signature, viewport_id in unique_by_signature(viewport_scope).items()
         if signature in page
     }
 
