@@ -593,3 +593,21 @@ def test_scale_viewport_fallback_reuses_checked_ownership_scope(
         quantity.value == 8.64 and not quantity.abstained
         for quantity in result.room_area_quantity_evidence
     )
+
+
+def test_physical_stage_checkpoint_is_observational(tmp_path):
+    path = tmp_path / "profile-source.pdf"
+    path.write_bytes(_complete_void_pdf())
+    stages = []
+    baseline = collect_live_physical_net_wall_claim(path, pages=(0,))
+    profiled = collect_live_physical_net_wall_claim(path, pages=(0,), stage_checkpoint=stages.append)
+    assert stages == [
+        "footprint_trace", "native_source_ingestion", "wall_opening_authority",
+        "canonical_wall_composition", "canonical_room_composition", "floor_grid_veto",
+        "canonical_space_floor_composition", "room_area_authority",
+        "surface_authority", "physical_publication",
+    ]
+    assert profiled.quantity_m2 == baseline.quantity_m2
+    assert profiled.canonical_rooms == baseline.canonical_rooms
+    assert profiled.canonical_walls == baseline.canonical_walls
+    assert profiled.evidence_ids == baseline.evidence_ids

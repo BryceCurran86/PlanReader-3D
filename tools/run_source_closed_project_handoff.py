@@ -1175,6 +1175,10 @@ def _generate_project_handoff_locked(
     # policy. Another door's page height cannot supply a target's second axis.
     single_width_uniform_page_door_height_shadow = False
     stage_started = _runtime_checkpoint(stage_started, "source_preflight_and_scope")
+    def physical_stage_checkpoint(name):
+        nonlocal stage_started
+        stage_started = _runtime_checkpoint(stage_started, "physical_" + name)
+
     try:
         claim = collect_live_physical_net_wall_claim(
             pdf_path,
@@ -1198,6 +1202,7 @@ def _generate_project_handoff_locked(
             **({"source_glyph_ledger_text_trust": True}
                if source_glyph_ledger_text_trust else {}),
             viewport_wall_identity_links=viewport_wall_identity_links,
+            stage_checkpoint=physical_stage_checkpoint,
         )
         _gc_stage_boundary()
         stage_started = _runtime_checkpoint(stage_started, "physical_claim_and_gc")

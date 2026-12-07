@@ -486,6 +486,7 @@ def _collect_live_physical_net_wall_claim(
     cross_sheet_registered_only: bool = False,
     floor_grid_cell_veto_shadow: bool = False,
     automatic_doorway_room_recovery: bool = False,
+    stage_checkpoint=None,
 ) -> LivePhysicalNetWallClaim:
     """Run the complete source-owned physical external wall chain for one PDF.
 
@@ -502,6 +503,10 @@ def _collect_live_physical_net_wall_claim(
     only reaches the source producers; it grants no quantity, host or finish.
     The proof needs the optional fontTools dependency and abstains without it.
     """
+
+    def mark_stage(name):
+        if stage_checkpoint is not None:
+            stage_checkpoint(name)
 
     if type(cross_sheet_registered_only) is not bool:
         raise ValueError("cross-sheet registered only must be an explicit boolean")
@@ -640,6 +645,7 @@ def _collect_live_physical_net_wall_claim(
         if topology_selected else ()
     )
 
+    mark_stage("footprint_trace")
     selected_page_ids = tuple(str(index + 1) for index in selected)
     decoded_page_ids = tuple(str(index + 1) for index in decoded_selected)
     topology_page_ids = tuple(
@@ -662,6 +668,7 @@ def _collect_live_physical_net_wall_claim(
         page_ids=decoded_page_ids,
     )
 
+    mark_stage("native_source_ingestion")
     try:
         wall_opening = compose_live_wall_opening_authority(
             source_visibility_producer=source,
@@ -720,10 +727,12 @@ def _collect_live_physical_net_wall_claim(
             correspondence_resolution_status="correspondence_not_attempted",
             surface_pipeline_diagnostics=MappingProxyType({}),
         )
+    mark_stage("wall_opening_authority")
     canonical_wall_core = compose_live_canonical_walls(
         source_visibility_producer=source,
         wall_opening_composition=wall_opening,
     )
+    mark_stage("canonical_wall_composition")
     canonical_rooms = compose_live_canonical_rooms(
         source_visibility_producer=source,
         wall_opening_composition=wall_opening,
@@ -754,16 +763,19 @@ def _collect_live_physical_net_wall_claim(
         **({"automatic_doorway_room_recovery": True}
            if automatic_doorway_room_recovery else {}),
     )
+    mark_stage("canonical_room_composition")
     floor_grid_withheld: tuple = ()
     if floor_grid_cell_veto_shadow:
         from pb_floor_grid_cell_veto_shadow import veto_floor_grid_cell_rooms
         canonical_rooms, floor_grid_withheld = veto_floor_grid_cell_rooms(canonical_rooms, payload)
+    mark_stage("floor_grid_veto")
     floor_grid_record_ids = frozenset(record["source_room_face_record_id"] for record in floor_grid_withheld)
     canonical_space_core = compose_live_canonical_spaces(canonical_rooms)
     canonical_floors = compose_live_canonical_floor_surfaces(
         canonical_rooms
     )
 
+    mark_stage("canonical_space_floor_composition")
     room_area_quantity_evidence: list[QuantityEvidence] = []
     floor_finish_quantity_evidence: list[QuantityEvidence] = []
     floor_finish_scope_recoveries = ()
@@ -1276,6 +1288,7 @@ def _collect_live_physical_net_wall_claim(
         or (cross_view_area is not None and cross_view_area.records)
         or room_area_bridges
     )
+    mark_stage("room_area_authority")
     surface_semantic_source = source
     if has_documented_surface_area and surface_semantic_selected:
         surface_semantic_page_ids = tuple(
@@ -1557,6 +1570,7 @@ def _collect_live_physical_net_wall_claim(
     roles = compose_live_whole_wall_roles(
         gross_wall_composition=gross,
     )
+    mark_stage("surface_authority")
     publication = compose_live_external_physical_net_wall_publication(
         wall_opening_composition=wall_opening,
         physical_void_composition=physical_void,
@@ -1669,6 +1683,7 @@ def _collect_live_physical_net_wall_claim(
             surface_pipeline_diagnostics=MappingProxyType(surface_pipeline_diagnostics),
         )
 
+    mark_stage("physical_publication")
     return LivePhysicalNetWallClaim(
         status=publication.status,
         reason_codes=(
@@ -1828,6 +1843,7 @@ def collect_live_physical_net_wall_claim(
     cross_sheet_registered_only: bool = False,
     floor_grid_cell_veto_shadow: bool = True,
     automatic_doorway_room_recovery: bool = True,
+    stage_checkpoint=None,
 ) -> LivePhysicalNetWallClaim:
     """Collect the original claim, optionally appending source-reproved areas.
 
@@ -1926,6 +1942,7 @@ def collect_live_physical_net_wall_claim(
         room_area_support_pages=room_area_support_pages,
         surface_semantic_pages=surface_semantic_pages,
         include_surface_finishes=include_surface_finishes,
+        **({"stage_checkpoint": stage_checkpoint} if stage_checkpoint is not None else {}),
         **({"retain_section_runtime": True} if retain_section_runtime else {}),
         single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
         **({"source_native_finish_text_shadow": True}
