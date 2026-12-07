@@ -1048,7 +1048,7 @@ def classify_registered_exclusions(projected_holes, target_words, legend_lines):
     return {"exclusion_classifications":tuple(rows),"target_interior_exclusions_authenticated":all(r["classification"]=="nonstructural_fixture" for r in rows) and bool(rows),"structural_holes_pdf_pts":()}
 
 
-def classify_architectural_symbol_holes(holes, drawings, words, legend_lines):
+def classify_architectural_symbol_holes(holes, drawings, words, legend_lines, *, discover_fixture_masks=False):
     """Identify source-owned fixture fragments and rectangular swing leaves.
 
     A source classification never proves the target sheet has no other island.
@@ -1106,6 +1106,19 @@ def classify_architectural_symbol_holes(holes, drawings, words, legend_lines):
                         if len(used)>=5 and abs(current[axis]-h[axis])<=tol*2 and abs(abs(current[normal]-h[normal])-radius)<=tol*2:matches.append(tuple(used))
         if matches and len(set(matches))==1:return {"classification":"nonstructural_door_leaf","source_path_ids":(mid,*matches[0])}
         return None
+    if discover_fixture_masks:
+        # Discovery uses the SAME compact-mask and legend ownership proof as
+        # registered finish exclusions, without requiring an existing room.
+        output = []
+        for mid, m in masks:
+            x,y,X,Y = m.bounds
+            small, long = min(X-x,Y-y), max(X-x,Y-y)
+            if long/small > 2 or not any(m.distance(b)<=small*.3 for _,b in labels):
+                continue
+            receipt = classify_mask(mid,m)
+            if receipt and receipt["classification"] == "nonstructural_fixture":
+                output.append(receipt)
+        return tuple(output)
     output=[];cache={}
     for hole in holes:
         shape=Polygon(hole); candidates=[]

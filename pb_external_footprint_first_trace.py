@@ -334,6 +334,10 @@ def _recover_native_footprint(page, source_sha256: str, index: int) -> ExternalF
     walls, _ = blank_explicit_annotation_layers(scoped, walls)
     strict, _ = blank_text_frame_strokes(scoped, strict, words)
     walls, _ = blank_text_frame_strokes(scoped, walls, words)
+    from pb_source_fixture_wall_scope import blank_legend_fixture_paths
+    legend_lines = page.get_text("text").splitlines()
+    strict, _ = blank_legend_fixture_paths(drawings, strict, words, legend_lines)
+    walls, _ = blank_legend_fixture_paths(drawings, walls, words, legend_lines)
     attempt = attempt_source_native_outer_wall_first(
         walls, baseline_source_drawings=strict if added else None,
         source_ink_already_scoped=True,
