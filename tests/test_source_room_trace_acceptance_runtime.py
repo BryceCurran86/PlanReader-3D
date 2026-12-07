@@ -287,3 +287,23 @@ def test_native_pdf_closepath_is_source_owned_not_invented(family):
     assert len(recover(path))==1
     assert not recover(dict(path,closePath=False))
     assert not recover(dict(path,items=path["items"][::2]))
+
+
+def test_material_owned_region_does_not_require_room_label_inside():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import recover_material_owned_section_candidates
+    parent=((0,0),(100,0),(100,100),(0,100))
+    owner={"physical_room_id":"shared", "sections":({"section_id":"room", "label_bounds_pdf_pts":(5,5,15,15)},)}
+    path={"type":"s", "stroke_opacity":1., "width":.5, "color":(0,0,0),
+          "items":[("re",fitz.Rect(50,0,100,100),1)]}
+    words=((65,30,75,40,"F1",2,0,0),)
+    for family in ("floor","ceiling"):
+        def run(ink, marks):
+            return recover_material_owned_section_candidates(ink,owner,parent,
+                family=family,native_words=marks,finish_code="F1")
+        result=run([path],words)
+        assert len(result)==1
+        assert result[0].source_section_id!="room"
+        assert not run([path],words+((80,60,90,70,"F1",3,0,0),))
+        assert not run([path],((5,30,15,40,"F1",2,0,0),))
+        assert not run([dict(path,layer="Equipment")],words)

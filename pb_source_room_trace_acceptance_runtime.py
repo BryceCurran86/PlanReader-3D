@@ -637,6 +637,46 @@ def recover_unlayered_section_boundaries(drawings, ownership, parent_ring, *,
     return tuple(section for _,section in chosen)
 
 
+def recover_material_owned_section_candidates(drawings, ownership, parent_ring, *,
+                                               family, native_words, finish_code,
+                                               interior_holes=()):
+    """Review closed native finish regions by their material glyph, not room text.
+
+    The canonical parent remains the physical owner. A candidate cannot confer
+    wall, metric or commercial authority. All marks retain their native word
+    addresses and repeated marks remain distinct.
+    """
+    from shapely.geometry import Polygon, box
+    from pb_migration_contracts import stable_contract_id
+    parent = Polygon(parent_ring, holes=interior_holes)
+    if not parent.is_valid or parent.area <= 0 or not finish_code:
+        return ()
+    code = str(finish_code).strip().upper()
+    rows = []
+    seen = set()
+    for w in native_words:
+        if len(w) < 8 or str(w[4]).strip().upper() != code:
+            continue
+        glyph = box(*w[:4])
+        if glyph.area <= 0 or not parent.contains(glyph):
+            continue
+        address = tuple(w[5:8])
+        if address in seen:
+            return ()
+        seen.add(address)
+        rows.append({"section_id": stable_contract_id("native_material_section", {
+            "parent": ownership["physical_room_id"], "family": family,
+            "word": address, "bounds": tuple(w[:4]), "code": code}),
+            "label": code, "label_bounds_pdf_pts": tuple(w[:4])})
+    if not rows:
+        return ()
+    material_ownership = {"physical_room_id": ownership["physical_room_id"],
+                          "sections": tuple(rows)}
+    return recover_unlayered_section_boundaries(
+        drawings, material_ownership, parent_ring, family=family,
+        native_words=native_words, finish_code=code, interior_holes=interior_holes)
+
+
 def recover_bounded_section_parent(drawings, native_words, *, label, labels,
                                    source_sha256, page_index, builder=None):
     """Retry a label-owned enclosure in bounded original native drawing scopes.
@@ -785,6 +825,16 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             sections = recover_unlayered_section_boundaries(
                 drawings, matches[0], parent.polygon_pdf_pts, family=family,
                 native_words=words, finish_code=finish_code, interior_holes=holes)
+        if finish_code:
+            material_sections = recover_material_owned_section_candidates(
+                drawings, matches[0], parent.polygon_pdf_pts, family=family,
+                native_words=words, finish_code=finish_code, interior_holes=holes)
+            result["material_owned_boundary_candidates"] = tuple({
+                "section_id": section.source_section_id,
+                "polygon_pdf_pts": section.source_pdf_ring,
+                "boundary_receipt_ids": section.source_section_boundary_ids,
+                "commercial_publishable": False,
+            } for section in material_sections)
         result["section_boundaries"] = tuple({
             "section_id": section.source_section_id,
             "polygon_pdf_pts": section.source_pdf_ring,
