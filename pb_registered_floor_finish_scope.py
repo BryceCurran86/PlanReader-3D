@@ -460,5 +460,13 @@ def ceiling_recovery_scope_view(claim):
             raise SourceClosedRunConflictError("competing recovered ceiling room owner")
         if not existing:
             additions.append(recovered[0])
-    return replace(claim,canonical_rooms=claim.canonical_rooms+tuple(additions),
+    # The superseded room pocket must not compete with the authenticated
+    # replacement for the customer label. Preserve it whenever a separate
+    # existing ceiling still references it.
+    retired = {s.old_room_id for s in scopes
+               if s.correspondence.physical_room_id in recovered_ids
+               and s.old_room_id not in target_ids}
+    original_rooms = tuple(r for r in claim.canonical_rooms
+                           if r.canonical_room_id not in retired)
+    return replace(claim,canonical_rooms=original_rooms+tuple(additions),
                    floor_finish_scope_recoveries=())

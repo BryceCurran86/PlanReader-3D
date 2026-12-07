@@ -49,6 +49,15 @@ def _measurement_axes(opening: LiveCanonicalOpeningObject):
             return None
         return (wmm / 1000.0, hmm / 1000.0,
                 (opening.schedule_binding_record_id,))
+    if basis == "authenticated_elevation_frame":
+        receipt = opening.figured_area_record_id
+        width = _positive_axis(opening.elevation_frame_width_mm)
+        height = _positive_axis(opening.elevation_frame_height_mm)
+        if (width is None or height is None or type(receipt) is not str
+                or not receipt or receipt != receipt.strip()
+                or receipt not in opening.evidence_ids):
+            return None
+        return width / 1000.0, height / 1000.0, (receipt,)
     if basis not in {"resolved_opening_geometry", "figured_opening_label"}:
         return None
     if basis == "resolved_opening_geometry" and opening.geometry_complete is not True:

@@ -77,7 +77,8 @@ def compare_verified_customer_retention(baseline_run, baseline_rows,
     old_check = verify_sealed_customer_output(baseline_run, baseline_rows)
     new_check = verify_sealed_customer_output(candidate_run, candidate_rows)
     if (baseline_run.project_id != candidate_run.project_id
-            or set(baseline_run.source_sha256s) != set(candidate_run.source_sha256s)):
+            or set(baseline_run.source_sha256s) != set(candidate_run.source_sha256s)
+            or set(baseline_run.revision_ids) != set(candidate_run.revision_ids)):
         raise ValueError("retention source universe mismatch")
     def index(run, rows, verified):
         indexed = {}

@@ -104,3 +104,24 @@ def test_missing_axes_on_one_opening_do_not_hide_other_independent_source_axes()
     )
     assert len(published) == 2
     assert all(q.input_entity_ids == ("opening-with-source-axes",) for q in published)
+
+
+def test_elevation_frame_axes_reach_signed_handoff_without_changing_area():
+    from pb_live_opening_area_quantity_publication import publish_live_opening_area_quantities
+    from pb_live_opening_metric_dimensions_source_closed_export import seal_live_opening_dimension_claim_run
+    from tests.test_gpt1_source_closed_opening_metric_axis_claim_handoff import _claim
+    baseline = _opening(area_m2=7.2, area_basis="authenticated_elevation_frame",
+                        figured_area_record_id="elevation-frame-1")
+    opening = replace(baseline, elevation_frame_width_mm=3000.0,
+                      elevation_frame_height_mm=2400.0)
+    original_area = publish_live_opening_area_quantities(_composition(baseline))
+    composition = _composition(opening)
+    assert publish_live_opening_area_quantities(composition) == original_area
+    axes = publish_live_opening_dimension_quantities(composition)
+    assert {q.family:q.value for q in axes} == {"opening_width":3.0,"opening_height":2.4}
+    assert len(seal_live_opening_dimension_claim_run(_claim(composition),
+               workspace_id=7, project_id="synthetic").quantities) == 2
+    for bad in (replace(opening,elevation_frame_width_mm=None),
+                replace(opening,elevation_frame_width_mm=3100),
+                replace(opening,elevation_frame_height_mm=True)):
+        assert publish_live_opening_dimension_quantities(_composition(bad)) == ()
