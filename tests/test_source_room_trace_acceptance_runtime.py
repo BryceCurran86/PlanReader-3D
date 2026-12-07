@@ -377,3 +377,22 @@ def test_directed_wall_end_to_perpendicular_host():
     assert Polygon(result["parent_polygon_pdf_pts"]).area==4930
     ring.edge_owner_ids=tuple(() for _ in coords)
     assert recover_directed_opening_boundary(r,words,required_labels=("PREP","WASH","STORE"),excluded_labels=("SALES",)) is None
+
+
+def test_registered_directed_perimeter_requires_target_geometry_and_finish(monkeypatch):
+    import pb_source_cross_view_floor_correspondence_shadow as reg
+    from pb_source_room_trace_acceptance_runtime import register_directed_perimeter_to_finish
+    from types import SimpleNamespace as N
+    import fitz
+    plan={"status":"CANDIDATE","parent_polygon_pdf_pts":((0,0),(50,0),(50,80),(0,80)),"measurement_threshold":{"kind":"native_wall_end_to_opposing_face","endpoints_pdf_pts":((50,50),(50,80))}}
+    # Complete opposing face on the independent sheet, with distinctive labels.
+    drawings=[{"color":(0,0,0),"items":[("re",fitz.Rect(100,200,150,280),1)]}]
+    words=((105,205,115,210,"PREP",0,0,0),(105,240,115,245,"WASH",1,0,0),(120,240,125,245,"FT3",2,0,0),(170,240,180,245,"SALES",3,0,0))
+    monkeypatch.setattr(reg,"rank_registrations",lambda *a,**kw:[{"orientation":"identity","scale":1,"dx":100,"dy":200,"min_support_pt":1000}])
+    monkeypatch.setattr(reg,"null_support",lambda *a,**kw:{"max":1})
+    def run(ds,ws):return register_directed_perimeter_to_finish(plan,ds,ws,required_labels=("PREP","WASH"),excluded_labels=("SALES",),finish_code="FT3")
+    result=run(drawings,words)
+    assert result and result["registration_translation_pdf_pts"]==(100,200)
+    assert not result["measurement_authorized"]
+    assert run(drawings,tuple(w for w in words if w[4]!="FT3")) is None
+    assert run([],words) is None

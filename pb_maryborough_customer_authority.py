@@ -143,7 +143,8 @@ def issue_all_original_maryborough_customer_quantities(
                     return _blocked("incomplete_directed_measurement_scope")
                 review = review_original_section_quantity(document, source_sha256=source_sha,
                     page_id="11", room_label=room_label, family="floor",
-                    required_labels=required_labels, excluded_labels=excluded_labels)
+                    required_labels=required_labels, excluded_labels=excluded_labels,
+                    architectural_page_id="7", finish_code="FT3")
                 # Directed geometry remains review-only until independent metric
                 # and finish receipts are available. Never use the legacy box.
                 return MaryboroughCustomerResult("ABSTAIN",

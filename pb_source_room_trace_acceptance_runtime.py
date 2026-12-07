@@ -943,9 +943,81 @@ def recover_directed_opening_boundary(ring_result, words, *, required_labels, ex
         commercial_publishable=False, measurement_authorized=False)
 
 
+def register_directed_perimeter_to_finish(plan_review, target_drawings, target_words, *,
+                                          required_labels, excluded_labels, finish_code):
+    """Register an architectural polygon using independent target wall strokes.
+
+    The virtual opening chord is excluded from wall matching. Every substantial
+    physical face must be supported on the finish sheet, and a unique placement
+    must preserve the directed labels. A finish tag is evidence of material
+    presence only; it does not independently authenticate the whole region.
+    """
+    from shapely.geometry import Polygon, box, LineString
+    from shapely.affinity import translate
+    from pb_source_cross_view_floor_correspondence_shadow import (
+        build_lines, _extract_segments_from_drawings, rank_registrations,
+        registration_uniqueness, null_support, LineIndex, axis_support)
+    if plan_review.get("status")!="CANDIDATE" or not finish_code:
+        return None
+    coords=tuple(tuple(p) for p in plan_review.get("parent_polygon_pdf_pts",()))
+    if len(coords)<3:
+        return None
+    parent=Polygon(coords,holes=plan_review.get("interior_holes_pdf_pts",()))
+    threshold=plan_review.get("measurement_threshold",{})
+    if not parent.is_valid or threshold.get("kind")!="native_wall_end_to_opposing_face":
+        return None
+    chord=LineString(threshold["endpoints_pdf_pts"])
+    edges=[]
+    for a,b in zip(coords,coords[1:]+coords[:1]):
+        line=LineString([a,b])
+        if line.length<3 or chord.buffer(.02).covers(line):
+            continue
+        edges.append({"x1":a[0],"y1":a[1],"x2":b[0],"y2":b[1]})
+    src=build_lines(edges)
+    # Only achromatic native structural strokes participate. Tile grids and
+    # annotation strokes can still compete, so require independent face coverage.
+    def dark(row):
+        return any(c is not None and len(c)==3 and max(c)<.35 for c in (row.get("color"),row.get("fill")))
+    dst=build_lines(_extract_segments_from_drawings([r for r in target_drawings if dark(r)]),min_len=8)
+    if not all(src[o] and dst[o] for o in "HV"):
+        return None
+    ranked=rank_registrations(src,dst,topn=12,tol=.18)
+    verdict=registration_uniqueness(ranked,null_support(src,dst,trials=24))
+    top=verdict.get("top")
+    if not verdict["is_unique"] or top["orientation"]!="identity" or top["scale"]!=1:
+        return None
+    dx,dy=top["dx"],top["dy"]
+    index=LineIndex(dst)
+    for edge in edges:
+        single=build_lines([edge]); total=sum(hi-lo for o in "HV" for ivs in single[o].values() for lo,hi in ivs)
+        if total and sum(axis_support(single,index,o,dx,dy,tol=.18) for o in "HV")/total<.95:
+            return None
+    moved=translate(parent,xoff=dx,yoff=dy)
+    present=[]
+    for label in required_labels:
+        bounds=_label_line_box(target_words,label)
+        if bounds is not None:
+            if not moved.contains(box(*bounds)):
+                return None
+            present.append(label)
+    if len(present)<2:
+        return None
+    if any(moved.intersects(box(*b)) for label in excluded_labels if (b:=_label_line_box(target_words,label)) is not None):
+        return None
+    marks=tuple(tuple(w[:4]) for w in target_words if len(w)>=5 and str(w[4]).strip().upper()==finish_code.upper() and moved.contains(box(*w[:4])))
+    if not marks:
+        return None
+    return {"parent_polygon_pdf_pts":tuple(moved.exterior.coords)[:-1],
+            "interior_holes_pdf_pts":tuple(tuple(h.coords)[:-1] for h in moved.interiors),
+            "registration_translation_pdf_pts":(dx,dy),"registration":verdict,
+            "section_labels":tuple(required_labels),"independently_present_labels":tuple(present),
+            "finish_code":finish_code,"finish_mark_boxes_pdf_pts":marks,
+            "commercial_publishable":False,"measurement_authorized":False}
+
+
 def review_original_section_quantity(document, *, source_sha256, page_id, room_label,
                                      family, ring_result=None, finish_code=None,
-                                     required_labels=(), excluded_labels=()):
+                                     required_labels=(), excluded_labels=(), architectural_page_id=None):
     """Source-reachable review bridge for a named section, never a FIRM issuer.
 
     An open physical enclosure and a section are different entities. A missing
@@ -1013,6 +1085,16 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                 return result
             # A failed directed split must never fall back to an oversized
             # undirected room. Keep source diagnostics but withhold geometry.
+            if architectural_page_id is not None and str(architectural_page_id)!=str(page_id) and finish_code:
+                plan=review_original_section_quantity(document,source_sha256=source_sha256,
+                    page_id=architectural_page_id,room_label=room_label,family="floor",
+                    required_labels=required_labels,excluded_labels=excluded_labels)
+                registered=register_directed_perimeter_to_finish(plan,drawings,words,
+                    required_labels=required_labels,excluded_labels=excluded_labels,finish_code=finish_code)
+                if registered:
+                    result.update(registered,status="CANDIDATE",reason="registered_directed_perimeter_finish_presence",
+                                  quantity_scope="shared_physical_room")
+                    return result
             result["reason"] = "directed_native_opening_threshold_unresolved"
             return result
         if len(matches) != 1:
