@@ -15,7 +15,7 @@ import type { EditorObject, SceneManifest } from "./types";
 import { studyColor } from "./finishStudy";
 import { safeDrafts } from "./reviewDraft";
 import type { DraftHistory, WallDraft } from "./reviewDraft";
-import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,adaptiveRenderQuality,architecturalShadowExtent,xrFramebufferScale,xrQualityLimit,xrQualityWindow,indirectEnvironmentIntensity } from "./visualRealism";
+import { maxRenderPixelRatio, mayRenderWallFace, shadowMapSize, VISUAL_PRESETS,realismBudget,architecturalShadowExtent,xrFramebufferScale,indirectEnvironmentIntensity } from "./visualRealism";
 import {createMaterialDetailLibrary,physicalUV} from "./materialDetail";
 import {createWindowDaylight} from "./windowDaylight.ts";
 import {createIndependentSlabs,validSlab,adjustIndependentSlab} from "./independentSlabs";
@@ -381,7 +381,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     // Broad, soft secondary bounce approximates light reflected by the sky and surrounding ground.
     // No shadow pass or extra geometry: suitable for the headset budget.
     const windowDaylight=createWindowDaylight(scene);
-    let lastWindowLightAt=-Infinity,windowLightKey:readonly unknown[]=[];
+    let lastWindowLightAt=-Infinity,windowLightKey:readonly unknown[]=[];const previousLightEye=new THREE.Vector3(Infinity,Infinity,Infinity);
     const architecturalBounce=new THREE.DirectionalLight(0xe7efff,.22);
     architecturalBounce.position.set(-7,5,-9);scene.add(architecturalBounce);
     const sunlight = new THREE.DirectionalLight(initialPreset.sunColor, initialPreset.sunIntensity);
@@ -392,7 +392,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       shadowMapSize(visualSettings.current.quality));
     sunlight.shadow.bias = -0.0001;
     sunlight.shadow.normalBias = 0.012;
-    sunlight.shadow.radius = 2.5;
+    sunlight.shadow.radius = 3;
     scene.add(sunlight);
     const grid = new THREE.GridHelper(50, 50, 0x72919f, 0x91a9b0);
     grid.position.y = 0.005;
@@ -2629,7 +2629,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const disconnected0 = () => disconnect(0);
     const disconnected1 = () => disconnect(1);
     const onSessionStart = () => {
-      toolsOpen=false;automaticContext=false;hoverDwell.reset();ghostMode=false;displayedMenuLayout=null;menuPose=null;menuConsumed.fill(false);renderer.shadowMap.enabled=false;
+      toolsOpen=false;automaticContext=false;hoverDwell.reset();ghostMode=false;displayedMenuLayout=null;menuPose=null;menuConsumed.fill(false);renderer.shadowMap.needsUpdate=true;
       previousB.fill(null);
       reportTool("Right trigger: select or grab diamond. Left trigger: options. Right grip: finishes. B: deselect.");
       elevatedReturn=null;navBase=null;navOffset=identityNavOffset();flightOrigin=null;floorPolygon=null;updateFloorGuide();gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;groundReturnHeld=false;turnArmed=true;lastNavTime=0;
@@ -2725,7 +2725,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         // Local reference space is guaranteed by immersive VR; floor tracking is optional.
         renderer.xr.setReferenceSpaceType(session.enabledFeatures?.includes("local-floor")?"local-floor":"local");
         await renderer.xr.setSession(session);
-        if(renderer.xr.getFoveation()!==undefined)renderer.xr.setFoveation(visualSettings.current.quality==="performance"?1:.65);
+        if(renderer.xr.getFoveation()!==undefined)renderer.xr.setFoveation(visualSettings.current.quality==="performance"?1:visualSettings.current.quality==="high"?0:.35);
         if(vrClosed)await session.end().catch(()=>{});
         else if(!renderer.xr.isPresenting)throw new Error("Headset compositor did not start");
       } catch(error) {
@@ -2787,8 +2787,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let planMoves:ReturnType<typeof safeWallMoves>=[];
     let appliedMovementKey:readonly unknown[]=[];
     let planExtra:WallVisual[]=[];let planExtraBatch:WallVisual[]|undefined;let planExtraSingle:WallVisual|null|undefined;
-    let frameStart=0,previousFrame=0,frameCount=0,worstFrame=0,slowWindows=0,fastWindows=0;
-    let adaptiveCap=0,qualityPreference:RenderQuality|null=null,wasPresenting=false;
+    let frameStart=0,previousFrame=0,frameCount=0,worstFrame=0;
+    let qualityPreference:RenderQuality|null=null,wasPresenting=false;
     let sourceAppearanceKey: readonly unknown[] = [];
     let surfaceVisibilityKey: readonly unknown[] = [];
     const desktopGovernor=new DesktopRenderGovernor(),desktopDemand=new DesktopFrameDemand();
@@ -2807,10 +2807,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       stationaryNavigation(now);
       const { mood: activeMood, quality: requestedQuality, detail: activeDetail,
         inspection: activeInspection } = visualSettings.current;
-      if(!presenting||presenting!==wasPresenting||qualityPreference!==requestedQuality){adaptiveCap=presenting?Math.min(1,xrQualityLimit(requestedQuality)):xrQualityLimit(requestedQuality);qualityPreference=requestedQuality;slowWindows=fastWindows=0;frameStart=previousFrame=frameCount=worstFrame=0;}
+      if(!presenting||presenting!==wasPresenting||qualityPreference!==requestedQuality){qualityPreference=requestedQuality;frameStart=previousFrame=frameCount=worstFrame=0;}
       wasPresenting=presenting;
       // During an active desktop grab, defer resolution/shadow changes until release.
-      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:adaptiveRenderQuality(requestedQuality,presenting?(modelDragActive()?0:adaptiveCap):desktopGovernor.cap);
+      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:requestedQuality;
       // Fallback xr-standard grips when SteamVR omits native squeeze events.
       // Native grip events always take precedence. Neither path changes source.
       const { buildState, buildLevel } = build.current;
@@ -3168,8 +3168,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const daylightActive=budget.detail&&!topEditing()&&!appliedProjection&&currentStage==="finished"&&layerVisible(construction.current.layers,"openings",true);
       const daylightKey=[buildState.walls,buildLevel,activeMood,activeQuality,daylightActive];
       const daylightChanged=!daylightKey.every((v,i)=>v===windowLightKey[i]);
-      if(daylightChanged||daylightActive&&now-lastWindowLightAt>=250){
-        windowLightKey=daylightKey;lastWindowLightAt=now;
+      if(daylightChanged||daylightActive&&now-lastWindowLightAt>=250&&previousLightEye.distanceToSquared(lightEye)>.0025){
+        windowLightKey=daylightKey;lastWindowLightAt=now;previousLightEye.copy(lightEye);
         windowDaylight.update(buildState.walls,sceneScope,buildLevel,activeMood,activeQuality,lightEye,daylightActive);
       }
       siteFence.update(visualSettings.current.siteBounds,visualSettings.current.fence,outdoor);
@@ -3205,7 +3205,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         renderer.toneMappingExposure = preset.exposure;
         for (const item of pickables) {
           if (item instanceof THREE.Mesh && item.material instanceof THREE.MeshStandardMaterial) {
-            item.material.roughness = preset.materialRoughness;
+            // Preserve authored PBR roughness across changes in illumination.
           }
         }
         lastMood = activeMood;
@@ -3230,7 +3230,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if (lastQuality !== activeQuality||lastPresenting!==renderer.xr.isPresenting) {
         const size = shadowMapSize(activeQuality);
         sunlight.shadow.mapSize.set(size, size);
-        if (sunlight.shadow.map) {
+        if (sunlight.shadow.map && sunlight.shadow.map.width!==size) {
           sunlight.shadow.map.dispose();
           sunlight.shadow.map = null;
           renderer.shadowMap.needsUpdate=true;
@@ -3319,7 +3319,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       renderer.render(scene, camera);
       if(!presenting)desktopGovernor.complete(now,performance.now()-renderStarted);
       // Frame callback cadence is diagnostic, not a compositor/GPU time measurement.
-      // Adapt foveation and render detail only, never geometry or source authority.
+      // Report cadence without silently changing selected rendering quality.
       if(renderer.xr.isPresenting){
         if(!frameStart){frameStart=now;previousFrame=now;}
         else{
@@ -3327,10 +3327,6 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const elapsed=now-frameStart;
           if(elapsed>=2000&&frameCount>0){
             const fps=frameCount*1000/elapsed;
-            const target=(renderer.xr.getSession() as (XRSession & {frameRate?:number})|null)?.frameRate||72;
-            const tuning=xrQualityWindow(requestedQuality,{cap:adaptiveCap,slow:slowWindows,fast:fastWindows},fps,target,renderer.xr.getFoveation());
-            adaptiveCap=tuning.cap;slowWindows=tuning.slow;fastWindows=tuning.fast;
-            if(tuning.nextFoveation!==undefined)renderer.xr.setFoveation(tuning.nextFoveation);
             report(true,{fps:Math.round(fps),frameMs:elapsed/frameCount,worstMs:worstFrame,
               drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,
               geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures,
@@ -3338,7 +3334,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
             frameStart=now;frameCount=0;worstFrame=0;
           }
         }
-      }else{frameStart=0;previousFrame=0;frameCount=0;worstFrame=0;slowWindows=0;fastWindows=0;}
+      }else{frameStart=0;previousFrame=0;frameCount=0;worstFrame=0;}
       const request = visualSettings.current;
       if (request.captureSerial !== lastCaptureSerial) {
         lastCaptureSerial = request.captureSerial;
