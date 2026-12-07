@@ -1300,6 +1300,12 @@ def _collect_live_physical_net_wall_claim(
             str(index + 1) for index in surface_semantic_selected
         )
         if not set(surface_semantic_page_ids).issubset(set(decoded_page_ids)):
+            # Keep authenticated source records, but release reconstructible
+            # geometry before the independent semantic snapshot raises peak RAM.
+            source.release_transient_geometry_caches()
+            import gc
+            gc.collect()
+            mark_stage("surface_geometry_cache_release")
             surface_semantic_source = SourceVisibilityProducer(
                 producer_method="live-surface-semantic",
                 producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
@@ -1322,6 +1328,7 @@ def _collect_live_physical_net_wall_claim(
                 raise ValueError(
                     "surface semantic source revision does not match geometry source"
                 )
+            mark_stage("surface_semantic_ingestion")
 
     # Floor-finish authority is a downstream consumer of already-authenticated
     # documented room areas. It must not remeasure or infer a finish.

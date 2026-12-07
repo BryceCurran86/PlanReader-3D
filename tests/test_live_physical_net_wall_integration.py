@@ -344,6 +344,17 @@ def test_surface_semantic_pages_use_isolated_source_without_expanding_topology(
     path = tmp_path / "cross-view-room-area-with-semantic.pdf"
     path.write_bytes(_room_area_with_semantic_only_page_pdf())
     seen = {}
+    original_release = live_integration.SourceVisibilityProducer.release_transient_geometry_caches
+    def observe_release(source):
+        store = source._producer._store
+        before = tuple(source._published_by_revision.values())
+        original_release(source)
+        assert tuple(source._published_by_revision.values()) == before
+        assert not source._physical_wall_page_segments_cache
+        assert not store.visible_page_index
+        seen["geometry_cache_released"] = True
+    monkeypatch.setattr(live_integration.SourceVisibilityProducer,
+                        "release_transient_geometry_caches", observe_release)
 
     class _FloorProducer:
         @classmethod
@@ -411,6 +422,7 @@ def test_surface_semantic_pages_use_isolated_source_without_expanding_topology(
         surface_semantic_pages=(2,),
     )
 
+    assert seen["geometry_cache_released"] is True
     assert seen["decoded_pages"] == (1, 2, 3)
     assert seen["floor_decoded_pages"] == (1, 2, 3)
     assert isinstance(seen["correspondence_records"], tuple)

@@ -2652,6 +2652,32 @@ class SourceVisibilityProducer:
             _seal=_OPENING_DIMENSION_AUTHORITY_SEAL,
         )
 
+    def release_transient_geometry_caches(self) -> None:
+        """Drop reconstructible working data, never source records or receipts."""
+        if self._native_dimension_proof_batch is not None:
+            raise RuntimeError("cannot release caches during active source proof")
+        for cache in (
+            self._physical_wall_page_segments_cache,
+            self._physical_wall_page_viewports_cache,
+            self._native_paint_page_cache,
+            self._native_paint_facts_page_cache,
+            self._native_dimension_component_page_cache,
+            self._native_dimension_page_text_dirs_cache,
+            self._native_dimension_page_word_cache,
+            self._g17_original_render_pair_cache,
+            self._visibility_page_cache,
+            self._producer._native_page_decode_cache,
+            self._producer._native_clip_display_lists,
+            self._producer._native_image_only_png_cache,
+            self._producer._native_clip_png_cache,
+            self._producer._native_image_scope_cache,
+        ):
+            cache.clear()
+        store = self._producer._store
+        store.visible_authentication_cache.clear()
+        store.visible_page_index.clear()
+        store.visible_page_bound_rows = None
+
     def ingest_native_pdf_bytes(
         self,
         *,
