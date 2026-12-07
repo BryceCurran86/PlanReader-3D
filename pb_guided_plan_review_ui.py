@@ -253,6 +253,45 @@ def render_guided_plan_review(st, *, workspace, page, native_trace, doc_path,
                         "Not applied to a viewport or measured quantities.")
             elif "scale" in saved["answers"]:
                 st.caption("Scale remains unresolved: " + ", ".join(scale_request.reason_codes))
+            from pb_guided_review_recalculation import recalculate_review, stored_review_result
+            from pb_live_trace_history import append_trace_frame, render_trace_history
+            from pb_live_correction_overlay import corrected_review_png
+            result_key=prefix+'_corrected_frames'
+            if st.button('Apply corrections and replay affected geometry',type='primary',key=prefix+'_recalculate'):
+                frames=()
+                live=st.empty()
+                def on_progress(event):
+                    nonlocal frames
+                    label=str(event.get('stage','Recalculating')).replace('_',' ')
+                    frames=append_trace_frame(frames,event,label)
+                    if event.get('overlay_png'):
+                        live.image(event['overlay_png'],use_container_width=True,caption=label)
+                try:
+                    revised=recalculate_review(st.session_state,pdf_path=doc_path,packet=packet,registered_sha=digest,workspace_id=int(workspace['id']),page_id=int(page['id']),pdf_page=pdf_page,progress_callback=on_progress)
+                    block=revised['summary']['user_assisted_review']
+                    if block['status']=='applied':
+                        png=corrected_review_png(Path(doc_path),block,source_sha256=digest,page_index=pdf_page-1)
+                        frames=append_trace_frame(frames,{'overlay_png':png,'fraction':1},'User-assisted corrected geometry')
+                    st.session_state[result_key]=(packet['packet_sha256'],frames)
+                except (ValueError,OSError,RuntimeError,TypeError,KeyError) as exc:
+                    st.warning(f'Correction recalculation blocked: {exc}')
+                finally:
+                    live.empty()
+            revised=stored_review_result(st.session_state,packet=packet,registered_sha=digest)
+            if revised:
+                block=revised['summary']['user_assisted_review']
+                st.caption(f"Correction status: {block['status']} | Original rooms: {block['automatic_room_count']} | User-assisted rooms: {block['user_assisted_room_count']}")
+                if block['status']=='applied':
+                    st.image(corrected_review_png(Path(doc_path),block,source_sha256=digest,page_index=pdf_page-1),use_container_width=True,caption='Cyan: changed rooms; green: unchanged rooms; red: excluded; orange: unresolved; purple: finish split. Review only.')
+                if block['status']=='applied':
+                    from pb_live_reconstruction_3d import render_live_reconstruction
+                    st.caption('Corrected 3D review: user-drawn wall lines with unknown thickness remain outlines. Unclassified ceilings and unverified roof geometry are withheld.')
+                    render_live_reconstruction(st,doc_path=doc_path,digest=digest,page_index=pdf_page-1,key=prefix+'_corrected',correction=(block,packet))
+                if block.get('marks'):
+                    st.dataframe(block['marks'],hide_index=True,use_container_width=True)
+                saved_frames=st.session_state.get(result_key)
+                if saved_frames and saved_frames[0]==packet['packet_sha256']:
+                    render_trace_history(st,saved_frames[1],result_key)
             import json
             st.download_button(
                 "Export private correction packet (JSON)",

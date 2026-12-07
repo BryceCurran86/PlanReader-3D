@@ -6390,6 +6390,9 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
     live_overlay=st.empty()
     selected_pdf_page=int(page["page_no"])
     batch_live={"enabled": False, "first": 1, "count": 1}
+    from pb_live_trace_history import append_trace_frame, render_trace_history
+    history_key=f"live_trace_history_{workspace['id']}_{page['id']}"
+
 
     def _show_live_trace(event: dict) -> None:
         if (
@@ -6400,7 +6403,11 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
         stage_names={
             "reading_original_page": "Loading original drawing",
             "classifying_page_ink": "Separating plan walls from annotations",
+            "highlighting_removed_source_ink": "Highlighting recognised non-wall markings in red",
+            "cleaned_source_ink_ready": "Removed recognised markings; surviving source ink",
             "tracing_outer_boundary": "Checking exterior boundary",
+            "tracing_exterior_segments": "Tracing recognised exterior wall segments",
+            "clean_wall_opening_evidence": "Clean wall candidates, yellow doors and blue windows",
             "outer_boundary_evidence_ready": "Exterior evidence checked",
             "resolving_wall_and_room_topology": "Tracing walls and doorway gaps",
             "wall_room_topology_ready": "Room topology candidates found",
@@ -6435,6 +6442,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
         )
         image=event.get("overlay_png")
         if isinstance(image, bytes) and image:
+            if page_number==selected_pdf_page:
+                st.session_state[history_key]=append_trace_frame(st.session_state.get(history_key,()), event, stage)
             live_overlay.image(
                 image, use_container_width=True,
                 caption="LIVE original-plan overlay · provisional wall, doorway "
@@ -6492,6 +6501,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                     "drawings. No source preview becomes a measured quantity."
                 )
         if batch_clicked and (not stored_sha or stored_sha==digest):
+            st.session_state[history_key]=()
             from pb_new_source_trace_preview import source_native_trace_preview
             batch_live.update(enabled=True,first=start_page,count=batch_pages)
             batch_results=[]
@@ -6539,6 +6549,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                     "original_pdf_changed_since_document_registration"]},"png":None,
             }
         elif st.session_state.get(native_trace_key,{}).get("digest")!=digest:
+            st.session_state[history_key]=()
             try:
                 from pb_new_source_trace_preview import source_native_trace_preview
                 with st.spinner("Tracing original PDF wall ink and room closures (new engine only)..."):
@@ -6582,6 +6593,12 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
             },"png":None,
         }
     native_trace=st.session_state[native_trace_key]
+    if doc_path and doc_path.is_file() and doc_path.suffix.lower()==".pdf" and native_trace.get("digest")==digest and (not stored_sha or stored_sha==digest):
+        render_trace_history(st, st.session_state.get(history_key,()), history_key)
+        from pb_live_reconstruction_3d import render_live_reconstruction
+        render_live_reconstruction(st,doc_path=doc_path,digest=digest,page_index=selected_pdf_page-1,key=history_key)
+
+
     zones=lquery("SELECT * FROM mapped_zones WHERE page_id=? ORDER BY id",(int(page["id"]),))
     tab_review,tab0,tab1,tab2,tab3=st.tabs(["Guided plan review","Draw measurements","Scale","Map zone","Saved zones"])
     with tab_review:

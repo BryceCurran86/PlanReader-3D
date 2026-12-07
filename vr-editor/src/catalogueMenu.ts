@@ -49,7 +49,7 @@ export type MenuAction =
   | {area:"draft-grip";mode:DraftGripMode|"flatten"}
   | {area:"skylight";action:"install-fixed"|"install-operable"|"toggle"|"remove"|"adjust";field?:"xM"|"zM"|"widthM"|"depthM";delta?:number}
   | {area:"cabinet-page";page:CabinetPage}
-  | {area:"opening-component";resize?:{field:"widthM"|"heightM";deltaMm:number};operation?:"open"|"close";frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted";hardware?:DoorHardwareFinish}
+  | {area:"opening-component";resize?:{field:"widthM"|"heightM";deltaMm:number};operation?:"open"|"close";material?:import("./wallAdditionProtocol.ts").OpeningCovering;frameColor?:number;glassFinish?:"clear"|"tinted"|"frosted";hardware?:DoorHardwareFinish}
   | {area:"roof-edit";postMove?:number;roof?:ShellSettings["roof"];pitch?:number;field?:RoofDimension;delta?:number;material?:RoofMaterial;color?:number}
   | {area:"context-edit";action:"wall"|"opening"|"move"|"stretch"|"slab"|"remove"|"install-door"|"install-window"|"split-wall"|"restore-surface"}
   | {area:"finish";action:"group"|"page"|"apply"|"back"|"close"|"hardware";group?:CatalogueGroup;step?:number;itemId?:string;hardware?:DoorHardwareFinish}
@@ -201,8 +201,10 @@ export function buildMenuLayout(
       if(label.toLowerCase().includes("frame")||label.toLowerCase().includes("jamb")||label.toLowerCase().includes("architrave"))([["White",0xeeeae0],["Charcoal",0x363a3d],["Silver",0xaeb5bb],["Black",0x202224],["Timber tone",0xa67d52]] as const).forEach(([name,color],i)=>add(name,24+(i%2)*460,88+Math.floor(i/2)*74,440,64,{area:"opening-component",frameColor:color},{swatch:color}));
       else if(label==="Window glass")(["clear","tinted","frosted"] as const).forEach((glassFinish,i)=>add(glassFinish,24+(i%2)*460,88+Math.floor(i/2)*74,440,64,{area:"opening-component",glassFinish}));
       else if(label==="Door hardware")(["chrome","matte-black","brushed-brass","brushed-nickel"] as const).forEach((hardware,i)=>add(hardware,24+(i%2)*460,88+Math.floor(i/2)*74,440,64,{area:"opening-component",hardware}));
-      add("Close",24,330,900,64,{area:"finish",action:"close"});
-      return {buttons,title:label,width:936,height:430,note:"Edit this opening component independently."};
+      const trim=/frame|jamb|architrave/i.test(label);
+      if(trim)(["painted-timber","clear-timber","powder-coated-aluminium","brushed-metal"] as const).forEach((material,i)=>add(material,24+(i%2)*460,320+Math.floor(i/2)*74,440,64,{area:"opening-component",material}));
+      add("Close",24,trim?478:330,900,64,{area:"finish",action:"close"});
+      return {buttons,title:label,width:936,height:trim?570:430,note:"Edit this opening component independently."};
     }
     const skyId=c.component?.id.startsWith("draft-component:skylight:")?c.component.id.slice("draft-component:skylight:".length):null;
     const sky=quest.shellSettings?.roofOptions?.skylights?.find(s=>s.id===skyId);
