@@ -332,6 +332,11 @@ def source_native_trace_preview(
         nonstructural_groups = grouped_nonstructural_path_ids(drawings, frame_words)
         strict_wall_drawings, _ = apply_grouped_trace_filter(strict_wall_drawings, nonstructural_groups)
         wall_drawings, grouped_paths_blanked = apply_grouped_trace_filter(wall_drawings, nonstructural_groups)
+        from pb_source_fixture_wall_scope import legend_fixture_path_ids
+        legend_lines = page.get_text("text").splitlines()
+        fixture_ids = legend_fixture_path_ids(drawings, frame_words, legend_lines)
+        strict_wall_drawings, _ = apply_grouped_trace_filter(strict_wall_drawings, {"legend_fixture": fixture_ids})
+        wall_drawings, fixture_paths_blanked = apply_grouped_trace_filter(wall_drawings, {"legend_fixture": fixture_ids})
         _report("tracing_outer_boundary", .22)
         if source_modality.route == "tiled_raster_underlay":
             # First geometry is from raster SOURCE PIXELS. Do not silently
@@ -905,6 +910,7 @@ def source_native_trace_preview(
             "source_text_frame_paths_blanked": text_frame_paths_blanked,
             "source_sheet_rule_paths_blanked": sheet_rule_paths_blanked,
             "source_grouped_nonstructural_paths_blanked": grouped_paths_blanked,
+            "source_legend_fixture_paths_blanked": fixture_paths_blanked["legend_fixture"],
             "source_stroke_pair_strict_count": (
                 len(_collect_stroke_pair_strips(strict_wall_drawings))
                 if neutral_dark_added else None

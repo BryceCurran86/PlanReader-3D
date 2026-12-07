@@ -334,6 +334,14 @@ def _recover_native_footprint(page, source_sha256: str, index: int) -> ExternalF
     walls, _ = blank_explicit_annotation_layers(scoped, walls)
     strict, _ = blank_text_frame_strokes(scoped, strict, words)
     walls, _ = blank_text_frame_strokes(scoped, walls, words)
+    from pb_source_fixture_wall_scope import legend_fixture_path_ids
+    from pb_source_grouped_trace_filter import grouped_nonstructural_path_ids, apply_grouped_trace_filter
+    from pb_source_sheet_frame_roles_shadow import source_sheet_frame_nonwall_path_ids
+    groups = grouped_nonstructural_path_ids(drawings, words)
+    groups["sheet_rules"] = source_sheet_frame_nonwall_path_ids(drawings, words)
+    groups["legend_fixture"] = legend_fixture_path_ids(drawings, words, page.get_text("text").splitlines())
+    strict, _ = apply_grouped_trace_filter(strict, groups)
+    walls, _ = apply_grouped_trace_filter(walls, groups)
     attempt = attempt_source_native_outer_wall_first(
         walls, baseline_source_drawings=strict if added else None,
         source_ink_already_scoped=True,
