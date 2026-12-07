@@ -1510,12 +1510,12 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                     result["target_clearance_review"]=audit_target_structural_clearance(result,drawings,words,
                         page.get_text().splitlines(),dimension_witnesses=witnesses)
                     from pb_source_same_page_figured_scale_shadow import resolve_registered_metric_review
-                    from pb_viewport_segmentation import segment_page_viewports
+                    from pb_viewport_segmentation import segment_page_viewports, is_authoritative_derived_viewport, is_segment_page_viewports_product
                     from shapely.geometry import Polygon, box
                     polygon=Polygon(result["finished_face_candidate_pdf_pts"]) if result.get("finished_face_candidate_pdf_pts") else None
-                    expected_view="reflected_ceiling_plan" if family=="ceiling" else "floor_plan"
+                    expected_views={"reflected_ceiling_plan"} if family=="ceiling" else {"floor_plan","floor_finish_plan"}
                     views=[v for v in segment_page_viewports(page,page_number=int(page_id))
-                           if v.view_type==expected_view and v.bounding_box is not None and polygon is not None and box(*v.bounding_box).covers(polygon)]
+                           if v.view_type in expected_views and is_segment_page_viewports_product(v) and (v.status=="resolved" or is_authoritative_derived_viewport(v)) and v.bounding_box is not None and polygon is not None and box(*v.bounding_box).covers(polygon)]
                     result["registered_metric_review"]={"status":"ABSTAIN","reason":"unresolved_target_viewport"}
                     if len(views)==1:
                         v=views[0]
