@@ -103,6 +103,16 @@ def _runtime_checkpoint(previous: float, stage: str) -> float:
     now = perf_counter()
     if os.environ.get("PB_SOURCE_HANDOFF_PROFILE") in {"stages", "cpu"}:
         _runtime_log(f"SOURCE_STAGE {stage} elapsed_seconds={now - previous:.6f}")
+    # Always publish bounded stage telemetry, separately from optional CPU profiling.
+    try:
+        from pb_planreader_pdf_extractor import _best_effort_process_memory_mb
+        memory = _best_effort_process_memory_mb()
+        _runtime_log("SOURCE_STAGE_TELEMETRY " + json.dumps({
+            "stage": stage, "elapsed_seconds": round(now - previous, 6),
+            "working_set_mb": memory.get("rss_mb"), "private_mb": memory.get("private_mb"),
+        }, allow_nan=False, separators=(",", ":")))
+    except Exception:
+        pass  # telemetry never changes measurement authority or exit status
     return now
 
 

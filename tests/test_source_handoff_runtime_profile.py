@@ -13,6 +13,8 @@ def test_checkpoint_keeps_monotonic_time_and_is_opt_in(monkeypatch, capsys, mode
     monkeypatch.setattr(handoff, "perf_counter", lambda: 8.25)
     assert handoff._runtime_checkpoint(5.0, "physical_claim") == 8.25
     output = capsys.readouterr().err
+    assert "SOURCE_STAGE_TELEMETRY " in output
+    output = "".join(line for line in output.splitlines(keepends=True) if not line.startswith("SOURCE_STAGE_TELEMETRY "))
     assert output == ("" if mode is None else
                       "SOURCE_STAGE physical_claim elapsed_seconds=3.250000\n")
 
