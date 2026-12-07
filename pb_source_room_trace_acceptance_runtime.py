@@ -1135,6 +1135,8 @@ def audit_target_structural_clearance(candidate, drawings, words, legend_lines, 
     # Only dimension paths from the same native drawing are eligible. A
     # dimension extension is never sufficient to erase a dark filled wall.
     dim_ids={i for w in dimension_witnesses for i in w.source_path_ids if 0<=i<len(drawings) and drawings[i].get("type")=="s"}
+    from pb_source_same_page_figured_scale_shadow import recover_ticked_dimension_ink
+    dim_ids.update(recover_ticked_dimension_ink(drawings))
     # Closed native mechanical outlines must contain their own legend code.
     # No nearest-label or whole-room erasure of ceiling linework.
     definitions={}; lines=[str(v).strip().upper() for v in legend_lines]
@@ -1398,6 +1400,19 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                         page_number=int(page_id),viewport_id="unresolved-page-review",viewport_bbox=native_page_box)
                     result["target_clearance_review"]=audit_target_structural_clearance(result,drawings,words,
                         page.get_text().splitlines(),dimension_witnesses=witnesses)
+                    from pb_source_same_page_figured_scale_shadow import resolve_registered_metric_review
+                    from pb_viewport_segmentation import segment_page_viewports
+                    from shapely.geometry import Polygon, box
+                    polygon=Polygon(result["finished_face_candidate_pdf_pts"]) if result.get("finished_face_candidate_pdf_pts") else None
+                    expected_view="reflected_ceiling_plan" if family=="ceiling" else "floor_plan"
+                    views=[v for v in segment_page_viewports(page,page_number=int(page_id))
+                           if v.view_type==expected_view and v.bounding_box is not None and polygon is not None and box(*v.bounding_box).covers(polygon)]
+                    result["registered_metric_review"]={"status":"ABSTAIN","reason":"unresolved_target_viewport"}
+                    if len(views)==1:
+                        v=views[0]
+                        result["registered_metric_review"]=resolve_registered_metric_review(result,drawings,words,
+                            source_sha256=source_sha256,page_number=int(page_id),page_rect=native_page_box,
+                            viewport_id=v.view_id,viewport_bbox=tuple(v.bounding_box))
                     return result
             result["reason"] = "directed_native_opening_threshold_unresolved"
             return result

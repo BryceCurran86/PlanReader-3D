@@ -628,6 +628,67 @@ def recover_native_crossed_scale_witnesses(drawings, words, *, source_sha256,
     return tuple(out)
 
 
+def recover_ticked_dimension_ink(drawings):
+    """Identify connected dimension chains from opposing ticks and cross strokes.
+
+    Require native diagonal half-ticks and a perpendicular extension at each
+    station. Only single straight strokes on the witnessed chain are owned.
+    """
+    from collections import defaultdict
+    from math import hypot
+    ends=defaultdict(list); rails={"x":[],"y":[]}
+    def key(p):return tuple(round(float(v),2) for v in p)
+    for i,d in enumerate(drawings):
+        items=d.get("items",())
+        if d.get("type")!="s" or d.get("color")!=(0.,0.,0.) or len(items)!=1 or items[0][0]!="l":continue
+        a,b=map(key,items[0][1:3]);dx=b[0]-a[0];dy=b[1]-a[1]
+        for u,v in ((a,b),(b,a)):ends[u].append((i,v))
+        if abs(dy)<.02 and abs(dx)>.1:rails["x"].append((i,a,b))
+        if abs(dx)<.02 and abs(dy)>.1:rails["y"].append((i,a,b))
+    owned=set()
+    for axis,rows in rails.items():
+        along=0 if axis=="x" else 1;normal=1-along
+        stations=defaultdict(dict)
+        for p,neighbors in ends.items():
+            diagonal={};cross={}
+            for i,q in neighbors:
+                dx=q[along]-p[along];dy=q[normal]-p[normal]
+                if 1<=abs(dx)<=8 and 1<=abs(dy)<=8 and abs(abs(dx)-abs(dy))<=.6:diagonal[(dx>0,dy>0)]=i
+                if abs(dx)<.02 and 2<=abs(dy)<=30:cross[dy>0]=i
+            if len(cross)==2 and any((not a,not b) in diagonal for a,b in diagonal):stations[p[normal]][p[along]]=set(cross.values())|set(diagonal.values())
+        grouped=defaultdict(list)
+        for i,a,b in rows:grouped[a[normal]].append((min(a[along],b[along]),max(a[along],b[along]),i))
+        for station,ticks in stations.items():
+            if len(ticks)<2:continue
+            chain=grouped.get(station,());points=sorted(ticks)
+            for lo,hi in zip(points,points[1:]):
+                pieces=sorted((a,b,i) for a,b,i in chain if a>=lo-.03 and b<=hi+.03 and b>lo and a<hi)
+                reach=lo;ids=set()
+                for a,b,i in pieces:
+                    if a>reach+.03:break
+                    reach=max(reach,b);ids.add(i)
+                if reach>=hi-.03:owned.update(ids|ticks[lo]|ticks[hi])
+            # A short shaft overrun must touch an already owned station.
+            for a,b,i in chain:
+                if b-a<=12 and ((a in ticks and ticks[a]<=owned) or (b in ticks and ticks[b]<=owned)):owned.add(i)
+    return frozenset(owned)
+
+
+def resolve_registered_metric_review(candidate, drawings, words, *, source_sha256,
+        page_number, page_rect, viewport_id, viewport_bbox):
+    """Automatically bind a registered polygon to its own scoped scale receipt."""
+    from shapely.geometry import Polygon
+    from dataclasses import asdict
+    ring=candidate.get("finished_face_candidate_pdf_pts")
+    if not ring:return {"status":"ABSTAIN","reason":"missing_finished_polygon"}
+    shape=Polygon(ring)
+    if not shape.is_valid or shape.is_empty:return {"status":"ABSTAIN","reason":"invalid_finished_polygon"}
+    witnesses=recover_native_crossed_scale_witnesses(drawings,words,source_sha256=source_sha256,page_number=page_number,viewport_id=viewport_id,viewport_bbox=viewport_bbox)
+    scale=corroborate_same_page_figured_scale_shadow(source_sha256=source_sha256,page_number=page_number,target_viewport_id=viewport_id,page_rect_pts=page_rect,target_viewport_bbox_pdf_pts=viewport_bbox,target_room_bbox_pdf_pts=shape.bounds,witnesses=witnesses)
+    metric=measure_polygon_from_same_page_scale_shadow(scale_report=scale,polygon_pdf_pts=ring,source_sha256=source_sha256,page_number=page_number,viewport_id=viewport_id)
+    return {"status":"METRIC_REVIEW_COMPUTED" if metric else "ABSTAIN","scale":asdict(scale),"gross_metric":metric,"commercial_publishable":False}
+
+
 def measure_polygon_from_same_page_scale_shadow(*, scale_report, polygon_pdf_pts,
         interior_holes_pdf_pts=(), source_sha256, page_number, viewport_id):
     """Measure a nonrectangular source polygon on its own corroborated metric plane.
