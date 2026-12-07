@@ -124,17 +124,36 @@ def _crosses(rule: tuple, others: list) -> int:
                and any(q[2] - NOISE_PT <= position <= q[3] + NOISE_PT for q in other_pieces))
 
 
+def _has_minimum_crossings(rule: tuple, others: list) -> bool:
+    """Exact threshold predicate: further crossings cannot change eligibility."""
+    position, pieces = rule
+    count = 0
+    for other, other_pieces in others:
+        if (any(p[2] - NOISE_PT <= other <= p[3] + NOISE_PT for p in pieces)
+                and any(q[2] - NOISE_PT <= position <= q[3] + NOISE_PT for q in other_pieces)):
+            count += 1
+            if count >= MIN_CROSSINGS:
+                return True
+    return False
+
+
 def floor_grid_lattices(drawings: Sequence[Any]) -> list[dict[str, Any]]:
     """Typed lattice records, in a stable order. Report only."""
     records = []
     for pen, pieces in sorted(_pieces(drawings).items()):
+        # Fewer than four pieces in either direction cannot form a lattice.
+        horizontal_count = sum(p[0] for p in pieces)
+        if min(horizontal_count, len(pieces) - horizontal_count) < MIN_RULES:
+            continue
         for group in _groups(pieces):
             across = _constant_pitch_runs(_rules(group, True))
+            if not across:
+                continue
             down = _constant_pitch_runs(_rules(group, False))
             for pitch_y, h_rules in across:
                 for pitch_x, v_rules in down:
-                    h = [r for r in h_rules if _crosses(r, v_rules) >= MIN_CROSSINGS]
-                    v = [r for r in v_rules if _crosses(r, h_rules) >= MIN_CROSSINGS]
+                    h = [r for r in h_rules if _has_minimum_crossings(r, v_rules)]
+                    v = [r for r in v_rules if _has_minimum_crossings(r, h_rules)]
                     if len(h) < MIN_RULES or len(v) < MIN_RULES:
                         continue
                     members = [p for _pos, rule_pieces in (*h, *v) for p in rule_pieces]

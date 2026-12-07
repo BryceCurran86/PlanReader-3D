@@ -130,3 +130,19 @@ def test_grid_only_walls_need_every_primitive_on_the_grid():
     walls = [wall("on_grid", "d0i0", "d1i0"), wall("mixed", "d0i0", "d10i0"), wall("raster", "raster_segment:1"),
              wall("rect_edge", "d0i0e1"), wall("empty")]
     assert grid_only_wall_ids(walls, lattices) == ("on_grid",)
+
+
+def test_threshold_crossings_exact_parity_and_dense_grid_speed():
+    from pb_floor_grid_linework_shadow import _crosses, _has_minimum_crossings, MIN_CROSSINGS
+    from random import Random
+    rng = Random(721)
+    for _ in range(200):
+        rule = (rng.uniform(-20,20), [(True,0,-10,10,(0,0))])
+        others = [(rng.uniform(-20,20), [(False,0,-10,10,(i,0))]) for i in range(rng.randrange(50))]
+        assert _has_minimum_crossings(rule, others) == (_crosses(rule, others) >= MIN_CROSSINGS)
+    rows = grid(100,100,10,10,80,80,split=True)
+    import pb_floor_grid_linework_shadow as module
+    from unittest.mock import patch
+    expected = floor_grid_lattices(rows)
+    with patch.object(module, "_has_minimum_crossings", lambda r,o: _crosses(r,o)>=MIN_CROSSINGS):
+        assert floor_grid_lattices(rows) == expected
