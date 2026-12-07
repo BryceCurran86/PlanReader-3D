@@ -106,3 +106,38 @@ def test_local_dimension_scale_recovers_incomplete_native_chain(monkeypatch):
         lambda **kwargs: (replace(native, figured_mm=4200.),))
     assert producer.local_dimension_scale(selector) is None
     assert len(calls) == 2
+
+
+def test_local_page_scope_alias_respects_viewport_veto(monkeypatch):
+    from dataclasses import replace
+    from pb_source_dimension_witness_scale_shadow import FiguredDimensionScaleWitness
+    import pb_source_dimension_witness_scale_shadow as witnesses
+    from pb_physical_scale_authority import verified_local_dimension_scale
+
+    with fitz.open() as pdf:
+        pdf.new_page(width=420, height=260)
+        payload = pdf.tobytes()
+    source = SourceVisibilityProducer(producer_method="local-page-alias", producer_version="1")
+    published = source.ingest_native_pdf_bytes(document_id="local-page-alias",
+        source_bytes=payload, source_locator="memory://local-page-alias.pdf")
+    producer = PhysicalScaleProducer.from_source_visibility_producer(source)
+    selector = PhysicalScaleSelector(published.revision.document_id,
+        published.revision.revision_id, published.revision.source_sha256,
+        published.snapshot.snapshot_id, "1", "page:1")
+
+    def extract(**kwargs):
+        scope = {key: kwargs[key] for key in ("document_id", "revision_id",
+            "source_sha256", "page_id", "viewport_id")}
+        return tuple(FiguredDimensionScaleWitness(witness_id=f"dim:{i}:0",
+            pdf_span_pts=100., figured_mm=3500., axis=axis, **scope)
+            for i, axis in enumerate(("horizontal", "vertical")))
+    monkeypatch.setattr(witnesses, "extract_dimension_witnesses_from_native_components", extract)
+    result = producer.local_dimension_scale(selector)
+    assert verified_local_dimension_scale(result, selector)[0] == 35.
+    assert result.viewport_id == "page:1"
+    assert producer.local_dimension_scale(replace(selector, viewport_id="foreign:1")) is None
+
+    # A page with independently segmented viewports must not be widened.
+    monkeypatch.setattr(producer, "_scope_bbox",
+        lambda *args: (None, "physical_scale_viewport_required"))
+    assert producer.local_dimension_scale(selector) is None

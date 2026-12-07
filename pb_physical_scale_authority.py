@@ -1132,6 +1132,13 @@ class PhysicalScaleProducer:
             return None
         published, source_bytes = inputs
         bounds, _ = self._scope_bbox(selector, source_bytes)
+        # The canonical page-scoped opening selector uses page:<id>, whereas
+        # the physical scale scope resolver uses None for an unsegmented page.
+        # Resolve only this exact alias, with the existing multi-viewport veto.
+        # Keep the original selector for witness provenance and receipt binding.
+        if bounds is None and selector.viewport_id == f"page:{selector.page_id}":
+            from dataclasses import replace
+            bounds, _ = self._scope_bbox(replace(selector, viewport_id=None), source_bytes)
         if bounds is None:
             return None
         words = _scope_words(self._trusted_words(selector, published), bounds)
