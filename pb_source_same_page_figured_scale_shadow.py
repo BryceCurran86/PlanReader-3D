@@ -668,7 +668,20 @@ def recover_ticked_dimension_ink(drawings):
                     if a>reach+.03:break
                     reach=max(reach,b);ids.add(i)
                 if reach>=hi-.03:owned.update(ids|ticks[lo]|ticks[hi])
-            # A short shaft overrun must touch an already owned station.
+            # An overrun can be split at an arbitrary CAD path boundary,
+            # including a long shaft whose tick falls inside the path.
+            # Require two witnessed stations on the continuous rail, and
+            # bound the unsupported extension beyond the outermost ticks.
+            runs=[]
+            for a,b,i in sorted(chain):
+                if runs and a<=runs[-1][1]+.03:
+                    lo,hi,ids=runs[-1];runs[-1]=(lo,max(hi,b),ids|{i})
+                else:runs.append((a,b,{i}))
+            for lo,hi,ids in runs:
+                marks=[t for t in points if lo-.03<=t<=hi+.03]
+                if len(marks)>=2 and marks[0]-lo<=12 and hi-marks[-1]<=12:
+                    owned.update(ids)
+                    for t in marks:owned.update(ticks[t])
             for a,b,i in chain:
                 if b-a<=12 and ((a in ticks and ticks[a]<=owned) or (b in ticks and ticks[b]<=owned)):owned.add(i)
     return frozenset(owned)

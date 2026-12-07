@@ -1147,8 +1147,13 @@ def audit_target_structural_clearance(candidate, drawings, words, legend_lines, 
     for code,label in labels:
         # A bounded local search avoids joining independent room walls.
         window=label.buffer(160); strokes=[]
-        for i,d in enumerate(local):
+        # The label and part of the fixture may cross the measured room
+        # boundary. Recover the entire closed outline from the source sheet,
+        # not just the portion clipped by the structural scan window.
+        for i,d in enumerate(drawings):
             if d.get("type")!="s" or d.get("color")!=(0.,0.,0.):continue
+            r=d.get("rect")
+            if r is None or not window.intersects(box(*r)):continue
             for item in d.get("items",()):
                 if item[0]=="l":
                     line=LineString([tuple(item[1]),tuple(item[2])])

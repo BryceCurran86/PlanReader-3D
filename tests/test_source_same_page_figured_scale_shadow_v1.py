@@ -317,3 +317,17 @@ def test_polygon_metric_preserves_notches_holes_and_source_scope():
     assert run(polygon_pdf_pts=((300,200),(380,260),(380,200),(300,260))) is None
     assert run(interior_holes_pdf_pts=(((500,500),(510,500),(510,510),(500,510)),)) is None
     assert run(polygon_pdf_pts=((300,200),(390,200),(390,260),(300,260))) is None
+
+
+def test_ticked_dimension_chain_with_interior_tick_and_split_overrun():
+    import fitz
+    from pb_source_same_page_figured_scale_shadow import recover_ticked_dimension_ink
+    def stroke(a,b):
+        return {"type":"s","color":(0.,0.,0.),"items":[("l",fitz.Point(*a),fitz.Point(*b))]}
+    drawings=[stroke((-5,0),(20,0)),stroke((20,0),(105,0))]
+    for x in (0,100):
+        drawings.extend(stroke((x,0),p) for p in ((x-3,3),(x+3,-3),(x,10),(x,-10)))
+    drawings.append(stroke((0,30),(100,30)))
+    assert {0,1}<=recover_ticked_dimension_ink(drawings)
+    assert 10 not in recover_ticked_dimension_ink(drawings)
+    assert not recover_ticked_dimension_ink(drawings[:2]+drawings[-1:])
