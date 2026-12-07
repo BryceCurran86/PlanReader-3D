@@ -1154,8 +1154,12 @@ class PhysicalScaleProducer:
         from pb_source_dimension_witness_scale_shadow import FiguredDimensionScaleWitness
         try:
             fork, _ = self._source.fork_native_source_shadow(selector.revision_id)
-            raster = RasterPlanDimensionProducer.create(source_visibility=fork).publish(
-                revision_id=selector.revision_id, page_id=selector.page_id)
+            producer = RasterPlanDimensionProducer.create(source_visibility=fork)
+            raster = producer.publish(revision_id=selector.revision_id,
+                page_id=selector.page_id, native_only=True)
+            if raster.status is EvidenceResolutionStatus.ABSTAINED:
+                raster = producer.publish(revision_id=selector.revision_id,
+                    page_id=selector.page_id)
         except (ValueError, RuntimeError):
             return None
         if self._source.published_snapshot_for_revision(selector.revision_id) is not published:

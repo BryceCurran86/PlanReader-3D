@@ -798,6 +798,51 @@ def _resolve_overall(
     )
 
 
+def _bind_dimension_observations(text_observations, segments, layout_calibration):
+    raw_bound = tuple(
+        item
+        for text_obs in text_observations
+        for item in (
+            _bind_text_to_geometry(
+                text_obs,
+                segments,
+                calibration=layout_calibration,
+            ),
+        )
+        if item is not None
+    )
+    # Native-authenticated and whole-page OCR may independently observe the
+    # same physical dimension. Collapse only exact same-value/same-endpoint
+    # duplicates; conflicting values remain visible to fail-closed chain
+    # resolution.
+    bound_by_signature: dict[tuple[object, ...], BoundRasterDimension] = {}
+    for item in raw_bound:
+        endpoints = tuple(
+            sorted(
+                (
+                    (round(item.endpoints_pt[0][0], 4), round(item.endpoints_pt[0][1], 4)),
+                    (round(item.endpoints_pt[1][0], 4), round(item.endpoints_pt[1][1], 4)),
+                )
+            )
+        )
+        signature = (item.orientation, int(item.value_mm), endpoints)
+        prior = bound_by_signature.get(signature)
+        if prior is None or item.dimension_id < prior.dimension_id:
+            bound_by_signature[signature] = item
+    bound = tuple(
+        sorted(
+            bound_by_signature.values(),
+            key=lambda item: (
+                item.orientation,
+                item.endpoints_pt,
+                item.value_mm,
+                item.dimension_id,
+            ),
+        )
+    )
+    return bound
+
+
 class RasterPlanDimensionAuthority:
     def __init__(
         self,
@@ -1012,7 +1057,7 @@ class RasterPlanDimensionProducer:
             tuple(word_heights),
         )
 
-    def publish(self, *, revision_id: str, page_id: str) -> RasterPlanDimensionResult:
+    def publish(self, *, revision_id: str, page_id: str, native_only: bool = False) -> RasterPlanDimensionResult:
         revision_id = str(revision_id or "").strip()
         page_id = str(page_id or "").strip()
         if not revision_id or not page_id:
@@ -1034,7 +1079,7 @@ class RasterPlanDimensionProducer:
                 ),
             )
 
-        if not self._backend.is_available():
+        if not native_only and not self._backend.is_available():
             return self._store(
                 revision_id,
                 page_id,
@@ -1140,88 +1185,92 @@ class RasterPlanDimensionProducer:
                 ),
             )
 
-        # This composition is intentionally inside the trusted producer.  The
-        # caller never sees or supplies the underlying source writer, page
-        # pixels, OCR backend inputs, parent observation id, or partition id.
-        source_writer = self._source_visibility._producer
-        try:
-            png_bytes, page_parent, native_frame = source_writer.render_native_page_png(
-                document_id=published.revision.document_id,
-                revision_id=revision_id,
-                source_sha256=published.revision.source_sha256,
-                snapshot_id=published.snapshot.snapshot_id,
-                page_id=page_id,
-                dpi=float(RASTER_DIMENSION_OCR_DPI),
-                include_native_frame=True,
-            )
-            image = Image.open(io.BytesIO(png_bytes)).convert("RGB")
-            raw_lines = self._backend.extract_lines(
-                image, dpi=RASTER_DIMENSION_OCR_DPI
-            )
-        except Exception:
-            raw_lines = ()
-
-        text_observations: list[RasterDimensionTextObservation] = list(
-            native_text_observations
-        )
-        # OCR boxes are normalized into native source user space above, so
-        # bounds validation must use the authenticated native frame too. The
-        # native page observation's width/height may reflect display rotation.
-        page_width = float(native_frame.native_width)
-        page_height = float(native_frame.native_height)
-        px_to_pt = 72.0 / float(RASTER_DIMENSION_OCR_DPI)
-        for line in raw_lines:
-            value_mm = _parse_dimension_value_mm(line.text)
-            if value_mm is None:
-                continue
-            bbox = line.bbox_pt
-            if bbox is None:
-                try:
-                    bbox = tuple(float(v) * px_to_pt for v in line.bbox_px)
-                except Exception:
-                    continue
-            native_bbox = _display_bbox_to_native_bbox(bbox, native_frame)
-            if native_bbox is None:
-                continue
-            x0, y0, x1, y1 = native_bbox
-            if (
-                x1 > page_width
-                or y1 > page_height
-            ):
-                continue
-            payload = {
-                "document_id": published.revision.document_id,
-                "revision_id": revision_id,
-                "source_sha256": published.revision.source_sha256,
-                "snapshot_id": published.snapshot.snapshot_id,
-                "page_id": page_id,
-                "parent_page_observation_id": page_parent.observation_id,
-                "raw_text": str(line.text).strip(),
-                "bbox_pt": tuple(round(v, 4) for v in (x0, y0, x1, y1)),
-                "backend_name": self._backend.name,
-                "backend_version": self._backend.version,
-            }
-            obs_id = stable_contract_id(
-                "raster_dimension_text", payload, digest_chars=32
-            )
-            text_observations.append(
-                RasterDimensionTextObservation(
-                    observation_id=obs_id,
+        if native_only:
+            text_observations = list(native_text_observations)
+        else:
+            # This composition is intentionally inside the trusted producer.  The
+            # caller never sees or supplies the underlying source writer, page
+            # pixels, OCR backend inputs, parent observation id, or partition id.
+            source_writer = self._source_visibility._producer
+            native_frame = None
+            try:
+                png_bytes, page_parent, native_frame = source_writer.render_native_page_png(
                     document_id=published.revision.document_id,
                     revision_id=revision_id,
                     source_sha256=published.revision.source_sha256,
                     snapshot_id=published.snapshot.snapshot_id,
                     page_id=page_id,
-                    parent_page_observation_id=page_parent.observation_id,
-                    raw_text=str(line.text).strip(),
-                    value_mm=value_mm,
-                    bbox_pt=tuple(round(v, 4) for v in (x0, y0, x1, y1)),
-                    backend_name=self._backend.name,
-                    backend_version=self._backend.version,
-                    confidence=line.confidence,
-                    _seal=_RECORD_SEAL,
+                    dpi=float(RASTER_DIMENSION_OCR_DPI),
+                    include_native_frame=True,
                 )
+                image = Image.open(io.BytesIO(png_bytes)).convert("RGB")
+                raw_lines = self._backend.extract_lines(
+                    image, dpi=RASTER_DIMENSION_OCR_DPI
+                )
+            except Exception:
+                raw_lines = ()
+
+            text_observations: list[RasterDimensionTextObservation] = list(
+                native_text_observations
             )
+            # OCR boxes are normalized into native source user space above, so
+            # bounds validation must use the authenticated native frame too. The
+            # native page observation's width/height may reflect display rotation.
+            page_width = float(native_frame.native_width) if native_frame is not None else 0.0
+            page_height = float(native_frame.native_height) if native_frame is not None else 0.0
+            px_to_pt = 72.0 / float(RASTER_DIMENSION_OCR_DPI)
+            for line in raw_lines:
+                value_mm = _parse_dimension_value_mm(line.text)
+                if value_mm is None:
+                    continue
+                bbox = line.bbox_pt
+                if bbox is None:
+                    try:
+                        bbox = tuple(float(v) * px_to_pt for v in line.bbox_px)
+                    except Exception:
+                        continue
+                native_bbox = _display_bbox_to_native_bbox(bbox, native_frame)
+                if native_bbox is None:
+                    continue
+                x0, y0, x1, y1 = native_bbox
+                if (
+                    x1 > page_width
+                    or y1 > page_height
+                ):
+                    continue
+                payload = {
+                    "document_id": published.revision.document_id,
+                    "revision_id": revision_id,
+                    "source_sha256": published.revision.source_sha256,
+                    "snapshot_id": published.snapshot.snapshot_id,
+                    "page_id": page_id,
+                    "parent_page_observation_id": page_parent.observation_id,
+                    "raw_text": str(line.text).strip(),
+                    "bbox_pt": tuple(round(v, 4) for v in (x0, y0, x1, y1)),
+                    "backend_name": self._backend.name,
+                    "backend_version": self._backend.version,
+                }
+                obs_id = stable_contract_id(
+                    "raster_dimension_text", payload, digest_chars=32
+                )
+                text_observations.append(
+                    RasterDimensionTextObservation(
+                        observation_id=obs_id,
+                        document_id=published.revision.document_id,
+                        revision_id=revision_id,
+                        source_sha256=published.revision.source_sha256,
+                        snapshot_id=published.snapshot.snapshot_id,
+                        page_id=page_id,
+                        parent_page_observation_id=page_parent.observation_id,
+                        raw_text=str(line.text).strip(),
+                        value_mm=value_mm,
+                        bbox_pt=tuple(round(v, 4) for v in (x0, y0, x1, y1)),
+                        backend_name=self._backend.name,
+                        backend_version=self._backend.version,
+                        confidence=line.confidence,
+                        _seal=_RECORD_SEAL,
+                    )
+                )
 
         if not text_observations:
             return self._store(
@@ -1238,47 +1287,7 @@ class RasterPlanDimensionProducer:
                 ),
             )
 
-        raw_bound = tuple(
-            item
-            for text_obs in text_observations
-            for item in (
-                _bind_text_to_geometry(
-                    text_obs,
-                    segments,
-                    calibration=layout_calibration,
-                ),
-            )
-            if item is not None
-        )
-        # Native-authenticated and whole-page OCR may independently observe the
-        # same physical dimension. Collapse only exact same-value/same-endpoint
-        # duplicates; conflicting values remain visible to fail-closed chain
-        # resolution.
-        bound_by_signature: dict[tuple[object, ...], BoundRasterDimension] = {}
-        for item in raw_bound:
-            endpoints = tuple(
-                sorted(
-                    (
-                        (round(item.endpoints_pt[0][0], 4), round(item.endpoints_pt[0][1], 4)),
-                        (round(item.endpoints_pt[1][0], 4), round(item.endpoints_pt[1][1], 4)),
-                    )
-                )
-            )
-            signature = (item.orientation, int(item.value_mm), endpoints)
-            prior = bound_by_signature.get(signature)
-            if prior is None or item.dimension_id < prior.dimension_id:
-                bound_by_signature[signature] = item
-        bound = tuple(
-            sorted(
-                bound_by_signature.values(),
-                key=lambda item: (
-                    item.orientation,
-                    item.endpoints_pt,
-                    item.value_mm,
-                    item.dimension_id,
-                ),
-            )
-        )
+        bound = _bind_dimension_observations(text_observations, segments, layout_calibration)
         horizontal = _resolve_overall("horizontal", bound)
         vertical = _resolve_overall("vertical", bound)
         if horizontal is None or vertical is None:
