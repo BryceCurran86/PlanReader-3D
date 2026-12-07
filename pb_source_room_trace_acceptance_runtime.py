@@ -977,21 +977,39 @@ def register_directed_perimeter_to_finish(plan_review, target_drawings, target_w
     # Only achromatic native structural strokes participate. Tile grids and
     # annotation strokes can still compete, so require independent face coverage.
     def dark(row):
-        return any(c is not None and len(c)==3 and max(c)<.35 for c in (row.get("color"),row.get("fill")))
-    dst=build_lines(_extract_segments_from_drawings([r for r in target_drawings if dark(r)]),min_len=8)
+        return any(c is not None and len(c)==3 and max(c)<=.5 and max(c)-min(c)<.01 for c in (row.get("color"),row.get("fill")))
+    dst=build_lines(_extract_segments_from_drawings([r for r in target_drawings if dark(r)]),min_len=3)
     if not all(src[o] and dst[o] for o in "HV"):
         return None
-    ranked=rank_registrations(src,dst,topn=12,tol=.18)
+    ranked=rank_registrations(src,dst,topn=16,tol=.75)
     verdict=registration_uniqueness(ranked,null_support(src,dst,trials=24))
     top=verdict.get("top")
-    if not verdict["is_unique"] or top["orientation"]!="identity" or top["scale"]!=1:
+    if not top or top["orientation"]!="identity" or top["scale"]!=1:
         return None
     dx,dy=top["dx"],top["dy"]
     index=LineIndex(dst)
+    # Different drawing conventions shift the visible face within a wall band.
+    # Retain each independently matched face, without pretending the translated
+    # architectural polygon is the finished target surface.
+    face_matches=[]
     for edge in edges:
         single=build_lines([edge]); total=sum(hi-lo for o in "HV" for ivs in single[o].values() for lo,hi in ivs)
-        if total and sum(axis_support(single,index,o,dx,dy,tol=.18) for o in "HV")/total<.95:
+        if not total:
+            continue
+        orient=next(o for o in "HV" if single[o]); coord=next(iter(single[orient]))
+        shift=dy if orient=="H" else dx
+        alternatives=[]
+        for target_coord in index.near(orient,coord+shift,12):
+            offset=target_coord-coord
+            tx,ty=(dx,offset) if orient=="H" else (offset,dy)
+            coverage=axis_support(single,index,orient,tx,ty,tol=.3)/total
+            if coverage>=.90:
+                alternatives.append((target_coord,coverage))
+        if not alternatives:
             return None
+        face_matches.append({"axis":orient,"source_coord":coord,"alternatives":tuple(alternatives)})
+    if not verdict["is_unique"]:
+        return None
     moved=translate(parent,xoff=dx,yoff=dy)
     present=[]
     for label in required_labels:
@@ -1009,7 +1027,8 @@ def register_directed_perimeter_to_finish(plan_review, target_drawings, target_w
         return None
     return {"parent_polygon_pdf_pts":tuple(moved.exterior.coords)[:-1],
             "interior_holes_pdf_pts":tuple(tuple(h.coords)[:-1] for h in moved.interiors),
-            "registration_translation_pdf_pts":(dx,dy),"registration":verdict,
+            "registration_translation_pdf_pts":(dx,dy),"registration":verdict,"target_face_matches":tuple(face_matches),
+            "target_finished_geometry_authenticated":False,
             "section_labels":tuple(required_labels),"independently_present_labels":tuple(present),
             "finish_code":finish_code,"finish_mark_boxes_pdf_pts":marks,
             "commercial_publishable":False,"measurement_authorized":False}
