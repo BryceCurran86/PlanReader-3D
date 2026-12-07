@@ -71,7 +71,7 @@ def test_ceiling_recovery_preserves_independent_rooms_and_rejects_rival(monkeypa
     old=N(canonical_room_id="old",polygon="old")
     unrelated=N(canonical_room_id="other",polygon="independent")
     recovered=N(canonical_room_id="new",polygon="verified")
-    proof=N(correspondence=N(physical_room_id="new"))
+    proof=N(old_room_id="old",correspondence=N(physical_room_id="new"))
     # Isolate projection behavior; real receipt authentication is tested
     # independently, and this synthetic view grants no measurement authority.
     monkeypatch.setattr(scope,"_require_issued_recovery_scopes",lambda scopes:None)
@@ -79,11 +79,13 @@ def test_ceiling_recovery_preserves_independent_rooms_and_rejects_rival(monkeypa
                         lambda claim:replace(claim,canonical_rooms=(unrelated,recovered)))
     claim=Claim((old,unrelated),(N(room_entity_id="new"),),(proof,))
     view=scope.ceiling_recovery_scope_view(claim)
-    assert view.canonical_rooms==(old,unrelated,recovered)
+    assert view.canonical_rooms==(unrelated,recovered)
     assert view.floor_finish_scope_recoveries==()
     assert claim.canonical_rooms==(old,unrelated)
     same=replace(claim,canonical_rooms=(old,unrelated,recovered))
-    assert scope.ceiling_recovery_scope_view(same).canonical_rooms==same.canonical_rooms
+    assert scope.ceiling_recovery_scope_view(same).canonical_rooms==(unrelated,recovered)
+    separate=replace(claim,canonical_ceilings=(N(room_entity_id="new"),N(room_entity_id="old")))
+    assert scope.ceiling_recovery_scope_view(separate).canonical_rooms==(old,unrelated,recovered)
     rival=replace(claim,canonical_rooms=(old,unrelated,N(canonical_room_id="new",polygon="foreign")))
     with pytest.raises(SourceClosedRunConflictError,match="competing recovered ceiling room owner"):
         scope.ceiling_recovery_scope_view(rival)
