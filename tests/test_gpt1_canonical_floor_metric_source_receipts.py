@@ -17,7 +17,7 @@ def _source_entity():
         candidate_entity_id="source-room-1",
         evidence_ids=("face-1", "ev-room", "ev-area"),
         status=EvidenceResolutionStatus.CORROBORATED,
-        metadata={"source_sha256": "a" * 64, "revision_id": "rev-1", "page_id": "1"},
+        metadata={"source_sha256": "a" * 64, "revision_id": "rev-1", "page_id": "1", "viewport_id": "vp-1"},
     )
 
 
@@ -85,4 +85,13 @@ def test_original_source_room_face_and_area_stay_independently_authored():
     # room-face record ID is not: quantity must not leap into this floor.
     assert not _valid_metric_area_quantity(
         _floor(), _source_area(), source_room_entity=entity,
+    )
+
+
+@pytest.mark.parametrize("viewport", [None, "", "foreign", " vp-1 "])
+def test_source_room_viewport_must_match_metric_receipt(viewport):
+    entity = _source_entity()
+    entity.metadata["viewport_id"] = viewport
+    assert not _valid_metric_area_quantity(
+        _floor(), _source_area(), source_room_entity=entity
     )
