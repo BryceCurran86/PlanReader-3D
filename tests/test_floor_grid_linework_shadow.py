@@ -146,3 +146,18 @@ def test_threshold_crossings_exact_parity_and_dense_grid_speed():
     expected = floor_grid_lattices(rows)
     with patch.object(module, "_has_minimum_crossings", lambda r,o: _crosses(r,o)>=MIN_CROSSINGS):
         assert floor_grid_lattices(rows) == expected
+
+
+def test_dark_span_lookup_once_per_edge_with_multiple_grid_intervals(monkeypatch):
+    import pb_floor_grid_linework_shadow as module
+    rows = [stroke((0,0),(10,0)), stroke((20,0),(30,0)),
+            stroke((5,0),(25,0),color=BLACK)]
+    lattice = [{"items": ((0,0),(1,0))}]
+    original = module._spans
+    calls = []
+    def traced(index, horizontal, position, lo, hi):
+        calls.append((horizontal,position,lo,hi))
+        return original(index,horizontal,position,lo,hi)
+    monkeypatch.setattr(module, "_spans", traced)
+    assert module.floor_grid_boundary_shares([[(0,0),(30,0),(30,10),(0,10)]], rows,lattice) == [0.125]
+    assert calls.count((True,0.0,0.0,30.0)) == 2

@@ -230,8 +230,14 @@ def floor_grid_boundary_shares(polygons: Sequence[Sequence[Sequence[float]]], dr
                 continue
             position = (ay + by) / 2.0 if horizontal else (ax + bx) / 2.0
             lo, hi = sorted((ax, bx) if horizontal else (ay, by))
-            for a, b in _spans(grid, horizontal, position, lo, hi):
-                hidden = sum(max(0.0, min(b, d1) - max(a, d0)) for d0, d1 in _spans(dark, horizontal, position, lo, hi))
+            grid_spans = _spans(grid, horizontal, position, lo, hi)
+            if not grid_spans:
+                continue
+            # Every grid interval on this edge queries exactly the same dark
+            # source spans. Resolve them once, retaining identical arithmetic.
+            dark_spans = _spans(dark, horizontal, position, lo, hi)
+            for a, b in grid_spans:
+                hidden = sum(max(0.0, min(b, d1) - max(a, d0)) for d0, d1 in dark_spans)
                 covered += max(0.0, (b - a) - hidden)
         shares.append(covered / total if total > 0.0 else 0.0)
     return shares
