@@ -231,6 +231,7 @@ def extract_dimension_witnesses_from_native_components(
     source_sha256: str,
     page_id: str,
     viewport_id: str,
+    feature_ids=None,
 ) -> tuple[FiguredDimensionScaleWitness, ...]:
     """Extract FiguredDimensionScaleWitness objects from native dimension cap components.
 
@@ -238,7 +239,7 @@ def extract_dimension_witnesses_from_native_components(
     topology engine) and ``parse_figured_dimension_mm``.
     """
     word_by_id = {str(w["id"]): w for w in words if "id" in w}
-    components = compile_native_dimension_cap_components(segments=segments, words=words, include_spans=True)
+    components = compile_native_dimension_cap_components(segments=segments, words=words, include_spans=True, feature_ids=feature_ids)
     # Compare only independently cap-proven alternative axes. Raw parallel
     # ink (including text strokes) is not a competing dimension chain.
     def axis_distance(component):

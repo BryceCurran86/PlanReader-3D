@@ -49,3 +49,19 @@ def test_vertical_slider_split_native_words():
     words=[N(text=t,center=(-5,y),bbox=(-7,y-2,-3,y+2),observation_id=t) for t,y in [('2',29),('sld',23),('drs',16)]]
     assert local_slider_words(f,words).text=='2 sld drs'
     assert local_slider_words(f,words[:2]) is None
+
+
+def test_dimension_extension_requires_feature_not_hash():
+    from pb_native_dimension_cap_evidence import _dimension_end_reaches_geometry as reaches
+    lines={'extension':(0,0,0,20),'wall':(-10,22,10,22)}
+    assert reaches((0,0),(0,1),(1,0),lines,())
+    assert not reaches((0,0),(0,1),(1,0),{'extension':lines['extension']},())
+    assert not reaches((0,0),(0,1),(1,0),{**lines,'tick':(0,22,2,24)},())
+    assert not reaches((0,0),(0,1),(1,0),{**lines,'wall':(-10,30,10,30)},())
+
+
+def test_dimension_endpoint_rejects_untyped_annotation():
+    from pb_native_dimension_cap_evidence import _dimension_end_reaches_geometry as reaches
+    lines={'extension':(0,0,0,20),'annotation':(-10,22,10,22)}
+    assert not reaches((0,0),(0,1),(1,0),lines,(),feature_ids=set())
+    assert reaches((0,0),(0,1),(1,0),lines,(),feature_ids={'annotation'})

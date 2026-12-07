@@ -1085,7 +1085,24 @@ class PhysicalScaleProducer:
         scope = dict(document_id=selector.document_id, revision_id=selector.revision_id,
             source_sha256=selector.source_sha256, page_id=selector.page_id,
             viewport_id=selector.viewport_id or f"page:{selector.page_id}")
+        # Require architectural edges independently from thin annotation ink.
+        with fitz.open(stream=source_bytes, filetype="pdf") as pdf:
+            drawings = pdf[int(selector.page_id)-1].get_drawings()
+        def edge_key(a,b):
+            return tuple(sorted((tuple(round(float(v),2) for v in a),tuple(round(float(v),2) for v in b))))
+        feature_keys=set()
+        for drawing in drawings:
+            if (drawing.get("width") or 0) < .5:
+                continue
+            for item in drawing["items"]:
+                if item[0]=="l":
+                    feature_keys.add(edge_key(item[1],item[2]))
+                elif item[0]=="re":
+                    r=item[1]; pts=(r.tl,r.tr,r.br,r.bl)
+                    feature_keys.update(edge_key(pts[i],pts[(i+1)%4]) for i in range(4))
+        features={s.observation_id for s in segments if edge_key(s.start,s.end) in feature_keys}
         witnesses = extract_dimension_witnesses_from_native_components(
+            feature_ids=features,
             segments={s.observation_id: (*s.start, *s.end) for s in segments},
             words=[dict(id=w.observation_id, text=w.text, bbox=w.bbox,
                         center=w.center, axis=(1., 0.) if w.bbox[2]-w.bbox[0] >= w.bbox[3]-w.bbox[1] else (0., 1.)) for w in words],
