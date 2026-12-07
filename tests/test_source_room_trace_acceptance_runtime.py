@@ -444,3 +444,15 @@ def test_source_symbol_holes_require_geometric_ownership():
     assert all(not r["structural_deduction_authorized"] for r in rows)
     assert classify(holes,draws[:2],words,legend)[0]["classification"]=="unresolved"
     assert classify(holes,draws,words,["HB","COLUMN"])[1]["classification"]=="unresolved"
+
+
+def test_native_annotation_leader_requires_arrow_bend_and_prose():
+    import fitz
+    from pb_source_room_trace_acceptance_runtime import recover_native_annotation_leader_paths as f
+    def stroke(a,b):return {"type":"s","color":(0.,0.,0.),"width":.48,"items":[("l",fitz.Point(*a),fitz.Point(*b))]}
+    ds=[stroke((50,0),(45,5)),stroke((50,0),(45,-5)),stroke((50,0),(0,0)),stroke((0,0),(0,20)),stroke((0,20),(0,40)),stroke((20,20),(20,40))]
+    words=[(-5,41,5,48,"INSTALL"),(-5,49,5,56,"FANS")]
+    assert f(ds,words)==frozenset(range(5))
+    assert not f(ds,[])
+    assert not f(ds[1:],words)
+    assert not f(ds+[stroke((0,20),(-10,20))],words)

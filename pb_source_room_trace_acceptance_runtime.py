@@ -1111,6 +1111,55 @@ def classify_architectural_symbol_holes(holes, drawings, words, legend_lines):
     return tuple(output)
 
 
+def recover_native_annotation_leader_paths(drawings, words):
+    """Own a bent leader only from an open arrowhead to nearby native prose.
+
+    Trace exact connected thin strokes, rejecting branches and ambiguous arrows.
+    Do not remove a wall merely because text is nearby.
+    """
+    from collections import defaultdict
+    from math import hypot
+    from shapely.geometry import Point, box
+    import re
+    graph=defaultdict(list)
+    for i,d in enumerate(drawings):
+        items=d.get("items",())
+        if d.get("type")!="s" or d.get("color")!=(0.,0.,0.) or not 0<(d.get("width") or 0)<=.65 or len(items)!=1 or items[0][0]!="l":continue
+        a,b=(tuple(round(float(v),2) for v in p) for p in items[0][1:3])
+        if a==b:continue
+        graph[a].append((i,b));graph[b].append((i,a))
+    prose=[box(*w[:4]) for w in words if len(w)>=5 and re.fullmatch(r"[A-Za-z]{2,}[.,]?",str(w[4]))]
+    owned=set()
+    for tip,edges in graph.items():
+        if len(edges)!=3:continue
+        for rail,end in edges:
+            dx=end[0]-tip[0];dy=end[1]-tip[1]
+            length=hypot(dx,dy)
+            if length<10 or min(abs(dx),abs(dy))>.03:continue
+            axis=0 if abs(dx)>abs(dy) else 1;normal=1-axis;direction=1 if end[axis]>tip[axis] else -1
+            wings=[(i,q) for i,q in edges if i!=rail]
+            offsets=[(direction*(q[axis]-tip[axis]),q[normal]-tip[normal]) for i,q in wings]
+            if not all(2<=a<=10 and 2<=abs(b)<=10 and abs(a-abs(b))<=1 for a,b in offsets):continue
+            if offsets[0][1]*offsets[1][1]>=0 or abs(offsets[0][0]-offsets[1][0])>1 or abs(abs(offsets[0][1])-abs(offsets[1][1]))>1:continue
+            if any(len(graph[q])!=1 for _,q in wings):continue
+            ids={rail};prev=tip;current=end;turns=0;distance=length
+            while len(graph[current])==2 and len(ids)<12 and distance<=250:
+                i,q=next((i,q) for i,q in graph[current] if q!=prev)
+                if i in ids:break
+                vx=q[0]-current[0];vy=q[1]-current[1]
+                if min(abs(vx),abs(vy))>.03:break
+                oldaxis=0 if abs(current[0]-prev[0])>abs(current[1]-prev[1]) else 1
+                newaxis=0 if abs(vx)>abs(vy) else 1
+                turns+=oldaxis!=newaxis
+                if turns>1:break
+                ids.add(i);distance+=hypot(vx,vy);prev,current=current,q
+            if turns!=1 or len(graph[current])!=1 or distance>250:continue
+            point=Point(current)
+            nearby=[b for b in prose if b.distance(point)<=18]
+            if len(nearby)>=2:owned.update(ids|{i for i,_ in wings})
+    return frozenset(owned)
+
+
 def audit_target_structural_clearance(candidate, drawings, words, legend_lines, *, dimension_witnesses=()):
     """Inventory independent target wall hypotheses, excluding proven symbol ink.
 
@@ -1177,6 +1226,7 @@ def audit_target_structural_clearance(candidate, drawings, words, legend_lines, 
         ids={i for i,l in strokes if face.buffer(.05).covers(l) and boundary.buffer(.05).covers(l)}
         if len(ids)>=4:
             fixture_paths.update(ids);fixture_receipts.append({"code":code,"source_path_ids":tuple(sorted(ids)),"bounds":tuple(face.bounds)})
+    annotation_ids=recover_native_annotation_leader_paths(drawings,words)
     holes=[Polygon(r["polygon_pdf_pts"]) for r in candidate.get("exclusion_classifications",()) if r.get("classification")=="nonstructural_fixture"]
     resolved=[];unresolved=[]
     for strip in strips:
@@ -1185,6 +1235,7 @@ def audit_target_structural_clearance(candidate, drawings, words, legend_lines, 
         ids=set(strip.native_path_indices()); row={"source_path_ids":tuple(sorted(ids)),"bounds":tuple(strip.polygon.bounds),"interior_overlap_pdf_pts2":overlap.area}
         if ids and ids<=dim_ids:row["classification"]="dimension_ink"
         elif ids and ids<=fixture_paths:row["classification"]="mechanical_fixture_ink"
+        elif ids and ids<=annotation_ids:row["classification"]="annotation_leader_ink"
         elif any(h.buffer(.3).covers(strip.polygon) for h in holes):row["classification"]="legend_owned_plumbing_fixture"
         else:unresolved.append(row);continue
         resolved.append(row)
