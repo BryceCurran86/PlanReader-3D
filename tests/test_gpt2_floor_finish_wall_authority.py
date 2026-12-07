@@ -14,7 +14,7 @@ from pb_migration_contracts import QuantityEvidence
 
 
 def room(*ids):
-    return SimpleNamespace(canonical_bounding_wall_ids=ids, bounding_wall_ids=(), wall_relationships_complete=True)
+    return SimpleNamespace(canonical_bounding_wall_ids=ids, bounding_wall_ids=(), wall_relationships_complete=True, document_id="doc", revision_id="rev", source_sha256="a"*64, snapshot_id="snap", page_id="1")
 
 
 def wall(identity="w1", role="internal_finished_wall_face", resolved=True):
@@ -22,6 +22,7 @@ def wall(identity="w1", role="internal_finished_wall_face", resolved=True):
         canonical_wall_id=identity,
         role=role,
         physical_identity_resolved=resolved,
+        document_id="doc", revision_id="rev", source_sha256="a"*64, snapshot_id="snap", page_id="1",
     )
 
 
@@ -101,7 +102,7 @@ class FloorFinishQuantityAuthorityTests(unittest.TestCase):
         return SimpleNamespace(canonical_floor_id="floor", room_entity_id=room_id, physical_floor_surface_identity_resolved=resolved)
 
     def owned_room(self):
-        return SimpleNamespace(canonical_room_id="room", canonical_bounding_wall_ids=("w1",), bounding_wall_ids=(), wall_relationships_complete=True)
+        return SimpleNamespace(canonical_room_id="room", canonical_bounding_wall_ids=("w1",), bounding_wall_ids=(), wall_relationships_complete=True, document_id="doc", revision_id="rev", source_sha256="a"*64, snapshot_id="snap", page_id="1")
 
     def quarantine(self, quantities, floors=None, rooms=None):
         return quarantine_unverified_floor_finish_boundaries(

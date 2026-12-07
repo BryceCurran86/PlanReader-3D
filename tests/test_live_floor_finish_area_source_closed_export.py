@@ -932,6 +932,7 @@ def test_unverified_floor_wall_keeps_independent_signed_finish(wall_role, identi
     if wall_role is not None:
         walls["wall-2"] = SimpleNamespace(
             canonical_wall_id="wall-2", role=wall_role, physical_identity_resolved=identity_resolved,
+            document_id="doc-1", revision_id="rev-1", source_sha256="a"*64, snapshot_id="snap-1", page_id="1",
         )
     source_quantities = (unverified, valid) if reverse else (valid, unverified)
     claim = replace(
