@@ -126,7 +126,8 @@ def test_production_paint_and_fill_match_prechange_and_decode_once(monkeypatch):
     assert calls == [True]
     calls.clear()
     assert producer.native_unstroked_fill_evidence(selector, support_observation_ids=ids) == expected_fill
-    assert calls == [True]
+    assert calls == []
+    assert not producer._native_paint_page_cache
     calls.clear()
     assert producer.native_paint_facts(selector, observation_ids=ids) == expected_paint
     assert producer.native_unstroked_fill_evidence(selector, support_observation_ids=ids) == expected_fill

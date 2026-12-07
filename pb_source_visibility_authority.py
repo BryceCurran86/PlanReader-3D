@@ -1568,7 +1568,8 @@ class SourceVisibilityProducer:
         page_id = next(iter(page_ids))
         cache_key = (selector.source_sha256, page_id)
         paint = self._native_paint_page_cache.get(cache_key)
-        if paint is None:
+        rich_paint = self._native_paint_facts_page_cache.get(cache_key) if paint is None else None
+        if paint is None and rich_paint is None:
             try:
                 with fitz.open(stream=source_bytes, filetype='pdf') as pdf:
                     page = pdf[int(page_id) - 1]
@@ -1588,12 +1589,25 @@ class SourceVisibilityProducer:
             self._native_paint_page_cache[cache_key] = paint
             while len(self._native_paint_page_cache) > 2:
                 self._native_paint_page_cache.popitem(last=False)
-        self._native_paint_page_cache.move_to_end(cache_key)
+        if paint is not None:
+            self._native_paint_page_cache.move_to_end(cache_key)
+        else:
+            self._native_paint_facts_page_cache.move_to_end(cache_key)
         owned = []
         supported_fills = []
         for observation_id, record in sorted(records.items()):
             primitive = record.source_primitive_ref.removeprefix('visible:segment:')
-            facts = paint.get(primitive)
+            if paint is not None:
+                facts = paint.get(primitive)
+            else:
+                # Read the richer existing cache directly, only for the
+                # requested primitive. Do not duplicate the page inventory.
+                held = rich_paint.get(primitive)
+                facts = None if held is None else (
+                    held['geometry'], held['kind'], held['paint_type'],
+                    held['stroke_color'], held['fill'], held['fill_opacity'],
+                    held['sequence_number'],
+                )
             if facts is None or tuple(record.geometry) != facts[0]:
                 raise RuntimeError(PRODUCER_INTEGRITY_FAILURE)
             geometry, kind, paint_type, color, fill, opacity, seqno = facts
