@@ -5,7 +5,9 @@ from pb_source_layer_roles import source_wall_layer_role
 
 def blank_legend_fixture_paths(original, candidates, words, legend_lines):
     if len(original) != len(candidates):
-        raise ValueError("source_native_path_identity_length_mismatch")
+        # A filtered or mocked collector cannot preserve original path offsets.
+        # Abstain from this optional mask; do not erase unrelated ink.
+        return tuple(candidates), ()
     receipts = classify_architectural_symbol_holes((), original, words, legend_lines, discover_fixture_masks=True)
     ids = set()
     for receipt in receipts:

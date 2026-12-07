@@ -9,3 +9,8 @@ def test_fixture_paths_masked_without_erasing_mask_or_wall(monkeypatch):
     assert ids == (1,)
     assert out[0] == rows[0] and out[2] == rows[2]
     assert not out[1]['items'] and len(out)==len(rows)
+
+
+def test_unaligned_source_indices_never_mask_unrelated_paths():
+    rows=({"items":("wall",)},)
+    assert blank_legend_fixture_paths((),rows,(),())==(rows,())

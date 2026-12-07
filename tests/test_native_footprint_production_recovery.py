@@ -6,6 +6,8 @@ import pb_new_exterior_wall_preflight as native
 
 
 def test_native_recovery_uses_corner_paint_and_preserves_candidate_only(monkeypatch):
+    import pb_wall_topology_diagnostics as viewport
+    monkeypatch.setattr(viewport, "list_page_viewports", lambda *a, **k: [{"safe_floor_plan":True,"bounding_box":(0,0,300,200)}])
     calls = []
     def attempt(*args, **kwargs):
         calls.append(kwargs)
