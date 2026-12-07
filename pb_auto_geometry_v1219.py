@@ -1313,15 +1313,13 @@ def _try_physical_net_wall_rows(
                 or getattr(claim, "section_geometry_source_runtime", None) is not None):
             try:
                 from pb_live_section_customer_output import project_live_section_customer_output
-                _, section_rows, section_diagnostics = project_live_section_customer_output(
+                section_run, section_rows, section_diagnostics = project_live_section_customer_output(
                     claim=claim, workspace_id=int(workspace_id),
                     project_id=f"customer-workspace:{int(workspace_id)}",
                     families=("floor_finish_area",),
                 )
-                existing_ids = {item.get("quantity_id") for item in projected}
-                if any(item.get("quantity_id") in existing_ids for item in section_rows):
-                    raise ValueError("duplicate section and existing floor finish identity")
-                projected = tuple(projected) + tuple(section_rows)
+                from pb_live_section_customer_output import admit_nonoverlapping_section_rows
+                projected = tuple(projected) + admit_nonoverlapping_section_rows(section_run, section_rows, projected)
                 current_coverage["family_gaps"].setdefault("floor_finish", []).extend(
                     f"section_recovery:{code}" for _, code in section_diagnostics
                 )
@@ -1489,18 +1487,18 @@ def _try_physical_net_wall_rows(
                 )
             )
 
-        # Legacy ceiling ownership is not yet mapped to every RCP section.
-        # Recover sections only when no whole-ceiling output is available;
-        # never replace a verified legacy or current ceiling quantity.
-        if not projected and (getattr(claim, "section_source_runtime", None) is not None
+        # Independently sealed sections can coexist with disjoint existing finishes.
+        # Preserve legacy and current ceiling rows through the common overlap gate.
+        if (getattr(claim, "section_source_runtime", None) is not None
                 or getattr(claim, "section_geometry_source_runtime", None) is not None):
             try:
                 from pb_live_section_customer_output import project_live_section_customer_output
-                _, section_rows, section_diagnostics = project_live_section_customer_output(
+                section_run, section_rows, section_diagnostics = project_live_section_customer_output(
                     claim=claim, workspace_id=int(workspace_id), project_id=project_id,
                     families=("ceiling_lining",),
                 )
-                projected.extend(section_rows)
+                from pb_live_section_customer_output import admit_nonoverlapping_section_rows
+                projected.extend(admit_nonoverlapping_section_rows(section_run, section_rows, projected))
                 current_coverage["family_gaps"].setdefault("ceiling", []).extend(
                     f"section_recovery:{code}" for _, code in section_diagnostics
                 )

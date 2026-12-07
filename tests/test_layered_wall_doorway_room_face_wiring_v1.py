@@ -845,3 +845,76 @@ def test_wardrobe_front_splits_the_alcove_frees_the_label_and_withdraws_the_docu
     assert evidence.normalized_value == pytest.approx(face_m2)
     assert evidence.normalized_value < 8.64
     assert evidence.metadata["face_polygon_area"] is True
+
+
+def test_automatic_doorway_recovery_preserves_existing_page_faces(tmp_path):
+    path = tmp_path / "doorway.pdf"
+    path.write_bytes(layered_room_pdf())
+    claim = collect_live_physical_net_wall_claim(path, pages=(0,))
+    legacy = collect_live_physical_net_wall_claim(
+        path, pages=(0,), automatic_doorway_room_recovery=False)
+    assert legacy.canonical_rooms
+    assert claim.canonical_rooms == legacy.canonical_rooms
+
+
+def test_automatic_doorway_recovery_uses_existing_sealed_producer_on_missing_page(monkeypatch):
+    from pb_source_room_face_authority import SourceRoomFaceAuthority
+    from dataclasses import replace
+    original = SourceRoomFaceAuthority.resolve_scope
+    # Simulate a page whose ordinary topology is incomplete; do not alter
+    # producer-issued recovered rings or their finished-face tokens.
+    def missing(self, selector):
+        result = original(self, selector)
+        if LAYERED_RING_SCOPE_REASON not in result.reason_codes:
+            return replace(result, records=(), scope_complete=False,
+                           status=EvidenceResolutionStatus.ABSTAINED)
+        return result
+    source, published, wall_opening, _ = _chain(layered_room_pdf(), rings=False)
+    monkeypatch.setattr(SourceRoomFaceAuthority, "resolve_scope", missing)
+    recovered = compose_live_canonical_rooms(
+        source_visibility_producer=source, wall_opening_composition=wall_opening,
+        automatic_doorway_room_recovery=True)
+    assert recovered.rooms
+    assert all(not r.wall_relationships_complete for r in recovered.rooms)
+    from pb_layered_wall_doorway_room_face_scope_shadow import RING_FINISHED_FACE_REQUIRED_PREFIX
+    for room in recovered.rooms:
+        binding = recovered.room_face_authority_binding_for(room)
+        assert binding is not None
+        scope = binding.authority.resolve_scope(SourceRoomFaceSelector(
+            room.document_id, room.revision_id, room.source_sha256,
+            room.snapshot_id, room.page_id, room.decision_scope_id))
+        assert RING_FINISHED_FACE_REQUIRED_PREFIX + room.source_room_face_record_id in scope.reason_codes
+
+
+def test_automatic_recovery_does_not_treat_nonempty_unowned_faces_as_complete():
+    from types import SimpleNamespace as N
+    from pb_live_canonical_room_composition import _needs_automatic_room_recovery
+    record=N(polygon_pdf_pts=((0,0),(4,0),(4,4),(0,4)),area_page_pts2=16,bounding_wall_ids=("wall",))
+    scope=N(status=EvidenceResolutionStatus.CORROBORATED,scope_complete=True,records=(record,),face_universe_complete=True)
+    assert _needs_automatic_room_recovery(scope,{},frozenset())
+    assert _needs_automatic_room_recovery(scope,{"wall":"canonical"},frozenset({"wall"}))
+    assert not _needs_automatic_room_recovery(scope,{"wall":"canonical"},frozenset())
+    scope.face_universe_complete=False
+    assert _needs_automatic_room_recovery(scope,{"wall":"canonical"},frozenset())
+
+
+def test_automatic_scope_reconciliation_retains_existing_faces_and_rejects_overlap(monkeypatch):
+    from dataclasses import replace
+    from pb_source_room_face_authority import SourceRoomFaceAuthority, SCOPE_OVERRIDE_SEAL, SourceRoomFaceScopeOverride, scope_override_digest
+    from pb_layered_wall_doorway_room_face_scope_shadow import reconcile_automatic_ring_scope
+    source,published,wall_opening,_=_chain(layered_room_pdf(),rings=False)
+    overrides=layered_ring_scope_overrides(source,revision_id=published.revision.revision_id,page_ids=("1",))
+    key,issued=next(iter(overrides.items()))
+    from pb_source_room_face_authority import build_source_room_face_authority
+    baseline=build_source_room_face_authority(wall_opening.physical_wall_candidate_authority)
+    selector=SourceRoomFaceSelector(*key)
+    original=issued.scope
+    monkeypatch.setattr(SourceRoomFaceAuthority,"resolve_scope",lambda self,sel:original)
+    assert reconcile_automatic_ring_scope(baseline,selector,issued) is None
+    r=original.records[0]
+    shifted=replace(r,record_id="separate-record",face_id="separate-face",polygon_pdf_pts=tuple((x+10000,y) for x,y in r.polygon_pdf_pts))
+    separate=replace(original,records=(shifted,))
+    candidate=SourceRoomFaceScopeOverride(scope=separate,receipt_digest=scope_override_digest(separate),_seal=SCOPE_OVERRIDE_SEAL)
+    merged=reconcile_automatic_ring_scope(baseline,selector,candidate)
+    assert merged.scope.records==(*original.records,shifted)
+    assert not merged.scope.face_universe_complete

@@ -3282,10 +3282,15 @@ def _unsafe_original_lineage_group_members(
     """Physical source W4 contradictions cannot be resolved by first owner."""
     rejected = set(_inconsistent_source_group_members(equivalence))
     conflicting_pairs = _source_same_group_distinct_pair_conflicts(equivalence)
+    # Index conflicting neighbours once; do not scan the full conflict
+    # ledger for each unrelated SAME group.
+    neighbors: dict[str, set[str]] = {}
+    for left, right in conflicting_pairs:
+        neighbors.setdefault(left, set()).add(right)
     for raw_group in equivalence.equivalence_groups:
         group = {str(member) for member in raw_group}
-        if any(left in group and right in group
-               for left, right in conflicting_pairs):
+        if any(not neighbors[left].isdisjoint(group)
+               for left in group if left in neighbors):
             # The SAME assertion is one whole-wall identity. Once any two
             # members disagree, a third member cannot inherit that identity.
             rejected.update(group)
@@ -3351,6 +3356,8 @@ def _normalize_role_candidates(
     the same positively proven SAME group may be reduced to one deterministic
     local representation. Geometry never establishes sameness by itself.
     """
+    if not candidates:
+        return EvidenceResolutionStatus.CORROBORATED, (), ()
     pair_lookup = _pair_lookup(equivalence) if pair_lookup is None else pair_lookup
     group_lookup = (
         _equivalence_group_lookup(equivalence)
@@ -4559,6 +4566,8 @@ def _resolve_host_bands(
         if "right" in roles:
             right_raw.append((offset, record))
 
+    if not left_raw and not right_raw:
+        return _HostBandResolution(EvidenceResolutionStatus.CORROBORATED, (), ())
     pair_lookup = _pair_lookup(equivalence)
     group_lookup = _equivalence_group_lookup(equivalence)
 

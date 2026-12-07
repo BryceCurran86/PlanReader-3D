@@ -144,9 +144,13 @@ def test_a_reversed_centreline_gives_the_same_map_and_the_same_receipts(style):
 def test_a_wall_on_the_same_coordinates_from_another_source_owns_nothing(style, field, value):
     """Identical geometry and primitive ids, but the W4 scope is another revision / file / document / page / scope."""
     (owner_map, handoff, receipts), _ = _chain(style, scope_kw={field: value})
-    assert owner_map.status == STATUS_OWNER_MAP                     # the map itself is fine, in its own scope
-    assert getattr(owner_map.owner_binding, "scope")() != w4_scope_binding(_scope(())).scope()
-    assert handoff.status == STATUS_ABSTAINED and REASON_OWNER_SCOPE_MISMATCH in handoff.reason_codes
+    if field == "decision_scope_id":
+        assert owner_map.status == om.STATUS_REFUSED
+        assert not owner_map.wall_owner_of and handoff is None
+    else:
+        assert owner_map.status == STATUS_OWNER_MAP
+        assert owner_map.owner_binding.scope() != w4_scope_binding(_scope(())).scope()
+        assert handoff.status == STATUS_ABSTAINED and REASON_OWNER_SCOPE_MISMATCH in handoff.reason_codes
     assert receipts.status == RECEIPTS_REFUSED and receipts.boundary_wall_edges == ()
 
 

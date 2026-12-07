@@ -60,3 +60,52 @@ def test_release_preserves_other_claim_fields():
     assert result.section_metric_runtime==()
     assert result.room_area_quantity_evidence is claim.room_area_quantity_evidence
     assert release_live_section_runtime(result) is result
+
+
+def test_session_releases_material_on_exception_and_invalid_snapshot(monkeypatch):
+    class Producer:
+        @classmethod
+        def from_source_visibility_producer(cls, source):
+            return cls()
+        def publish(self, revision):
+            pass
+    monkeypatch.setattr(module, "SourceMaterialSemanticProducer", Producer)
+    source = Source()
+    session = module.SectionMaterialSession()
+    with pytest.raises(RuntimeError, match="projection failed"):
+        with session:
+            ref = weakref.ref(session.producer_for(source, "r", "snapshot:r"))
+            assert ref() is not None
+            raise RuntimeError("projection failed")
+    assert ref() is None
+    ref = weakref.ref(session.producer_for(source, "r", "snapshot:r"))
+    with pytest.raises(ValueError, match="snapshot mismatch"):
+        session.producer_for(source, "r", "foreign")
+    assert ref() is None
+
+
+def test_projection_clears_session_on_unexpected_export_failure(monkeypatch):
+    import pb_live_section_customer_output as output
+    sessions = []
+    class Session(module.SectionMaterialSession):
+        def __init__(self):
+            super().__init__()
+            sessions.append(self)
+    class Producer:
+        @classmethod
+        def from_source_visibility_producer(cls, source):
+            return cls()
+        def publish(self, revision):
+            pass
+    monkeypatch.setattr(module, "SectionMaterialSession", Session)
+    monkeypatch.setattr(module, "SourceMaterialSemanticProducer", Producer)
+    def fail(*, source, material_session, **kwargs):
+        material_session.producer_for(source, "r", "snapshot:r")
+        raise RuntimeError("unexpected projection failure")
+    monkeypatch.setattr(output, "seal_live_floor_sections", fail)
+    claim = NS(canonical_floors=(NS(canonical_floor_id="floor"),), canonical_ceilings=())
+    with pytest.raises(RuntimeError, match="unexpected projection failure"):
+        output.project_live_section_customer_output(claim=claim, workspace_id=1,
+                                                    project_id="p", source=Source())
+    assert len(sessions) == 1
+    assert sessions[0]._source is sessions[0]._producer is None

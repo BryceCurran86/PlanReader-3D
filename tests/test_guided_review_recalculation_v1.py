@@ -58,7 +58,7 @@ def path(tmp_path):
 
 def test_the_result_is_the_preview_with_the_marks_and_is_kept_for_that_packet(path, monkeypatch):
     packet = _packet(path, CLOSE_GAP)
-    expected = canonical.source_native_trace_preview(path, 0, review_packet=packet)
+    expected = canonical.source_native_trace_preview(path, 0, review_packet=packet, source_owned_doorway_chord_closures=True)
     session, traces = {}, _counted(monkeypatch, canonical, "source_native_trace_preview")
     first = _run(session, path, packet)
     assert (first["summary"], first["png"]) == expected

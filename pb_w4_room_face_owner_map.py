@@ -24,7 +24,7 @@ grants room authority, or measures; MAX seals.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -68,6 +68,8 @@ class W4ScopeOwnerMap:
     sealed: bool = False
     room_authority_granted: bool = False
     measurement_authorized: bool = False
+    _source_scope: Optional[PhysicalWallCandidateScopeResult] = field(default=None, repr=False, compare=False)
+    _records_by_wall: Optional[Mapping[str, PhysicalWallCandidateRecord]] = field(default=None, repr=False, compare=False)
 
 
 def _clean(value: object) -> str:
@@ -107,7 +109,7 @@ def w4_scope_owner_map(scope: PhysicalWallCandidateScopeResult) -> W4ScopeOwnerM
     if reasons:
         return _refused(reasons)
 
-    scope_viewport = _clean(scope.viewport_id) or None
+    scope_viewport = _clean(scope.decision_scope_id) or None
     owners: Dict[str, Set[str]] = {}
     tainted: Dict[str, Set[str]] = {}                          # primitive -> walls that touch it but may not own
     non_owning: List[Tuple[str, str]] = []
@@ -115,7 +117,7 @@ def w4_scope_owner_map(scope: PhysicalWallCandidateScopeResult) -> W4ScopeOwnerM
         identity = record.physical_identity
         primitives = {_clean(p) for p in (identity.source_primitive_ids or ())} - {""}
         why = None
-        if identity.status is not EvidenceResolutionStatus.CORROBORATED:
+        if not identity.usable:
             why = WALL_IDENTITY_NOT_CORROBORATED
         elif _clean(identity.wall_candidate_id) != wall_id:
             why = WALL_IDENTITY_NAMES_OTHER_WALL
@@ -140,7 +142,8 @@ def w4_scope_owner_map(scope: PhysicalWallCandidateScopeResult) -> W4ScopeOwnerM
     shared = tuple(sorted(p for p, walls in final.items() if len(walls) > 1))
     owning = tuple(sorted({w for p, walls in final.items() if len(walls) == 1 for w in walls}))
     return W4ScopeOwnerMap(STATUS_OWNER_MAP, (), binding, MappingProxyType(dict(sorted(final.items()))), owning, shared,
-                           tuple(sorted(non_owning)))
+                           tuple(sorted(non_owning)), _source_scope=scope,
+                           _records_by_wall=MappingProxyType({r.wall_candidate_id: r for r in records}))
 
 
 def w4_room_face_edges(
@@ -168,6 +171,55 @@ def w4_room_face_edges(
                                     requested=requested, wall_owner_of=owner_map.wall_owner_of,
                                     owner_binding=owner_map.owner_binding, expected_room_text=expected_room_text)
     return owner_map, handoff, w4_boundary_wall_edges(handoff)
+
+
+def issue_exact_w4_face_edges(*, scope, owner_map, polygon, boundary_wall_ids,
+                              boundary_wall_edges, face_id, area_page_pts2):
+    """Reissue already-proved planar face edges through the W4 receipt contract.
+
+    The planar face producer, not this adapter, proves the actual geometry and
+    containment. This adapter never invents a region, room label, or doorway.
+    Source aliases/competing primitive owners stay in the existing authority
+    path; they cannot acquire a singly-owned W4 receipt here.
+    """
+    from pb_structural_room_boundary_handoff import BoundarySegment, KIND_PHYSICAL, STATUS_READY
+    from pb_w4_room_face_edge_receipts import STATUS_RECEIPTS
+    import math
+
+    if owner_map.status != STATUS_OWNER_MAP or owner_map.owner_binding != w4_scope_binding(scope):
+        return None
+    # Reuse only the exact producer scope's immutable record index. A map
+    # originating from another scope cannot supply cached wall records.
+    records = (owner_map._records_by_wall
+               if owner_map._source_scope is scope and owner_map._records_by_wall is not None
+               else {r.wall_candidate_id: r for r in scope.records})
+    by_edge = {}
+    for wall_id, edge in boundary_wall_edges:
+        key = tuple(sorted(edge))
+        if key in by_edge:
+            return None  # no arbitrary representative of a source alias
+        by_edge[key] = wall_id
+    segments = []
+    for index, first in enumerate(polygon):
+        second = polygon[(index + 1) % len(polygon)]
+        wall_id = by_edge.get(tuple(sorted((first, second))))
+        record = records.get(wall_id)
+        if record is None or not record.physical_identity.usable:
+            return None
+        primitives = record.physical_identity.source_primitive_ids
+        if not primitives or any(owner_map.wall_owner_of.get(p) != (wall_id,) for p in primitives):
+            return None
+        segments.append(BoundarySegment(first, second, KIND_PHYSICAL, tuple(primitives), wall_id,
+                                        math.dist(first, second)))
+    if len(by_edge) != len(segments):
+        return None
+    handoff = RoomBoundaryHandoff(
+        handoff_id=face_id, region_id=face_id, binding=owner_map.owner_binding,
+        room_label_texts=(), segments=tuple(segments), bounding_wall_ids=tuple(boundary_wall_ids),
+        virtual_edge_ids=(), area_page_pts2=area_page_pts2, status=STATUS_READY, reason_codes=(),
+    )
+    receipt = w4_boundary_wall_edges(handoff)
+    return receipt if receipt.status == STATUS_RECEIPTS else None
 
 
 __all__ = [

@@ -25,6 +25,7 @@ from pb_live_canonical_floor_surface import (
     LiveCanonicalFloorSurfaceObject,
     compose_live_canonical_floor_surfaces,
     enrich_live_canonical_floor_metric_areas,
+    quarantine_unverified_floor_finish_boundaries,
     ambiguous_canonical_wall_owner_ids,
 )
 from pb_live_canonical_room_composition import (
@@ -485,6 +486,8 @@ def _collect_live_physical_net_wall_claim(
     viewport_wall_identity_links: bool = False,
     cross_sheet_registered_only: bool = False,
     floor_grid_cell_veto_shadow: bool = False,
+    automatic_doorway_room_recovery: bool = False,
+    stage_checkpoint=None,
 ) -> LivePhysicalNetWallClaim:
     """Run the complete source-owned physical external wall chain for one PDF.
 
@@ -501,6 +504,10 @@ def _collect_live_physical_net_wall_claim(
     only reaches the source producers; it grants no quantity, host or finish.
     The proof needs the optional fontTools dependency and abstains without it.
     """
+
+    def mark_stage(name):
+        if stage_checkpoint is not None:
+            stage_checkpoint(name)
 
     if type(cross_sheet_registered_only) is not bool:
         raise ValueError("cross-sheet registered only must be an explicit boolean")
@@ -555,6 +562,8 @@ def _collect_live_physical_net_wall_claim(
         raise ValueError(
             "layered wall end stroke closures need layered dark painted wall source"
         )
+    if type(automatic_doorway_room_recovery) is not bool:
+        raise ValueError("automatic doorway recovery requires explicit boolean")
     if type(floor_grid_cell_veto_shadow) is not bool:
         raise ValueError("floor grid cell veto shadow must be an explicit boolean")
     native_text_kwargs = {
@@ -637,6 +646,7 @@ def _collect_live_physical_net_wall_claim(
         if topology_selected else ()
     )
 
+    mark_stage("footprint_trace")
     selected_page_ids = tuple(str(index + 1) for index in selected)
     decoded_page_ids = tuple(str(index + 1) for index in decoded_selected)
     topology_page_ids = tuple(
@@ -652,13 +662,19 @@ def _collect_live_physical_net_wall_claim(
         producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
         **native_text_kwargs,
     )
-    published = source.ingest_native_pdf_bytes(
-        document_id=document_id,
-        source_bytes=payload,
-        source_locator="memory://live-physical-net-wall-source.pdf",
-        page_ids=decoded_page_ids,
-    )
+    from contextlib import nullcontext
+    from pb_floor_grid_cell_veto_shadow import capture_floor_grid_evidence, bind_grid_source
+    with (capture_floor_grid_evidence(payload, topology_selected)
+          if floor_grid_cell_veto_shadow else nullcontext(None)) as captured_grid:
+        with (bind_grid_source(payload) if floor_grid_cell_veto_shadow else nullcontext()):
+            published = source.ingest_native_pdf_bytes(
+                document_id=document_id,
+                source_bytes=payload,
+                source_locator="memory://live-physical-net-wall-source.pdf",
+                page_ids=decoded_page_ids,
+            )
 
+    mark_stage("native_source_ingestion")
     try:
         wall_opening = compose_live_wall_opening_authority(
             source_visibility_producer=source,
@@ -666,6 +682,7 @@ def _collect_live_physical_net_wall_claim(
             page_ids=topology_page_ids,
             evidence_page_ids=evidence_page_ids,
             micro_gap_opening_opposition_shadow=True,
+            **({"stage_checkpoint": stage_checkpoint} if stage_checkpoint is not None else {}),
         )
     except Exception as exc:
         from pb_live_wall_opening_authority_composition import (
@@ -718,10 +735,12 @@ def _collect_live_physical_net_wall_claim(
             correspondence_resolution_status="correspondence_not_attempted",
             surface_pipeline_diagnostics=MappingProxyType({}),
         )
+    mark_stage("wall_opening_authority")
     canonical_wall_core = compose_live_canonical_walls(
         source_visibility_producer=source,
         wall_opening_composition=wall_opening,
     )
+    mark_stage("canonical_wall_composition")
     canonical_rooms = compose_live_canonical_rooms(
         source_visibility_producer=source,
         wall_opening_composition=wall_opening,
@@ -749,17 +768,22 @@ def _collect_live_physical_net_wall_claim(
            if layered_door_jamb_returns else {}),
         **({"viewport_wall_identity_links": True}
            if viewport_wall_identity_links else {}),
+        **({"automatic_doorway_room_recovery": True}
+           if automatic_doorway_room_recovery else {}),
     )
+    mark_stage("canonical_room_composition")
     floor_grid_withheld: tuple = ()
     if floor_grid_cell_veto_shadow:
         from pb_floor_grid_cell_veto_shadow import veto_floor_grid_cell_rooms
-        canonical_rooms, floor_grid_withheld = veto_floor_grid_cell_rooms(canonical_rooms, payload)
+        canonical_rooms, floor_grid_withheld = veto_floor_grid_cell_rooms(canonical_rooms, payload, captured=captured_grid)
+    mark_stage("floor_grid_veto")
     floor_grid_record_ids = frozenset(record["source_room_face_record_id"] for record in floor_grid_withheld)
     canonical_space_core = compose_live_canonical_spaces(canonical_rooms)
     canonical_floors = compose_live_canonical_floor_surfaces(
         canonical_rooms
     )
 
+    mark_stage("canonical_space_floor_composition")
     room_area_quantity_evidence: list[QuantityEvidence] = []
     floor_finish_quantity_evidence: list[QuantityEvidence] = []
     floor_finish_scope_recoveries = ()
@@ -780,7 +804,7 @@ def _collect_live_physical_net_wall_claim(
             rooms=canonical_rooms,
         ).publish(
             **({"layered_ring_box_selection_shadow": True}
-               if layered_doorway_room_rings else {}),
+               if layered_doorway_room_rings or automatic_doorway_room_recovery else {}),
         )
         same_view_by_record = dict(
             same_view_area.evidence_by_source_room_face_record_id
@@ -857,7 +881,7 @@ def _collect_live_physical_net_wall_claim(
 
             gated_record_ids: frozenset[str] = frozenset()
             finished_polygons: dict[str, tuple[tuple[float, float], ...]] = {}
-            if layered_finished_face_gate:
+            if layered_finished_face_gate or automatic_doorway_room_recovery:
                 from pb_layered_wall_doorway_room_face_scope_shadow import (
                     RING_FINISHED_FACE_REQUIRED_PREFIX,
                 )
@@ -1272,12 +1296,27 @@ def _collect_live_physical_net_wall_claim(
         or (cross_view_area is not None and cross_view_area.records)
         or room_area_bridges
     )
+    mark_stage("room_area_authority")
     surface_semantic_source = source
+
+    def release_surface_working_data(*producers):
+        import gc
+        for producer in dict.fromkeys(producers):
+            producer.release_transient_geometry_caches()
+        gc.collect()
+
+    # The full-page path also enters surface processing with W4 and room
+    # caches resident. Release reconstructible data before either path.
+    if has_documented_surface_area:
+        release_surface_working_data(source)
+        mark_stage("surface_geometry_cache_release")
     if has_documented_surface_area and surface_semantic_selected:
         surface_semantic_page_ids = tuple(
             str(index + 1) for index in surface_semantic_selected
         )
         if not set(surface_semantic_page_ids).issubset(set(decoded_page_ids)):
+            # Keep authenticated source records, but release reconstructible
+            # geometry before the independent semantic snapshot raises peak RAM.
             surface_semantic_source = SourceVisibilityProducer(
                 producer_method="live-surface-semantic",
                 producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
@@ -1300,6 +1339,7 @@ def _collect_live_physical_net_wall_claim(
                 raise ValueError(
                     "surface semantic source revision does not match geometry source"
                 )
+            mark_stage("surface_semantic_ingestion")
 
     # Floor-finish authority is a downstream consumer of already-authenticated
     # documented room areas. It must not remeasure or infer a finish.
@@ -1365,6 +1405,7 @@ def _collect_live_physical_net_wall_claim(
             sig = inspect.signature(CrossViewFloorFinishProducer.from_source)
             if "page_ids" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
                 floor_kwargs["page_ids"] = support_pids
+        mark_stage("surface_floor_correspondence")
         if include_surface_finishes:
             floor_producer = CrossViewFloorFinishProducer.from_source(**floor_kwargs)
             import inspect
@@ -1392,6 +1433,11 @@ def _collect_live_physical_net_wall_claim(
                     floor_finish_quantity_evidence.extend(
                         q for scope in floor_finish_scope_recoveries
                         for q in scope.claim.floor_finish_quantity_evidence)
+
+    if include_surface_finishes and has_documented_surface_area:
+        mark_stage("surface_floor_finishes")
+        release_surface_working_data(source, surface_semantic_source)
+        mark_stage("surface_floor_cache_release")
 
     if include_surface_finishes and room_area_bridges:
         ceiling_producer = CrossViewCeilingFinishProducer.from_source(
@@ -1501,16 +1547,6 @@ def _collect_live_physical_net_wall_claim(
             if floor_finishes is not None
             else 0
         ),
-        "floor_finish_firm_quantities_count": (
-            sum(
-                1
-                for q in floor_finish_quantity_evidence
-                if not q.abstained and str(q.status).lower() in ("firm", "corroborated")
-            )
-        ),
-        "floor_finish_abstain_quantities_count": (
-            sum(1 for q in floor_finish_quantity_evidence if q.abstained)
-        ),
         "ceiling_finish_records_count": (
             len(getattr(ceiling_finishes, "records", ()))
             if ceiling_finishes is not None
@@ -1527,6 +1563,11 @@ def _collect_live_physical_net_wall_claim(
             sum(1 for q in ceiling_lining_quantity_evidence if q.abstained)
         ),
     }
+
+    if include_surface_finishes and has_documented_surface_area:
+        mark_stage("surface_ceiling_finishes")
+        release_surface_working_data(source, surface_semantic_source)
+        mark_stage("surface_ceiling_cache_release")
 
     physical_void = compose_live_physical_opening_voids(
         single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
@@ -1553,6 +1594,7 @@ def _collect_live_physical_net_wall_claim(
     roles = compose_live_whole_wall_roles(
         gross_wall_composition=gross,
     )
+    mark_stage("surface_authority")
     publication = compose_live_external_physical_net_wall_publication(
         wall_opening_composition=wall_opening,
         physical_void_composition=physical_void,
@@ -1581,6 +1623,33 @@ def _collect_live_physical_net_wall_claim(
         canonical_walls_by_id[wall_id]
         for wall_id in sorted(canonical_walls_by_id)
     )
+    if floor_finish_scope_recoveries:
+        from pb_registered_floor_finish_scope import quarantine_registered_floor_finish_boundaries
+        final_floor_finish_quantities = quarantine_registered_floor_finish_boundaries(
+            floor_finish_quantity_evidence, floors=canonical_floors.floors,
+            rooms=canonical_rooms.rooms, walls=canonical_walls,
+            scopes=floor_finish_scope_recoveries,
+            ambiguous_wall_ids=floor_finish_boundary_owner_conflicts)
+    else:
+        final_floor_finish_quantities = quarantine_unverified_floor_finish_boundaries(
+            floor_finish_quantity_evidence,
+            floors=canonical_floors.floors,
+            rooms=canonical_rooms.rooms,
+            walls_by_id=canonical_walls_by_id,
+            ambiguous_wall_ids=ambiguous_canonical_wall_owner_ids((
+                canonical_wall_core.walls,
+                publication.canonical_walls,
+            )),
+        )
+    surface_pipeline_diagnostics.update({
+        "floor_finish_firm_quantities_count": sum(
+            1 for q in final_floor_finish_quantities
+            if not q.abstained and str(q.status).lower() in ("firm", "corroborated")
+        ),
+        "floor_finish_abstain_quantities_count": sum(
+            1 for q in final_floor_finish_quantities if q.abstained
+        ),
+    })
 
     evidence = publication.quantity_evidence
     if (
@@ -1638,7 +1707,7 @@ def _collect_live_physical_net_wall_claim(
             opening_count_quantity_evidence=opening_count_quantity_evidence,
             opening_dimension_quantity_evidence=opening_dimension_quantity_evidence,
             room_area_quantity_evidence=tuple(room_area_quantity_evidence),
-            floor_finish_quantity_evidence=tuple(floor_finish_quantity_evidence),
+            floor_finish_quantity_evidence=final_floor_finish_quantities,
             floor_finish_boundary_owner_conflicts=floor_finish_boundary_owner_conflicts,
             floor_finish_scope_recoveries=floor_finish_scope_recoveries,
             section_source_runtime=surface_semantic_source if retain_section_runtime else None,
@@ -1665,6 +1734,7 @@ def _collect_live_physical_net_wall_claim(
             surface_pipeline_diagnostics=MappingProxyType(surface_pipeline_diagnostics),
         )
 
+    mark_stage("physical_publication")
     return LivePhysicalNetWallClaim(
         status=publication.status,
         reason_codes=(
@@ -1704,7 +1774,7 @@ def _collect_live_physical_net_wall_claim(
         opening_count_quantity_evidence=opening_count_quantity_evidence,
         opening_dimension_quantity_evidence=opening_dimension_quantity_evidence,
         room_area_quantity_evidence=tuple(room_area_quantity_evidence),
-        floor_finish_quantity_evidence=tuple(floor_finish_quantity_evidence),
+        floor_finish_quantity_evidence=final_floor_finish_quantities,
         floor_finish_boundary_owner_conflicts=floor_finish_boundary_owner_conflicts,
         floor_finish_scope_recoveries=floor_finish_scope_recoveries,
         section_source_runtime=surface_semantic_source if retain_section_runtime else None,
@@ -1820,11 +1890,16 @@ def collect_live_physical_net_wall_claim(
     layered_wall_end_stroke_closures: bool = False,
     layered_wall_mounted_symbol_exclusion: bool = False,
     layered_door_jamb_returns: bool = False,
-    viewport_wall_identity_links: bool = False,
+    viewport_wall_identity_links: bool = True,
     cross_sheet_registered_only: bool = False,
-    floor_grid_cell_veto_shadow: bool = False,
+    floor_grid_cell_veto_shadow: bool = True,
+    automatic_doorway_room_recovery: bool = True,
+    stage_checkpoint=None,
 ) -> LivePhysicalNetWallClaim:
     """Collect the original claim, optionally appending source-reproved areas.
+
+    The existing source-evidenced floor-grid cell veto is enabled by default.
+    Explicit False retains the historical diagnostic room inventory.
 
     Recovery is explicit and single-topology-page only. Existing measured
     objects and their quantity/customer receipts are never reissued.
@@ -1890,6 +1965,8 @@ def collect_live_physical_net_wall_claim(
         raise ValueError(
             "layered wall end stroke closures need layered dark painted wall source"
         )
+    if type(automatic_doorway_room_recovery) is not bool:
+        raise ValueError("automatic doorway recovery requires explicit boolean")
     if type(floor_grid_cell_veto_shadow) is not bool:
         raise ValueError("floor grid cell veto shadow must be an explicit boolean")
     recovery_page_id = None
@@ -1916,6 +1993,7 @@ def collect_live_physical_net_wall_claim(
         room_area_support_pages=room_area_support_pages,
         surface_semantic_pages=surface_semantic_pages,
         include_surface_finishes=include_surface_finishes,
+        **({"stage_checkpoint": stage_checkpoint} if stage_checkpoint is not None else {}),
         **({"retain_section_runtime": True} if retain_section_runtime else {}),
         single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
         **({"source_native_finish_text_shadow": True}
@@ -1942,6 +2020,8 @@ def collect_live_physical_net_wall_claim(
            if layered_door_jamb_returns else {}),
         **({"viewport_wall_identity_links": True}
            if viewport_wall_identity_links else {}),
+        **({"automatic_doorway_room_recovery": True}
+           if automatic_doorway_room_recovery else {}),
         **({"cross_sheet_registered_only": True}
            if cross_sheet_registered_only else {}),
         **({"floor_grid_cell_veto_shadow": True}

@@ -272,6 +272,34 @@ def test_two_distinct_authenticated_label_lines_in_one_face_conflict_not_rank(
     )
 
 
+def test_grouped_sections_project_once_under_existing_physical_room(tmp_path, monkeypatch):
+    path = tmp_path / "shared.pdf"
+    _write_two_room_pdf(path, left_lines=("FOOD PREP", "WASH UP", "DRY STORE"),
+                        right_lines=("COLD ROOM",))
+    source, faces = _setup(path)
+    monkeypatch.setattr(SourceRoomLabelProducer, "_authorize_word",
+                        lambda self, published, word: replace(_fake_authorized(self, published, word),
+                            authority_kind="native_text_integrity"))
+    producer = SourceRoomLabelProducer.from_authorities_for_tests(
+        source, faces, MockOCRBackend(), page_ids=("1",))
+    groups = [r for result in producer.published_results() for r in result.section_label_records]
+    assert {r.label for r in groups} == {"FOOD PREP", "WASH UP", "DRY STORE"}
+    assert len({r.face_id for r in groups}) == 1
+    from pb_live_canonical_room_composition import _room_object_from_record
+    record = next(r for scope in faces._results.values() for r in scope.records if r.face_id == groups[0].face_id)
+    kwargs = dict(viewport_id=None, canonical_wall_ids_by_candidate=None,
+                  unresolved_wall_candidate_ids=None)
+    plain = _room_object_from_record(record, **kwargs)
+    grouped = _room_object_from_record(record, section_label_records=tuple(groups), **kwargs)
+    assert grouped.physical_room_id == plain.physical_room_id
+    assert grouped.polygon_pdf_pts == plain.polygon_pdf_pts
+    assert grouped.area_page_pts2 == plain.area_page_pts2
+    assert set(grouped.section_labels) == {"FOOD PREP", "WASH UP", "DRY STORE"}
+    assert len(grouped.section_label_evidence_ids) == 3
+    assert not grouped.metric_geometry_complete
+    assert not _room_object_from_record(record, section_label_records=(groups[0], groups[0]), **kwargs).section_labels
+
+
 def test_room_looking_token_inside_long_note_is_never_cherry_picked(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

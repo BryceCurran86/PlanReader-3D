@@ -76,6 +76,8 @@ class CompositeSourceRoomFaceRecord:
     grid_evidence_ids: tuple[str, ...]
     evidence_ids: tuple[str, ...]
     schema_version: str = SOURCE_COMPOSITE_ROOM_FACE_SCHEMA_VERSION
+    section_labels: tuple[str, ...] = ()
+    section_label_evidence_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -740,6 +742,26 @@ def _candidate_record(
     label_evidence_ids = tuple(
         dict.fromkeys((*raw_observations, *authority_ids))
     )
+    # Preserve separately authenticated section labels only after the exact
+    # grid-only union and all structural boundary checks have succeeded.
+    from pb_live_canonical_room_composition import _verified_source_room_label_for_face
+    from shapely.geometry import box
+    sections = []
+    seen_observations = set(raw_observations)
+    seen_labels = {candidate.label.casefold()}
+    for section in label_scope.section_label_records:
+        if section.face_id not in component_face_set:
+            continue
+        if (_verified_source_room_label_for_face(room_by_face[section.face_id], section) is None
+                or not Polygon(room_by_face[section.face_id].polygon_pdf_pts).contains(box(*section.source_bbox))
+                or section.label.casefold() in seen_labels
+                or seen_observations.intersection(section.observation_ids)):
+            return None
+        sections.append(section)
+        seen_labels.add(section.label.casefold())
+        seen_observations.update(section.observation_ids)
+    sections.sort(key=lambda row: (row.label.casefold(), row.record_id))
+    section_ids = tuple(row.record_id for row in sections)
     grid_ids = tuple(sorted(grid_evidence_ids))
     evidence_ids = tuple(
         dict.fromkeys(
@@ -748,6 +770,7 @@ def _candidate_record(
                 candidate.record_id,
                 *label_evidence_ids,
                 *grid_ids,
+                *section_ids,
             )
         )
     )
@@ -782,6 +805,8 @@ def _candidate_record(
         separator_wall_ids=tuple(sorted(separator_wall_ids)),
         grid_evidence_ids=grid_ids,
         evidence_ids=evidence_ids,
+        section_labels=(candidate.label, *(row.label for row in sections)) if sections else (),
+        section_label_evidence_ids=(candidate.record_id, *section_ids) if sections else (),
     )
 
 def compose_grid_separated_room_faces(

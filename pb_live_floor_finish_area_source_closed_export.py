@@ -206,6 +206,16 @@ def build_live_floor_finish_area_source_traces(
         from pb_registered_floor_finish_scope import floor_finish_scope_view
         claim = floor_finish_scope_view(claim)
 
+    # Only numeric finishes need a unique floor owner. Abstained quantities
+    # still participate in the original quantity and material-evidence census.
+    claimed_floor_ids = {
+        _clean(quantity.input_entity_ids[0])
+        for quantity in claim.floor_finish_quantity_evidence
+        if isinstance(quantity, QuantityEvidence)
+        and not quantity.abstained
+        and quantity.value is not None
+        and len(quantity.input_entity_ids) == 1
+    }
     floors_by_id: dict[str, LiveCanonicalFloorSurfaceObject] = {}
     for floor in claim.canonical_floors:
         if type(floor) is not LiveCanonicalFloorSurfaceObject:
@@ -213,7 +223,7 @@ def build_live_floor_finish_area_source_traces(
                 "canonical_floors must contain LiveCanonicalFloorSurfaceObject"
             )
         floor_id = _clean(floor.canonical_floor_id)
-        if not floor_id:
+        if not floor_id or floor_id not in claimed_floor_ids:
             continue
         if floor_id in floors_by_id:
             raise SourceClosedRunConflictError(
@@ -841,6 +851,12 @@ def build_live_floor_finish_area_source_traces(
                                 or getattr(wall_by_id[wid], "physical_identity_resolved", None) is not True
                             )),
                             known_boundary_candidate_links=tuple(known.items()),
+                        )
+                    if not b_ids:
+                        raise FloorFinishBoundingWallAuthorityIncompleteError(
+                            f"floor-finish bounding wall authority incomplete: {quantity.quantity_id}",
+                            quantity_id=quantity.quantity_id,
+                            room_entity_id=floor.room_entity_id,
                         )
                     if b_ids:
                         if any(type(wid) is not str or not wid or wid != wid.strip() for wid in b_ids) or len(set(b_ids)) != len(b_ids):

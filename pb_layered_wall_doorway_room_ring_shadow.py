@@ -1498,6 +1498,31 @@ def _gaps_containing_swing(arc: Mapping[str, Any], gaps: Sequence[_Gap]) -> list
     return opening if opening else []
 
 
+def _append_source_owned_chord_gaps(gaps: list[_Gap], chords: Sequence[Mapping[str, Any]]) -> None:
+    """Do not duplicate a proved aperture already represented by the same host gap.
+
+    Exact geometry plus shared native wall ownership is required. Distinct or
+    competing hosts remain separate so the swing ambiguity gate still applies.
+    """
+    for chord in chords:
+        proposed = _Gap(chord["horizontal"], tuple(chord["wall_band_pdf_pts"]),
+            *chord["door_interval_pdf_pts"], tuple(chord["left_source_wall_path_indices"]),
+            tuple(chord["right_source_wall_path_indices"]), True)
+        matching = [i for i, old in enumerate(gaps)
+            if old.horizontal == proposed.horizontal and old.collinear
+            and old.band == proposed.band and old.lo == proposed.lo and old.hi == proposed.hi
+            and set(old.left_path_indices) & set(proposed.left_path_indices)
+            and set(old.right_path_indices) & set(proposed.right_path_indices)]
+        if len(matching) == 1:
+            index = matching[0]
+            old = gaps[index]
+            gaps[index] = _Gap(old.horizontal, old.band, old.lo, old.hi,
+                tuple(sorted(set(old.left_path_indices) | set(proposed.left_path_indices))),
+                tuple(sorted(set(old.right_path_indices) | set(proposed.right_path_indices))), True)
+        elif not matching:
+            gaps.append(proposed)
+
+
 def _place_swings(arcs: Sequence[dict], gaps: Sequence[_Gap]) -> tuple[dict[int, dict], int, int]:
     """Map gap index -> swing; count swings with no gap and swings with several."""
     placed: dict[int, list[dict]] = {}
@@ -2954,6 +2979,7 @@ def build_layered_wall_doorway_room_rings(
     wall_mounted_symbol_exclusion: bool = False,
     aperture_complete_closures: bool = False,
     source_opening_words: Sequence[SourceOpeningWord] = (),
+    complete_gap_inventory: bool = False,
 ) -> LayeredRoomRingResult:
     """Rings enclosed by wall ink plus source-attested doorway closures. Never mutates ``drawings``.
 
@@ -3095,18 +3121,7 @@ def build_layered_wall_doorway_room_rings(
         sourced_doorway_chords = propose_source_owned_doorway_chords(
             drawings, segmented_witnesses, gaps,
         )
-        gaps.extend(
-            _Gap(
-                chord["horizontal"],
-                chord["wall_band_pdf_pts"],
-                chord["door_interval_pdf_pts"][0],
-                chord["door_interval_pdf_pts"][1],
-                chord["left_source_wall_path_indices"],
-                chord["right_source_wall_path_indices"],
-                True,
-            )
-            for chord in sourced_doorway_chords
-        )
+        _append_source_owned_chord_gaps(gaps, sourced_doorway_chords)
         arcs.extend({
             "arc": witness["arc_native_path_indices"][0],
             "arc_source_ids": witness["arc_native_path_indices"],
@@ -3406,7 +3421,8 @@ def build_layered_wall_doorway_room_rings(
     rings.sort(key=lambda r: r.record_id)
     closures.sort(key=lambda c: c.closure_id)
     candidate = any(r.status is EvidenceResolutionStatus.CANDIDATE for r in rings)
-    gap_witnesses, gap_witness_count = _source_unresolved_gap_witnesses(unresolved)
+    gap_witnesses, gap_witness_count = _source_unresolved_gap_witnesses(
+        unresolved, limit=20000 if complete_gap_inventory else 64)
     tier_lt_100 = sum(1 for r in rings if r.area_pt2 < 100.0)
     tier_mid = sum(1 for r in rings if 100.0 <= r.area_pt2 < 1000.0)
     tier_ge_1000 = sum(1 for r in rings if r.area_pt2 >= 1000.0)

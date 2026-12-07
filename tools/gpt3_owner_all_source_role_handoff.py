@@ -85,6 +85,41 @@ def _safe_memory_diagnostics(value):
     }
 
 
+_STAGE_NAMES = frozenset(("source_preflight_and_scope", "physical_claim_and_gc",
+    "physical_claim_failed", "section_recovery_and_gc", "claim_diagnostics",
+    "floor_wall_opening_families", "ceiling_families", "source_and_family_reconciliation",
+    "customer_verification", "publish_and_review"))
+
+
+def _safe_stage_telemetry(rows):
+    if type(rows) is not list or len(rows)>100:
+        return []
+    def number(value):
+        return value if type(value) in (int,float) and 0 <= value < float("inf") else None
+    return [{"stage": row["stage"], "elapsed_seconds": number(row.get("elapsed_seconds")),
+             "working_set_mb": number(row.get("working_set_mb")),
+             "private_mb": number(row.get("private_mb"))}
+            for row in rows if type(row) is dict and row.get("stage") in _STAGE_NAMES
+            and number(row.get("elapsed_seconds")) is not None]
+
+
+def _read_stage_telemetry(path):
+    rows=[]
+    try:
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if line.startswith("SOURCE_STAGE_TELEMETRY ") and len(line)<1024:
+                    try:
+                        rows.append(json.loads(line.split(" ",1)[1]))
+                    except ValueError:
+                        continue
+                    if len(rows)>100:
+                        return []
+    except OSError:
+        return []
+    return _safe_stage_telemetry(rows)
+
+
 def _sha256(path: Path) -> str:
     h = sha256()
     with path.open("rb") as stream:
@@ -626,6 +661,10 @@ def produce_all_source_roles(
         diagnostics = _safe_memory_diagnostics(measured.get("memory_diagnostics"))
         if diagnostics is not None:
             safe_usage["memory_diagnostics"] = diagnostics
+        stages = (_safe_stage_telemetry(measured.get("stage_telemetry")) if restored is not None
+                  else _read_stage_telemetry(output_dir / ("source_role_%02d.log" % (index + 1))))
+        if stages:
+            safe_usage["stage_telemetry"] = stages
         row = {
             "role": role["role"], "sha256": role["sha256"],
             "process_status": status, "process_exit_code": rc,

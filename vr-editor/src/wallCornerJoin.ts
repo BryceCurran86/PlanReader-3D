@@ -35,7 +35,7 @@ function clear(i:Incident,points:Pair){
 function ordered(i:Incident,left:PlanPoint,right:PlanPoint):Pair{
  return i.end==="start"?{left,right}:{left:right,right:left};
 }
-/** Strict two-member corner only. No gap snapping, T/cross guessing, source
+/** Strict two-member corner only. Bounded imported render-only gap joins; no T/cross guessing, source
  * authority, or change to design centreline/length/quantity. Unequal heights,
  * near openings and acute/ambiguous junctions retain independent geometry. */
 export function wallCornerJoins(walls:readonly WallVisual[]):Map<string,WallCornerJoins>{
@@ -45,24 +45,32 @@ export function wallCornerJoins(walls:readonly WallVisual[]):Map<string,WallCorn
   const k=JSON.stringify([w.scopeKey,w.levelId]),g=groups.get(k)??[];g.push(i);groups.set(k,g);
  }
  for(const group of groups.values()){
-  // Spatial buckets retain exact distance checks and avoid quadratic scans.
+  // Reconcile small imported endpoint gaps for display only. Exact junctions
+  // keep their strict two-member rule; nearby peers must be mutually unique.
+  const tolerance=.12;
+  const imported=(w:WallVisual)=>!!w.assembly?.sourceRole;
   const buckets=new Map<string,number[]>();
-  const cell=(p:PlanPoint)=>[Math.floor(p[0]/EPS),Math.floor(p[1]/EPS)] as const;
+  const cell=(p:PlanPoint)=>[Math.floor(p[0]/tolerance),Math.floor(p[1]/tolerance)] as const;
   for(let j=0;j<group.length;j++){
    const [x,y]=cell(group[j].p),key=x+":"+y;
    const ids=buckets.get(key)??[];ids.push(j);buckets.set(key,ids);
   }
-  for(let index=0;index<group.length;index++){
-   const a=group[index],[x,y]=cell(a.p);
-   const peers:{b:Incident;j:number}[]=[];
+  const nearest=group.map((a,index)=>{
+   const [x,y]=cell(a.p),peers:{b:Incident;j:number;d:number}[]=[];
    for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
     for(const j of buckets.get((x+dx)+":"+(y+dy))??[]){
-     if(j!==index&&length(sub(a.p,group[j].p))<=EPS)peers.push({b:group[j],j});
-     if(peers.length>1)break;
+     if(j===index)continue;
+     const b=group[j],d=length(sub(a.p,b.p));
+     if(d<=EPS||(a.w!==b.w&&imported(a.w)&&imported(b.w)&&d<=tolerance))peers.push({b,j,d});
     }
    }
-   if(peers.length!==1||peers[0].j<index)continue;
-   const b=peers[0].b;
+   // Never resolve a T junction by picking the closest of several peers.
+   return peers.length===1?peers[0]:null;
+  });
+  for(let index=0;index<group.length;index++){
+   const a=group[index],peer=nearest[index];
+   if(!peer||peer.j<index||nearest[peer.j]?.j!==index)continue;
+   const b=peer.b;
    if(a.w.proposalId===b.w.proposalId||Math.abs(a.w.heightM-b.w.heightM)>EPS||profileDetails(a.w.assembly).role!==profileDetails(b.w.assembly).role)continue;
    const l=intersection(a,b,1),rr=intersection(a,b,-1);
    if(!l||!rr)continue;

@@ -277,7 +277,7 @@ def test_candidacy_computes_each_segment_pair_relation_once(monkeypatch):
         primitives=("right-source",),
     )
 
-    original = module._parallel_overlap_separation
+    original = module._parallel_overlap_separation_with_units
     calls = 0
 
     def counted(*args, **kwargs):
@@ -285,7 +285,7 @@ def test_candidacy_computes_each_segment_pair_relation_once(monkeypatch):
         calls += 1
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(module, "_parallel_overlap_separation", counted)
+    monkeypatch.setattr(module, "_parallel_overlap_separation_with_units", counted)
     result = physical_wall_pair_identity_candidacy(
         left, right, points_per_mm=0.1
     )

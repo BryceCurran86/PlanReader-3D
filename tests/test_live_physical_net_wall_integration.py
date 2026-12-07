@@ -344,6 +344,17 @@ def test_surface_semantic_pages_use_isolated_source_without_expanding_topology(
     path = tmp_path / "cross-view-room-area-with-semantic.pdf"
     path.write_bytes(_room_area_with_semantic_only_page_pdf())
     seen = {}
+    original_release = live_integration.SourceVisibilityProducer.release_transient_geometry_caches
+    def observe_release(source):
+        store = source._producer._store
+        before = tuple(source._published_by_revision.values())
+        original_release(source)
+        assert tuple(source._published_by_revision.values()) == before
+        assert not source._physical_wall_page_segments_cache
+        assert not store.visible_page_index
+        seen["geometry_cache_released"] = True
+    monkeypatch.setattr(live_integration.SourceVisibilityProducer,
+                        "release_transient_geometry_caches", observe_release)
 
     class _FloorProducer:
         @classmethod
@@ -411,6 +422,7 @@ def test_surface_semantic_pages_use_isolated_source_without_expanding_topology(
         surface_semantic_pages=(2,),
     )
 
+    assert seen["geometry_cache_released"] is True
     assert seen["decoded_pages"] == (1, 2, 3)
     assert seen["floor_decoded_pages"] == (1, 2, 3)
     assert isinstance(seen["correspondence_records"], tuple)
@@ -593,3 +605,24 @@ def test_scale_viewport_fallback_reuses_checked_ownership_scope(
         quantity.value == 8.64 and not quantity.abstained
         for quantity in result.room_area_quantity_evidence
     )
+
+
+def test_physical_stage_checkpoint_is_observational(tmp_path):
+    path = tmp_path / "profile-source.pdf"
+    path.write_bytes(_complete_void_pdf())
+    stages = []
+    baseline = collect_live_physical_net_wall_claim(path, pages=(0,))
+    profiled = collect_live_physical_net_wall_claim(path, pages=(0,), stage_checkpoint=stages.append)
+    assert stages == [
+        "footprint_trace", "native_source_ingestion",
+        "wall_raster_opening_capture", "wall_ordinary_w4", "wall_supplemental_w4",
+        "wall_semantic_inventory", "wall_host_binding", "wall_host_frames",
+        "wall_opening_authority",
+        "canonical_wall_composition", "canonical_room_composition", "floor_grid_veto",
+        "canonical_space_floor_composition", "room_area_authority",
+        "surface_authority", "physical_publication",
+    ]
+    assert profiled.quantity_m2 == baseline.quantity_m2
+    assert profiled.canonical_rooms == baseline.canonical_rooms
+    assert profiled.canonical_walls == baseline.canonical_walls
+    assert profiled.evidence_ids == baseline.evidence_ids

@@ -62,3 +62,32 @@ def test_reversed_and_malformed_pairs_inside_one_group_conflict():
              ("a", "z", PhysicalEquivalenceClass.DISTINCT_PHYSICAL_WALLS.value))
     assert _source_same_group_distinct_pair_conflicts(_equivalence(groups, pairs)) == {("a", "b"), ("a", "c")}
     assert _source_same_group_distinct_pair_conflicts(_equivalence((), pairs)) == frozenset()
+
+
+def test_indexed_group_conflicts_match_full_scan():
+    from pb_opening_host_binding_authority import _unsafe_original_lineage_group_members, _inconsistent_source_group_members
+    rng = random.Random(753)
+    for _ in range(250):
+        walls = [str(i) for i in range(30)]
+        groups = tuple(tuple(rng.sample(walls, 4)) for _ in range(10))
+        pairs = tuple((a,b,rng.choice(["bad", *[c.value for c in PhysicalEquivalenceClass]]))
+                      for a,b in (rng.sample(walls,2) for _ in range(90)))
+        eq = _equivalence(groups,pairs)
+        conflicts = _classify_every_pair(eq)
+        expected = set(_inconsistent_source_group_members(eq))
+        for g in groups:
+            if any(a in g and b in g for a,b in conflicts):
+                expected.update(g)
+        assert _unsafe_original_lineage_group_members(eq) == expected
+
+
+def test_empty_host_roles_do_not_scan_equivalence(monkeypatch):
+    import pb_opening_host_binding_authority as host
+    def forbidden(*args, **kwargs):
+        raise AssertionError("unnecessary full equivalence scan")
+    monkeypatch.setattr(host, "_pair_lookup", forbidden)
+    eq = _equivalence((), ())
+    result = host._resolve_host_bands((), None, eq)
+    assert result.status is host.EvidenceResolutionStatus.CORROBORATED
+    assert result.bands == ()
+    assert host._normalize_role_candidates((), eq, 0.5) == (host.EvidenceResolutionStatus.CORROBORATED, (), ())

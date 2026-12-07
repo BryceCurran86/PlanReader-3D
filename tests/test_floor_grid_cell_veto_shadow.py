@@ -1,4 +1,4 @@
-"""Default-off floor-grid cell veto (MAX 29 Nov 00:09). Synthetic only."""
+"""Production floor-grid cell veto and legacy diagnostic parity. Synthetic only."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -80,11 +80,11 @@ def test_every_room_withheld_abstains():
     assert result.rooms == () and result.status is EvidenceResolutionStatus.ABSTAINED and len(withheld) == 1
 
 
-def test_live_claim_is_unchanged_unless_asked(tmp_path):
+def test_live_claim_defaults_to_existing_grid_veto_with_legacy_opt_out(tmp_path):
     path = tmp_path / "tiled.pdf"
     path.write_bytes(_plan())
-    plain = collect_live_physical_net_wall_claim(path, pages=(0,))
-    on = collect_live_physical_net_wall_claim(path, pages=(0,), floor_grid_cell_veto_shadow=True)
+    plain = collect_live_physical_net_wall_claim(path, pages=(0,), floor_grid_cell_veto_shadow=False)
+    on = collect_live_physical_net_wall_claim(path, pages=(0,))
     assert "floor_grid_cell_veto" not in plain.surface_pipeline_diagnostics
     withheld = {r["canonical_room_id"] for r in on.surface_pipeline_diagnostics["floor_grid_cell_veto"]}
     before = {room.canonical_room_id: room for room in plain.canonical_rooms}
@@ -110,7 +110,7 @@ def test_withheld_cells_get_no_room_area_entry_and_other_rows_stay(tmp_path):
     path.write_bytes(document.tobytes())
     document.close()
     claims = [collect_live_physical_net_wall_claim(path, pages=(0,), room_area_support_pages=(1,),
-                                                   **({"floor_grid_cell_veto_shadow": True} if on else {}))
+                                                   floor_grid_cell_veto_shadow=on)
               for on in (False, True)]
     off, on = claims
     withheld = on.surface_pipeline_diagnostics["floor_grid_cell_veto"]
@@ -119,3 +119,39 @@ def test_withheld_cells_get_no_room_area_entry_and_other_rows_stay(tmp_path):
     assert len(on.room_area_quantity_evidence) == len(on.canonical_rooms)
     firm = [[round(float(q.value), 2) for q in c.room_area_quantity_evidence if not q.abstained] for c in claims]
     assert firm == [[8.64], [8.64]]
+
+
+def test_live_native_grid_capture_reuses_exact_evidence_without_veto_decode(tmp_path, monkeypatch):
+    import pb_floor_grid_cell_veto_shadow as veto
+    path = tmp_path / "grid_capture.pdf"
+    path.write_bytes(_plan())
+    original = veto.veto_floor_grid_cell_rooms
+    observed = []
+    def compare(composition, source_bytes, *, captured=None):
+        assert captured is not None and "1" in captured
+        expected = original(composition, source_bytes)
+        def forbidden(*args, **kwargs):
+            raise AssertionError("floor-grid veto must not decode the PDF again")
+        with monkeypatch.context() as patch:
+            patch.setattr(fitz.Page, "get_drawings", forbidden)
+            actual = original(composition, source_bytes, captured=captured)
+        assert actual == expected
+        observed.append(len(actual[1]))
+        return actual
+    monkeypatch.setattr(veto, "veto_floor_grid_cell_rooms", compare)
+    collect_live_physical_net_wall_claim(path, pages=(0,))
+    assert observed == [18]
+
+
+def test_grid_capture_missing_page_and_memory_bound_keep_legacy_fallback(monkeypatch):
+    import pb_floor_grid_cell_veto_shadow as veto
+    from pb_vector_geometry_v130 import extract_native_page
+    source = _plan()
+    composition = _composition(_room("cell", (90.,90.,110.,110.)))
+    monkeypatch.setattr(veto, "_MAX_INDEX_SEGMENTS", 0)
+    with veto.capture_floor_grid_evidence(source, (0,)) as captured:
+        with veto.bind_grid_source(source):
+            with fitz.open(stream=source, filetype="pdf") as doc:
+                extract_native_page(doc[0])
+    assert not captured
+    assert veto.veto_floor_grid_cell_rooms(composition, source, captured=captured) == veto.veto_floor_grid_cell_rooms(composition, source)

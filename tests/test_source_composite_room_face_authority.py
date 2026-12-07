@@ -2392,3 +2392,35 @@ def test_original_grid_atomic_partial_w2_overlap_is_not_second_face_authority():
     assert rejected["source_w2_fragment_candidates_diagnostic_only"] == []
     assert rejected["source_w2_partial_overlap_candidates_diagnostic_only"] == []
     assert rejected["source_second_face_owner_authenticated"] is False
+
+
+def test_composite_preserves_authenticated_sections_without_removing_structural_walls():
+    from dataclasses import replace
+    from pb_source_room_label_authority import SourceRoomLabelRecord, SourceRoomLabelWordEvidence, _RECORD_SEAL
+    from pb_live_canonical_room_composition import _room_object_from_composite_record
+    labels = _label_scope()
+    word = SourceRoomLabelWordEvidence("section-obs", "section-receipt", "SALES",
+        "native_text_integrity", "section-authority", (2.,2.,4.,4.), 0)
+    section = SourceRoomLabelRecord(record_id="section-label", face_id="face_left",
+        source_room_face_record_id="record_left", label="SALES",
+        observation_ids=("section-obs",), word_evidence=(word,), source_bbox=word.geometry,
+        status=EvidenceResolutionStatus.CORROBORATED, reason_codes=(), _seal=_RECORD_SEAL, **LINEAGE)
+    labels = replace(labels, section_label_records=(section,))
+    rooms = _room_scope()
+    result = compose_grid_separated_room_faces(wall_scope=_wall_scope((_grid_atom("e_sep"),)),
+        room_scope=rooms, label_scope=labels)
+    assert len(result.records) == 1
+    record = result.records[0]
+    assert record.section_labels == ("GENERIC TWO WORD", "SALES")
+    assert "section-label" in record.evidence_ids
+    assert record.separator_wall_ids == ("w_sep",)
+    assert "w_left" in record.bounding_wall_ids and "w_right" in record.bounding_wall_ids
+    canonical = _room_object_from_composite_record(record, viewport_id=None,
+        canonical_wall_ids_by_candidate=None, unresolved_wall_candidate_ids=None)
+    assert canonical.section_labels == record.section_labels
+    assert canonical.area_page_pts2 == 200
+    assert not canonical.metric_geometry_complete
+    assert not compose_grid_separated_room_faces(wall_scope=_wall_scope(()),
+        room_scope=rooms, label_scope=labels).records
+    assert not compose_grid_separated_room_faces(wall_scope=_wall_scope((_grid_atom("e_sep"),)),
+        room_scope=rooms, label_scope=replace(labels, section_label_records=(replace(section, revision_id="foreign"),))).records

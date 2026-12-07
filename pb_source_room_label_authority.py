@@ -217,6 +217,7 @@ class SourceRoomLabelScopeResult:
     page_id: str
     decision_scope_id: str
     split_face_candidates: tuple[SourceRoomSplitLabelCandidate, ...] = ()
+    section_label_records: tuple[SourceRoomLabelRecord, ...] = ()
     schema_version: str = SOURCE_ROOM_LABEL_SCHEMA_VERSION
 
 
@@ -1137,64 +1138,72 @@ class SourceRoomLabelProducer:
                 )
 
             positive: list[SourceRoomLabelRecord] = []
+            section_labels: list[SourceRoomLabelRecord] = []
             conflict = False
             for face_id, candidates in sorted(candidates_by_face.items()):
+                target = positive
                 if len(candidates) != 1:
                     conflict = True
-                    continue
-                label, evidence, bbox = candidates[0]
-                room = room_by_face.get(face_id)
-                if room is None:
-                    position_unresolved = True
-                    continue
-                payload = {
-                    "document_id": scope.document_id,
-                    "revision_id": scope.revision_id,
-                    "source_sha256": scope.source_sha256,
-                    "snapshot_id": scope.snapshot_id,
-                    "page_id": scope.page_id,
-                    "decision_scope_id": scope.decision_scope_id,
-                    "face_id": face_id,
-                    "source_room_face_record_id": room.record_id,
-                    "label": label,
-                    "authority_record_ids": tuple(
-                        item.authority_record_id
-                        for item in evidence
-                    ),
-                }
-                positive.append(
-                    SourceRoomLabelRecord(
-                        record_id=stable_contract_id(
-                            "source_room_label_record",
-                            payload,
-                            digest_chars=32,
+                    # Distinct native semantic lines inside one existing face
+                    # are section evidence, not new geometry or quantities.
+                    if len({label.casefold() for label, _, _ in candidates}) != len(candidates):
+                        continue
+                    target = section_labels
+                for label, evidence, bbox in candidates:
+                    room = room_by_face.get(face_id)
+                    if room is None:
+                        position_unresolved = True
+                        continue
+                    payload = {
+                        "document_id": scope.document_id,
+                        "revision_id": scope.revision_id,
+                        "source_sha256": scope.source_sha256,
+                        "snapshot_id": scope.snapshot_id,
+                        "page_id": scope.page_id,
+                        "decision_scope_id": scope.decision_scope_id,
+                        "face_id": face_id,
+                        "source_room_face_record_id": room.record_id,
+                        "label": label,
+                        "authority_record_ids": tuple(
+                            item.authority_record_id
+                            for item in evidence
                         ),
-                        document_id=scope.document_id,
-                        revision_id=scope.revision_id,
-                        source_sha256=scope.source_sha256,
-                        snapshot_id=scope.snapshot_id,
-                        page_id=scope.page_id,
-                        decision_scope_id=scope.decision_scope_id,
-                        face_id=face_id,
-                        source_room_face_record_id=room.record_id,
-                        label=label,
-                        observation_ids=tuple(
-                            item.observation_id for item in evidence
-                        ),
-                        word_evidence=evidence,
-                        source_bbox=bbox,
-                        status=EvidenceResolutionStatus.CORROBORATED,
-                        reason_codes=(
-                            SOURCE_ROOM_LABEL_SCOPE_RESOLVED,
-                        ),
-                        _seal=_RECORD_SEAL,
+                    }
+                    target.append(
+                        SourceRoomLabelRecord(
+                            record_id=stable_contract_id(
+                                "source_room_label_record",
+                                payload,
+                                digest_chars=32,
+                            ),
+                            document_id=scope.document_id,
+                            revision_id=scope.revision_id,
+                            source_sha256=scope.source_sha256,
+                            snapshot_id=scope.snapshot_id,
+                            page_id=scope.page_id,
+                            decision_scope_id=scope.decision_scope_id,
+                            face_id=face_id,
+                            source_room_face_record_id=room.record_id,
+                            label=label,
+                            observation_ids=tuple(
+                                item.observation_id for item in evidence
+                            ),
+                            word_evidence=evidence,
+                            source_bbox=bbox,
+                            status=EvidenceResolutionStatus.CORROBORATED,
+                            reason_codes=(
+                                SOURCE_ROOM_LABEL_SCOPE_RESOLVED,
+                            ),
+                            _seal=_RECORD_SEAL,
+                        )
                     )
-                )
 
             clean_positive, clean_split, word_owner_conflict = (
-                _unique_source_label_observation_owners(positive, split_face_candidates)
+                _unique_source_label_observation_owners(positive + section_labels, split_face_candidates)
             )
-            positive = list(clean_positive)
+            section_ids = {r.record_id for r in section_labels}
+            section_labels = [r for r in clean_positive if r.record_id in section_ids]
+            positive = [r for r in clean_positive if r.record_id not in section_ids]
             split_face_candidates = list(clean_split)
             conflict = conflict or word_owner_conflict
 
@@ -1242,6 +1251,7 @@ class SourceRoomLabelProducer:
                 snapshot_id=scope.snapshot_id,
                 page_id=scope.page_id,
                 decision_scope_id=scope.decision_scope_id,
+                section_label_records=tuple(sorted(section_labels, key=lambda r: (r.face_id, r.label, r.record_id))),
                 split_face_candidates=tuple(
                     sorted(
                         split_face_candidates,

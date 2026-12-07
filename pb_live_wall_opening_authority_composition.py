@@ -167,6 +167,7 @@ def compose_live_wall_opening_authority(
     flank_snap_end_tolerance_shadow: bool = False,
     flank_source_straight_shadow: bool = False,
     micro_gap_opening_opposition_shadow: bool = False,
+    stage_checkpoint=None,
 ) -> LiveWallOpeningAuthorityComposition:
     """Compose exact source-owned wall/opening host authority for source pages.
 
@@ -178,6 +179,10 @@ def compose_live_wall_opening_authority(
     wall scopes may support cross-sheet evidence but cannot mint openings,
     hosts, completeness obligations or canonical topology objects.
     """
+    def mark(name):
+        if stage_checkpoint is not None:
+            stage_checkpoint(name)
+
     if type(source_visibility_producer) is not SourceVisibilityProducer:
         raise TypeError("source_visibility_producer must be producer-owned")
     if type(include_unmeasured_ink_closed_flanks_shadow) is not bool:
@@ -240,6 +245,7 @@ def compose_live_wall_opening_authority(
             revision_id,
             page_ids=selected_pages,
         )
+    mark("wall_raster_opening_capture")
     # Build the canonical old W4 universe over ALL selected original/evidence
     # pages; the G17 page's new source families are already receipted and
     # are excluded by the ordinary page AND F.07 viewport source filters.
@@ -263,6 +269,7 @@ def compose_live_wall_opening_authority(
             source_visibility_producer,
             page_ids=_clean_page_ids((*selected_pages, *evidence_pages)),
         )
+    mark("wall_ordinary_w4")
     supplemental_factory = (
         PhysicalWallCandidateProducer.from_opening_local_exact_g17_source_shadow
         if include_unmeasured_ink_closed_flanks_shadow
@@ -286,6 +293,7 @@ def compose_live_wall_opening_authority(
         ),
     )
 
+    mark("wall_supplemental_w4")
     # Wall-candidate materialization may legitimately augment the producer-owned
     # source snapshot with raster-visible segments. Any selector built after
     # that point must use the refreshed snapshot lineage; otherwise the wall
@@ -420,6 +428,7 @@ def compose_live_wall_opening_authority(
         page_opening_universe_authorities[page_id] = page_authority
         page_opening_universe_results[page_id] = page_result
 
+    mark("wall_semantic_inventory")
     binding_producer = OpeningHostBindingProducer.from_authorities(
         physical_opening_authority=physical_opening_authority,
         host_wall_universe_authority=host_universe_authority,
@@ -562,6 +571,7 @@ def compose_live_wall_opening_authority(
         ))
     opening_traces = refreshed_traces
 
+    mark("wall_host_binding")
     binding_authority = binding_producer.authority()
     frame_producer = OpeningHostFrameProducer.from_authorities(
         physical_opening_authority=physical_opening_authority,
@@ -609,6 +619,7 @@ def compose_live_wall_opening_authority(
                 ),
             )
         )
+    mark("wall_host_frames")
     host_frame_authority = frame_producer.authority()
     has_wall_failure = any(
         trace.status is not EvidenceResolutionStatus.CORROBORATED

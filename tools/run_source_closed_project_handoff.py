@@ -104,25 +104,25 @@ def _runtime_checkpoint(previous: float, stage: str) -> float:
     mode = os.environ.get("PB_SOURCE_HANDOFF_PROFILE")
     if mode in {"stages", "cpu", "resources"}:
         _runtime_log(f"SOURCE_STAGE {stage} elapsed_seconds={now - previous:.6f}")
+    # Share one native process-tree sample with the legacy opt-in resource log.
+    try:
+        from tools.four_job_windows_launcher import sample_memory_kb
+        working, private, free = sample_memory_kb(os.getpid())
+        def safe(value):
+            return value if type(value) is int and value > 0 else None
+        memory = {"stage": stage, "working_set_kb": safe(working),
+                  "private_kb": safe(private) if os.name == "nt" else None,
+                  "system_available_kb": safe(free)}
+    except Exception:
+        memory = {"stage": stage, "working_set_kb": None, "private_kb": None,
+                  "system_available_kb": None}
     if mode == "resources":
-        # These are end-of-stage process-tree snapshots, not stage peaks.
-        # The independent launcher continues to sample and enforce memory limits.
-        try:
-            from tools.four_job_windows_launcher import sample_memory_kb
-            working, private, free = sample_memory_kb(os.getpid())
-            def safe(value):
-                return value if type(value) is int and value > 0 else None
-            _runtime_log("SOURCE_STAGE_MEMORY " + json.dumps({
-                "stage": stage,
-                "working_set_kb": safe(working),
-                "private_kb": safe(private) if os.name == "nt" else None,
-                "system_available_kb": safe(free),
-            }, sort_keys=True))
-        except Exception:
-            _runtime_log("SOURCE_STAGE_MEMORY " + json.dumps({
-                "stage": stage, "working_set_kb": None,
-                "private_kb": None, "system_available_kb": None,
-            }, sort_keys=True))
+        _runtime_log("SOURCE_STAGE_MEMORY " + json.dumps(memory, sort_keys=True))
+    _runtime_log("SOURCE_STAGE_TELEMETRY " + json.dumps({
+        "stage": stage, "elapsed_seconds": round(now - previous, 6),
+        "working_set_mb": memory["working_set_kb"] / 1024 if memory["working_set_kb"] is not None else None,
+        "private_mb": memory["private_kb"] / 1024 if memory["private_kb"] is not None else None,
+    }, allow_nan=False, separators=(",", ":")))
     return now
 
 
@@ -947,7 +947,7 @@ def _generate_project_handoff_locked(
     source_plan_page_index: Optional[int] = None,
     source_native_finish_text_shadow: bool = False,
     source_glyph_ledger_text_trust: bool = False,
-    viewport_wall_identity_links: bool = False,
+    viewport_wall_identity_links: bool = True,
     owner_door_height_approvals: Optional[Any] = None,
     owner_door_approvals_template: bool = False,
 ) -> dict[str, Any]:
@@ -1175,6 +1175,10 @@ def _generate_project_handoff_locked(
     # policy. Another door's page height cannot supply a target's second axis.
     single_width_uniform_page_door_height_shadow = False
     stage_started = _runtime_checkpoint(stage_started, "source_preflight_and_scope")
+    def physical_stage_checkpoint(name):
+        nonlocal stage_started
+        stage_started = _runtime_checkpoint(stage_started, "physical_" + name)
+
     try:
         claim = collect_live_physical_net_wall_claim(
             pdf_path,
@@ -1197,8 +1201,8 @@ def _generate_project_handoff_locked(
                if source_native_finish_text_shadow else {}),
             **({"source_glyph_ledger_text_trust": True}
                if source_glyph_ledger_text_trust else {}),
-            **({"viewport_wall_identity_links": True}
-               if viewport_wall_identity_links else {}),
+            viewport_wall_identity_links=viewport_wall_identity_links,
+            stage_checkpoint=physical_stage_checkpoint,
         )
         _gc_stage_boundary()
         stage_started = _runtime_checkpoint(stage_started, "physical_claim_and_gc")
@@ -1212,9 +1216,8 @@ def _generate_project_handoff_locked(
         ]
         _write_json(output_dir / "production_summary.json", summary)
         raise
-    # Run the same section customer recovery used by the app, but keep its
-    # receipts in a separate review artifact until native-source retention
-    # and identity reconciliation have accepted the new quantity families.
+    # Retain independently sealed section output for the ordinary family handoff.
+    section_run, section_rows = None, ()
     if clean_family_group in {"all", "surfaces"}:
         try:
             from pb_live_section_customer_output import project_live_section_customer_output
@@ -1230,6 +1233,7 @@ def _generate_project_handoff_locked(
             if section_rows:
                 _write_json(output_dir / "section_customer_review_UNPUBLISHED.json", list(section_rows))
         except Exception as exc:
+            section_run, section_rows = None, ()
             summary["section_recovery_review"] = {
                 "verified_review_rows": 0,
                 "source_sealed": False,
@@ -1767,6 +1771,49 @@ def _generate_project_handoff_locked(
             )
         )
         family_runs.append(("ceiling_area", ceiling_run))
+
+    # Integrate disjoint, verified section rows into the ordinary family seals.
+    # Existing source-positive rows are never replaced or scored here.
+    if section_run is not None and section_rows:
+        from pb_live_section_customer_output import admitted_section_family
+        for family, native_family in (("floor_finish_area", "floor_finish_area"),
+                                      ("ceiling_area", "ceiling_lining")):
+            if family == "floor_finish_area" and floor_finish_family_abstained:
+                continue
+            if family in summary.get("registered_source_family_failures", ()):
+                continue
+            try:
+                existing_runs = tuple(run for key,run in family_runs if key==family)
+                if family == "floor_finish_area":
+                    existing = (verified_floor_finish_customer_rows_from_original
+                        if verified_floor_finish_customer_rows_from_original is not None else
+                        project_live_floor_finish_customer_rows(claim,workspace_id=workspace_id,project_id=project_id)
+                        if floor_finish_quantities else ())
+                else:
+                    if verified_ceiling_customer_rows_from_original is not None:
+                        existing=verified_ceiling_customer_rows_from_original
+                    else:
+                        existing=tuple(project_live_ceiling_customer_rows(claim,workspace_id=workspace_id,project_id=project_id)) if new_ceiling_quantities else ()
+                        if legacy_ceiling_quantities:
+                            existing+=tuple(project_live_ceiling_area_customer_rows(ceiling_result,workspace_id=workspace_id,project_id=project_id))
+                extra, extra_run, extra_rows = admitted_section_family(section_run,section_rows,existing,family=native_family)
+                if extra_run is None:
+                    continue
+                merged=combine_source_closed_runs((*existing_runs,extra_run),project_id=project_id)
+                merged_rows=tuple(existing)+extra_rows
+                verify_sealed_customer_output(merged,merged_rows)
+                family_runs=[(key,run) for key,run in family_runs if key!=family]+[(family,merged)]
+                if family == "floor_finish_area":
+                    floor_finish_quantities=tuple(floor_finish_quantities)+extra
+                    verified_floor_finish_customer_rows_from_original=merged_rows
+                    summary["family_counts"][family]=len(floor_finish_quantities)
+                else:
+                    ceiling_quantities=tuple(ceiling_quantities)+extra
+                    verified_ceiling_customer_rows_from_original=merged_rows
+                    summary["family_counts"][family]=len(ceiling_quantities)
+                summary.setdefault("section_customer_admitted",{})[family]=len(extra_rows)
+            except Exception as exc:
+                summary.setdefault("section_customer_admission_errors",{})[family]=type(exc).__name__
 
     stage_started = _runtime_checkpoint(stage_started, "ceiling_families")
     # The extractor may reread the file across page/source passes. Reject
@@ -2487,7 +2534,7 @@ def generate_project_handoff(
     source_plan_page_index: Optional[int] = None,
     source_native_finish_text_shadow: bool = False,
     source_glyph_ledger_text_trust: bool = False,
-    viewport_wall_identity_links: bool = False,
+    viewport_wall_identity_links: bool = True,
     owner_door_height_approvals_file: Optional[Path] = None,
     owner_door_approvals_template: bool = False,
 ) -> dict[str, Any]:
@@ -2547,8 +2594,7 @@ def generate_project_handoff(
                    if source_native_finish_text_shadow else {}),
                 **({"source_glyph_ledger_text_trust": True}
                    if source_glyph_ledger_text_trust else {}),
-                **({"viewport_wall_identity_links": True}
-                   if viewport_wall_identity_links else {}),
+                viewport_wall_identity_links=viewport_wall_identity_links,
                 **({"owner_door_height_approvals": owner_door_height_approvals}
                    if owner_door_height_approvals is not None else {}),
                 **({"owner_door_approvals_template": True}
@@ -2594,8 +2640,8 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
-        "--viewport-wall-identity-links", action="store_true",
-        help="Link identical original viewport/page wall primitives; default off; grants no finished-face authority",
+        "--viewport-wall-identity-links", action=argparse.BooleanOptionalAction, default=True,
+        help="Link identical original viewport/page wall primitives; default on; grants no finished-face authority",
     )
     parser.add_argument(
         "--owner-door-height-approvals", type=Path, default=None,
@@ -2631,8 +2677,7 @@ def main() -> int:
            if args.source_native_finish_text_shadow else {}),
         **({"source_glyph_ledger_text_trust": True}
            if args.source_glyph_ledger_text_trust else {}),
-        **({"viewport_wall_identity_links": True}
-           if args.viewport_wall_identity_links else {}),
+        viewport_wall_identity_links=args.viewport_wall_identity_links,
         **({"owner_door_height_approvals_file": args.owner_door_height_approvals}
            if args.owner_door_height_approvals is not None else {}),
         **({"owner_door_approvals_template": True}

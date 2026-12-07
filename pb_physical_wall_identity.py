@@ -29,6 +29,7 @@ No confidence, nearest, first, or epsilon merge.
 from __future__ import annotations
 
 import heapq
+from bisect import bisect_right
 import hashlib
 import json
 import os
@@ -615,7 +616,15 @@ def _parallel_overlap_separation(
     skew does not hide a genuine face pair.  Returns ``None`` when the pair is
     not parallel within tolerance.
     """
-    lu, ru = _unit(left), _unit(right)
+    return _parallel_overlap_separation_with_units(
+        left, right, _unit(left), _unit(right),
+        angle_tolerance_deg=angle_tolerance_deg,
+    )
+
+
+def _parallel_overlap_separation_with_units(
+    left, right, lu, ru, *, angle_tolerance_deg: float,
+) -> Optional[tuple[float, float]]:
     if lu is None or ru is None:
         return None
     dot = max(-1.0, min(1.0, abs(lu[0] * ru[0] + lu[1] * ru[1])))
@@ -920,10 +929,12 @@ def _physical_wall_pair_identity_candidacy_with_features(
         return False, PAIR_EXCLUDED_NO_LONGITUDINAL_OVERLAP
 
     saw_overlap = False
-    for a in left_features.segments:
-        for b in right_features.segments:
-            relation = _parallel_overlap_separation(
-                a, b, angle_tolerance_deg=_EQUIVALENCE_ANGLE_TOL_DEG
+    for left_index, a in enumerate(left_features.segments):
+        lu = left_features.segment_units[left_index]
+        for right_index, b in enumerate(right_features.segments):
+            relation = _parallel_overlap_separation_with_units(
+                a, b, lu, right_features.segment_units[right_index],
+                angle_tolerance_deg=_EQUIVALENCE_ANGLE_TOL_DEG,
             )
             if relation is None:
                 continue
@@ -1311,6 +1322,13 @@ def resolve_physical_wall_equivalence(
         direction_groups: dict[tuple[float, float], list[int]] = {}
         for index in fast_single_indexes:
             direction_groups.setdefault(direction_key_by_index[index], []).append(index)
+        # Each exact direction is already handled by the interval sweep.
+        # Keep separate sorted groups within each angle bucket so a dominant
+        # CAD direction never incurs another quadratic membership scan.
+        directions_by_bucket: dict[int, dict[tuple[float, float], list[int]]] = {}
+        for direction, group in direction_groups.items():
+            for index in group:
+                directions_by_bucket.setdefault(angle_bucket_by_index[index], {}).setdefault(direction, []).append(index)
         for group in direction_groups.values():
             ordered_by_index = sorted(group)
             group_size = len(ordered_by_index)
@@ -1494,14 +1512,19 @@ def resolve_physical_wall_equivalence(
                 bucket,
                 (bucket + 1) % bucket_count,
             ):
-                for index in angle_buckets.get(neighbor, ()):
-                    if index <= left_index:
+                for direction, indexes in directions_by_bucket.get(neighbor, {}).items():
+                    if direction == left_direction:
                         continue
-                    if direction_key_by_index[index] == left_direction:
-                        # Exact-direction pairs were handled by the interval
-                        # sweep above (plus forced-pair restoration below).
+                    # Exact orientation rejection is identical for every
+                    # member of this direction group. Forced pairs are
+                    # restored below, before the existing exact pair gate.
+                    dot = max(-1.0, min(1.0, abs(
+                        left_direction[0] * direction[0]
+                        + left_direction[1] * direction[1]
+                    )))
+                    if math.degrees(math.acos(dot)) > angle_tol:
                         continue
-                    candidate_indexes.add(index)
+                    candidate_indexes.update(indexes[bisect_right(indexes, left_index):])
             for neighbor in (
                 (bucket - 1) % bucket_count,
                 bucket,
@@ -1656,6 +1679,7 @@ def resolve_physical_wall_equivalence(
     )
     same_groups = sorted(set(same_groups))
 
+    representative_set = set(representatives)
     abstained: list[str] = []
     for identity in identities:
         if identity is None:
@@ -1665,7 +1689,7 @@ def resolve_physical_wall_equivalence(
         if reasons:
             blockers[wall_id] = list(reasons)
             abstained.append(wall_id)
-        elif identity.usable and wall_id in representatives:
+        elif identity.usable and wall_id in representative_set:
             continue
         elif not identity.usable:
             abstained.append(wall_id)
