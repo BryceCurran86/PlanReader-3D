@@ -27,3 +27,16 @@ def test_swing_width_accepts_hinge_without_exact_second_jamb(monkeypatch):
     assert local_swing_width(f,[f],[],[callout])[:2] == (870.,'label')
     assert local_swing_width(f,[f,replace(f,opening_id='b')],[],[callout]) is None
     assert local_swing_width(f,[f],[],[callout,replace(callout,callout_id='second')]) is None
+
+
+def test_slider_descriptor_and_title_scale():
+    from types import SimpleNamespace as N
+    from pb_local_aperture_frame_authority import LocalApertureFrame, local_slider_label, local_title_ratio
+    f=LocalApertureFrame('f','a',(),(0.,0.),(0.,1.),45.,(),())
+    l=N(text='2 sld drs',bbox=(-7,14,-2,29),observation_ids=('s',))
+    assert local_slider_label(f,[l]) is l
+    assert local_slider_label(f,[l,l]) is None
+    assert local_slider_label(f,[N(text='870',bbox=l.bbox,observation_ids=('x',))]) is None
+    words=[N(text=t,center=(x,10),observation_id=str(x)) for x,t in [(0,'SCALE'),(20,'1'),(30,':'),(40,'100'),(70,'@A3')]]
+    assert local_title_ratio(words)[0]==100
+    assert local_title_ratio(words[1:]) is None

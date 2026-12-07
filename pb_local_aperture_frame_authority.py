@@ -202,3 +202,33 @@ def raster_local_swing_width(frame, record, producer, callouts):
         return None
     hit=hits[0]
     return hit.value_mm,hit.callout_id,stable_contract_id('raster_local_swing',{'frame':frame.record_id,'hinge':h,'closed':c,'open':o},digest_chars=32)
+
+
+def local_slider_label(frame, lines):
+    """Recognise a sliding assembly from a unique aligned adjacent descriptor."""
+    import re
+    a=frame.origin_pt; u=frame.axis
+    hits=[]
+    for line in lines:
+        if not re.fullmatch(r"(?:[1-9]\d*\s+)?(?:sld|slid|sliding)\s+(?:drs?|doors?)",line.text.strip(),re.I):
+            continue
+        x0,y0,x1,y1=line.bbox
+        dx,dy=(x0+x1)/2-a[0],(y0+y1)/2-a[1]
+        along=dx*u[0]+dy*u[1]; across=abs(dx*u[1]-dy*u[0])
+        if .1*frame.width_pt <= along <= .9*frame.width_pt and across <= 8 and line.observation_ids:
+            hits.append(line)
+    return hits[0] if len(hits)==1 else None
+
+
+def local_title_ratio(words):
+    """A scale field is not a drainage fall. Require aligned SCALE and paper-size tokens."""
+    import re
+    hits=[]
+    for w in words:
+        if w.text.strip().upper()!='SCALE': continue
+        x,y=w.center
+        row=sorted((v for v in words if abs(v.center[1]-y)<=4 and x < v.center[0] <= x+120),key=lambda v:v.center[0])
+        text=' '.join(v.text.strip() for v in row)
+        m=re.fullmatch(r"1\s*:\s*(\d+(?:\.\d+)?)\s*@\s*A[0-5]",text,re.I)
+        if m and float(m[1])>0: hits.append((float(m[1]),(w.observation_id,*(v.observation_id for v in row))))
+    return hits[0] if len(hits)==1 else None

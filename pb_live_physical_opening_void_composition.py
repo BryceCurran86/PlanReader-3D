@@ -985,7 +985,23 @@ def compose_live_physical_opening_voids(
                     if swing is not None:
                         figured_width, local_width_id, _ = swing
                         opening_kind = "door"
-            if local_frame is not None and figured_width is not None:
+            if local_frame is not None and figured_width is None and opening_kind is None:
+                from pb_local_aperture_frame_authority import local_slider_label, local_title_ratio
+                slider = local_slider_label(local_frame, label_dimension_producer._trusted_text_lines_for_opening(existence_record))
+                if slider is not None and all(label_dimension_producer._authenticate_word_observation(existence_record, oid) for oid in slider.observation_ids):
+                    opening_kind = "door"
+                    selector = PhysicalScaleSelector(existence_record.document_id, existence_record.revision_id, existence_record.source_sha256, existence_record.snapshot_id, page_id, existence_record.viewport_id)
+                    inputs = scale_producer._revision_inputs(selector)
+                    if inputs is not None and existence_record.viewport_id is None:
+                        title = local_title_ratio(scale_producer._trusted_words(selector, inputs[0]))
+                        if title is not None:
+                            from pb_page_scale_calibration_authority import POINTS_PER_METRE_AT_1_1
+                            # Declared scale is provisional, not firm commercial or whole-wall authority.
+                            local_axes = local_metric_axes(local_frame, mm_per_point=title[0]*1000/POINTS_PER_METRE_AT_1_1)
+                            local_scale_id = stable_contract_id("local_declared_scale_provisional", {"selector":selector.key,"ratio":title[0],"source_ids":title[1],"slider_ids":slider.observation_ids},digest_chars=32)
+            if local_axes[0] is not None:
+                pass
+            elif local_frame is not None and figured_width is not None:
                 local_width_id = local_width_id or figured_label_evidence.evidence_id
                 local_axes = (figured_width / 1000, height_m, figured_width / 1000 * height_m if height_m is not None else None)
             elif local_frame is not None and schedule_record is not None and schedule_row_dimension_basis == "frame" and type(schedule_declared_width_mm) in (int,float) and math.isfinite(schedule_declared_width_mm) and schedule_declared_width_mm > 0:
