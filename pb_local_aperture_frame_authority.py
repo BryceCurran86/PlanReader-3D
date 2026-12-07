@@ -316,27 +316,33 @@ def local_slider_geometry(frame, drawings):
 
 
 def local_robe_slider_kind(frame, words, drawings):
-    """Classify a robe slider only from independent slider and storage evidence.
+    """Classify a robe slider from a robe label plus either slider witness.
 
-    A sliding leaf assembly by itself can be an exterior or general sliding
-    door.  A nearby room label by itself is not an opening.  The subtype is
-    therefore emitted only when the authenticated local frame owns a complete
-    slider descriptor, the source paths prove the offset leaves/end returns,
-    and exactly one storage label belongs to the same aperture neighbourhood.
+    The authenticated aperture frame already proves that this is an opening.
+    Requiring both readable descriptor text *and* perfect vector leaf geometry
+    would suppress genuine candidates whenever either PDF channel is degraded.
+    Accept either independent slider witness when it belongs to the frame and
+    a nearby robe label identifies the use.  Multiple labels are resolved by
+    proximity; only an effective tie is ambiguous.
     """
+    import re
+
     if type(frame) is not LocalApertureFrame:
         return None
     descriptor = local_slider_words(frame, words)
     source_path_ids = local_slider_geometry(frame, drawings)
-    if descriptor is None or source_path_ids is None:
+    if descriptor is None and source_path_ids is None:
         return None
 
-    storage_tokens = {"ROBE", "WARDROBE", "WIR", "LINEN", "PANTRY", "CUPBOARD", "CPD", "STORE"}
+    robe_tokens = {
+        "ROBE", "ROBES", "WARDROBE", "WARDROBES", "BIR", "WIR",
+        "BUILTINROBE", "BUILTINWARDROBE", "WALKINROBE",
+    }
     a, u, width = frame.origin_pt, frame.axis, frame.width_pt
-    storage = []
+    robe_labels = []
     for word in words:
-        text = str(getattr(word, "text", "")).strip().upper()
-        if text not in storage_tokens:
+        text = re.sub(r"[^A-Z0-9]", "", str(getattr(word, "text", "")).upper())
+        if text not in robe_tokens:
             continue
         centre = getattr(word, "center", None)
         observation_id = getattr(word, "observation_id", None)
@@ -350,16 +356,27 @@ def local_robe_slider_kind(frame, words, drawings):
         # same viewport.  Bounds scale with the proved opening rather than a
         # project-specific coordinate or expected width.
         if -.25*width <= along <= 1.25*width and across <= max(12.0, .75*width):
-            storage.append(word)
-    if len(storage) != 1:
+            along_overrun = max(0.0, -along, along-width) / max(width, 1.0)
+            distance = across / max(width, 12.0) + along_overrun
+            robe_labels.append((distance, observation_id))
+    if not robe_labels:
         return None
+    robe_labels.sort()
+    # Two labels at effectively the same aperture-relative distance do not
+    # provide a unique use identity.  A clearly nearer label owns the frame.
+    if len(robe_labels) > 1 and abs(robe_labels[1][0]-robe_labels[0][0]) <= .05:
+        return None
+    robe_observation_id = robe_labels[0][1]
 
-    text_ids = tuple(dict.fromkeys((*descriptor.observation_ids, storage[0].observation_id)))
+    text_ids = tuple(dict.fromkeys((
+        *(descriptor.observation_ids if descriptor is not None else ()),
+        robe_observation_id,
+    )))
     payload = {
         "opening_id": frame.opening_id,
         "opening_subtype": "robe_slider",
         "source_text_observation_ids": text_ids,
-        "source_path_ids": tuple(source_path_ids),
+        "source_path_ids": tuple(source_path_ids or ()),
     }
     return LocalOpeningKindEvidence(
         record_id=stable_contract_id("local_opening_kind", payload, digest_chars=32),
