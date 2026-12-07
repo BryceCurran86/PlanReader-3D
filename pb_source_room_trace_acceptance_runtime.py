@@ -466,15 +466,26 @@ def authenticate_marked_section_boundaries(drawings, ownership, parent_ring, *, 
     parent = Polygon(parent_ring, holes=interior_holes)
     if not parent.is_valid or parent.area <= 0 or family not in ("floor", "ceiling"):
         return ()
-    labels = {row["section_id"]: box(*row["label_bounds_pdf_pts"])
-              for row in ownership["sections"]}
+    labels = {}
+    for row in ownership["sections"]:
+        key = row["section_id"]
+        bounds = row["label_bounds_pdf_pts"]
+        if (type(key) is not str or not key or key.strip() != key
+                or key in labels or len(bounds) != 4
+                or not all(type(v) in (int, float) and math.isfinite(v) for v in bounds)
+                or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]):
+            return ()
+        glyph = box(*bounds)
+        if not parent.contains(glyph) or parent.boundary.intersects(glyph):
+            return ()
+        labels[key] = glyph
     candidates = {key: [] for key in labels}
     for index, drawing in enumerate(drawings):
         layer = "".join(c for c in str(drawing.get("layer") or "").lower() if c.isalnum())
         if not (family in layer and "finish" in layer and
                 ("boundary" in layer or "zone" in layer)):
             continue
-        if any(x in layer for x in ("furniture", "annotation", "dimension", "grid")):
+        if any(x in layer for x in ("furniture", "equipment", "fixture", "annotation", "dimension", "grid")):
             continue
         if ("s" not in str(drawing.get("type", "")) or
                 not isinstance(drawing.get("stroke_opacity"), (int, float)) or

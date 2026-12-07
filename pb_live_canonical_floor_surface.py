@@ -179,6 +179,16 @@ def floor_finish_boundary_wall_failure(
                 "floor_finish_bounding_wall_identity_unresolved",
                 f"floor-finish bounding wall identity does not match owner: {wall_id}",
             )
+        # A resolved ID from another source plane cannot own this room edge.
+        lineage_fields = ("document_id", "revision_id", "source_sha256", "snapshot_id", "page_id")
+        room_lineage = tuple(getattr(room, field, None) for field in lineage_fields)
+        wall_lineage = tuple(getattr(wall, field, None) for field in lineage_fields)
+        if (any(type(value) is not str or not value or value.strip() != value
+                for value in room_lineage) or wall_lineage != room_lineage):
+            return (
+                "floor_finish_bounding_wall_source_lineage_mismatch",
+                f"floor-finish bounding wall source lineage mismatch: {quantity_id}",
+            )
         if getattr(wall, "role", None) != "internal_finished_wall_face":
             return (
                 "floor_finish_bounding_wall_not_finished_face",
