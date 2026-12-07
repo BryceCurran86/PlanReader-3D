@@ -112,6 +112,8 @@ class SourceNativeOuterWallAttempt:
     # Native non-rectangular wall paint admitted to the TOPOLOGY union only
     # (off unless admit_wall_joint_paint is True). Never a bar or a quantity.
     source_wall_joint_paint: tuple[SourceWallJointPaint, ...] = ()
+    # Review-only closed component; never substitute for the accepted footprint.
+    diagnostic_unsealed_ring_pdf_pts: tuple[tuple[float, float], ...] = ()
 
 
 def _independent_outside_nonwall_audit_complete(
@@ -1097,6 +1099,11 @@ def attempt_source_native_outer_wall_first(
         outside_source_paths = tuple(
             dict.fromkeys(int(bar.path_index) for bar in structural_outside)
         )
+        review_ring = ()
+        if not party_wall_misused_as_outer_boundary and outer.is_valid:
+            coords = tuple((float(x), float(y)) for x, y in outer.exterior.coords)
+            if 5 <= len(coords) <= 20_000 and coords[0] == coords[-1]:
+                review_ring = coords
         return SourceNativeOuterWallAttempt(
             "ABSTAINED",
             (
@@ -1110,6 +1117,7 @@ def attempt_source_native_outer_wall_first(
             diagnostic_rejected_loop_bbox_pdf_pts=bbox,
             diagnostic_wall_bands_outside_loop=len(structural_outside),
             diagnostic_outside_source_path_sample=outside_source_paths[:32],
+            diagnostic_unsealed_ring_pdf_pts=review_ring,
             **counts,
         )
     if party_wall_misused_as_outer_boundary:
