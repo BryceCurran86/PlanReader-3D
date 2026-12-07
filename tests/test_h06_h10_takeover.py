@@ -145,14 +145,22 @@ def test_h09_actual_room_face_issuer_consumes_w4_receipt(tmp_path, monkeypatch):
     _write_plan(path, with_partition=True)
     original = owner.issue_exact_w4_face_edges
     receipts = []
+    indexes = []
     def observe(**kwargs):
+        from dataclasses import replace
+        mapping = kwargs['owner_map']
+        assert mapping._source_scope is kwargs['scope']
+        indexes.append(mapping._records_by_wall)
         result = original(**kwargs)
+        legacy = original(**{**kwargs, 'owner_map': replace(mapping, _source_scope=None, _records_by_wall=None)})
+        assert result == legacy
         if result is not None:
             receipts.append(result)
         return result
     monkeypatch.setattr(owner, 'issue_exact_w4_face_edges', observe)
     result = _scope(path)
     assert len(result.records) == len(receipts) == 2
+    assert len(indexes) == 2 and indexes[0] is indexes[1] and indexes[0] is not None
     by_face = {r.region_id:r for r in receipts}
     for face in result.records:
         receipt = by_face[face.face_id]

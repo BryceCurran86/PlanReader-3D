@@ -13,6 +13,7 @@ Reuses ``EvidenceAtom`` / ``EvidenceResolutionStatus`` / ``stable_contract_id``.
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -281,8 +282,17 @@ def _source_grid_spacing(
         return 0.0, 0
     best_spacing = 0.0
     best_support = 0
-    for candidate in gaps:
-        support = sum(abs(value - candidate) <= tolerance for value in gaps)
+    # Sorted sliding window preserves the original subtraction predicate,
+    # including floating-point tolerance boundaries and smallest-gap ties.
+    ordered = sorted(gaps)
+    lower = upper = 0
+    for candidate in ordered:
+        while lower < len(ordered) and candidate - ordered[lower] > tolerance:
+            lower += 1
+        upper = max(upper, lower)
+        while upper < len(ordered) and ordered[upper] - candidate <= tolerance:
+            upper += 1
+        support = upper - lower
         if support > best_support or (
             support == best_support
             and (best_spacing <= 0.0 or candidate < best_spacing)
@@ -339,6 +349,29 @@ def _source_grid_perpendicular_intersections(
         ):
             crossings.add(round(other_fixed, 6))
     return len(crossings)
+
+
+def _source_grid_crossing_index(perpendicular, orientation):
+    other_orientation = "vertical" if orientation == "horizontal" else "horizontal"
+    rows = sorted(
+        (_source_grid_axis_coordinate(r, other_orientation),
+         *_source_grid_interval(r, other_orientation))
+        for r in perpendicular
+    )
+    return tuple(r[0] for r in rows), tuple(rows)
+
+
+def _indexed_source_grid_crossings(record, orientation, index):
+    coordinates, rows = index
+    start, end = _source_grid_interval(record, orientation)
+    fixed = _source_grid_axis_coordinate(record, orientation)
+    lo = bisect_left(coordinates, start - _SOURCE_GRID_COORD_TOL)
+    hi = bisect_right(coordinates, end + _SOURCE_GRID_COORD_TOL)
+    return len({
+        round(other_fixed, 6)
+        for other_fixed, other_start, other_end in rows[lo:hi]
+        if other_start - _SOURCE_GRID_COORD_TOL <= fixed <= other_end + _SOURCE_GRID_COORD_TOL
+    })
 
 
 def _source_lineage_grid_nominations(
@@ -451,20 +484,23 @@ def _source_lineage_grid_nominations(
             coordinates, spacing, support = summaries[orientation]
             if support < _SOURCE_GRID_MIN_GAP_SUPPORT:
                 continue
+            values = tuple(sorted({round(float(value), 6) for value in coordinates}))
+            eligible_coordinates = set()
+            if spacing > 0.0:
+                for left, right in zip(values, values[1:]):
+                    if abs((right - left) - spacing) <= tolerance:
+                        eligible_coordinates.update((left, right))
+            other_orientation = "vertical" if orientation == "horizontal" else "horizontal"
+            perpendicular_count = len({
+                _source_grid_axis_coordinate(other, other_orientation)
+                for other in perpendicular
+            })
+            parallel_count = len(set(coordinates))
+            crossing_index = _source_grid_crossing_index(perpendicular, orientation)
             for record in records:
-                if not _source_grid_candidate_on_spacing(
-                    record,
-                    orientation=orientation,
-                    coordinates=coordinates,
-                    spacing=spacing,
-                    tolerance=tolerance,
-                ):
+                if _source_grid_axis_coordinate(record, orientation) not in eligible_coordinates:
                     continue
-                intersections = _source_grid_perpendicular_intersections(
-                    record,
-                    orientation=orientation,
-                    perpendicular=perpendicular,
-                )
+                intersections = _indexed_source_grid_crossings(record, orientation, crossing_index)
                 if intersections < _SOURCE_GRID_MIN_PERPENDICULAR_INTERSECTIONS:
                     continue
                 source_id = record_id_by_key.get(_source_grid_record_key(record))
@@ -474,16 +510,8 @@ def _source_lineage_grid_nominations(
                     "source_primitive_id": source_id,
                     "orientation": orientation,
                     "family_width_pt": float(style[0]),
-                    "parallel_coordinate_count": len(set(coordinates)),
-                    "perpendicular_coordinate_count": len(
-                        {
-                            _source_grid_axis_coordinate(
-                                other,
-                                "vertical" if orientation == "horizontal" else "horizontal",
-                            )
-                            for other in perpendicular
-                        }
-                    ),
+                    "parallel_coordinate_count": parallel_count,
+                    "perpendicular_coordinate_count": perpendicular_count,
                     "repeated_parallel_gap_count": support,
                     "perpendicular_intersection_count": intersections,
                     "representative_spacing_pt": round(spacing, 6),

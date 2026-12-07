@@ -631,3 +631,17 @@ class TestLiveExtractUnchanged:
         for item in items:
             assert "semantic_evidence_atoms" not in item
             assert "typed_negative" not in str(item.get("metadata") or {})
+
+
+def test_source_grid_spacing_index_matches_quadratic_oracle():
+    import random
+    from pb_wall_room_topology_typed_negative_evidence import _source_grid_spacing, _SOURCE_GRID_COORD_TOL
+    rng = random.Random(941)
+    for _ in range(500):
+        coordinates = [rng.randrange(5000)/100 for _ in range(rng.randrange(1,100))]
+        tolerance = rng.choice([0.0, 0.01, 0.1, 0.3, 1.0])
+        values = sorted(set(round(v,6) for v in coordinates))
+        gaps = [b-a for a,b in zip(values,values[1:]) if b-a > _SOURCE_GRID_COORD_TOL]
+        expected = min(((g,sum(abs(v-g)<=tolerance for v in gaps)) for g in gaps),
+                       key=lambda x:(-x[1],x[0]),default=(0.0,0))
+        assert _source_grid_spacing(coordinates,tolerance=tolerance) == expected

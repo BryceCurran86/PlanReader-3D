@@ -170,6 +170,7 @@ def extract_planar_faces(segments: Sequence[Segment], min_area: float = 0.05) ->
         adj.setdefault(a,[]).append(b); adj.setdefault(b,[]).append(a)
     for node in adj:
         adj[node]=sorted(set(adj[node]),key=lambda q: atan2(q[1]-node[1],q[0]-node[0]))
+    neighbor_index = {node: {q: i for i, q in enumerate(nbrs)} for node, nbrs in adj.items()}
     used=set(); faces=[]
     for u in list(adj):
         for v in adj[u]:
@@ -179,8 +180,8 @@ def extract_planar_faces(segments: Sequence[Segment], min_area: float = 0.05) ->
                 if (a,b) in used: break
                 used.add((a,b)); face.append(a)
                 nbrs=adj[b]
-                try: idx=nbrs.index(a)
-                except ValueError: break
+                idx=neighbor_index[b].get(a)
+                if idx is None: break
                 # choose clockwise predecessor; keeps bounded face on left
                 c=nbrs[(idx-1)%len(nbrs)]
                 a,b=b,c
@@ -194,8 +195,8 @@ def extract_planar_faces(segments: Sequence[Segment], min_area: float = 0.05) ->
     unique=[]; keys=set()
     for f in faces:
         rounded=[(_r(x,6),_r(y,6)) for x,y in f]
-        rots=[tuple(rounded[i:]+rounded[:i]) for i in range(len(rounded))]
-        key=min(rots)
+        least=min(rounded)
+        key=min(tuple(rounded[i:]+rounded[:i]) for i, point in enumerate(rounded) if point==least)
         if key not in keys: keys.add(key); unique.append(f)
     return unique
 

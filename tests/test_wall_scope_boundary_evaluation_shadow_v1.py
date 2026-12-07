@@ -544,3 +544,34 @@ def test_multiple_tainted_candidates_are_reported_in_sorted_order_regardless_of_
     assert forward.boundary_tainted_wall_candidate_ids == ("a", "m", "z")
     assert backward.boundary_tainted_wall_candidate_ids == ("a", "m", "z")
     assert [w for w, _r in forward.boundary_taint_reason_codes] == ["a", "m", "z"]
+
+
+def test_indexed_boundary_matches_exhaustive_distance_oracle():
+    import random
+    from pb_physical_wall_candidate_authority import _segment_segment_distance
+    rng = random.Random(708)
+    walls = [_wall(str(i), [(rng.uniform(-100,100),rng.uniform(-100,100))
+                            for _ in range(3)]) for i in range(80)]
+    prims = [_prim(*(rng.uniform(-200,200) for _ in range(4))) for _ in range(120)]
+    prims += [_prim(0,0,0,0), _prim(5,2.5,5,50)]
+    walls += [_wall("threshold", [(0,0),(10,0)]), _wall("invalid", [(math.nan,0),(10,0)])]
+    expected = tuple(sorted(w.candidate_id for w in walls if any(
+        _segment_segment_distance(a,b,(p.x1,p.y1),(p.x2,p.y2)) <= DEFAULT_GAP_SNAP_TOLERANCE_PT
+        for a,b in zip(w.centerline_pts,w.centerline_pts[1:]) for p in prims)))
+    assert _eval(walls,prims).boundary_tainted_wall_candidate_ids == expected
+    assert _eval(walls,list(reversed(prims))).boundary_tainted_wall_candidate_ids == expected
+    assert _eval(walls,prims+[_prim(math.inf,0,1,1)]).boundary_tainted_wall_candidate_ids == tuple(sorted(w.candidate_id for w in walls))
+
+
+def test_indexed_boundary_avoids_distant_exact_checks(monkeypatch):
+    import pb_physical_wall_candidate_authority as module
+    original = module._segment_segment_distance
+    calls = []
+    def counted(*args):
+        calls.append(1)
+        return original(*args)
+    monkeypatch.setattr(module, "_segment_segment_distance", counted)
+    walls = [_wall(str(i), [(0,i*100),(10,i*100)]) for i in range(100)]
+    prims = [_prim(5,i*100+2.5,5,i*100+10) for i in range(100)]
+    assert _eval(walls,prims).boundary_tainted_wall_candidate_ids == tuple(sorted(w.candidate_id for w in walls))
+    assert len(calls) == 100

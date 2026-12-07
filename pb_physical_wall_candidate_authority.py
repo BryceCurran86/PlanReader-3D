@@ -1586,6 +1586,22 @@ def _evaluate_scope_boundary(
             ),
         )
     )
+    # Broad phase only: exact segment distance remains the deciding predicate.
+    # Non-finite primitives must always be checked (legacy distance is zero).
+    spatial_index = None
+    if len(primitives) >= 32 and math.isfinite(contact_tolerance_pt) and contact_tolerance_pt >= 0:
+        try:
+            from shapely.geometry import box
+            from shapely.strtree import STRtree
+            if all(math.isfinite(v) for row in primitives
+                   for v in (row.x1, row.y1, row.x2, row.y2)):
+                spatial_index = STRtree([
+                    box(min(row.x1,row.x2), min(row.y1,row.y2),
+                        max(row.x1,row.x2), max(row.y1,row.y2))
+                    for row in primitives
+                ])
+        except (ImportError, ValueError, TypeError):
+            spatial_index = None
     evaluated = tuple(sorted(str(wall.candidate_id) for wall in ordered_walls))
     taint: dict[str, tuple[str, ...]] = {}
     for wall in ordered_walls:
@@ -1607,7 +1623,19 @@ def _evaluate_scope_boundary(
                 for start, end in zip(points, points[1:]):
                     first = (float(start[0]), float(start[1]))
                     second = (float(end[0]), float(end[1]))
-                    for primitive in primitives:
+                    candidates = primitives
+                    if spatial_index is not None and all(math.isfinite(v) for v in (*first, *second)):
+                        tol = contact_tolerance_pt
+                        # Round outward to avoid dropping exact threshold contacts.
+                        bounds = (
+                            math.nextafter(min(first[0], second[0]) - tol, -math.inf),
+                            math.nextafter(min(first[1], second[1]) - tol, -math.inf),
+                            math.nextafter(max(first[0], second[0]) + tol, math.inf),
+                            math.nextafter(max(first[1], second[1]) + tol, math.inf),
+                        )
+                        if all(math.isfinite(v) for v in bounds):
+                            candidates = (primitives[int(i)] for i in spatial_index.query(box(*bounds)))
+                    for primitive in candidates:
                         if (
                             _segment_segment_distance(
                                 first,
@@ -2988,8 +3016,13 @@ def _apply_trusted_relation_overrides(
 
     related_links = same_links + ambiguous_links
     components = _union_find_groups(related_links, member_ids) if member_ids else []
-    ambiguous_edges = {frozenset(pair) for pair in ambiguous_links}
-    same_edges = {frozenset(pair) for pair in same_links}
+    # Every SAME/AMBIGUOUS edge is inside exactly one connected component.
+    # Endpoint membership answers the same question without enumerating
+    # O(component_size**2) pairs or allocating temporary frozensets.
+    ambiguous_edge_members = {member for left, right in ambiguous_links
+                              if left != right for member in (left, right)}
+    same_edge_members = {member for left, right in same_links
+                         if left != right for member in (left, right)}
     # Recompute usable-pair publication from the reconciled graph, but preserve
     # the original fail-closed blockers for identities that were unusable
     # before trusted relation reconciliation.
@@ -3003,17 +3036,9 @@ def _apply_trusted_relation_overrides(
     representatives: list[str] = []
 
     for component in components:
-        has_ambiguous = any(
-            frozenset((left, right)) in ambiguous_edges
-            for index, left in enumerate(component)
-            for right in component[index + 1 :]
-        )
-        has_same = any(
-            frozenset((left, right)) in same_edges
-            for index, left in enumerate(component)
-            for right in component[index + 1 :]
-        )
         component_set = set(component)
+        has_ambiguous = not component_set.isdisjoint(ambiguous_edge_members)
+        has_same = not component_set.isdisjoint(same_edge_members)
         has_distinct_conflict = has_same and any(
             neighbour in component_set
             for wall_id in component
@@ -3896,6 +3921,15 @@ def _build_authenticated_viewport_scope_results(
         else source_producer.physical_scale_producer()
     )
 
+    # Classify immutable page segments once for all sibling viewports.
+    # The target-specific boundary/frame predicates below remain unchanged.
+    classified = [
+        (segment, tuple(other.view_id for other in eligible
+                        if other.bounding_box is not None
+                        and _segment_fully_inside_bbox(segment, other.bounding_box)),
+         is_structural_candidate_segment(segment)[0])
+        for segment in page_segments
+    ]
     results: list[PhysicalWallCandidateScopeResult] = []
     for viewport in eligible:
         assert viewport.bounding_box is not None
@@ -3927,16 +3961,9 @@ def _build_authenticated_viewport_scope_results(
         excluded_primitives: list[ExcludedBoundaryPrimitive] = []
         frame_edge_count = 0
 
-        for segment in page_segments:
+        for segment, owners, structural in classified:
             observation_id = str(segment.get("source_observation_id") or "")
-            owners = [
-                other
-                for other in eligible
-                if other.bounding_box is not None
-                and _segment_fully_inside_bbox(segment, other.bounding_box)
-            ]
-            target_owned = any(other.view_id == viewport.view_id for other in owners)
-            structural, _exclude_reasons = is_structural_candidate_segment(segment)
+            target_owned = viewport.view_id in owners
 
             if target_owned and len(owners) == 1 and not _segment_lies_on_bbox_edge(
                 segment, viewport.bounding_box
