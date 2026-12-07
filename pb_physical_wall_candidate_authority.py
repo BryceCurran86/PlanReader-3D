@@ -2496,10 +2496,11 @@ def _producer_opening_relation_overrides(
         for raw_id in record.physical_identity.source_primitive_ids:
             by_raw_id.setdefault(str(raw_id), []).append(record)
 
-    # An opening override is accepted only when its six source primitives map
-    # to six distinct wall candidates below. Fewer than six candidate records
-    # can therefore never contribute an override.
-    if len(records) < 6 or len(by_raw_id) < 6:
+    # The all-six mapping is required only for complete SAME/DISTINCT
+    # translation. A fully authenticated opening may also establish SAME
+    # between two uniquely owned existing faces, even in a small scope.
+    # No missing wall candidate is minted and no partial DISTINCT is inferred.
+    if len(records) < 2 or len(by_raw_id) < 2:
         return {}
 
     visibility = source_producer.authority()
@@ -3511,22 +3512,14 @@ def _assemble_scope_result(
     boundary_pdf = fitz.open(stream=source_bytes, filetype="pdf")
     try:
         boundary_page = boundary_pdf.load_page(int(page_id) - 1)
-        page_viewports = (
-            _all_viewports(boundary_page, page_number=int(page_id))
-            if viewport is None
-            else None
-        )
+        page_viewports = None
         if viewport is None:
-            source_producer._physical_wall_page_viewports_cache[
-                _page_viewports_cache_key(
-                    published=published,
-                    page_id=page_id,
-                )
-            ] = (
-                None
-                if page_viewports is None
-                else tuple(page_viewports)
-            )
+            cache = source_producer._physical_wall_page_viewports_cache
+            key = _page_viewports_cache_key(published=published, page_id=page_id)
+            if key not in cache:
+                rows = _all_viewports(boundary_page, page_number=int(page_id))
+                cache[key] = None if rows is None else tuple(rows)
+            page_viewports = cache[key]
         for wall in ordered_walls:
             if viewport is None:
                 reason = _scope_boundary_reason_from_viewports(

@@ -25,8 +25,17 @@ import fitz
 
 from pb_drawing_evidence_binding import DrawingViewType
 from pb_migration_contracts import EvidenceResolutionStatus
-from pb_physical_wall_candidate_authority import _authenticated_viewports
+import pb_physical_wall_candidate_authority as _wall_authority
 from pb_viewport_segmentation import SegmentedViewport, ViewportBoundarySource
+
+
+def _authenticated_viewports(page, *, page_number, shared=None, key=None):
+    """Reuse producer-owned F.07 segmentation without granting new authority."""
+    rows = _wall_authority._all_viewports(page, page_number=page_number)
+    gate = _wall_authority._authenticated_viewports_from_rows(rows)
+    if gate is not None and isinstance(shared, dict) and key is not None:
+        shared[key] = tuple(rows)
+    return gate
 
 
 IN_AUTHENTICATED_FLOOR_PLAN = "in_authenticated_floor_plan_viewport"
@@ -315,14 +324,15 @@ def classify_opening_candidate_viewport_scopes(
         producer_cache.move_to_end(key)
     else:
         try:
-            document = fitz.open(stream=payload, filetype="pdf")
-            try:
-                gate = _authenticated_viewports(
-                    document.load_page(int(page_id) - 1),
-                    page_number=int(page_id),
-                )
-            finally:
-                document.close()
+            shared = getattr(source_visibility_producer, "_physical_wall_page_viewports_cache", None)
+            if isinstance(shared, dict) and key in shared:
+                gate = _wall_authority._authenticated_viewports_from_rows(shared[key])
+            else:
+                with fitz.open(stream=payload, filetype="pdf") as document:
+                    gate = _authenticated_viewports(
+                        document.load_page(int(page_id) - 1),
+                        page_number=int(page_id), shared=shared, key=key,
+                    )
         except Exception:
             gate = None
         if gate is None:

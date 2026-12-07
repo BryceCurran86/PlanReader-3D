@@ -849,7 +849,7 @@ def inspect_source(pdf: Path, page_index: int, *, diagnostic_labels: tuple[str, 
         }
         return faces
 
-    def traced_derive(scope):
+    def traced_derive(scope, *args, **kwargs):
         records = tuple(getattr(scope, "records", ()) or ())
         edges_by_wall = {}
         for record in records:
@@ -867,7 +867,7 @@ def inspect_source(pdf: Path, page_index: int, *, diagnostic_labels: tuple[str, 
             "source_wall_zero_edge_count": sum(not edges for edges in edges_by_wall.values()),
         }
         observations.append(observation)
-        outcome = original_derive(scope)
+        outcome = original_derive(scope, *args, **kwargs)
         observation["outcome_status"] = str(getattr(getattr(outcome, "status", None), "value", getattr(outcome, "status", None)))
         observation["outcome_reasons"] = list(getattr(outcome, "reason_codes", ()) or ())
         observation["published_face_count"] = len(getattr(outcome, "records", ()) or ())
