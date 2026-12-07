@@ -13,6 +13,8 @@ def test_checkpoint_keeps_monotonic_time_and_is_opt_in(monkeypatch, capsys, mode
     monkeypatch.setattr(handoff, "perf_counter", lambda: 8.25)
     assert handoff._runtime_checkpoint(5.0, "physical_claim") == 8.25
     output = capsys.readouterr().err
+    assert "SOURCE_STAGE_TELEMETRY " in output
+    output = "".join(line for line in output.splitlines(keepends=True) if not line.startswith("SOURCE_STAGE_TELEMETRY "))
     assert output == ("" if mode is None else
                       "SOURCE_STAGE physical_claim elapsed_seconds=3.250000\n")
 
@@ -46,7 +48,8 @@ def test_resource_checkpoint_reports_snapshot(monkeypatch, capsys):
     monkeypatch.setattr(handoff, "perf_counter", lambda: 8.25)
     monkeypatch.setattr(launcher, "sample_memory_kb", lambda pid: (120, 240, 360))
     assert handoff._runtime_checkpoint(5.0, "physical_claim") == 8.25
-    timing, memory = capsys.readouterr().err.splitlines()
+    timing, memory, telemetry = capsys.readouterr().err.splitlines()
+    assert json.loads(telemetry.removeprefix("SOURCE_STAGE_TELEMETRY "))["working_set_mb"] == 120/1024
     assert timing == "SOURCE_STAGE physical_claim elapsed_seconds=3.250000"
     report = json.loads(memory.removeprefix("SOURCE_STAGE_MEMORY "))
     assert report == {"stage": "physical_claim", "working_set_kb": 120,

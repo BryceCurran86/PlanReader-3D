@@ -262,7 +262,7 @@ def test_the_switch_must_be_a_real_boolean(bad, fallback):
             call("does-not-exist.pdf", viewport_wall_identity_links=bad)
 
 
-def test_the_collector_passes_the_switch_to_the_room_composer_only_when_named(tmp_path, monkeypatch):
+def test_the_collector_enables_identity_links_by_default_with_explicit_opt_out(tmp_path, monkeypatch):
     seen: list[dict] = []
     original = integration.compose_live_canonical_rooms
 
@@ -274,9 +274,9 @@ def test_the_collector_passes_the_switch_to_the_room_composer_only_when_named(tm
     path = tmp_path / "fallback.pdf"
     path.write_bytes(_fallback_pdf())
     kwargs = {"pages": (0,), "topology_pages": (0,), "include_surface_finishes": False}
-    off = integration.collect_live_physical_net_wall_claim(path, **kwargs)
+    off = integration.collect_live_physical_net_wall_claim(path, viewport_wall_identity_links=False, **kwargs)
     assert "viewport_wall_identity_links" not in seen[-1]
-    on = integration.collect_live_physical_net_wall_claim(path, viewport_wall_identity_links=True, **kwargs)
+    on = integration.collect_live_physical_net_wall_claim(path, **kwargs)
     assert seen[-1]["viewport_wall_identity_links"] is True
     assert [r.canonical_room_id for r in on.canonical_rooms] == [r.canonical_room_id for r in off.canonical_rooms]
     assert all(r.canonical_bounding_wall_ids == () for r in off.canonical_rooms)

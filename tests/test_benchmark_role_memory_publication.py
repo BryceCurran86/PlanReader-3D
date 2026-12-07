@@ -30,3 +30,15 @@ def test_legacy_project_report_does_not_invent_memory_samples():
     ]})
     assert "role_memory_diagnostics" not in result
     assert result["role_process_resource_usage"]["peak_private_kb"] == 100
+
+
+def test_stage_telemetry_reaches_project_report(tmp_path):
+    from tools.gpt3_owner_all_source_role_handoff import _read_stage_telemetry
+    import json
+    log=tmp_path/"role.log"
+    sample={"stage":"ceiling_families","elapsed_seconds":2.1,"working_set_mb":100,"private_mb":None,"source_path":"secret"}
+    log.write_text("SOURCE_STAGE_TELEMETRY "+json.dumps(sample)+"\n",encoding="utf-8")
+    rows=_read_stage_telemetry(log)
+    report=_project_role_diagnostics({"roles":[{"resource_usage":{"stage_telemetry":rows}}]})
+    assert report["role_stage_telemetry"][0]["stages"]==[{k:v for k,v in sample.items() if k!="source_path"}]
+    assert "secret" not in repr(report)

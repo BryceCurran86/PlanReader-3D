@@ -91,7 +91,7 @@ def test_genuine_maryborough_office_grid_ceiling_complete_chain(maryborough_pdf_
     assert row["quantity"] == 9.05352
     assert row["unit"] == "m2"
     assert row["quantity_status"] == "To review"
-    assert row["element"] == "Ceiling lining area"
+    assert row["element"] == "Ceiling lining area (GRID)"
     assert row["finish_system"] == "GRID"
     assert row["section"] == "Internal"
 

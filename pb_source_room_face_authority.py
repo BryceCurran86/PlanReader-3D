@@ -1291,6 +1291,13 @@ def _derive_scope_outcome(scope: object) -> SourceRoomFaceScopeResult:
     if not resolved_faces:
         return _blocked(scope, SOURCE_ROOM_FACE_COMPONENT_AMBIGUOUS)
 
+    # The W4 ownership producer supplies an additional exact receipt for
+    # singly-owned planar boundaries. Existing authenticated source-alias
+    # publication remains separate and must not be collapsed to one owner.
+    from pb_physical_wall_candidate_authority import PhysicalWallCandidateScopeResult
+    from pb_w4_room_face_owner_map import w4_scope_owner_map, issue_exact_w4_face_edges
+    owner_map = (w4_scope_owner_map(scope)
+                 if type(scope) is PhysicalWallCandidateScopeResult else None)
     output: list[SourceRoomFaceRecord] = []
     for face_id in sorted(resolved_faces):
         raw_polygon = polygons.get(face_id)
@@ -1320,6 +1327,19 @@ def _derive_scope_outcome(scope: object) -> SourceRoomFaceScopeResult:
             abs_tol=1e-6,
         ):
             return _blocked(scope, SOURCE_ROOM_FACE_BOUNDARY_UNRESOLVED)
+
+        if owner_map is not None:
+            w4_receipt = issue_exact_w4_face_edges(
+                scope=scope, owner_map=owner_map, polygon=polygon,
+                boundary_wall_ids=publication_wall_ids, boundary_wall_edges=_publication_edges,
+                face_id=face_id, area_page_pts2=publication_area,
+            )
+            if w4_receipt is not None:
+                # Retain the historical undirected edge representation and
+                # exact quantity identity; the receipt proves the ordered ring.
+                _publication_edges = tuple((owner, _edge(*edge))
+                                           for owner, edge in w4_receipt.boundary_wall_edges)
+                publication_wall_ids = w4_receipt.bounding_wall_ids
 
         payload = {
             "face_id": face_id,
