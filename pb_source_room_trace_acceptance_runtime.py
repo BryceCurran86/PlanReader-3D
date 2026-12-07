@@ -725,6 +725,7 @@ def recover_bounded_section_parent(drawings, native_words, *, label, labels,
             dark_painted_wall_source=True,door_jamb_returns=True,
             jamb_caps_must_be_wall_ends=True,wall_mounted_symbol_exclusion=True,
             sliding_leaf_frame_closure=True,aperture_complete_closures=True,
+            wall_end_stroke_closures=True,
             source_opening_words=tuple(note for note in source_opening_words
                 if viewport.covers(box(*note.bbox_pdf_pts))))
         audit = audit_open_plan_room_rings(scope,source_sha256=source_sha256,
@@ -850,6 +851,7 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                     dark_painted_wall_source=True, door_jamb_returns=True,
                     jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True,
                     sliding_leaf_frame_closure=True, aperture_complete_closures=True,
+                    wall_end_stroke_closures=True,
                     source_opening_words=opening_words)
         audit = audit_open_plan_room_rings(
             drawings, source_sha256=source_sha256, page_index=int(page_id)-1,

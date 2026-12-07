@@ -200,6 +200,7 @@ def test_bounded_parent_recovery_preserves_source_indices_and_rejects_competing_
     calls=[]
     def build(scope,**kw):
         assert scope[0]=={} and scope[1] is drawings[1]
+        assert kw["wall_end_stroke_closures"]
         calls.append(1)
         ring=N(status=S.CANDIDATE,hole_count=0,record_id="r",
             polygon_pdf_pts=((0,0),(100,0),(100,100),(0,100)),
@@ -332,5 +333,6 @@ def test_review_retries_dark_wall_tracer_when_unrelated_ring_exists(monkeypatch)
     assert review["quantity_scope"]=="shared_physical_room"
     assert review["section_labels"]==("PREP","STORE")
     assert len(calls)==2 and calls[1]["aperture_complete_closures"]
+    assert calls[1]["wall_end_stroke_closures"]
     assert calls[1]["source_opening_words"]==(note,)
     assert not review["commercial_publishable"]
