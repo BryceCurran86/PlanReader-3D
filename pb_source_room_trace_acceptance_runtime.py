@@ -1737,6 +1737,7 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                     result["registered_metric_review"]={"status":"ABSTAIN","reason":"unresolved_target_viewport"}
                     if len(views)==1:
                         v=views[0]
+                        result["registered_viewport_bbox_pdf_pts"]=tuple(v.bounding_box)
                         result["registered_metric_review"]=resolve_registered_metric_review(result,drawings,words,
                             source_sha256=source_sha256,page_number=int(page_id),page_rect=native_page_box,
                             viewport_id=v.view_id,viewport_bbox=tuple(v.bounding_box))

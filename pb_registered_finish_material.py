@@ -34,6 +34,15 @@ def resolve_registered_finish_material(*, source, revision_id, review, producer=
         producer=factory(source,page_ids=(page,))
     if type(producer) is not SourceMaterialSemanticProducer or producer._source is not source:return blocked("foreign_material_producer")
     authority=producer.publish(revision_id)
+    # Derived viewport IDs include producer lineage. Rebind only to the
+    # unique independently produced same-page, same-role, same-extent view.
+    metric_viewport=viewport
+    extent=review.get("registered_viewport_bbox_pdf_pts")
+    if extent is not None and family=="floor":
+        expected_role="floor_finish_plan" if family=="floor" else "reflected_ceiling_plan"
+        matches=[v for v in producer.published_plan_viewports() if v.view_type==expected_role and v.bounding_box is not None and len(extent)==4 and all(abs(a-b)<=.001 for a,b in zip(extent,v.bounding_box))]
+        if len(matches)!=1:return blocked("material_viewport_correspondence_unresolved")
+        viewport=matches[0].view_id
     scope=authority.resolve_occurrences(SourceMaterialOccurrenceSelector(**lineage,page_id=page,viewport_id=viewport))
     if scope.status is not Status.CORROBORATED or not scope.scope_complete:return blocked("material_scope_incomplete")
     role_gate=_definition_is_floor_finish if family=="floor" else _definition_is_ceiling_finish
@@ -53,4 +62,4 @@ def resolve_registered_finish_material(*, source, revision_id, review, producer=
     if len({o.record_id for o,d in owned})!=len(owned) or len({d.record_id for o,d in owned})!=1:return blocked("ambiguous_material_identity")
     expected=[box(*b) for b in review.get("finish_mark_boxes_pdf_pts",())]
     if not expected or any(not any(b.buffer(.001).covers(box(*o.bbox_pdf_pts)) or box(*o.bbox_pdf_pts).buffer(.001).covers(b) for o,d in owned) for b in expected):return blocked("native_finish_mark_correspondence_missing")
-    return {"status":"REGISTERED_FINISH_MATERIAL_CORROBORATED",**lineage,"page_id":page,"viewport_id":viewport,"finish_code":code,"semantic_finish":owned[0][1].semantic_finish,"definition_id":owned[0][1].record_id,"occurrence_ids":tuple(o.record_id for o,d in owned),"observation_ids":tuple(o.source_evidence_id for o,d in owned),"commercial_publishable":False}
+    return {"status":"REGISTERED_FINISH_MATERIAL_CORROBORATED",**lineage,"page_id":page,"viewport_id":viewport,"metric_viewport_id":metric_viewport,"finish_code":code,"semantic_finish":owned[0][1].semantic_finish,"definition_id":owned[0][1].record_id,"occurrence_ids":tuple(o.record_id for o,d in owned),"observation_ids":tuple(o.source_evidence_id for o,d in owned),"commercial_publishable":False}
