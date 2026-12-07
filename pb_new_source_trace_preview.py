@@ -311,6 +311,10 @@ def source_native_trace_preview(
         from pb_source_sheet_frame_roles_shadow import blank_source_sheet_rules
         strict_wall_drawings, _ = blank_source_sheet_rules(drawings, strict_wall_drawings, frame_words)
         wall_drawings, sheet_rule_paths_blanked = blank_source_sheet_rules(drawings, wall_drawings, frame_words)
+        from pb_source_grouped_trace_filter import grouped_nonstructural_path_ids, apply_grouped_trace_filter
+        nonstructural_groups = grouped_nonstructural_path_ids(drawings, frame_words)
+        strict_wall_drawings, _ = apply_grouped_trace_filter(strict_wall_drawings, nonstructural_groups)
+        wall_drawings, grouped_paths_blanked = apply_grouped_trace_filter(wall_drawings, nonstructural_groups)
         _report("tracing_outer_boundary", .22)
         if source_modality.route == "tiled_raster_underlay":
             # First geometry is from raster SOURCE PIXELS. Do not silently
@@ -882,6 +886,7 @@ def source_native_trace_preview(
             "source_annotation_layer_paths_blanked": annotation_layer_paths_blanked,
             "source_text_frame_paths_blanked": text_frame_paths_blanked,
             "source_sheet_rule_paths_blanked": sheet_rule_paths_blanked,
+            "source_grouped_nonstructural_paths_blanked": grouped_paths_blanked,
             "source_stroke_pair_strict_count": (
                 len(_collect_stroke_pair_strips(strict_wall_drawings))
                 if neutral_dark_added else None
