@@ -661,12 +661,17 @@ def _collect_live_physical_net_wall_claim(
         producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
         **native_text_kwargs,
     )
-    published = source.ingest_native_pdf_bytes(
-        document_id=document_id,
-        source_bytes=payload,
-        source_locator="memory://live-physical-net-wall-source.pdf",
-        page_ids=decoded_page_ids,
-    )
+    from contextlib import nullcontext
+    from pb_floor_grid_cell_veto_shadow import capture_floor_grid_evidence, bind_grid_source
+    with (capture_floor_grid_evidence(payload, topology_selected)
+          if floor_grid_cell_veto_shadow else nullcontext(None)) as captured_grid:
+        with (bind_grid_source(payload) if floor_grid_cell_veto_shadow else nullcontext()):
+            published = source.ingest_native_pdf_bytes(
+                document_id=document_id,
+                source_bytes=payload,
+                source_locator="memory://live-physical-net-wall-source.pdf",
+                page_ids=decoded_page_ids,
+            )
 
     mark_stage("native_source_ingestion")
     try:
@@ -767,7 +772,7 @@ def _collect_live_physical_net_wall_claim(
     floor_grid_withheld: tuple = ()
     if floor_grid_cell_veto_shadow:
         from pb_floor_grid_cell_veto_shadow import veto_floor_grid_cell_rooms
-        canonical_rooms, floor_grid_withheld = veto_floor_grid_cell_rooms(canonical_rooms, payload)
+        canonical_rooms, floor_grid_withheld = veto_floor_grid_cell_rooms(canonical_rooms, payload, captured=captured_grid)
     mark_stage("floor_grid_veto")
     floor_grid_record_ids = frozenset(record["source_room_face_record_id"] for record in floor_grid_withheld)
     canonical_space_core = compose_live_canonical_spaces(canonical_rooms)

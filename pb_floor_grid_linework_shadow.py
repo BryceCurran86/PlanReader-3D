@@ -214,9 +214,19 @@ def _dark_segments(drawings: Sequence[Any]):
 def floor_grid_boundary_shares(polygons: Sequence[Sequence[Sequence[float]]], drawings: Sequence[Any],
                                lattices: Sequence[Mapping[str, Any]]) -> list[float]:
     """Per outline, the share of its length drawn by lattice lines alone (dark ink on the same stretch never counts)."""
+    grid, dark = floor_grid_boundary_indexes(drawings, lattices)
+    return floor_grid_boundary_shares_from_indexes(polygons, grid, dark)
+
+
+def floor_grid_boundary_indexes(drawings, lattices):
+    """Compact source geometry, retaining no parent PDF drawing objects."""
     grid = _axis_index((tuple(drawings[path]["items"][item][1]), tuple(drawings[path]["items"][item][2]))
                        for record in lattices for path, item in record["items"])
     dark = _axis_index(_dark_segments(drawings))
+    return grid, dark
+
+
+def floor_grid_boundary_shares_from_indexes(polygons, grid, dark):
     shares = []
     for polygon in polygons:
         points = [(float(x), float(y)) for x, y in polygon]

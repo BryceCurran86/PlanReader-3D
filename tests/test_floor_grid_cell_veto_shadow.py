@@ -119,3 +119,39 @@ def test_withheld_cells_get_no_room_area_entry_and_other_rows_stay(tmp_path):
     assert len(on.room_area_quantity_evidence) == len(on.canonical_rooms)
     firm = [[round(float(q.value), 2) for q in c.room_area_quantity_evidence if not q.abstained] for c in claims]
     assert firm == [[8.64], [8.64]]
+
+
+def test_live_native_grid_capture_reuses_exact_evidence_without_veto_decode(tmp_path, monkeypatch):
+    import pb_floor_grid_cell_veto_shadow as veto
+    path = tmp_path / "grid_capture.pdf"
+    path.write_bytes(_plan())
+    original = veto.veto_floor_grid_cell_rooms
+    observed = []
+    def compare(composition, source_bytes, *, captured=None):
+        assert captured is not None and "1" in captured
+        expected = original(composition, source_bytes)
+        def forbidden(*args, **kwargs):
+            raise AssertionError("floor-grid veto must not decode the PDF again")
+        with monkeypatch.context() as patch:
+            patch.setattr(fitz.Page, "get_drawings", forbidden)
+            actual = original(composition, source_bytes, captured=captured)
+        assert actual == expected
+        observed.append(len(actual[1]))
+        return actual
+    monkeypatch.setattr(veto, "veto_floor_grid_cell_rooms", compare)
+    collect_live_physical_net_wall_claim(path, pages=(0,))
+    assert observed == [18]
+
+
+def test_grid_capture_missing_page_and_memory_bound_keep_legacy_fallback(monkeypatch):
+    import pb_floor_grid_cell_veto_shadow as veto
+    from pb_vector_geometry_v130 import extract_native_page
+    source = _plan()
+    composition = _composition(_room("cell", (90.,90.,110.,110.)))
+    monkeypatch.setattr(veto, "_MAX_INDEX_SEGMENTS", 0)
+    with veto.capture_floor_grid_evidence(source, (0,)) as captured:
+        with veto.bind_grid_source(source):
+            with fitz.open(stream=source, filetype="pdf") as doc:
+                extract_native_page(doc[0])
+    assert not captured
+    assert veto.veto_floor_grid_cell_rooms(composition, source, captured=captured) == veto.veto_floor_grid_cell_rooms(composition, source)

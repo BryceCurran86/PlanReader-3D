@@ -445,6 +445,9 @@ def _extract_native_page_and_drawings(pdf_page: Any):
     segments: List[Dict[str, Any]] = []
     rects: List[Dict[str, Any]] = []
     drawings, clip_table = _extract_drawings_and_clip_table(pdf_page)
+    # Optional replay-local observer; never changes primitive enumeration.
+    from pb_floor_grid_cell_veto_shadow import capture_native_grid_drawings
+    capture_native_grid_drawings(pdf_page, drawings)
     for draw_index, drawing in enumerate(drawings):
         width = _num(drawing.get("width"), 0.0) if isinstance(drawing, dict) else 0.0
         stroke = drawing.get("color") if isinstance(drawing, dict) else None
