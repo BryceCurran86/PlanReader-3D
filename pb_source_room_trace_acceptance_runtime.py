@@ -807,8 +807,74 @@ def selected_view_opening_words(page, words, label, *, source_sha256, page_index
     return tuple(note for note in notes if _inside(owners[0], note.bbox_pdf_pts))
 
 
+def recover_directed_opening_boundary(ring_result, words, *, required_labels, excluded_labels):
+    """Find a unique native wall interruption separating explicitly directed groups.
+
+    This is a virtual measurement threshold, not a new physical wall. The
+    entire gap must lie inside the source room, both native wall ends must
+    touch its boundary, and the cut must yield exactly two valid components.
+    No arbitrary line between label centres is allowed.
+    """
+    from shapely.geometry import Polygon, box, LineString
+    required = tuple(dict.fromkeys(required_labels))
+    excluded = tuple(dict.fromkeys(excluded_labels))
+    if not required or not excluded or set(required)&set(excluded):
+        return None
+    glyphs = {label: _label_line_box(words, label) for label in (*required,*excluded)}
+    if any(glyphs[label] is None for label in required):
+        return None
+    glyphs = {label:box(*bounds) for label,bounds in glyphs.items() if bounds is not None}
+    if not any(label in glyphs for label in excluded):
+        return None
+    candidates = []
+    for ring in ring_result.rings:
+        parent = Polygon(ring.polygon_pdf_pts, holes=getattr(ring,'interior_hole_rings_pdf_pts',()))
+        if not parent.is_valid or not all(parent.contains(glyphs[label]) for label in required):
+            continue
+        outside = [glyphs[label] for label in excluded if label in glyphs and parent.contains(glyphs[label])]
+        if not outside:
+            continue
+        for gap in ring_result.unresolved_gap_witnesses:
+            if not gap.get('source_path_side_partition_proven'):
+                continue
+            left = tuple(gap.get('left_wall_native_path_indices',()))
+            right = tuple(gap.get('right_wall_native_path_indices',()))
+            if not left or not right or set(left)&set(right):
+                continue
+            a,b = gap['band_pdf_pts']; lo,hi = gap['gap_interval_pdf_pts']
+            if not (0 < b-a and 0 < hi-lo <= 140):
+                continue
+            horizontal=gap['horizontal']
+            cut=box(lo,a,hi,b) if horizontal else box(a,lo,b,hi)
+            ends=(LineString(((lo,a),(lo,b))),LineString(((hi,a),(hi,b)))) if horizontal else (LineString(((a,lo),(b,lo))),LineString(((a,hi),(b,hi))))
+            if any(parent.boundary.distance(end) > .18 for end in ends):
+                continue
+            if not parent.buffer(.02).covers(cut):
+                continue
+            parts=parent.difference(cut)
+            if parts.geom_type!='MultiPolygon' or len(parts.geoms)!=2:
+                continue
+            for selected,other in (tuple(parts.geoms),tuple(reversed(parts.geoms))):
+                if not selected.is_valid or not other.is_valid:
+                    continue
+                if not all(selected.contains(glyphs[label]) for label in required):
+                    continue
+                if not all(other.contains(glyph) for glyph in outside):
+                    continue
+                candidates.append((selected,ring,gap))
+    if not candidates or any(not candidates[0][0].equals(c[0]) for c in candidates[1:]):
+        return None
+    poly,ring,gap=candidates[0]
+    return dict(parent_polygon_pdf_pts=tuple(poly.exterior.coords)[:-1],
+        interior_holes_pdf_pts=tuple(tuple(h.coords)[:-1] for h in poly.interiors),
+        source_ring_id=ring.record_id, measurement_threshold=gap,
+        section_labels=required, quantity_owner_count=1, invented_wall=False,
+        commercial_publishable=False, measurement_authorized=False)
+
+
 def review_original_section_quantity(document, *, source_sha256, page_id, room_label,
-                                     family, ring_result=None, finish_code=None):
+                                     family, ring_result=None, finish_code=None,
+                                     required_labels=(), excluded_labels=()):
     """Source-reachable review bridge for a named section, never a FIRM issuer.
 
     An open physical enclosure and a section are different entities. A missing
@@ -866,6 +932,13 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             if label in owner["section_labels"])
         matches = connected or [owner for owner in audit.source_section_ownership
                    if any(row["label"] == label for row in owner["sections"])]
+        if required_labels and excluded_labels:
+            directed = recover_directed_opening_boundary(ring_result, words,
+                required_labels=required_labels, excluded_labels=excluded_labels)
+            if directed:
+                result.update(directed, status="CANDIDATE", reason="directed_native_opening_threshold",
+                              quantity_scope="shared_physical_room")
+                return result
         if len(matches) != 1:
             recovered = recover_bounded_section_parent(
                 drawings, words, label=label, labels=labels,

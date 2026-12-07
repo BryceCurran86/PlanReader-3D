@@ -336,3 +336,20 @@ def test_review_retries_dark_wall_tracer_when_unrelated_ring_exists(monkeypatch)
     assert calls[1]["wall_end_stroke_closures"]
     assert calls[1]["source_opening_words"]==(note,)
     assert not review["commercial_publishable"]
+
+
+def test_directed_opening_boundary_keeps_group_and_excludes_other_room():
+    from types import SimpleNamespace as N
+    from shapely.geometry import box, Polygon
+    from pb_source_room_trace_acceptance_runtime import recover_directed_opening_boundary
+    parent=box(0,0,100,100).difference(box(49,0,51,30).union(box(49,70,51,100)))
+    ring=N(record_id="r",polygon_pdf_pts=tuple(parent.exterior.coords)[:-1],interior_hole_rings_pdf_pts=())
+    words=((10,10,20,15,"PREP",0,0,0),(10,40,20,45,"WASH",1,0,0),(10,80,20,85,"STORE",2,0,0),(80,40,90,45,"SALES",3,0,0))
+    gap=dict(horizontal=False,band_pdf_pts=(49,51),gap_interval_pdf_pts=(30,70),source_path_side_partition_proven=True,left_wall_native_path_indices=(1,),right_wall_native_path_indices=(2,))
+    def run(gaps):
+        return recover_directed_opening_boundary(N(rings=(ring,),unresolved_gap_witnesses=gaps),words,required_labels=("PREP","WASH","STORE"),excluded_labels=("SALES",))
+    result=run((gap,))
+    assert result and Polygon(result["parent_polygon_pdf_pts"]).area==4900
+    assert not result["invented_wall"] and not result["commercial_publishable"]
+    assert run((dict(gap,source_path_side_partition_proven=False),)) is None
+    assert run((dict(gap,gap_interval_pdf_pts=(35,65)),)) is None
