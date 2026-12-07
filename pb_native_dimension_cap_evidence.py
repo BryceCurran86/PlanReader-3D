@@ -220,6 +220,12 @@ def compile_native_dimension_cap_components(
                 continue
             if not tolerance < across <= height * 1.5:
                 continue
+            if word.get("native_writing_side"):
+                # In PDF user-space the printed text sits to the right of
+                # its directed baseline normal (above left-to-right text).
+                # Only authenticated native writing direction enables this.
+                if _cross(text_axis, _sub(center, start)) >= -tolerance:
+                    continue
             terminators = []
             # A tick junction may be inside an overhanging native axis. Find
             # all perpendicular source witnesses crossing that axis; never
