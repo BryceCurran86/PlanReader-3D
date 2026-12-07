@@ -281,7 +281,7 @@ def compile_native_dimension_cap_components(
                         # A figured chain owns only the adjacent tick interval containing its text.
                         if any(u0 + tolerance < t[0] < u1 - tolerance for t in terminators):
                             continue
-                        if abs(along - (u0+u1)/2) > max(height, (u1-u0)*.2):
+                        if abs(along - (u0+u1)/2) > max(0.5, (u1-u0)*.05):
                             continue
                         component += (u1-u0,)
                     components.append(component)

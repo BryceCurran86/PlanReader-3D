@@ -1103,8 +1103,12 @@ class PhysicalScaleProducer:
             values = [w.implied_mm_per_point() for w in group]
             if max(values)-min(values) <= min(values)*.015:
                 independent.append(max(group,key=lambda w:w.pdf_span_pts))
+        # Local frame corroboration uses substantial independent spans. Short
+        # offset wall-thickness figures and displaced text are not calibration
+        # baselines: native drawing quantisation disproportionately affects them.
+        substantial = [w for w in independent if w.pdf_span_pts >= 25.0]
         result = corroborate_dimension_witness_scale_shadow(
-            dimension_witnesses=independent, explicit_scale_ratios=ratios, **scope)
+            dimension_witnesses=substantial, explicit_scale_ratios=ratios, **scope)
         if result.status is not EvidenceResolutionStatus.CORROBORATED:
             return None
         return result
