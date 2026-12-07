@@ -119,15 +119,82 @@ def compare_verified_customer_retention(baseline_run, baseline_rows,
             "benchmark_score_granted": False, "commercial_promotion_granted": False}
 
 
+def compare_protected_roster(baseline_dir, candidate_dir, source_dir, manifest, *, expected_count):
+    """Audit exact historical subsets across projects against original source rosters.
+
+    Manifest IDs are validation inputs only, never producer selectors. Missing
+    projects fail closed; additive candidate quantities cannot replace old rows.
+    """
+    if type(expected_count) is not int or expected_count < 1 or type(manifest) is not dict or not manifest:
+        raise ValueError("nonempty protected roster and positive expected count required")
+    total = 0
+    for project, ids in manifest.items():
+        if (type(project) is not str or not re.fullmatch(r"[A-Za-z0-9_-]+", project)
+                or type(ids) is not list or not ids
+                or any(type(qid) is not str or not qid or qid != qid.strip() for qid in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError("invalid protected project or quantity roster")
+        total += len(ids)
+    if total != expected_count:
+        raise ValueError("protected roster count mismatch")
+    reports = []
+    for project, ids in sorted(manifest.items()):
+        report = {"project_id": project, "expected_rows": len(ids), "retained_rows": 0,
+                  "exact_protected_rows_retained": False}
+        try:
+            originals = original_roster(project, Path(source_dir))
+            hashes = {Path(r["path"]): _stable_original_digest(Path(r["path"])) for r in originals}
+            if not originals or any(hashes[Path(r["path"])][0] != r["sha256"] for r in originals):
+                raise ValueError("original source digest mismatch")
+            expected_shas = {r["sha256"] for r in originals}
+            inputs = []
+            for root in (Path(baseline_dir), Path(candidate_dir)):
+                seal = root / "sealed" / f"{project}.json"
+                rows = root / "customer" / f"{project}.customer_rows.json"
+                for path in (seal, rows):
+                    if any(p.is_symlink() for p in (path, *path.parents)):
+                        raise ValueError("symbolic receipt path")
+                    hashes[path] = _stable_original_digest(path)
+                run = load_verified_sealed_run(seal)
+                if run.project_id != project or set(run.source_sha256s) != expected_shas:
+                    raise ValueError("protected project source universe mismatch")
+                inputs.extend((run, _json_customer_rows(rows)))
+            checked = compare_verified_customer_retention(*inputs, protected_ids=ids, expected_count=len(ids))
+            if any(_stable_original_digest(p) != digest for p, digest in hashes.items()):
+                raise ValueError("source or retention receipt changed during audit")
+            report.update(checked)
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
+            report["failure_type"] = type(exc).__name__
+        reports.append(report)
+    return {"projects": reports, "expected_rows": expected_count,
+            "retained_rows": sum(r["retained_rows"] for r in reports),
+            "exact_protected_rows_retained": all(r["exact_protected_rows_retained"] for r in reports),
+            "fresh_replay_verified": False, "live_app_verified": False,
+            "benchmark_score_granted": False, "commercial_promotion_granted": False}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline', type=Path, required=True)
     parser.add_argument('--run-dir', type=Path, required=True)
     parser.add_argument('--source-dir', type=Path, required=True)
+    parser.add_argument('--protected-roster', type=Path)
+    parser.add_argument('--expected-count', type=int)
     args = parser.parse_args(argv)
-    report = audit_receipts(_json_object(args.baseline), args.run_dir, args.source_dir)
+    if args.protected_roster is not None:
+        if args.expected_count is None:
+            parser.error('--expected-count is required with --protected-roster')
+        report = compare_protected_roster(args.baseline, args.run_dir, args.source_dir,
+                                          _json_object(args.protected_roster),
+                                          expected_count=args.expected_count)
+        passed = report['exact_protected_rows_retained']
+    else:
+        if args.expected_count is not None:
+            parser.error('--expected-count requires --protected-roster')
+        report = audit_receipts(_json_object(args.baseline), args.run_dir, args.source_dir)
+        passed = report['full_hash_retention_verified']
     print(json.dumps(report, sort_keys=True, indent=2))
-    return 0 if report['full_hash_retention_verified'] else 1
+    return 0 if passed else 1
 
 
 if __name__ == '__main__':
