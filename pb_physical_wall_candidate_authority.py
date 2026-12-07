@@ -1586,6 +1586,22 @@ def _evaluate_scope_boundary(
             ),
         )
     )
+    # Broad phase only: exact segment distance remains the deciding predicate.
+    # Non-finite primitives must always be checked (legacy distance is zero).
+    spatial_index = None
+    if len(primitives) >= 32 and math.isfinite(contact_tolerance_pt) and contact_tolerance_pt >= 0:
+        try:
+            from shapely.geometry import box
+            from shapely.strtree import STRtree
+            if all(math.isfinite(v) for row in primitives
+                   for v in (row.x1, row.y1, row.x2, row.y2)):
+                spatial_index = STRtree([
+                    box(min(row.x1,row.x2), min(row.y1,row.y2),
+                        max(row.x1,row.x2), max(row.y1,row.y2))
+                    for row in primitives
+                ])
+        except (ImportError, ValueError, TypeError):
+            spatial_index = None
     evaluated = tuple(sorted(str(wall.candidate_id) for wall in ordered_walls))
     taint: dict[str, tuple[str, ...]] = {}
     for wall in ordered_walls:
@@ -1607,7 +1623,19 @@ def _evaluate_scope_boundary(
                 for start, end in zip(points, points[1:]):
                     first = (float(start[0]), float(start[1]))
                     second = (float(end[0]), float(end[1]))
-                    for primitive in primitives:
+                    candidates = primitives
+                    if spatial_index is not None and all(math.isfinite(v) for v in (*first, *second)):
+                        tol = contact_tolerance_pt
+                        # Round outward to avoid dropping exact threshold contacts.
+                        bounds = (
+                            math.nextafter(min(first[0], second[0]) - tol, -math.inf),
+                            math.nextafter(min(first[1], second[1]) - tol, -math.inf),
+                            math.nextafter(max(first[0], second[0]) + tol, math.inf),
+                            math.nextafter(max(first[1], second[1]) + tol, math.inf),
+                        )
+                        if all(math.isfinite(v) for v in bounds):
+                            candidates = (primitives[int(i)] for i in spatial_index.query(box(*bounds)))
+                    for primitive in candidates:
                         if (
                             _segment_segment_distance(
                                 first,
