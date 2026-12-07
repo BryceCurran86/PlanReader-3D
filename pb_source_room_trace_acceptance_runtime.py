@@ -1595,7 +1595,7 @@ def registered_polygon_within_viewport(polygon, viewport_bbox):
 
 def review_original_section_quantity(document, *, source_sha256, page_id, room_label,
                                      family, ring_result=None, finish_code=None,
-                                     required_labels=(), excluded_labels=(), architectural_page_id=None):
+                                     required_labels=(), excluded_labels=(), architectural_page_id=None, source_bytes=None):
     """Source-reachable review bridge for a named section, never a FIRM issuer.
 
     An open physical enclosure and a section are different entities. A missing
@@ -1610,6 +1610,11 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
               "candidate_area_m2": None}
     if family not in ("floor", "ceiling"):
         return result
+    if source_bytes is not None:
+        from hashlib import sha256
+        if type(source_bytes) is not bytes or sha256(source_bytes).hexdigest()!=source_sha256:
+            result["reason"]="immutable_source_bytes_mismatch"
+            return result
     try:
         page = document[int(page_id) - 1]
         words = page.get_text("words") or ()
@@ -1708,8 +1713,10 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                         from pb_source_visibility_authority import SourceVisibilityProducer
                         from pb_viewport_segmentation import segment_source_page_viewports
                         source_name = getattr(document, "name", None)
-                        if source_name and Path(source_name).is_file():
+                        payload = source_bytes
+                        if payload is None and source_name and Path(source_name).is_file():
                             payload = Path(source_name).read_bytes()
+                        if type(payload) is bytes:
                             if sha256(payload).hexdigest() == source_sha256:
                                 source = SourceVisibilityProducer(
                                     producer_method="registered-finish-viewport",
@@ -1718,7 +1725,7 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                                     source_glyph_ledger_text_trust=True)
                                 published = source.ingest_native_pdf_bytes(
                                     document_id=source_sha256, source_bytes=payload,
-                                    source_locator=str(source_name), page_ids=(str(page_id),))
+                                    source_locator=str(source_name or "immutable-pdf-bytes"), page_ids=(str(page_id),))
                                 if published is not None:
                                     views = [v for v in segment_source_page_viewports(
                                         source, revision_id=published.revision.revision_id,

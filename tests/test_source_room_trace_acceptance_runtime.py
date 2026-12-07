@@ -545,3 +545,10 @@ def test_registered_face_coverage_requires_complete_native_perimeter():
         assert f(c,ds[:-1],threshold)["status"]=="ABSTAIN"
         assert f(c,ds,{**threshold,"cap_owner_ids":()})["status"]=="ABSTAIN"
         assert f(c,ds,{**threshold,"endpoints_pdf_pts":((89,10),(89,90))})["status"]=="ABSTAIN"
+
+
+def test_original_section_review_rejects_mismatched_immutable_payload_before_decoding():
+    from pb_source_room_trace_acceptance_runtime import review_original_section_quantity
+    r=review_original_section_quantity(None,source_sha256="0"*64,page_id="1",room_label="ROOM",family="floor",source_bytes=b"foreign")
+    assert r["reason"]=="immutable_source_bytes_mismatch"
+    assert not r["measurement_authorized"]
