@@ -96,3 +96,53 @@ def test_dimension_endpoint_requires_unique_feature_station():
     assert reaches((0,0),(0,1),(1,0),lines,(),feature_ids={'near'})
     lines['exact']=(-10,20,10,20)
     assert reaches((0,0),(0,1),(1,0),lines,(),feature_ids={'exact','near','far'})
+
+
+def test_robe_slider_kind_requires_geometry_descriptor_and_unique_storage_label():
+    from types import SimpleNamespace as N
+    from pb_local_aperture_frame_authority import LocalApertureFrame, local_robe_slider_kind
+    frame=LocalApertureFrame('f','opening-a',(),(0.,0.),(1.,0.),30.,
+        (('left',(0,0,-2,2,0)),('right',(0,0,-2,2,30))),())
+    def line(a,b): return dict(type='s',color=(0,0,0),items=[('l',a,b)])
+    drawings=[line((0,-1),(17,-1)),line((13,1),(30,1)),
+              line((17,-1),(17,0)),line((13,0),(13,1))]
+    words=[
+        N(text='2',center=(8,0),bbox=(7,-1,9,1),observation_id='count'),
+        N(text='sld',center=(14,0),bbox=(12,-1,16,1),observation_id='sld'),
+        N(text='drs',center=(20,0),bbox=(18,-1,22,1),observation_id='drs'),
+        N(text='ROBE',center=(15,10),bbox=(12,8,18,12),observation_id='robe'),
+    ]
+    result=local_robe_slider_kind(frame,words,drawings)
+    assert result is not None and result.opening_subtype=='robe_slider'
+    assert result.source_text_observation_ids==('count','sld','drs','robe')
+    assert local_robe_slider_kind(frame,words[:-1],drawings) is None
+    assert local_robe_slider_kind(frame,words,drawings[:2]) is None
+    assert local_robe_slider_kind(frame,words+[N(text='WIR',center=(15,-10),bbox=(12,-12,18,-8),observation_id='wir')],drawings) is None
+    assert local_robe_slider_kind(frame,words[:-1]+[N(text='STOREY',center=(15,10),bbox=(12,8,18,12),observation_id='storey')],drawings) is None
+
+
+def test_local_scale_receipt_rejects_foreign_scope_and_weak_corroboration():
+    from dataclasses import replace
+    from pb_physical_scale_authority import PhysicalScaleSelector, verified_local_dimension_scale
+    from pb_source_dimension_witness_scale_shadow import DimensionWitnessScaleShadowResult
+    selector=PhysicalScaleSelector('doc','rev','f'*64,'snap','3','page:3')
+    result=DimensionWitnessScaleShadowResult(
+        status=S.CORROBORATED,document_id='doc',revision_id='rev',source_sha256='f'*64,
+        page_id='3',viewport_id='page:3',mm_per_point=3.5,implied_scale_denominator=99.2,
+        corroborating_witness_ids=('w1','w2'),corroborating_ratio_denominators=(),reason_codes=('ok',))
+    verified=verified_local_dimension_scale(result,selector)
+    assert verified is not None and verified[0]==3.5 and verified[1].startswith('local_dimension_scale_')
+    assert verified_local_dimension_scale(replace(result,revision_id='other'),selector) is None
+    assert verified_local_dimension_scale(replace(result,corroborating_witness_ids=('w1',)),selector) is None
+    assert verified_local_dimension_scale(replace(result,corroborating_witness_ids=('w1',),corroborating_ratio_denominators=(100.,)),selector) is not None
+
+
+def test_local_recovery_never_revisits_existing_opening_axes():
+    from pb_live_physical_opening_void_composition import _local_aperture_recovery_allowed
+    empty=dict(host_frame_record_id=None,area_m2=None,width_m=None,height_m=None,
+        width_record_id=None,height_record_id=None,scale_record_id=None,
+        opening_void_record_id=None,figured_area_record_id=None)
+    assert _local_aperture_recovery_allowed(**empty)
+    for field in empty:
+        values=dict(empty); values[field]=1.0 if field in {'area_m2','width_m','height_m'} else 'retained-receipt'
+        assert not _local_aperture_recovery_allowed(**values), field

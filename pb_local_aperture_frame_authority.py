@@ -23,6 +23,15 @@ class LocalApertureFrame:
     partition_receipt_ids: tuple
 
 
+@dataclass(frozen=True)
+class LocalOpeningKindEvidence:
+    record_id: str
+    opening_id: str
+    opening_subtype: str
+    source_text_observation_ids: tuple[str, ...]
+    source_path_ids: tuple[int, ...]
+
+
 def prove_local_aperture_frame(authority, selector, peers):
     if type(authority) is not PhysicalOpeningAuthority or type(selector) is not ObservationSelector:
         return None
@@ -304,3 +313,55 @@ def local_slider_geometry(frame, drawings):
             if len(caps)==2 and caps[0]!=caps[1]:
                 candidates.add(tuple(sorted({l[3],r[3],*caps})))
     return next(iter(candidates)) if len(candidates)==1 else None
+
+
+def local_robe_slider_kind(frame, words, drawings):
+    """Classify a robe slider only from independent slider and storage evidence.
+
+    A sliding leaf assembly by itself can be an exterior or general sliding
+    door.  A nearby room label by itself is not an opening.  The subtype is
+    therefore emitted only when the authenticated local frame owns a complete
+    slider descriptor, the source paths prove the offset leaves/end returns,
+    and exactly one storage label belongs to the same aperture neighbourhood.
+    """
+    if type(frame) is not LocalApertureFrame:
+        return None
+    descriptor = local_slider_words(frame, words)
+    source_path_ids = local_slider_geometry(frame, drawings)
+    if descriptor is None or source_path_ids is None:
+        return None
+
+    storage_tokens = {"ROBE", "WARDROBE", "WIR", "LINEN", "PANTRY", "CUPBOARD", "CPD", "STORE"}
+    a, u, width = frame.origin_pt, frame.axis, frame.width_pt
+    storage = []
+    for word in words:
+        text = str(getattr(word, "text", "")).strip().upper()
+        if text not in storage_tokens:
+            continue
+        centre = getattr(word, "center", None)
+        observation_id = getattr(word, "observation_id", None)
+        if (not isinstance(centre, (tuple, list)) or len(centre) != 2
+                or type(observation_id) is not str or not observation_id):
+            continue
+        dx, dy = float(centre[0])-a[0], float(centre[1])-a[1]
+        along = dx*u[0]+dy*u[1]
+        across = abs(dx*u[1]-dy*u[0])
+        # The label must address the aperture/alcove, not merely occur in the
+        # same viewport.  Bounds scale with the proved opening rather than a
+        # project-specific coordinate or expected width.
+        if -.25*width <= along <= 1.25*width and across <= max(12.0, .75*width):
+            storage.append(word)
+    if len(storage) != 1:
+        return None
+
+    text_ids = tuple(dict.fromkeys((*descriptor.observation_ids, storage[0].observation_id)))
+    payload = {
+        "opening_id": frame.opening_id,
+        "opening_subtype": "robe_slider",
+        "source_text_observation_ids": text_ids,
+        "source_path_ids": tuple(source_path_ids),
+    }
+    return LocalOpeningKindEvidence(
+        record_id=stable_contract_id("local_opening_kind", payload, digest_chars=32),
+        **payload,
+    )

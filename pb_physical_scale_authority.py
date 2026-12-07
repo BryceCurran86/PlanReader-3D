@@ -734,6 +734,38 @@ def independent_dimension_feature_ids(observations, native_segments, decisions):
             if len(ids) == 1 and len(native_by_key[k]) == 1 and native_by_key[k][0] in positive}
 
 
+def verified_local_dimension_scale(result, selector):
+    """Return a scope-bound local calibration and deterministic receipt.
+
+    The dimension-witness producer is shadow evidence.  This verifier prevents
+    a cached or monkeypatched result from another document, revision, page or
+    viewport being attached to a live opening review object.
+    """
+    from pb_source_dimension_witness_scale_shadow import DimensionWitnessScaleShadowResult
+    if (type(result) is not DimensionWitnessScaleShadowResult
+            or type(selector) is not PhysicalScaleSelector
+            or result.status is not EvidenceResolutionStatus.CORROBORATED
+            or result.shadow_only is not True
+            or result.commercial_authority_granted is not False
+            or (result.document_id, result.revision_id, result.source_sha256,
+                result.page_id, result.viewport_id) != (
+                    selector.document_id, selector.revision_id, selector.source_sha256,
+                    selector.page_id, selector.viewport_id or f"page:{selector.page_id}")
+            or type(result.mm_per_point) not in (int, float)
+            or not math.isfinite(result.mm_per_point) or result.mm_per_point <= 0
+            or not result.corroborating_witness_ids
+            or (len(result.corroborating_witness_ids) < 2
+                and not result.corroborating_ratio_denominators)):
+        return None
+    record_id = stable_contract_id("local_dimension_scale", {
+        "selector": selector.key,
+        "witnesses": result.corroborating_witness_ids,
+        "ratios": result.corroborating_ratio_denominators,
+        "mm_per_point": result.mm_per_point,
+    }, digest_chars=32)
+    return float(result.mm_per_point), record_id
+
+
 class PhysicalScaleProducer:
     """Trusted writer derived only from a producer-owned source-visibility root."""
 
