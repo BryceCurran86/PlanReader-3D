@@ -399,6 +399,21 @@ def native_polygon_boundary_coverage(polygon_pts, drawings, path_ids, *, toleran
                 r = item[1]
                 corners = [(r.x0,r.y0),(r.x1,r.y0),(r.x1,r.y1),(r.x0,r.y1)]
                 segments.extend(zip(corners, corners[1:]+corners[:1]))
+    # Reconstruct structural paired faces independently from retained paths.
+    # Keep the original indices, and never admit unrelated drawing ink.
+    from pb_layered_wall_doorway_room_ring_shadow import (
+        _collect_stroke_pair_strips, _collect_merged_collinear_dark_face_strips,
+    )
+    selected = set(path_ids)
+    owned_drawings = [row if i in selected else {} for i,row in enumerate(drawings)]
+    # The collectors independently require paired structural native strokes.
+    strips = (_collect_stroke_pair_strips(owned_drawings)
+              + _collect_merged_collinear_dark_face_strips(owned_drawings))
+    for strip in strips:
+        if not set(strip.native_path_indices()) <= selected:
+            continue
+        corners = list(strip.polygon.exterior.coords)
+        segments.extend(zip(corners,corners[1:]))
     coords = list(poly.exterior.coords)
     for a,b in zip(coords,coords[1:]):
         edge = LineString((a,b))
