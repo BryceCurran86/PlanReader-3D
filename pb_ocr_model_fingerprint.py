@@ -241,6 +241,9 @@ class ModelBinding:
                 or os.environ.get(MANIFEST_SHA_ENV) != self.prepared.manifest_sha256):
             return None
         try:
+            validate_manifest_pin(self.prepared.manifest, self.prepared.manifest_sha256)
+            if not all(getattr(engine, f"use_{role}", False) is True for role in ("det", "cls", "rec")):
+                return None
             self.prepared.verify_unchanged()
             roles = self.prepared.by_role()
             for role, original_session, original_providers in self.sessions:
