@@ -66,7 +66,7 @@ def test_genuine_maryborough_food_prep_fpb_ceiling_complete_chain(maryborough_pd
     assert row["quantity"] == 13.270425
     assert row["unit"] == "m2"
     assert row["quantity_status"] == "To review"
-    assert row["element"] == "Ceiling lining area"
+    assert row["element"] == "Ceiling lining area (FPB)"
     assert row["finish_system"] == "FLUSHSET PLASTERBOARD"
     assert row["section"] == "Internal"
 
