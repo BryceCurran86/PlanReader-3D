@@ -1569,6 +1569,34 @@ def _raster_wall_face_continues(
     return False
 
 
+def _raster_solid_gap_opposition(mass: np.ndarray, pair: _RasterBandPair) -> bool:
+    """Reject a gap only when original dark ink fills a substantial wall core.
+
+    Morphological opening can erase narrow returns or thin solid links. Read
+    the original mass mask instead, excluding outer faces and jamb margins.
+    Two glazing tracks, a transverse jamb or a local crossing cannot suffice.
+    """
+    y0, y1 = pair.row0, pair.row1
+    x0, x1 = pair.gap_x0, pair.gap_x1
+    h, w = y1-y0+1, x1-x0+1
+    if h < 5 or w < 5 or y0 < 0 or x0 < 0 or y1 >= mass.shape[0] or x1 >= mass.shape[1]:
+        return False
+    pad = max(1, h//8)
+    # Require a contiguous thick core across the entire interval, not merely
+    # a high aggregate ink density from separate glazing/frame tracks.
+    region = mass[y0+pad:y1-pad+1, x0:x1+1]
+    if not region.size:
+        return False
+    rows = region.mean(axis=1) >= 0.95
+    minimum = max(3, math.ceil(h*0.6))
+    run = 0
+    for covered in rows:
+        run = run+1 if covered else 0
+        if run >= minimum:
+            return True
+    return False
+
+
 def _raster_double_continuous_face_gap(
     line_mask: np.ndarray,
     pair: _RasterBandPair,
@@ -2902,6 +2930,11 @@ class PhysicalOpeningAuthority:
                 gap_audit[gap_id] = (gap_id, gap_support, gap_box_pt)
                 if pair.reasons:
                     review_gate(gap_id, str(pair.reasons[0]))
+                    continue
+
+                work_mass = mass if axis == "horizontal" else mass.T
+                if _raster_solid_gap_opposition(work_mass, pair):
+                    review_gate(gap_id, "raster_original_solid_wall_core_continues")
                     continue
 
                 groups = _raster_frame_line_groups(

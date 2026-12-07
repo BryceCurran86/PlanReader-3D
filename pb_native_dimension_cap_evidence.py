@@ -82,8 +82,53 @@ def _source_lines(segments):
         key=lambda r: (tuple(sorted(r[0])), r[1])))
 
 
+def _dimension_end_reaches_geometry(point, direction, axis, segments, excluded, *, gap=3.0, feature_ids=None):
+    """Follow the extension ray to source geometry, not another tick-only axis.
+
+    A finite drafting gap is allowed at the final feature. Require a source
+    corner/edge extending along the measured axis, away from a tick junction.
+    Do not bridge arbitrary gaps between extension segments.
+    """
+    along = []
+    edges = []
+    diagonals = []
+    for sid, line in segments.items():
+        if sid in excluded or len(line)!=4: continue
+        a,b=line[:2],line[2:]; d=_unit(_sub(b,a))
+        if d is None: continue
+        aa,bb=_sub(a,point),_sub(b,point)
+        t0,t1=_dot(aa,direction),_dot(bb,direction)
+        n0,n1=_dot(aa,axis),_dot(bb,axis)
+        if abs(_cross(d,direction))<=1e-4 and max(abs(n0),abs(n1))<=.02:
+            along.append(tuple(sorted((t0,t1))))
+        elif (feature_ids is None or sid in feature_ids) and abs(_cross(d,axis))<=1e-4 and min(n0,n1)<=.02 and max(n0,n1)>=-.02 and abs(n1-n0)>=8:
+            edges.append((t0,min(n0,n1),max(n0,n1)))
+        elif .4<=abs(_dot(d,axis))<=.9:
+            for t,n in ((t0,n0),(t1,n1)):
+                if abs(n)<=.02: diagonals.append(t)
+    end=0.
+    for lo,hi in sorted(along):
+        if lo>end+.03: break
+        if hi>end: end=hi
+    if end<=0: return False
+    # A qualifying building feature must be beyond the originating hash,
+    # near the extension terminus, and not itself another dimension hash.
+    # The extension must terminate at a unique feature station. Multiple
+    # fragments of one collinear edge are harmless; competing parallel faces
+    # within the drafting gap are not independently owned endpoints.
+    stations = sorted(t for t,_,_ in edges
+                      if t>1 and abs(t-end)<=gap
+                      and not any(abs(t-v)<=.1 for v in diagonals))
+    if not stations:
+        return False
+    exact = [t for t in stations if abs(t-end)<=.03]
+    if exact:
+        return max(exact)-min(exact)<=.03
+    return stations[-1]-stations[0]<=.03
+
+
 def compile_native_dimension_cap_components(
-    *, segments: Mapping[str, Sequence[float]], words: Sequence[Mapping],
+    *, segments: Mapping[str, Sequence[float]], words: Sequence[Mapping], include_spans: bool = False, feature_ids=None,
 ):
     """Compile immutable source geometry facts; no authority or dimension value.
 
@@ -276,9 +321,23 @@ def compile_native_dimension_cap_components(
                     covered = set(line_ids)
                     covered.update(t[0] for pair in (*valid0, *valid1) for t in pair)
                     covered.update(t[0] for pair in cap_pairs for t in pair)
-                    components.append((tuple(sorted(line_ids)), str(word['id']), frozenset(covered)))
+                    component = (tuple(sorted(line_ids)), str(word['id']), frozenset(covered))
+                    if include_spans:
+                        # A figured chain owns only the adjacent tick interval containing its text.
+                        if any(u0 + tolerance < t[0] < u1 - tolerance for t in terminators):
+                            continue
+                        if abs(along - (u0+u1)/2) > max(0.5, (u1-u0)*.05):
+                            continue
+                        p0 = tuple(start[i]+axis[i]*u0 for i in range(2))
+                        p1 = tuple(start[i]+axis[i]*u1 for i in range(2))
+                        if not any(_dimension_end_reaches_geometry(p0, a[1], axis, segments, line_ids, feature_ids=feature_ids)
+                                   and _dimension_end_reaches_geometry(p1, b[1], axis, segments, line_ids, feature_ids=feature_ids)
+                                   for a,b in cap_pairs):
+                            continue
+                        component += (u1-u0,)
+                    components.append(component)
     return tuple(sorted(set(components),
-        key=lambda row: (row[0], row[1], tuple(sorted(row[2])))))
+        key=lambda row: (row[0], row[1], tuple(sorted(row[2])), row[3:])))
 
 
 def native_dimension_cap_evidence_from_components(

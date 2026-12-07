@@ -115,13 +115,21 @@ def test_private_original_all_four_pages_authenticate(region):
         assert unrelated.original_byte_roles_verified is False
 
 
-def test_directory_or_symlink_original_abstains(tmp_path):
+def test_directory_original_abstains(tmp_path):
     folder = inspect_acacia_original_file(tmp_path, expected_region="Brisbane")
     assert folder.status == "ABSTAINED"
+
+
+def test_symlink_original_abstains(tmp_path):
     dummy = tmp_path / "dummy.pdf"
     dummy.write_bytes(b"fake")
     alias = tmp_path / "linked.pdf"
-    alias.symlink_to(dummy)
+    try:
+        alias.symlink_to(dummy)
+    except OSError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows requires symlink creation privilege")
+        raise
     linked = inspect_acacia_original_file(alias, expected_region="Brisbane")
     assert linked.status == "ABSTAINED"
 

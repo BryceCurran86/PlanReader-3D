@@ -681,6 +681,7 @@ def _collect_live_physical_net_wall_claim(
             revision_id=published.revision.revision_id,
             page_ids=topology_page_ids,
             evidence_page_ids=evidence_page_ids,
+            micro_gap_opening_opposition_shadow=True,
             **({"stage_checkpoint": stage_checkpoint} if stage_checkpoint is not None else {}),
         )
     except Exception as exc:

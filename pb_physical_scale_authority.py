@@ -712,6 +712,60 @@ class PhysicalScaleAuthority:
         )
 
 
+def independent_dimension_feature_ids(observations, native_segments, decisions):
+    """Bind only uniquely matched native structural edges to visible observations."""
+    from collections import defaultdict
+    from pb_structural_wall_ink_shadow import WALL_NETWORK_INK_CANDIDATE
+    def key(a, b):
+        return tuple(sorted((tuple(round(float(v), 3) for v in a),
+                             tuple(round(float(v), 3) for v in b))))
+    positive = {d.source_primitive_id for d in decisions if d.classification == WALL_NETWORK_INK_CANDIDATE}
+    native_by_key = defaultdict(list)
+    visible_by_key = defaultdict(list)
+    for row in native_segments:
+        try:
+            k = key((row['x1'], row['y1']), (row['x2'], row['y2']))
+        except (KeyError, TypeError, ValueError):
+            continue
+        native_by_key[k].append(str(row.get('id')))
+    for row in observations:
+        visible_by_key[key(row.start, row.end)].append(row.observation_id)
+    return {ids[0] for k, ids in visible_by_key.items()
+            if len(ids) == 1 and len(native_by_key[k]) == 1 and native_by_key[k][0] in positive}
+
+
+def verified_local_dimension_scale(result, selector):
+    """Return a scope-bound local calibration and deterministic receipt.
+
+    The dimension-witness producer is shadow evidence.  This verifier prevents
+    a cached or monkeypatched result from another document, revision, page or
+    viewport being attached to a live opening review object.
+    """
+    from pb_source_dimension_witness_scale_shadow import DimensionWitnessScaleShadowResult
+    if (type(result) is not DimensionWitnessScaleShadowResult
+            or type(selector) is not PhysicalScaleSelector
+            or result.status is not EvidenceResolutionStatus.CORROBORATED
+            or result.shadow_only is not True
+            or result.commercial_authority_granted is not False
+            or (result.document_id, result.revision_id, result.source_sha256,
+                result.page_id, result.viewport_id) != (
+                    selector.document_id, selector.revision_id, selector.source_sha256,
+                    selector.page_id, selector.viewport_id or f"page:{selector.page_id}")
+            or type(result.mm_per_point) not in (int, float)
+            or not math.isfinite(result.mm_per_point) or result.mm_per_point <= 0
+            or not result.corroborating_witness_ids
+            or (len(result.corroborating_witness_ids) < 2
+                and not result.corroborating_ratio_denominators)):
+        return None
+    record_id = stable_contract_id("local_dimension_scale", {
+        "selector": selector.key,
+        "witnesses": result.corroborating_witness_ids,
+        "ratios": result.corroborating_ratio_denominators,
+        "mm_per_point": result.mm_per_point,
+    }, digest_chars=32)
+    return float(result.mm_per_point), record_id
+
+
 class PhysicalScaleProducer:
     """Trusted writer derived only from a producer-owned source-visibility root."""
 
@@ -1066,6 +1120,99 @@ class PhysicalScaleProducer:
         self._results[selector.key] = result
         self._attempt_cache[selector.key] = result
         return result
+
+    def local_dimension_scale(self, selector: PhysicalScaleSelector):
+        """Independent local-frame scale fallback; never changes whole-wall scale."""
+        from pb_source_dimension_witness_scale_shadow import (
+            extract_dimension_witnesses_from_native_components,
+            corroborate_dimension_witness_scale_shadow,
+        )
+        inputs = self._revision_inputs(selector)
+        if inputs is None:
+            return None
+        published, source_bytes = inputs
+        bounds, _ = self._scope_bbox(selector, source_bytes)
+        if bounds is None:
+            return None
+        words = _scope_words(self._trusted_words(selector, published), bounds)
+        segments = _scope_segments(self._visible_segments(selector, published), bounds)
+        scope = dict(document_id=selector.document_id, revision_id=selector.revision_id,
+            source_sha256=selector.source_sha256, page_id=selector.page_id,
+            viewport_id=selector.viewport_id or f"page:{selector.page_id}")
+        # Use source-derived structural network membership, not an absolute
+        # stroke-weight threshold. Ambiguous coincident native observations
+        # cannot supply independent endpoint authority.
+        from pb_vector_geometry_v130 import extract_native_page
+        from pb_structural_wall_ink_shadow import classify_structural_wall_ink, WALL_NETWORK_INK_CANDIDATE
+        with fitz.open(stream=source_bytes, filetype="pdf") as pdf:
+            page = pdf[int(selector.page_id)-1]
+            native = extract_native_page(page).get("segments", ())
+            report = classify_structural_wall_ink(native, page_width=page.rect.width, page_height=page.rect.height)
+        features = independent_dimension_feature_ids(segments, native, report.decisions)
+        witnesses = extract_dimension_witnesses_from_native_components(
+            feature_ids=features,
+            segments={s.observation_id: (*s.start, *s.end) for s in segments},
+            words=[dict(id=w.observation_id, text=w.text, bbox=w.bbox,
+                        center=w.center, axis=(1., 0.) if w.bbox[2]-w.bbox[0] >= w.bbox[3]-w.bbox[1] else (0., 1.)) for w in words],
+            **scope)
+        from pb_local_aperture_frame_authority import local_title_ratio
+        title = local_title_ratio(words) if selector.viewport_id in (None, f"page:{selector.page_id}") else None
+        ratios = (title[0],) if title is not None else _ratios(words)
+        # Deduplicate alternate source components for one printed dimension; retain conflicts.
+        from collections import defaultdict
+        by_word = defaultdict(list)
+        for witness in witnesses:
+            by_word[witness.witness_id.rsplit(":", 1)[0]].append(witness)
+        independent = []
+        for group in by_word.values():
+            values = [w.implied_mm_per_point() for w in group]
+            if max(values)-min(values) <= min(values)*.015:
+                independent.append(max(group,key=lambda w:w.pdf_span_pts))
+        # Local frame corroboration uses substantial independent spans. Short
+        # offset wall-thickness figures and displaced text are not calibration
+        # baselines: native drawing quantisation disproportionately affects them.
+        substantial = [w for w in independent if w.pdf_span_pts >= 25.0]
+        result = corroborate_dimension_witness_scale_shadow(
+            dimension_witnesses=substantial, explicit_scale_ratios=ratios, **scope)
+        if result.status is EvidenceResolutionStatus.CORROBORATED:
+            return result
+        if result.status is EvidenceResolutionStatus.CONFLICT or substantial:
+            return None
+        # Raster overall chains are page scoped, never viewport scoped. Replay
+        # on a separate producer so existing opening and wall receipts survive.
+        if selector.viewport_id not in (None, f"page:{selector.page_id}"):
+            return None
+        from pb_raster_plan_dimension_authority import RasterPlanDimensionProducer
+        from pb_source_dimension_witness_scale_shadow import FiguredDimensionScaleWitness
+        try:
+            fork, _ = self._source.fork_native_source_shadow(selector.revision_id)
+            producer = RasterPlanDimensionProducer.create(source_visibility=fork)
+            raster = producer.publish(revision_id=selector.revision_id,
+                page_id=selector.page_id, native_only=True)
+            if raster.status is EvidenceResolutionStatus.ABSTAINED:
+                raster = producer.publish(revision_id=selector.revision_id,
+                    page_id=selector.page_id)
+        except (ValueError, RuntimeError):
+            return None
+        if self._source.published_snapshot_for_revision(selector.revision_id) is not published:
+            raise RuntimeError("raster calibration changed original source snapshot")
+        if (raster.status is not EvidenceResolutionStatus.CANDIDATE
+                or (raster.document_id, raster.revision_id, raster.source_sha256, raster.page_id)
+                != (selector.document_id, selector.revision_id, selector.source_sha256, selector.page_id)
+                or raster.horizontal is None or raster.vertical is None):
+            return None
+        chains = (raster.horizontal, raster.vertical)
+        if tuple(c.orientation for c in chains) != ("horizontal", "vertical"):
+            return None
+        raster_witnesses = tuple(FiguredDimensionScaleWitness(
+            witness_id=stable_contract_id("raster_dimension_chain", {
+                "snapshot": raster.snapshot_id, "chain": c.overall_dimension_id,
+                "children": c.child_dimension_ids}, digest_chars=32),
+            pdf_span_pts=c.span_pt, figured_mm=c.value_mm, axis=c.orientation,
+            **scope) for c in chains)
+        result = corroborate_dimension_witness_scale_shadow(
+            dimension_witnesses=raster_witnesses, explicit_scale_ratios=ratios, **scope)
+        return result if result.status is EvidenceResolutionStatus.CORROBORATED else None
 
     def authority(self) -> PhysicalScaleAuthority:
         return PhysicalScaleAuthority(

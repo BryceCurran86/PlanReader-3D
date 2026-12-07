@@ -163,3 +163,14 @@ def test_ordinary_wall_past_an_11pt_gap_does_not_own_the_sealed_flank():
     assert result.reason_codes == (
         "raster_source_band_right_source_primitive_unmapped",
     )
+
+
+def test_snapped_short_return_uses_authenticated_straight_primitive():
+    records, lines = _fixture()
+    lines['raw:left'] = (96.16, 53., 100., 53.)
+    records[0].wall_candidate.centerline_pts = ((96.16, 53.), (100., 54.))
+    result = _resolve(records, lines)
+    assert result.status is Status.CORROBORATED
+    assert result.bands[0].member_ids == ('left', 'right')
+    records[0].wall_candidate.centerline_pts = ((96.16, 53.), (100., 60.))
+    assert not _resolve(records, lines).bands
