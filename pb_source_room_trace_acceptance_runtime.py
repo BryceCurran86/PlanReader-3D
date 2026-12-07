@@ -1111,6 +1111,68 @@ def classify_architectural_symbol_holes(holes, drawings, words, legend_lines):
     return tuple(output)
 
 
+def audit_target_structural_clearance(candidate, drawings, words, legend_lines, *, dimension_witnesses=()):
+    """Inventory independent target wall hypotheses, excluding proven symbol ink.
+
+    A partially owned strip remains unresolved. A lack of detected strips is
+    a clearance review, not proof of complete finish or structural coverage.
+    """
+    import re
+    from shapely.geometry import Polygon, box, LineString
+    from shapely.ops import polygonize, unary_union
+    from pb_layered_wall_doorway_room_ring_shadow import (
+        _collect_strips, _collect_dark_painted_source_wall_strips,
+        _collect_stroke_pair_strips, _collect_merged_collinear_dark_face_strips)
+    ring=candidate.get("finished_face_candidate_pdf_pts")
+    if not ring:return {"status":"ABSTAIN","reason":"missing_target_polygon"}
+    shape=Polygon(ring)
+    if not shape.is_valid or shape.is_empty:return {"status":"ABSTAIN","reason":"invalid_target_polygon"}
+    zone=shape.buffer(20); interior=shape.buffer(-2)
+    if interior.is_empty:return {"status":"ABSTAIN","reason":"empty_interior"}
+    local=[v if v.get("rect") is not None and zone.intersects(box(*v["rect"])) else {} for v in drawings]
+    strips,other=_collect_strips(local)
+    strips+=_collect_dark_painted_source_wall_strips(local)+_collect_stroke_pair_strips(local)+_collect_merged_collinear_dark_face_strips(local)
+    # Only dimension paths from the same native drawing are eligible. A
+    # dimension extension is never sufficient to erase a dark filled wall.
+    dim_ids={i for w in dimension_witnesses for i in w.source_path_ids if 0<=i<len(drawings) and drawings[i].get("type")=="s"}
+    # Closed native mechanical outlines must contain their own legend code.
+    # No nearest-label or whole-room erasure of ceiling linework.
+    definitions={}; lines=[str(v).strip().upper() for v in legend_lines]
+    for code,desc in zip(lines,lines[1:]):
+        if re.fullmatch(r"[A-Z][A-Z0-9]{1,5}",code) and re.search(r"(?:REGISTER|GRILLE|DIFFUSER|EXHAUST HOOD).*MECH\.",desc):definitions.setdefault(code,set()).add(desc)
+    labels=[(str(w[4]).upper(),box(*w[:4])) for w in words if len(w)>=5 and len(definitions.get(str(w[4]).upper(),()))==1 and zone.intersects(box(*w[:4]))]
+    fixture_paths=set(); fixture_receipts=[]
+    for code,label in labels:
+        # A bounded local search avoids joining independent room walls.
+        window=label.buffer(80); strokes=[]
+        for i,d in enumerate(local):
+            if d.get("type")!="s" or d.get("color")!=(0.,0.,0.):continue
+            for item in d.get("items",()):
+                if item[0]=="l":
+                    line=LineString([tuple(item[1]),tuple(item[2])])
+                    if window.covers(line) and line.length>.3:strokes.append((i,line))
+        if not strokes:continue
+        faces=[p for p in polygonize(unary_union([l for _,l in strokes])) if p.covers(label) and 0<p.area<=window.area*.5]
+        if len(faces)!=1:continue
+        face=faces[0]; ids={i for i,l in strokes if face.boundary.buffer(.05).covers(l)}
+        if len(ids)>=4:
+            fixture_paths.update(ids);fixture_receipts.append({"code":code,"source_path_ids":tuple(sorted(ids)),"bounds":tuple(face.bounds)})
+    holes=[Polygon(r["polygon_pdf_pts"]) for r in candidate.get("exclusion_classifications",()) if r.get("classification")=="nonstructural_fixture"]
+    resolved=[];unresolved=[]
+    for strip in strips:
+        overlap=strip.polygon.intersection(interior)
+        if overlap.area<=1:continue
+        ids=set(strip.native_path_indices()); row={"source_path_ids":tuple(sorted(ids)),"bounds":tuple(strip.polygon.bounds),"interior_overlap_pdf_pts2":overlap.area}
+        if ids and ids<=dim_ids:row["classification"]="dimension_ink"
+        elif ids and ids<=fixture_paths:row["classification"]="mechanical_fixture_ink"
+        elif any(h.buffer(.3).covers(strip.polygon) for h in holes):row["classification"]="legend_owned_plumbing_fixture"
+        else:unresolved.append(row);continue
+        resolved.append(row)
+    for i,p in other:
+        if p.intersection(interior).area>1:unresolved.append({"source_path_ids":(i,),"bounds":tuple(p.bounds),"classification":"other_native_fill"})
+    return {"status":"CLEARANCE_REVIEW_NO_REMAINING_STRIPS" if not unresolved else "CLEARANCE_REVIEW_UNRESOLVED","resolved":tuple(resolved),"unresolved":tuple(unresolved),"mechanical_fixture_receipts":tuple(fixture_receipts),"commercial_publishable":False}
+
+
 def review_registered_polygon_metric(candidate, *, scale_report, source_sha256,
         page_number, viewport_id, independently_verified_holes=None):
     """Keep gross review area distinct from net authenticated exclusion area."""
@@ -1318,6 +1380,12 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
                     result["architectural_exclusion_classifications"]=classify_architectural_symbol_holes(
                         plan.get("interior_holes_pdf_pts",()),architectural_page.get_drawings(),
                         architectural_page.get_text("words"),architectural_page.get_text().splitlines())
+                    from pb_source_same_page_figured_scale_shadow import recover_native_crossed_scale_witnesses
+                    native_page_box=tuple(page.rect*page.derotation_matrix)
+                    witnesses=recover_native_crossed_scale_witnesses(drawings,words,source_sha256=source_sha256,
+                        page_number=int(page_id),viewport_id="unresolved-page-review",viewport_bbox=native_page_box)
+                    result["target_clearance_review"]=audit_target_structural_clearance(result,drawings,words,
+                        page.get_text().splitlines(),dimension_witnesses=witnesses)
                     return result
             result["reason"] = "directed_native_opening_threshold_unresolved"
             return result
