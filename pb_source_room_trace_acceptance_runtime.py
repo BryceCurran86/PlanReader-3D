@@ -689,6 +689,54 @@ def recover_bounded_section_parent(drawings, native_words, *, label, labels,
     return entries[0][:2]
 
 
+def _label_line_box(words, label):
+    """The box of the one native text line reading exactly ``label``; None when absent or repeated."""
+    from collections import defaultdict
+    groups = defaultdict(list)
+    for row in words:
+        if isinstance(row, (tuple, list)) and len(row) >= 8:
+            groups[row[5], row[6]].append(row)
+    boxes = []
+    for group in groups.values():
+        group.sort(key=lambda row: row[7])
+        if " ".join(str(row[4]).strip().upper() for row in group) == label:
+            boxes.append((min(float(r[0]) for r in group), min(float(r[1]) for r in group),
+                          max(float(r[2]) for r in group), max(float(r[3]) for r in group)))
+    return boxes[0] if len(boxes) == 1 else None
+
+
+def _inside(outer, inner):
+    return (outer[0] <= inner[0] and outer[1] <= inner[1]
+            and inner[2] <= outer[2] and inner[3] <= outer[3])
+
+
+def selected_view_opening_words(page, words, label, *, source_sha256, page_index, viewport_boxes=None):
+    """Printed opening notes of the floor-plan viewport holding this section's own label, bound to this page.
+
+    The page's notes are read first: with none, no viewport is resolved. The label must lie in exactly one
+    authoritative floor-plan viewport and only notes wholly inside that viewport are returned, so a note in an
+    elevation, detail or second plan on the same sheet never opens a cut here. Anything unresolved returns ().
+    """
+    from pb_layered_wall_doorway_room_ring_shadow import source_opening_words_from_page
+    notes = source_opening_words_from_page(page, source_sha256=source_sha256, page_index=page_index)
+    if not notes:
+        return ()
+    label_box = _label_line_box(words, label)
+    if label_box is None:
+        return ()
+    if viewport_boxes is None:
+        try:
+            from pb_hosted_opening_instance_adapter import authoritative_floor_plan_viewports
+            viewport_boxes = [tuple(float(v) for v in viewport.bounding_box)
+                              for viewport in authoritative_floor_plan_viewports(page, page_number=page_index + 1)]
+        except Exception:
+            return ()
+    owners = [box for box in viewport_boxes if _inside(box, label_box)]
+    if len(owners) != 1:
+        return ()
+    return tuple(note for note in notes if _inside(owners[0], note.bbox_pdf_pts))
+
+
 def review_original_section_quantity(document, *, source_sha256, page_id, room_label,
                                      family, ring_result=None, finish_code=None):
     """Source-reachable review bridge for a named section, never a FIRM issuer.
@@ -715,13 +763,18 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             return result
         drawings = page.get_drawings() or ()
         if ring_result is None:
+            # Open-passage evidence: only this section's own floor-plan viewport's printed opening notes.
+            opening_words = selected_view_opening_words(
+                page, words, label, source_sha256=source_sha256, page_index=int(page_id)-1)
             ring_result = build_layered_wall_doorway_room_rings(
-                drawings, source_sha256=source_sha256, page_index=int(page_id)-1)
+                drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
+                source_opening_words=opening_words)
             if not ring_result.rings:
                 ring_result = build_layered_wall_doorway_room_rings(
                     drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
                     dark_painted_wall_source=True, door_jamb_returns=True,
-                    jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True)
+                    jamb_caps_must_be_wall_ends=True, wall_mounted_symbol_exclusion=True,
+                    source_opening_words=opening_words)
         audit = audit_open_plan_room_rings(
             drawings, source_sha256=source_sha256, page_index=int(page_id)-1,
             native_words=words, open_section_labels=labels, ring_result=ring_result)

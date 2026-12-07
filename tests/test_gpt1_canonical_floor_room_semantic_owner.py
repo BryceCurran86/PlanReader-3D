@@ -9,13 +9,13 @@ def _records():
     floor=Record(
         source_room_face_record_id="source-room-face-1",
         source_sha256="a"*64, revision_id="rev-1",page_id="1",
-        snapshot_id="source-room-snapshot-1",viewport_id="floor-viewport",
+        snapshot_id="source-room-snapshot-1",viewport_id="floor-viewport",metric_viewport_id=None,
     )
     entity=Record(
         status=__import__("pb_migration_contracts").EvidenceResolutionStatus.CORROBORATED,
         candidate_entity_id="source-room-1",
         evidence_ids=("source-room-face-1","original-figured-area-1"),
-        metadata={"source_sha256":"a"*64,"revision_id":"rev-1","page_id":"1"},
+        metadata={"source_sha256":"a"*64,"revision_id":"rev-1","page_id":"1","viewport_id":"floor-viewport"},
     )
     quantity=Record(
         abstained=False,family="room_area",semantic_key="room_area:source-room-1",
@@ -24,7 +24,7 @@ def _records():
         input_entity_ids=("source-room-1",),
         value=13.25,confidence=1.0,quantity_id="source-room-area-1",
         evidence_ids=("original-figured-area-1",),
-        metadata={"source_sha256":"a"*64,"revision_id":"rev-1","page_no":1},
+        metadata={"source_sha256":"a"*64,"revision_id":"rev-1","page_no":1,"viewport_id":"floor-viewport"},
     )
     return floor,entity,quantity
 

@@ -25,7 +25,7 @@ def seal_authenticated_section_finishes(*, source, parent, parent_trace,
                                         parent_ring, ownership,
                                         parent_metric_receipt_id,
                                         existing_finish_quantities,
-                                        interior_holes=()):
+                                        interior_holes=(), material_producer=None):
     """Reissue independently authenticated sections using the existing seal.
 
     Refuse any existing parent or section finish owner or reused material
@@ -62,7 +62,8 @@ def seal_authenticated_section_finishes(*, source, parent, parent_trace,
         raise SourceClosedRunConflictError("existing finish owner contests section issuance")
     bindings = authenticate_section_finish_bindings(
         source=source,parent=parent,parent_ring=parent_ring,
-        ownership=ownership,interior_holes=interior_holes)
+        ownership=ownership,interior_holes=interior_holes,
+        **({"material_producer":material_producer} if material_producer is not None else {}))
     by_id = {b.metric.section_id:b for b in bindings}
     if len(by_id)!=len(bindings):
         raise SourceClosedRunConflictError("duplicate native section identity")

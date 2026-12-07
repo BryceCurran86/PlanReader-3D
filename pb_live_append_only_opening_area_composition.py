@@ -748,12 +748,17 @@ def recover_source_opening_areas(
         # Mint a non-serializable in-process capability only after the trusted
         # original-PDF reissue, full physical roster and source/host/partition
         # checks have completed. The customer sealer revalidates it on use.
+        # The opening replay proof verifies only opening/count/wall receipts.
+        # Never let its retained claim snapshots keep unrelated section PDF
+        # producers alive after the commercial section consumer releases them.
+        from pb_live_physical_net_wall_integration import release_live_section_runtime
         proof = _OriginalOpeningReplayProof(
             issuer=_ORIGINAL_REPLAY_ISSUER, source=source, published=published,
             authority=composition.physical_opening_authority,
             host_authority=composition.opening_host_binding_authority,
             binding_selectors=composition.binding_selectors,
-            baseline=baseline, reproved=result,
+            baseline=release_live_section_runtime(baseline),
+            reproved=release_live_section_runtime(result),
         )
         result = replace(result, opening_area_replay_source_proof=proof)
         if not proof.verify(result):
