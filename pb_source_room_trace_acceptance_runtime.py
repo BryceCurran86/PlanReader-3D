@@ -1142,7 +1142,7 @@ def audit_target_structural_clearance(candidate, drawings, words, legend_lines, 
     definitions={}; lines=[str(v).strip().upper() for v in legend_lines]
     for code,desc in zip(lines,lines[1:]):
         if re.fullmatch(r"[A-Z][A-Z0-9]{1,5}",code) and re.search(r"(?:REGISTER|GRILLE|DIFFUSER|EXHAUST HOOD).*MECH\.",desc):definitions.setdefault(code,set()).add(desc)
-    labels=[(str(w[4]).upper(),box(*w[:4])) for w in words if len(w)>=5 and len(definitions.get(str(w[4]).upper(),()))==1 and zone.intersects(box(*w[:4]))]
+    labels=[(str(w[4]).upper(),box(*w[:4])) for w in words if len(w)>=5 and len(definitions.get(str(w[4]).upper(),()))==1 and shape.buffer(80).intersects(box(*w[:4]))]
     fixture_paths=set(); fixture_receipts=[]
     for code,label in labels:
         # A bounded local search avoids joining independent room walls.
@@ -1169,6 +1169,7 @@ def audit_target_structural_clearance(candidate, drawings, words, legend_lines, 
                 shells.append(outer)
         if not shells:continue
         face=max(shells,key=lambda q:q.area)
+        if not face.intersects(shape):continue
         if any(not face.covers(q) for q in shells):continue
         # Preserve nested ring boundaries and joined segments split into
         # multiple polygonized cells. Never remove a path extending outside.
