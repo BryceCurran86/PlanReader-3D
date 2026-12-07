@@ -1,6 +1,6 @@
 import type {PlanPoint,PlacedWall} from "./buildPlacement.ts";
 import {outlineArea,localOutline} from "./localOutline.ts";
-import {profileDetails} from "./wallProfiles.ts";
+import {isExteriorBoundaryWall} from "./wallProfiles.ts";
 import {roomFloorVertices} from "./roomFloorRegions.ts";
 import {ShapeUtils,Vector2} from "three";
 import {getCatalogueItem} from "./itemCatalogue.ts";
@@ -21,7 +21,7 @@ export function validFloorFinishRegions(regions:readonly FloorFinishRegion[],wal
   const r=regions[i],item=getCatalogueItem(r.itemId);
   if(!r.id||r.id.length>128||typeof r.scopeKey!=="string"||typeof r.levelId!=="string"||scope!==undefined&&r.scopeKey!==scope||item?.group!=="floors"||item.visual.kind!=="surface"||!Array.isArray(r.polygon)||r.polygon.length<3||r.polygon.length>128||r.polygon.some(p=>!Array.isArray(p)||p.length!==2||p.some(n=>!Number.isFinite(n)||Math.abs(n)>10000))||!Number.isFinite(r.rateM2)||r.rateM2<0||r.rateM2>100000||!Number.isFinite(r.wastePct)||r.wastePct<0||r.wastePct>100)return false;
   const area=outlineArea(r.polygon);if(area===null||area<.0025)return false;
-  const local=walls.filter(w=>w.scopeKey===r.scopeKey&&w.levelId===r.levelId),external=local.filter(w=>profileDetails(w.assembly).role==="external"),ring=localOutline(external.length?external:local);
+  const local=walls.filter(w=>w.scopeKey===r.scopeKey&&w.levelId===r.levelId),external=local.filter(isExteriorBoundaryWall),ring=localOutline(external.length?external:local);
   if(!ring||Math.abs(triangleArea(finishVertices(regionTriangles(ring.points),r))-area)>1e-6)return false;
   for(const prior of regions.slice(0,i))if(prior.scopeKey===r.scopeKey&&prior.levelId===r.levelId&&triangleArea(finishVertices(regionTriangles(prior.polygon),r))>1e-6)return false;
  }

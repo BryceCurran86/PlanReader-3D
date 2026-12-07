@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
+import {validFloorFinishRegions} from "../src/floorFinishRegions.ts";
+import {ITEM_CATALOGUE} from "../src/itemCatalogue.ts";
 import {wallCornerJoins} from "../src/wallCornerJoin.ts";
 import {displayWallDraft} from "../src/buildScene.ts";
 import {draftCatalogueHosts} from "../src/catalogueScene.ts";
@@ -67,4 +69,24 @@ test("opening frames and solid door leaves have physical depth and do not change
  assert.equal(leaf.userData.localDoorMotion.kind,"swing");
  assert.equal(openingFrameVisual(w,{...door,openingKind:"window"}).count,4);
  assert.ok(nominalDoorSlab(w,door));assert.equal(door.widthM,.9);
+});
+
+test("source-imported small corner gaps receive render-only miters; ambiguous gaps abstain",()=>{
+ const a={...front,assembly:{...assembly,sourceRole:"exterior"}},b={...right,start:[4.03,0],assembly:{...assembly,sourceRole:"exterior"}};
+ const j=wallCornerJoins([a,b]);assert.equal(j.size,2);near(j.get(a.proposalId).end.right,j.get(b.proposalId).start.right);assert.deepEqual(b.start,[4.03,0]);
+ assert.equal(wallCornerJoins([a,b,{...b,proposalId:"third",start:[4.04,0],end:[5,1]}]).size,0);
+ assert.equal(wallCornerJoins([a,{...b,start:[4.13,0]}]).size,0);
+ assert.equal(wallCornerJoins([a,{...b,openings:[{openingId:"d",openingKind:"door",offsetM:0,widthM:.8,heightM:2.04,sillHeightM:0}]}]).size,0);
+});
+
+test("custom floor validation excludes source party walls from the exterior perimeter",()=>{
+ const exterior={...assembly,sourceRole:"exterior"};
+ const walls=[{...front,assembly:exterior},{...right,assembly:exterior},wall("back",[4,3],[0,3],{assembly:exterior}),wall("left",[0,3],[0,0],{assembly:exterior})];
+ const party=wall("party",[2,0],[2,3],{assembly:{...assembly,sourceRole:"party_wall"}});
+ const item=ITEM_CATALOGUE.find(i=>i.group==="floors"&&i.visual.kind==="surface");
+ assert.ok(item);
+ const r={id:"finish",scopeKey:"s",levelId:"ground",polygon:[[.5,.5],[1.5,.5],[1.5,1.5],[.5,1.5]],itemId:item.id,rateM2:10,wastePct:0};
+ assert.equal(validFloorFinishRegions([r],[...walls,party],"s"),true);
+ assert.equal(validFloorFinishRegions([{...r,polygon:[[3,1],[5,1],[5,2],[3,2]]}],[...walls,party],"s"),false);
+ assert.equal(validFloorFinishRegions([r,{...r,id:"duplicate"}],[...walls,party],"s"),false);
 });
