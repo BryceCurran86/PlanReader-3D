@@ -43,6 +43,8 @@ from pb_gptmax_q5446_original_tiled_floor_customer import (
     OriginalQ5446TiledFloorCustomerResult,
     issue_original_q5446_ground_laundry_tiled_floor,
     issue_original_q5446_first_ensuite_tiled_floor,
+    issue_original_q5446_first_bathroom_tiled_floor,
+    issue_original_q5446_ground_living_porcelain_floor,
     issue_original_q5446_ground_ensuite_tiled_floor,
 )
 from tools.gpt3_safe_original_report_output import publish_staged_file
@@ -370,6 +372,8 @@ def produce_q5446_source_role(
             independent_issuers = (
                 issue_original_q5446_ground_laundry_tiled_floor,
                 issue_original_q5446_first_ensuite_tiled_floor,
+                issue_original_q5446_first_bathroom_tiled_floor,
+                issue_original_q5446_ground_living_porcelain_floor,
             )
             if supplemental.status == "ABSTAIN":
                 independent_issuers += (issue_original_q5446_ground_ensuite_tiled_floor,)
