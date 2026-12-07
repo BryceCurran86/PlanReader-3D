@@ -295,3 +295,25 @@ def test_orthogonal_scale_rejects_reused_source_primitive():
     )
     assert report.reason_codes == ("orthogonal_witness_source_overlap",)
     assert report.mm_per_pt_x is None
+
+
+def test_polygon_metric_preserves_notches_holes_and_source_scope():
+    from pb_source_same_page_figured_scale_shadow import measure_polygon_from_same_page_scale_shadow
+    ring=((300,200),(380,200),(380,230),(340,230),(340,260),(300,260))
+    holes=(((310,210),(320,210),(320,220),(310,220)),)
+    receipt=corroborate_same_page_figured_scale_shadow(source_sha256=_SHA,page_number=2,
+        target_viewport_id=_VP_ID,page_rect_pts=_PAGE_RECT,target_viewport_bbox_pdf_pts=_VP_RECT,
+        target_room_bbox_pdf_pts=(300,200,380,260),witnesses=(_w("h"),_w("v",axis="y",pids=(20,21,22,23))),
+        reference_mm_per_pt_x=35.277778,reference_mm_per_pt_y=35.277778,reference_page_rect_pts=_PAGE_RECT)
+    def run(**kw):
+        args=dict(scale_report=receipt,polygon_pdf_pts=ring,interior_holes_pdf_pts=holes,source_sha256=_SHA,page_number=2,viewport_id=_VP_ID)
+        args.update(kw);return measure_polygon_from_same_page_scale_shadow(**args)
+    result=run()
+    assert result and result["area_m2"]==pytest.approx(3500*receipt.mm_per_pt_x*receipt.mm_per_pt_y/1e6)
+    assert not result["commercial_projection_allowed"]
+    assert run(page_number=3) is None
+    assert run(viewport_id="other") is None
+    assert run(source_sha256="b"*64) is None
+    assert run(polygon_pdf_pts=((300,200),(380,260),(380,200),(300,260))) is None
+    assert run(interior_holes_pdf_pts=(((500,500),(510,500),(510,510),(500,510)),)) is None
+    assert run(polygon_pdf_pts=((300,200),(390,200),(390,260),(300,260))) is None

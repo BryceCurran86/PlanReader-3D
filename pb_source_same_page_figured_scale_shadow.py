@@ -577,6 +577,47 @@ def measure_room_face_from_same_page_scale_shadow(
     )
 
 
+def measure_polygon_from_same_page_scale_shadow(*, scale_report, polygon_pdf_pts,
+        interior_holes_pdf_pts=(), source_sha256, page_number, viewport_id):
+    """Measure a nonrectangular source polygon on its own corroborated metric plane.
+
+    No bounding-box area substitution, cross-page scale inheritance or commercial
+    authority. The scale receipt must explicitly cover this polygon's bounds.
+    """
+    from shapely.geometry import Polygon
+    if not isinstance(scale_report, SamePageFiguredScaleReport):
+        return None
+    if (scale_report.status != "CORROBORATED_SAME_PAGE_FIGURED_SCALE_SHADOW"
+            or (scale_report.source_sha256, scale_report.page_number, scale_report.viewport_id)
+            != (source_sha256, page_number, viewport_id)
+            or not scale_report.target_page_rect_matches_calibration
+            or not scale_report.horizontal_witness_ids or not scale_report.vertical_witness_ids
+            or not scale_report.supporting_source_path_ids):
+        return None
+    sx = _finite_positive_number(scale_report.mm_per_pt_x)
+    sy = _finite_positive_number(scale_report.mm_per_pt_y)
+    if sx is None or sy is None or abs(sx-sy)/max(sx,sy)>MAX_ALLOWED_REL_SCALE_TOLERANCE:
+        return None
+    try:
+        shape = Polygon(polygon_pdf_pts, holes=interior_holes_pdf_pts)
+        if not shape.is_valid or shape.is_empty or not math.isfinite(shape.area) or shape.area<=0:
+            return None
+        bounds=scale_report.target_room_bbox_pdf_pts
+        if bounds is None or any(abs(a-b)>.001 for a,b in zip(shape.bounds,bounds)):
+            return None
+        area=shape.area*sx*sy/1e6
+        if not math.isfinite(area) or area<=0:
+            return None
+        payload={"source_sha256":source_sha256,"page_number":page_number,"viewport_id":viewport_id,
+                 "polygon_pdf_pts":tuple(tuple(v) for v in shape.exterior.coords),
+                 "interior_holes_pdf_pts":tuple(tuple(tuple(v) for v in h.coords) for h in shape.interiors),
+                 "scale_receipt_sha256":scale_report.receipt_sha256,"area_m2":area}
+        return {**payload,"metric_receipt_sha256":hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest(),
+                "status":"SHADOW_POLYGON_METRIC_COMPUTED","commercial_projection_allowed":False}
+    except (ValueError,TypeError,OverflowError,AttributeError):
+        return None
+
+
 def _is_dark_stroke(color: Any) -> bool:
     if not color or not isinstance(color, (tuple, list)):
         return False
