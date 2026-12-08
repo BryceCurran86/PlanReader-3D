@@ -1,3 +1,4 @@
+import {sourceRoomFinishBatches,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
 import {validFloorFinishRegions,finishVertices} from "./floorFinishRegions";
 import {localDesignElevations} from "./designStoreys";
 import {localBuildingShell} from "./connectedDraftShell";
@@ -432,10 +433,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     // A source/example inspection scene uses the inexpensive neutral studio map.
     // The photographic exterior is illustrative only for the editable starter house.
     const architecturalStarter=manifest.scope.workspaceId==="starter-house-local";
-    if(architecturalStarter)void new RGBELoader().loadAsync(architecturalAssetUrl("outdoor.hdr")).then(hdr=>{
+    let hdrRequested=false;
+    function ensureArchitecturalHDR(){if(hdrRequested)return;hdrRequested=true;void new RGBELoader().loadAsync(architecturalAssetUrl("outdoor.hdr")).then(hdr=>{
       if(disposedScene){hdr.dispose();return;}
       hdr.mapping=THREE.EquirectangularReflectionMapping;outdoorHdr=hdr;renderer.domElement.dataset.architecturalEnvironment="loaded";
-    }).catch(error=>{if(!disposedScene)renderer.domElement.dataset.architecturalEnvironment="failed";console.error("Local architectural HDR unavailable",error);});
+    }).catch(error=>{if(!disposedScene)renderer.domElement.dataset.architecturalEnvironment="failed";console.error("Local architectural HDR unavailable",error);});}
+    if(architecturalStarter)ensureArchitecturalHDR();
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType("local-floor");
     parent.append(renderer.domElement);
@@ -1354,6 +1357,26 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const shellGroup=new THREE.Group();shellGroup.name="LocalDraftConnectedShell";scene.add(shellGroup);
     let currentShell:DraftShell|null=null;
     let shellGeometryKey="";
+    const roomFinishLayer=new THREE.Group();roomFinishLayer.name="Imported room finishes";scene.add(roomFinishLayer);
+    let roomFinishInputs:readonly unknown[]=[];
+    function refreshImportedFinishes(){
+      const state=build.current.buildState,level=build.current.buildLevel;
+      const slabs=visualSettings.current.independentSlabs,items=itemControls.current.items;
+      const inputs=[state.ceilings,state.walls,state.floorFinishRegions,level,slabs,items,currentShell];
+      if(inputs.every((v,i)=>v===roomFinishInputs[i]))return;
+      roomFinishInputs=inputs;
+      for(const child of [...roomFinishLayer.children]){roomFinishLayer.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
+      if(!level||level==="all"||!state.ceilings.some(c=>c.previewFloorFinish))return;
+      // Explicit user finishes always win. Do not double-coat an edited room.
+      if(state.floorFinishRegions?.some(r=>r.levelId===level)||items.some(i=>i.target==="floor"&&i.hostId===localFloorHostId(level)))return;
+      const excluded=new Set(state.ceilings.filter(c=>items.some(i=>i.target==="floor"&&i.hostId===roomFloorHostId(c.proposalId))).map(c=>c.proposalId));
+      let top=(currentShell?.levelId===level?currentShell.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices.flatMap((_,i)=>i%3===0&&s.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?s.vertices.slice(i,i+3):[])):[]);
+      if(!top.length){const base=slabs.filter(s=>s.levelId===level&&s.kind==="house"&&Math.abs(s.topM)<.005);if(base.length===1){const s=base[0];top=previewSlabTop(s.x,s.z,s.widthM,s.depthM);}}
+      const layer=renderSourceRoomFinishes(sourceRoomFinishBatches(state.ceilings,top,level,sceneScope,excluded),details);
+      roomFinishLayer.add(layer);
+      renderer.domElement.dataset.importedFinishBatches=String(layer.children.length);
+    }
+
     let gardenBounds:{minX:number;maxX:number;minZ:number;maxZ:number}|null=null;
     let shellFloorHosts:CatalogueHost[]=[];
     let lastShellHosts:CatalogueHost[]|null=null;
@@ -1386,14 +1409,19 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const {walls,ceilings}=build.current.buildState;
       if(regionWalls!==walls||regionCeilings!==ceilings){regions=subdivideFloorRegions(ceilings,walls);regionWalls=walls;regionCeilings=ceilings;}
       const roofOptions=construction.current.shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;
-      const inputs=[next,roofOptions,regions,build.current.buildState.floorFinishRegions];
+      const inputs=[next,roofOptions,regions,build.current.buildState.floorFinishRegions,walls,build.current.buildLevel];
       const changed=inputs.some((v,i)=>v!==shellInputs[i]);
       if(changed)shellInputs=inputs;
-      const key=changed?JSON.stringify([next,roofOptions,regions.map(c=>[c.proposalId,c.levelId,c.start,c.end,c.polygon]),build.current.buildState.floorFinishRegions]):shellGeometryKey;
+      const key=changed?JSON.stringify([next,roofOptions,regions.map(c=>[c.proposalId,c.levelId,c.start,c.end,c.polygon]),build.current.buildState.floorFinishRegions,next?null:walls.map(w=>[w.proposalId,w.start,w.end]),build.current.buildLevel]):shellGeometryKey;
       if(key!==shellGeometryKey){
         shellGeometryKey=key;currentShell=next;shellVisibilityInputs=[];
         itemView.clear();shellFloorHosts=[];gardenBounds=null;
-        if(manifest.scope.workspaceId==="starter-house-local"&&next){const vertices=next.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices);if(vertices.length)gardenBounds={minX:Math.min(...vertices.map(v=>v[0])),maxX:Math.max(...vertices.map(v=>v[0])),minZ:Math.min(...vertices.map(v=>v[2])),maxZ:Math.max(...vertices.map(v=>v[2]))};}
+        if(next){const vertices=next.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices);if(vertices.length)gardenBounds={minX:Math.min(...vertices.map(v=>v[0])),maxX:Math.max(...vertices.map(v=>v[0])),minZ:Math.min(...vertices.map(v=>v[2])),maxZ:Math.max(...vertices.map(v=>v[2]))};}
+        if(!gardenBounds&&walls.length){
+          const scoped=walls.filter(w=>w.scopeKey===sceneScope&&w.levelId===build.current.buildLevel);
+          const pts=scoped.flatMap(w=>[w.start,w.end]);
+          if(pts.length)gardenBounds={minX:Math.min(...pts.map(p=>p[0])),maxX:Math.max(...pts.map(p=>p[0])),minZ:Math.min(...pts.map(p=>p[1])),maxZ:Math.max(...pts.map(p=>p[1]))};
+        }
         for(const child of [...shellGroup.children]){shellGroup.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
         for(const surface of next?.surfaces??[]){
           const split=surface.kind==="roof"?roofSkinAndGables(next?.skylights?.roofVertices??surface.vertices):null;
@@ -2881,7 +2909,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       const currentStage = construction.current.stage;
       syncInputSelection();
-      refreshDimensions();refreshShell();for(const m of stackedShells.children)m.visible=displaySurface(construction.current.stage,m.userData.surfaceKind);
+      refreshDimensions();refreshShell();refreshImportedFinishes();roomFinishLayer.visible=construction.current.stage==="finished"&&!appliedProjection;for(const m of stackedShells.children)m.visible=displaySurface(construction.current.stage,m.userData.surfaceKind);
       if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);lastPreviewLighting=now;}
       const framing = currentStage === "framing" || currentStage === "rough-in" || currentStage==="insulation";
       const liningStage=isLiningStage(currentStage)?currentStage:null;
@@ -3163,6 +3191,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       const outdoor=visualSettings.current.outdoor&&!topEditing();
       // Show the packaged photographic environment only in outdoor daylight presentation; plan views remain neutral.
+      if(activeQuality!=="performance"&&activeMood==="daylight"&&buildState.walls.length)ensureArchitecturalHDR();
       const photographicSky=outdoor&&activeMood==="daylight"&&activeQuality!=="performance"&&outdoorHdr!==null;
       environment.update(outdoor,activeMood==="night",lightEye.x,lightEye.z,photographicSky,gardenBounds,activeQuality!=="performance");
       const budget=realismBudget(activeQuality,renderer.xr.isPresenting);
@@ -3176,10 +3205,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       siteFence.update(visualSettings.current.siteBounds,visualSettings.current.fence,outdoor);
       slabsView.update(visualSettings.current.independentSlabs,interaction.current.level);
       if(gardenBounds&&shadowHouseBounds!==gardenBounds){shadowHouseBounds=gardenBounds;lightCenter.set((gardenBounds.minX+gardenBounds.maxX)/2,1.2,(gardenBounds.minZ+gardenBounds.maxZ)/2);const extent=architecturalShadowExtent(gardenBounds.maxX-gardenBounds.minX,gardenBounds.maxZ-gardenBounds.minZ);const sc=sunlight.shadow.camera;sc.left=sc.bottom=-extent;sc.right=sc.top=extent;sc.near=.5;sc.far=80;sc.updateProjectionMatrix();sunlight.target.position.copy(lightCenter);scene.add(sunlight.target);sunlight.position.set(...VISUAL_PRESETS[activeMood].sunPosition).add(lightCenter);shadowKey=[];}
-      const nextMaterialKey=[activeQuality,lastAddedWall,currentShell,itemControls.current.items,currentStage,construction.current.layers,renderer.xr.isPresenting];
+      const nextMaterialKey=[activeQuality,lastAddedWall,currentShell,roomFinishInputs,itemControls.current.items,currentStage,construction.current.layers,renderer.xr.isPresenting];
       if(!nextMaterialKey.every((v,i)=>v===materialBudgetKey[i])){
         materialBudgetKey=nextMaterialKey;
-        for(const layer of [wallAdditionLayer,shellGroup])applyMaterialDetailBudget(layer,budget.detail);
+        for(const layer of [wallAdditionLayer,shellGroup,roomFinishLayer])applyMaterialDetailBudget(layer,budget.detail);
         itemView.setDetailEnabled(budget.detail);
       }
       grid.visible = activeInspection.showGrid&&!outdoor;

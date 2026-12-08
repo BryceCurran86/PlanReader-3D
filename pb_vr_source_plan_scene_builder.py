@@ -4449,6 +4449,7 @@ def build_editable_vr_design_copy(
                 "end": [round(x1, 4), round(y1, 4)],
                 "heightM": ceil_h,
                 "polygon": [[p[0], p[1]] for p in room.polygon_m],
+                **({"previewFloorFinish": {"VINYL":"vinyl","TIMBER":"timber","TILES":"tile","TILE":"tile","CONCRETE":"concrete","CARPET":"carpet"}[room.floor_finish_hint.strip().upper()]} if room.floor_finish_hint.strip().upper() in {"VINYL","TIMBER","TILES","TILE","CONCRETE","CARPET"} else {}),
             }
         )
 

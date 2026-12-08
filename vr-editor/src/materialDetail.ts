@@ -100,12 +100,16 @@ export function createMaterialDetailLibrary(){
  function get(pattern:DetailPattern){
   const cached=cache.get(pattern);
   if(cached)return cached;
-  const maps=materialDetailMaps(pattern);
+  const maps=pattern==="plank"?plankDetailMaps():materialDetailMaps(pattern);
   const replace=(key:keyof DetailMaps,name:Parameters<typeof photoTexture>[0])=>{
    const photo=photoTexture(name);
    if(photo){maps[key].dispose();maps[key]=photo;}
   };
-  if(pattern==="grain"){
+  if(pattern==="plank"){
+   for(const [key,name] of [["map","wood-colour.jpg"],["normalMap","wood-normal.jpg"],["roughnessMap","wood-rough.jpg"]] as const){
+    const photo=photoTexture(name,true);if(photo){maps[key].dispose();maps[key]=photo;}
+   }
+  }else if(pattern==="grain"){
    replace("map","wood-colour.jpg");replace("normalMap","wood-normal.jpg");replace("roughnessMap","wood-rough.jpg");
   }else if(pattern==="plaster"){
    replace("normalMap","plaster-normal.jpg");replace("roughnessMap","plaster-rough.jpg");
