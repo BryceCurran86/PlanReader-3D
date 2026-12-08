@@ -61,7 +61,7 @@ def test_default_never_passes_the_flag_to_the_producer(tmp_path, monkeypatch):
         live.collect_live_physical_net_wall_claim(_pdf(tmp_path))
     assert recorded == [{
         "producer_method": "live-physical-net-wall",
-        "producer_version": live.LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
+        "producer_version": live.LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
     }]
 
 
@@ -164,3 +164,17 @@ def test_fonttools_is_declared_because_the_proof_silently_abstains_without_it():
     lines = [line.strip() for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()]
     pins = [line for line in lines if line.lower().startswith("fonttools")]
     assert len(pins) == 1 and pins[0].startswith("fonttools==")
+
+def test_additive_canonical_trace_envelope_does_not_rekey_native_source(tmp_path, monkeypatch):
+    recorded = _producer_spy(monkeypatch)
+    with pytest.raises(_Stop):
+        live.collect_live_physical_net_wall_claim(_pdf(tmp_path))
+    assert live.LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION == "1.4.0"
+    assert recorded[0]["producer_version"] == "1.3.0"
+    tree = ast.parse((ROOT / "pb_live_physical_net_wall_integration.py").read_text(encoding="utf-8"))
+    for call in ast.walk(tree):
+        if isinstance(call, ast.Call):
+            for kw in call.keywords:
+                if kw.arg == "producer_version":
+                    assert isinstance(kw.value, ast.Name)
+                    assert kw.value.id == "LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION"

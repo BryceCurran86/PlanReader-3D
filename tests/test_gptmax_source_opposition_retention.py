@@ -5,7 +5,7 @@ from hashlib import sha256
 
 import pytest
 
-from pb_live_physical_net_wall_integration import LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION
+from pb_live_physical_net_wall_integration import LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION
 from pb_migration_contracts import stable_contract_id, EvidenceResolutionStatus
 from pb_physical_opening_authority import _physical_opening_geometry_identity
 from pb_source_observation_authority import ObservationSelector
@@ -24,7 +24,7 @@ def _reports(**kwargs):
 def _reports_from_bytes(data):
     digest = sha256(data).hexdigest()
     source = SourceVisibilityProducer(producer_method="live-physical-net-wall",
-        producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION)
+        producer_version=LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION)
     published = source.ingest_native_pdf_bytes(document_id=f"live-source:{digest[:32]}",
         source_bytes=data, source_locator="memory://live-physical-net-wall-source.pdf", page_ids=("1",))
     physical = source.physical_opening_authority()

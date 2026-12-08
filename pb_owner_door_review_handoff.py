@@ -306,14 +306,14 @@ def compose_owner_approved_opening_voids(
     claim collector and both optional review lanes. The composer rejects
     enabling it: another door's height cannot supply this target's axis.
     """
-    from pb_live_physical_net_wall_integration import LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION
+    from pb_live_physical_net_wall_integration import LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION
     from pb_live_physical_opening_void_composition import compose_live_physical_opening_voids
     from pb_live_wall_opening_authority_composition import compose_live_wall_opening_authority
     from pb_source_visibility_authority import SourceVisibilityProducer
 
     source = SourceVisibilityProducer(
         producer_method="live-physical-net-wall",
-        producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
+        producer_version=LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
         **dict(native_text_kwargs),
     )
     published = source.ingest_native_pdf_bytes(
