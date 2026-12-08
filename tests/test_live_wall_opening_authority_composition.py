@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import fitz
+import pytest
 
+from pb_canonical_source_trace_runtime import trace_canonical_source_page
 from pb_live_wall_opening_authority_composition import (
     LIVE_WALL_OPENING_COMPOSITION_RESOLVED,
     compose_live_wall_opening_authority,
@@ -40,6 +42,22 @@ def _two_page_pdf() -> bytes:
         first.draw_line((20.0, 60.0), (280.0, 60.0))
         second = doc.new_page(width=320.0, height=240.0)
         second.draw_line((20.0, 100.0), (280.0, 100.0))
+        return bytes(doc.tobytes(garbage=4, deflate=True))
+    finally:
+        doc.close()
+
+
+def _filled_room_pdf() -> bytes:
+    doc = fitz.open()
+    try:
+        page = doc.new_page(width=790.0, height=590.0)
+        for rect in (
+            fitz.Rect(160, 120, 165, 420),
+            fitz.Rect(530, 120, 535, 420),
+            fitz.Rect(165, 120, 530, 125),
+            fitz.Rect(165, 415, 530, 420),
+        ):
+            page.draw_rect(rect, color=None, fill=(0, 0, 0))
         return bytes(doc.tobytes(garbage=4, deflate=True))
     finally:
         doc.close()
@@ -192,6 +210,41 @@ def test_composer_resolves_source_owned_opening_host_without_caller_geometry() -
         assert resolved.status is EvidenceResolutionStatus.CORROBORATED
         assert resolved.record is not None
         assert resolved.record.record_id == trace.record_id
+
+
+def test_composer_binds_exact_canonical_trace_paths_to_physical_walls(
+    tmp_path,
+) -> None:
+    payload = _filled_room_pdf()
+    pdf = tmp_path / "filled-room.pdf"
+    pdf.write_bytes(payload)
+    trace = trace_canonical_source_page(pdf, 0, include_preview_png=False)
+    source, published = _ingest(payload, "canonical-trace-wall-parent")
+
+    composition = compose_live_wall_opening_authority(
+        source_visibility_producer=source,
+        revision_id=published.revision.revision_id,
+        page_ids=("1",),
+        canonical_source_trace_models={"1": trace.model},
+    )
+
+    wall_scope = composition.wall_scopes[0]
+    assert wall_scope.canonical_trace_model_id == trace.trace_model_id
+    assert wall_scope.canonical_trace_source_path_ids == (0, 1, 2, 3)
+    assert wall_scope.canonical_trace_wall_candidate_ids
+    assert set(wall_scope.canonical_trace_wall_candidate_ids) <= set(
+        wall_scope.wall_candidate_ids
+    )
+
+    tampered = dict(trace.model)
+    tampered["quantity_authorized"] = True
+    with pytest.raises(ValueError, match="authority_leak"):
+        compose_live_wall_opening_authority(
+            source_visibility_producer=source,
+            revision_id=published.revision.revision_id,
+            page_ids=("1",),
+            canonical_source_trace_models={"1": tampered},
+        )
 
 
 def test_composer_does_not_materialize_unselected_wall_page() -> None:

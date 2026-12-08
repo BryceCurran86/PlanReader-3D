@@ -20,6 +20,10 @@ from typing import Any, Mapping, Optional, Sequence
 import fitz
 
 from pb_canonical_building import CanonicalSpace
+from pb_canonical_source_trace_runtime import (
+    CanonicalSourceTracePage,
+    trace_canonical_source_pages,
+)
 from pb_live_canonical_space_bridge import compose_live_canonical_spaces
 from pb_live_canonical_floor_surface import (
     LiveCanonicalFloorSurfaceObject,
@@ -91,10 +95,6 @@ from pb_physical_scale_calibration_bridge import build_physical_scale_calibratio
 from pb_physical_wall_candidate_authority import PhysicalWallCandidateProducer
 from pb_source_room_area_bridge import build_source_room_area_bridge
 from pb_source_room_face_authority import SourceRoomFaceSelector
-from pb_external_footprint_first_trace import (
-    ExternalFootprintTrace,
-    trace_external_footprint_first,
-)
 from pb_source_visibility_authority import SourceVisibilityProducer
 from pb_viewport_segmentation import (
     is_authoritative_derived_viewport,
@@ -102,7 +102,7 @@ from pb_viewport_segmentation import (
 )
 
 
-LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION = "1.3.0"
+LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION = "1.4.0"
 LIVE_PHYSICAL_NET_WALL_INTEGRATION_RESOLVED = (
     "live_physical_net_wall_integration_resolved"
 )
@@ -138,9 +138,12 @@ class LivePhysicalNetWallClaim:
     publication: LiveExternalPhysicalNetWallPublication
     canonical_spaces: tuple[CanonicalSpace, ...] = ()
     canonical_ceilings: tuple[LiveCanonicalCeilingSurfaceObject, ...] = ()
-    # Always attempted BEFORE wall/opening/room composition on the original PDF.
-    # Its candidate is an overlay only, never a source of billable geometry.
-    footprint_first_traces: tuple[ExternalFootprintTrace, ...] = ()
+    # Always produced BEFORE physical/metric composition from the exact source.
+    # Candidate topology is a required parent receipt, never billable geometry.
+    canonical_source_traces: tuple[CanonicalSourceTracePage, ...] = ()
+    # Deprecated compatibility field. Production no longer invokes the
+    # supplementary footprint-first diagnostic as a tracing entry point.
+    footprint_first_traces: tuple[Any, ...] = ()
     canonical_space_status: EvidenceResolutionStatus = EvidenceResolutionStatus.ABSTAINED
     canonical_space_reason_codes: tuple[str, ...] = ()
     opening_quantity_evidence: tuple[QuantityEvidence, ...] = ()
@@ -616,36 +619,27 @@ def _collect_live_physical_net_wall_claim(
     finally:
         doc.close()
 
-    # Owner mandatory order: attempt the OUTER building trace first. Only
-    # AFTER this source-hashed preview may any inner wall/opening/room producer
-    # ingest and compose the same PDF. Unknown exterior identity stays
-    # CANDIDATE/ABSTAINED and never grants metric/quantity authority.
-    from pb_owner_native_page_checkpoint import cached_geometry_stage
-    from dataclasses import asdict
-    from pb_external_footprint_first_trace import ExternalFootprintTrace
-
-    def footprint_for_page(index):
-        data = cached_geometry_stage(
-            "footprint", (source_sha, index, False),
-            lambda: asdict(trace_external_footprint_first(
-                payload, source_sha256=source_sha, page_indices=(index,),
-            )[0]),
+    # Owner mandatory order: the actual canonical source-native tracer runs
+    # before any independent physical/metric authority ingests the document.
+    # Its stable wall/opening/room ids become the parent lineage receipt for
+    # this claim. Candidate geometry cannot grant a quantity or customer row.
+    canonical_source_traces = (
+        trace_canonical_source_pages(
+            path,
+            topology_selected,
+            expected_source_sha256=source_sha,
+            include_preview_png=False,
         )
-        if (data["source_sha256"] != source_sha or data["page_index"] != index
-                or data["measurement_authorized"] is not False
-                or data["commercial_publishable"] is not False):
-            raise ValueError("invalid footprint checkpoint candidate")
-        return ExternalFootprintTrace(**data)
-
-    # Preserve the original batched path when checkpointing is not requested.
-    import os
-    footprint_first_traces = (
-        tuple(footprint_for_page(index) for index in topology_selected)
-        if topology_selected and os.environ.get("PB_OWNER_NATIVE_PAGE_CACHE") else
-        trace_external_footprint_first(payload, source_sha256=source_sha, page_indices=topology_selected)
-        if topology_selected else ()
+        if topology_selected
+        else ()
     )
+    if tuple(trace.page_index for trace in canonical_source_traces) != tuple(
+        topology_selected
+    ):
+        raise ValueError("canonical source trace topology page mismatch")
 
+    # Retain the historical performance checkpoint label; the attached
+    # receipt now proves this stage is the canonical source trace.
     mark_stage("footprint_trace")
     selected_page_ids = tuple(str(index + 1) for index in selected)
     decoded_page_ids = tuple(str(index + 1) for index in decoded_selected)
@@ -681,6 +675,10 @@ def _collect_live_physical_net_wall_claim(
             revision_id=published.revision.revision_id,
             page_ids=topology_page_ids,
             evidence_page_ids=evidence_page_ids,
+            canonical_source_trace_models={
+                str(trace.page_index + 1): trace.model
+                for trace in canonical_source_traces
+            },
             micro_gap_opening_opposition_shadow=True,
             **({"stage_checkpoint": stage_checkpoint} if stage_checkpoint is not None else {}),
         )
@@ -731,7 +729,7 @@ def _collect_live_physical_net_wall_claim(
             quantity_id=None,
             confidence=0.0,
             publication=publication,
-            footprint_first_traces=footprint_first_traces,
+            canonical_source_traces=canonical_source_traces,
             correspondence_resolution_status="correspondence_not_attempted",
             surface_pipeline_diagnostics=MappingProxyType({}),
         )
@@ -1765,7 +1763,7 @@ def _collect_live_physical_net_wall_claim(
         quantity_id=None,
         confidence=0.0,
         publication=publication,
-        footprint_first_traces=footprint_first_traces,
+        canonical_source_traces=canonical_source_traces,
         canonical_spaces=canonical_space_core.spaces,
         canonical_ceilings=tuple(canonical_ceiling_objects),
         canonical_space_status=canonical_space_core.status,

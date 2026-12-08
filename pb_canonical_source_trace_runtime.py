@@ -1,0 +1,460 @@
+"""Single production adapter for PlanReader's canonical source-native tracer.
+
+The adapter validates route and source identity, then exposes the exact
+candidate topology produced by ``source_native_trace_preview``.  It grants no
+physical, metric, quantity or customer authority; downstream authorities must
+still authenticate every object they publish.
+"""
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Any
+
+import pb_new_source_trace_preview as canonical_preview
+from pb_migration_contracts import stable_contract_id
+
+
+CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION = (
+    canonical_preview.CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION
+)
+
+
+CANONICAL_SOURCE_TRACE_RUNTIME_SCHEMA_VERSION = "1.0.0"
+CANONICAL_SOURCE_TRACE_PRODUCER = (
+    "pb_layered_wall_doorway_room_ring_shadow."
+    "build_layered_wall_doorway_room_rings"
+)
+CANONICAL_SOURCE_TRACE_STAGE_ORDER = (
+    "authenticated_nonstructural_exclusion",
+    "external_footprint",
+    "internal_wall_candidates",
+    "source_opening_closures",
+    "physical_room_ring_candidates",
+)
+
+
+class CanonicalSourceTraceRouteError(ValueError):
+    """The requested run did not use the approved source-native route."""
+
+
+@dataclass(frozen=True)
+class CanonicalSourceTracePage:
+    source_sha256: str
+    page_index: int
+    trace_model_id: str
+    model: Mapping[str, Any]
+    summary: Mapping[str, Any]
+    preview_png: bytes | None
+    schema_version: str = CANONICAL_SOURCE_TRACE_RUNTIME_SCHEMA_VERSION
+
+    def receipt(self) -> dict[str, Any]:
+        """Small serializable lineage receipt; never includes source imagery."""
+        return {
+            "schema_version": self.schema_version,
+            "source_sha256": self.source_sha256,
+            "page_index": self.page_index,
+            "trace_model_id": self.trace_model_id,
+            "producer": self.model["producer"],
+            "stage_order": list(self.model["stage_order"]),
+            "external_wall_trace_status": self.summary.get(
+                "external_wall_trace_status"
+            ),
+            "wall_candidate_count": len(self.model["walls"]),
+            "opening_candidate_count": len(self.model["openings"]),
+            "room_candidate_count": len(self.model["rooms"]),
+            "quantity_authorized": False,
+            "commercial_publishable": False,
+        }
+
+
+def _source_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _require_candidate_only(rows: Sequence[Mapping[str, Any]], kind: str) -> None:
+    ids = []
+    id_key = {
+        "walls": "trace_wall_id",
+        "openings": "trace_opening_id",
+        "rooms": "trace_room_id",
+    }[kind]
+    for row in rows:
+        identity = str(row.get(id_key) or "")
+        if not identity:
+            raise CanonicalSourceTraceRouteError(
+                f"canonical_trace_{kind}_identity_missing"
+            )
+        ids.append(identity)
+        if (
+            row.get("measurement_authorized") is not False
+            or row.get("commercial_publishable") is not False
+        ):
+            raise CanonicalSourceTraceRouteError(
+                f"canonical_trace_{kind}_authority_leak"
+            )
+    if len(ids) != len(set(ids)):
+        raise CanonicalSourceTraceRouteError(
+            f"canonical_trace_{kind}_identity_collision"
+        )
+
+
+def validate_canonical_source_trace_model(
+    model: Mapping[str, Any],
+    *,
+    source_sha256: str,
+    page_index: int,
+) -> Mapping[str, Any]:
+    """Revalidate a model at every production boundary that consumes it."""
+    if not isinstance(model, Mapping):
+        raise CanonicalSourceTraceRouteError("canonical_trace_model_missing")
+    if model.get("schema_version") != CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION:
+        raise CanonicalSourceTraceRouteError("canonical_trace_model_schema_mismatch")
+    if model.get("source_sha256") != source_sha256:
+        raise CanonicalSourceTraceRouteError("canonical_trace_model_source_mismatch")
+    if model.get("page_index") != page_index:
+        raise CanonicalSourceTraceRouteError("canonical_trace_model_page_mismatch")
+    if model.get("producer") != CANONICAL_SOURCE_TRACE_PRODUCER:
+        raise CanonicalSourceTraceRouteError("canonical_trace_model_producer_mismatch")
+    if tuple(model.get("stage_order") or ()) != CANONICAL_SOURCE_TRACE_STAGE_ORDER:
+        raise CanonicalSourceTraceRouteError("canonical_trace_stage_order_mismatch")
+    if (
+        model.get("quantity_authorized") is not False
+        or model.get("commercial_publishable") is not False
+        or model.get("diagnostic_only") is not True
+    ):
+        raise CanonicalSourceTraceRouteError("canonical_trace_model_authority_leak")
+
+    exterior = model.get("exterior")
+    if not isinstance(exterior, Mapping):
+        raise CanonicalSourceTraceRouteError("canonical_trace_exterior_invalid")
+    if (
+        exterior.get("physical_wall_authenticated") is not False
+        or exterior.get("measurement_authorized") is not False
+        or exterior.get("commercial_publishable") is not False
+    ):
+        raise CanonicalSourceTraceRouteError("canonical_trace_exterior_authority_leak")
+
+    identity_keys = {
+        "walls": "trace_wall_id",
+        "openings": "trace_opening_id",
+        "rooms": "trace_room_id",
+    }
+    rows_by_kind: dict[str, Sequence[Mapping[str, Any]]] = {}
+    for kind in ("walls", "openings", "rooms"):
+        rows = model.get(kind)
+        if not isinstance(rows, list) or any(
+            not isinstance(row, Mapping) for row in rows
+        ):
+            raise CanonicalSourceTraceRouteError(
+                f"canonical_trace_{kind}_invalid"
+            )
+        _require_candidate_only(rows, kind)
+        rows_by_kind[kind] = rows
+
+    for wall in rows_by_kind["walls"]:
+        wall_kind = wall.get("source_kind")
+        identity_kind = {
+            "wall_strip": "source_trace_wall",
+            "wall_fill": "source_trace_wall_fill",
+        }.get(wall_kind)
+        if identity_kind is None:
+            raise CanonicalSourceTraceRouteError(
+                "canonical_trace_wall_source_kind_invalid"
+            )
+        wall_payload = {
+            "source_sha256": wall.get("source_sha256"),
+            "page_index": wall.get("page_index"),
+            "native_path_indices": wall.get("native_path_indices"),
+            "bounds_pdf_pts": wall.get("bounds_pdf_pts"),
+        }
+        if (
+            wall_payload["source_sha256"] != source_sha256
+            or wall_payload["page_index"] != page_index
+            or wall.get("trace_wall_id")
+            != stable_contract_id(
+                identity_kind, wall_payload, digest_chars=32,
+            )
+        ):
+            raise CanonicalSourceTraceRouteError(
+                "canonical_trace_wall_identity_mismatch"
+            )
+
+    exterior_identity = {
+        "source_sha256": exterior.get("source_sha256"),
+        "page_index": exterior.get("page_index"),
+        "native_path_indices": exterior.get("native_path_indices"),
+        "polygon_pdf_pts": exterior.get("polygon_pdf_pts"),
+    }
+    expected_id = stable_contract_id(
+        "canonical_source_trace",
+        {
+            "source_sha256": source_sha256,
+            "page_index": page_index,
+            "producer": CANONICAL_SOURCE_TRACE_PRODUCER,
+            "exterior": exterior_identity,
+            **{
+                f"{kind[:-1]}_ids": [
+                    row[identity_keys[kind]] for row in rows_by_kind[kind]
+                ]
+                for kind in ("walls", "openings", "rooms")
+            },
+        },
+        digest_chars=32,
+    )
+    if model.get("trace_model_id") != expected_id:
+        raise CanonicalSourceTraceRouteError("canonical_trace_model_identity_mismatch")
+    return model
+
+
+def _validate_trace(
+    summary: Mapping[str, Any],
+    *,
+    source_sha256: str,
+    page_index: int,
+) -> Mapping[str, Any]:
+    if summary.get("source_sha256") != source_sha256:
+        raise CanonicalSourceTraceRouteError("canonical_trace_source_mismatch")
+    if summary.get("page_index") != page_index:
+        raise CanonicalSourceTraceRouteError("canonical_trace_page_mismatch")
+    if summary.get("producer") != CANONICAL_SOURCE_TRACE_PRODUCER:
+        raise CanonicalSourceTraceRouteError("canonical_trace_producer_mismatch")
+    if summary.get("legacy_envelope_used") is not False:
+        raise CanonicalSourceTraceRouteError("canonical_trace_legacy_fallback_used")
+    if summary.get("legacy_fallback_allowed") is not False:
+        raise CanonicalSourceTraceRouteError("canonical_trace_legacy_fallback_allowed")
+    if summary.get("quantity_authorized") is not False:
+        raise CanonicalSourceTraceRouteError("canonical_trace_quantity_authority_leak")
+    if summary.get("commercial_publishable") is not False:
+        raise CanonicalSourceTraceRouteError("canonical_trace_commercial_authority_leak")
+
+    return validate_canonical_source_trace_model(
+        summary.get("canonical_source_trace_model"),
+        source_sha256=source_sha256,
+        page_index=page_index,
+    )
+
+
+def trace_canonical_source_page(
+    pdf_path: str | Path,
+    page_index: int,
+    *,
+    expected_source_sha256: str | None = None,
+    viewport_pdf_pts=None,
+    progress_callback: Callable[[dict], None] | None = None,
+    source_owned_doorway_chord_shadow: bool = False,
+    source_owned_doorway_chord_closures: bool = True,
+    include_preview_png: bool = True,
+    review_packet: Mapping | None = None,
+    piece_cache=None,
+    preview_callable: Callable | None = None,
+) -> CanonicalSourceTracePage:
+    """Run and validate the one approved tracer for a source PDF page."""
+    path = Path(pdf_path)
+    if path.suffix.lower() != ".pdf" or not path.is_file():
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_original_pdf_required"
+        )
+    if type(page_index) is not int or page_index < 0:
+        raise CanonicalSourceTraceRouteError("canonical_trace_page_invalid")
+    if type(source_owned_doorway_chord_closures) is not bool:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_doorway_closures_must_be_bool"
+        )
+    if type(source_owned_doorway_chord_shadow) is not bool:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_doorway_shadow_must_be_bool"
+        )
+    if source_owned_doorway_chord_shadow and source_owned_doorway_chord_closures:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_doorway_shadow_and_closures_are_exclusive"
+        )
+    if type(include_preview_png) is not bool:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_include_preview_png_must_be_bool"
+        )
+    source_sha256 = _source_digest(path)
+    if (
+        expected_source_sha256 is not None
+        and expected_source_sha256 != source_sha256
+    ):
+        raise CanonicalSourceTraceRouteError("canonical_trace_expected_source_mismatch")
+
+    preview_kwargs = {
+        "viewport_pdf_pts": viewport_pdf_pts,
+        "progress_callback": progress_callback,
+        "source_owned_doorway_chord_shadow": source_owned_doorway_chord_shadow,
+        "source_owned_doorway_chord_closures": (
+            source_owned_doorway_chord_closures
+        ),
+        "review_packet": review_packet,
+        "piece_cache": piece_cache,
+    }
+    if preview_callable is None:
+        summary, png = canonical_preview.source_native_trace_preview(
+            path, page_index, **preview_kwargs,
+        )
+    else:
+        summary, png = preview_callable(path, page_index, **preview_kwargs)
+    model = _validate_trace(
+        summary,
+        source_sha256=source_sha256,
+        page_index=page_index,
+    )
+    return CanonicalSourceTracePage(
+        source_sha256=source_sha256,
+        page_index=page_index,
+        trace_model_id=str(model["trace_model_id"]),
+        model=model,
+        summary=summary,
+        preview_png=png if include_preview_png else None,
+    )
+
+
+def trace_canonical_source_bytes(
+    pdf_bytes: bytes,
+    page_index: int,
+    *,
+    expected_source_sha256: str,
+    include_preview_png: bool = False,
+) -> CanonicalSourceTracePage:
+    """Run the canonical path for an immutable in-memory original PDF.
+
+    A private temporary file is only an adapter for the preview's existing
+    path contract. Source identity is checked before and during that run.
+    """
+    if not isinstance(pdf_bytes, bytes) or not pdf_bytes:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_original_pdf_bytes_required"
+        )
+    source_sha256 = hashlib.sha256(pdf_bytes).hexdigest()
+    if source_sha256 != expected_source_sha256:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_expected_source_mismatch"
+        )
+    with TemporaryDirectory(prefix="planreader-canonical-trace-") as directory:
+        path = Path(directory) / "original.pdf"
+        path.write_bytes(pdf_bytes)
+        return trace_canonical_source_page(
+            path,
+            page_index,
+            expected_source_sha256=source_sha256,
+            include_preview_png=include_preview_png,
+        )
+
+
+def canonical_external_footprint_trace(
+    trace: CanonicalSourceTracePage,
+):
+    """Adapt only the model's native exterior candidate for bounded scoping."""
+    from pb_external_footprint_first_trace import ExternalFootprintTrace
+
+    model = validate_canonical_source_trace_model(
+        trace.model,
+        source_sha256=trace.source_sha256,
+        page_index=trace.page_index,
+    )
+    exterior = model["exterior"]
+    polygon = tuple(
+        (float(point[0]), float(point[1]))
+        for point in (exterior.get("polygon_pdf_pts") or ())
+    )
+    bbox = None
+    if polygon:
+        xs = [point[0] for point in polygon]
+        ys = [point[1] for point in polygon]
+        bbox = (min(xs), min(ys), max(xs), max(ys))
+    return ExternalFootprintTrace(
+        source_sha256=trace.source_sha256,
+        page_index=trace.page_index,
+        status=str(exterior.get("status") or "ABSTAINED"),
+        reason=str(exterior.get("reason") or "canonical_exterior_unavailable"),
+        polygon_pdf_pts=polygon,
+        bbox_pdf_pts=bbox,
+        candidate_count=1 if polygon else 0,
+        commercial_publishable=False,
+        measurement_authorized=False,
+        # Canonical model coordinates are already in get_drawings() native
+        # page space, so no display-to-native transform is permitted here.
+        page_derotation_matrix=None,
+    )
+
+
+def trace_canonical_source_pages(
+    pdf_path: str | Path,
+    page_indices: Sequence[int],
+    *,
+    expected_source_sha256: str | None = None,
+    include_preview_png: bool = False,
+    cache: MutableMapping[tuple, CanonicalSourceTracePage] | None = None,
+) -> tuple[CanonicalSourceTracePage, ...]:
+    """Run the canonical tracer once per requested page in deterministic order."""
+    if type(page_indices) not in (tuple, list) or not page_indices:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_pages_nonempty_sequence_required"
+        )
+    if any(type(page) is not int or page < 0 for page in page_indices):
+        raise CanonicalSourceTraceRouteError("canonical_trace_pages_invalid")
+    ordered = tuple(sorted(set(page_indices)))
+    path = Path(pdf_path)
+    source_sha256 = _source_digest(path)
+    if (
+        expected_source_sha256 is not None
+        and expected_source_sha256 != source_sha256
+    ):
+        raise CanonicalSourceTraceRouteError("canonical_trace_expected_source_mismatch")
+    results = []
+    for page_index in ordered:
+        key = (
+            source_sha256,
+            page_index,
+            CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION,
+            True,
+            include_preview_png,
+        )
+        cached = cache.get(key) if cache is not None else None
+        if cached is None:
+            cached = trace_canonical_source_page(
+                path,
+                page_index,
+                expected_source_sha256=source_sha256,
+                include_preview_png=include_preview_png,
+            )
+            if cache is not None:
+                cache[key] = cached
+        else:
+            if (
+                cached.source_sha256 != source_sha256
+                or cached.page_index != page_index
+            ):
+                raise CanonicalSourceTraceRouteError(
+                    "canonical_trace_cache_identity_mismatch"
+                )
+            validate_canonical_source_trace_model(
+                cached.model,
+                source_sha256=source_sha256,
+                page_index=page_index,
+            )
+        results.append(cached)
+    return tuple(results)
+
+
+__all__ = [
+    "CANONICAL_SOURCE_TRACE_PRODUCER",
+    "CANONICAL_SOURCE_TRACE_RUNTIME_SCHEMA_VERSION",
+    "CANONICAL_SOURCE_TRACE_STAGE_ORDER",
+    "CanonicalSourceTracePage",
+    "CanonicalSourceTraceRouteError",
+    "canonical_external_footprint_trace",
+    "trace_canonical_source_bytes",
+    "trace_canonical_source_page",
+    "trace_canonical_source_pages",
+    "validate_canonical_source_trace_model",
+]

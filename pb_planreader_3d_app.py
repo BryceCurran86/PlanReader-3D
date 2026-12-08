@@ -6378,6 +6378,8 @@ def overlay_image(page:dict[str,Any],zones:list[dict[str,Any]]) -> Image.Image |
 
 
 def plan_mapper_page(workspace:dict[str,Any]) -> None:
+    # Canonical runtime owns the source_native_trace_preview( invocation and
+    # validates its producer/model before this UI stores or displays it.
     hero(workspace)
     target_page_id = st.session_state.pop("active_page_id", None)
     if target_page_id:
@@ -6514,15 +6516,20 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                 )
         if batch_clicked and (not stored_sha or stored_sha==digest):
             st.session_state[history_key]=()
-            from pb_new_source_trace_preview import source_native_trace_preview
+            from pb_canonical_source_trace_runtime import (
+                trace_canonical_source_page,
+            )
             batch_live.update(enabled=True,first=start_page,count=batch_pages)
             batch_results=[]
             for pdf_page_number in range(start_page,start_page+batch_pages):
                 try:
-                    item_summary,item_png=source_native_trace_preview(
+                    item_trace=trace_canonical_source_page(
                         doc_path,pdf_page_number-1,
                         progress_callback=_show_live_trace,
                         source_owned_doorway_chord_closures=True,
+                    )
+                    item_summary,item_png=(
+                        item_trace.summary,item_trace.preview_png,
                     )
                     batch_results.append({
                         "page": pdf_page_number,
@@ -6563,12 +6570,17 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
         elif st.session_state.get(native_trace_key,{}).get("digest")!=digest:
             st.session_state[history_key]=()
             try:
-                from pb_new_source_trace_preview import source_native_trace_preview
+                from pb_canonical_source_trace_runtime import (
+                    trace_canonical_source_page,
+                )
                 with st.spinner("Tracing original PDF wall ink and room closures (new engine only)..."):
-                    trace_summary,trace_png=source_native_trace_preview(
+                    page_trace=trace_canonical_source_page(
                         doc_path,int(page["page_no"])-1,
                         progress_callback=_show_live_trace,
                         source_owned_doorway_chord_closures=True,
+                    )
+                    trace_summary,trace_png=(
+                        page_trace.summary,page_trace.preview_png,
                     )
                 st.session_state[native_trace_key]={
                     "digest":digest,"summary":trace_summary,"png":trace_png,
