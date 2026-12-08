@@ -162,13 +162,25 @@ def render_live_reconstruction(st, *, doc_path, digest, page_index, key, correct
         axis=st.selectbox('Roof / raked ceiling design preview (not source-verified)', ['Off','X','Y'],key=key+'_roof_axis')
         st.caption('Opening heights without source figures use existing VR preview defaults. Roof form and rake direction are design assumptions; no roof without closed footprint and documented pitch.')
         cache_key=key+'_3d'; token=(digest,page_index,axis,correction[1].get("packet_sha256") if correction else None)
-        if st.button('Build 3D from recognised plan',key=key+'_build'):
+        geometry_key=key+'_source_geometry'
+        geometry_token=(digest,page_index)
+        saved=st.session_state.get(geometry_key)
+        if saved and saved[0]!=geometry_token:
+            st.session_state.pop(geometry_key,None)
+            saved=None
+        build=st.button('Build 3D from recognised plan',key=key+'_build')
+        existing=st.session_state.get(cache_key)
+        # Roof choices and correction packets are presentation/design changes,
+        # not new source recognition requests.
+        if build or (saved and (not existing or existing[0]!=token)):
+
             from pb_vr_source_plan_scene_builder import extract_source_plan_geometry
             try:
                 with st.spinner('Preparing source-bound geometry...'):
-                    geometry=extract_source_plan_geometry(doc_path,page_index=page_index)
+                    geometry=saved[1] if saved else extract_source_plan_geometry(doc_path,page_index=page_index)
                 if geometry.source_sha256!=digest or geometry.page_index!=page_index:
                     raise ValueError('Source/page changed')
+                st.session_state[geometry_key]=(geometry_token,geometry)
                 if correction:
                     from pb_live_corrected_geometry import apply_corrected_topology
                     geometry=apply_corrected_topology(geometry,*correction)

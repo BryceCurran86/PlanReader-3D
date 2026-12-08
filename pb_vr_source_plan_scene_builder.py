@@ -3415,6 +3415,7 @@ def _extract_source_plan_geometry_with_doc(
     trace, _ = source_native_trace_preview(
         path, page_index=resolved_page_index,
         viewport_pdf_pts=_unique_safe_floor_plan_viewport(page, resolved_page_index),
+        source_bytes=pdf_bytes,
     )
 
     # 1b. If the floor plan is a raster-underlay or scanned-image PDF (no native CAD vector walls),
