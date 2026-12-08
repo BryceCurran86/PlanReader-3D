@@ -38,9 +38,9 @@ def resolve_registered_finish_material(*, source, revision_id, review, producer=
     # unique independently produced same-page, same-role, same-extent view.
     metric_viewport=viewport
     extent=review.get("registered_viewport_bbox_pdf_pts")
-    if extent is not None and family=="floor":
+    if extent is not None:
         expected_role="floor_finish_plan" if family=="floor" else "reflected_ceiling_plan"
-        matches=[v for v in producer.published_plan_viewports() if v.view_type==expected_role and v.bounding_box is not None and len(extent)==4 and all(abs(a-b)<=.001 for a,b in zip(extent,v.bounding_box))]
+        matches=[v for v in producer.published_plan_viewports() if v.view_type==expected_role and str(v.page_number)==page and v.bounding_box is not None and len(extent)==4 and all(abs(a-b)<=.001 for a,b in zip(extent,v.bounding_box))]
         if len(matches)!=1:return blocked("material_viewport_correspondence_unresolved")
         viewport=matches[0].view_id
     scope=authority.resolve_occurrences(SourceMaterialOccurrenceSelector(**lineage,page_id=page,viewport_id=viewport))
