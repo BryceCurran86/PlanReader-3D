@@ -162,3 +162,34 @@ def test_protected_faces_reenter_the_unchanged_twenty_thousand_primitive_cap(mon
         source_bytes=source._producer._store.source_bytes_by_revision[published.revision.revision_id],
         physical_opening_authority=source.physical_opening_authority())
     assert module.PHYSICAL_WALL_CANDIDATE_SCOPE_COMPLEXITY_EXCEEDED not in result.reason_codes
+
+@pytest.mark.parametrize("turns,scale", [(0,1),(1,1),(2,2),(3,0.5)])
+def test_native_local_jamb_frame_does_not_require_whole_wall_identity(turns, scale):
+    from pb_local_aperture_frame_authority import prove_local_aperture_frame, local_metric_axes
+    from pb_physical_wall_candidate_authority import _producer_proven_page_opening_records
+    from pb_source_observation_authority import ObservationSelector
+    source, published, _ = _source(turns=turns, scale=scale)
+    authority = source.physical_opening_authority()
+    records = _producer_proven_page_opening_records(source_producer=source,
+        published=published,page_id="1",physical_opening_authority=authority)
+    assert len(records) == 1
+    record = records[0]
+    selector = ObservationSelector(record.document_id,record.revision_id,
+        record.source_sha256,record.snapshot_id,record.source_observation_ids[0])
+    frame = prove_local_aperture_frame(authority, selector, (selector,))
+    assert frame is not None
+    assert frame.width_pt == pytest.approx(10*scale)
+    assert frame.opening_id == record.record_id
+    assert len(frame.source_observation_ids) == 6
+    assert local_metric_axes(frame,mm_per_point=30.) == (pytest.approx(.3*scale),None,None)
+
+
+def test_native_local_jamb_frame_refuses_incomplete_source():
+    from pb_local_aperture_frame_authority import prove_local_aperture_frame
+    from pb_source_observation_authority import ObservationSelector
+    source, published, _ = _source(missing_jamb=True)
+    authority = source.physical_opening_authority()
+    assert all(prove_local_aperture_frame(authority,
+        ObservationSelector(published.revision.document_id,published.revision.revision_id,
+        published.revision.source_sha256,published.snapshot.snapshot_id,oid),()) is None
+        for oid in published.visible_observation_ids)
