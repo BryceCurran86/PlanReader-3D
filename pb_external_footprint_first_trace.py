@@ -321,9 +321,9 @@ def _recover_native_footprint(page, source_sha256: str, index: int) -> ExternalF
         return None
     views = [r for r in list_page_viewports(page, page_number=index + 1)
              if r.get("safe_floor_plan") and r.get("bounding_box")]
-    if len(views) > 1:
+    if len(views) != 1:
         return None
-    viewport = tuple(views[0]["bounding_box"]) if views else None
+    viewport = tuple(views[0]["bounding_box"])
     scoped = scope_outlined_vector_lettering(page, drawings).drawings
     from pb_wall_mounted_symbol_ink_shadow import without_wall_mounted_diagonal_boxes
     scoped = without_wall_mounted_diagonal_boxes(scoped)
@@ -334,12 +334,10 @@ def _recover_native_footprint(page, source_sha256: str, index: int) -> ExternalF
     walls, _ = blank_explicit_annotation_layers(scoped, walls)
     strict, _ = blank_text_frame_strokes(scoped, strict, words)
     walls, _ = blank_text_frame_strokes(scoped, walls, words)
-    from pb_source_fixture_wall_scope import legend_fixture_path_ids
     from pb_source_grouped_trace_filter import grouped_nonstructural_path_ids, apply_grouped_trace_filter
     from pb_source_sheet_frame_roles_shadow import source_sheet_frame_nonwall_path_ids
     groups = grouped_nonstructural_path_ids(drawings, words)
     groups["sheet_rules"] = source_sheet_frame_nonwall_path_ids(drawings, words)
-    groups["legend_fixture"] = legend_fixture_path_ids(drawings, words, page.get_text("text").splitlines())
     strict, _ = apply_grouped_trace_filter(strict, groups)
     walls, _ = apply_grouped_trace_filter(walls, groups)
     attempt = attempt_source_native_outer_wall_first(

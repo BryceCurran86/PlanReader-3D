@@ -5,7 +5,7 @@ from pb_source_layer_roles import source_wall_layer_role
 
 def blank_legend_fixture_paths(original, candidates, words, legend_lines):
     if len(original) != len(candidates):
-        raise ValueError("source_native_path_identity_length_mismatch")
+        return tuple(candidates), ()
     ids = legend_fixture_path_ids(original, words, legend_lines)
     blank = {"layer":"", "fill":None, "color":None, "items":()}
     return tuple(blank if i in ids else row for i,row in enumerate(candidates)), tuple(sorted(ids))

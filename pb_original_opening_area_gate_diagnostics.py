@@ -166,6 +166,8 @@ def audit_original_opening_area_gates(
     counts: Counter[str] = Counter()
     kind_counts: Counter[str] = Counter()
     basis_counts: Counter[str] = Counter()
+    local_calibration_counts: Counter[str] = Counter()
+    robe_calibration_counts: Counter[str] = Counter()
     independent_gates: Counter[str] = Counter()
     independent_by_kind: dict[str, Counter[str]] = {
         "door": Counter(), "window": Counter(), "unresolved": Counter(),
@@ -187,6 +189,30 @@ def audit_original_opening_area_gates(
         normalized_kind = str(opening.opening_kind or "").strip().lower()
         kind = normalized_kind if normalized_kind in ("door", "window") else "unresolved"
         kind_counts[kind] += 1
+        # These are existing review-object receipts, not newly issued metrics.
+        # Count only receipts that are actually attached to the object's evidence.
+        if _positive_area(opening.local_aperture_width_m):
+            receipt = opening.local_aperture_scale_record_id
+            width_receipt = opening.local_aperture_width_record_id
+            if _valid_identity(receipt) and receipt in opening.evidence_ids:
+                if receipt.startswith("local_dimension_scale_"):
+                    calibration = "independent_dimension_receipt"
+                elif receipt.startswith("local_declared_scale_provisional_"):
+                    calibration = "provisional_title_ratio"
+                else:
+                    calibration = "other_scale_receipt"
+            elif _valid_identity(width_receipt) and width_receipt in opening.evidence_ids:
+                calibration = "figured_width_receipt"
+            else:
+                calibration = "width_without_attached_receipt"
+        else:
+            calibration = "local_width_unavailable"
+        local_calibration_counts[calibration] += 1
+        if (opening.opening_subtype == "robe_slider"
+                and _valid_identity(opening.opening_subtype_record_id)
+                and opening.opening_subtype_record_id in opening.evidence_ids):
+            robe_calibration_counts[calibration] += 1
+
         for unresolved_gate in _independent_unproven_prerequisites(opening):
             independent_gates[unresolved_gate] += 1
             independent_by_kind[kind][unresolved_gate] += 1
@@ -219,6 +245,8 @@ def audit_original_opening_area_gates(
         "official_benchmark_scored": False,
         "source_opening_candidate_count": len(objects),
         "published_opening_area_count": len(issued),
+        "local_aperture_calibration_counts": dict(sorted(local_calibration_counts.items())),
+        "robe_slider_calibration_counts": dict(sorted(robe_calibration_counts.items())),
         "observable_gate_counts": {
             name: counts[name] for name in REASON_CODES if counts[name]
         },

@@ -88,7 +88,7 @@ export function draftCatalogueHosts(wall: WallVisual, group: THREE.Group,cornerJ
     const openingId=openingHostId(wall.proposalId, opening.openingId);
     hosts.push({ id: openingId, target: "opening", mesh, opening: outline });
     let componentIndex=0;
-    group.traverse(part=>{const tag=part.userData.openingComponent;if(!(part instanceof THREE.Mesh)||tag?.openingId!==opening.openingId)return;const id="opening-component:"+JSON.stringify([wall.proposalId,opening.openingId,tag.part,componentIndex++]);hosts.push({id,target:"opening",mesh:part,opening:outline,component:{id,label:tag.part==="frame"?(outline.size.door?"Door frame":"Window frame"):tag.part==="glass"?"Window glass":"Door hardware",selectionOnly:true}});});
+    group.traverse(part=>{const tag=part.userData.openingComponent;if(!(part instanceof THREE.Mesh)||tag?.openingId!==opening.openingId)return;const id="opening-component:"+JSON.stringify([wall.proposalId,opening.openingId,tag.part,componentIndex++]);hosts.push({id,target:"opening",mesh:part,opening:outline,component:{id,label:tag.part==="frame"?(outline.size.door?"Door frame":"Window frame"):tag.part==="glass"?"Window glass":tag.part==="jamb-left"?"Jamb - left face":tag.part==="jamb-right"?"Jamb - right face":tag.part==="architrave-left"?"Architrave - left face":tag.part==="architrave-right"?"Architrave - right face":"Door hardware",selectionOnly:true}});});
   }
   if (face instanceof THREE.Mesh) {
     const left=group.children.find(c=>c.userData.draftFinishFace==="left"),right=group.children.find(c=>c.userData.draftFinishFace==="right");
