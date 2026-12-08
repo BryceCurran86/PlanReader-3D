@@ -262,15 +262,18 @@ def issue_all_original_maryborough_customer_quantities(
                     review = review_original_section_quantity(
                         document, source_sha256=source_sha, page_id=cr.support_page_id,
                         room_label=room_label, family="floor", finish_code=cr.material_code)
-                    from pb_source_cross_view_floor_correspondence_shadow import (
-                        recover_label_owned_figured_extent, _extract_segments_from_drawings)
-                    support = document[int(cr.support_page_id)-1]
-                    extent = recover_label_owned_figured_extent(
-                        _extract_segments_from_drawings(support.get_drawings()),
-                        support.get_text("words"), tuple(room_label.upper().split()),
-                        cr.support_dimension_box_pdf_pts, None)
-                    if extent:
-                        review["label_owned_figured_extent"] = extent
+                    # Do not substitute one label's extent for an authenticated
+                    # shared enclosure's boundary.
+                    if review.get("quantity_scope") != "shared_physical_room":
+                        from pb_source_cross_view_floor_correspondence_shadow import (
+                            recover_label_owned_figured_extent, _extract_segments_from_drawings)
+                        support = document[int(cr.support_page_id)-1]
+                        extent = recover_label_owned_figured_extent(
+                            _extract_segments_from_drawings(support.get_drawings()),
+                            support.get_text("words"), tuple(room_label.upper().split()),
+                            cr.support_dimension_box_pdf_pts, None)
+                        if extent:
+                            review["label_owned_figured_extent"] = extent
                     return MaryboroughCustomerResult("ABSTAIN",
                         (MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE,), section_review=(review,))
                 return _blocked(MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE)
