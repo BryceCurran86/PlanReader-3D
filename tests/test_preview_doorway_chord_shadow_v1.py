@@ -349,10 +349,19 @@ def test_the_flag_must_be_a_real_boolean_and_is_checked_before_the_pdf_is_read(b
 def test_the_block_reads_the_rows_after_the_preview_scoped_them_not_the_raw_page(scene_pdf, monkeypatch):
     with fitz.open(str(scene_pdf)) as document:
         raw = document[0].get_drawings()
-    without_the_swing = [row for row in raw if not (len(row["items"]) == 1 and row["items"][0][0] == "l"
-                                                   and math.dist((row["items"][0][1].x, row["items"][0][1].y), (row["items"][0][2].x, row["items"][0][2].y)) < 12.0
-                                                   and row["items"][0][1].x > 100.0 and row["items"][0][1].y > 43.0)]
-    assert len(without_the_swing) < len(raw)
+    # Real vector scoping blanks paths in place to preserve native path IDs.
+    # A compacted mock would violate the structural cleanup input contract.
+    without_the_swing = [
+        {"layer": "", "fill": None, "color": None, "items": ()}
+        if (len(row["items"]) == 1 and row["items"][0][0] == "l"
+            and math.dist((row["items"][0][1].x, row["items"][0][1].y),
+                          (row["items"][0][2].x, row["items"][0][2].y)) < 12.0
+            and row["items"][0][1].x > 100.0 and row["items"][0][1].y > 43.0)
+        else row for row in raw
+    ]
+    assert len(without_the_swing) == len(raw)
+    assert any(original["items"] and not kept["items"]
+               for original, kept in zip(raw, without_the_swing))
     scope = SimpleNamespace(drawings=without_the_swing, applied=True, reason="test", original_paths=len(raw), discarded_simple_stroke_paths=0,
                             native_line_segments=0, kept_line_segments=0)
     monkeypatch.setattr(canonical, "scope_outlined_vector_lettering", lambda page, drawings: scope)
