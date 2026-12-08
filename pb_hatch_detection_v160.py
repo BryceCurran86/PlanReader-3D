@@ -91,10 +91,11 @@ _DIM_TEXT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Grid/ceiling pattern keywords that should be flagged
+# Grid/ceiling pattern keywords that should be flagged (avoid bare 'tile' so
+# genuine floor/wall tile hatches are not falsely discarded as ceiling grids).
 _GRID_KEYWORDS_RE = re.compile(
-    r"\b(grid|ceiling\s*grid|acoustic|tile|module|batten|louvre|louver|"
-    r"balustrade|stair|tread|riser|fence|decking|slat|batten|"
+    r"\b(grid|ceiling\s*grid|acoustic\s*tile|ceiling\s*tile|acoustic|module|batten|louvre|louver|"
+    r"balustrade|stair|tread|riser|fence|decking|slat|"
     r"dimension|dim|ticks?|arrow)\b",
     re.IGNORECASE,
 )
@@ -539,12 +540,20 @@ def _merge_cross_hatch_clusters(
     if len(clusters) < 2:
         return clusters
 
-    merged = list(range(len(clusters)))  # union-find-like: index -> cluster index
+    parent = list(range(len(clusters)))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
     for i in range(len(clusters)):
         for j in range(i + 1, len(clusters)):
+            ri, rj = _find(i), _find(j)
+            if ri == rj:
+                continue
             ci, cj = clusters[i], clusters[j]
-            if merged[i] != i or merged[j] != j:
-                continue  # already merged into something else
 
             # BLOCKER 3 fix: require genuinely near-perpendicular geometry.
             # _angle_delta returns 0-90 degrees (mod 180).
@@ -553,23 +562,19 @@ def _merge_cross_hatch_clusters(
             if abs(angle_diff - 90.0) > cross_hatch_tol:
                 continue  # not perpendicular enough
 
-            # Check spatial overlap with margin
-            ix0 = max(ci.bbox[0], cj.bbox[0]) - max_merge_dist
-            iy0 = max(ci.bbox[1], cj.bbox[1]) - max_merge_dist
-            ix1 = min(ci.bbox[2], cj.bbox[2]) + max_merge_dist
-            iy1 = min(ci.bbox[3], cj.bbox[3]) + max_merge_dist
-            if ix0 > ix1 or iy0 > iy1:
+            # Check spatial overlap within exact max_merge_dist separation
+            sep_x = max(ci.bbox[0], cj.bbox[0]) - min(ci.bbox[2], cj.bbox[2])
+            sep_y = max(ci.bbox[1], cj.bbox[1]) - min(ci.bbox[3], cj.bbox[3])
+            if sep_x > max_merge_dist or sep_y > max_merge_dist:
                 continue  # no overlap
 
-            # Merge j into i
-            merged[j] = i
+            parent[rj] = ri
 
     # Collect merged clusters
     groups: Dict[int, List[int]] = {}
-    for i, root in enumerate(merged):
-        if root not in groups:
-            groups[root] = []
-        groups[root].append(i)
+    for i in range(len(clusters)):
+        root = _find(i)
+        groups.setdefault(root, []).append(i)
 
     result = []
     for root, members in groups.items():
