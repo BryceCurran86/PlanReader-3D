@@ -261,7 +261,7 @@ def test_opening_override_proves_every_page_visible_observation_once(monkeypatch
     assert calls == [oid for oid, _observation in rows]
 
 
-def test_fewer_than_six_wall_candidates_skips_opening_proof_entirely(monkeypatch):
+def test_fewer_than_two_wall_candidates_skips_opening_proof_entirely(monkeypatch):
     source, published, _payload = _source(page_count=1)
     indexed = module._visible_observations_by_page(
         source_producer=source,
@@ -282,11 +282,11 @@ def test_fewer_than_six_wall_candidates_skips_opening_proof_entirely(monkeypatch
                 )
             ),
         )
-        for index, (_oid, observation) in enumerate(native[:5])
+        for index, (_oid, observation) in enumerate(native[:1])
     )
 
     def forbidden(self, selector):
-        raise AssertionError("opening proof cannot contribute with fewer than six wall candidates")
+        raise AssertionError("opening proof cannot contribute with fewer than two wall candidates")
 
     monkeypatch.setattr(PhysicalOpeningAuthority, "prove_existence", forbidden)
     assert module._producer_opening_relation_overrides(

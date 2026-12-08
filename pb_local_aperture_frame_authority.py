@@ -118,7 +118,7 @@ def local_figured_width_mm(label, opening_id, opening_kind):
 def local_swing_width(frame, peers, drawings, callouts):
     """A unique painted swing and its unique internal figure own a local aperture."""
     from pb_source_quarter_swing_opening_kind_shadow import _witnesses, _leaf_evidence_id
-    from pb_source_swing_figured_width_shadow import _callouts_in_witness
+    from pb_source_swing_callout_geometry import _callouts_in_witness
     from pb_opening_kind_authority import SOURCE_QUARTER_SWING_AND_RADIAL_LEAF
     def owns(f, w):
         a = f.origin_pt
@@ -156,7 +156,7 @@ def raster_local_swing_width(frame, record, producer, callouts):
     import cv2
     import numpy as np
     import pb_physical_opening_authority as po
-    from pb_source_swing_figured_width_shadow import _callouts_in_witness
+    from pb_source_swing_callout_geometry import _callouts_in_witness
     from pb_opening_kind_authority import SOURCE_QUARTER_SWING_AND_RADIAL_LEAF
     try:
         png, _, native_frame, dpi = producer.render_raster_opening_source_page(record.revision_id, record.page_id)

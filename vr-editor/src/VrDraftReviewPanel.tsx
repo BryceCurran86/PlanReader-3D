@@ -1,4 +1,6 @@
-import {useRef} from "react";
+import {useRef,useState} from "react";
+import {accessoryQuantities} from "./openingAccessoryGeometry.ts";
+import {openingFinishQuantities} from "./openingFinishGeometry.ts";
 import {vrDraftTakeoff,localIndicativeWallCost} from "./vrDraftTakeoff.ts";
 import type {BuildState} from "./buildPlacement.ts";
 
@@ -7,6 +9,16 @@ type Props={build:BuildState;rate:string;onRate:(value:string)=>void;
 export function VrDraftReviewPanel({build,rate,onRate,onSave,onRestore,status}:Props){
   const file=useRef<HTMLInputElement>(null);
   const q=vrDraftTakeoff(build);
+  const [finishRates,setFinishRates]=useState<Record<string,string>>({});
+  const finishes=build.walls.flatMap(w=>w.openings.map(o=>({wall:w.proposalId,kind:o.openingKind,...openingFinishQuantities(w,o)})));
+  const finishTotals=new Map<string,number>();
+  for(const f of finishes){
+   for(const r of f.rows){const key=f.kind+" "+r.part+" "+r.material+" #"+r.color.toString(16).padStart(6,"0");finishTotals.set(key,(finishTotals.get(key)??0)+r.areaM2);}
+   for(const [name,area] of [["jamb reveal",f.frameSurface.jambRevealM2],["head reveal",f.frameSurface.headRevealM2],["sill reveal",f.frameSurface.sillRevealM2],["exposed frame face/end",f.frameSurface.exposedFaceM2+f.frameSurface.freeEndM2]] as const){if(area>0){const key=f.kind+" "+name+" "+f.frameMaterial;finishTotals.set(key,(finishTotals.get(key)??0)+area);}}
+  }
+  for(const w of build.walls)for(const o of w.openings)for(const a of accessoryQuantities(w,o)){const key=o.openingKind+" "+a.kind+(a.paintable?" - paintable stock":" - factory finish stock");finishTotals.set(key,(finishTotals.get(key)??0)+a.areaM2);}
+  const cover=finishes.reduce((n,f)=>n+f.wallCoverM2,0);
+  const indicativePaintArea=Math.max(0,q.indicativeTwoFaceLiningM2-cover);
   const total=localIndicativeWallCost(q,rate);
   return <div className="section-block" aria-label="Local VR draft review and backup">
     <h2>VR draft quantities and backup</h2>
@@ -29,6 +41,11 @@ export function VrDraftReviewPanel({build,rate,onRate,onSave,onRestore,status}:P
       ? "No approved rate loaded. Draft costs remain unpriced."
       : "Illustrative lining-only subtotal: A$"+total+
         " · owner-supplied rate; excludes all other trades, labour assumptions and tax verification."}</p>
+    <details><summary>Independent opening finishes - local design</summary>
+      <p>Developed moulding surfaces for full mitred profiles, projected areas for clipped trim, and exposed rectangular frame surfaces. Covered frame faces and concealed contacts excluded. Nominal profiles only; accessory stock surfaces are separately listed, before mutual contact deductions; hardware is not wall paint. Wall paint face allowance after trim coverage: {indicativePaintArea.toFixed(3)} m2 (before junction corrections). Structural lining quantity above is unchanged.</p>
+      {Array.from(finishTotals).map(([name,area])=>{const rate=finishRates[name]??"";const valid=/^(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?$/.test(rate);return <div key={name}><label>{name}: {area.toFixed(3)} m2 <input value={rate} inputMode="decimal" placeholder="AUD/m2" onChange={e=>setFinishRates(old=>({...old,[name]:e.target.value}))}/></label><span>{valid?" A$"+(area*Number(rate)).toFixed(2):" Unpriced"}</span></div>;})}
+      <p>Partial finish subtotal: A${Array.from(finishTotals).reduce((n,[k,a])=>n+(/^(?:0|[1-9][0-9]{0,5})(?:\.[0-9]{1,2})?$/.test(finishRates[k]??"")?a*Number(finishRates[k]):0),0).toFixed(2)}</p>
+    </details>
     <details><summary>Components requiring a verified assembly profile</summary>
       <ul>{q.unpricedTrades.map(x=><li key={x}>{x}</li>)}</ul>
     </details>

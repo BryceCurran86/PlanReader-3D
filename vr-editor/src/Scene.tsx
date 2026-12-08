@@ -759,7 +759,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         try{
           const [proposalId,openingId,part]=JSON.parse(id.slice("opening-component:".length));
           if(typeof proposalId!=="string"||typeof openingId!=="string")return;
-          if(part==="hardware"&&choice.hardware)build.current.onBuildAction({kind:"set-door-hardware",proposalId,openingId,finish:choice.hardware});
+          if(choice.material&&["frame","jamb-left","jamb-right","architrave-left","architrave-right"].includes(part))build.current.onBuildAction({kind:"set-opening-covering",proposalId,openingId,part,material:choice.material});
+          else if(part==="hardware"&&choice.hardware)build.current.onBuildAction({kind:"set-door-hardware",proposalId,openingId,finish:choice.hardware});
           else if((part==="jamb-left"||part==="jamb-right"||part==="architrave-left"||part==="architrave-right")&&choice.frameColor!==undefined)build.current.onBuildAction({kind:"set-opening-trim",proposalId,openingId,part,color:choice.frameColor});
           else if(part==="frame"&&choice.frameColor!==undefined)build.current.onBuildAction({kind:"set-opening-finish",proposalId,openingId,frameColor:choice.frameColor});
           else if(part==="glass"&&choice.glassFinish)build.current.onBuildAction({kind:"set-opening-finish",proposalId,openingId,glassFinish:choice.glassFinish});

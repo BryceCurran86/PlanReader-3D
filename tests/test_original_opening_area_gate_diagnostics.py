@@ -62,3 +62,26 @@ def test_unproven_geometry_axes_are_not_issued():
     )
     report = audit_original_opening_area_gates((sample,), ())
     assert report["observable_gate_counts"] == {"geometry_axes_unproven": 1}
+
+
+def test_local_calibration_audit_distinguishes_independent_provisional_and_missing_receipts():
+    samples = []
+    for index, (receipt, attached) in enumerate((
+        ("local_dimension_scale_independent", True),
+        ("local_declared_scale_provisional_title", True),
+        ("local_dimension_scale_unattached", False),
+    )):
+        sample = _opening(canonical_id=f"local-{index}")
+        evidence = (*sample.evidence_ids, "robe-receipt")
+        if attached:
+            evidence = (*evidence, receipt)
+        samples.append(replace(sample, area_m2=None, local_aperture_width_m=1.2,
+            local_aperture_scale_record_id=receipt, opening_subtype="robe_slider",
+            opening_subtype_record_id="robe-receipt", evidence_ids=evidence))
+    report = audit_original_opening_area_gates(samples, ())
+    expected = {"independent_dimension_receipt": 1, "provisional_title_ratio": 1,
+                "width_without_attached_receipt": 1}
+    assert report["local_aperture_calibration_counts"] == expected
+    assert report["robe_slider_calibration_counts"] == expected
+    assert report["measurement_authorized"] is False
+    assert "local_dimension_scale_independent" not in str(report)

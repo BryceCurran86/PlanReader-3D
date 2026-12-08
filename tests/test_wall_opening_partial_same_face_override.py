@@ -194,3 +194,28 @@ def test_competing_face_owner_blocks_only_that_partial_same_relation():
     assert result == {
         safe: module.PhysicalEquivalenceClass.SAME_PHYSICAL_WALL
     }
+
+
+def test_small_scope_translates_only_existing_unique_faces():
+    source, published = _source()
+    rows, native = _unique_native_rows(source, published)
+    same_pairs = sorted(_same_raw_pairs(native))
+    authority = _opening_authority(source, published, native)
+    for count in (1, 2):
+        raw_ids = sorted({raw for pair in same_pairs[:count] for raw in pair})
+        records = tuple(_record(f"wall-{raw}", raw) for raw in raw_ids)
+        result = module._producer_opening_relation_overrides(
+            source_producer=source, published=published, page_id="1",
+            records=records, resolved_visible_observations=rows,
+            physical_opening_authority=authority)
+        assert result == {
+            tuple(sorted((f"wall-{left}", f"wall-{right}"))):
+                module.PhysicalEquivalenceClass.SAME_PHYSICAL_WALL
+            for left, right in same_pairs[:count]}
+    # A duplicate owner is not an authenticated unique face.
+    left, right = same_pairs[0]
+    records = (_record("left", left), _record("rival", left), _record("right", right))
+    assert module._producer_opening_relation_overrides(
+        source_producer=source, published=published, page_id="1",
+        records=records, resolved_visible_observations=rows,
+        physical_opening_authority=authority) == {}

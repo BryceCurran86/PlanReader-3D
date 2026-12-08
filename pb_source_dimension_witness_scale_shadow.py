@@ -255,10 +255,15 @@ def extract_dimension_witnesses_from_native_components(
                 distances.append(abs((cx-a)*(d-b)-(cy-b)*(c-a))/length)
         return min(distances, default=math.inf)
     best = {}
-    for component in components:
-        wid=component[1]; distance=axis_distance(component)
-        best[wid]=min(best.get(wid,math.inf),distance)
-    components=tuple(c for c in components if axis_distance(c)<=best[c[1]]+0.25)
+    # A nearer cap-authenticated annotation lane remains a competing owner
+    # even when its own endpoint-to-feature chain cannot issue a span.
+    # Otherwise a failed local chain steals the neighbouring printed value.
+    annotations = compile_native_dimension_cap_components(
+        segments=segments, words=words, include_spans=False)
+    for line_ids, word_id, covered in annotations:
+        distance = axis_distance((line_ids, word_id, covered, 0.0))
+        best[word_id] = min(best.get(word_id, math.inf), distance)
+    components=tuple(c for c in components if axis_distance(c)<=best.get(c[1],math.inf)+0.25)
     witnesses: list[FiguredDimensionScaleWitness] = []
     for idx, (line_ids, word_id, _covered, tick_span) in enumerate(components):
         word = word_by_id.get(str(word_id))

@@ -1,0 +1,15 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {openingFinishQuantities,frameSurfaceBreakdown,openingFinishLayout,fullArchitrave,profiledRunSurface} from "../src/openingFinishGeometry.ts";
+import {openingTrimVisual,openingFrameVisual} from "../src/openingFinishVisual.ts";
+import {wallAssembly} from "../src/wallProfiles.ts";
+const door={openingId:"d",openingKind:"door",offsetM:1,widthM:.9,heightM:2.04,sillHeightM:0};
+const window={openingId:"w",openingKind:"window",offsetM:3,widthM:1.2,heightM:1,sillHeightM:.9};
+const wall={proposalId:"wall",scopeKey:"scope",levelId:"ground",start:[0,0],end:[5,0],heightM:2.6,openings:[door,window]};
+const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-8,`${a} != ${b}`);
+test("door frame body excludes concealed contacts and covered faces",()=>{const d=wallAssembly(wall.assembly).thicknessMm/1000,f=frameSurfaceBreakdown(wall,door);near(f.revealM2,(2*(2.04-.035)+.9-.07)*d);near(f.exposedFaceM2,0);near(f.exposedBodyM2,f.revealM2);near(f.sillRevealM2,0);});
+test("window head sill and jamb reveal measured independently",()=>{const d=wallAssembly(wall.assembly).thicknessMm/1000,f=frameSurfaceBreakdown(wall,window);near(f.jambRevealM2,2*(1-.09)*d);near(f.headRevealM2,1.11*d);near(f.sillRevealM2,f.headRevealM2);near(f.exposedFaceM2,0);});
+test("profile surface and mesh share full mitred opening geometry",()=>{assert.ok(fullArchitrave(wall,door));const q=openingFinishQuantities(wall,door);assert.ok(q.rows.filter(r=>r.part.startsWith("architrave")).reduce((n,r)=>n+r.areaM2,0)>q.wallCoverM2);const meshes=openingTrimVisual(wall,door);assert.equal(meshes.length,4);for(const m of meshes){m.geometry.computeBoundingBox();assert.ok(m.geometry.boundingBox);assert.ok(m.userData.openingComponent);m.geometry.dispose();m.material.dispose();}assert.ok(profiledRunSurface(.045,.016,2,2.045,1)>.09);});
+test("material independence and resized measurements",()=>{const o={...door,coverings:{"jamb-left":"brushed-metal","architrave-right":"clear-timber",frame:"powder-coated-aluminium"}};const q=openingFinishQuantities(wall,o);assert.equal(q.frameMaterial,"powder-coated-aluminium");assert.ok(q.rows.filter(r=>r.part==="jamb-left").every(r=>r.material==="brushed-metal"));assert.ok(q.rows.filter(r=>r.part==="jamb-right").every(r=>r.material==="painted-timber"));assert.ok(frameSurfaceBreakdown(wall,{...o,widthM:1.1}).revealM2>q.frameLiningM2);const mesh=openingFrameVisual(wall,o);assert.equal(mesh.count,3);mesh.geometry.dispose();mesh.material.dispose();});
+test("passage and invalid apertures contribute no finish",()=>{assert.equal(frameSurfaceBreakdown(wall,{...door,openingKind:"passage"}).exposedBodyM2,0);assert.equal(openingFinishLayout(wall,{...door,widthM:9}).length,0);});
+test("close adjacent architraves do not double count coverage",()=>{const a={...door,offsetM:1},b={...door,openingId:"b",offsetM:1.92};const w={...wall,openings:[a,b]};assert.equal(fullArchitrave(w,a),false);for(const s of openingFinishLayout(w,a))assert.ok(a.offsetM+s.x1<=1.91+1e-8);for(const s of openingFinishLayout(w,b))assert.ok(b.offsetM+s.x0>=1.91-1e-8);});

@@ -712,14 +712,15 @@ class PhysicalScaleAuthority:
         )
 
 
-def independent_dimension_feature_ids(observations, native_segments, decisions):
+def independent_dimension_feature_ids(observations, native_segments, decisions, *, allow_unproven=False):
     """Bind only uniquely matched native structural edges to visible observations."""
     from collections import defaultdict
-    from pb_structural_wall_ink_shadow import WALL_NETWORK_INK_CANDIDATE
+    from pb_structural_wall_ink_shadow import WALL_NETWORK_INK_CANDIDATE, UNPROVEN
     def key(a, b):
         return tuple(sorted((tuple(round(float(v), 3) for v in a),
                              tuple(round(float(v), 3) for v in b))))
-    positive = {d.source_primitive_id for d in decisions if d.classification == WALL_NETWORK_INK_CANDIDATE}
+    eligible = {WALL_NETWORK_INK_CANDIDATE, UNPROVEN} if allow_unproven else {WALL_NETWORK_INK_CANDIDATE}
+    positive = {d.source_primitive_id for d in decisions if d.classification in eligible}
     native_by_key = defaultdict(list)
     visible_by_key = defaultdict(list)
     for row in native_segments:
@@ -1132,6 +1133,13 @@ class PhysicalScaleProducer:
             return None
         published, source_bytes = inputs
         bounds, _ = self._scope_bbox(selector, source_bytes)
+        # The canonical page-scoped opening selector uses page:<id>, whereas
+        # the physical scale scope resolver uses None for an unsegmented page.
+        # Resolve only this exact alias, with the existing multi-viewport veto.
+        # Keep the original selector for witness provenance and receipt binding.
+        if bounds is None and selector.viewport_id == f"page:{selector.page_id}":
+            from dataclasses import replace
+            bounds, _ = self._scope_bbox(replace(selector, viewport_id=None), source_bytes)
         if bounds is None:
             return None
         words = _scope_words(self._trusted_words(selector, published), bounds)
@@ -1148,6 +1156,15 @@ class PhysicalScaleProducer:
             page = pdf[int(selector.page_id)-1]
             native = extract_native_page(page).get("segments", ())
             report = classify_structural_wall_ink(native, page_width=page.rect.width, page_height=page.rect.height)
+            # Recover actual native writing direction by exact source word
+            # address. A bounding-box aspect ratio cannot distinguish the
+            # two sides of a vertical annotation lane.
+            directions = {}
+            for block in page.get_text("dict")["blocks"]:
+                for line in block.get("lines", ()):
+                    for span in line["spans"]:
+                        key = (span["text"].strip(), tuple(round(v, 3) for v in span["bbox"]))
+                        directions.setdefault(key, set()).add(tuple(line["dir"]))
         features = independent_dimension_feature_ids(segments, native, report.decisions)
         witnesses = extract_dimension_witnesses_from_native_components(
             feature_ids=features,
@@ -1176,8 +1193,50 @@ class PhysicalScaleProducer:
             dimension_witnesses=substantial, explicit_scale_ratios=ratios, **scope)
         if result.status is EvidenceResolutionStatus.CORROBORATED:
             return result
-        if result.status is EvidenceResolutionStatus.CONFLICT or substantial:
+        if result.status is EvidenceResolutionStatus.CONFLICT:
             return None
+        # A wall-network classifier can abstain on real extension targets.
+        # Recover only uniquely source-matched, non-negative primitives,
+        # excluding authenticated annotation components themselves. Require
+        # multiple distinct printed spans with native writing-side ownership.
+        if not substantial:
+            from pb_native_dimension_cap_evidence import compile_native_dimension_cap_components
+            segment_map = {s.observation_id: (*s.start, *s.end) for s in segments}
+            oriented_words = []
+            for w in words:
+                native_dirs = directions.get((w.text.strip(), tuple(round(v, 3) for v in w.bbox)), ())
+                if len(native_dirs) != 1:
+                    continue
+                direction = next(iter(native_dirs))
+                oriented_words.append(dict(id=w.observation_id, text=w.text, bbox=w.bbox,
+                    center=w.center, axis=direction, native_writing_side=True))
+            if oriented_words:
+                annotations = compile_native_dimension_cap_components(
+                    segments=segment_map, words=oriented_words, include_spans=False)
+                recovered_features = independent_dimension_feature_ids(
+                    segments, native, report.decisions, allow_unproven=True)
+                for annotation in annotations:
+                    recovered_features.difference_update(annotation[2])
+                recovered = extract_dimension_witnesses_from_native_components(
+                    feature_ids=recovered_features, segments=segment_map,
+                    words=oriented_words, **scope)
+                groups = defaultdict(list)
+                for witness in recovered:
+                    if witness.pdf_span_pts >= 25.0:
+                        groups[witness.witness_id.rsplit(":", 1)[0]].append(witness)
+                recovered_independent = []
+                for group in groups.values():
+                    values = [w.implied_mm_per_point() for w in group]
+                    if max(values)-min(values) > min(values)*.015:
+                        return None
+                    recovered_independent.append(max(group, key=lambda w: w.pdf_span_pts))
+                if len({w.figured_mm for w in recovered_independent}) >= 2:
+                    recovered_result = corroborate_dimension_witness_scale_shadow(
+                        dimension_witnesses=recovered_independent, explicit_scale_ratios=ratios, **scope)
+                    if recovered_result.status is EvidenceResolutionStatus.CORROBORATED:
+                        return recovered_result
+                    if recovered_result.status is EvidenceResolutionStatus.CONFLICT:
+                        return None
         # Raster overall chains are page scoped, never viewport scoped. Replay
         # on a separate producer so existing opening and wall receipts survive.
         if selector.viewport_id not in (None, f"page:{selector.page_id}"):
@@ -1211,7 +1270,7 @@ class PhysicalScaleProducer:
             pdf_span_pts=c.span_pt, figured_mm=c.value_mm, axis=c.orientation,
             **scope) for c in chains)
         result = corroborate_dimension_witness_scale_shadow(
-            dimension_witnesses=raster_witnesses, explicit_scale_ratios=ratios, **scope)
+            dimension_witnesses=(*substantial, *raster_witnesses), explicit_scale_ratios=ratios, **scope)
         return result if result.status is EvidenceResolutionStatus.CORROBORATED else None
 
     def authority(self) -> PhysicalScaleAuthority:

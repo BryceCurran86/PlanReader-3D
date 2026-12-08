@@ -321,9 +321,9 @@ def _recover_native_footprint(page, source_sha256: str, index: int) -> ExternalF
         return None
     views = [r for r in list_page_viewports(page, page_number=index + 1)
              if r.get("safe_floor_plan") and r.get("bounding_box")]
-    if len(views) > 1:
+    if len(views) != 1:
         return None
-    viewport = tuple(views[0]["bounding_box"]) if views else None
+    viewport = tuple(views[0]["bounding_box"])
     scoped = scope_outlined_vector_lettering(page, drawings).drawings
     from pb_wall_mounted_symbol_ink_shadow import without_wall_mounted_diagonal_boxes
     scoped = without_wall_mounted_diagonal_boxes(scoped)
@@ -338,6 +338,9 @@ def _recover_native_footprint(page, source_sha256: str, index: int) -> ExternalF
     legend_lines = page.get_text("text").splitlines()
     strict, _ = blank_legend_fixture_paths(drawings, strict, words, legend_lines)
     walls, _ = blank_legend_fixture_paths(drawings, walls, words, legend_lines)
+    from pb_source_structural_cleanup import blank_named_nonstructural_paths
+    strict, _ = blank_named_nonstructural_paths(drawings, strict)
+    walls, _ = blank_named_nonstructural_paths(drawings, walls)
     attempt = attempt_source_native_outer_wall_first(
         walls, baseline_source_drawings=strict if added else None,
         source_ink_already_scoped=True,
