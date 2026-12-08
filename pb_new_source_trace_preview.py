@@ -299,8 +299,11 @@ def source_native_trace_preview(
             review_packet, source_sha256=sha, page_index=page_index, coordinate_frame=asdict(frame),
         )
 
+        last_progress_png = None
+
         def _report(stage: str, fraction: float, *,
                     snapshot=None, wall_candidates: int = 0) -> None:
+            nonlocal last_progress_png
             if progress_callback is None:
                 return
             payload = {
@@ -322,6 +325,10 @@ def source_native_trace_preview(
                         matrix=fitz.Matrix(zoom_progress, zoom_progress),
                         alpha=False,
                     ).tobytes("png")
+                if payload["overlay_png"]:
+                    last_progress_png = payload["overlay_png"]
+                else:
+                    payload["overlay_png"] = last_progress_png
                 progress_callback(payload)
             except Exception:
                 # A UI renderer error must not change source evidence/scoring.
@@ -375,6 +382,9 @@ def source_native_trace_preview(
         legend_lines = page.get_text("text").splitlines()
         strict_wall_drawings, _ = blank_legend_fixture_paths(drawings, strict_wall_drawings, frame_words, legend_lines)
         wall_drawings, fixture_paths_blanked = blank_legend_fixture_paths(drawings, wall_drawings, frame_words, legend_lines)
+        from pb_source_structural_cleanup import blank_named_nonstructural_paths
+        strict_wall_drawings, _ = blank_named_nonstructural_paths(drawings, strict_wall_drawings)
+        wall_drawings, named_nonstructural_count = blank_named_nonstructural_paths(drawings, wall_drawings)
         if progress_callback is not None and source_modality.route != "tiled_raster_underlay":
             # Actual path-index difference, not an invented fixture animation.
             removed = tuple(row for row, kept in zip(drawings, wall_drawings)
@@ -445,6 +455,13 @@ def source_native_trace_preview(
             try:
                 live_page = live_doc.new_page(width=frame.native_width, height=frame.native_height)
                 live_page.set_rotation(frame.rotation)
+                if source_modality.route == "tiled_raster_underlay":
+                    for x0,y0,x1,y1 in raster_trace.candidate_axis_segments_pdf_pts:
+                        live_page.draw_line(fitz.Point(x0,y0),fitz.Point(x1,y1),color=(.32,.32,.32),width=.75)
+                    _report("cleaned_source_ink_ready", .22, snapshot=live_page)
+                    if raster_inside_face:
+                        points=[fitz.Point(*p) for p in raster_inside_face]
+                        live_page.draw_polyline(points+[points[0]],color=(.92,.58,.08),width=2.2,dashes="[6 4] 0")
                 outline = outer_wall.polygon_pdf_pts
                 if outline:
                     points = [fitz.Point(*pt) for pt in outline]
@@ -457,7 +474,7 @@ def source_native_trace_preview(
                 else:
                     _draw_unsealed_preflight_ring(live_page, outer_wall)
                     _draw_unsealed_source_ring_preview(live_page, outer_wall.source_outside_face_walk)
-                _report("outer_boundary_evidence_ready", .38, snapshot=live_page)
+                _report("outer_boundary_evidence_ready", .38, snapshot=live_page if live_page.get_contents() else None)
             finally:
                 live_doc.close()
         else:
@@ -596,6 +613,18 @@ def source_native_trace_preview(
         if clean_doc is not None:
             clean_canvas = clean_doc.new_page(width=frame.native_width, height=frame.native_height)
             clean_canvas.set_rotation(frame.rotation)
+            if source_modality.route == "tiled_raster_underlay":
+                for x0,y0,x1,y1 in raster_trace.candidate_axis_segments_pdf_pts:
+                    clean_canvas.draw_line(fitz.Point(x0,y0),fitz.Point(x1,y1),color=(.32,.32,.32),width=.75)
+                if raster_inside_face:
+                    points=[fitz.Point(*p) for p in raster_inside_face]
+                    clean_canvas.draw_polyline(points+[points[0]],color=(.92,.58,.08),width=2.2,dashes="[6 4] 0")
+            else:
+                if not _draw_unsealed_source_ring_preview(clean_canvas, outer_wall.source_outside_face_walk):
+                    _draw_unsealed_preflight_ring(clean_canvas, outer_wall)
+                if outer_wall.polygon_pdf_pts:
+                    points=[fitz.Point(*p) for p in outer_wall.polygon_pdf_pts]
+                    clean_canvas.draw_polyline(points+[points[0]],color=(.02,.42,.97),width=2.2)
         native_wall_counts = {}
         seen = set()
         for pane_number, pane in enumerate(panes, start=1):
@@ -656,7 +685,7 @@ def source_native_trace_preview(
                 rect_gap=fitz.Rect(lo,a,hi,b) if closure.horizontal else fitz.Rect(a,lo,b,hi)
                 if not rect_gap.is_empty:
                     clean_canvas.draw_rect(rect_gap,color=(.85,.65,.02),width=1.4)
-            _report("clean_wall_opening_evidence", .81, snapshot=clean_canvas, wall_candidates=sum(native_wall_counts.values()))
+            _report("clean_wall_opening_evidence", .81, snapshot=clean_canvas if clean_canvas is not None and clean_canvas.get_contents() else None, wall_candidates=sum(native_wall_counts.values()))
             clean_doc.close()
         # Raster branch shows actual source image line-candidate geometry,
         # not any native-vector page furniture or old envelope contour.
@@ -1017,6 +1046,7 @@ def source_native_trace_preview(
             "external_wall_path_points": [
                 list(p) for p in outer_wall.polygon_pdf_pts
             ],
+            "named_nonstructural_paths_blanked": named_nonstructural_count,
             "vector_ink_filter_applied": vector_scope.applied,
             "vector_ink_filter_reason": vector_scope.reason,
             "vector_ink_original_path_count": vector_scope.original_paths,
