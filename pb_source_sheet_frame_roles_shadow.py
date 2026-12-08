@@ -149,6 +149,8 @@ def source_sheet_frame_nonwall_path_ids(
             if key in discovered:
                 return frozenset()
             discovered[key] = (ids, (lx, top, rx, bottom, footer_limit))
+    if not discovered:
+        return _interrupted_margin_frame(lines, titles, dx, dy)
     if len(discovered) != 1:
         return frozenset()
     ids, (lx, top, rx, bottom, footer_limit) = next(iter(discovered.values()))
@@ -162,3 +164,55 @@ def source_sheet_frame_nonwall_path_ids(
         ):
             ids.add(idx)
     return frozenset(ids)
+
+def _interrupted_margin_frame(lines, titles, dx, dy):
+    """Recover a uniquely ruled margin title grid and equal interrupted corners.
+
+    Only the four border rules, two title-grid sides and exactly spanning
+    cross rules are negative evidence. Other ink inside the strip stays.
+    """
+    tol = _NOISE_PT
+    xmin, ymin = min(r[2] for r in lines), min(r[3] for r in lines)
+    xmax, ymax = max(r[4] for r in lines), max(r[5] for r in lines)
+    sides = (
+        [r for r in lines if r[1] == "h" and abs(r[3]-ymin) <= tol and r[4]-r[2] >= .9*dx],
+        [r for r in lines if r[1] == "h" and abs(r[3]-ymax) <= tol and r[4]-r[2] >= .9*dx],
+        [r for r in lines if r[1] == "v" and abs(r[2]-xmin) <= tol and r[5]-r[3] >= .9*dy],
+        [r for r in lines if r[1] == "v" and abs(r[2]-xmax) <= tol and r[5]-r[3] >= .9*dy],
+    )
+    if any(len(side) != 1 for side in sides):
+        return frozenset()
+    top, bottom, left, right = (side[0] for side in sides)
+    gaps = [r[2]-xmin for r in (top,bottom)] + [xmax-r[4] for r in (top,bottom)]
+    gaps += [r[3]-ymin for r in (left,right)] + [ymax-r[5] for r in (left,right)]
+    if min(gaps) <= tol or max(gaps)-min(gaps) > tol or max(gaps) > .05*min(dx,dy):
+        return frozenset()
+    strips = []
+    for axis, lo, hi, span, along_lo, along_hi in (
+        ("v",xmin,xmax,dx,ymin,ymax), ("h",ymin,ymax,dy,xmin,xmax)):
+        cross, start, end = (2,3,5) if axis == "v" else (3,2,4)
+        long = [r for r in lines if r[1] == axis and r[end]-r[start] >= .8*(along_hi-along_lo)]
+        # Do not truncate competing evidence or allow an unbounded pair scan.
+        if len(long) > 32:
+            return frozenset()
+        for i,a in enumerate(long):
+            for b in long[i+1:]:
+                u,v = sorted((a[cross], b[cross]))
+                if not tol < v-u <= .16*span or not tol < min(u-lo,hi-v) <= .03*span:
+                    continue
+                if abs(a[start]-b[start]) > tol or abs(a[end]-b[end]) > tol:
+                    continue
+                l,h = a[start],a[end]
+                hits = {t[0] for t in titles if
+                        (u<=t[1]<=t[3]<=v and l<=t[2]<=t[4]<=h if axis=="v"
+                         else u<=t[2]<=t[4]<=v and l<=t[1]<=t[3]<=h)}
+                if hits != {"DRAWING","REVISION","SCALE"}:
+                    continue
+                rules = [r for r in lines if r[1] != axis and
+                         abs(r[cross]-u)<=tol and abs(r[cross+2]-v)<=tol and l<=r[start]<=h]
+                if len(rules) < 3 or len({round(r[start],2) for r in rules}) != len(rules):
+                    continue
+                strips.append({a[0], b[0], *(r[0] for r in rules)})
+    if len(strips) != 1:
+        return frozenset()
+    return frozenset(strips[0] | {r[0] for r in (top,bottom,left,right)})
