@@ -124,4 +124,4 @@ def test_original_plan_mapper_mounts_guided_review_first():
                isinstance(n.args[0].elts[0], ast.Constant) and
                n.args[0].elts[0].value == "Guided plan review" for n in tabs if n.args)
     assert any(isinstance(n.func, ast.Name) and n.func.id == "render_guided_plan_review" for n in calls)
-    assert any(isinstance(n.func, ast.Name) and n.func.id == "source_native_trace_preview" for n in calls)
+    assert any(isinstance(n.func, ast.Name) and n.func.id == "trace_canonical_source_page" for n in calls)

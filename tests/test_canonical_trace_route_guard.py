@@ -1,6 +1,7 @@
 """Guard against ever reporting a raster/inside-face diagnostic as original PlanReader."""
 from __future__ import annotations
 
+import ast
 import copy
 import hashlib
 import subprocess
@@ -10,7 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts.check_canonical_trace_route import PRODUCTION_TRACE_ROUTES, verify_route_contract
+from scripts.check_canonical_trace_route import (
+    PRODUCTION_TRACE_ROUTES,
+    verify_route_contract,
+)
 from tools import run_canonical_source_native_preview as preview
 from tools.run_canonical_source_native_preview import (
     EXPECTED_PRODUCER, WrongTraceRoute, validate_canonical_preview, run_preview,
@@ -37,6 +41,69 @@ def _summary():
 
 def test_original_app_route_locked_in_required_ci():
     verify_route_contract(Path(__file__).resolve().parents[1])
+
+
+def test_native_tiled_room_face_uses_canonical_runtime_not_footprint_diagnostic():
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "pb_source_native_tiled_room_face_authority.py"
+    ).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    function = next(
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "find_footprint_bounded_native_tiled_room_face"
+    )
+    calls = {
+        node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, (ast.Name, ast.Attribute))
+    }
+    assert "trace_canonical_source_bytes" in calls
+    assert "trace_external_footprint_first" not in calls
+
+
+@pytest.mark.parametrize("path,function,required", PRODUCTION_TRACE_ROUTES)
+def test_production_trace_route_guard_rejects_removed_call(
+    monkeypatch,
+    path,
+    function,
+    required,
+):
+    from scripts import check_canonical_trace_route as guard
+
+    original_parse = guard._parse
+
+    def mutate(root, relative_path):
+        module = original_parse(root, relative_path)
+        if relative_path == path:
+            target = next(
+                node for node in ast.walk(module)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name == function
+            )
+            removed = 0
+            for node in ast.walk(target):
+                if isinstance(node, ast.Call):
+                    if (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id == required
+                    ):
+                        node.func.id = "noncanonical_replacement"
+                        removed += 1
+                    elif (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == required
+                    ):
+                        node.func.attr = "noncanonical_replacement"
+                        removed += 1
+            assert removed
+        return module
+
+    monkeypatch.setattr(guard, "_parse", mutate)
+    with pytest.raises(AssertionError, match=f"missing {required}"):
+        guard.verify_route_contract(Path(__file__).resolve().parents[1])
 
 
 def test_valid_original_preview_remains_noncommercial():
@@ -130,34 +197,3 @@ def test_code_or_pdf_change_during_preview_cannot_write_a_receipt(tmp_path, monk
         run_preview(pdf, page_index=0, expected_source_sha256=source,
                     expected_head_sha=original_head, out_dir=output, repo_root=tmp_path)
     assert not output.exists()
-
-
-
-@pytest.mark.parametrize("path,function,required", PRODUCTION_TRACE_ROUTES)
-def test_production_trace_route_guard_rejects_removed_call(monkeypatch, path, function, required):
-    import ast
-    from scripts import check_canonical_trace_route as guard
-
-    original_parse = guard._parse
-
-    def mutate(root, relative_path):
-        module = original_parse(root, relative_path)
-        if relative_path == path:
-            target = next(node for node in ast.walk(module)
-                          if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                          and node.name == function)
-            removed = 0
-            for node in ast.walk(target):
-                if isinstance(node, ast.Call):
-                    if isinstance(node.func, ast.Name) and node.func.id == required:
-                        node.func.id = "noncanonical_replacement"
-                        removed += 1
-                    elif isinstance(node.func, ast.Attribute) and node.func.attr == required:
-                        node.func.attr = "noncanonical_replacement"
-                        removed += 1
-            assert removed
-        return module
-
-    monkeypatch.setattr(guard, "_parse", mutate)
-    with pytest.raises(AssertionError, match=f"missing {required}"):
-        guard.verify_route_contract(Path(__file__).resolve().parents[1])

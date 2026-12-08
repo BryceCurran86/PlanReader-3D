@@ -12,7 +12,10 @@ def _parse(root: Path, relative_path: str) -> ast.Module:
 
 
 def _function(module: ast.Module, name: str) -> ast.FunctionDef:
-    functions = [node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == name]
+    functions = [
+        node for node in ast.walk(module)
+        if isinstance(node, ast.FunctionDef) and node.name == name
+    ]
     if len(functions) != 1:
         raise AssertionError(f"CANONICAL_TRACE_ROUTE_BLOCKED: expected one {name}")
     return functions[0]
@@ -26,23 +29,29 @@ def _calls(node: ast.AST) -> set[str]:
     }
 
 
-# These are live callers, not a new quantity or preview authority.
+# High-level production routes must consume the validated runtime. The final
+# lower-level row remains the native exterior kernel used inside that runtime.
 PRODUCTION_TRACE_ROUTES = (
-    ("pb_planreader_pdf_extractor.py", "extract_from_pdf", "trace_external_footprint_first"),
-    ("pb_live_physical_net_wall_integration.py", "_collect_live_physical_net_wall_claim", "trace_external_footprint_first"),
-    ("pb_source_native_tiled_room_face_authority.py", "find_footprint_bounded_native_tiled_room_face", "trace_external_footprint_first"),
-    ("pb_vr_source_plan_scene_builder.py", "_extract_source_plan_geometry_with_doc", "source_native_trace_preview"),
-    ("pb_guided_review_recalculation.py", "recalculate_review", "source_native_trace_preview"),
+    ("pb_planreader_pdf_extractor.py", "extract_from_pdf", "collect_live_physical_net_wall_claim"),
+    ("pb_live_physical_net_wall_integration.py", "_collect_live_physical_net_wall_claim", "trace_canonical_source_pages"),
+    ("pb_source_native_tiled_room_face_authority.py", "find_footprint_bounded_native_tiled_room_face", "trace_canonical_source_bytes"),
+    ("pb_vr_source_plan_scene_builder.py", "_extract_source_plan_geometry_with_doc", "trace_canonical_source_page"),
+    ("pb_guided_review_recalculation.py", "recalculate_review", "trace_canonical_source_page"),
     ("pb_external_footprint_first_trace.py", "_recover_native_footprint", "attempt_source_native_outer_wall_first"),
 )
 
 
-def _verify_production_call(root: Path, path: str, function: str, required: str) -> None:
-    # The PDF extractor is a class method; live net-wall also nests its cache
-    # callback. Check the actual function scope rather than whole-file text.
-    nodes = [node for node in ast.walk(_parse(root, path))
-             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-             and node.name == function]
+def _verify_production_call(
+    root: Path,
+    path: str,
+    function: str,
+    required: str,
+) -> None:
+    nodes = [
+        node for node in ast.walk(_parse(root, path))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == function
+    ]
     if len(nodes) != 1 or required not in _calls(nodes[0]):
         raise AssertionError(
             f"CANONICAL_TRACE_ROUTE_BLOCKED: {path}:{function} missing {required}"
@@ -51,8 +60,12 @@ def _verify_production_call(root: Path, path: str, function: str, required: str)
 
 def verify_route_contract(root: Path = ROOT) -> None:
     app = _function(_parse(root, "pb_planreader_3d_app.py"), "plan_mapper_page")
-    if "source_native_trace_preview" not in _calls(app):
-        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: original app stopped using native trace preview")
+    if "trace_canonical_source_page" not in _calls(app):
+        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: original app stopped using canonical trace runtime")
+    if "canonical_spatial_review_report" not in _calls(app):
+        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: live spatial review bypasses canonical trace model")
+    if "attempt_source_native_outer_wall_first" in _calls(app):
+        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: live app independently retraces exterior geometry")
     if {"auto_detect_building_envelope", "auto_detect_envelope_shapes"} & _calls(app):
         raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: old envelope fallback reintroduced to drawing UI")
 
@@ -63,6 +76,49 @@ def verify_route_contract(root: Path = ROOT) -> None:
         raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: native doorway/room producer not called")
     if {"auto_detect_building_envelope", "auto_detect_envelope_shapes"} & _calls(preview):
         raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: old auto envelope used by native preview")
+
+    for path, function, required in PRODUCTION_TRACE_ROUTES:
+        _verify_production_call(root, path, function, required)
+
+    runtime = _parse(root, "pb_canonical_source_trace_runtime.py")
+    runtime_page = _function(runtime, "trace_canonical_source_page")
+    if "source_native_trace_preview" not in _calls(runtime_page):
+        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: canonical runtime bypasses native preview")
+    if {"trace_external_footprint_first", "run_inside_face_footprint_runtime_stage"} & _calls(runtime_page):
+        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: diagnostic substituted in canonical runtime")
+
+    physical = _function(
+        _parse(root, "pb_live_physical_net_wall_integration.py"),
+        "_collect_live_physical_net_wall_claim",
+    )
+    if "trace_canonical_source_pages" not in _calls(physical):
+        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: production physical claim bypasses canonical tracer")
+    if {"trace_external_footprint_first", "run_inside_face_footprint_runtime_stage"} & _calls(physical):
+        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: production physical claim uses supplementary diagnostic")
+
+    extractor = _function(
+        _parse(root, "pb_planreader_pdf_extractor.py"), "extract_from_pdf",
+    )
+    if "collect_live_physical_net_wall_claim" not in _calls(extractor):
+        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: Analyse extractor bypasses physical claim")
+    if "trace_external_footprint_first" in _calls(extractor):
+        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: Analyse extractor substitutes footprint diagnostic")
+
+    vr = _function(
+        _parse(root, "pb_vr_source_plan_scene_builder.py"),
+        "_extract_source_plan_geometry_with_doc",
+    )
+    if "trace_canonical_source_page" not in _calls(vr):
+        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: VR bypasses canonical trace runtime")
+    if {"source_native_trace_preview", "build_layered_wall_doorway_room_rings"} & _calls(vr):
+        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: VR independently retraces canonical geometry")
+
+    handoff = _function(
+        _parse(root, "tools/run_source_closed_project_handoff.py"),
+        "_generate_project_handoff_locked",
+    )
+    if "collect_live_physical_net_wall_claim" not in _calls(handoff):
+        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: source-closed replay bypasses production physical claim")
 
     runner = _parse(root, "tools/run_canonical_source_native_preview.py")
     if not any(
@@ -75,9 +131,6 @@ def verify_route_contract(root: Path = ROOT) -> None:
     execute = _function(runner, "run_preview")
     if "source_native_trace_preview" not in _calls(execute):
         raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: approved preview runner does not execute native preview")
-
-    for path, function, required in PRODUCTION_TRACE_ROUTES:
-        _verify_production_call(root, path, function, required)
 
     # Cached source reuse must not downgrade to a raster/inside-face diagnostic.
     cache = _parse(root, "tools/run_verified_planreader_sources.py")

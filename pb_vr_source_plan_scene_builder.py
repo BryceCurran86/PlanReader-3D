@@ -39,17 +39,14 @@ from shapely.ops import triangulate as shapely_triangulate
 
 from pb_editable_3d_correction_model import EditableGeometryObject
 from pb_layered_wall_doorway_room_ring_shadow import KIND_SLIDING_LEAF
-from pb_new_source_trace_preview import source_native_trace_preview
-from pb_next_wall_ring_preview import (
-    LayeredBarrierView,
-    build_layered_wall_doorway_room_rings,
+from pb_canonical_source_trace_runtime import (
+    trace_canonical_source_page,
 )
 from pb_source_layer_roles import (
     WALL_ROLE_EXTERNAL,
     WALL_ROLE_INTERNAL,
     source_wall_layer_role,
 )
-from pb_user_assisted_review_topology import BarrierRecorder
 from pb_vr_editor_workspace_review_export import export_workspace_review_scene
 from pb_vr_exterior_wall_inward_offset import (
     THICKNESS_PROVISIONAL_DEFAULT,
@@ -3411,11 +3408,20 @@ def _extract_source_plan_geometry_with_doc(
     raw_words = page.get_text("words")
     has_raster_images = len(page.get_images()) > 0
 
-    # 1. Run canonical trace preview for outer perimeter, party wall, and exterior/internal openings.
-    trace, _ = source_native_trace_preview(
-        path, page_index=resolved_page_index,
+    # 1. Consume the same canonical trace model as Plan Mapper and production
+    # replay. VR must not run a second layered tracer with divergent options.
+    canonical_trace = trace_canonical_source_page(
+        path,
+        page_index=resolved_page_index,
         viewport_pdf_pts=_unique_safe_floor_plan_viewport(page, resolved_page_index),
+        expected_source_sha256=sha256,
+        include_preview_png=False,
     )
+    trace = canonical_trace.summary
+    trace_model = canonical_trace.model
+    traced_walls = tuple(trace_model["walls"])
+    traced_openings = tuple(trace_model["openings"])
+    traced_rooms = tuple(trace_model["rooms"])
 
     # 1b. If the floor plan is a raster-underlay or scanned-image PDF (no native CAD vector walls),
     #     run the general thick-dark-wall & ink-verified room extractor directly on the page raster.
@@ -3484,94 +3490,19 @@ def _extract_source_plan_geometry_with_doc(
                 stair_voids=stair_voids,
             )
 
-    # 2. Build source_words and temporary closure rects for authenticated exterior openings
-    #    (windows, external swing/sliding doors, garage doors) so enclosed interior rooms
-    #    do not leak out to the infinite exterior free-space during boundary tracing.
-    source_words = tuple(
-        {
-            "text": str(w[4]),
-            "bbox_pdf_pts": tuple(float(v) for v in w[:4]),
-            "source_ref": f"source-word:p{resolved_page_index}:w{i}",
-        }
-        for i, w in enumerate(raw_words)
-    )
-    aperture_closure_rects: list[tuple[str, Any]] = []
-    for trace_key, tag in (
-        ("source_window_footprint_continuity", "window"),
-        ("source_swing_door_footprint_continuity", "ext_swing"),
-        ("source_sliding_door_footprint_continuity", "ext_sliding"),
-        ("source_garage_door_footprint_continuity", "garage"),
-    ):
-        for a_idx, bridge in enumerate(trace.get(trace_key) or ()):
-            if not isinstance(bridge, Mapping) or not bridge.get("bounds_pdf_pts"):
-                continue
-            x0, y0, x1, y1 = (float(v) for v in bridge["bounds_pdf_pts"][:4])
-            bw, bh = x1 - x0, y1 - y0
-            if bw >= bh:
-                x0 -= 1.5
-                x1 += 1.5
-                y0 -= 0.5
-                y1 += 0.5
-            else:
-                y0 -= 1.5
-                y1 += 1.5
-                x0 -= 0.5
-                x1 += 0.5
-            aperture_closure_rects.append((f"auth_{tag}_{a_idx}", shapely_box(x0, y0, x1, y1)))
-
-    # Use stroke_pair_wall_faces ONLY when the page lacks explicit named wall layers.
-    # Enabling it on layered plans injects cabinetry/joinery double-lines that shatter rooms.
-    has_explicit_wall_layers = any(
-        source_wall_layer_role(str(d.get("layer") or "")) in (WALL_ROLE_EXTERNAL, WALL_ROLE_INTERNAL)
-        for d in drawings
-    )
-
-    idc_marks = [
-        m
-        for m in ((trace.get("source_internal_door_completeness") or {}).get("marks") or ())
-        if isinstance(m, Mapping) and m.get("bounds_pdf_pts")
-    ]
+    # The canonical producer already applied source-owned internal opening and
+    # doorway closure rules. Extra VR-only gap closures would fork topology.
     corroborated_gap_openings: list[tuple[tuple[float, float, float, float], str]] = []
-    recorder = BarrierRecorder()
-
-    def _barrier_with_authenticated_apertures(view: LayeredBarrierView) -> LayeredBarrierView:
-        recorder(view)
-        idc_rects, idc_ops = _corroborate_unresolved_gaps_with_door_marks(
-            view.unresolved_gaps, idc_marks, m_per_pt=m_per_pt
-        )
-        corroborated_gap_openings.extend(idc_ops)
-        added = tuple(aperture_closure_rects) + tuple(idc_rects)
-        if not added:
-            return view
-        return LayeredBarrierView(
-            strips=view.strips,
-            other_fills=view.other_fills,
-            closures=view.closures,
-            closure_rects=view.closure_rects,
-            unresolved_gaps=view.unresolved_gaps,
-            extra_rects=tuple(view.extra_rects) + added,
-        )
-
-    ring_result = build_layered_wall_doorway_room_rings(
-        drawings,
-        source_sha256=sha256,
-        page_index=resolved_page_index,
-        sliding_leaf_frame_closure=True,
-        stroke_pair_wall_faces=not has_explicit_wall_layers,
-        source_native_cs_jamb_closure=True,
-        source_native_internal_swing_closure=True,
-        panel_lift_label_closure=True,
-        source_words=source_words,
-        barrier_view=_barrier_with_authenticated_apertures,
-    )
 
     # Determine coordinate origin (min X, min Y of traced building footprint in PDF pts).
     ext_pts = trace.get("external_wall_path_points") or []
     origin_xs: list[float] = [float(p[0]) for p in ext_pts]
     origin_ys: list[float] = [float(p[1]) for p in ext_pts]
     if not origin_xs:
-        for poly in recorder.strips.values():
-            x0, y0, x1, y1 = poly.bounds
+        for wall in traced_walls:
+            x0, y0, x1, y1 = (
+                float(value) for value in wall["bounds_pdf_pts"]
+            )
             origin_xs.extend((x0, x1))
             origin_ys.extend((y0, y1))
     if not origin_xs:
@@ -3656,9 +3587,13 @@ def _extract_source_plan_geometry_with_doc(
             _to_m,
             m_per_pt,
             room_rings_pt=[
-                [(float(x), float(y)) for x, y in r.polygon_pdf_pts]
-                for r in ring_result.rings
-                if float(r.area_pt2) * (m_per_pt ** 2) >= _MIN_ROOM_AREA_M2
+                [
+                    (float(x), float(y))
+                    for x, y in room["polygon_pdf_pts"]
+                ]
+                for room in traced_rooms
+                if float(room["area_pt2"]) * (m_per_pt ** 2)
+                >= _MIN_ROOM_AREA_M2
             ],
         )
     ):
@@ -3713,13 +3648,21 @@ def _extract_source_plan_geometry_with_doc(
             )
         )
 
-    # 3c. Complete internal wall network from BarrierRecorder strips (using generic layer roles!).
+    # 3c. Complete internal wall network from the canonical trace model.
     #     Exclude strips that belong to the party wall or lie outside the building footprint bbox.
     pad_pt = 2.0 / m_per_pt  # 2 m outer tolerance around footprint
-    for (path_idx, *_rest), poly in recorder.strips.items():
-        if int(path_idx) in party_path_ids:
+    for trace_wall in traced_walls:
+        if trace_wall.get("source_kind") != "wall_strip":
             continue
-        bx0, by0, bx1, by1 = (float(v) for v in poly.bounds)
+        path_ids = tuple(
+            int(value) for value in trace_wall["native_path_indices"]
+        )
+        if not path_ids or any(path_id in party_path_ids for path_id in path_ids):
+            continue
+        path_idx = path_ids[0]
+        bx0, by0, bx1, by1 = (
+            float(value) for value in trace_wall["bounds_pdf_pts"]
+        )
         if bx1 < min_x - pad_pt or bx0 > max_x + pad_pt or by1 < min_y - pad_pt or by0 > max_y + pad_pt:
             continue
         layer_name = str(drawings[int(path_idx)].get("layer") or "") if 0 <= int(path_idx) < len(drawings) else ""
@@ -3768,21 +3711,36 @@ def _extract_source_plan_geometry_with_doc(
         thick_m = min(_MAX_WALL_THICKNESS_M, max(_MIN_WALL_THICKNESS_M, thick_m))
         raw_walls.append(
             SourceWallSegment(
-                wall_id=f"raw-int-{int(path_idx):05d}",
+                wall_id=str(trace_wall["trace_wall_id"]),
                 role=wall_role,
                 start_m=p0,
                 end_m=p1,
                 thickness_m=round(thick_m, 4),
-                native_path_ids=(int(path_idx),),
+                native_path_ids=path_ids,
                 layer_name=layer_name,
             )
         )
 
     # 3d. Wall bands the room tracer recorded as solid fills, not strips (e.g. cavity-slider
     #     pocket walls): admit those on explicit wall layers that no strip-derived wall covers.
+    traced_wall_fills = {
+        (
+            int(wall["native_path_indices"][0]),
+            *tuple(float(value) for value in wall["bounds_pdf_pts"]),
+        ): ShapelyPolygon(
+            [
+                (float(x), float(y))
+                for x, y in wall["polygon_pdf_pts"]
+            ]
+        )
+        for wall in traced_walls
+        if wall.get("source_kind") == "wall_fill"
+        and wall.get("native_path_indices")
+        and len(wall.get("polygon_pdf_pts") or ()) >= 3
+    }
     raw_walls.extend(
         _internal_walls_from_recorded_wall_fills(
-            recorder.fills, drawings, raw_walls, _to_m, m_per_pt,
+            traced_wall_fills, drawings, raw_walls, _to_m, m_per_pt,
             footprint_bbox_pt=(min_x - pad_pt, min_y - pad_pt, max_x + pad_pt, max_y + pad_pt),
             excluded_path_ids=party_path_ids,
         )
@@ -3862,28 +3820,25 @@ def _extract_source_plan_geometry_with_doc(
                 native_path_ids=bridge.get("native_path_ids") or (),
             )
 
-    # Internal doors (swing doors, cavity sliders, and robe/linen sliding-leaf openings):
-    # Prefer exact threshold chords from ring_result.closures (which sit directly on the host
-    # wall band with exact orientation & jamb-to-jamb interval) over swing-arc square bboxes.
+    # Internal doors consume exact threshold chords from the canonical trace
+    # model, preserving the same source path and opening identities as replay.
     closure_internal_count = 0
-    for closure in ring_result.closures:
-        b0, b1 = closure.band
-        g0, g1 = closure.gap_interval
-        bbox_pts = (g0, b0, g1, b1) if closure.horizontal else (b0, g0, b1, g1)
+    for closure in traced_openings:
+        bbox_pts = tuple(float(value) for value in closure["bounds_pdf_pts"])
         cx_m, cy_m = _to_m(0.5 * (bbox_pts[0] + bbox_pts[2]), 0.5 * (bbox_pts[1] + bbox_pts[3]))
         # Do not duplicate an already-emitted exterior opening at the same doorway threshold.
         if any(math.hypot(op.center_m[0] - cx_m, op.center_m[1] - cy_m) <= 0.35 for op in openings):
             continue
-        if closure.kind == "swing_doorway":
+        if closure["kind"] == "swing_doorway":
             closure_internal_count += 1
             _add_bbox_opening(
                 bbox_pts,
                 opening_kind="door",
                 family="internal_swing",
                 door_mechanism="swing",
-                native_path_ids=closure.native_path_indices,
+                native_path_ids=closure["native_path_indices"],
             )
-        elif closure.kind == "cavity_slider_cs_closure":
+        elif closure["kind"] == "cavity_slider_cs_closure":
             closure_internal_count += 1
             _add_bbox_opening(
                 bbox_pts,
@@ -3891,16 +3846,16 @@ def _extract_source_plan_geometry_with_doc(
                 family="cavity_slider",
                 topology_only=True,
                 door_mechanism="cavity",
-                native_path_ids=closure.native_path_indices,
+                native_path_ids=closure["native_path_indices"],
             )
-        elif closure.kind == KIND_SLIDING_LEAF:
+        elif closure["kind"] == KIND_SLIDING_LEAF:
             _add_bbox_opening(
                 bbox_pts,
                 opening_kind="door",
                 family="robe_slider",
                 topology_only=True,
                 door_mechanism="sliding",
-                native_path_ids=closure.native_path_indices,
+                native_path_ids=closure["native_path_indices"],
             )
 
     # Emit internal doorways recovered via strict door-mark-to-gap corroboration (deduplicated).
@@ -3987,9 +3942,9 @@ def _extract_source_plan_geometry_with_doc(
 
     rooms: list[SourceRoomPolygon] = []
     rejected_rooms: list[RejectedRoomDiagnostic] = []
-    for r_idx, ring in enumerate(ring_result.rings, start=1):
-        rec_id = str(getattr(ring, "record_id", f"ring-{r_idx}"))
-        area_m2 = float(ring.area_pt2) * (m_per_pt ** 2)
+    for r_idx, ring in enumerate(traced_rooms, start=1):
+        rec_id = str(ring.get("trace_room_id") or f"ring-{r_idx}")
+        area_m2 = float(ring["area_pt2"]) * (m_per_pt ** 2)
         if area_m2 < _MIN_ROOM_AREA_M2:
             rejected_rooms.append(
                 RejectedRoomDiagnostic(
@@ -4002,7 +3957,10 @@ def _extract_source_plan_geometry_with_doc(
             )
             continue
 
-        poly_m = simplify_polygon_ring([_to_m(float(x), float(y)) for x, y in ring.polygon_pdf_pts])
+        poly_m = simplify_polygon_ring([
+            _to_m(float(x), float(y))
+            for x, y in ring["polygon_pdf_pts"]
+        ])
         if len(poly_m) < 3:
             rejected_rooms.append(
                 RejectedRoomDiagnostic(
@@ -4021,7 +3979,7 @@ def _extract_source_plan_geometry_with_doc(
             h
             for h in (
                 simplify_polygon_ring([_to_m(float(x), float(y)) for x, y in hole])
-                for hole in (getattr(ring, "interior_hole_rings_pdf_pts", ()) or ())
+                for hole in (ring.get("interior_hole_rings_pdf_pts") or ())
             )
             if len(h) >= 3
         )
@@ -4075,8 +4033,12 @@ def _extract_source_plan_geometry_with_doc(
                 floor_finish_hint=finish_hint,
                 space_class=space_class,
                 ceiling_profile=ceil_profile,
-                wall_path_ids=tuple(int(p) for p in ring.bounding_wall_path_indices),
-                closure_ids=tuple(str(c) for c in ring.bounding_closure_ids),
+                wall_path_ids=tuple(
+                    int(p) for p in ring["bounding_wall_path_indices"]
+                ),
+                closure_ids=tuple(
+                    str(c) for c in ring["bounding_closure_ids"]
+                ),
                 interior_holes_m=holes_m,
             )
         )

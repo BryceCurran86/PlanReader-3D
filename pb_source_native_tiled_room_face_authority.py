@@ -449,8 +449,12 @@ def find_footprint_bounded_native_tiled_room_face(
     """
     if type(require_plan_tile_hatch) is not bool:
         raise TypeError("require_plan_tile_hatch must be boolean")
+    from pb_canonical_source_trace_runtime import (
+        canonical_external_footprint_trace,
+        trace_canonical_source_bytes,
+    )
     from pb_external_footprint_first_trace import (
-        trace_external_footprint_first, bound_native_drawings_to_footprint,
+        bound_native_drawings_to_footprint,
     )
     from pb_layered_wall_doorway_room_ring_shadow import build_layered_wall_doorway_room_rings
     from pb_migration_contracts import EvidenceResolutionStatus
@@ -469,9 +473,13 @@ def find_footprint_bounded_native_tiled_room_face(
                for w in words if _norm_room_label(w[4]) == label]
     if len(anchors) != 1:
         return None
-    trace, = trace_external_footprint_first(
-        pdf_bytes, source_sha256=source_sha256, page_indices=(page_number-1,),
-        require_native_edge_support=True)
+    canonical_trace = trace_canonical_source_bytes(
+        pdf_bytes,
+        page_number - 1,
+        expected_source_sha256=source_sha256,
+        include_preview_png=False,
+    )
+    trace = canonical_external_footprint_trace(canonical_trace)
     drawings = shared_native_drawings(page)
     scope = bound_native_drawings_to_footprint(
         drawings, trace=trace, expected_source_sha256=source_sha256)

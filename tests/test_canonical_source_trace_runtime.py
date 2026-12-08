@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import hashlib
+from copy import deepcopy
+
+import fitz
+import pytest
+
+from pb_canonical_source_trace_runtime import (
+    CANONICAL_SOURCE_TRACE_STAGE_ORDER,
+    CanonicalSourceTraceRouteError,
+    canonical_external_footprint_trace,
+    canonical_spatial_review_report,
+    trace_canonical_source_bytes,
+    trace_canonical_source_page,
+    trace_canonical_source_pages,
+)
+
+
+def _plan(path, *, pages: int = 1):
+    with fitz.open() as document:
+        for page_number in range(pages):
+            page = document.new_page(width=500, height=400)
+            page.insert_text((30, 30), f"GROUND FLOOR PLAN {page_number + 1}")
+            for rect in (
+                fitz.Rect(70, 70, 430, 82),
+                fitz.Rect(70, 318, 430, 330),
+                fitz.Rect(70, 70, 82, 330),
+                fitz.Rect(418, 70, 430, 330),
+                fitz.Rect(245, 82, 257, 205),
+                fitz.Rect(245, 245, 257, 318),
+            ):
+                page.draw_rect(rect, color=(0, 0, 0), fill=(0, 0, 0))
+            page.insert_text((275, 225), "BEDROOM")
+        document.save(path)
+    return path
+
+
+def test_canonical_runtime_exposes_stable_candidate_only_model(tmp_path):
+    path = _plan(tmp_path / "plan.pdf")
+    first = trace_canonical_source_page(path, 0, include_preview_png=False)
+    second = trace_canonical_source_page(path, 0, include_preview_png=False)
+
+    assert first.preview_png is None
+    assert first.trace_model_id == second.trace_model_id
+    assert tuple(first.model["stage_order"]) == CANONICAL_SOURCE_TRACE_STAGE_ORDER
+    assert first.model["quantity_authorized"] is False
+    assert first.model["commercial_publishable"] is False
+    assert first.model["diagnostic_only"] is True
+    assert [row["trace_wall_id"] for row in first.model["walls"]] == [
+        row["trace_wall_id"] for row in second.model["walls"]
+    ]
+    for kind in ("walls", "openings", "rooms"):
+        assert all(row["measurement_authorized"] is False for row in first.model[kind])
+        assert all(row["commercial_publishable"] is False for row in first.model[kind])
+
+    tampered = deepcopy(first.model)
+    if tampered["walls"]:
+        tampered["walls"][0]["native_path_indices"] = [999]
+    else:
+        tampered["walls"].append({
+            "trace_wall_id": "forged-wall",
+            "source_sha256": first.source_sha256,
+            "page_index": 0,
+            "native_path_indices": [999],
+            "bounds_pdf_pts": [0.0, 0.0, 1.0, 1.0],
+            "source_kind": "wall_strip",
+            "physical_wall_authenticated": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        })
+    first.model.clear()
+    first.model.update(tampered)
+    with pytest.raises(
+        CanonicalSourceTraceRouteError,
+        match="wall_identity_mismatch",
+    ):
+        trace_canonical_source_pages(path, [0], cache={
+            (
+                first.source_sha256,
+                0,
+                first.model["schema_version"],
+                True,
+                False,
+            ): first,
+        })
+
+
+def test_canonical_runtime_rejects_wrong_source_and_orders_batch(tmp_path):
+    path = _plan(tmp_path / "two-pages.pdf", pages=2)
+    with pytest.raises(
+        CanonicalSourceTraceRouteError,
+        match="expected_source_mismatch",
+    ):
+        trace_canonical_source_page(
+            path,
+            0,
+            expected_source_sha256="0" * 64,
+        )
+
+    source_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    cache = {}
+    traces = trace_canonical_source_pages(
+        path,
+        [1, 0, 1],
+        expected_source_sha256=source_sha,
+        cache=cache,
+    )
+    assert [trace.page_index for trace in traces] == [0, 1]
+    assert len(cache) == 2
+    assert all(trace.source_sha256 == source_sha for trace in traces)
+
+
+def test_canonical_bytes_adapter_reuses_native_exterior_candidate(tmp_path):
+    path = _plan(tmp_path / "bytes-plan.pdf")
+    payload = path.read_bytes()
+    source_sha = hashlib.sha256(payload).hexdigest()
+
+    trace = trace_canonical_source_bytes(
+        payload,
+        0,
+        expected_source_sha256=source_sha,
+    )
+    exterior = canonical_external_footprint_trace(trace)
+
+    assert exterior.source_sha256 == source_sha
+    assert exterior.page_index == 0
+    assert exterior.measurement_authorized is False
+    assert exterior.commercial_publishable is False
+    assert exterior.page_derotation_matrix is None
+    assert exterior.polygon_pdf_pts == tuple(
+        tuple(point) for point in trace.model["exterior"]["polygon_pdf_pts"]
+    )
+    with pytest.raises(
+        CanonicalSourceTraceRouteError,
+        match="expected_source_mismatch",
+    ):
+        trace_canonical_source_bytes(
+            payload,
+            0,
+            expected_source_sha256="0" * 64,
+        )
+
+
+def test_live_spatial_review_reuses_canonical_candidate_identities(tmp_path):
+    path = _plan(tmp_path / "spatial-review.pdf")
+    trace = trace_canonical_source_page(path, 0, include_preview_png=False)
+
+    report = canonical_spatial_review_report(
+        trace.summary,
+        source_sha256=trace.source_sha256,
+        page_index=0,
+    )
+
+    expected = [
+        room["trace_room_id"]
+        for room in trace.model["rooms"]
+        if len(room.get("polygon_pdf_pts") or ()) >= 3
+        and room.get("bounding_wall_path_indices")
+    ]
+    assert [row["region_id"] for row in report["regions"]] == expected
+    assert report["canonical_trace_model_id"] == trace.trace_model_id
+    assert report["physical_space_authenticated"] is False
+    assert report["measurement_authorized"] is False
+    assert report["commercial_publishable"] is False
+    assert report["official_frozen120_score_change"] == 0
+    assert all(
+        row["measurement_authorized"] is False
+        and row["commercial_publishable"] is False
+        for row in report["regions"]
+    )
+
+    tampered = deepcopy(trace.summary)
+    tampered["canonical_source_trace_model"]["trace_model_id"] = "forged"
+    with pytest.raises(
+        CanonicalSourceTraceRouteError,
+        match="model_identity_mismatch",
+    ):
+        canonical_spatial_review_report(
+            tampered,
+            source_sha256=trace.source_sha256,
+            page_index=0,
+        )

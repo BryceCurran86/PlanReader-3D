@@ -359,8 +359,7 @@ def test_the_flag_is_keyword_only_default_off_and_only_guarded_room_face_opts_in
                 callers.append((path.name, getattr(owner, "name", None),
                                 getattr(node.func, "id", None),
                                 isinstance(keyword.value, ast.Constant) and keyword.value.value is True))
-    # The explicit guarded room-face recovery is the only admitted consumer.
-    # Default footprint tracing and all other live callers remain unchanged.
-    assert callers == [("pb_source_native_tiled_room_face_authority.py",
-                        "find_footprint_bounded_native_tiled_room_face",
-                        "trace_external_footprint_first", True)]
+    # Production room-face recovery consumes the validated canonical model's
+    # exterior candidate now.  The supplementary footprint tracer remains a
+    # default-off diagnostic and has no production caller that can opt in.
+    assert callers == []
