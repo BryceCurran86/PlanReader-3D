@@ -9,6 +9,7 @@ import pytest
 from pb_canonical_source_trace_runtime import (
     CANONICAL_SOURCE_TRACE_STAGE_ORDER,
     CanonicalSourceTraceRouteError,
+    canonical_exterior_review_stage,
     canonical_external_footprint_trace,
     canonical_spatial_review_report,
     trace_canonical_source_bytes,
@@ -140,6 +141,22 @@ def test_canonical_bytes_adapter_reuses_native_exterior_candidate(tmp_path):
             0,
             expected_source_sha256="0" * 64,
         )
+
+
+def test_canonical_exterior_review_stage_is_candidate_only(tmp_path):
+    path = _plan(tmp_path / "review-stage.pdf")
+    trace = trace_canonical_source_page(path, 0, include_preview_png=False)
+
+    stage = canonical_exterior_review_stage(trace)
+
+    assert stage["source_sha256"] == trace.source_sha256
+    assert stage["page_index"] == 0
+    assert stage["canonical_trace_model_id"] == trace.trace_model_id
+    assert stage["polygon_pdf_pts"] == trace.model["exterior"]["polygon_pdf_pts"]
+    assert stage["physical_wall_authenticated"] is False
+    assert stage["measurement_authorized"] is False
+    assert stage["commercial_publishable"] is False
+    assert stage["official_frozen120_score_change"] == 0
 
 
 def test_live_spatial_review_reuses_canonical_candidate_identities(tmp_path):

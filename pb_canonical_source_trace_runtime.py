@@ -387,6 +387,49 @@ def canonical_external_footprint_trace(
     )
 
 
+def canonical_exterior_review_stage(
+    trace: CanonicalSourceTracePage,
+) -> dict[str, Any]:
+    """Expose the canonical exterior candidate as a display-only receipt.
+
+    Analyse historically ran a second inside-face tracer before the live
+    physical claim and retained that unrelated geometry in its result.  This
+    adapter lets display/report consumers reuse the exact exterior candidate
+    that already parents the physical claim.  It cannot authenticate a wall,
+    measurement, quantity, or customer row.
+    """
+    model = validate_canonical_source_trace_model(
+        trace.model,
+        source_sha256=trace.source_sha256,
+        page_index=trace.page_index,
+    )
+    exterior = model["exterior"]
+    return {
+        "status": str(exterior.get("status") or "ABSTAINED"),
+        "reason": str(
+            exterior.get("reason")
+            or "canonical_exterior_candidate_unavailable"
+        ),
+        "source_sha256": trace.source_sha256,
+        "page_index": trace.page_index,
+        "canonical_trace_model_id": trace.trace_model_id,
+        "native_path_indices": [
+            int(value)
+            for value in (exterior.get("native_path_indices") or ())
+        ],
+        "polygon_pdf_pts": [
+            [float(point[0]), float(point[1])]
+            for point in (exterior.get("polygon_pdf_pts") or ())
+        ],
+        "source_only": True,
+        "diagnostic_only": True,
+        "physical_wall_authenticated": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "official_frozen120_score_change": 0,
+    }
+
+
 def canonical_spatial_review_report(
     summary: Mapping[str, Any],
     *,
@@ -532,6 +575,7 @@ __all__ = [
     "CANONICAL_SOURCE_TRACE_STAGE_ORDER",
     "CanonicalSourceTracePage",
     "CanonicalSourceTraceRouteError",
+    "canonical_exterior_review_stage",
     "canonical_external_footprint_trace",
     "canonical_spatial_review_report",
     "trace_canonical_source_bytes",

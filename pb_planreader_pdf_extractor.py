@@ -1317,46 +1317,9 @@ class GenericPlanReaderExtractor:
                     0.0, 0.0, frame.native_width, frame.native_height,
                 )
 
-            # Supplementary display-only inside-face receipt. This result is
-            # never accepted as the production trace or measurement parent;
-            # the physical claim below still must run the canonical tracer.
+            # Populated later from the exact canonical trace that parents the
+            # physical claim. Analyse must not run a second geometry tracer.
             inside_face_stages: list[dict] = []
-            try:
-                from pb_external_footprint_inside_face_runtime import (
-                    run_inside_face_footprint_runtime_stage,
-                )
-
-                for plan_page in first_plan_pages:
-                    native_bounds = native_plan_bounds.get(plan_page)
-                    if native_bounds is None:
-                        inside_face_stages.append({
-                            "status": "ABSTAINED",
-                            "reason": NATIVE_PAGE_FRAME_UNRESOLVED,
-                            "page_index": plan_page,
-                            "measurement_authorized": False,
-                            "commercial_publishable": False,
-                        })
-                        continue
-                    page = doc[plan_page]
-                    inside_face_stages.append(
-                        run_inside_face_footprint_runtime_stage(
-                            tuple(page.get_drawings()),
-                            page_bounds_pdf_pts=native_bounds,
-                            source_words=tuple(page.get_text("words")),
-                            page_index=plan_page,
-                            source_sha256=_source_sha256(),
-                        )
-                    )
-            except Exception as inside_exc:
-                inside_face_stages = [{
-                    "status": "ABSTAINED",
-                    "reason": (
-                        "inside_face_runtime_exception:"
-                        f"{type(inside_exc).__name__}"
-                    ),
-                    "measurement_authorized": False,
-                    "commercial_publishable": False,
-                }]
             self.external_footprint_trace_live[
                 "inside_face_footprint_stages"
             ] = inside_face_stages
@@ -4223,10 +4186,19 @@ class GenericPlanReaderExtractor:
                     )
                 )
                 if canonical_source_traces:
+                    from pb_canonical_source_trace_runtime import (
+                        canonical_exterior_review_stage,
+                    )
+
                     supplementary_footprint_diagnostics = {
                         key: value
                         for key, value in self.external_footprint_trace_live.items()
-                        if key not in {"status", "reason_codes", "traces"}
+                        if key not in {
+                            "status",
+                            "reason_codes",
+                            "traces",
+                            "inside_face_footprint_stages",
+                        }
                     }
                     expected_source_sha = _source_sha256()
                     if any(
@@ -4266,6 +4238,10 @@ class GenericPlanReaderExtractor:
                             "traces": trace_receipts,
                             "trace_model_ids": [
                                 trace.trace_model_id
+                                for trace in canonical_source_traces
+                            ],
+                            "inside_face_footprint_stages": [
+                                canonical_exterior_review_stage(trace)
                                 for trace in canonical_source_traces
                             ],
                             **supplementary_footprint_diagnostics,

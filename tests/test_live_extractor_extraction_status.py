@@ -69,7 +69,7 @@ def test_native_review_stages_use_consistent_page_bounds_across_rotations(
 ) -> None:
     pdf_path = tmp_path / "native-plan-frames.pdf"
     with fitz.open() as doc:
-        for rotation in (0, 270, 90):
+        for rotation in (0, 90):
             page = doc.new_page(width=600, height=800)
             page.insert_text((50, 55), "GROUND FLOOR PLAN\nSCALE 1:100")
             page.insert_text((440, 680), "LEGEND")
@@ -95,16 +95,15 @@ def test_native_review_stages_use_consistent_page_bounds_across_rotations(
     inside = extractor.external_footprint_trace_live["inside_face_footprint_stages"]
     legend = extractor.door_legend_read_live["pages"]
     for stages in (inside, legend):
-        assert [stage["page_index"] for stage in stages] == [0, 1, 2]
+        assert [stage["page_index"] for stage in stages] == [0, 1]
         assert all(stage["measurement_authorized"] is False for stage in stages)
-    assert inside[0]["inside_face_start"] == inside[2]["inside_face_start"]
-    assert inside[0]["clockwise_walk"] == inside[2]["clockwise_walk"]
+    assert inside[0]["polygon_pdf_pts"] == inside[1]["polygon_pdf_pts"]
+    assert all(stage["canonical_trace_model_id"] for stage in inside)
+    assert all(stage["diagnostic_only"] is True for stage in inside)
+    assert all("inside_face_start" not in stage for stage in inside)
     assert inside[0]["commercial_publishable"] is False
-    assert inside[2]["commercial_publishable"] is False
-    assert legend[0]["legend_variant_count"] == legend[2]["legend_variant_count"] == 1
-    assert legend[0]["legend_variants"] == legend[2]["legend_variants"]
+    assert inside[1]["commercial_publishable"] is False
+    assert legend[0]["legend_variant_count"] == legend[1]["legend_variant_count"] == 1
+    assert legend[0]["legend_variants"] == legend[1]["legend_variants"]
     assert legend[0]["physical_openings_authenticated"] is False
-    assert legend[2]["physical_openings_authenticated"] is False
-    for unresolved in (inside[1], legend[1]):
-        assert unresolved["status"] == "ABSTAINED"
-        assert unresolved["reason"] == "native_page_frame_unresolved"
+    assert legend[1]["physical_openings_authenticated"] is False

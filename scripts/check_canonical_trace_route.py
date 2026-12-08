@@ -101,8 +101,14 @@ def verify_route_contract(root: Path = ROOT) -> None:
     )
     if "collect_live_physical_net_wall_claim" not in _calls(extractor):
         raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: Analyse extractor bypasses physical claim")
-    if "trace_external_footprint_first" in _calls(extractor):
-        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: Analyse extractor substitutes footprint diagnostic")
+    if {
+        "trace_external_footprint_first",
+        "run_inside_face_footprint_runtime_stage",
+    } & _calls(extractor):
+        raise AssertionError(
+            "CANONICAL_TRACE_ROUTE_BLOCKED: Analyse extractor substitutes "
+            "a supplementary footprint diagnostic"
+        )
 
     vr = _function(
         _parse(root, "pb_vr_source_plan_scene_builder.py"),
