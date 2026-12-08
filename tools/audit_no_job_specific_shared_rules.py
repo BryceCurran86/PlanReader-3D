@@ -73,6 +73,17 @@ SHARED_PRODUCTION_RULES = (
     "pb_source_fixture_wall_scope.py",
     "pb_source_structural_cleanup.py",
     "pb_source_native_tiled_room_face_authority.py",
+    "pb_live_section_floor_connection.py",
+    "pb_live_section_ceiling_connection.py",
+    "pb_live_section_discovery.py",
+    "pb_section_source_authentication.py",
+    "pb_section_figured_metric_connection.py",
+    "pb_live_section_customer_output.py",
+    "pb_live_floor_area_quantity_publication.py",
+    "pb_live_floor_finish_area_source_closed_export.py",
+    "pb_live_floor_family_customer_output.py",
+    "pb_registered_finish_material.py",
+    "pb_registered_finish_review_completeness.py",
 )
 # Named, unresolved owner/P1 blocker; NOT a valid production exemption.
 KNOWN_LEGACY_UNIVERSALISATION_BLOCKERS = (
