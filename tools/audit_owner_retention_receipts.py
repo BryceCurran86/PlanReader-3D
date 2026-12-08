@@ -138,10 +138,43 @@ def compare_verified_customer_retention(baseline_run, baseline_rows,
     changed = {key for key in ids & set(new)
                if old[key] != new[key] or old_quantities[key] != new_quantities[key]}
     retained = ids - missing - changed
+    # Detect additive candidate rows claiming the same (family, canonical_entity_id)
+    # as any protected baseline row (double-counting / entity shadowing).
+    protected_entity_keys = {
+        (old_quantities[key].family, entity_id)
+        for key in ids
+        for entity_id in old_quantities[key].trace_canonical_entity_ids
+    }
+    new_only_ids = sorted(set(new) - set(old))
+    competing_entity_ids = sorted(
+        key
+        for key in new_only_ids
+        if any(
+            (new_quantities[key].family, entity_id) in protected_entity_keys
+            for entity_id in new_quantities[key].trace_canonical_entity_ids
+        )
+    )
+    protected_by_family: dict[str, dict[str, int]] = {}
+    for key in sorted(ids):
+        fam = old_quantities[key].family
+        bucket = protected_by_family.setdefault(
+            fam, {"expected": 0, "retained": 0, "missing": 0, "changed": 0}
+        )
+        bucket["expected"] += 1
+        if key in retained:
+            bucket["retained"] += 1
+        elif key in missing:
+            bucket["missing"] += 1
+        else:
+            bucket["changed"] += 1
     return {"expected_rows": len(ids), "retained_rows": len(retained),
             "retained_ids": sorted(retained), "missing_ids": sorted(missing),
-            "changed_ids": sorted(changed), "new_ids": sorted(set(new) - set(old)),
-            "exact_protected_rows_retained": not missing and not changed,
+            "changed_ids": sorted(changed), "new_ids": new_only_ids,
+            "competing_entity_ids": competing_entity_ids,
+            "protected_by_family": protected_by_family,
+            "exact_protected_rows_retained": (
+                not missing and not changed and not competing_entity_ids
+            ),
             "fresh_replay_verified": False, "live_app_verified": False,
             "benchmark_score_granted": False, "commercial_promotion_granted": False}
 
