@@ -227,6 +227,7 @@ def source_native_trace_preview(
     admit_wall_joint_paint: bool = True,
     review_packet: Mapping | None = None,
     piece_cache: LayeredPieceCache | None = None,
+    source_bytes: bytes | None = None,
 ) -> tuple[dict, bytes]:
     """Return actual native-source trace evidence + PNG on the original PDF page.
 
@@ -282,7 +283,11 @@ def source_native_trace_preview(
         raise ValueError("new_trace_admit_wall_joint_paint_must_be_bool")
     if piece_cache is not None and not isinstance(piece_cache, LayeredPieceCache):
         raise ValueError("new_trace_piece_cache_must_be_a_layered_piece_cache")
-    source_bytes = pdf_path.read_bytes()
+    # Explicit immutable snapshot: batch callers reuse the registered bytes.
+    if source_bytes is None:
+        source_bytes = pdf_path.read_bytes()
+    elif not isinstance(source_bytes, bytes):
+        raise ValueError("new_trace_source_snapshot_requires_bytes")
     sha = hashlib.sha256(source_bytes).hexdigest()
     with fitz.open(stream=source_bytes, filetype="pdf") as document:
         if page_index >= len(document):
@@ -378,10 +383,11 @@ def source_native_trace_preview(
         wall_drawings, text_frame_paths_blanked = blank_text_frame_strokes(
             vector_scope.drawings, wall_drawings, frame_words,
         )
-        from pb_source_fixture_wall_scope import blank_legend_fixture_paths
+        from pb_source_fixture_wall_scope import legend_fixture_path_ids, apply_legend_fixture_path_ids
         legend_lines = page.get_text("text").splitlines()
-        strict_wall_drawings, _ = blank_legend_fixture_paths(drawings, strict_wall_drawings, frame_words, legend_lines)
-        wall_drawings, fixture_paths_blanked = blank_legend_fixture_paths(drawings, wall_drawings, frame_words, legend_lines)
+        fixture_ids = legend_fixture_path_ids(drawings, frame_words, legend_lines)
+        strict_wall_drawings, _ = apply_legend_fixture_path_ids(drawings, strict_wall_drawings, fixture_ids)
+        wall_drawings, fixture_paths_blanked = apply_legend_fixture_path_ids(drawings, wall_drawings, fixture_ids)
         from pb_source_structural_cleanup import blank_named_nonstructural_paths
         strict_wall_drawings, _ = blank_named_nonstructural_paths(drawings, strict_wall_drawings)
         wall_drawings, named_nonstructural_count = blank_named_nonstructural_paths(drawings, wall_drawings)

@@ -334,10 +334,11 @@ def _recover_native_footprint(page, source_sha256: str, index: int) -> ExternalF
     walls, _ = blank_explicit_annotation_layers(scoped, walls)
     strict, _ = blank_text_frame_strokes(scoped, strict, words)
     walls, _ = blank_text_frame_strokes(scoped, walls, words)
-    from pb_source_fixture_wall_scope import blank_legend_fixture_paths
+    from pb_source_fixture_wall_scope import legend_fixture_path_ids, apply_legend_fixture_path_ids
     legend_lines = page.get_text("text").splitlines()
-    strict, _ = blank_legend_fixture_paths(drawings, strict, words, legend_lines)
-    walls, _ = blank_legend_fixture_paths(drawings, walls, words, legend_lines)
+    fixture_ids = legend_fixture_path_ids(drawings, words, legend_lines)
+    strict, _ = apply_legend_fixture_path_ids(drawings, strict, fixture_ids)
+    walls, _ = apply_legend_fixture_path_ids(drawings, walls, fixture_ids)
     from pb_source_structural_cleanup import blank_named_nonstructural_paths
     strict, _ = blank_named_nonstructural_paths(drawings, strict)
     walls, _ = blank_named_nonstructural_paths(drawings, walls)

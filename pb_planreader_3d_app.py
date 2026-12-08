@@ -6472,7 +6472,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
     )
     doc_path=Path(str(doc_rows[0].get("path") or "")) if doc_rows else None
     if doc_path and doc_path.is_file() and doc_path.suffix.lower()==".pdf":
-        digest=hashlib.sha256(doc_path.read_bytes()).hexdigest()
+        source_snapshot=doc_path.read_bytes()
+        digest=hashlib.sha256(source_snapshot).hexdigest()
         stored_sha=str(doc_rows[0].get("sha256") or "").strip().lower()
         # Optional document-wide live monitor, deliberately user-triggered.
         # Default page viewing still traces only the selected drawing. A
@@ -6523,6 +6524,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                         doc_path,pdf_page_number-1,
                         progress_callback=_show_live_trace,
                         source_owned_doorway_chord_closures=True,
+                        source_bytes=source_snapshot,
                     )
                     batch_results.append({
                         "page": pdf_page_number,
@@ -6569,6 +6571,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                         doc_path,int(page["page_no"])-1,
                         progress_callback=_show_live_trace,
                         source_owned_doorway_chord_closures=True,
+                        source_bytes=source_snapshot,
                     )
                 st.session_state[native_trace_key]={
                     "digest":digest,"summary":trace_summary,"png":trace_png,
