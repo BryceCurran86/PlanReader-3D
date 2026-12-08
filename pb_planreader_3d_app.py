@@ -6830,9 +6830,9 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                 "Numbered space key not authenticated: "
                 + str(space_key.get("reason"))
             )
-        # Source-native closed geometry is a read-only REVIEW lane. Keep it
-        # opt-in: running this automatically adds an expensive second source
-        # scan to every Streamlit rerun and does not authenticate rooms.
+        # Source-native closed geometry is a read-only REVIEW lane. Reuse the
+        # canonical page trace already shown above: no second exterior/room
+        # tracer is permitted to create competing candidate identities.
         spatial_key=f"native_spatial_review_{int(page['id'])}"
         with st.expander("Source-enclosed regions — unverified review", expanded=False):
             st.caption(
@@ -6853,73 +6853,19 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                 else:
                     try:
                         import fitz
-                        from pb_source_spatial_subdivision_shadow import (
-                            build_source_spatial_subdivision,
+                        from pb_canonical_source_trace_runtime import (
+                            canonical_spatial_review_report,
                         )
-                        with st.spinner("Reading source-owned enclosed geometry..."):
+                        with st.spinner("Reading canonical source room candidates..."):
                             if hashlib.sha256(doc_path.read_bytes()).hexdigest() != source_digest:
                                 raise ValueError("registered_original_source_digest_mismatch")
+                            spatial_report=canonical_spatial_review_report(
+                                native_report,
+                                source_sha256=source_digest,
+                                page_index=int(page["page_no"])-1,
+                            )
                             with fitz.open(doc_path) as original_document:
                                 original_page=original_document[int(page["page_no"])-1]
-                                rect=original_page.rect
-                                native_drawings=original_page.get_drawings()
-                                native_words=original_page.get_text("words")
-                                from pb_new_exterior_wall_preflight import (
-                                    attempt_source_native_outer_wall_first,
-                                )
-                                from pb_source_internal_swing_room_barrier import (
-                                    detect_source_internal_swing_room_barriers,
-                                )
-                                outer_source=attempt_source_native_outer_wall_first(
-                                    native_drawings,
-                                    source_words=native_words,
-                                    window_source_drawings=native_drawings,
-                                    source_page_index=int(page["page_no"])-1,
-                                )
-                                internal_source=detect_source_internal_swing_room_barriers(
-                                    native_drawings,native_words,
-                                    page_index=int(page["page_no"])-1,
-                                )
-                                source_review_barriers=(
-                                    *outer_source.window_footprint_bridges,
-                                    *outer_source.garage_door_footprint_bridges,
-                                    *outer_source.swing_door_footprint_bridges,
-                                    *outer_source.sliding_door_footprint_bridges,
-                                    *outer_source.neutral_wall_seams,
-                                    *internal_source,
-                                )
-                                spatial_report=build_source_spatial_subdivision(
-                                    native_drawings,
-                                    page_rect=(
-                                        float(rect.x0),float(rect.y0),
-                                        float(rect.x1),float(rect.y1),
-                                    ),
-                                    text_words=native_words,
-                                    topology_barriers=source_review_barriers,
-                                ).to_dict()
-                                spatial_report["internal_swing_room_barrier_count"]=len(
-                                    internal_source
-                                )
-                                # Reuse the SAME original opening witnesses;
-                                # only match them to independent wall-fill
-                                # boundary gaps. No source geometry or areas
-                                # are created by this diagnostic.
-                                from pb_source_room_opening_review import (
-                                    review_source_room_opening_gaps,
-                                )
-                                source_openings=(
-                                    *outer_source.window_footprint_bridges,
-                                    *outer_source.garage_door_footprint_bridges,
-                                    *outer_source.swing_door_footprint_bridges,
-                                    *outer_source.sliding_door_footprint_bridges,
-                                    *internal_source,
-                                )
-                                room_gap_review=review_source_room_opening_gaps(
-                                    native_drawings,native_words,source_openings,
-                                    page_index=int(page["page_no"])-1,
-                                    source_sha256=source_digest,
-                                ).to_dict()
-                                spatial_report["source_room_opening_review"]=room_gap_review
                                 from pb_source_spatial_candidate_overlay import (
                                     render_unverified_enclosures,
                                 )

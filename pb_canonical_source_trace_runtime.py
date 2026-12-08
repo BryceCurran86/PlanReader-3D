@@ -387,6 +387,86 @@ def canonical_external_footprint_trace(
     )
 
 
+def canonical_spatial_review_report(
+    summary: Mapping[str, Any],
+    *,
+    source_sha256: str,
+    page_index: int,
+) -> dict[str, Any]:
+    """Adapt the validated room candidates for the live read-only review.
+
+    The live app used to run a second exterior/room tracer when a user opened
+    its spatial-review expander.  That could display geometry with identities
+    different from the trace already shown for the same source page.  This
+    adapter reuses only the canonical model and deliberately emits the narrow
+    report shape consumed by the overlay.  It does not authenticate a room or
+    grant metric, material, quantity, or customer authority.
+    """
+    model = _validate_trace(
+        summary,
+        source_sha256=source_sha256,
+        page_index=page_index,
+    )
+    regions = []
+    for room in model["rooms"]:
+        polygon = [
+            [float(point[0]), float(point[1])]
+            for point in (room.get("polygon_pdf_pts") or ())
+        ]
+        owners = [
+            int(value)
+            for value in (room.get("bounding_wall_path_indices") or ())
+        ]
+        if len(polygon) < 3 or not owners:
+            continue
+        bounds = room.get("bbox_pdf_pts") or ()
+        if len(bounds) != 4:
+            xs = [point[0] for point in polygon]
+            ys = [point[1] for point in polygon]
+            bounds = [min(xs), min(ys), max(xs), max(ys)]
+        regions.append({
+            "region_id": str(room["trace_room_id"]),
+            "kind": "unverified_enclosed_candidate",
+            "bounds_pdf_pts": [float(value) for value in bounds],
+            "polygon_pdf_pts": polygon,
+            "area_pdf_pts": float(room.get("area_pt2") or 0.0),
+            "label": "CANONICAL ROOM CANDIDATE",
+            "semantic_role": "canonical_source_room_candidate_not_authority",
+            "bounding_wall_body_ids": [],
+            "bounding_native_path_ids": owners,
+            "is_hole_in_building": False,
+            "is_conditioned_living": False,
+            "status": "candidate",
+            "reason": "canonical_source_trace_room_candidate",
+            "physical_space_authenticated": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        })
+    return {
+        "status": "candidate" if regions else "abstained",
+        "reason": (
+            "canonical_source_trace_room_candidates"
+            if regions else "canonical_source_trace_room_candidate_unavailable"
+        ),
+        "canonical_trace_model_id": str(model["trace_model_id"]),
+        "source_sha256": source_sha256,
+        "page_index": page_index,
+        "total_region_count": len(regions),
+        "interior_room_count": 0,
+        "courtyard_hole_count": 0,
+        "attached_outdoor_count": 0,
+        "disconnected_decoy_count": 0,
+        "unverified_enclosed_count": len(regions),
+        "source_topology_barrier_count": len(model["openings"]),
+        "regions": regions,
+        "boundary_faces": [],
+        "physical_space_authenticated": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "official_frozen120_score_change": 0,
+    }
+
+
 def trace_canonical_source_pages(
     pdf_path: str | Path,
     page_indices: Sequence[int],
@@ -453,6 +533,7 @@ __all__ = [
     "CanonicalSourceTracePage",
     "CanonicalSourceTraceRouteError",
     "canonical_external_footprint_trace",
+    "canonical_spatial_review_report",
     "trace_canonical_source_bytes",
     "trace_canonical_source_page",
     "trace_canonical_source_pages",

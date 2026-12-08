@@ -10,6 +10,7 @@ from pb_canonical_source_trace_runtime import (
     CANONICAL_SOURCE_TRACE_STAGE_ORDER,
     CanonicalSourceTraceRouteError,
     canonical_external_footprint_trace,
+    canonical_spatial_review_report,
     trace_canonical_source_bytes,
     trace_canonical_source_page,
     trace_canonical_source_pages,
@@ -138,4 +139,45 @@ def test_canonical_bytes_adapter_reuses_native_exterior_candidate(tmp_path):
             payload,
             0,
             expected_source_sha256="0" * 64,
+        )
+
+
+def test_live_spatial_review_reuses_canonical_candidate_identities(tmp_path):
+    path = _plan(tmp_path / "spatial-review.pdf")
+    trace = trace_canonical_source_page(path, 0, include_preview_png=False)
+
+    report = canonical_spatial_review_report(
+        trace.summary,
+        source_sha256=trace.source_sha256,
+        page_index=0,
+    )
+
+    expected = [
+        room["trace_room_id"]
+        for room in trace.model["rooms"]
+        if len(room.get("polygon_pdf_pts") or ()) >= 3
+        and room.get("bounding_wall_path_indices")
+    ]
+    assert [row["region_id"] for row in report["regions"]] == expected
+    assert report["canonical_trace_model_id"] == trace.trace_model_id
+    assert report["physical_space_authenticated"] is False
+    assert report["measurement_authorized"] is False
+    assert report["commercial_publishable"] is False
+    assert report["official_frozen120_score_change"] == 0
+    assert all(
+        row["measurement_authorized"] is False
+        and row["commercial_publishable"] is False
+        for row in report["regions"]
+    )
+
+    tampered = deepcopy(trace.summary)
+    tampered["canonical_source_trace_model"]["trace_model_id"] = "forged"
+    with pytest.raises(
+        CanonicalSourceTraceRouteError,
+        match="model_identity_mismatch",
+    ):
+        canonical_spatial_review_report(
+            tampered,
+            source_sha256=trace.source_sha256,
+            page_index=0,
         )

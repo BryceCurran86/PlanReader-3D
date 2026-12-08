@@ -62,6 +62,10 @@ def verify_route_contract(root: Path = ROOT) -> None:
     app = _function(_parse(root, "pb_planreader_3d_app.py"), "plan_mapper_page")
     if "trace_canonical_source_page" not in _calls(app):
         raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: original app stopped using canonical trace runtime")
+    if "canonical_spatial_review_report" not in _calls(app):
+        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: live spatial review bypasses canonical trace model")
+    if "attempt_source_native_outer_wall_first" in _calls(app):
+        raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: live app independently retraces exterior geometry")
     if {"auto_detect_building_envelope", "auto_detect_envelope_shapes"} & _calls(app):
         raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: old envelope fallback reintroduced to drawing UI")
 
