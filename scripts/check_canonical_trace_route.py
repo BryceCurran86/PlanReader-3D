@@ -26,6 +26,29 @@ def _calls(node: ast.AST) -> set[str]:
     }
 
 
+# These are live callers, not a new quantity or preview authority.
+PRODUCTION_TRACE_ROUTES = (
+    ("pb_planreader_pdf_extractor.py", "extract_from_pdf", "trace_external_footprint_first"),
+    ("pb_live_physical_net_wall_integration.py", "_collect_live_physical_net_wall_claim", "trace_external_footprint_first"),
+    ("pb_source_native_tiled_room_face_authority.py", "find_footprint_bounded_native_tiled_room_face", "trace_external_footprint_first"),
+    ("pb_vr_source_plan_scene_builder.py", "_extract_source_plan_geometry_with_doc", "source_native_trace_preview"),
+    ("pb_guided_review_recalculation.py", "recalculate_review", "source_native_trace_preview"),
+    ("pb_external_footprint_first_trace.py", "_recover_native_footprint", "attempt_source_native_outer_wall_first"),
+)
+
+
+def _verify_production_call(root: Path, path: str, function: str, required: str) -> None:
+    # The PDF extractor is a class method; live net-wall also nests its cache
+    # callback. Check the actual function scope rather than whole-file text.
+    nodes = [node for node in ast.walk(_parse(root, path))
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+             and node.name == function]
+    if len(nodes) != 1 or required not in _calls(nodes[0]):
+        raise AssertionError(
+            f"CANONICAL_TRACE_ROUTE_BLOCKED: {path}:{function} missing {required}"
+        )
+
+
 def verify_route_contract(root: Path = ROOT) -> None:
     app = _function(_parse(root, "pb_planreader_3d_app.py"), "plan_mapper_page")
     if "source_native_trace_preview" not in _calls(app):
@@ -52,6 +75,9 @@ def verify_route_contract(root: Path = ROOT) -> None:
     execute = _function(runner, "run_preview")
     if "source_native_trace_preview" not in _calls(execute):
         raise AssertionError("CANONICAL_TRACE_ROUTE_BLOCKED: approved preview runner does not execute native preview")
+
+    for path, function, required in PRODUCTION_TRACE_ROUTES:
+        _verify_production_call(root, path, function, required)
 
     # Cached source reuse must not downgrade to a raster/inside-face diagnostic.
     cache = _parse(root, "tools/run_verified_planreader_sources.py")
