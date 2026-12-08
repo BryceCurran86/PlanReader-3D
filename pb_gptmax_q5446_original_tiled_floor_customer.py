@@ -344,6 +344,7 @@ def _issue_original_q5446_native_tiled_floor(
                     return _blocked("source_primitive_cap")
             face = find_unique_native_tiled_room_face(
                 page=target_page, page_number=page_number, room_label=room_label,
+                source_sha256=SOURCE_SHA256,
             )
             if face is None:
                 from pb_source_native_tiled_room_face_authority import find_footprint_bounded_native_tiled_room_face
