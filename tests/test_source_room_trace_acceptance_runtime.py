@@ -142,6 +142,17 @@ def test_source_section_review_bridge_keeps_floor_and_ceiling_independent():
         page_id="2",room_label="FOOD PREP",family="ceiling",ring_result=rings)
     assert floor["status"] == "CANDIDATE"
     assert floor["source_section_ownership"]["physical_room_id"] == "shared"
+    assert floor["quantity_scope"] == "shared_physical_room"
+    assert floor["quantity_owner_count"] == 1
+    assert floor["measurement_owner_ring_id"] == "shared"
+    assert floor["section_label_is_measurement_boundary"] is False
+    assert not floor["independent_section_quantities_required"]
+    other = review_original_section_quantity([page],source_sha256="a"*64,
+        page_id="1",room_label="WASH UP",family="floor",ring_result=rings)
+    assert other["measurement_owner_ring_id"] == floor["measurement_owner_ring_id"]
+    assert other["quantity_owner_count"] == 1
+    assert other["candidate_area_m2"] is None
+    assert not other["commercial_publishable"]
     assert floor["candidate_area_m2"] is None
     assert not floor["commercial_publishable"]
     assert ceiling["status"] == "ABSTAINED"

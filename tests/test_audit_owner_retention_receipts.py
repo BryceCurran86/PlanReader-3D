@@ -127,3 +127,53 @@ def test_protected_roster_rejects_invalid_scope(setup, manifest, count):
     _, root, _, _, _ = setup
     with pytest.raises(ValueError):
         audit.compare_protected_roster(root, root, root, manifest, expected_count=count)
+
+@pytest.mark.parametrize("mode", ["empty", "duplicate"])
+def test_both_audits_refuse_incomplete_or_duplicate_source_roster(setup, monkeypatch, mode):
+    baseline, root, source, _, _ = setup
+    row = {"path": source, "sha256": SHA}
+    monkeypatch.setattr(audit, "original_roster",
+                        lambda *_: [] if mode == "empty" else [row, row])
+    assert not audit.audit_receipts(baseline, root, root)["full_hash_retention_verified"]
+    result = audit.compare_protected_roster(root, root, root,
+        {"project-7": ["qty-1", "qty-2"]}, expected_count=2)
+    assert not result["exact_protected_rows_retained"]
+
+
+def test_repeated_receipt_read_cannot_overwrite_initial_identity(setup, monkeypatch):
+    _, root, _, customer, _ = setup
+    stable = audit._stable_original_digest
+    reads = 0
+    def changed(path):
+        nonlocal reads
+        digest, identity = stable(path)
+        if path == customer:
+            reads += 1
+            if reads >= 2:
+                # Same bytes on a replacement inode; the first identity is lost.
+                identity = (*identity, 1)
+        return digest, identity
+    monkeypatch.setattr(audit, "_stable_original_digest", changed)
+    result = audit.compare_protected_roster(root, root, root,
+        {"project-7": ["qty-1", "qty-2"]}, expected_count=2)
+    assert reads >= 2
+    assert not result["exact_protected_rows_retained"]
+    assert result["retained_rows"] == 0
+
+
+def test_same_values_with_foreign_revision_are_not_retained():
+    from dataclasses import replace
+    from tests.test_customer_output_verification import quantity, trace, authority
+    from pb_source_closed_run_export import seal_source_closed_run
+    from pb_quantity_takeoff_adapter import quantities_to_takeoff_output_rows
+    q = quantity("qty-1", "floor-1")
+    q = replace(q, metadata={**q.metadata, "revision_id": "rev-other"})
+    old, old_rows = sealed_and_rows()
+    traces = {q.quantity_id: replace(trace(q), revision_id="rev-other",
+                                     current_revision_id="rev-other")}
+    new = seal_source_closed_run((q,), project_id="project-7", traces_by_quantity_id=traces)
+    rows = quantities_to_takeoff_output_rows((q,), traces_by_quantity_id=traces,
+        authorities_by_quantity_id={q.quantity_id: authority()})
+    with pytest.raises(ValueError, match="retention source universe mismatch"):
+        audit.compare_verified_customer_retention(old, old_rows, new, rows,
+            protected_ids=["qty-1"], expected_count=1)

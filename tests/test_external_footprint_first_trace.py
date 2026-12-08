@@ -78,10 +78,10 @@ def test_nonunique_or_invalid_page_scopes_refused(tmp_path, pages):
 def test_original_production_collector_calls_exterior_before_wall_or_room(tmp_path, monkeypatch):
     path = _plan(tmp_path, walls=True)
     calls = []
-    original = live.trace_external_footprint_first
+    original = live.trace_canonical_source_pages
 
     def trace(*args, **kwargs):
-        calls.append("exterior")
+        calls.append("canonical")
         return original(*args, **kwargs)
 
     class StopAfterFirstGeometry(Exception):
@@ -89,14 +89,14 @@ def test_original_production_collector_calls_exterior_before_wall_or_room(tmp_pa
 
     def wall(*args, **kwargs):
         calls.append("wall_opening")
-        assert calls == ["exterior", "wall_opening"]
+        assert calls == ["canonical", "wall_opening"]
         raise StopAfterFirstGeometry
 
-    monkeypatch.setattr(live, "trace_external_footprint_first", trace)
+    monkeypatch.setattr(live, "trace_canonical_source_pages", trace)
     monkeypatch.setattr(live, "compose_live_wall_opening_authority", wall)
     with pytest.raises(StopAfterFirstGeometry):
         live.collect_live_physical_net_wall_claim(path, pages=(0,), topology_pages=(0,))
-    assert calls == ["exterior", "wall_opening"]
+    assert calls == ["canonical", "wall_opening"]
 
 def test_bounded_source_viewport_preserves_original_path_indices(tmp_path):
     from pb_external_footprint_first_trace import (

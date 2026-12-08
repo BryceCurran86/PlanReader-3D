@@ -324,6 +324,12 @@ def test_internal_host_cannot_be_overridden_by_external_frame():
 @pytest.mark.parametrize("changes", [
     {"schedule_row_description": "Height: 2400"},
     {"schedule_row_description": "870 x 2340"},
+    {"schedule_row_description": "870 mm x 2340 mm"},
+    {"schedule_row_description": "870 \u00d7 2340"},
+    {"schedule_row_description": "870 x 2.34 m"},
+    {"schedule_row_description": "0.87 m \u00d7 2.34 m"},
+    {"type_mark": "2.34 m x 870 mm"},
+    {"schedule_row_description": "870*2340"},
     {"schedule_row_description": "Custom height"},
     {"type_mark": "Ht 2400"},
     {"elevation_frame_height_mm": 2100.0},

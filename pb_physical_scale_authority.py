@@ -754,7 +754,14 @@ def verified_local_dimension_scale(result, selector):
                     selector.page_id, selector.viewport_id or f"page:{selector.page_id}")
             or type(result.mm_per_point) not in (int, float)
             or not math.isfinite(result.mm_per_point) or result.mm_per_point <= 0
+            or type(result.corroborating_witness_ids) is not tuple
             or not result.corroborating_witness_ids
+            or any(type(wid) is not str or not wid.strip() or wid != wid.strip()
+                   for wid in result.corroborating_witness_ids)
+            or len(set(result.corroborating_witness_ids)) != len(result.corroborating_witness_ids)
+            or type(result.corroborating_ratio_denominators) is not tuple
+            or any(type(ratio) not in (int, float) or not 1 <= ratio <= 5000
+                   for ratio in result.corroborating_ratio_denominators)
             or (len(result.corroborating_witness_ids) < 2
                 and not result.corroborating_ratio_denominators)):
         return None

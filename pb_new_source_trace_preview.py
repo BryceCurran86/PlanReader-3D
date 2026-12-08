@@ -40,6 +40,7 @@ from pb_new_source_annotation_layer_scope import blank_explicit_annotation_layer
 from pb_new_source_dark_ink_scope import include_source_neutral_dark_strokes
 from pb_new_source_modality_router import classify_source_page_modality
 from pb_new_typed_vector_ink_scope import scope_outlined_vector_lettering
+from pb_migration_contracts import stable_contract_id
 from pb_next_wall_ring_preview import (
     KIND_SOURCE_OWNED_CHORD,
     LayeredPieceCache,
@@ -73,6 +74,206 @@ from pb_source_owned_doorway_chord_preview_shadow import (
 # The summary key of the opt-in shadow block of source-owned doorway chords (read-only evidence, never applied to the rings).
 _CHORD_SHADOW_KEY = "source_owned_doorway_chord_shadow"
 _CHORD_CLOSURES_KEY = "source_owned_doorway_chord_closures"
+CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION = "1.0.0"
+
+
+def _polygon_points(polygon) -> list[list[float]]:
+    """Serialize one producer-owned barrier polygon in the native PDF frame."""
+    if polygon is None or polygon.is_empty:
+        return []
+    try:
+        coordinates = list(polygon.exterior.coords)
+    except (AttributeError, TypeError, ValueError):
+        return []
+    if len(coordinates) > 1 and coordinates[0] == coordinates[-1]:
+        coordinates.pop()
+    return [
+        [round(float(x), 6), round(float(y), 6)]
+        for x, y in coordinates
+    ]
+
+
+def _canonical_source_trace_model(
+    *,
+    source_sha256: str,
+    page_index: int,
+    outer_wall: SourceNativeOuterWallAttempt,
+    result,
+    recorder: BarrierRecorder,
+) -> dict:
+    """Return the exact automatic trace model shared by UI, production and VR.
+
+    This is a topology receipt, not physical or measurement authority. Stable
+    ids derive only from immutable source/page/path geometry, so every entry
+    point can correlate the same object without retracing the page.
+    """
+    wall_strips = []
+    for key, polygon in sorted(recorder.strips.items(), key=lambda item: item[0]):
+        path_index = int(key[0])
+        bounds = [round(float(value), 6) for value in polygon.bounds]
+        payload = {
+            "source_sha256": source_sha256,
+            "page_index": page_index,
+            "native_path_indices": [path_index],
+            "bounds_pdf_pts": bounds,
+        }
+        wall_strips.append({
+            "trace_wall_id": stable_contract_id(
+                "source_trace_wall", payload, digest_chars=32,
+            ),
+            **payload,
+            "source_kind": "wall_strip",
+            "polygon_pdf_pts": _polygon_points(polygon),
+            "physical_wall_authenticated": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        })
+
+    wall_fills = []
+    for key, polygon in sorted(recorder.fills.items(), key=lambda item: item[0]):
+        path_index = int(key[0])
+        bounds = [round(float(value), 6) for value in polygon.bounds]
+        payload = {
+            "source_sha256": source_sha256,
+            "page_index": page_index,
+            "native_path_indices": [path_index],
+            "bounds_pdf_pts": bounds,
+        }
+        wall_fills.append({
+            "trace_wall_id": stable_contract_id(
+                "source_trace_wall_fill", payload, digest_chars=32,
+            ),
+            **payload,
+            "source_kind": "wall_fill",
+            "polygon_pdf_pts": _polygon_points(polygon),
+            "physical_wall_authenticated": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        })
+
+    openings = []
+    for closure in sorted(result.closures, key=lambda row: row.closure_id):
+        low, high = (float(value) for value in closure.band)
+        start, end = (float(value) for value in closure.gap_interval)
+        bounds = (
+            [start, low, end, high]
+            if closure.horizontal
+            else [low, start, high, end]
+        )
+        openings.append({
+            "trace_opening_id": str(closure.closure_id),
+            "source_sha256": source_sha256,
+            "page_index": page_index,
+            "kind": str(closure.kind),
+            "horizontal": bool(closure.horizontal),
+            "bounds_pdf_pts": [round(value, 6) for value in bounds],
+            "native_path_indices": [
+                int(value) for value in closure.native_path_indices
+            ],
+            "wall_path_indices": [
+                int(value) for value in closure.wall_path_indices
+            ],
+            "physical_opening_authenticated": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        })
+
+    rooms = []
+    for ring in sorted(result.rings, key=lambda row: row.record_id):
+        rooms.append({
+            "trace_room_id": str(ring.record_id),
+            "source_sha256": source_sha256,
+            "page_index": page_index,
+            "polygon_pdf_pts": [
+                [round(float(x), 6), round(float(y), 6)]
+                for x, y in ring.polygon_pdf_pts
+            ],
+            "interior_hole_rings_pdf_pts": [
+                [
+                    [round(float(x), 6), round(float(y), 6)]
+                    for x, y in hole
+                ]
+                for hole in getattr(ring, "interior_hole_rings_pdf_pts", ())
+            ],
+            "area_pt2": round(float(ring.area_pt2), 6),
+            "bbox_pdf_pts": [
+                round(float(value), 6) for value in ring.bbox_pdf_pts
+            ],
+            "bounding_wall_path_indices": [
+                int(value) for value in ring.bounding_wall_path_indices
+            ],
+            "bounding_closure_ids": [
+                str(value) for value in ring.bounding_closure_ids
+            ],
+            "edge_owner_ids": [
+                [str(value) for value in owners]
+                for owners in ring.edge_owner_ids
+            ],
+            "status": ring.status.value,
+            "reason_codes": [str(value) for value in ring.reason_codes],
+            # This shared trace model is candidate topology only. Physical
+            # room and metric authorities must independently consume/reprove
+            # the source; they are never inherited from this diagnostic row.
+            "physical_room_authenticated": False,
+            "metric_area_issued": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        })
+
+    exterior_payload = {
+        "source_sha256": source_sha256,
+        "page_index": page_index,
+        "native_path_indices": [
+            int(value) for value in outer_wall.source_wall_path_ids
+        ],
+        "polygon_pdf_pts": [
+            [round(float(x), 6), round(float(y), 6)]
+            for x, y in outer_wall.polygon_pdf_pts
+        ],
+    }
+    producer = (
+        "pb_layered_wall_doorway_room_ring_shadow."
+        "build_layered_wall_doorway_room_rings"
+    )
+    model_payload = {
+        "source_sha256": source_sha256,
+        "page_index": page_index,
+        "producer": producer,
+        "exterior": exterior_payload,
+        "wall_ids": [row["trace_wall_id"] for row in (*wall_strips, *wall_fills)],
+        "opening_ids": [row["trace_opening_id"] for row in openings],
+        "room_ids": [row["trace_room_id"] for row in rooms],
+    }
+    return {
+        "schema_version": CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION,
+        "trace_model_id": stable_contract_id(
+            "canonical_source_trace", model_payload, digest_chars=32,
+        ),
+        "source_sha256": source_sha256,
+        "page_index": page_index,
+        "producer": producer,
+        "stage_order": [
+            "authenticated_nonstructural_exclusion",
+            "external_footprint",
+            "internal_wall_candidates",
+            "source_opening_closures",
+            "physical_room_ring_candidates",
+        ],
+        "exterior": {
+            "status": str(outer_wall.status),
+            "reason": str(outer_wall.reason),
+            **exterior_payload,
+            "physical_wall_authenticated": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        },
+        "walls": [*wall_strips, *wall_fills],
+        "openings": openings,
+        "rooms": rooms,
+        "quantity_authorized": False,
+        "commercial_publishable": False,
+        "diagnostic_only": True,
+    }
 
 
 def _full_page_source_tiles(width: float, height: float, drawing_count: int):
@@ -580,10 +781,14 @@ def source_native_trace_preview(
         )
         if piece_cache is not None:
             tracer_kwargs["piece_cache"] = piece_cache  # both room traces below; keyed by every tracer input
-        recorder = None if packet is None else BarrierRecorder()
+        # Always retain the exact automatic barrier pieces. Plan Mapper,
+        # production replay and VR consume this one model instead of each
+        # entry point reconstructing the page with different tracer options.
+        recorder = BarrierRecorder()
         result = build_layered_wall_doorway_room_rings(
-            wall_drawings, source_native_cs_jamb_closure=False, source_native_internal_swing_closure=False, **tracer_kwargs,
-            **({} if recorder is None else {"barrier_view": recorder}),
+            wall_drawings, source_native_cs_jamb_closure=False, source_native_internal_swing_closure=False,
+            **tracer_kwargs,
+            barrier_view=recorder,
         )
         if doorway_chords is not None:
             _mark_applied_doorway_chords(doorway_chords, result.closures)
@@ -1089,6 +1294,13 @@ def source_native_trace_preview(
             "source_path_candidate_counts": native_wall_counts,
             "candidate_enclosed_regions": len(result.rings),
             "temporary_opening_closures": len(result.closures),
+            "canonical_source_trace_model": _canonical_source_trace_model(
+                source_sha256=sha,
+                page_index=page_index,
+                outer_wall=outer_wall,
+                result=result,
+                recorder=recorder,
+            ),
             "exterior_physical_wall_authenticated": False,
             "quantity_authorized": False,
             "commercial_publishable": False,

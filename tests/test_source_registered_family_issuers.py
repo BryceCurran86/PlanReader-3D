@@ -291,11 +291,19 @@ def test_single_issuer_slot_returns_the_issuers_own_verified_seal(synthetic_issu
     module, calls = synthetic_issuers
     registration = _slot((_ref("issue_tile", 1),))
     quantities, sealed, rows = handoff._registered_source_family_handoff(
-        tmp_path / "s.pdf", registration, workspace_id=1, source_sha256=SYNTHETIC_SHA, project_id="unused-for-one",
+        tmp_path / "s.pdf", registration, workspace_id=1, source_sha256=SYNTHETIC_SHA, project_id="synthetic-project",
     )
     direct = module.issue_tile(tmp_path / "s.pdf", workspace_id=1)
     assert sealed.to_dict() == direct.sealed_run.to_dict()
     assert quantities == direct.quantities and rows == direct.customer_rows
+
+
+def test_single_issuer_slot_fails_closed_when_the_caller_project_differs(synthetic_issuers, tmp_path):
+    registration = _slot((_ref("issue_tile", 1),))
+    assert handoff._registered_source_family_handoff(
+        tmp_path / "s.pdf", registration, workspace_id=1,
+        source_sha256=SYNTHETIC_SHA, project_id="relabelled",
+    ) is None
 
 
 def test_combined_slot_fails_closed_when_the_caller_project_differs(synthetic_issuers, tmp_path):
