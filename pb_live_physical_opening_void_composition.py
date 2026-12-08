@@ -235,12 +235,24 @@ def _local_aperture_recovery_allowed(*, host_frame_record_id, area_m2,
                                      height_record_id, scale_record_id,
                                      opening_void_record_id,
                                      figured_area_record_id) -> bool:
-    """Local review may fill an empty slot, never revisit retained axes."""
-    return all(value is None for value in (
-        host_frame_record_id, area_m2, width_m, height_m, width_record_id,
-        height_record_id, scale_record_id, opening_void_record_id,
+    """Fill a missing width without rewriting any existing axis or area.
+
+    A host frame, independently measured height, or scale receipt is not a
+    width receipt. Their presence must not block a source-owned local width.
+    Complete/issued openings and partial width receipts remain immutable.
+    """
+    if any(value is not None for value in (
+        area_m2, width_m, width_record_id, opening_void_record_id,
         figured_area_record_id,
-    ))
+    )):
+        return False
+    if height_m is not None:
+        if (type(height_m) not in (int, float) or not math.isfinite(height_m)
+                or height_m <= 0 or not height_record_id):
+            return False
+    elif height_record_id is not None:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
