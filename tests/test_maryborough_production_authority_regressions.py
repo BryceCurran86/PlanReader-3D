@@ -9,7 +9,8 @@ import fitz
 import pytest
 
 import pb_cross_view_room_area_authority as room_area
-import pb_source_cross_view_floor_correspondence_shadow as correspondence
+import pb_legacy_cross_sheet_geometry as correspondence
+import pb_source_cross_view_floor_correspondence_shadow as shared_correspondence
 from pb_migration_contracts import EvidenceResolutionStatus, QuantityEvidence
 from tests import test_cross_view_room_area_authority_v1 as source_fixture
 
@@ -19,7 +20,7 @@ class _RegistryValue:
     value: int
 
 
-@pytest.fixture(params=[room_area, correspondence], ids=["room-area", "correspondence"])
+@pytest.fixture(params=[room_area, shared_correspondence], ids=["room-area", "correspondence"])
 def registry(request):
     return request.param._UniqueWeakValueDictionary()
 

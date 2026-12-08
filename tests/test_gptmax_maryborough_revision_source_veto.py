@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import pb_source_cross_view_floor_correspondence_shadow as bridge
+import pb_legacy_cross_sheet_geometry as bridge
 from pb_migration_contracts import EvidenceResolutionStatus
 
 

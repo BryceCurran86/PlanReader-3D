@@ -6,7 +6,7 @@ from pathlib import Path
 import fitz
 import pytest
 
-import pb_source_cross_view_floor_correspondence_shadow as producer
+import pb_legacy_cross_sheet_geometry as producer
 
 
 def segment(x0, y0, x1, y1):
