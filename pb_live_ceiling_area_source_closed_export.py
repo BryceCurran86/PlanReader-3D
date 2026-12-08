@@ -151,9 +151,7 @@ def build_live_ceiling_area_source_traces(
 
         metadata = quantity.metadata if isinstance(quantity.metadata, Mapping) else {}
         if (
-            metadata.get("commercial_projection_allowed") is False
-            or metadata.get("shadow_only") is True
-            or metadata.get("quantity_handoff_only") is True
+            metadata.get("shadow_only") is True
             or (
                 "inclusion_status" in metadata
                 and metadata.get("inclusion_status") != "INCLUSION"
