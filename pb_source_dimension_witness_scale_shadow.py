@@ -141,7 +141,14 @@ def corroborate_dimension_witness_scale_shadow(
             )
 
     scoped_witnesses: list[tuple[str, float]] = []
+    seen_witnesses: set[str] = set()
     for w in dimension_witnesses:
+        if (type(w.witness_id) is not str or not w.witness_id.strip()
+                or w.witness_id != w.witness_id.strip()
+                or w.witness_id in seen_witnesses):
+            return _blocked(EvidenceResolutionStatus.CONFLICT,
+                            "invalid_or_duplicate_dimension_witness_identity")
+        seen_witnesses.add(w.witness_id)
         if (
             w.document_id != document_id
             or w.revision_id != revision_id

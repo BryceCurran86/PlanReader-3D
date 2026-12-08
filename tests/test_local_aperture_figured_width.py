@@ -159,6 +159,11 @@ def test_local_scale_receipt_rejects_foreign_scope_and_weak_corroboration():
     assert verified is not None and verified[0]==3.5 and verified[1].startswith('local_dimension_scale_')
     assert verified_local_dimension_scale(replace(result,revision_id='other'),selector) is None
     assert verified_local_dimension_scale(replace(result,corroborating_witness_ids=('w1',)),selector) is None
+    for bad_ids in (('w1','w1'), ('w1',''), ('w1',None), ('w1',' w2')):
+        assert verified_local_dimension_scale(replace(result,corroborating_witness_ids=bad_ids),selector) is None
+    for bad_ratio in (float('nan'), float('inf'), 0., -1., True, '100'):
+        assert verified_local_dimension_scale(replace(result,corroborating_witness_ids=('w1',),
+            corroborating_ratio_denominators=(bad_ratio,)),selector) is None
     assert verified_local_dimension_scale(replace(result,corroborating_witness_ids=('w1',),corroborating_ratio_denominators=(100.,)),selector) is not None
 
 
