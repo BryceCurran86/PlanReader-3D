@@ -37,8 +37,12 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
         allowed=set(families)
         if not allowed <= {"floor_finish_area", "ceiling_lining"}:
             raise ValueError("unsupported section customer family")
+        floor_claim = claim
+        if "floor_finish_area" in allowed and getattr(claim, "floor_finish_scope_recoveries", ()):
+            from pb_registered_floor_finish_scope import plain_floor_recovery_scope_view
+            floor_claim = plain_floor_recovery_scope_view(claim)
         candidates=(
-            *((f.canonical_floor_id,seal_live_floor_sections,"floor_id",f) for f in claim.canonical_floors
+            *((f.canonical_floor_id,seal_live_floor_sections,"floor_id",f) for f in floor_claim.canonical_floors
               if "floor_finish_area" in allowed),
             *((c.canonical_ceiling_id,seal_live_ceiling_sections,"ceiling_id",c) for c in claim.canonical_ceilings
               if "ceiling_lining" in allowed),
