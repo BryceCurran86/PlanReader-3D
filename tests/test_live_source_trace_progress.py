@@ -33,7 +33,7 @@ def test_live_trace_reports_page_count_progress_and_incremental_images(tmp_path)
     assert "drawing_outer_boundary" in stages
     assert "drawing_openings_and_wall_ends" in stages
     assert "drawing_enclosed_room_candidates" in stages
-    assert len([x for x in events if x.get("overlay_png")]) >= 4
+    assert all(x.get("overlay_png") for x in events)
     assert all(
         event["page_index"] == 0
         and event["page_number"] == 1
