@@ -115,3 +115,21 @@ def test_valid_geometric_match_remains_noncommercial_source_candidate():
     }
     assert all(not r.commercial_projection_allowed and not r.takeoff_eligible
                for r in result.records)
+
+def test_native_candidate_identity_is_bound_to_exact_source_snapshot():
+    data = _original()
+    producer = SourceCrossViewFloorCorrespondenceProducer()
+    def evaluate(snapshot):
+        return producer.evaluate_source_native(
+            selector=_selector(data, snapshot_id=snapshot), original_pdf_bytes=data,
+            measured_boxes=_boxes(), finish_codes=("FX42", "FX91"), trials=2,
+        )
+    a, b = evaluate("snapshot-a"), evaluate("snapshot-b")
+    assert a.records and b.records
+    for record in a.records:
+        assert record.document_id == "unknown-project-3000"
+        assert record.revision_id == "original-1"
+        assert record.source_sha256 == hashlib.sha256(data).hexdigest()
+        assert record.snapshot_id == "snapshot-a"
+        assert not record.commercial_projection_allowed and not record.takeoff_eligible
+    assert {r.record_id for r in a.records}.isdisjoint(r.record_id for r in b.records)

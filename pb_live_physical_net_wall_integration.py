@@ -1402,6 +1402,8 @@ def _collect_live_physical_net_wall_claim(
             "floors": canonical_floors,
             "correspondence_records": correspondence_records,
         }
+        if cross_sheet_registered_only:
+            floor_kwargs["require_registered_cross_sheet"] = True
         if support_pids:
             import inspect
             sig = inspect.signature(CrossViewFloorFinishProducer.from_source)
