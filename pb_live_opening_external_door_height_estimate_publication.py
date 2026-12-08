@@ -35,7 +35,7 @@ _HEIGHT_EXCEPTION_NOTE_RE = re.compile(
     r"\b(?:as per|refer to|to suit)\s+(?:the\s+)?(?:manufacturer|supplier)\b"
     r"|\bfull[\s-]+height\b"
     r"|\b(?:height|high|ht)\s*[:=]?\s*\d+(?:[.,]\d+)?(?:\s*(?:mm|m))?\b"
-    r"|\b(?:\d{3,5}|\d+[.,]\d+\s*m)\s*[x?]\s*\d{3,5}\b"
+    r"|\b(?:\d{3,5}(?:\s*mm)?|\d+[.,]\d+\s*m)\s*[x\u00d7*]\s*(?:\d{3,5}(?:\s*mm)?|\d+[.,]\d+\s*m)\b"
     r"|\b(?:custom|non[ -]?standard|variable)\s+(?:door\s+)?height\b"
     r"|\b\d+(?:[.,]\d+)?\s*(?:mm|m)?\s*(?:high|height)\b",
     re.IGNORECASE,
