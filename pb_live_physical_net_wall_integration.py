@@ -103,6 +103,10 @@ from pb_viewport_segmentation import (
 
 
 LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION = "1.4.0"
+# Native-source evidence identities are versioned independently of the
+# orchestration/claim envelope. Adding a candidate-only trace parent does
+# not change the source decoder or independently authenticated host proof.
+LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION = "1.3.0"
 LIVE_PHYSICAL_NET_WALL_INTEGRATION_RESOLVED = (
     "live_physical_net_wall_integration_resolved"
 )
@@ -653,7 +657,7 @@ def _collect_live_physical_net_wall_claim(
     )
     source = SourceVisibilityProducer(
         producer_method="live-physical-net-wall",
-        producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
+        producer_version=LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
         **native_text_kwargs,
     )
     from contextlib import nullcontext
@@ -989,7 +993,7 @@ def _collect_live_physical_net_wall_claim(
                 page_count=page_count,
                 evidence_ids=(),
                 producer="live-physical-net-wall",
-                producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
+                producer_version=LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
             )
 
             scale_calibration = None
@@ -1317,7 +1321,7 @@ def _collect_live_physical_net_wall_claim(
             # geometry before the independent semantic snapshot raises peak RAM.
             surface_semantic_source = SourceVisibilityProducer(
                 producer_method="live-surface-semantic",
-                producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
+                producer_version=LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
                 **native_text_kwargs,
             )
             semantic_published = surface_semantic_source.ingest_native_pdf_bytes(
@@ -1811,7 +1815,7 @@ def _collect_finished_face_statements(
     page_ids = tuple(str(int(index) + 1) for index in statement_pages)
     statement_source = SourceVisibilityProducer(
         producer_method="live-wall-build-up-statement",
-        producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
+        producer_version=LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
         **native_text_kwargs,
     )
     statement_published = statement_source.ingest_native_pdf_bytes(
@@ -2048,7 +2052,7 @@ def collect_live_physical_net_wall_claim(
     from pb_live_append_only_opening_area_composition import recover_source_opening_areas
     return recover_source_opening_areas(
         claim, Path(pdf_path).read_bytes(), page_id=recovery_page_id,
-        producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
+        producer_version=LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
         single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
         **({"page_local_source_path": pdf_path} if (
             len(selected) > 1
@@ -2062,6 +2066,7 @@ def collect_live_physical_net_wall_claim(
 __all__ = [
     "LIVE_PHYSICAL_NET_WALL_INTEGRATION_RESOLVED",
     "LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION",
+    "LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION",
     "LIVE_PHYSICAL_NET_WALL_INTEGRATION_UNAVAILABLE",
     "LivePhysicalNetWallClaim",
     "collect_live_physical_net_wall_claim",

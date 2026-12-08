@@ -228,15 +228,7 @@ _ROLE_BLANK = "blank"
 _STRUCTURAL_ROLES = frozenset({_ROLE_WALL_SUPPORT, _ROLE_OPAQUE_FILL})
 
 
-def _explicit_equipment_layer(row: Mapping[str, Any]) -> bool:
-    """Exclude explicitly named furniture/equipment artwork, not anonymous ink."""
-    import re
-
-    layer = row.get("layer")
-    if not isinstance(layer, str) or is_explicit_wall_layer_name(layer):
-        return False
-    tokens = set(re.findall(r"[a-z0-9]+", layer.lower()))
-    return bool(tokens & {"equipment", "furniture", "furnishings", "furn", "eqpm"})
+from pb_source_fixture_layer_scope import explicit_equipment_layer as _explicit_equipment_layer
 
 
 def _source_wall_ink_role(row: Any) -> str:

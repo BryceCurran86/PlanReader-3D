@@ -833,11 +833,15 @@ def _filter_repeated_non_physical_drafting_primitives(
         except Exception:
             typed_negative_ids = set()
 
+    from pb_source_fixture_layer_scope import explicit_equipment_layer
+
     kept: list[dict] = []
     for segment in segments:
         sid = str(segment.get("id") or "")
         if sid in preserved_source_primitive_ids:
             kept.append(segment)
+            continue
+        if explicit_equipment_layer(segment):
             continue
         if sid in typed_negative_ids:
             continue

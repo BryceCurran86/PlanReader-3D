@@ -8,6 +8,7 @@ transparent, or weakly described content as a source wall.
 from __future__ import annotations
 
 import math
+from pb_source_fixture_layer_scope import explicit_equipment_layer
 from typing import Any, Mapping, Sequence
 
 _SOURCE_DARK_GREY_MAX = .12
@@ -46,6 +47,7 @@ def include_source_neutral_dark_strokes(
         opacity = row.get("stroke_opacity", 1.) if isinstance(row, Mapping) else None
         if (
             isinstance(row, Mapping)
+            and not explicit_equipment_layer(row)
             and row.get("fill") is None
             and is_source_neutral_dark(row.get("color"))
             and type(opacity) in (int, float)

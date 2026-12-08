@@ -415,7 +415,7 @@ def test_owner_sha_verified_original_opening_producer_scope_and_v1_eight_custome
     """Only the privately provisioned actual original may close source proof."""
     from pb_source_visibility_authority import SourceVisibilityProducer
     from pb_live_physical_net_wall_integration import (
-        LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
+        LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
     )
     from pb_live_wall_opening_authority_composition import (
         compose_live_wall_opening_authority,
@@ -430,7 +430,7 @@ def test_owner_sha_verified_original_opening_producer_scope_and_v1_eight_custome
     assert sha256(original_bytes).hexdigest() == OWNER_LOT16_SHA256
     source = SourceVisibilityProducer(
         producer_method="live-physical-net-wall",
-        producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
+        producer_version=LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
     )
     revision = source.ingest_native_pdf_bytes(
         document_id=f"live-source:{OWNER_LOT16_SHA256[:32]}",
