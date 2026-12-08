@@ -38,7 +38,8 @@ def _valid_id(value):
 
 def build_commercial_section_quantities(*, parent, parent_ring, bindings,
                                         resolve_binding, interior_holes=(),
-                                        parent_metric_receipt_id):
+                                        parent_metric_receipt_id,
+                                        allow_shared_divider_receipts: bool = False):
     """Build section evidence only from resolved original finish bindings.
 
     resolve_binding must be a trusted producer registry lookup; exact object
@@ -50,7 +51,12 @@ def build_commercial_section_quantities(*, parent, parent_ring, bindings,
     if (type(parent) is not QuantityEvidence or parent.abstained
             or parent.blocking_reasons or parent.status != AuthorityStatus.FIRM.value
             or parent.unit != "m2" or parent.family not in ("floor_area", "ceiling_area")
-            or parent.value is None or not math.isfinite(parent.value) or parent.value <= 0
+            or type(parent.value) not in (int, float)
+            or not math.isfinite(parent.value) or parent.value <= 0
+            or not _valid_id(parent.authority)
+            or type(parent.confidence) not in (int, float)
+            or not math.isfinite(parent.confidence)
+            or not (0.0 <= float(parent.confidence) <= 1.0)
             or len(parent.input_entity_ids) != 1 or not parent.evidence_ids
             or not _valid_id(parent_metric_receipt_id)
             or parent_metric_receipt_id not in parent.evidence_ids):
@@ -59,7 +65,7 @@ def build_commercial_section_quantities(*, parent, parent_ring, bindings,
     root_fields = ("source_sha256","revision_id","snapshot_id","page_id","viewport_id")
     root = tuple(parent.metadata.get(k) for k in root_fields)
     if (not all(_valid_id(x) for x in root) or len(root[0]) != 64
-            or any(c not in "0123456789abcdef" for c in root[0])):
+            or any(c not in "0123456789abcdefABCDEF" for c in root[0])):
         raise ValueError("invalid parent source lineage")
     bindings = tuple(bindings)
     marks = set()
@@ -80,7 +86,8 @@ def build_commercial_section_quantities(*, parent, parent_ring, bindings,
         observations.add(binding.observation_id)
     areas, remainder = allocate_authenticated_section_metrics(
         parent_ring=parent_ring,parent_area_m2=parent.value,
-        sections=tuple(b.metric for b in bindings),interior_holes=interior_holes)
+        sections=tuple(b.metric for b in bindings),interior_holes=interior_holes,
+        allow_shared_divider_receipts=allow_shared_divider_receipts)
     by_id = {b.metric.section_id:b for b in bindings}
     rows = []
     for section_id, value in areas:
