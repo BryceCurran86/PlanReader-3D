@@ -152,6 +152,8 @@ def _issued_source_correspondence(job="unseen-retail", *, room_label="LAB", sche
     door = DoorwayTransitionEvidence(
         door_callout="D1", page_id="6", wall_side="y0",
         schedule_page_id="15", door_width_mm=900., scheduled_room_name=schedule_room,
+        threshold_aligned_with_internal_face=True,
+        status=EvidenceResolutionStatus.CORROBORATED, threshold_deduction_m2=0.0,
     )
     rec = SourceCrossViewFloorCorrespondenceRecord(
         record_id=f"receipt:{job}:{suffix}",
@@ -342,7 +344,7 @@ def test_registered_only_accepts_existing_generic_producer_receipt():
 
 @pytest.mark.parametrize("room_label", ["OFFICE", "FOOD PREP", "PWD"])
 def test_registered_only_never_invokes_legacy_room_dispatch(monkeypatch, room_label):
-    import pb_source_cross_view_floor_correspondence_shadow as bridge
+    import pb_legacy_cross_sheet_geometry as bridge
 
     data = b"synthetic source bytes"
     floor = replace(_floor(), page_id="7", source_sha256=hashlib.sha256(data).hexdigest())
@@ -398,3 +400,24 @@ def test_live_claim_forwards_registered_only_switch_without_default_change(monke
         live.collect_live_physical_net_wall_claim(
             "unused.pdf", cross_sheet_registered_only=1,
         )
+
+def test_shared_doorway_contract_has_no_historical_room_geometry_defaults():
+    door = DoorwayTransitionEvidence("new-door", "2", "x1", "9", 810.)
+    assert door.status is EvidenceResolutionStatus.ABSTAINED
+    assert not door.threshold_aligned_with_internal_face
+    assert door.scheduled_room_name == ""
+    assert door.door_height_mm is None and door.door_thickness_mm is None
+    assert door.clear_opening_width_pdf_pt is None
+    assert door.jamb_gap_target_pdf_pts == door.jamb_gap_support_pdf_pts == ()
+    assert door.threshold_inside_face_y_pdf_pt is None
+    assert door.threshold_deduction_m2 is None
+
+
+def test_unknown_threshold_deduction_cannot_grant_cross_sheet_authority():
+    source, areas, floors, record = _issued_source_correspondence("unfamiliar-source")
+    door = replace(record.doorway_transitions[0], threshold_deduction_m2=None)
+    changed = replace(record, record_id=record.record_id+":missing-threshold",
+                      doorway_transitions=(door,))
+    _REGISTERED_FLOOR_CORRESPONDENCES_BY_SNAPSHOT.register_issued(
+        ((changed.snapshot_id,changed.record_id),),changed)
+    assert _resolve(source,areas,floors,changed) == ()

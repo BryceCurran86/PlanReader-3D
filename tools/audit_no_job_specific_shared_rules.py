@@ -5,11 +5,10 @@ repository generality. It only audits a deliberately enumerated set of
 generic engine modules. Private SHA locks / drawing-specific fixtures belong
 in source-admission adapters and tests, never in these common policy modules.
 
-A known LEGACY exception is documented separately: the shared cross-view
-floor/ceiling correspondence module still contains Maryborough page/room/
-coordinate shortcuts (owner issue #4594). It is NOT approved as universal.
-Leave it out of this regression gate until MAX/GPT2 replace the behaviour
-with source-owned viewport/geometry registration and customer parity.
+Historical source-specific floor/ceiling geometry is isolated in source-
+admission adapters, not shared policy. The generic correspondence engine
+is audited like other common producers. The adapter remains an explicit
+migration blocker until source-owned generic geometry proves parity.
 """
 from __future__ import annotations
 
@@ -73,10 +72,15 @@ SHARED_PRODUCTION_RULES = (
     "pb_source_fixture_wall_scope.py",
     "pb_source_structural_cleanup.py",
     "pb_source_native_tiled_room_face_authority.py",
+    "pb_source_cross_view_floor_correspondence_shadow.py",
+    "pb_cross_view_floor_finish_authority.py",
+    "pb_cross_view_ceiling_finish_authority.py",
+    "pb_cross_view_room_area_authority.py",
 )
 # Named, unresolved owner/P1 blocker; NOT a valid production exemption.
 KNOWN_LEGACY_UNIVERSALISATION_BLOCKERS = (
-    "pb_source_cross_view_floor_correspondence_shadow.py",
+    "pb_legacy_cross_sheet_geometry.py",
+    "pb_legacy_cross_sheet_source_admission.py",
 )
 
 

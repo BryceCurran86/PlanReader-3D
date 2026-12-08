@@ -66,9 +66,8 @@ def test_arbitrary_source_identity_as_input_is_safe():
 
 
 def test_known_legacy_cross_view_maryborough_shortcuts_are_not_mistaken_for_fixes():
-    assert "pb_source_cross_view_floor_correspondence_shadow.py" in (
-        KNOWN_LEGACY_UNIVERSALISATION_BLOCKERS
-    )
+    assert "pb_source_cross_view_floor_correspondence_shadow.py" in SHARED_PRODUCTION_RULES
+    assert "pb_legacy_cross_sheet_geometry.py" in KNOWN_LEGACY_UNIVERSALISATION_BLOCKERS
     assert not set(KNOWN_LEGACY_UNIVERSALISATION_BLOCKERS) & set(
         SHARED_PRODUCTION_RULES
     )

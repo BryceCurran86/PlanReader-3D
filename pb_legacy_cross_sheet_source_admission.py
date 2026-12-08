@@ -17,7 +17,7 @@ from pb_migration_contracts import EvidenceResolutionStatus
 def resolve_legacy_source_correspondences(*, source, cross_view_area, canonical_floors):
     # Local import avoids a module cycle and preserves the historical
     # producer-owned registry and its exact original replay identities.
-    import pb_source_cross_view_floor_correspondence_shadow as bridge
+    import pb_legacy_cross_sheet_geometry as bridge
 
     areas = tuple(getattr(cross_view_area, "records", ()) or ())
     floors = tuple(getattr(canonical_floors, "floors", ()) or ())
