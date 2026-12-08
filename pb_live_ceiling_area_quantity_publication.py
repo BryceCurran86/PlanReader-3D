@@ -193,12 +193,6 @@ def _publish_one(
         or str(raw_page) != str(ceiling.source_page)
         or type(meta.get("viewport_id")) is not str
         or meta.get("viewport_id") != ceiling.viewport_id
-    ):
-        return None
-    if (
-        type(meta.get("viewport_id")) is not str
-        or meta.get("viewport_id") != ceiling.viewport_id
-        or _clean(meta.get("page_no")) != str(ceiling.source_page)
         or not ceiling.evidence_ids
         or not source.evidence_ids
         or not set(ceiling.evidence_ids).issubset(set(source.evidence_ids))
@@ -232,9 +226,10 @@ def _publish_one(
         resolved_scale_id = None
     elif measurement_authority == MeasurementAuthorityType.PDF_SCALED.value:
         figured_ids = ()
-        resolved_scale_id = _clean(ceiling.physical_scale_record_id)
-        if not resolved_scale_id:
+        raw_scale_id = ceiling.physical_scale_record_id
+        if type(raw_scale_id) is not str or not raw_scale_id or raw_scale_id != raw_scale_id.strip():
             return None
+        resolved_scale_id = raw_scale_id
     else:
         return None
 

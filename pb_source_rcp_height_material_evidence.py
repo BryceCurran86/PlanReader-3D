@@ -16,7 +16,8 @@ from pb_migration_contracts import stable_contract_id
 from pb_source_visibility_authority import SourceVisibilityProducer
 
 _RCP_MATERIAL = re.compile(r"(?:IPF\d{1,2}|GRID|FPB|WFPB|WPB|CLD|CL0[1-9]|IP)", re.I)
-_HEIGHT = re.compile(r"([1-5]\d{3}|6000)(?:\s?mm)?", re.I)
+_HEIGHT = re.compile(r"(?:(?:CH|CLG|HT|AFFL|FCL)\s*[:=@]?\s*)?([1-5],?\d{3}|6,?000)(?:\s?(?:mm|AFFL|FCL))?", re.I)
+_HEIGHT_METRES = re.compile(r"(?:(?:CH|CLG|HT|AFFL|FCL)\s*[:=@]?\s*)?([1-6]\.\d{1,3})\s?m(?:\s?(?:AFFL|FCL))?", re.I)
 SOURCE_RCP_HEIGHT_UNAVAILABLE = "original_rcp_height_source_unavailable"
 SOURCE_RCP_HEIGHT_TEXT_UNTRUSTED = "original_rcp_height_text_untrusted"
 
@@ -60,11 +61,16 @@ class SourceRcpHeightMaterialResult:
 
 
 def _height_mm(text: str) -> int | None:
-    hit = _HEIGHT.fullmatch(text.strip())
-    if hit is None:
-        return None
-    value = int(hit.group(1))
-    return value if 1500 <= value <= 6000 else None
+    cleaned = text.strip()
+    hit = _HEIGHT.fullmatch(cleaned)
+    if hit is not None:
+        value = int(hit.group(1).replace(",", ""))
+        return value if 1500 <= value <= 6000 else None
+    m_hit = _HEIGHT_METRES.fullmatch(cleaned)
+    if m_hit is not None:
+        value = round(float(m_hit.group(1)) * 1000.0)
+        return value if 1500 <= value <= 6000 else None
+    return None
 
 
 def _centre(word: Any) -> tuple[float, float]:
@@ -135,7 +141,7 @@ def _is_source_legend_example(height: Any, material: Any, words: Sequence[Any]) 
             not heading.trusted
             or heading.page_id != material.page_id
             or heading.source_partition_id != material.source_partition_id
-            or re.search(r"(?:^|\W)LEGEND(?:$|\W)", heading.text.strip().upper()) is None
+            or re.search(r"(?:^|\W)(?:LEGEND|MATERIAL\s+SCHEDULE|FINISHES?\s+SCHEDULE)(?:$|\W)", heading.text.strip().upper()) is None
         ):
             continue
         hx0, hy0, hx1, hy1 = heading.bbox

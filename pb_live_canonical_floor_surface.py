@@ -103,6 +103,7 @@ class LiveCanonicalFloorSurfaceObject:
             "snapshot_id": self.snapshot_id,
             "page_id": self.page_id,
             "viewport_id": self.viewport_id,
+            "metric_viewport_id": self.metric_viewport_id,
             "polygon_pdf_pts": [list(point) for point in self.polygon_pdf_pts],
             "area_page_pts2": self.area_page_pts2,
             "bounding_wall_ids": list(self.bounding_wall_ids),
@@ -438,6 +439,8 @@ def _valid_metric_area_quantity(
     *,
     source_room_entity,
 ) -> bool:
+    if not floor.geometry_complete:
+        return False
     if quantity.abstained:
         return False
     if str(quantity.family or "") != "room_area":
@@ -584,6 +587,18 @@ def enrich_live_canonical_floor_metric_areas(
             floor.source_room_face_record_id,
             (),
         )
+        if len(source_entities) > 1:
+            conflict = True
+            enriched.append(
+                replace(
+                    floor,
+                    metric_viewport_id=None,
+                    metric_area_m2=None,
+                    metric_area_quantity_id=None,
+                    metric_area_authority=None,
+                )
+            )
+            continue
         if len(source_entities) != 1:
             enriched.append(floor)
             continue
@@ -611,6 +626,7 @@ def enrich_live_canonical_floor_metric_areas(
             enriched.append(
                 replace(
                     floor,
+                    metric_viewport_id=None,
                     metric_area_m2=None,
                     metric_area_quantity_id=None,
                     metric_area_authority=None,
@@ -638,6 +654,13 @@ def enrich_live_canonical_floor_metric_areas(
                     == str(quantity.quantity_id or "").strip()
                     and str(floor.metric_area_authority or "").strip()
                     == str(quantity.authority or "").strip()
+                    and (
+                        floor.metric_viewport_id is None
+                        or floor.metric_viewport_id == quantity.metadata.get("viewport_id")
+                    )
+                    and set(str(item) for item in quantity.evidence_ids).issubset(
+                        set(str(item) for item in floor.evidence_ids)
+                    )
                     and floor.metric_area_m2 is not None
                     and math.isfinite(float(floor.metric_area_m2))
                     and abs(float(floor.metric_area_m2) - value) <= 1e-9
@@ -653,6 +676,7 @@ def enrich_live_canonical_floor_metric_areas(
                 enriched.append(
                     replace(
                         floor,
+                        metric_viewport_id=None,
                         metric_area_m2=None,
                         metric_area_quantity_id=None,
                         metric_area_authority=None,
