@@ -451,10 +451,13 @@ def source_native_trace_preview(
                 admit_wall_joint_paint=admit_wall_joint_paint,
             )
         if progress_callback is not None:
-            live_doc = fitz.open()
-            try:
+            if source_modality.route == "tiled_raster_underlay":
+                live_doc = fitz.open()
                 live_page = live_doc.new_page(width=frame.native_width, height=frame.native_height)
                 live_page.set_rotation(frame.rotation)
+            else:
+                live_doc, live_page = _source_scope_progress_canvas(document, page_index, frame, wall_drawings)
+            try:
                 if source_modality.route == "tiled_raster_underlay":
                     for x0,y0,x1,y1 in raster_trace.candidate_axis_segments_pdf_pts:
                         live_page.draw_line(fitz.Point(x0,y0),fitz.Point(x1,y1),color=(.32,.32,.32),width=.75)
@@ -521,6 +524,15 @@ def source_native_trace_preview(
                 page_index, sha,
             )
         panes = _full_page_source_tiles(frame.native_width, frame.native_height, len(drawings))
+        if outer_wall.viewport_pdf_pts:
+            scoped_panes = []
+            for pane in panes:
+                for viewport in outer_wall.viewport_pdf_pts:
+                    clipped = fitz.Rect(*pane) & fitz.Rect(*viewport)
+                    if not clipped.is_empty:
+                        scoped_panes.append(tuple(clipped))
+            if scoped_panes:
+                panes = tuple(dict.fromkeys(scoped_panes))
         # The new tracing producer reads the original native PDF paths, within
         # the unchanged 20,000 primitive cap per source-scope viewport.
         _report("resolving_wall_and_room_topology", .44)
@@ -611,8 +623,12 @@ def source_native_trace_preview(
         clean_doc = fitz.open() if progress_callback is not None else None
         clean_canvas = None
         if clean_doc is not None:
-            clean_canvas = clean_doc.new_page(width=frame.native_width, height=frame.native_height)
-            clean_canvas.set_rotation(frame.rotation)
+            if source_modality.route == "tiled_raster_underlay":
+                clean_canvas = clean_doc.new_page(width=frame.native_width, height=frame.native_height)
+                clean_canvas.set_rotation(frame.rotation)
+            else:
+                clean_doc.close()
+                clean_doc, clean_canvas = _source_scope_progress_canvas(document, page_index, frame, wall_drawings)
             if source_modality.route == "tiled_raster_underlay":
                 for x0,y0,x1,y1 in raster_trace.candidate_axis_segments_pdf_pts:
                     clean_canvas.draw_line(fitz.Point(x0,y0),fitz.Point(x1,y1),color=(.32,.32,.32),width=.75)
@@ -672,7 +688,7 @@ def source_native_trace_preview(
                 _report(
                     "drawing_wall_candidates",
                     .58 + .22 * pane_number / max(1, len(panes)),
-                    snapshot=clean_canvas if clean_canvas is not None else canvas,
+                    snapshot=clean_canvas if clean_canvas is not None and clean_canvas.get_contents() else None,
                     wall_candidates=sum(native_wall_counts.values()),
                 )
         if clean_canvas is not None:
