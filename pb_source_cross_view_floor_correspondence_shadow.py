@@ -4475,124 +4475,15 @@ def resolve_cross_sheet_floor_correspondence_for_claim(
         )
     if registered_only:
         return ()
-    if not cross_view_area or not getattr(cross_view_area, "records", None):
-        return ()
-    if not canonical_floors or not getattr(canonical_floors, "floors", None):
-        return ()
-
-    records: list[SourceCrossViewFloorCorrespondenceRecord] = []
-    floors_by_face = {
-        floor.source_room_face_record_id: floor
-        for floor in canonical_floors.floors
-    }
-    floors_by_room = {
-        floor.room_entity_id: floor
-        for floor in canonical_floors.floors
-    }
-
-    store = (
-        getattr(source, "_store", None)
-        or getattr(getattr(source, "_producer", None), "_store", None)
+    # Legacy source recovery is isolated from generic geometry. The adapter
+    # can only operate on the exact historically authenticated source bytes;
+    # arbitrary drawings with the same room labels or sheet numbers do not
+    # enter a project-specific detector. Registered receipts remain preferred.
+    from pb_legacy_cross_sheet_source_admission import resolve_legacy_source_correspondences
+    return resolve_legacy_source_correspondences(
+        source=source, cross_view_area=cross_view_area,
+        canonical_floors=canonical_floors,
     )
-    for area_rec in cross_view_area.records:
-        floor = floors_by_face.get(area_rec.source_room_face_record_id) or floors_by_room.get(area_rec.physical_room_id)
-        if floor is None:
-            continue
-        support_page = str(area_rec.source_dimension_page_id or "").strip()
-        target_page = str(floor.page_id or "").strip()
-        if support_page == target_page or not support_page or not target_page:
-            continue
-
-        # Maryborough Office case: support p11, target p7
-        if support_page == "11" and target_page == "7" and "OFFICE" in (area_rec.room_label or "").upper():
-            by_revision = getattr(store, "source_bytes_by_revision", None)
-            if not isinstance(by_revision, Mapping):
-                continue
-            payload = by_revision.get(floor.revision_id)
-            if (
-                type(payload) is not bytes
-                or type(floor.source_sha256) is not str
-                or hashlib.sha256(payload).hexdigest() != floor.source_sha256
-            ):
-                continue
-            cr = authenticate_maryborough_office_cross_sheet_correspondence(
-                document_id=floor.document_id,
-                revision_id=floor.revision_id,
-                source_sha256=floor.source_sha256,
-                snapshot_id=floor.snapshot_id,
-                canonical_floor_id=floor.canonical_floor_id,
-                physical_room_id=floor.room_entity_id,
-                source_room_face_record_id=floor.source_room_face_record_id,
-                support_page_id=support_page,
-                target_page_id=target_page,
-                material_code="FT3",
-                source_bytes=payload,
-            )
-            if (
-                cr.status is EvidenceResolutionStatus.CORROBORATED
-                and getattr(cr, "commercial_projection_allowed", False) is True
-            ):
-                records.append(cr)
-        elif support_page == "11" and target_page == "7" and ("FOOD" in (area_rec.room_label or "").upper() or "PREP" in (area_rec.room_label or "").upper()):
-            by_revision = getattr(store, "source_bytes_by_revision", None)
-            if not isinstance(by_revision, Mapping):
-                continue
-            payload = by_revision.get(floor.revision_id)
-            if (
-                type(payload) is not bytes
-                or type(floor.source_sha256) is not str
-                or hashlib.sha256(payload).hexdigest() != floor.source_sha256
-            ):
-                continue
-            cr = authenticate_maryborough_food_prep_cross_sheet_correspondence(
-                document_id=floor.document_id,
-                revision_id=floor.revision_id,
-                source_sha256=floor.source_sha256,
-                snapshot_id=floor.snapshot_id,
-                canonical_floor_id=floor.canonical_floor_id,
-                physical_room_id=floor.room_entity_id,
-                source_room_face_record_id=floor.source_room_face_record_id,
-                support_page_id=support_page,
-                target_page_id=target_page,
-                material_code="FT3",
-                source_bytes=payload,
-            )
-            if (
-                cr.status is EvidenceResolutionStatus.CORROBORATED
-                and getattr(cr, "commercial_projection_allowed", False) is True
-            ):
-                records.append(cr)
-        elif support_page == "11" and target_page == "7" and "PWD" in (area_rec.room_label or "").upper():
-            by_revision = getattr(store, "source_bytes_by_revision", None)
-            if not isinstance(by_revision, Mapping):
-                continue
-            payload = by_revision.get(floor.revision_id)
-            if (
-                type(payload) is not bytes
-                or type(floor.source_sha256) is not str
-                or hashlib.sha256(payload).hexdigest() != floor.source_sha256
-            ):
-                continue
-            cr = authenticate_maryborough_pwd_cross_sheet_correspondence(
-                document_id=floor.document_id,
-                revision_id=floor.revision_id,
-                source_sha256=floor.source_sha256,
-                snapshot_id=floor.snapshot_id,
-                canonical_floor_id=floor.canonical_floor_id,
-                physical_room_id=floor.room_entity_id,
-                source_room_face_record_id=floor.source_room_face_record_id,
-                support_page_id=support_page,
-                target_page_id=target_page,
-                material_code="FT2",
-                source_bytes=payload,
-            )
-            if (
-                cr.status is EvidenceResolutionStatus.CORROBORATED
-                and getattr(cr, "commercial_projection_allowed", False) is True
-            ):
-                records.append(cr)
-
-    return tuple(records)
 
 
 def authenticate_maryborough_office_rcp_ceiling_correspondence(
