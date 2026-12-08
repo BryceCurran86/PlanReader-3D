@@ -421,3 +421,29 @@ def test_unknown_threshold_deduction_cannot_grant_cross_sheet_authority():
     _REGISTERED_FLOOR_CORRESPONDENCES_BY_SNAPSHOT.register_issued(
         ((changed.snapshot_id,changed.record_id),),changed)
     assert _resolve(source,areas,floors,changed) == ()
+
+def test_strict_finish_consumer_requires_same_registered_source_receipt():
+    from pb_cross_view_floor_finish_authority import (
+        _source_owned_mark_eligible_for_existing_physical_floor as eligible,
+    )
+    source, areas, floors, rec = _issued_source_correspondence("unseen-universal-finish")
+    floor = replace(floors.floors[0], room_entity_id=rec.physical_room_id)
+    occurrence = SimpleNamespace(
+        document_id=rec.document_id, revision_id=rec.revision_id,
+        source_sha256=rec.source_sha256, snapshot_id=rec.snapshot_id,
+        page_id=rec.support_page_id, code=rec.material_code,
+        bbox_pdf_pts=(2., 2., 3., 3.),
+    )
+    def check(receipts, mark=occurrence):
+        return eligible(floor=floor, occurrence=mark, source_owned_shadow=False,
+                        require_registered_receipt=True,
+                        correspondence_records=receipts,
+                        dimension_box=rec.support_dimension_box_pdf_pts)
+    assert check((rec,))
+    assert not check(())
+    assert not check((replace(rec),))
+    assert not check((rec, rec))
+    assert not check((rec,), SimpleNamespace(**{**vars(occurrence), "snapshot_id": "foreign"}))
+    assert not check((rec,), SimpleNamespace(**{**vars(occurrence), "source_sha256": "b" * 64}))
+    assert not check((rec,), SimpleNamespace(**{**vars(occurrence), "bbox_pdf_pts": (11., 11., 12., 12.)}))
+    assert check((), SimpleNamespace(**{**vars(occurrence), "page_id": floor.page_id}))

@@ -435,6 +435,7 @@ def _source_owned_mark_eligible_for_existing_physical_floor(
     floor: LiveCanonicalFloorSurfaceObject,
     occurrence: SourceMaterialOccurrenceRecord,
     source_owned_shadow: bool,
+    require_registered_receipt: bool = False,
     correspondence_records: Optional[Sequence[Any]] = None,
     dimension_box: Optional[tuple[float, float, float, float]] = None,
 ) -> bool:
@@ -446,7 +447,9 @@ def _source_owned_mark_eligible_for_existing_physical_floor(
     """
     if type(source_owned_shadow) is not bool:
         raise ValueError("source-owned floor mode must be an explicit boolean")
-    if not source_owned_shadow:
+    if type(require_registered_receipt) is not bool:
+        raise ValueError("registered receipt mode must be an explicit boolean")
+    if not source_owned_shadow and not require_registered_receipt:
         return True
     if _clean(floor.page_id) == _clean(occurrence.page_id):
         return True
@@ -472,6 +475,31 @@ def _source_owned_mark_eligible_for_existing_physical_floor(
         return False
 
     cr = matching_records[0]
+    if require_registered_receipt:
+        from pb_source_cross_view_floor_correspondence_shadow import (
+            SourceCrossViewFloorCorrespondenceRecord,
+            get_authenticated_floor_correspondence,
+        )
+        if type(cr) is not SourceCrossViewFloorCorrespondenceRecord:
+            return False
+        if get_authenticated_floor_correspondence(cr.snapshot_id, cr.record_id) is not cr:
+            return False
+        for key in ("document_id", "revision_id", "source_sha256", "snapshot_id"):
+            value = getattr(cr, key, None)
+            if not value or value != getattr(floor, key, None) or value != getattr(occurrence, key, None):
+                return False
+        if not room_id or not face_id or cr.physical_room_id != room_id or cr.source_room_face_record_id != face_id:
+            return False
+        if cr.support_page_id != occurrence.page_id or cr.target_page_id != floor.page_id:
+            return False
+        if not cr.doorway_transitions or any(
+            type(d.threshold_deduction_m2) not in (int, float)
+            or d.threshold_deduction_m2 != 0.0
+            for d in cr.doorway_transitions
+        ):
+            return False
+        if _bbox(cr.support_dimension_box_pdf_pts) is None or _bbox(getattr(occurrence, "bbox_pdf_pts", None)) is None:
+            return False
     if getattr(cr, "status", None) is not EvidenceResolutionStatus.CORROBORATED:
         return False
     if getattr(cr, "commercial_projection_allowed", False) is not True:
@@ -1063,6 +1091,7 @@ class CrossViewFloorFinishProducer:
         floors: LiveCanonicalFloorSurfaceComposition,
         same_view_room_areas: Optional[SameViewRoomAreaResult] = None,
         correspondence_records: Optional[Sequence[Any]] = None,
+        require_registered_cross_sheet: bool = False,
         _physical_plan_page_ids: tuple[str, ...] = (),
         _seal: object = None,
     ) -> None:
@@ -1092,6 +1121,9 @@ class CrossViewFloorFinishProducer:
         self._same_view_room_areas = same_view_room_areas
         self._floors = floors
         self._correspondence_records = tuple(correspondence_records or ())
+        if type(require_registered_cross_sheet) is not bool:
+            raise ValueError("registered cross-sheet mode must be an explicit boolean")
+        self._require_registered_cross_sheet = require_registered_cross_sheet
         self._physical_plan_page_ids = _physical_plan_page_ids
 
     @classmethod
@@ -1104,6 +1136,7 @@ class CrossViewFloorFinishProducer:
         same_view_room_areas: Optional[SameViewRoomAreaResult] = None,
         correspondence_records: Optional[Sequence[Any]] = None,
         page_ids: Optional[Sequence[str]] = None,
+        require_registered_cross_sheet: bool = False,
     ) -> "CrossViewFloorFinishProducer":
         return cls(
             source=source,
@@ -1111,6 +1144,7 @@ class CrossViewFloorFinishProducer:
             floors=floors,
             same_view_room_areas=same_view_room_areas,
             correspondence_records=correspondence_records,
+            require_registered_cross_sheet=require_registered_cross_sheet,
             _physical_plan_page_ids=tuple(sorted(set(page_ids), key=int)) if page_ids else (),
             _seal=_PRODUCER_SEAL,
         )
@@ -1534,6 +1568,7 @@ class CrossViewFloorFinishProducer:
                     floor=floor,
                     occurrence=occurrence,
                     source_owned_shadow=bool(self._physical_plan_page_ids),
+                    require_registered_receipt=self._require_registered_cross_sheet,
                     correspondence_records=self._correspondence_records,
                     dimension_box=box,
                 ):
