@@ -7,6 +7,8 @@ authorize customer quantities. The candidate is a review overlay only.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from collections import OrderedDict
+from threading import RLock
 import hashlib
 import math
 from typing import Mapping, Sequence
@@ -366,7 +368,7 @@ def _recover_native_footprint(page, source_sha256: str, index: int) -> ExternalF
                    candidate_count=1, page_drawings_examined=len(drawings))
 
 
-def trace_external_footprint_first(
+def _trace_external_footprint_uncached(
     pdf_bytes: bytes,
     *,
     source_sha256: str,
@@ -536,6 +538,58 @@ def trace_external_footprint_first(
                     continue
             results.append(candidate)
     return tuple(results)
+
+# Process-local, source-bound cache of small immutable candidate receipts.
+# Never retain PDF bytes, native drawings or raster buffers.
+_FOOTPRINT_CACHE = OrderedDict()
+_FOOTPRINT_LOCK = RLock()
+_FOOTPRINT_CACHE_LIMIT = 64
+
+
+def clear_footprint_trace_cache():
+    with _FOOTPRINT_LOCK:
+        _FOOTPRINT_CACHE.clear()
+
+
+def trace_external_footprint_first(
+    pdf_bytes: bytes, *, source_sha256: str, page_indices: Sequence[int],
+    require_native_edge_support: bool = False,
+) -> tuple[ExternalFootprintTrace, ...]:
+    if not isinstance(pdf_bytes, bytes) or hashlib.sha256(pdf_bytes).hexdigest() != source_sha256:
+        raise ValueError("external_footprint_original_source_sha_mismatch")
+    if not isinstance(page_indices, (tuple, list)) or not page_indices or any(
+        type(i) is not int or i < 0 for i in page_indices
+    ) or len(set(page_indices)) != len(page_indices):
+        raise ValueError("external_footprint_requires_unique_topology_pages")
+    if type(require_native_edge_support) is not bool:
+        raise ValueError("external_footprint_edge_support_requires_bool")
+    # Serialise cache access, not the expensive trace. Concurrent misses may
+    # compute independently; different projects never block each other's work.
+    with _FOOTPRINT_LOCK:
+        hits = {}
+        for i in page_indices:
+            key = (source_sha256, i, require_native_edge_support)
+            if key in _FOOTPRINT_CACHE:
+                hits[i] = _FOOTPRINT_CACHE[key]
+                _FOOTPRINT_CACHE.move_to_end(key)
+    missing = tuple(i for i in page_indices if i not in hits)
+    if missing:
+        fresh = _trace_external_footprint_uncached(
+            pdf_bytes, source_sha256=source_sha256, page_indices=missing,
+            require_native_edge_support=require_native_edge_support,
+        )
+        with _FOOTPRINT_LOCK:
+            for result in fresh:
+                hits[result.page_index] = result
+                # No transient failures or backend-unavailable receipts cached.
+                if result.status == "CANDIDATE" and len(result.polygon_pdf_pts) <= 200:
+                    key = (source_sha256, result.page_index, require_native_edge_support)
+                    _FOOTPRINT_CACHE[key] = result
+                    _FOOTPRINT_CACHE.move_to_end(key)
+            while len(_FOOTPRINT_CACHE) > _FOOTPRINT_CACHE_LIMIT:
+                _FOOTPRINT_CACHE.popitem(last=False)
+    return tuple(hits[i] for i in page_indices)
+
 
 @dataclass(frozen=True)
 class BoundedFootprintDrawingScope:

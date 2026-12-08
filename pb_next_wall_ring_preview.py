@@ -365,11 +365,24 @@ class LayeredPieceCache:
 
     def _put(self, key: str, source_sha256: str, passes: tuple[_LayeredPass, ...]) -> None:
         try:
-            size = len(pickle.dumps(passes, protocol=pickle.HIGHEST_PROTOCOL))
+            class _CountingSink:
+                size = 0
+                def write(self, data):
+                    self.size += len(data)
+                    if self.size > limit:
+                        raise ValueError("layered_piece_cache_entry_too_large")
+                    return len(data)
+            limit = self.max_bytes
+            sink = _CountingSink()
+            pickle.Pickler(sink, protocol=pickle.HIGHEST_PROTOCOL).dump(passes)
+            size = sink.size
         except Exception:  # noqa: BLE001 - what cannot be measured is not kept
             return
         if size > self.max_bytes:
             return
+        previous = self._entries.pop(key, None)
+        if previous is not None:
+            self.stored_bytes -= previous[2]
         self._entries[key] = (source_sha256, passes, size)
         self.stored_bytes += size
         while len(self._entries) > self.max_entries or self.stored_bytes > self.max_bytes:

@@ -6466,6 +6466,8 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
     # SOURCE-NATIVE wall/room tracer. Never call the old raster envelope
     # detector as fallback or convert a guessed outline into measurements.
     native_trace_key=f"source_native_wall_trace_{int(page['id'])}"
+    from pb_live_trace_history import prune_inactive_trace_state
+    prune_inactive_trace_state(st.session_state, history_key=history_key, trace_key=native_trace_key)
     doc_rows=lquery(
         "SELECT path,sha256 FROM documents WHERE id=?",
         (int(page["document_id"]),),
@@ -6607,6 +6609,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                 "reason_codes":["original_pdf_required_no_legacy_envelope_fallback"],
             },"png":None,
         }
+    source_snapshot=None  # release PDF bytes before review and 3D rendering
     native_trace=st.session_state[native_trace_key]
     if doc_path and doc_path.is_file() and doc_path.suffix.lower()==".pdf" and native_trace.get("digest")==digest and (not stored_sha or stored_sha==digest):
         render_trace_history(st, st.session_state.get(history_key,()), history_key)
