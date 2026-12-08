@@ -285,6 +285,7 @@ class ExtractedSourcePlanGeometry:
     level_id: str = "level-1"
     storey_label: str = ""
     stair_voids: tuple[dict[str, Any], ...] = ()
+    native_swing_arcs: tuple = ()
 
     def inventory_summary(self) -> dict[str, Any]:
         by_role: dict[str, int] = {}
@@ -4056,6 +4057,7 @@ def _extract_source_plan_geometry_with_doc(
     stair_voids = _detect_stair_void_zones(
         raw_words, classified_rooms, origin_pdf_pts=(min_x, min_y), m_per_pt=m_per_pt
     )
+    from pb_vr_native_door_swing import native_quarter_arcs
     return ExtractedSourcePlanGeometry(
         source_sha256=sha256,
         file_name=path.name,
@@ -4075,6 +4077,7 @@ def _extract_source_plan_geometry_with_doc(
         level_id=level_id,
         storey_label=storey_label,
         stair_voids=stair_voids,
+        native_swing_arcs=native_quarter_arcs(drawings, (min_x,min_y), m_per_pt),
     )
 
 
@@ -4330,7 +4333,8 @@ def _project_openings_onto_walls(
                 if wid_m >= 1.5:
                     row["doorMechanism"] = "stacker"
                 else:
-                    row["doorMechanism"] = "swing"
+                    row.pop("doorMechanism",None)
+                    row["doorSwingUnverified"] = True
     return hosted
 
 
@@ -4419,6 +4423,9 @@ def build_editable_vr_design_copy(
                 "openings": hosted_openings.get(w.wall_id, []),
             }
         )
+
+    from pb_vr_native_door_swing import apply_source_door_swings
+    apply_source_door_swings(draft_walls, extracted.native_swing_arcs)
 
     draft_ceilings: list[dict[str, Any]] = []
     exterior_covered_rooms: list[SourceRoomPolygon] = []

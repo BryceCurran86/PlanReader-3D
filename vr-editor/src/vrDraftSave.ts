@@ -55,6 +55,11 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
     if(opening.trimColors!==undefined&&(!record(opening.trimColors)||opening.openingKind==="passage"||Object.entries(opening.trimColors).some(([k,v])=>!["jamb-left","jamb-right","architrave-left","architrave-right"].includes(k)||typeof v!=="number"||!Number.isInteger(v)||v<0||v>0xffffff)))throw Error("Invalid opening trim colours");
     if(opening.frameColor!==undefined&&(!Number.isInteger(opening.frameColor)||opening.frameColor<0||opening.frameColor>0xffffff||opening.openingKind==="passage"))throw Error("Invalid frame colour");
     if(opening.glassFinish!==undefined&&(opening.openingKind!=="window"||!["clear","tinted","frosted"].includes(opening.glassFinish)))throw Error("Invalid glazing finish");
+    if(opening.doorHingeEnd!==undefined&&!["start","end"].includes(opening.doorHingeEnd))throw Error("Invalid door hinge");
+    if(opening.doorSwingSide!==undefined&&!["left","right"].includes(opening.doorSwingSide))throw Error("Invalid swing side");
+    if(opening.doorSwingUnverified!==undefined&&typeof opening.doorSwingUnverified!=="boolean")throw Error("Invalid swing evidence");
+    if(opening.doorLeafWidthM!==undefined&&(!Number.isFinite(opening.doorLeafWidthM)||opening.doorLeafWidthM<=0||opening.doorLeafWidthM>opening.widthM+.001))throw Error("Invalid door leaf width");
+    if(opening.openingKind!=="door"&&(opening.doorHingeEnd!==undefined||opening.doorSwingSide!==undefined||opening.doorSwingUnverified!==undefined||opening.doorLeafWidthM!==undefined))throw Error("Door-only evidence");
     ids.add(opening.openingId);
   }
   for(let i=0;i<wall.openings.length;i++)for(let j=i+1;j<wall.openings.length;j++){
@@ -67,7 +72,7 @@ function readWall(value:unknown,key:string,levels:ReadonlySet<string>):PlacedWal
     ...(wall.assembly?{assembly:{...wall.assembly}}:{}),
     openings:wall.openings.map(x=>({openingId:x.openingId,openingKind:x.openingKind,
       offsetM:x.offsetM,widthM:x.widthM,heightM:x.heightM,sillHeightM:x.sillHeightM,
-      ...(x.doorMechanism!==undefined?{doorMechanism:x.doorMechanism}:{}),...(x.doorHardware!==undefined?{doorHardware:x.doorHardware}:{}),...(x.frameColor!==undefined?{frameColor:x.frameColor}:{}),...(x.coverings!==undefined?{coverings:{...x.coverings}}:{}),...(x.trimColors!==undefined?{trimColors:{...x.trimColors}}:{}),...(x.glassFinish!==undefined?{glassFinish:x.glassFinish}:{})}))};
+      ...(x.doorMechanism!==undefined?{doorMechanism:x.doorMechanism}:{}),...(x.doorHingeEnd!==undefined?{doorHingeEnd:x.doorHingeEnd}:{}),...(x.doorSwingSide!==undefined?{doorSwingSide:x.doorSwingSide}:{}),...(x.doorSwingUnverified!==undefined?{doorSwingUnverified:x.doorSwingUnverified}:{}),...(x.doorLeafWidthM!==undefined?{doorLeafWidthM:x.doorLeafWidthM}:{}),...(x.doorHardware!==undefined?{doorHardware:x.doorHardware}:{}),...(x.frameColor!==undefined?{frameColor:x.frameColor}:{}),...(x.coverings!==undefined?{coverings:{...x.coverings}}:{}),...(x.trimColors!==undefined?{trimColors:{...x.trimColors}}:{}),...(x.glassFinish!==undefined?{glassFinish:x.glassFinish}:{})}))};
 }
 function readCeiling(value:unknown,key:string,levels:ReadonlySet<string>):CeilingDraft {
   if(!record(value)||value.scopeKey!==key||!string(value.proposalId)||

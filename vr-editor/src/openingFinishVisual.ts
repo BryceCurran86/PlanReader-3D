@@ -48,7 +48,7 @@ export function openingFrameVisual(wall:WallVisual,o:WallAdditionOpening):THREE.
 export function nominalDoorSlab(wall:WallVisual,o:WallAdditionOpening):THREE.Mesh|null{
  if(o.openingKind!=="door"||!openingFits(wall,o)||o.widthM<.25||o.heightM<.25)return null;
  const l=planLength(wall.start,wall.end),dx=(wall.end[0]-wall.start[0])/l,dz=(wall.end[1]-wall.start[1])/l;
- const mesh=new THREE.Mesh(new RoundedBoxGeometry(o.widthM-.014,o.heightM-.014,.038,2,.0025),new THREE.MeshStandardMaterial({color:0xb68b60,roughness:.72}));
+ const mesh=new THREE.Mesh(new RoundedBoxGeometry(o.doorLeafWidthM??(o.widthM-.014),o.heightM-.014,.038,2,.0025),new THREE.MeshStandardMaterial({color:0xb68b60,roughness:.72}));
  mesh.position.set(wall.start[0]+dx*(o.offsetM+o.widthM/2),o.sillHeightM+o.heightM/2,wall.start[1]+dz*(o.offsetM+o.widthM/2));
  mesh.rotation.y=-Math.atan2(dz,dx);mesh.userData.nominalDoorSlab=true;return mesh;
 }
