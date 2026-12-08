@@ -439,7 +439,7 @@ def _valid_metric_area_quantity(
     *,
     source_room_entity,
 ) -> bool:
-    if not floor.geometry_complete:
+    if getattr(floor, "geometry_complete", True) is not True:
         return False
     if quantity.abstained:
         return False

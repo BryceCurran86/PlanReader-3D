@@ -239,7 +239,7 @@ def publish_live_floor_area_quantities(
             # Never authorize a copied malformed SHA pair as a source-owning
             # physical floor, even when its nominal area and receipts agree.
             continue
-        if not floor.geometry_complete or not floor.physical_floor_surface_identity_resolved:
+        if getattr(floor, "geometry_complete", True) is not True or not floor.physical_floor_surface_identity_resolved:
             continue
         if not floor.physical_floor_surface_id or not floor.canonical_floor_id:
             continue
@@ -509,7 +509,7 @@ def publish_live_canonical_room_area_quantities(
             or source_face_owner_counts.get(_clean(room.source_room_face_record_id), 0) != 1
         ):
             continue
-        if not room.geometry_complete:
+        if getattr(room, "geometry_complete", True) is not True:
             continue
         if _clean(room.source_room_face_record_id) != _clean(
             metadata.get("source_room_face_record_id")
