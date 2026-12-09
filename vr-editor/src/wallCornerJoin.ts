@@ -86,6 +86,31 @@ export function wallCornerJoins(walls:readonly WallVisual[]):Map<string,WallCorn
     const row=result.get(i.w.proposalId)??{};row[i.end]=p;result.set(i.w.proposalId,row);
    }
   }
+  for(const a of group){
+   const prior=result.get(a.w.proposalId);
+   if(prior?.[a.end]||!imported(a.w))continue;
+   const candidates:Pair[]=[];
+   for(const b of group){
+    if(b.end!=="start"||a.w===b.w||!imported(b.w)||Math.abs(dot(a.u,b.u))>.12||b.w.heightM+EPS<a.w.heightM)continue;
+    const rel=sub(a.p,b.p),along=dot(rel,b.u),across=dot(rel,b.n);
+    if(along<a.half+.005||along>b.len-a.half-.005||Math.abs(across)<=b.half+EPS)continue;
+    const side=Math.sign(across),den=dot(a.u,b.n);
+    if(Math.abs(den)<.98)continue;
+    const ray=(side*b.half-across)/den;
+    if(ray>=-EPS||ray<-.12)continue;
+    const points=[1,-1].map(sign=>{
+     const q=add(a.p,a.n,sign*a.half);
+     const t=(side*b.half-dot(sub(q,b.p),b.n))/den;
+     return add(q,a.u,t);
+    });
+    const t=points.map(q=>dot(sub(q,b.p),b.u));
+    if(Math.min(...t)<0||Math.max(...t)>b.len)continue;
+    if((b.w.openings??[]).some(o=>o.offsetM<Math.max(...t)+.01&&o.offsetM+o.widthM>Math.min(...t)-.01))continue;
+    if((a.w.openings??[]).some(o=>a.end==="start"?o.offsetM<.02:a.len-o.offsetM-o.widthM<.02))continue;
+    candidates.push(ordered(a,points[0],points[1]));
+   }
+   if(candidates.length===1){const row=result.get(a.w.proposalId)??{};row[a.end]=candidates[0];result.set(a.w.proposalId,row);}
+  }
  }
  return result;
 }

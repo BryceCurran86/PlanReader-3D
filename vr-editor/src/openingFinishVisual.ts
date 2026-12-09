@@ -56,7 +56,7 @@ export function nominalDoorSlab(wall:WallVisual,o:WallAdditionOpening):THREE.Mes
  const l=planLength(wall.start,wall.end),dx=(wall.end[0]-wall.start[0])/l,dz=(wall.end[1]-wall.start[1])/l;
  const glazed=isGlazedSlider(wall,o),width=o.doorLeafWidthM??(o.widthM-.014);
  const border=Math.min(.045,width/8,o.heightM/8);
- const mesh=new THREE.Mesh(glazed?new THREE.BoxGeometry(width-2*border,o.heightM-2*border,.012):new RoundedBoxGeometry(width,o.heightM-.014,.038,2,.0025),glazed?createArchitecturalGlass(o.glassFinish??"clear"):new THREE.MeshStandardMaterial({color:0xe8e6df,roughness:.68}));
+ const mesh=new THREE.Mesh(glazed?new THREE.BoxGeometry(width-2*border,o.heightM-2*border,.012):new RoundedBoxGeometry(width,o.heightM-.014,.038,2,.0025),glazed?createArchitecturalGlass(o.glassFinish??"clear"):new THREE.MeshStandardMaterial({color:isExteriorBoundaryWall(wall)&&o.doorMechanism==="swing"?0x41474c:0xf0efeb,roughness:.68,metalness:0}));
  mesh.userData.glazedSlider=glazed;
  mesh.castShadow=!glazed;mesh.receiveShadow=true;
  mesh.position.set(wall.start[0]+dx*(o.offsetM+o.widthM/2),o.sillHeightM+o.heightM/2,wall.start[1]+dz*(o.offsetM+o.widthM/2));

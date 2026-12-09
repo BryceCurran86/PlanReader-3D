@@ -207,7 +207,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
         if(isGlazedSlider(wall,opening)){
           (Array.isArray(door.material)?door.material:[door.material]).forEach(m=>m.dispose());door.material=slab.material;door.userData.glazedSlider=true;
           const sash=glazedSliderSash(wall,opening);if(sash)door.add(sash);
-        }else (Array.isArray(slab.material)?slab.material:[slab.material]).forEach(m=>m.dispose());
+        }else { (Array.isArray(door.material)?door.material:[door.material]).forEach(m=>m.dispose());door.material=slab.material; }
         door.userData.nominalDoorSlab=true;
         if(door.material instanceof THREE.MeshStandardMaterial){if(!door.userData.glazedSlider)door.material.roughness=.52;door.castShadow=!door.userData.glazedSlider;door.receiveShadow=true;}
       }
@@ -264,7 +264,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
     }
   }
   const trim=fineTrimMesh(wall,joins);if(trim)group.add(trim);
-  group.add(illustrativeTimberFrame(wall));
+  const timber=illustrativeTimberFrame(wall);if(timber)group.add(timber);
   for(const accessory of nominalWallConnections(wall).children.slice())group.add(accessory);
   if(profile.core!=="masonry"&&Math.abs((wall.endHeightM??wall.heightM)-wall.heightM)<1e-7){
     const holes=openings.map(o=>({x0:o.offsetM,x1:o.offsetM+o.widthM,y0:o.sillHeightM,y1:o.sillHeightM+o.heightM}));

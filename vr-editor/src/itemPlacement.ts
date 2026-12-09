@@ -1,7 +1,7 @@
 import {roomFloorHostId,roomFloorContains,roomFloorCentre,subdivideFloorRegions} from "./roomFloorRegions.ts";
 import {sameFixtureFamily} from "./contextFinishes.ts";
-import {localOutline} from "./localOutline.ts";
-import {profileDetails} from "./wallProfiles.ts";
+import {localOutline,reconcilePreviewBoundary} from "./localOutline.ts";
+import {profileDetails,isExteriorBoundaryWall} from "./wallProfiles.ts";
 import { catalogueGroupLabel, getCatalogueItem } from "./itemCatalogue.ts";
 import type { CatalogueItem, ItemTarget, TimberVisual, ItemVisual } from "./itemCatalogue.ts";
 import { openingFits, planLength, validWallLength } from "./buildPlacement.ts";
@@ -10,6 +10,13 @@ import type { CeilingDraft, PlanPoint, WallVisual } from "./buildPlacement.ts";
 import { roofEdgeFits, roofEdges } from "./roofComponents.ts";
 import type { SceneManifest } from "./types.ts";
 
+/** The editable review floor must agree with the bounded render shell.
+ * Reconciliation never modifies the input walls or source measurements. */
+export function previewFixtureOutline(walls:readonly import("./buildPlacement.ts").PlacedWall[]){
+ const exact=localOutline(walls);if(exact)return exact;
+ if(!walls.length||!walls.every(isExteriorBoundaryWall))return null;
+ const repaired=reconcilePreviewBoundary(walls);return repaired?localOutline(repaired):null;
+}
 export type Vector = [number, number, number];
 export type OpeningSize = { widthM: number; heightM: number; door: boolean; window?: boolean };
 export const SITE_HOST_ID = "site:draft-ground";
@@ -43,7 +50,7 @@ export function editCabinet(draft:ItemDraft,sourceKey:string,id:string,patch:Par
  if(JSON.stringify(prior)===JSON.stringify(options))return reject("Cabinet unchanged.");
  if(draft.items.some(p=>p.hostId===worktopId(id))&&(options.widthM!==prior.widthM||options.heightM!==prior.heightM||options.depthM!==prior.depthM))return reject("Remove attached worktop fittings before resizing this cabinet.");
  const peers=walls.filter(w=>w.levelId===old.hostId.slice("draft-floor:".length)&&w.scopeKey===sourceKey);
- const exterior=peers.filter(w=>profileDetails(w.assembly).role==="external");const ring=localOutline((exterior.length?exterior:peers) as import("./buildPlacement.ts").PlacedWall[]);
+ const exterior=peers.filter(isExteriorBoundaryWall);const ring=previewFixtureOutline((exterior.length?exterior:peers) as import("./buildPlacement.ts").PlacedWall[]);
  if(!ring)return reject("Close the local floor outline first.");
  const next={...old,cabinet:options},r=fixtureRect(next)!;
  for(const x of [r.left,r.right])for(const z of [r.front,r.back])if(!pointInsideLocalFloor([x,next.point[1],z],ring.points))return reject("Cabinet would extend beyond the floor.");
@@ -338,8 +345,8 @@ export function currentItemPlacements(
   const localFloors=new Map<string,ReturnType<typeof localOutline>>();
   for(const levelId of new Set(walls.map(w=>w.levelId))){
     const peers=walls.filter(w=>w.levelId===levelId) as import("./buildPlacement.ts").PlacedWall[];
-    const external=peers.filter(w=>profileDetails(w.assembly).role==="external");
-    const ring=localOutline(external.length?external:peers);
+    const external=peers.filter(isExteriorBoundaryWall);
+    const ring=previewFixtureOutline(external.length?external:peers);
     if(ring){const id=localFloorHostId(levelId);hosts.set(id,"floor");localFloors.set(id,ring);}
   }
   const roomFloors=new Map<string,CeilingDraft>();
@@ -497,11 +504,20 @@ function crossesRect(wall:WallVisual,r:FixtureRect){
 }
 function localFixtureFloor(entry:PlacedItem,sourceKey:string,walls:readonly WallVisual[]){
  const level=entry.hostId.slice("draft-floor:".length),peers=walls.filter(w=>w.levelId===level&&w.scopeKey===sourceKey);
- const external=peers.filter(w=>profileDetails(w.assembly).role==="external");
- const ring=localOutline((external.length?external:peers) as import("./buildPlacement.ts").PlacedWall[]);
+ const external=peers.filter(isExteriorBoundaryWall);
+ const ring=previewFixtureOutline((external.length?external:peers) as import("./buildPlacement.ts").PlacedWall[]);
  return {peers,ring};
 }
 
+export function placeReviewFloorFixture(draft:ItemDraft,sourceKey:string,id:string,itemId:string,hit:ItemHit,turn:number,walls:readonly WallVisual[]):ItemDraft{
+ if(hit.target!=="floor"||!hit.hostId.startsWith("draft-floor:")||getCatalogueItem(itemId)?.visual.kind!=="fixture")return draft;
+ const next=placeItem(draft,sourceKey,id,itemId,hit,turn);
+ if(next===draft)return draft;
+ const entry=next.items.find(i=>i.id===id)!;
+ const {peers,ring}=localFixtureFloor(entry,sourceKey,walls);
+ if(!ring||floorFixtureClearance(draft,entry,peers,ring.points,null))return draft;
+ return next;
+}
 function floorFixtureClearance(draft:ItemDraft,next:PlacedItem,peers:readonly WallVisual[],
  floor:PlanPoint[],ignoreId:string|null):string|null{
  const r=fixtureRect(next);
@@ -618,7 +634,7 @@ export function retainRoomFinishes(draft:ItemDraft,beforeCeilings:readonly Ceili
  for(const p of draft.items){
   if(p.hostId.startsWith("draft-floor:")&&getCatalogueItem(p.itemId)?.visual.kind==="surface"){
    const levelId=p.hostId.slice("draft-floor:".length);
-   const ringFor=(walls:readonly WallVisual[])=>{const local=walls.filter(w=>w.levelId===levelId&&w.scopeKey===draft.sourceKey);const exterior=local.filter(w=>profileDetails(w.assembly).role==="external");return localOutline((exterior.length?exterior:local) as import("./buildPlacement.ts").PlacedWall[]);};
+   const ringFor=(walls:readonly WallVisual[])=>{const local=walls.filter(w=>w.levelId===levelId&&w.scopeKey===draft.sourceKey);const exterior=local.filter(isExteriorBoundaryWall);return previewFixtureOutline((exterior.length?exterior:local) as import("./buildPlacement.ts").PlacedWall[]);};
    const prev=ringFor(beforeWalls),next=ringFor(afterWalls);
    if(!prev||!pointInsideLocalFloor(p.point,prev.points)){items.push(p);continue;}
    if(!next)return null;

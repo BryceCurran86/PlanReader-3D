@@ -16,7 +16,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
     envMapIntensity: spec.metalness > .4 ? 1.25 : .8,
   });
   const detail = new THREE.MeshStandardMaterial({ color: 0x2d3337, roughness: 0.67 });
-  const white = new THREE.MeshStandardMaterial({ color: 0xf4f1eb, roughness: 0.24 });
+  const white = new THREE.MeshStandardMaterial({ color: 0xf7f7f5, roughness: 0.24 });
   const lens = new THREE.MeshStandardMaterial({ color: 0xfff3db, emissive: 0xffedc9, emissiveIntensity: 0.18 });
   let worktop: THREE.Mesh | undefined;
 
@@ -280,6 +280,17 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       softBox(w,h*.8,.07,0,h*.60,-d*.48);
       for(const sign of [-1,1])oval(w*.41,.12,d*.22,sign*w*.25,h*.65,-d*.30,white);
       break;
+    case "dining-table": {
+      softBox(w,.043,d,0,h-.0215,0).name="Rounded dining tabletop";
+      for(const x of [-1,1])for(const z of [-1,1])softBox(.065,h-.05,.065,x*(w/2-.12),(h-.05)/2,z*(d/2-.10),detail).name="Dining table leg";
+      break;
+    }
+    case "dining-chair": {
+      softBox(w*.95,.075,d*.92,0,.465,0).name="Upholstered chair seat";
+      softBox(w*.96,h*.43,.075,0,h*.78,-d*.41).name="Rounded upholstered chair back";
+      for(const x of [-1,1])for(const z of [-1,1])box(.035,.43,.035,x*w*.39,.215,z*d*.36,detail).name="Chair leg";
+      break;
+    }
     case "coffee-table":
       cylinder(w*.5,.035,0,h-.0175,0);
       cylinder(w*.30,h-.035,0,(h-.035)/2,0,detail);

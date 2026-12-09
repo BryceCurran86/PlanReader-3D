@@ -1,3 +1,4 @@
+import {bakeFloorDaylight} from "./floorDaylightBake";
 import {whiteCeilingPaint,updateCeilingPaintLight} from "./ceilingPaint";
 import {sourceRoomFinishBatches,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
 import {bakeFloorContactLight,type FloorLightmap} from "./floorContactLightmap";
@@ -418,7 +419,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1,
       maxRenderPixelRatio(visualSettings.current.quality, false)));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.toneMappingExposure = initialPreset.exposure;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -1362,17 +1363,18 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const roomFinishLayer=new THREE.Group();roomFinishLayer.name="Imported room finishes";scene.add(roomFinishLayer);
     let roomFinishInputs:readonly unknown[]=[];
     let roomContactLight:FloorLightmap|null=null;
+    let roomDaylight:THREE.DataTexture|null=null;
     function refreshImportedFinishes(){
       const state=build.current.buildState,level=build.current.buildLevel;
       const slabs=visualSettings.current.independentSlabs,items=itemControls.current.items;
       const inputs=[state.ceilings,state.walls,state.floorFinishRegions,level,slabs,items,currentShell];
       if(inputs.every((v,i)=>v===roomFinishInputs[i]))return;
       roomFinishInputs=inputs;
-      roomContactLight?.texture.dispose();roomContactLight=null;
+      roomContactLight?.texture.dispose();roomContactLight=null;roomDaylight?.dispose();roomDaylight=null;
       for(const child of [...roomFinishLayer.children]){roomFinishLayer.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
       if(!level||level==="all"||!state.ceilings.some(c=>c.previewFloorFinish))return;
       // Explicit user finishes always win. Do not double-coat an edited room.
-      if(state.floorFinishRegions?.some(r=>r.levelId===level)||items.some(i=>i.target==="floor"&&i.hostId===localFloorHostId(level)))return;
+      if(state.floorFinishRegions?.some(r=>r.levelId===level)||items.some(i=>i.target==="floor"&&i.hostId===localFloorHostId(level)&&getCatalogueItem(i.itemId)?.visual.kind==="surface"))return;
       const excluded=new Set(state.ceilings.filter(c=>items.some(i=>i.target==="floor"&&i.hostId===roomFloorHostId(c.proposalId))).map(c=>c.proposalId));
       let top=(currentShell?.levelId===level?currentShell.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices.flatMap((_,i)=>i%3===0&&s.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?s.vertices.slice(i,i+3):[])):[]);
       if(!top.length){const base=slabs.filter(s=>s.levelId===level&&s.kind==="house"&&Math.abs(s.topM)<.005);if(base.length===1){const s=base[0];top=previewSlabTop(s.x,s.z,s.widthM,s.depthM);}}
@@ -1380,8 +1382,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const bounds={minX:Infinity,minZ:Infinity,maxX:-Infinity,maxZ:-Infinity};
         for(const v of top){bounds.minX=Math.min(bounds.minX,v[0]);bounds.maxX=Math.max(bounds.maxX,v[0]);bounds.minZ=Math.min(bounds.minZ,v[2]);bounds.maxZ=Math.max(bounds.maxZ,v[2]);}
         roomContactLight=bakeFloorContactLight(state.walls,sceneScope,level,bounds);
+        if(roomContactLight)roomDaylight=bakeFloorDaylight(state.walls,sceneScope,level,bounds);
       }
       const layer=renderSourceRoomFinishes(sourceRoomFinishBatches(state.ceilings,top,level,sceneScope,excluded),details,roomContactLight);
+      if(roomDaylight)for(const mesh of layer.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial){mesh.material.lightMap=roomDaylight;mesh.material.lightMapIntensity=0.8;}
+      renderer.domElement.dataset.bakedDaylight=roomDaylight?"ready":"none";
       renderer.domElement.dataset.floorContactLight=roomContactLight?"baked":"none";
       renderer.domElement.dataset.draftWalls=String(state.walls.length);
       renderer.domElement.dataset.connectedShell=currentShell?"closed":"open";
@@ -2921,7 +2926,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       const currentStage = construction.current.stage;
       syncInputSelection();
-      refreshDimensions();refreshShell();refreshImportedFinishes();roomFinishLayer.visible=construction.current.stage==="finished"&&!appliedProjection;for(const m of stackedShells.children)m.visible=displaySurface(construction.current.stage,m.userData.surfaceKind);
+      refreshDimensions();refreshShell();refreshImportedFinishes();roomFinishLayer.visible=construction.current.stage==="finished"&&!appliedProjection;for(const batch of roomFinishLayer.children)for(const mesh of batch.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial&&mesh.material.lightMap)mesh.material.lightMapIntensity=visualSettings.current.mood==="daylight"?.8:visualSettings.current.mood==="dusk"?.18:0;for(const m of stackedShells.children)m.visible=displaySurface(construction.current.stage,m.userData.surfaceKind);
       if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);lastPreviewLighting=now;}
       const framing = currentStage === "framing" || currentStage === "rough-in" || currentStage==="insulation";
       const liningStage=isLiningStage(currentStage)?currentStage:null;
@@ -3472,7 +3477,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }
       });
       disposedScene=true;outdoorHdr?.dispose();
-      roughTile.dispose();wallTextures.dispose();roomContactLight?.texture.dispose();details.dispose();environment.dispose();siteFence.dispose();slabsView.dispose();environmentMap.dispose();
+      roughTile.dispose();wallTextures.dispose();roomContactLight?.texture.dispose();roomDaylight?.dispose();details.dispose();environment.dispose();siteFence.dispose();slabsView.dispose();environmentMap.dispose();
       buildOverlay.dispose();
       planOverview.dispose();
       presentationFloor.geometry.dispose();

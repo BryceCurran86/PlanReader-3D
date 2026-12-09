@@ -9,5 +9,5 @@ test("Exterior slider has transparent dielectric panes and moving aluminium sash
 });
 test("Internal robe slider has neutral painted finish rather than brown or invented glass",()=>{
  const w={...wall,assembly:{profile:"internal-timber",thicknessMm:70,exteriorSide:"left"}};
- const m=nominalDoorSlab(w,o);assert.equal(m.material.color.getHex(),0xe8e6df);assert.equal(m.material.transparent,false);assert.equal(glazedSliderSash(w,o),null);
+ const m=nominalDoorSlab(w,o);assert.equal(m.material.color.getHex(),0xf0efeb);assert.equal(m.material.transparent,false);assert.equal(glazedSliderSash(w,o),null);
 });
