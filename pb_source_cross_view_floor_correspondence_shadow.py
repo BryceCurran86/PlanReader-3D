@@ -2719,10 +2719,16 @@ def resolve_cross_sheet_floor_correspondence_for_claim(
         source=source, cross_view_area=cross_view_area,
         canonical_floors=canonical_floors,
     )
+    if not universal:
+        return legacy
     universal_ids = {rec.canonical_floor_id for rec in universal}
     combined = (
         *universal,
-        *(rec for rec in legacy if rec.canonical_floor_id not in universal_ids),
+        *(
+            rec
+            for rec in legacy
+            if getattr(rec, "canonical_floor_id", None) not in universal_ids
+        ),
     )
     if not combined:
         return ()
