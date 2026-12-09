@@ -723,6 +723,11 @@ def compose_live_physical_opening_voids(
         if trace.opening_identity_id
     }
     local_scale_cache = {}
+    all_opening_selectors_tuple = tuple(opening_selectors.values())
+    local_frame_cache: dict[str, Any] = {}
+    local_peers_cache: Optional[list[Any]] = None
+    local_page_drawings_cache: dict[tuple[str, str], Any] = {}
+    local_trusted_words_cache: dict[Any, Any] = {}
     for opening_id, opening_selector in opening_selectors.items():
         page_id = opening_pages[opening_id]
         binding_selector = wall_opening_composition.binding_selectors.get(opening_id)
@@ -1014,7 +1019,9 @@ def compose_live_physical_opening_voids(
                                         if void_record is not None else None),
                 figured_area_record_id=figured_area_record_id):
             from pb_local_aperture_frame_authority import prove_local_aperture_frame, local_metric_axes, local_figured_width_mm
-            local_frame = prove_local_aperture_frame(physical, opening_selector, tuple(opening_selectors.values()))
+            if opening_id not in local_frame_cache:
+                local_frame_cache[opening_id] = prove_local_aperture_frame(physical, opening_selector, all_opening_selectors_tuple)
+            local_frame = local_frame_cache[opening_id]
             figured_width = local_figured_width_mm(figured_label, opening_id, opening_kind) if local_frame else None
             if local_frame is not None and (figured_width is None or opening_kind is None) and opening_kind in (None, "door") and (figured_label.status is not EvidenceResolutionStatus.CONFLICT or (existence_record.structural_pattern == "raster_door_swing_wall_band_interruption" and all("ambiguous" in str(reason).lower() for reason in figured_label.reason_codes))):
                 from pb_local_aperture_frame_authority import local_swing_width, raster_local_swing_width
@@ -1025,13 +1032,25 @@ def compose_live_physical_opening_voids(
                     existence_record.source_sha256, existence_record.snapshot_id, page_id, existence_record.viewport_id)
                 inputs = scale_producer._revision_inputs(scope)
                 if inputs is not None:
-                    with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
-                        drawings = pdf[int(page_id)-1].get_drawings()
+                    drawings_key = (existence_record.revision_id, str(page_id))
+                    if drawings_key not in local_page_drawings_cache:
+                        with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
+                            local_page_drawings_cache[drawings_key] = pdf[int(page_id)-1].get_drawings()
+                    drawings = local_page_drawings_cache[drawings_key]
                     callouts = []
                     for line in label_dimension_producer._trusted_text_lines_for_opening(existence_record):
                         if re.fullmatch(r"[0-9]{3,4}", line.text.strip()) and all(label_dimension_producer._authenticate_word_observation(existence_record, oid) for oid in line.observation_ids):
                             callouts.append(SwingFiguredWidthCallout(stable_contract_id("source_swing_width_text", {"ids":line.observation_ids},digest_chars=32),float(line.text),line.bbox))
-                    peers = [f for sel in opening_selectors.values() if (f:=prove_local_aperture_frame(physical,sel,tuple(opening_selectors.values()))) is not None]
+                    if local_peers_cache is None:
+                        peers_built = []
+                        for peer_id, sel in opening_selectors.items():
+                            if peer_id not in local_frame_cache:
+                                local_frame_cache[peer_id] = prove_local_aperture_frame(physical, sel, all_opening_selectors_tuple)
+                            f = local_frame_cache[peer_id]
+                            if f is not None:
+                                peers_built.append(f)
+                        local_peers_cache = peers_built
+                    peers = local_peers_cache
                     swing = local_swing_width(local_frame,peers,drawings,callouts)
                     if swing is None:
                         swing = raster_local_swing_width(local_frame, existence_record, source_visibility_producer, callouts)
@@ -1043,12 +1062,17 @@ def compose_live_physical_opening_voids(
                 selector = PhysicalScaleSelector(existence_record.document_id, existence_record.revision_id, existence_record.source_sha256, existence_record.snapshot_id, page_id, existence_record.viewport_id)
                 inputs = scale_producer._revision_inputs(selector)
                 if inputs is not None:
-                    words = scale_producer._trusted_words(selector, inputs[0])
+                    if selector.key not in local_trusted_words_cache:
+                        local_trusted_words_cache[selector.key] = scale_producer._trusted_words(selector, inputs[0])
+                    words = local_trusted_words_cache[selector.key]
                     slider = local_slider_words(local_frame, words)
                     import fitz
-                    with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
-                        drawings = pdf[int(page_id)-1].get_drawings()
-                        slider_paths = local_slider_geometry(local_frame, drawings)
+                    drawings_key = (existence_record.revision_id, str(page_id))
+                    if drawings_key not in local_page_drawings_cache:
+                        with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
+                            local_page_drawings_cache[drawings_key] = pdf[int(page_id)-1].get_drawings()
+                    drawings = local_page_drawings_cache[drawings_key]
+                    slider_paths = local_slider_geometry(local_frame, drawings)
                     local_kind = local_robe_slider_kind(local_frame, words, drawings)
                     if slider is not None or slider_paths is not None:
                         opening_kind = "door"
