@@ -28,7 +28,7 @@ export type FixtureShape =
   | "socket" | "switch" | "port" | "isolator" | "alarm"
   | "downlight" | "batten" | "pendant" | "sconce" | "fan"
   | "basin" | "toilet" | "bath" | "vanity" | "cabinet" | "bench" | "rail" | "service-box"
-  | "sofa" | "bed" | "coffee-table" | "dining-table" | "dining-chair" | "shower-screen" | "oven" | "fridge" | "cooktop" | "dishwasher" | "splashback";
+  | "sofa" | "bed" | "coffee-table" | "dining-table" | "dining-chair" | "shower-screen" | "shower-recess" | "shower-corner" | "oven" | "fridge" | "cooktop" | "dishwasher" | "splashback";
 
 type SurfaceVisual = { kind: "surface"; slot: "finish" | "lining"; pattern: Pattern;
   color: number; roughness: number; repeatM?: readonly [number, number] };
@@ -238,6 +238,10 @@ const bathrooms: FixtureFamily[] = [
   ["Double towel rail", "wall", "rail", [0.75, 0.12, 0.11], 2],
   ["Walk-in shower screen 900 mm", "floor", "shower-screen", [.9,2,.045]],
   ["Walk-in shower screen 1200 mm", "floor", "shower-screen", [1.2,2,.045]],
+  ["Recess shower 1870 mm right hinge", "floor", "shower-recess", [1.85,2,.05], 2],
+  ["Recess shower 1680 mm left hinge", "floor", "shower-recess", [1.66,2,.05], 3],
+  ["Corner shower 900 mm right return", "floor", "shower-corner", [.88,2,.88]],
+
 ];
 const cabinets: FixtureFamily[] = [
   ["Vanity 600 mm", "floor", "vanity", [0.6, 0.84, 0.46]],

@@ -73,6 +73,35 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
   }
 
   switch (shape) {
+    case "shower-recess":
+    case "shower-corner": {
+      // Finished-view glass assembly. Door is shown closed; physical
+      // catalogue dimensions and room placement remain editable.
+      const glass=new THREE.MeshPhysicalMaterial({color:0xe9f3f3,roughness:.07,metalness:0,transparent:true,opacity:.22,depthWrite:false,side:THREE.DoubleSide,envMapIntensity:1.25});
+      const metal=new THREE.MeshStandardMaterial({color:0xb7bfc2,roughness:.26,metalness:.75});
+      const panel=(a:number,b:number,z:number,rotate:boolean,door=false,leftHinge=false)=>{
+        const length=b-a;if(length<.025)return;
+        const x=(a+b)/2;
+        const add=(width:number,height:number,depth:number,along:number,y:number,offset:number,mat:THREE.MeshStandardMaterial)=>{
+          const m=box(width,height,depth,rotate?z+offset:along,y,rotate?along:z+offset,mat);
+          if(rotate)m.rotation.y=Math.PI/2;return m;
+        };
+        const pane=add(length-.014,h-.025,.008,x,h/2,0,glass);pane.name=door?"Shower hinged glass door (closed)":"Fixed shower glass";pane.castShadow=false;
+        if(!door){add(.018,h,.022,a+.009,h/2,0,metal).name="Wall channel";add(length,.012,.023,x,.006,0,metal).name="Fixed glass bottom channel";}
+        else {for(const y of [h*.22,h*.78])add(.045,.045,.027,leftHinge?a+.026:b-.026,y,0,metal).name="Glass door hinge";add(.024,.18,.035,leftHinge?b-.065:a+.065,h*.54,0,metal).name="Glass door pull";}
+      };
+      if(shape==="shower-corner"){
+        panel(-w/2,w/2,-d/2,false);
+        const hinge=d/2-.09,door=Math.min(.744,d-.10),start=hinge-door;
+        panel(-d/2,start,w/2,true);panel(start,hinge,w/2,true,true);panel(hinge,d/2,w/2,true);
+      }else{
+        const door=Math.min(.744,w*.58);
+        const hinge=count===2?w/2-.328:-w/2+.782;
+        const a=count===2?hinge-door:hinge,b=count===2?hinge:hinge+door;
+        panel(-w/2,a,0,false);panel(a,b,0,false,true,count===3);panel(b,w/2,0,false);
+      }
+      break;
+    }
     case "shower-screen": {
       const glass=new THREE.MeshStandardMaterial({color:0xdce9e7,roughness:.075,metalness:.08,transparent:true,opacity:.19,depthWrite:false,side:THREE.DoubleSide,envMapIntensity:1.4});
       const pane=box(w-.024,h-.018,.008,0,h/2,0,glass);pane.name="Shower safety-glass preview";pane.castShadow=false;
