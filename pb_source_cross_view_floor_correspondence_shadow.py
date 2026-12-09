@@ -2676,22 +2676,67 @@ def resolve_cross_sheet_floor_correspondence_for_claim(
         seen_ids.add(id(rec))
         registered.append(rec)
     if registered:
-        return resolve_registered_cross_sheet_floor_correspondences(
+        accepted = resolve_registered_cross_sheet_floor_correspondences(
             source=source,
             cross_view_area=cross_view_area,
             canonical_floors=canonical_floors,
             issued_records=tuple(registered),
         )
+        if registered_only:
+            return accepted
+        from pb_source_floor_finish_correspondence_registrar import (
+            register_cross_sheet_floor_finish_correspondences,
+        )
+        existing_ids = frozenset(rec.canonical_floor_id for rec in accepted)
+        universal = register_cross_sheet_floor_finish_correspondences(
+            source=source,
+            cross_view_area=cross_view_area,
+            canonical_floors=canonical_floors,
+            existing_floor_ids=existing_ids,
+        )
+        if not universal:
+            return accepted
+        return resolve_registered_cross_sheet_floor_correspondences(
+            source=source,
+            cross_view_area=cross_view_area,
+            canonical_floors=canonical_floors,
+            issued_records=(*accepted, *universal),
+        )
     if registered_only:
         return ()
-    # Legacy source recovery is isolated from generic geometry. The adapter
-    # can only operate on the exact historically authenticated source bytes;
-    # arbitrary drawings with the same room labels or sheet numbers do not
-    # enter a project-specific detector. Registered receipts remain preferred.
+    # Prefer universal source-native cross-sheet floor finish registration first,
+    # while preserving legacy source replay for rooms not yet registered.
+    from pb_source_floor_finish_correspondence_registrar import (
+        register_cross_sheet_floor_finish_correspondences,
+    )
+    universal = register_cross_sheet_floor_finish_correspondences(
+        source=source,
+        cross_view_area=cross_view_area,
+        canonical_floors=canonical_floors,
+    )
     from pb_legacy_cross_sheet_source_admission import resolve_legacy_source_correspondences
-    return resolve_legacy_source_correspondences(
+    legacy = resolve_legacy_source_correspondences(
         source=source, cross_view_area=cross_view_area,
         canonical_floors=canonical_floors,
+    )
+    if not universal:
+        return legacy
+    universal_ids = {rec.canonical_floor_id for rec in universal}
+    combined = (
+        *universal,
+        *(
+            rec
+            for rec in legacy
+            if getattr(rec, "canonical_floor_id", None) not in universal_ids
+        ),
+    )
+    if not combined:
+        return ()
+    return resolve_registered_cross_sheet_floor_correspondences(
+        source=source,
+        cross_view_area=cross_view_area,
+        canonical_floors=canonical_floors,
+        issued_records=combined,
     )
 
 
@@ -3215,7 +3260,18 @@ def resolve_registered_ceiling_for_room(*, room, area_record, source):
             or not receipt.definition_record_id or not receipt.occurrence_record_id
             or not receipt.occurrence_evidence_id):
         return None
-    if not Polygon(room.polygon_pdf_pts).equals(box(*receipt.target_box_pdf_pts)):
+    room_poly = Polygon(room.polygon_pdf_pts)
+    if "ceiling_follows_authenticated_floor_footprint" in (receipt.reason_codes or ()):
+        if (
+            not room_poly.is_valid
+            or room_poly.area <= 0
+            or any(
+                abs(float(a) - float(b)) > 0.05
+                for a, b in zip(room_poly.bounds, receipt.target_box_pdf_pts)
+            )
+        ):
+            return None
+    elif not room_poly.equals(box(*receipt.target_box_pdf_pts)):
         return None
     return receipt
 

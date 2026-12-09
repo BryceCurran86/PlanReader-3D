@@ -164,12 +164,21 @@ def _rect(polygon_pdf_pts) -> tuple[float, float, float, float] | None:
     pts = [(float(x), float(y)) for x, y in polygon_pdf_pts]
     if len(pts) > 4 and pts[0] == pts[-1]:
         pts = pts[:-1]
-    if len(pts) != 4:
+    if len(pts) < 4:
         return None
-    xs, ys = sorted({round(x, 3) for x, _ in pts}), sorted({round(y, 3) for _, y in pts})
-    if len(xs) != 2 or len(ys) != 2:
+    if len(pts) == 4:
+        xs, ys = sorted({round(x, 3) for x, _ in pts}), sorted({round(y, 3) for _, y in pts})
+        if len(xs) != 2 or len(ys) != 2:
+            return None
+        return (xs[0], ys[0], xs[1], ys[1])
+    from shapely.geometry import Polygon, box as shapely_box
+    poly = Polygon(pts)
+    if not poly.is_valid or poly.area <= 0:
         return None
-    return (xs[0], ys[0], xs[1], ys[1])
+    bounds = poly.bounds
+    if not poly.equals(shapely_box(*bounds)):
+        return None
+    return tuple(round(float(v), 3) for v in bounds)
 
 
 def match_room(evidence: RcpSetEvidence, *, target_page_no: int, room_polygon_pdf_pts) -> _Mapped | None:

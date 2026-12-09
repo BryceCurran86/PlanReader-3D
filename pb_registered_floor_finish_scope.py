@@ -544,6 +544,114 @@ def recover_registered_scope_ceilings(*, scopes, source, existing_ceilings,
     return tuple(ceilings),tuple(quantities)
 
 
+def recover_registered_room_ceilings(*, rooms, floors, room_areas, source,
+                                     existing_ceilings, existing_quantities,
+                                     diagnostics=None):
+    """Consume original RCP proof for already-complete physical rooms.
+
+    Mirrors ``recover_registered_scope_ceilings`` for rooms whose canonical
+    geometry is already complete (so no replacement floor-finish scope was
+    needed). Uses the universal ``pb_source_rcp_ceiling_correspondence_registrar``
+    and preserves all existing ceiling owners and source marks.
+    """
+    from pb_source_cross_view_floor_correspondence_shadow import (
+        resolve_registered_ceiling_for_room,
+        compose_registered_ceiling_surface_and_quantity,
+    )
+    from pb_source_rcp_ceiling_correspondence_registrar import register_rcp_ceiling_correspondence
+    from pb_cross_view_ceiling_quantity_authority import _ceiling_id
+    from pb_source_green_hatch_room_exclusion import collect_native_green_hatch_exclusions
+
+    def note(code):
+        if diagnostics is not None:
+            diagnostics.append(code)
+
+    store = getattr(source, "_store", None) or getattr(getattr(source, "_producer", None), "_store", None)
+    if store is None or room_areas is None or not getattr(room_areas, "records", None):
+        return (), ()
+
+    room_list = tuple(getattr(rooms, "rooms", ()) or ())
+    floor_list = tuple(getattr(floors, "floors", ()) or ())
+    area_records = tuple(room_areas.records)
+    if not room_list or not area_records:
+        return (), ()
+
+    floors_by_room = defaultdict(list)
+    for f in floor_list:
+        floors_by_room[getattr(f, "room_entity_id", None)].append(f)
+
+    areas_by_room = defaultdict(list)
+    for a in area_records:
+        areas_by_room[getattr(a, "physical_room_id", None)].append(a)
+
+    ceilings = []
+    quantities = []
+    for room in room_list:
+        if not getattr(room, "geometry_complete", False):
+            continue
+        if any(c.room_entity_id == room.canonical_room_id for c in (*existing_ceilings, *ceilings)):
+            continue
+        room_area_matches = [
+            a for a in areas_by_room.get(room.physical_room_id, ())
+            if a.source_room_face_record_id == room.source_room_face_record_id
+        ]
+        if len(room_area_matches) != 1:
+            continue
+        if not getattr(room, "wall_relationships_complete", False):
+            note("room_ceiling_wall_relationships_incomplete")
+            continue
+        area_record = room_area_matches[0]
+        ev = area_record.area_evidence
+        if (ev.status is not Status.CORROBORATED
+                or ev.kind != "explicit_room_area"
+                or type(ev.normalized_value) not in (int, float)
+                or ev.normalized_value <= 0):
+            continue
+        payload = store.source_bytes_by_revision.get(room.revision_id)
+        if type(payload) is not bytes or hashlib.sha256(payload).hexdigest() != room.source_sha256:
+            continue
+        room_floors = tuple(floors_by_room.get(room.canonical_room_id, ()))
+        if room_floors and collect_native_green_hatch_exclusions(payload, room_floors):
+            continue
+        try:
+            receipt = resolve_registered_ceiling_for_room(
+                room=room, area_record=area_record, source=source)
+            keep = None
+            if receipt is None:
+                keep = register_rcp_ceiling_correspondence(
+                    document_id=room.document_id, revision_id=room.revision_id,
+                    source_sha256=room.source_sha256, snapshot_id=room.snapshot_id,
+                    canonical_ceiling_id=_ceiling_id(room),
+                    physical_room_id=room.physical_room_id,
+                    canonical_room_id=room.canonical_room_id,
+                    source_room_face_record_id=room.source_room_face_record_id,
+                    target_page_id=str(room.page_id), target_viewport_id=room.viewport_id,
+                    room_polygon_pdf_pts=room.polygon_pdf_pts, source_bytes=payload,
+                    footprint_area_m2=ev.normalized_value)
+                if keep is not None:
+                    receipt = resolve_registered_ceiling_for_room(
+                        room=room, area_record=area_record, source=source)
+                    if receipt is not keep:
+                        receipt = None
+            if receipt is None:
+                note("room_ceiling_rcp_unmatched")
+                continue
+            ceiling, q = compose_registered_ceiling_surface_and_quantity(
+                correspondence=receipt, room=room, area_record=area_record, source=source)
+            if any(q.quantity_id == prior.quantity_id or
+                   any(q.metadata.get(k) and q.metadata.get(k) == prior.metadata.get(k)
+                       for k in ("finish_occurrence_record_id", "finish_occurrence_evidence_id"))
+                   for prior in (*existing_quantities, *quantities)):
+                note("room_ceiling_competing_source_mark")
+                continue
+            ceilings.append(ceiling)
+            quantities.append(q)
+            note("room_ceiling_independent_rcp_recovered")
+        except (ValueError, TypeError, RuntimeError, AttributeError, KeyError, IndexError) as exc:
+            note(f"room_ceiling_recovery_exception:{type(exc).__name__}")
+    return tuple(ceilings), tuple(quantities)
+
+
 def ceiling_recovery_scope_view(claim):
     """Only add recovered room owners actually referenced by ceiling evidence."""
     scopes=claim.floor_finish_scope_recoveries
