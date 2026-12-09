@@ -314,6 +314,7 @@ def find_unique_native_tiled_room_face(
     page_number: int,
     room_label: str,
     allow_coincident_fixture_boundary: bool = True,
+    source_sha256: str | None = None,
 ) -> NativeTiledRoomFace | None:
     """One physical, uniquely named, cross-ink corroborated tile region.
 
@@ -325,6 +326,16 @@ def find_unique_native_tiled_room_face(
         raise ValueError("allow_coincident_fixture_boundary must be an explicit boolean")
     if type(page_number) is not int or page_number < 1:
         return None
+    if source_sha256 is not None:
+        if (
+            type(source_sha256) is not str
+            or len(source_sha256) != 64
+            or any(c not in "0123456789abcdefABCDEF" for c in source_sha256)
+        ):
+            return None
+        resolved_sha = source_sha256.lower()
+    else:
+        resolved_sha = "0" * 64
     label = _norm_room_label(room_label)
     if not label or len(label) > 32:
         return None
@@ -348,7 +359,7 @@ def find_unique_native_tiled_room_face(
             fixture_support = evaluate_coincident_fixture_boundary_support_shadow(
                 drawings=drawings,
                 bbox_pts=box,
-                source_sha256="0" * 64,
+                source_sha256=resolved_sha,
                 page_number=page_number,
                 hatch_support_count=len(hatch_ids),
                 exclude_ring_path_id=path_id,
