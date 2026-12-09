@@ -27,6 +27,14 @@ def _clean(value: object) -> str:
     return str(value or "").strip()
 
 
+def _valid_original_source_sha(value: object) -> bool:
+    return (
+        type(value) is str
+        and len(value) == 64
+        and all(ch in "0123456789abcdefABCDEF" for ch in value)
+    )
+
+
 def _source_floor_area_simple_bbox(
     points: list[tuple[float, float]] | tuple[tuple[float, float], ...],
     *,
@@ -144,13 +152,14 @@ def _plain_floor_trace_evidence(claim, floor, quantity):
     if not isinstance(meta, Mapping) or finish.abstained or finish.blocking_reasons:
         return tuple(floor.evidence_ids)
     # Do not use a foreign finish receipt to classify an area evidence ID.
+    expected_viewport = floor.viewport_id or getattr(floor, "metric_viewport_id", None)
     expected = {
         "canonical_floor_id": floor.canonical_floor_id,
         "physical_floor_surface_id": floor.physical_floor_surface_id,
         "source_room_face_record_id": floor.source_room_face_record_id,
         "source_sha256": floor.source_sha256,
         "revision_id": floor.revision_id,
-        "viewport_id": floor.viewport_id,
+        "viewport_id": expected_viewport,
     }
     if any(type(value) is not str or not value or meta.get(key) != value
            for key, value in expected.items()):
@@ -276,6 +285,14 @@ def build_live_floor_area_source_traces(
                 f"physical floor identity is unresolved: {physical_id}"
             )
 
+        if _clean(quantity.unit) != "m2":
+            raise SourceClosedRunConflictError(
+                f"floor quantity unit must be m2: {quantity.quantity_id}"
+            )
+        if type(quantity.value) not in (int, float) or type(floor.metric_area_m2) not in (int, float):
+            raise SourceClosedRunConflictError(
+                f"floor quantity is not typed metric: {quantity.quantity_id}"
+            )
         try:
             qvalue = float(quantity.value)
             floor_value = float(floor.metric_area_m2)
@@ -294,6 +311,18 @@ def build_live_floor_area_source_traces(
             )
 
         metadata = quantity.metadata if isinstance(quantity.metadata, Mapping) else {}
+        if (
+            metadata.get("commercial_projection_allowed") is False
+            or metadata.get("shadow_only") is True
+            or metadata.get("quantity_handoff_only") is True
+            or (
+                "inclusion_status" in metadata
+                and metadata.get("inclusion_status") != "INCLUSION"
+            )
+        ):
+            raise SourceClosedRunConflictError(
+                f"non-commercial or excluded floor quantity cannot seal: {quantity.quantity_id}"
+            )
         if _clean(metadata.get("physical_floor_surface_id")) != physical_id:
             raise SourceClosedRunConflictError(
                 f"floor quantity physical identity metadata mismatch: {quantity.quantity_id}"
@@ -302,7 +331,11 @@ def build_live_floor_area_source_traces(
             raise SourceClosedRunConflictError(
                 f"floor quantity canonical identity mismatch: {quantity.quantity_id}"
             )
-        if _clean(metadata.get("source_sha256")).lower() != _clean(floor.source_sha256).lower():
+        if (
+            not _valid_original_source_sha(floor.source_sha256)
+            or not _valid_original_source_sha(metadata.get("source_sha256"))
+            or _clean(metadata.get("source_sha256")).lower() != _clean(floor.source_sha256).lower()
+        ):
             raise SourceClosedRunConflictError(
                 f"floor quantity source SHA mismatch: {quantity.quantity_id}"
             )
