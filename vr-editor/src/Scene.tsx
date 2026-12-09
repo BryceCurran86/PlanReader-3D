@@ -1644,7 +1644,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(group.userData.corniceKey!==corniceKey){
           const old=group.children.find(c=>c.userData.nominalCornice);
           if(old instanceof THREE.Mesh){group.remove(old);old.geometry.dispose();(Array.isArray(old.material)?old.material:[old.material]).forEach(m=>m.dispose());}
-          const cornice=corniceMesh(wall,runs,corner);if(cornice)group.add(cornice);group.userData.corniceKey=corniceKey;
+          const cornice=corniceMesh(wall,runs,corner);if(cornice){updateCeilingPaintLight(cornice.material,visualSettings.current.mood,false);group.add(cornice);}group.userData.corniceKey=corniceKey;
         }
         nextMeshes.set(key,{signature,object:group});
         let hosts=wallHostCache.get(group);
@@ -3006,10 +3006,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         resize.current.projection,draftMap.current,topEditing(),directSelection.current.kind,gripMode,selectedDraftId,lastAddedWall,construction.current.liningBoard,inspectedWall];
       if(!visibilityKey.every((v,i)=>v===surfaceVisibilityKey[i])){
       surfaceVisibilityKey=visibilityKey;
+      const importedDraft=build.current.buildState.walls.some(w=>w.scopeKey===sceneScope&&/^design-/.test(w.proposalId));
       for (const obj of pickables) {
         const kind = obj.userData.surfaceKind;
         const row=sourceById.get(obj.userData.objectId);
-        const importedDraft=build.current.buildState.walls.some(w=>w.scopeKey===sceneScope&&/^design-/.test(w.proposalId));
         const displayed = sourceVisible(obj)&&!(currentStage==="finished"&&importedDraft&&row?.geometry?.kind==="wallLine");
         const visible = displaySurface(currentStage, kind);
         if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
@@ -3301,6 +3301,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           }
         }
         for(const mesh of shellGroup.children)if(mesh instanceof THREE.Mesh&&mesh.userData.surfaceKind==="ceiling"&&mesh.material instanceof THREE.MeshStandardMaterial&&mesh.material.userData.whiteCeilingPaint)updateCeilingPaintLight(mesh.material,activeMood,false);
+        for(const group of wallAdditionLayer.children)for(const child of group.children)if(child instanceof THREE.Mesh&&child.userData.nominalCornice&&child.material instanceof THREE.MeshStandardMaterial)updateCeilingPaintLight(child.material,activeMood,false);
         lastMood = activeMood;
       }
       if (lastDetail !== activeDetail) {

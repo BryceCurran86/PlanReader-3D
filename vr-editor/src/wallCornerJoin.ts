@@ -72,6 +72,17 @@ export function wallCornerJoins(walls:readonly WallVisual[]):Map<string,WallCorn
    if(!peer||peer.j<index||nearest[peer.j]?.j!==index)continue;
    const b=peer.b;
    if(a.w.proposalId===b.w.proposalId||Math.abs(a.w.heightM-b.w.heightM)>EPS||profileDetails(a.w.assembly).role!==profileDetails(b.w.assembly).role)continue;
+   if(imported(a.w)&&imported(b.w)&&dot(a.u,b.u)<-.9999&&Math.abs(a.half-b.half)<.001){
+    const delta=sub(b.p,a.p),gap=-dot(delta,a.u);
+    if(gap>EPS&&gap<=.08&&Math.abs(dot(delta,a.n))<.002){
+     const endsClear=[a,b].every(i=>!(i.w.openings??[]).some(o=>(i.end==="start"?o.offsetM:i.len-o.offsetM-o.widthM)<.015));
+     if(endsClear){
+      const mid=add(a.p,delta,.5),l=add(mid,a.n,a.half),rr=add(mid,a.n,-a.half);
+      for(const [i,p] of [[a,ordered(a,l,rr)],[b,ordered(b,rr,l)]] as const){const row=result.get(i.w.proposalId)??{};row[i.end]=p;result.set(i.w.proposalId,row);}
+      continue;
+     }
+    }
+   }
    const l=intersection(a,b,1),rr=intersection(a,b,-1);
    if(!l||!rr)continue;
    const pa=ordered(a,l,rr),pb=ordered(b,rr,l);
