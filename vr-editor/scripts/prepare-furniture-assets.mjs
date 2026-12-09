@@ -47,4 +47,3 @@ for(const id of ids){
 }
 await writeFile(join(root,"manifest.json"),JSON.stringify({schema:1,provider:"Poly Haven",models},null,2)+"\n");
 console.log("Verified furniture assets",Object.keys(models).length);
-
