@@ -478,14 +478,18 @@ def register_cross_sheet_floor_finish_correspondences(
         translation = bundle["translation"]
         box_tgt = translate_box(box_sup, orientation, translation)
 
-        # Verify translated support box aligns with the canonical physical floor polygon.
+        # Verify translated support box covers the canonical physical floor polygon.
+        # Rooms with internal benches/equipment may have a traced floor polygon
+        # carved out inside the room's wall-bounded box; require >=95% of the
+        # canonical floor polygon to lie within the translated support box (plus
+        # drafting tolerance) and cover at least 15% of the room box.
         floor_poly = Polygon(floor.polygon_pdf_pts)
         tgt_poly = shapely_box(*box_tgt)
         if not floor_poly.is_valid or floor_poly.area <= 0 or not tgt_poly.is_valid or tgt_poly.area <= 0:
             continue
-        inter = floor_poly.intersection(tgt_poly).area
-        union = floor_poly.union(tgt_poly).area
-        if union <= 0 or (inter / union) < 0.85:
+        inter_buf = floor_poly.intersection(tgt_poly.buffer(4.0)).area
+        inter_raw = floor_poly.intersection(tgt_poly).area
+        if (inter_buf / floor_poly.area) < 0.95 or (inter_raw / tgt_poly.area) < 0.15:
             continue
 
         # Unique single floor-finish code mark inside box_sup (excluding WA* and CL*).

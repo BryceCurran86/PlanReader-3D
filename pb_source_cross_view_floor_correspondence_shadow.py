@@ -3254,7 +3254,18 @@ def resolve_registered_ceiling_for_room(*, room, area_record, source):
             or not receipt.definition_record_id or not receipt.occurrence_record_id
             or not receipt.occurrence_evidence_id):
         return None
-    if not Polygon(room.polygon_pdf_pts).equals(box(*receipt.target_box_pdf_pts)):
+    room_poly = Polygon(room.polygon_pdf_pts)
+    if "ceiling_follows_authenticated_floor_footprint" in (receipt.reason_codes or ()):
+        if (
+            not room_poly.is_valid
+            or room_poly.area <= 0
+            or any(
+                abs(float(a) - float(b)) > 0.05
+                for a, b in zip(room_poly.bounds, receipt.target_box_pdf_pts)
+            )
+        ):
+            return None
+    elif not room_poly.equals(box(*receipt.target_box_pdf_pts)):
         return None
     return receipt
 

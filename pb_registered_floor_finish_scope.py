@@ -631,6 +631,7 @@ def recover_registered_room_ceilings(*, rooms, floors, room_areas, source,
                     if receipt is not keep:
                         receipt = None
             if receipt is None:
+                note("room_ceiling_rcp_unmatched")
                 continue
             ceiling, q = compose_registered_ceiling_surface_and_quantity(
                 correspondence=receipt, room=room, area_record=area_record, source=source)
