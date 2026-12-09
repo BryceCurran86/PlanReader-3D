@@ -239,7 +239,7 @@ def publish_live_floor_area_quantities(
             # Never authorize a copied malformed SHA pair as a source-owning
             # physical floor, even when its nominal area and receipts agree.
             continue
-        if not floor.physical_floor_surface_identity_resolved:
+        if getattr(floor, "geometry_complete", True) is not True or not floor.physical_floor_surface_identity_resolved:
             continue
         if not floor.physical_floor_surface_id or not floor.canonical_floor_id:
             continue
@@ -358,7 +358,7 @@ def publish_live_floor_area_quantities(
         # the first/nearest scale or trust copied metadata scale fields.
         output_metadata = dict(metadata)
         if quantity.authority == MeasurementAuthorityType.PDF_SCALED.value:
-            for key in ("resolved_scale_id", "scale_status", "scale_conflicts"):
+            for key in ("resolved_scale_id", "scale_status", "scale_conflicts", "scale_fingerprint"):
                 output_metadata.pop(key, None)
             matching_scale_receipts = tuple(
                 receipt
@@ -367,6 +367,7 @@ def publish_live_floor_area_quantities(
                 and (
                     receipt.canonical_floor_id == floor.canonical_floor_id
                     or receipt.physical_floor_surface_id == floor.physical_floor_surface_id
+                    or receipt.room_entity_id == floor.room_entity_id
                     or receipt.source_room_face_record_id == floor.source_room_face_record_id
                     or receipt.room_area_quantity_id == source_id
                 )
@@ -508,9 +509,14 @@ def publish_live_canonical_room_area_quantities(
             or source_face_owner_counts.get(_clean(room.source_room_face_record_id), 0) != 1
         ):
             continue
+        if getattr(room, "geometry_complete", True) is not True:
+            continue
         if _clean(room.source_room_face_record_id) != _clean(
             metadata.get("source_room_face_record_id")
         ):
+            continue
+        source_doc_id = _clean(floor_quantity.metadata.get("document_id"))
+        if source_doc_id and _clean(room.document_id) != source_doc_id:
             continue
         source_floor_sha = floor_quantity.metadata.get("source_sha256")
         if (
@@ -574,8 +580,8 @@ def publish_live_canonical_room_area_quantities(
                 reason_codes=tuple(source.reason_codes),
                 metadata={
                     **(
-                        dict(source.metadata)
-                        if isinstance(source.metadata, Mapping)
+                        dict(floor_quantity.metadata)
+                        if isinstance(floor_quantity.metadata, Mapping)
                         else {}
                     ),
                     "upstream_room_area_quantity_id": source_id,

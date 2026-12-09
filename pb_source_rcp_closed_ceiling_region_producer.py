@@ -39,7 +39,8 @@ STANDARD_DRAWING_SCALES = frozenset({1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500
 
 _MIN_REGION_M2 = 0.5
 _MIN_ISLAND_M2 = 0.1
-_HEIGHT = re.compile(r"\d{4}")
+_HEIGHT = re.compile(r"(?:(\d{4})(?:\s*mm)?|([1-9]\.\d{1,3})\s*m)", re.IGNORECASE)
+_SLOPE_RATIO_PREFIX_RE = re.compile(r"\b(?:FALL|SLOPE|GRADE|GRADIENT|PITCH|RAMP)\s+1\s*:\s*\d{1,4}\b", re.IGNORECASE)
 _CODE = re.compile(r"[A-Z][A-Z0-9]{1,5}")
 _EXTERNAL_WORDS = ("CLADDING", "SOFFIT", "SIGNAGE", "EAVE", "EAVES", "CANOPY", "FASCIA")
 _LEGEND_WORDS = ("MATERIAL", "MATERIALS", "SCHEDULE", "LEGEND", "FINISHES")
@@ -80,7 +81,7 @@ class RcpCeilingRegion:
 def drawing_scale(words: Sequence[Sequence[Any]]) -> int | None:
     """The sheet's single standard drawing scale, read from ``1:N`` or ``1 : N`` in native word order."""
     tokens = [str(w[4]) for w in sorted(words, key=lambda w: (int(w[5]), int(w[6]), int(w[7]) if len(w) > 7 else 0))]
-    text = " ".join(tokens)
+    text = _SLOPE_RATIO_PREFIX_RE.sub(" ", " ".join(tokens))
     found = {int(n) for n in re.findall(r"(?<![\d.])1\s*:\s*(\d{1,4})(?![\d.])", text)}
     scales = found & STANDARD_DRAWING_SCALES
     return next(iter(scales)) if len(scales) == 1 else None
@@ -180,6 +181,7 @@ def defined_codes(words: Sequence[Sequence[Any]]) -> dict[str, str]:
     descriptive words."""
     rows = sorted(_rows(words), key=lambda r: (float(r[0][1]), float(r[0][0])))
     out: dict[str, str] = {}
+    conflicting: set[str] = set()
     for heading in rows:
         if not any(word in _LEGEND_WORDS for w in heading for word in str(w[4]).upper().replace(":", " ").split()):
             continue
@@ -195,7 +197,14 @@ def defined_codes(words: Sequence[Sequence[Any]]) -> dict[str, str]:
             if len(tokens) < 3 or not _CODE.fullmatch(tokens[0].upper()) or tokens[0].isdigit():
                 continue
             if sum(1 for t in tokens[1:] if any(ch.isalpha() for ch in t)) >= 2:
-                out.setdefault(tokens[0].upper(), " ".join(tokens[1:]).upper())
+                code_key = tokens[0].upper()
+                desc = " ".join(tokens[1:]).upper()
+                if code_key in out and out[code_key] != desc:
+                    conflicting.add(code_key)
+                else:
+                    out[code_key] = desc
+    for code_key in conflicting:
+        out.pop(code_key, None)
     return out
 
 
@@ -266,32 +275,51 @@ def _sides_mm(poly: Polygon, mm_per_pt: float) -> tuple[float, ...]:
 
 # --------------------------------------------------------------------------- marks
 
+def _parse_mark_height_mm(text: str) -> float | None:
+    m = _HEIGHT.fullmatch(str(text).strip())
+    if m is None:
+        return None
+    val = float(m.group(1)) if m.group(1) is not None else round(float(m.group(2)) * 1000.0, 3)
+    return val if 1800.0 <= val <= 9000.0 else None
+
+
 def _marks_in(poly: Polygon, words: Sequence[Sequence[Any]], codes: Mapping[str, str]) -> list[CeilingMark]:
     inside = [w for w in words if poly.contains(Point((float(w[0]) + float(w[2])) / 2, (float(w[1]) + float(w[3])) / 2))]
-    code_words = [w for w in inside if str(w[4]).upper() in codes]
-    height_words = [w for w in inside if _HEIGHT.fullmatch(str(w[4])) and 1800 <= int(str(w[4])) <= 9000]
-    marks = []
-    used_heights: set[int] = set()
-    for cw in sorted(code_words, key=lambda w: (float(w[0]), float(w[1]))):
+    code_words = sorted(
+        (w for w in inside if str(w[4]).upper() in codes),
+        key=lambda w: (float(w[0]), float(w[1])),
+    )
+    height_words: list[tuple[Sequence[Any], float]] = []
+    for w in inside:
+        hv = _parse_mark_height_mm(str(w[4]))
+        if hv is not None:
+            height_words.append((w, hv))
+    best_height_for_code: dict[int, tuple[int, Sequence[Any], float]] = {}
+    height_claimants: dict[int, list[int]] = {}
+    for ci, cw in enumerate(code_words):
         cx, cy = (float(cw[0]) + float(cw[2])) / 2, (float(cw[1]) + float(cw[3])) / 2
         # A ceiling mark prints the code directly over (or beside) its height, centred on the same axis.
         near = []
-        for i, h in enumerate(height_words):
-            if i in used_heights:
-                continue
+        for hi, (h, hv) in enumerate(height_words):
             hx, hy = (float(h[0]) + float(h[2])) / 2, (float(h[1]) + float(h[3])) / 2
             stacked = abs(hx - cx) <= 6.0 and 0.0 < hy - cy <= _MARK_PAIR_PT
             beside = abs(hy - cy) <= 3.0 and 0.0 < hx - cx <= _MARK_PAIR_PT * 1.5
             if stacked or beside:
-                near.append((math.hypot(hx - cx, hy - cy), i, h))
+                near.append((math.hypot(hx - cx, hy - cy), hi, h, hv))
         if not near:
             continue
         near.sort(key=lambda n: (n[0], n[1]))
         if len(near) > 1 and math.isclose(near[0][0], near[1][0], abs_tol=0.5):
             continue  # two heights equally close: not a mark
-        _d, i, hw = near[0]
-        used_heights.add(i)
-        marks.append(CeilingMark(str(cw[4]).upper(), float(str(hw[4])), tuple(map(float, cw[:4])), tuple(map(float, hw[:4]))))
+        _d, hi, hw, hv = near[0]
+        best_height_for_code[ci] = (hi, hw, hv)
+        height_claimants.setdefault(hi, []).append(ci)
+    marks = []
+    for ci, (hi, hw, hv) in best_height_for_code.items():
+        if len(height_claimants.get(hi, ())) != 1:
+            continue  # two codes competing for one height: abstain deterministically
+        cw = code_words[ci]
+        marks.append(CeilingMark(str(cw[4]).upper(), hv, tuple(map(float, cw[:4])), tuple(map(float, hw[:4]))))
     return marks
 
 
