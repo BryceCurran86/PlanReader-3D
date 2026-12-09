@@ -1,3 +1,4 @@
+import {xrFoveationWindow,type XrFoveationState} from "./visualRealism";
 import {bakeFloorDaylight} from "./floorDaylightBake";
 import {whiteCeilingPaint,updateCeilingPaintLight} from "./ceilingPaint";
 import {sourceRoomFinishBatches,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
@@ -1364,10 +1365,46 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let roomFinishInputs:readonly unknown[]=[];
     let roomContactLight:FloorLightmap|null=null;
     let roomDaylight:THREE.DataTexture|null=null;
+    let surfaceDaylightInputs:readonly unknown[]=[];let surfaceDaylightMood:LightingMood|null=null;
+    let wallDaylight:THREE.DataTexture|null=null,ceilingDaylight:THREE.DataTexture|null=null;
+    const litSurfaces=new Set<THREE.MeshStandardMaterial>();
+    function clearSurfaceDaylight(){
+      for(const m of litSurfaces){m.lightMap=null;m.needsUpdate=true;}
+      litSurfaces.clear();wallDaylight?.dispose();ceilingDaylight?.dispose();wallDaylight=ceilingDaylight=null;
+    }
+    function refreshSurfaceDaylight(mood:LightingMood){
+      const state=build.current.buildState,level=build.current.buildLevel,bounds=gardenBounds;
+      const key=[state.walls,state.ceilings,level,currentShell,lastAddedWall,bounds,appliedProjection];
+      if(!key.every((v,i)=>v===surfaceDaylightInputs[i])){
+        surfaceDaylightInputs=key;clearSurfaceDaylight();surfaceDaylightMood=null;
+        if(bounds&&level&&level!=="all"&&!appliedProjection&&currentShell){
+          const heights=state.ceilings.filter(c=>c.levelId===level&&c.scopeKey===sceneScope).map(c=>c.heightM).sort((a,b)=>a-b);
+          const h=heights[Math.floor(heights.length/2)]??2.4;
+          wallDaylight=bakeFloorDaylight(state.walls,sceneScope,level,bounds,64,Math.min(1.3,h*.5),true);
+          ceilingDaylight=bakeFloorDaylight(state.walls,sceneScope,level,bounds,64,Math.max(.1,h-.03));
+          for(const root of [wallAdditionLayer,shellGroup])root.traverse(o=>{
+            if(!(o instanceof THREE.Mesh)||!(o.material instanceof THREE.MeshStandardMaterial)||o.material.transparent||!o.material.visible)return;
+            const map=o.userData.catalogueWallFace?wallDaylight:o.userData.surfaceKind==="ceiling"&&o.material.userData.whiteCeilingPaint?ceilingDaylight:null;
+            if(!map||o.material.lightMap) return;
+            const p=o.geometry.getAttribute("position");if(!p)return;
+            const uv=new Float32Array(p.count*2);
+            for(let i=0;i<p.count;i++){uv[i*2]=(p.getX(i)-bounds.minX)/(bounds.maxX-bounds.minX);uv[i*2+1]=(p.getZ(i)-bounds.minZ)/(bounds.maxZ-bounds.minZ);}
+            o.geometry.setAttribute("uv1",new THREE.BufferAttribute(uv,2));
+            o.material.lightMap=map;o.material.needsUpdate=true;litSurfaces.add(o.material);
+          });
+        }
+        renderer.domElement.dataset.surfaceDaylight=String(litSurfaces.size);
+      }
+      if(surfaceDaylightMood===mood)return;surfaceDaylightMood=mood;
+      const intensity=mood==="daylight"?.65:mood==="dusk"?.12:0;
+      for(const m of litSurfaces)m.lightMapIntensity=intensity;
+    }
+
     function refreshImportedFinishes(){
       const state=build.current.buildState,level=build.current.buildLevel;
       const slabs=visualSettings.current.independentSlabs,items=itemControls.current.items;
-      const inputs=[state.ceilings,state.walls,state.floorFinishRegions,level,slabs,items,currentShell];
+      const finishKey=items.filter(i=>i.target==="floor"&&getCatalogueItem(i.itemId)?.visual.kind==="surface").map(i=>i.hostId+"|"+i.itemId).sort().join(";");
+      const inputs=[state.ceilings,state.walls,state.floorFinishRegions,level,slabs,finishKey,currentShell];
       if(inputs.every((v,i)=>v===roomFinishInputs[i]))return;
       roomFinishInputs=inputs;
       roomContactLight?.texture.dispose();roomContactLight=null;roomDaylight?.dispose();roomDaylight=null;
@@ -1512,16 +1549,21 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let lastBuildWalls = build.current.buildState.walls;
     let lastBuildCeilings = build.current.buildState.ceilings;
     let lastBuildLevel = build.current.buildLevel;
+    let lastBuildStoreys=build.current.buildState.designStoreys;
     let lastCeilingCutouts:DraftShell["skylights"]|undefined;
     let lastDraftProjection: FootprintProjection | null = null;
     let lastReviewSketch: WallVisual | null | undefined;
     let lastReviewWalls: WallVisual[] | undefined;
     const stackedShells=new THREE.Group();stackedShells.name="Design storey shell overview";scene.add(stackedShells);
-    let stackedShellKey="",stackedRoofTop=0;
+    let stackedShellKey="",stackedRoofTop=0;let stackedShellInputs:readonly unknown[]=[];
     function refreshStackedShells(){
       const state=build.current.buildState,all=interaction.current.level==="all"&&!!state.designStoreys?.length;
+      const settings=construction.current.shellSettings;
+      const inputs=[all,state.walls,state.ceilings,state.designStoreys,settings,state.floorFinishRegions];
+      if(inputs.every((v,i)=>v===stackedShellInputs[i]))return;
+      stackedShellInputs=inputs;
       const sources=[...new Set(manifest.objects.map(o=>o.levelId).filter((v):v is string=>!!v))];
-      const elevations=localDesignElevations(sources,state),settings=construction.current.shellSettings;
+      const elevations=localDesignElevations(sources,state);
       const key=all?JSON.stringify([state.walls,state.ceilings,state.designStoreys,settings,state.floorFinishRegions]):"";
       if(key===stackedShellKey)return;stackedShellKey=key;stackedRoofTop=0;
       for(const o of [...stackedShells.children]){stackedShells.remove(o);if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}}
@@ -1546,13 +1588,13 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const offset=(id:string)=>stacked?(elevations[id]??0):0;
       refreshStackedShells();
       if (lastCeilingCutouts===ceilingCutouts&&lastBuildWalls === buildState.walls && lastBuildCeilings === buildState.ceilings &&
-          lastBuildLevel === buildLevel && lastDraftProjection === appliedProjection &&
+          lastBuildLevel === buildLevel &&lastBuildStoreys===buildState.designStoreys&& lastDraftProjection === appliedProjection &&
           lastReviewSketch === addedWallRef.current && lastReviewWalls === addedWallsRef.current) return;
       lastCeilingCutouts=ceilingCutouts;
       lastDraftProjection = appliedProjection;
       lastBuildWalls = buildState.walls;
       lastBuildCeilings = buildState.ceilings;
-      lastBuildLevel = buildLevel;
+      lastBuildLevel = buildLevel;lastBuildStoreys=buildState.designStoreys;
       lastReviewSketch = addedWallRef.current;
       lastReviewWalls = addedWallsRef.current;
       const requested = [...lastReviewWalls, ...buildState.walls.filter(
@@ -2834,7 +2876,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let appliedMovementKey:readonly unknown[]=[];
     let planExtra:WallVisual[]=[];let planExtraBatch:WallVisual[]|undefined;let planExtraSingle:WallVisual|null|undefined;
     let frameStart=0,previousFrame=0,frameCount=0,worstFrame=0;
-    let qualityPreference:RenderQuality|null=null,wasPresenting=false;
+    let qualityPreference:RenderQuality|null=null,wasPresenting=false;let foveationState:XrFoveationState={slow:0,fast:0};
     let sourceAppearanceKey: readonly unknown[] = [];
     let surfaceVisibilityKey: readonly unknown[] = [];
     const desktopGovernor=new DesktopRenderGovernor(),desktopDemand=new DesktopFrameDemand();
@@ -2845,7 +2887,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(paused){desktopDemand.reset();desktopGovernor.idle();return;}
         if(!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
         controls.update();
-        const state=[interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
+        const state=[itemView.photoFurnitureCount(),interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
         const pendingLining=sourceLiningCursor<sourceLiningPending.length&&sourceLiningCache.size<120&&sourceLiningVertices<1_000_000;
         if(!desktopDemand.shouldDraw(now,state,!!startPointer||pendingLining)){desktopGovernor.idle();return;}
       }else{desktopGovernor.reset();desktopDemand.reset();}
@@ -2853,7 +2895,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       stationaryNavigation(now);
       const { mood: activeMood, quality: requestedQuality, detail: activeDetail,
         inspection: activeInspection } = visualSettings.current;
-      if(!presenting||presenting!==wasPresenting||qualityPreference!==requestedQuality){qualityPreference=requestedQuality;frameStart=previousFrame=frameCount=worstFrame=0;}
+      if(!presenting||presenting!==wasPresenting||qualityPreference!==requestedQuality){qualityPreference=requestedQuality;frameStart=previousFrame=frameCount=worstFrame=0;foveationState={slow:0,fast:0};}
       wasPresenting=presenting;
       // During an active desktop grab, defer resolution/shadow changes until release.
       const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:requestedQuality;
@@ -2926,8 +2968,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       const currentStage = construction.current.stage;
       syncInputSelection();
-      refreshDimensions();refreshShell();refreshImportedFinishes();roomFinishLayer.visible=construction.current.stage==="finished"&&!appliedProjection;for(const batch of roomFinishLayer.children)for(const mesh of batch.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial&&mesh.material.lightMap)mesh.material.lightMapIntensity=visualSettings.current.mood==="daylight"?.8:visualSettings.current.mood==="dusk"?.18:0;for(const m of stackedShells.children)m.visible=displaySurface(construction.current.stage,m.userData.surfaceKind);
-      if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);renderer.domElement.dataset.photoFurniture=String(itemView.photoFurnitureCount());
+      refreshDimensions();refreshShell();refreshImportedFinishes();refreshSurfaceDaylight(activeMood);roomFinishLayer.visible=construction.current.stage==="finished"&&!appliedProjection;for(const batch of roomFinishLayer.children)for(const mesh of batch.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial&&mesh.material.lightMap)mesh.material.lightMapIntensity=visualSettings.current.mood==="daylight"?.8:visualSettings.current.mood==="dusk"?.18:0;for(const m of stackedShells.children)m.visible=displaySurface(construction.current.stage,m.userData.surfaceKind);
+      if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);renderer.domElement.dataset.photoFurniture=String(itemView.photoFurnitureCount());renderer.domElement.dataset.savedFixtureDraws=String(itemView.savedFixtureDraws());
       itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);lastPreviewLighting=now;}
       const framing = currentStage === "framing" || currentStage === "rough-in" || currentStage==="insulation";
       const liningStage=isLiningStage(currentStage)?currentStage:null;
@@ -3236,7 +3278,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       sunlight.castShadow=useShadows;renderer.shadowMap.enabled=useShadows;
       presentationFloor.visible=useShadows&&!outdoor;
       itemView.setContactShadows(useShadows);
-      const nextShadowKey=[activeMood,activeQuality,useShadows,renderer.xr.isPresenting,openDoors,lastAddedWall,currentShell,buildState.walls,buildState.ceilings,visualSettings.current.independentSlabs,itemControls.current.items,currentStage,construction.current.layers,interaction.current.visibleIds,resize.current.projection,draftMap.current,moveSettings.current.wallMoveState];
+      const nextShadowKey=[itemView.photoFurnitureCount(),activeMood,activeQuality,useShadows,renderer.xr.isPresenting,openDoors,lastAddedWall,currentShell,buildState.walls,buildState.ceilings,visualSettings.current.independentSlabs,itemControls.current.items,currentStage,construction.current.layers,interaction.current.visibleIds,resize.current.projection,draftMap.current,moveSettings.current.wallMoveState];
       if(useShadows&&now-lastShadowRefresh>=budget.shadowRefreshMs&&(!nextShadowKey.every((v,i)=>v===shadowKey[i])||renderer.xr.isPresenting!==lastPresenting)){
         shadowKey=nextShadowKey;lastShadowRefresh=now;renderer.shadowMap.needsUpdate=true;
       }
@@ -3378,6 +3420,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const elapsed=now-frameStart;
           if(elapsed>=2000&&frameCount>0){
             const fps=frameCount*1000/elapsed;
+            const target=(renderer.xr.getSession() as (XRSession&{frameRate?:number})|null)?.frameRate??72;
+            const adaptation=xrFoveationWindow(requestedQuality,foveationState,fps,target,renderer.xr.getFoveation());
+            foveationState=adaptation;
+            if(adaptation.next!==undefined)renderer.xr.setFoveation(adaptation.next);
+
             report(true,{fps:Math.round(fps),frameMs:elapsed/frameCount,worstMs:worstFrame,
               drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,
               geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures,
@@ -3478,7 +3525,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }
       });
       disposedScene=true;outdoorHdr?.dispose();
-      roughTile.dispose();wallTextures.dispose();roomContactLight?.texture.dispose();roomDaylight?.dispose();details.dispose();environment.dispose();siteFence.dispose();slabsView.dispose();environmentMap.dispose();
+      roughTile.dispose();wallTextures.dispose();clearSurfaceDaylight();roomContactLight?.texture.dispose();roomDaylight?.dispose();details.dispose();environment.dispose();siteFence.dispose();slabsView.dispose();environmentMap.dispose();
       buildOverlay.dispose();
       planOverview.dispose();
       presentationFloor.geometry.dispose();

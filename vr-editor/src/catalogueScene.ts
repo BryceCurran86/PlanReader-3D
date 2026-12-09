@@ -1,3 +1,4 @@
+import {batchStaticFixtureParts} from "./fixtureDrawBatch.ts";
 import {createPhotographicFurniture,furnitureAssetId} from "./photographicFurniture.ts";
 import * as THREE from "three";
 import { nearestRoofEdge } from "./roofComponents.ts";
@@ -389,6 +390,9 @@ export function createCatalogueScene(scene: THREE.Scene) {
         const useUp = host.target === "floor" || host.target === "worktop";
         group.quaternion.setFromUnitVectors(useUp ? up : front, normal);
         group.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(useUp ? up : front, (placement.rotationDeg??placement.turn*90)*Math.PI/180));
+        if(visual.kind==="fixture"&&!furnitureAssetId(placement.itemId)&&!["shower-screen","shower-recess","shower-corner"].includes(visual.shape)){
+          group.userData.savedDraws=batchStaticFixtureParts(group,worktop);
+        }
         if (worktop) addHost({ id: worktopId(placement.id), target: "worktop", mesh: worktop });
         node = group;
       }
@@ -550,7 +554,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     for(const target of targets){let outline=groupOutlines.get(target);if(!outline){outline=new THREE.BoxHelper(target,0x39e6b0);outline.raycast=()=>{};groupOutlines.set(target,outline);scene.add(outline);}else outline.update();}
   }
   function setDetailEnabled(enabled:boolean){furnitureDetail=enabled;for(const root of mounts)applyMaterialDetailBudget(root,enabled);}
-  return { photoFurnitureCount:()=>mounts.filter(m=>!!m.userData.photographicFurniture).length, sync, clear, candidate, aim, highlightGroup,contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled,
+  return { savedFixtureDraws:()=>mounts.reduce((n,m)=>n+(m.userData.savedDraws??0),0), photoFurnitureCount:()=>mounts.filter(m=>!!m.userData.photographicFurniture).length, sync, clear, candidate, aim, highlightGroup,contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled,
     setContactShadows: contactShadows.setVisible,
     dispose() { highlightGroup([],[]);clear();photoFurniture.dispose(); contactShadows.dispose();scene.remove(marker,componentOutline);marker.geometry.dispose();marker.material.dispose();componentOutline.dispose();for(const light of previewPool){scene.remove(light,light.target);light.dispose();} },
   };

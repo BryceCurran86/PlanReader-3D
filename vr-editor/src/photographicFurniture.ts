@@ -9,6 +9,7 @@ const MODELS:Readonly<Record<string,string>>={
  "furniture-dining-chair-linen":"dining_chair_02",
  "furniture-dining-table-1800-mm-oak":"dining_table",
  "furniture-round-coffee-table-oak":"coffee_table_round_01",
+ "furniture-three-seat-sofa-linen":"sofa_03",
 };
 export const furnitureAssetId=(itemId:string)=>MODELS[itemId]??null;
 export function fitFurnitureTemplate(model:THREE.Object3D,width:number,height:number,depth:number){
