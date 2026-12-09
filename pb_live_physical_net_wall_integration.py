@@ -684,6 +684,10 @@ def _collect_live_physical_net_wall_claim(
                 for trace in canonical_source_traces
             },
             micro_gap_opening_opposition_shadow=True,
+            include_unmeasured_ink_closed_flanks_shadow=True,
+            source_fragment_roles_shadow=True,
+            flank_snap_end_tolerance_shadow=True,
+            flank_source_straight_shadow=True,
             **({"stage_checkpoint": stage_checkpoint} if stage_checkpoint is not None else {}),
         )
     except Exception as exc:

@@ -1038,10 +1038,74 @@ class OpeningLabelDimensionProducer:
         self._raster_producer: Optional[RasterTextCorroborationProducer] = None
         self._word_authentication_cache: dict[tuple[str, str, str, str, str], bool] = {}
 
+    def _corroborate_word_in_line_context(
+        self,
+        opening: PhysicalOpeningExistenceRecord,
+        raster_producer: RasterTextCorroborationProducer,
+        raw: str,
+        line_bbox: Optional[tuple[float, float, float, float]],
+    ) -> bool:
+        """Two-DPI independent raster corroboration on the padded full label line.
+
+        Used only when an isolated single-word tight crop abstains with
+        ``raster_text_view_disagreement``. Remains strictly fail-closed: both
+        independent 300 DPI and 450 DPI renders must produce an exact normalized
+        token match with >= 0.90 confidence against SHA-verified source bytes.
+        """
+        if line_bbox is None or len(line_bbox) != 4:
+            return False
+        store = getattr(getattr(raster_producer, "_source_producer", None), "_store", None)
+        if store is None or not hasattr(store, "source_bytes_by_revision"):
+            return False
+        source_bytes = store.source_bytes_by_revision.get(opening.revision_id)
+        if (
+            not isinstance(source_bytes, bytes)
+            or not store.source_bytes_match_revision(
+                opening.revision_id, source_bytes, opening.source_sha256
+            )
+        ):
+            return False
+        backend = getattr(raster_producer, "_backend", None)
+        if backend is None or not callable(getattr(backend, "extract_lines", None)):
+            return False
+        target = normalize_reading(raw).lower()
+        if not target:
+            return False
+        try:
+            import io
+            import fitz
+            from PIL import Image
+
+            page_index = int(opening.page_id) - 1
+            x0, y0, x1, y1 = (float(v) for v in line_bbox)
+            pad = 2.0
+            with fitz.open(stream=source_bytes, filetype="pdf") as doc:
+                if page_index < 0 or page_index >= doc.page_count:
+                    return False
+                page = doc[page_index]
+                clip = fitz.Rect(x0 - pad, y0 - pad, x1 + pad, y1 + pad) & page.rect
+                if clip.is_empty:
+                    return False
+                for dpi in (300, 450):
+                    pix = page.get_pixmap(dpi=dpi, clip=clip)
+                    img = Image.open(io.BytesIO(pix.tobytes("png")))
+                    ocr_lines = backend.extract_lines(img, dpi=dpi)
+                    matched = any(
+                        normalize_reading(getattr(tok, "text", "")).lower() == target
+                        and float(getattr(tok, "confidence", 0.0) or 0.0) >= 0.90
+                        for tok in (ocr_lines or ())
+                    )
+                    if not matched:
+                        return False
+            return True
+        except Exception:
+            return False
+
     def _authenticate_word_observation(
         self,
         opening: PhysicalOpeningExistenceRecord,
         observation_id: str,
+        line_bbox: Optional[tuple[float, float, float, float]] = None,
     ) -> bool:
         cache_key = (
             opening.document_id,
@@ -1106,6 +1170,15 @@ class OpeningLabelDimensionProducer:
             and raster_res.corroborated_text is not None
             and normalize_reading(raster_res.corroborated_text).lower() == normalize_reading(raw).lower()
         )
+        if (
+            not ok
+            and raster_res.status is EvidenceResolutionStatus.ABSTAINED
+            and "raster_text_view_disagreement" in tuple(raster_res.reason_codes or ())
+            and line_bbox is not None
+        ):
+            ok = self._corroborate_word_in_line_context(
+                opening, raster_producer, raw, line_bbox
+            )
         source_cache[cache_key] = ok
         return ok
 
@@ -1240,7 +1313,7 @@ class OpeningLabelDimensionProducer:
             parsed = parse_opening_label_dimensions(line.text)
             if parsed is None or not _label_matches_owned_opening(line, primaries, siblings):
                 continue
-            if not all(self._authenticate_word_observation(opening, oid) for oid in line.observation_ids):
+            if not all(self._authenticate_word_observation(opening, oid, line.bbox) for oid in line.observation_ids):
                 continue
             suffix_kind, suffix_conflict = _semantic_kind_evidence(parsed.suffix_text)
             authenticated_kinds = tuple(
