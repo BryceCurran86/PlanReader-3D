@@ -65,6 +65,16 @@ _PARTIAL_HEIGHT_M_RE = re.compile(
     r"(?:to|up\s+to|@)\s*(?P<m>\d(?:\.\d{1,3})?)\s*m\b",
     re.IGNORECASE,
 )
+_PARTIAL_HEIGHT_HIGH_MM_RE = re.compile(
+    r"\b(?:(?P<mm>\d{3,4})\s*mm\s+high\s+(?:wall\s+)?(?:tile(?:s|d|ing)?|dado|splashback|waterproof(?:ing)?|skirting\s+tile(?:s)?|wall\s+lining)"
+    r"|(?:wall\s+)?(?:tile(?:s|d|ing)?|dado|splashback|waterproof(?:ing)?|skirting\s+tile(?:s)?|wall\s+lining)\s+(?P<mm2>\d{3,4})\s*mm\s+high)\b",
+    re.IGNORECASE,
+)
+_PARTIAL_HEIGHT_HIGH_M_RE = re.compile(
+    r"\b(?:(?P<m>\d(?:\.\d{1,3})?)\s*m\s+high\s+(?:wall\s+)?(?:tile(?:s|d|ing)?|dado|splashback|waterproof(?:ing)?|skirting\s+tile(?:s)?|wall\s+lining)"
+    r"|(?:wall\s+)?(?:tile(?:s|d|ing)?|dado|splashback|waterproof(?:ing)?|skirting\s+tile(?:s)?|wall\s+lining)\s+(?P<m2>\d(?:\.\d{1,3})?)\s*m\s+high)\b",
+    re.IGNORECASE,
+)
 
 _EXTERNAL_MATERIAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("face_brick", re.compile(r"\bface\s+brick(?:work)?\b", re.IGNORECASE)),
@@ -132,7 +142,8 @@ def extract_finish_thickness_witness(text: str) -> FinishThicknessWitness:
     for match in _THICKNESS_RE.finditer(norm):
         val = float(match.group("mm"))
         if 1.0 <= val <= 50.0:
-            hits.append((val, match.group("material").lower()))
+            mat_norm = re.sub(r"\btiles\b", "tile", match.group("material").lower())
+            hits.append((val, mat_norm))
     distinct_mm = sorted({h[0] for h in hits})
     if not distinct_mm:
         return FinishThicknessWitness(
@@ -173,6 +184,16 @@ def extract_wall_finish_extent_witness(text: str) -> WallFinishExtentWitness:
             partial_heights.add(val)
     for match in _PARTIAL_HEIGHT_M_RE.finditer(norm):
         val = round(float(match.group("m")) * 1000.0)
+        if 100 <= val <= 3600:
+            partial_heights.add(val)
+    for match in _PARTIAL_HEIGHT_HIGH_MM_RE.finditer(norm):
+        raw_mm = match.group("mm") or match.group("mm2")
+        val = int(raw_mm)
+        if 100 <= val <= 3600:
+            partial_heights.add(val)
+    for match in _PARTIAL_HEIGHT_HIGH_M_RE.finditer(norm):
+        raw_m = match.group("m") or match.group("m2")
+        val = round(float(raw_m) * 1000.0)
         if 100 <= val <= 3600:
             partial_heights.add(val)
 
@@ -228,7 +249,21 @@ def extract_external_elevation_material_witness(
 ) -> ExternalElevationMaterialWitness:
     """Extract elevation/external cladding material witnesses scoped to elevation views (A23)."""
     vt = str(view_type or "").strip().lower()
-    if expected_revision_id is not None and str(revision_id).strip() != str(expected_revision_id).strip():
+    doc_clean = str(document_id or "").strip() if type(document_id) is str else ""
+    rev_clean = str(revision_id or "").strip() if type(revision_id) is str else ""
+    sha_clean = str(source_sha256 or "").strip() if type(source_sha256) is str else ""
+    if (not doc_clean or not rev_clean or len(sha_clean) != 64
+            or any(c not in "0123456789abcdefABCDEF" for c in sha_clean)):
+        return ExternalElevationMaterialWitness(
+            EvidenceResolutionStatus.ABSTAINED,
+            doc_clean,
+            rev_clean,
+            sha_clean,
+            vt,
+            (),
+            ("invalid_elevation_material_lineage",),
+        )
+    if expected_revision_id is not None and rev_clean != str(expected_revision_id).strip():
         return ExternalElevationMaterialWitness(
             EvidenceResolutionStatus.CONFLICT,
             document_id,
