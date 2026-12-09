@@ -2891,7 +2891,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(paused){desktopDemand.reset();desktopGovernor.idle();return;}
         if(!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
         controls.update();
-        const state=[itemView.photoFurnitureCount(),interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
+        const state=[itemView.motionRevision(),itemView.photoFurnitureCount(),interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
         const pendingLining=sourceLiningCursor<sourceLiningPending.length&&sourceLiningCache.size<120&&sourceLiningVertices<1_000_000;
         if(!desktopDemand.shouldDraw(now,state,!!startPointer||pendingLining)){desktopGovernor.idle();return;}
       }else{desktopGovernor.reset();desktopDemand.reset();}
@@ -2974,7 +2974,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       syncInputSelection();
       refreshDimensions();refreshShell();refreshImportedFinishes();refreshSurfaceDaylight(activeMood);roomFinishLayer.visible=construction.current.stage==="finished"&&!appliedProjection;for(const batch of roomFinishLayer.children)for(const mesh of batch.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial&&mesh.material.lightMap)mesh.material.lightMapIntensity=visualSettings.current.mood==="daylight"?.8:visualSettings.current.mood==="dusk"?.18:0;for(const m of stackedShells.children)m.visible=displaySurface(construction.current.stage,m.userData.surfaceKind);
       if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);renderer.domElement.dataset.photoFurniture=String(itemView.photoFurnitureCount());renderer.domElement.dataset.savedFixtureDraws=String(itemView.savedFixtureDraws());
-      itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);lastPreviewLighting=now;}
+      itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);itemView.updateMicroDetail(lightEye,visualSettings.current.quality);lastPreviewLighting=now;}
       const framing = currentStage === "framing" || currentStage === "rough-in" || currentStage==="insulation";
       const liningStage=isLiningStage(currentStage)?currentStage:null;
       // Preview only; keep original source surfaces, review openings and all quantity links intact.
@@ -3193,7 +3193,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if (part.userData.originalDraftColor === undefined)
             part.userData.originalDraftColor=material.color.getHex();
           const base = part.userData.originalDraftColor as number;
-          if(part.userData.nominalCornice)continue;
+          if(part.userData.nominalCornice||part.userData.illustrativeTrim)continue;
           if(part.userData.selectionEdge){part.visible=selected||hovered;material.color.setHex(0x85dce8);continue;}
           if (material instanceof THREE.MeshStandardMaterial) {
             material.emissive.setHex(selected ? 0x208b9e : 0);
@@ -3283,7 +3283,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       sunlight.castShadow=useShadows;renderer.shadowMap.enabled=useShadows;
       presentationFloor.visible=useShadows&&!outdoor;
       itemView.setContactShadows(useShadows);
-      const nextShadowKey=[itemView.photoFurnitureCount(),activeMood,activeQuality,useShadows,renderer.xr.isPresenting,openDoors,lastAddedWall,currentShell,buildState.walls,buildState.ceilings,visualSettings.current.independentSlabs,itemControls.current.items,currentStage,construction.current.layers,interaction.current.visibleIds,resize.current.projection,draftMap.current,moveSettings.current.wallMoveState];
+      const nextShadowKey=[itemView.motionRevision(),itemView.photoFurnitureCount(),activeMood,activeQuality,useShadows,renderer.xr.isPresenting,openDoors,lastAddedWall,currentShell,buildState.walls,buildState.ceilings,visualSettings.current.independentSlabs,itemControls.current.items,currentStage,construction.current.layers,interaction.current.visibleIds,resize.current.projection,draftMap.current,moveSettings.current.wallMoveState];
       if(useShadows&&now-lastShadowRefresh>=budget.shadowRefreshMs&&(!nextShadowKey.every((v,i)=>v===shadowKey[i])||renderer.xr.isPresenting!==lastPresenting)){
         shadowKey=nextShadowKey;lastShadowRefresh=now;renderer.shadowMap.needsUpdate=true;
       }

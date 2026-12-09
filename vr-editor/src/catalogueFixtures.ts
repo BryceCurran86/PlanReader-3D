@@ -15,6 +15,9 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
     color: spec.color, roughness: spec.metalness > 0.4 ? 0.22 : 0.48, metalness: spec.metalness,
     envMapIntensity: spec.metalness > .4 ? 1.25 : .8,
   });
+  if(["toilet","bath","basin"].includes(shape)&&spec.metalness<.25){
+    body.roughness=.27;body.envMapIntensity=1.05;
+  }
   const detail = new THREE.MeshStandardMaterial({ color: 0x2d3337, roughness: 0.67 });
   const white = new THREE.MeshStandardMaterial({ color: 0xf7f7f5, roughness: 0.24 });
   const lens = new THREE.MeshStandardMaterial({ color: 0xfff3db, emissive: 0xffedc9, emissiveIntensity: 0.18 });
@@ -344,7 +347,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         const curve=new THREE.CatmullRomCurve3(pts,true,"centripetal");
         const seam=mesh(new THREE.TubeGeometry(curve,32,.0026,5,true),sign*w*.25,h*.67,-d*.30,stitch);seam.rotation.z=sign*.045;seam.name="Linen pillow piping";seams.push(seam);
       }
-      batchParts(seams,"Batched linen pillow seams",stitch);
+      const seamBatch=batchParts(seams,"Batched linen pillow seams",stitch);if(seamBatch)seamBatch.userData.microDetailWidthM=.0052;
       break;
     }
     case "dining-table": {

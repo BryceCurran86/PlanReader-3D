@@ -1,3 +1,4 @@
+import {updateFixtureMicroDetail} from "./fixtureMicroDetail.ts";
 import {createPhotoFurnitureInstances} from "./photoFurnitureInstances.ts";
 import {createRoomReflectionLighting} from "./roomReflectionLighting.ts";
 import {batchStaticFixtureParts} from "./fixtureDrawBatch.ts";
@@ -197,7 +198,7 @@ import {MAX_PREVIEW_LIGHTS,nearestPreviewLights,previewLightingRole,previewBeam}
 export function createCatalogueScene(scene: THREE.Scene) {
   const mounts: THREE.Object3D[] = [];
   const photoFurniture=createPhotographicFurniture();let furnitureDetail=true;
-  const photoInstances=createPhotoFurnitureInstances(scene),roomReflections=createRoomReflectionLighting();let fixtureRevision=0;let countsRevision=-1,cachedCounts={photos:0,saved:0};
+  const photoInstances=createPhotoFurnitureInstances(scene),roomReflections=createRoomReflectionLighting();let fixtureRevision=0,motionRevision=0;let countsRevision=-1,cachedCounts={photos:0,saved:0};
   function renderCounts(){if(countsRevision!==fixtureRevision){countsRevision=fixtureRevision;cachedCounts={photos:mounts.filter(m=>!!m.userData.photographicFurniture).length,saved:mounts.reduce((n,m)=>n+(m.userData.savedDraws??0),0)};}return cachedCounts;}
   const contactShadows = createFixtureContactShadows(scene);
   const mountedEntries=new Map<THREE.Object3D,PlacedItem>();
@@ -548,7 +549,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     if(!hit)return false;
     const barrier=ray.intersectObjects(meshes,false).find(h=>visibleInScene(h.object)&&hosts.get(h.object)?.target==="wall");
     if(barrier&&barrier.distance<hit.distance-.025)return false;
-    return toggleCabinetFront(hit.object)||toggleOpeningPanel(hit.object);
+    const changed=toggleCabinetFront(hit.object)||toggleOpeningPanel(hit.object);if(changed)motionRevision++;return changed;
   }
   const groupOutlines=new Map<THREE.Object3D,THREE.BoxHelper>();
   function highlightGroup(itemIds:readonly string[],hostIds:readonly string[]){
@@ -559,7 +560,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     for(const target of targets){let outline=groupOutlines.get(target);if(!outline){outline=new THREE.BoxHelper(target,0x39e6b0);outline.raycast=()=>{};groupOutlines.set(target,outline);scene.add(outline);}else outline.update();}
   }
   function setDetailEnabled(enabled:boolean){furnitureDetail=enabled;for(const root of mounts)applyMaterialDetailBudget(root,enabled);applyMaterialDetailBudget(photoInstances.layer,enabled);}
-  return { refreshPhotoInstances:()=>photoInstances.refresh(mounts,visibleInScene),
+  return { motionRevision:()=>motionRevision,updateMicroDetail:(eye:THREE.Vector3,quality:import("./visualRealism.ts").RenderQuality)=>updateFixtureMicroDetail(mounts,eye,quality),refreshPhotoInstances:()=>photoInstances.refresh(mounts,visibleInScene),
     photoInstanceSavings:photoInstances.saved,
     refreshRoomReflections:(rooms:readonly import("./buildPlacement.ts").CeilingDraft[],walls:readonly import("./buildPlacement.ts").WallVisual[],scope:string,level:string|null,enabled:boolean)=>roomReflections.update(rooms,walls,mounts,scope,level,enabled,fixtureRevision),
     reflectionCounts:roomReflections.counts,
