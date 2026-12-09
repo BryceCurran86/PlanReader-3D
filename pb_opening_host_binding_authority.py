@@ -688,6 +688,8 @@ class OpeningHostBindingProducer:
             host_records = tuple(universe.records)
             host_equivalence = universe.equivalence
             host_source_observation_ids = tuple(universe.source_observation_ids)
+            scope_wall_records = host_records
+            scope_source_observation_ids = host_source_observation_ids
         else:
             geometry = _opening_geometry(self._opening, opening)
             if geometry is None:
@@ -759,6 +761,8 @@ class OpeningHostBindingProducer:
             host_records = local_scope.records
             host_equivalence = local_scope.equivalence
             host_source_observation_ids = local_scope.source_observation_ids
+            scope_wall_records = wall_result.records
+            scope_source_observation_ids = wall_result.source_observation_ids
             binding_resolution_reasons = local_reasons
 
         lineage_resolution = _resolve_generic_gap_lineage_host(
@@ -790,6 +794,8 @@ class OpeningHostBindingProducer:
                     host_equivalence,
                     geometry=geometry,
                     source_observation_ids=host_source_observation_ids,
+                    corner_wall_records=scope_wall_records,
+                    corner_source_observation_ids=scope_source_observation_ids,
                 )
             # Positive source-lineage authority supersedes the weaker geometry
             # path, and a genuine ownership conflict remains fail-closed.
@@ -2229,6 +2235,272 @@ def _resolve_two_face_reveal_stub_flank_lineage_host_from_records(
     )
 
 
+def _resolve_two_face_mitred_corner_return_lineage_host_from_records(
+    opening_records: Sequence[SourceObservationRecord],
+    wall_records: Sequence[PhysicalWallCandidateRecord],
+    opening: Optional[_OpeningGeometry],
+    equivalence: PhysicalWallEquivalenceResolution,
+    source_lines_by_primitive: Mapping[str, Sequence[float]],
+) -> _HostBandResolution:
+    """Bind a two-face interruption terminated on one side by a 90° mitred corner return.
+
+    When an opening sits near a 90° wall corner, one side's two interrupted wall-face
+    primitives map directly to W4 wall candidates while the opposite side carries short
+    wall-return faces (differing in length by the wall thickness) that meet the two
+    perpendicular corner-wall faces at their exact outer corner vertices. Every role
+    must resolve to one unambiguous local W4 equivalence group; anything else abstains
+    or fails closed on ambiguity.
+    """
+    abstain = _HostBandResolution(
+        EvidenceResolutionStatus.ABSTAINED,
+        (),
+        (HOST_TWO_FACE_LINEAGE_UNMAPPED,),
+    )
+    if opening is None or not source_lines_by_primitive:
+        return abstain
+    pairs = _positive_gap_source_pairs(opening_records)
+    if len(pairs) != 2:
+        return abstain
+    face_records = (pairs[0][0], pairs[0][1], pairs[1][0], pairs[1][1])
+    if len({record.observation_id for record in face_records}) != 4:
+        return abstain
+    raw_ids = tuple(_raw_source_primitive_id(record) for record in face_records)
+    if any(raw_id is None for raw_id in raw_ids) or len(set(raw_ids)) != 4:
+        return abstain
+
+    by_side_sign: dict[tuple[str, str], tuple[str, tuple[float, float, float, float], tuple[float, float, float]]] = {}
+    for record, raw_id in zip(face_records, raw_ids):
+        assert raw_id is not None
+        line = _line(record)
+        if line is None:
+            return abstain
+        data = _source_line_axis_data(line, opening)
+        if data is None:
+            return abstain
+        lo, hi, offset = data
+        if abs(offset) <= 0.1:
+            return abstain
+        sign = "neg" if offset < 0.0 else "pos"
+        if lo < -_COORD_TOL and abs(hi) <= 1e-3:
+            side = "left"
+        elif abs(lo - opening.length) <= 1e-3 and hi > opening.length + _COORD_TOL:
+            side = "right"
+        else:
+            return abstain
+        key = (side, sign)
+        if key in by_side_sign:
+            return abstain
+        by_side_sign[key] = (str(raw_id), line, data)
+
+    if len(by_side_sign) != 4:
+        return abstain
+    thickness_tol = max(0.5, opening.thickness * 0.15)
+    for side in ("left", "right"):
+        sep = abs(by_side_sign[(side, "pos")][2][2] - by_side_sign[(side, "neg")][2][2])
+        if abs(sep - opening.thickness) > thickness_tol:
+            return abstain
+
+    def _direct_owners(pid: str) -> tuple[PhysicalWallCandidateRecord, ...]:
+        return tuple(
+            record
+            for record in wall_records
+            if record.physical_identity.usable
+            and record.physical_identity.candidate_identity_id
+            and not record.wall_candidate.is_curved
+            and "non_simple_chain_topology_fallback_ordering" not in record.wall_candidate.reason_codes
+            and pid in set(record.physical_identity.source_primitive_ids)
+        )
+
+    direct_by_key = {
+        key: _direct_owners(entry[0])
+        for key, entry in by_side_sign.items()
+    }
+    left_mapped = bool(direct_by_key[("left", "neg")]) and bool(direct_by_key[("left", "pos")])
+    right_mapped = bool(direct_by_key[("right", "neg")]) and bool(direct_by_key[("right", "pos")])
+    if left_mapped == right_mapped:
+        return abstain
+    mapped_side = "left" if left_mapped else "right"
+    corner_side = "right" if mapped_side == "left" else "left"
+    if direct_by_key[(corner_side, "neg")] and direct_by_key[(corner_side, "pos")]:
+        return abstain
+
+    max_return_pt = max(12.0, opening.thickness * 4.0)
+    corner_endpoints: dict[str, tuple[float, float, float, float]] = {}
+    for sign in ("neg", "pos"):
+        _pid, line, (lo, hi, offset) = by_side_sign[(corner_side, sign)]
+        ret_len = (0.0 - lo) if corner_side == "left" else (hi - opening.length)
+        if ret_len <= _COORD_TOL or ret_len > max_return_pt:
+            return abstain
+        target_along = lo if corner_side == "left" else hi
+        p0 = (line[0], line[1])
+        p1 = (line[2], line[3])
+        a0 = _project(p0, opening.origin, opening.axis)
+        a1 = _project(p1, opening.origin, opening.axis)
+        outer_pt = p0 if abs(a0 - target_along) <= abs(a1 - target_along) else p1
+        corner_endpoints[sign] = (outer_pt[0], outer_pt[1], ret_len, offset)
+
+    neg_x, neg_y, neg_len, neg_off = corner_endpoints["neg"]
+    pos_x, pos_y, pos_len, pos_off = corner_endpoints["pos"]
+    if abs(abs(neg_len - pos_len) - opening.thickness) > thickness_tol:
+        return abstain
+    if neg_len > pos_len:
+        outer_sign, inner_sign = "neg", "pos"
+        turn_sign = 1.0 if pos_off > neg_off else -1.0
+    else:
+        outer_sign, inner_sign = "pos", "neg"
+        turn_sign = 1.0 if neg_off > pos_off else -1.0
+
+    endpoint_tol = 0.25
+    min_cross_len = max(opening.thickness, 2.0)
+    corner_pids: dict[str, set[str]] = {outer_sign: set(), inner_sign: set()}
+    for sign in (outer_sign, inner_sign):
+        vx, vy, _rlen, _off = corner_endpoints[sign]
+        for pid, line in source_lines_by_primitive.items():
+            x0, y0, x1, y1 = float(line[0]), float(line[1]), float(line[2]), float(line[3])
+            dx, dy = x1 - x0, y1 - y0
+            seg_len = math.hypot(dx, dy)
+            if seg_len < min_cross_len:
+                continue
+            axis_dot = abs((dx * opening.axis[0] + dy * opening.axis[1]) / seg_len)
+            if axis_dot > 0.05:
+                continue
+            d0 = math.hypot(x0 - vx, y0 - vy)
+            d1 = math.hypot(x1 - vx, y1 - vy)
+            if min(d0, d1) > endpoint_tol:
+                continue
+            far_x, far_y = (x1, y1) if d0 <= d1 else (x0, y0)
+            turn_proj = (far_x - vx) * opening.normal[0] + (far_y - vy) * opening.normal[1]
+            if turn_proj * turn_sign >= min_cross_len * 0.9:
+                corner_pids[sign].add(str(pid))
+
+    if not corner_pids[outer_sign] or not corner_pids[inner_sign]:
+        return abstain
+
+    role_owner_lists: dict[tuple[str, str], tuple[PhysicalWallCandidateRecord, ...]] = {
+        (mapped_side, "neg"): direct_by_key[(mapped_side, "neg")],
+        (mapped_side, "pos"): direct_by_key[(mapped_side, "pos")],
+    }
+    for sign in (outer_sign, inner_sign):
+        pids = corner_pids[sign]
+        raw_owners = [
+            (frozenset(pids & set(record.physical_identity.source_primitive_ids)), record)
+            for record in wall_records
+            if record.physical_identity.usable
+            and record.physical_identity.candidate_identity_id
+            and not record.wall_candidate.is_curved
+            and "non_simple_chain_topology_fallback_ordering" not in record.wall_candidate.reason_codes
+            and bool(pids & set(record.physical_identity.source_primitive_ids))
+        ]
+        owners = tuple(
+            record
+            for overlap, record in raw_owners
+            if not any(other_overlap > overlap for other_overlap, _ in raw_owners)
+        )
+        if not owners:
+            return abstain
+        role_owner_lists[(corner_side, sign)] = owners
+
+    local_records_by_id: dict[str, PhysicalWallCandidateRecord] = {}
+    for owners in role_owner_lists.values():
+        for record in owners:
+            local_records_by_id[record.wall_candidate_id] = record
+    local_wall_records = tuple(
+        local_records_by_id[wall_id] for wall_id in sorted(local_records_by_id)
+    )
+    audit = equivalence.candidate_pair_audit
+    local_equivalence = resolve_physical_wall_equivalence(
+        tuple(record.physical_identity for record in local_wall_records),
+        points_per_mm=None if audit is None else audit.verified_points_per_mm,
+    )
+    unsafe_ids = _unsafe_original_lineage_group_members(local_equivalence)
+    group_lookup = _equivalence_group_lookup(local_equivalence)
+    pair_lookup = _pair_lookup(local_equivalence)
+
+    role_members: list[_RoleCandidate] = []
+    for _role_key, owners in sorted(role_owner_lists.items()):
+        if any(record.wall_candidate_id in unsafe_ids for record in owners):
+            return _HostBandResolution(
+                EvidenceResolutionStatus.CONFLICT,
+                (),
+                (
+                    HOST_TWO_FACE_LINEAGE_AMBIGUOUS,
+                    HOST_EQUIVALENCE_AMBIGUOUS,
+                ),
+            )
+        if len(owners) > 1:
+            for idx, o1 in enumerate(owners):
+                for o2 in owners[idx + 1 :]:
+                    k = tuple(sorted((o1.wall_candidate_id, o2.wall_candidate_id)))
+                    if pair_lookup.get(k) is PhysicalEquivalenceClass.AMBIGUOUS_PHYSICAL_EQUIVALENCE:
+                        return _HostBandResolution(
+                            EvidenceResolutionStatus.CONFLICT,
+                            (),
+                            (
+                                HOST_TWO_FACE_LINEAGE_AMBIGUOUS,
+                                HOST_EQUIVALENCE_AMBIGUOUS,
+                            ),
+                        )
+        by_group: dict[tuple[str, ...], list[PhysicalWallCandidateRecord]] = {}
+        for record in owners:
+            group = _equivalence_group_for(
+                local_equivalence,
+                record.wall_candidate_id,
+                group_lookup=group_lookup,
+            )
+            by_group.setdefault(group, []).append(record)
+        if len(by_group) != 1:
+            return _HostBandResolution(
+                EvidenceResolutionStatus.CONFLICT,
+                (),
+                (HOST_TWO_FACE_LINEAGE_AMBIGUOUS,),
+            )
+        group, members = next(iter(by_group.items()))
+        chosen = sorted(members, key=lambda record: record.wall_candidate_id)[0]
+        role_members.append(
+            _RoleCandidate(
+                offset=0.0,
+                record=chosen,
+                candidate_group=group,
+            )
+        )
+
+    member_ids = tuple(
+        sorted({member.record.wall_candidate_id for member in role_members})
+    )
+    identity_ids = tuple(
+        sorted(
+            {
+                str(member.record.physical_identity.candidate_identity_id)
+                for member in role_members
+                if member.record.physical_identity.candidate_identity_id
+            }
+        )
+    )
+    groups = tuple(
+        sorted(
+            {
+                tuple(sorted(member.candidate_group))
+                for member in role_members
+            }
+        )
+    )
+    if len(member_ids) < 3 or len(groups) < 3 or not identity_ids:
+        return abstain
+
+    return _HostBandResolution(
+        EvidenceResolutionStatus.CORROBORATED,
+        (
+            _HostBand(
+                member_ids=member_ids,
+                member_candidate_identity_ids=identity_ids,
+                member_equivalence_groups=groups,
+                center_offset=0.0,
+            ),
+        ),
+        (TWO_FACE_SOURCE_LINEAGE_HOST_RESOLVED,),
+    )
+
+
 def _resolve_two_face_lineage_host(
     authority: PhysicalOpeningAuthority,
     opening: PhysicalOpeningExistenceRecord,
@@ -2237,6 +2509,8 @@ def _resolve_two_face_lineage_host(
     *,
     geometry: Optional[_OpeningGeometry] = None,
     source_observation_ids: Sequence[str] = (),
+    corner_wall_records: Optional[Sequence[PhysicalWallCandidateRecord]] = None,
+    corner_source_observation_ids: Sequence[str] = (),
 ) -> Optional[_HostBandResolution]:
     if opening.structural_pattern != JAMB_BOUNDED_TWO_FACE_INTERRUPTION:
         return None
@@ -2281,16 +2555,39 @@ def _resolve_two_face_lineage_host(
         or not source_observation_ids
     ):
         return direct
-    return _resolve_two_face_reveal_stub_flank_lineage_host_from_records(
+    native_lines = _authenticated_native_source_lines(
+        authority,
+        opening,
+        source_observation_ids,
+    )
+    reveal_stub = _resolve_two_face_reveal_stub_flank_lineage_host_from_records(
         observations,
         wall_records,
         geometry,
         equivalence,
-        _authenticated_native_source_lines(
+        native_lines,
+    )
+    if (
+        reveal_stub.status is not EvidenceResolutionStatus.ABSTAINED
+        or HOST_TWO_FACE_LINEAGE_UNMAPPED not in reveal_stub.reason_codes
+    ):
+        return reveal_stub
+    corner_obs_ids = corner_source_observation_ids or source_observation_ids
+    corner_native_lines = (
+        native_lines
+        if corner_obs_ids is source_observation_ids
+        else _authenticated_native_source_lines(
             authority,
             opening,
-            source_observation_ids,
-        ),
+            corner_obs_ids,
+        )
+    )
+    return _resolve_two_face_mitred_corner_return_lineage_host_from_records(
+        observations,
+        corner_wall_records if corner_wall_records is not None else wall_records,
+        geometry,
+        equivalence,
+        corner_native_lines,
     )
 
 
