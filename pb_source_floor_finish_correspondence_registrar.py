@@ -1,0 +1,557 @@
+"""Universal source-native cross-sheet floor finish correspondence registrar.
+
+Authenticates cross-sheet floor finish correspondences (e.g., Floor Finishes Plan ->
+Floor Plan) from original PDF bytes alone, with zero hardcoded project names, room
+names, sheet numbers, door tags, coordinates, or quantities:
+
+1. Sheet-to-sheet geometric registration via ``rank_registrations`` + ``null_support``
+   + ``registration_uniqueness`` (fail-closed unless unique at scale 1.0).
+2. Figured dimension box on the support sheet (from the authenticated
+   ``CrossViewRoomAreaRecord``) mapped to the target sheet and verified against
+   the canonical physical floor polygon and both sheets' wall linework via
+   ``box_correspondence``.
+3. Unique single floor-finish code mark inside the support box (excluding wall
+   ``WA*`` and ceiling ``CL*`` tags).
+4. Source-authenticated doorway transition: a door callout near one of the room's
+   target-sheet walls corroborated by a door-schedule row matching both the
+   callout and the room label with a valid metric door width.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Mapping, Sequence
+import hashlib
+import math
+import re
+import threading
+from typing import Any, Optional
+
+import fitz
+from shapely.geometry import Polygon, box as shapely_box
+
+from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
+from pb_source_cross_view_floor_correspondence_shadow import (
+    SIDE_FULL,
+    CrossSheetWallEquivalenceRecord,
+    DoorwayTransitionEvidence,
+    SourceCrossViewFloorCorrespondenceRecord,
+    _REGISTERED_FLOOR_CORRESPONDENCES_BY_SNAPSHOT,
+    _extract_marks_from_page,
+    _extract_segments_from_drawings,
+    box_correspondence,
+    build_lines,
+    null_support,
+    rank_registrations,
+    registration_uniqueness,
+    translate_box,
+)
+
+_DOOR_CALLOUT_RE = re.compile(r"^D\d{1,3}[A-Z]?$")
+_INT_MM_RE = re.compile(r"^\d{3,4}$")
+
+_SHEET_REG_CACHE: dict[tuple[str, str, str], dict[str, Any]] = {}
+_DOOR_SCHED_CACHE: dict[str, tuple[tuple[str, tuple[tuple[float, float, float, float, str], ...]], ...]] = {}
+_CACHE_LOCK = threading.Lock()
+
+
+def _display_words(page: fitz.Page) -> tuple[tuple[float, float, float, float, str], ...]:
+    """Transform native page words into upright display coordinates."""
+    matrix = page.rotation_matrix
+    out: list[tuple[float, float, float, float, str]] = []
+    for w in page.get_text("words") or ():
+        if len(w) < 5:
+            continue
+        text = str(w[4]).strip()
+        if not text:
+            continue
+        p0 = fitz.Point(float(w[0]), float(w[1])) * matrix
+        p1 = fitz.Point(float(w[2]), float(w[3])) * matrix
+        x0, x1 = (p0.x, p1.x) if p0.x <= p1.x else (p1.x, p0.x)
+        y0, y1 = (p0.y, p1.y) if p0.y <= p1.y else (p1.y, p0.y)
+        out.append((x0, y0, x1, y1, text))
+    return tuple(out)
+
+
+def _sheet_registration_bundle(
+    source_sha256: str,
+    payload: bytes,
+    support_page_id: str,
+    target_page_id: str,
+) -> Optional[dict[str, Any]]:
+    key = (source_sha256, support_page_id, target_page_id)
+    with _CACHE_LOCK:
+        cached = _SHEET_REG_CACHE.get(key)
+    if cached is not None:
+        return cached if cached.get("ok") else None
+
+    if not support_page_id.isdecimal() or not target_page_id.isdecimal():
+        return None
+    sup_idx = int(support_page_id) - 1
+    tgt_idx = int(target_page_id) - 1
+    if sup_idx < 0 or tgt_idx < 0 or sup_idx == tgt_idx:
+        return None
+
+    with fitz.open(stream=payload, filetype="pdf") as doc:
+        if sup_idx >= len(doc) or tgt_idx >= len(doc):
+            return None
+        p_sup = doc[sup_idx]
+        p_tgt = doc[tgt_idx]
+        sup_segs = _extract_segments_from_drawings(p_sup.get_drawings())
+        tgt_segs = _extract_segments_from_drawings(p_tgt.get_drawings())
+        if not sup_segs or not tgt_segs:
+            result: dict[str, Any] = {"ok": False}
+        else:
+            lines_sup = build_lines(sup_segs)
+            lines_tgt = build_lines(tgt_segs)
+            ranked = rank_registrations(lines_sup, lines_tgt)
+            null_res = null_support(lines_sup, lines_tgt, trials=30)
+            verdict = registration_uniqueness(ranked, null_res)
+            top = verdict.get("top") or {}
+            if (
+                not verdict.get("is_unique")
+                or top.get("scale") != 1.0
+                or not isinstance(top.get("orientation"), str)
+            ):
+                result = {"ok": False}
+            else:
+                result = {
+                    "ok": True,
+                    "orientation": str(top["orientation"]),
+                    "translation": (float(top["dx"]), float(top["dy"])),
+                    "lines_sup": lines_sup,
+                    "lines_tgt": lines_tgt,
+                    "marks": tuple(_extract_marks_from_page(p_sup)),
+                    "target_words": tuple(
+                        (float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4]).strip())
+                        for w in (p_tgt.get_text("words") or ())
+                        if len(w) >= 5 and str(w[4]).strip()
+                    ),
+                }
+    with _CACHE_LOCK:
+        if len(_SHEET_REG_CACHE) >= 32:
+            _SHEET_REG_CACHE.clear()
+        _SHEET_REG_CACHE[key] = result
+    return result if result.get("ok") else None
+
+
+def _door_schedule_pages(
+    source_sha256: str,
+    payload: bytes,
+) -> tuple[tuple[str, tuple[tuple[float, float, float, float, str], ...]], ...]:
+    with _CACHE_LOCK:
+        cached = _DOOR_SCHED_CACHE.get(source_sha256)
+    if cached is not None:
+        return cached
+
+    pages: list[tuple[str, tuple[tuple[float, float, float, float, str], ...]]] = []
+    with fitz.open(stream=payload, filetype="pdf") as doc:
+        for idx, page in enumerate(doc):
+            words = _display_words(page)
+            upper_tokens = {w[4].upper() for w in words}
+            if "DOOR" in upper_tokens and (
+                "SCHEDULE" in upper_tokens
+                or "SCHEDULES" in upper_tokens
+                or ("WIDTH" in upper_tokens and "HEIGHT" in upper_tokens)
+            ):
+                pages.append((str(idx + 1), words))
+    result = tuple(pages)
+    with _CACHE_LOCK:
+        if len(_DOOR_SCHED_CACHE) >= 16:
+            _DOOR_SCHED_CACHE.clear()
+        _DOOR_SCHED_CACHE[source_sha256] = result
+    return result
+
+
+def _find_door_schedule_row(
+    schedule_pages: Sequence[tuple[str, Sequence[tuple[float, float, float, float, str]]]],
+    *,
+    door_callout: str,
+    room_label: str,
+) -> Optional[dict[str, Any]]:
+    target_callout = door_callout.strip().upper()
+    room_tokens = tuple(tok for tok in re.split(r"\s+", room_label.strip().upper()) if tok)
+    if not target_callout or not room_tokens:
+        return None
+
+    for page_id, words in schedule_pages:
+        callout_hits = [w for w in words if w[4].upper() == target_callout]
+        for cw in callout_hits:
+            cy = (cw[1] + cw[3]) / 2.0
+            row_words = sorted(
+                (w for w in words if abs(((w[1] + w[3]) / 2.0) - cy) <= 10.0),
+                key=lambda w: w[0],
+            )
+            row_tokens = [w[4].upper() for w in row_words]
+            if not all(tok in row_tokens for tok in room_tokens):
+                continue
+            # Extract metric width (500-4000 mm) and optional height (1800-3200 mm)
+            # appearing to the right of the door callout on the same schedule row.
+            ints_after = [
+                int(w[4])
+                for w in row_words
+                if w[0] > cw[2] - 1.0 and _INT_MM_RE.fullmatch(w[4])
+            ]
+            width_mm: Optional[float] = None
+            height_mm: Optional[float] = None
+            for val in ints_after:
+                if width_mm is None and 500 <= val <= 4000:
+                    width_mm = float(val)
+                elif width_mm is not None and height_mm is None and 1800 <= val <= 3200:
+                    height_mm = float(val)
+                    break
+            if width_mm is not None:
+                return {
+                    "schedule_page_id": page_id,
+                    "door_callout": target_callout,
+                    "door_width_mm": width_mm,
+                    "door_height_mm": height_mm,
+                    "scheduled_room_name": room_label.strip(),
+                }
+    return None
+
+
+def _authenticate_doorway_transition(
+    *,
+    target_words: Sequence[tuple[float, float, float, float, str]],
+    schedule_pages: Sequence[tuple[str, Sequence[tuple[float, float, float, float, str]]]],
+    box_tgt: tuple[float, float, float, float],
+    target_page_id: str,
+    room_label: str,
+    side_ious: Mapping[str, Optional[float]],
+) -> Optional[DoorwayTransitionEvidence]:
+    x0, y0, x1, y1 = box_tgt
+    side_tol = 28.0
+    span_pad = 12.0
+    candidates: list[tuple[float, str, str]] = []
+    for wx0, wy0, wx1, wy1, text in target_words:
+        tok = text.upper()
+        if not _DOOR_CALLOUT_RE.fullmatch(tok):
+            continue
+        cx = (wx0 + wx1) / 2.0
+        cy = (wy0 + wy1) / 2.0
+        side_dists: list[tuple[float, str]] = []
+        if y0 - span_pad <= cy <= y1 + span_pad:
+            if abs(cx - x0) <= side_tol:
+                side_dists.append((abs(cx - x0), "x0"))
+            if abs(cx - x1) <= side_tol:
+                side_dists.append((abs(cx - x1), "x1"))
+        if x0 - span_pad <= cx <= x1 + span_pad:
+            if abs(cy - y0) <= side_tol:
+                side_dists.append((abs(cy - y0), "y0"))
+            if abs(cy - y1) <= side_tol:
+                side_dists.append((abs(cy - y1), "y1"))
+        if side_dists:
+            best_dist, best_side = min(side_dists)
+            candidates.append((best_dist, best_side, tok))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+
+    matched: list[DoorwayTransitionEvidence] = []
+    seen_callouts: set[str] = set()
+    for _dist, wall_side, callout in candidates:
+        if callout in seen_callouts:
+            continue
+        seen_callouts.add(callout)
+        row = _find_door_schedule_row(
+            schedule_pages,
+            door_callout=callout,
+            room_label=room_label,
+        )
+        if row is None:
+            continue
+        iou = side_ious.get(wall_side)
+        if iou is None or iou < 0.55:
+            continue
+        matched.append(
+            DoorwayTransitionEvidence(
+                door_callout=row["door_callout"],
+                page_id=target_page_id,
+                wall_side=wall_side,
+                schedule_page_id=row["schedule_page_id"],
+                door_width_mm=row["door_width_mm"],
+                door_height_mm=row["door_height_mm"],
+                scheduled_room_name=row["scheduled_room_name"],
+                threshold_aligned_with_internal_face=True,
+                threshold_deduction_m2=0.0,
+                status=EvidenceResolutionStatus.CORROBORATED,
+            )
+        )
+    if len(matched) == 1:
+        return matched[0]
+    return None
+
+
+def register_cross_sheet_floor_finish_correspondences(
+    *,
+    source: Any,
+    cross_view_area: Any,
+    canonical_floors: Any,
+    existing_floor_ids: frozenset[str] = frozenset(),
+) -> tuple[SourceCrossViewFloorCorrespondenceRecord, ...]:
+    """Universally authenticate and register cross-sheet floor finish correspondences.
+
+    Only emits a ``CORROBORATED`` record when sheet-to-sheet registration is unique,
+    the authenticated figured dimension box maps onto the physical floor polygon
+    with wall-bounded correspondence on both sheets, exactly one floor finish mark
+    lies inside the support box, and a scheduled doorway transition is corroborated.
+    """
+    areas = tuple(getattr(cross_view_area, "records", ()) or ())
+    floors = tuple(getattr(canonical_floors, "floors", ()) or ())
+    if not areas or not floors:
+        return ()
+
+    store = getattr(source, "_store", None) or getattr(
+        getattr(source, "_producer", None), "_store", None
+    )
+    by_revision = getattr(store, "source_bytes_by_revision", None)
+    if not isinstance(by_revision, Mapping):
+        return ()
+
+    face_counts = Counter(getattr(f, "source_room_face_record_id", None) for f in floors)
+    room_counts = Counter(getattr(f, "room_entity_id", None) for f in floors)
+    floor_id_counts = Counter(getattr(f, "canonical_floor_id", None) for f in floors)
+    area_face_counts = Counter(getattr(a, "source_room_face_record_id", None) for a in areas)
+    area_room_counts = Counter(getattr(a, "physical_room_id", None) for a in areas)
+
+    by_face = {
+        f.source_room_face_record_id: f
+        for f in floors
+        if getattr(f, "source_room_face_record_id", None)
+        and face_counts[f.source_room_face_record_id] == 1
+    }
+    by_room = {
+        f.room_entity_id: f
+        for f in floors
+        if getattr(f, "room_entity_id", None) and room_counts[f.room_entity_id] == 1
+    }
+
+    registered: list[SourceCrossViewFloorCorrespondenceRecord] = []
+    verified_payloads: dict[str, Optional[bytes]] = {}
+
+    for area in areas:
+        face = getattr(area, "source_room_face_record_id", None)
+        room = getattr(area, "physical_room_id", None)
+        if (
+            not face
+            or not room
+            or area_face_counts[face] != 1
+            or area_room_counts[room] != 1
+        ):
+            continue
+        floor = by_face.get(face)
+        if floor is None or by_room.get(room) is not floor:
+            continue
+        if floor_id_counts[floor.canonical_floor_id] != 1:
+            continue
+        if floor.canonical_floor_id in existing_floor_ids:
+            continue
+
+        ev = getattr(area, "area_evidence", None)
+        if (
+            ev is None
+            or ev.status is not EvidenceResolutionStatus.CORROBORATED
+            or ev.kind != "explicit_room_area"
+            or not isinstance(ev.metadata, Mapping)
+        ):
+            continue
+        raw_box = ev.metadata.get("source_dimension_box_pdf_pts")
+        if (
+            not isinstance(raw_box, (tuple, list))
+            or len(raw_box) != 4
+            or not all(isinstance(v, (int, float)) and math.isfinite(float(v)) for v in raw_box)
+        ):
+            continue
+        box_sup = tuple(float(v) for v in raw_box)
+        if box_sup[0] >= box_sup[2] or box_sup[1] >= box_sup[3]:
+            continue
+
+        support_page_id = str(getattr(area, "source_dimension_page_id", "") or "").strip()
+        target_page_id = str(getattr(floor, "page_id", "") or "").strip()
+        room_label = str(getattr(area, "room_label", "") or "").strip()
+        if not support_page_id or not target_page_id or support_page_id == target_page_id or not room_label:
+            continue
+
+        rev_id = str(getattr(floor, "revision_id", "") or "")
+        sha = str(getattr(floor, "source_sha256", "") or "")
+        if not rev_id or not sha:
+            continue
+        if rev_id not in verified_payloads:
+            raw_bytes = by_revision.get(rev_id)
+            verified_payloads[rev_id] = (
+                raw_bytes
+                if type(raw_bytes) is bytes
+                and hashlib.sha256(raw_bytes).hexdigest() == sha
+                else None
+            )
+        payload = verified_payloads[rev_id]
+        if payload is None:
+            continue
+
+        bundle = _sheet_registration_bundle(sha, payload, support_page_id, target_page_id)
+        if bundle is None:
+            continue
+
+        orientation = bundle["orientation"]
+        translation = bundle["translation"]
+        box_tgt = translate_box(box_sup, orientation, translation)
+
+        # Verify translated support box aligns with the canonical physical floor polygon.
+        floor_poly = Polygon(floor.polygon_pdf_pts)
+        tgt_poly = shapely_box(*box_tgt)
+        if not floor_poly.is_valid or floor_poly.area <= 0 or not tgt_poly.is_valid or tgt_poly.area <= 0:
+            continue
+        inter = floor_poly.intersection(tgt_poly).area
+        union = floor_poly.union(tgt_poly).area
+        if union <= 0 or (inter / union) < 0.85:
+            continue
+
+        # Unique single floor-finish code mark inside box_sup (excluding WA* and CL*).
+        marks_in_box = [
+            m
+            for m in bundle["marks"]
+            if box_sup[0] <= float(m.get("x", -1.0)) <= box_sup[2]
+            and box_sup[1] <= float(m.get("y", -1.0)) <= box_sup[3]
+        ]
+        floor_codes = [
+            str(m.get("code", "")).strip().upper()
+            for m in marks_in_box
+            if m.get("code")
+            and not str(m.get("code")).upper().startswith("WA")
+            and not str(m.get("code")).upper().startswith("CL")
+        ]
+        code_counts = Counter(floor_codes)
+        if len(code_counts) != 1:
+            continue
+        material_code, mark_count = next(iter(code_counts.items()))
+        if mark_count != 1:
+            continue
+
+        corr = box_correspondence(
+            box_sup,
+            lines_support=bundle["lines_sup"],
+            lines_target=bundle["lines_tgt"],
+            orientation=orientation,
+            translation=translation,
+            band=(3.0, 36.0),
+        )
+        if not corr.get("wall_bounded_on_both_sheets", False):
+            continue
+        measured_sides = corr["sides"]
+        side_ious = {
+            side: measured_sides[side]["covered_interval_iou"]
+            for side in ("x0", "x1", "y0", "y1")
+        }
+        full_sides = [
+            side for side, iou in side_ious.items()
+            if iou is not None and iou >= SIDE_FULL
+        ]
+        if len(full_sides) < 3 or any(iou is None or iou < 0.55 for iou in side_ious.values()):
+            continue
+
+        schedule_pages = _door_schedule_pages(sha, payload)
+        doorway = _authenticate_doorway_transition(
+            target_words=bundle["target_words"],
+            schedule_pages=schedule_pages,
+            box_tgt=box_tgt,
+            target_page_id=target_page_id,
+            room_label=room_label,
+            side_ious=side_ious,
+        )
+        if doorway is None:
+            continue
+
+        # Non-doorway sides must all satisfy SIDE_FULL; doorway side satisfies SIDE_FULL
+        # directly when iou >= SIDE_FULL (otherwise needs doorway wall coverage).
+        if any(
+            (side_ious[s] is None or side_ious[s] < SIDE_FULL)
+            for s in ("x0", "x1", "y0", "y1")
+            if s != doorway.wall_side
+        ):
+            continue
+        if side_ious[doorway.wall_side] is None or side_ious[doorway.wall_side] < SIDE_FULL:
+            continue
+
+        side_kinds = {
+            side: ("door" if side == doorway.wall_side else "full")
+            for side in ("x0", "x1", "y0", "y1")
+        }
+        wall_equivalences = tuple(
+            CrossSheetWallEquivalenceRecord(
+                support_page_id=support_page_id,
+                target_page_id=target_page_id,
+                side_name=side,
+                support_face_coord=(
+                    box_sup[0] if side == "x0" else box_sup[2] if side == "x1"
+                    else box_sup[1] if side == "y0" else box_sup[3]
+                ),
+                target_face_coord=(
+                    box_tgt[0] if side == "x0" else box_tgt[2] if side == "x1"
+                    else box_tgt[1] if side == "y0" else box_tgt[3]
+                ),
+                covered_interval_iou=float(side_ious[side]),
+                status=EvidenceResolutionStatus.CORROBORATED,
+                doorway_transition=doorway if side == doorway.wall_side else None,
+            )
+            for side in ("x0", "x1", "y0", "y1")
+        )
+
+        rec_id = stable_contract_id(
+            "source_cross_view_floor_correspondence_record",
+            {
+                "selector": {
+                    "document_id": floor.document_id,
+                    "revision_id": rev_id,
+                    "source_sha256": sha,
+                    "snapshot_id": floor.snapshot_id,
+                    "support_page_id": support_page_id,
+                    "target_page_id": target_page_id,
+                    "material_code": material_code,
+                    "support_box": [round(v, 3) for v in box_sup],
+                },
+                "canonical_floor_id": floor.canonical_floor_id,
+                "physical_room_id": floor.room_entity_id,
+                "status": EvidenceResolutionStatus.CORROBORATED.value,
+            },
+            digest_chars=20,
+        )
+        record = SourceCrossViewFloorCorrespondenceRecord(
+            record_id=rec_id,
+            canonical_floor_id=floor.canonical_floor_id,
+            physical_room_id=floor.room_entity_id,
+            source_room_face_record_id=floor.source_room_face_record_id,
+            support_page_id=support_page_id,
+            target_page_id=target_page_id,
+            material_code=material_code,
+            support_dimension_box_pdf_pts=box_sup,
+            target_box_pdf_pts=box_tgt,
+            registration_orientation=orientation,
+            registration_translation_pdf_pts=translation,
+            registration_scale=1.0,
+            wall_bounded_on_both_sheets=True,
+            wall_evidence_identical_on_both_sheets=True,
+            side_kinds=side_kinds,
+            finish_codes_in_box={material_code: 1},
+            cross_sheet_wall_equivalences=wall_equivalences,
+            doorway_transitions=(doorway,),
+            status=EvidenceResolutionStatus.CORROBORATED,
+            reason_codes=("source_universal_cross_sheet_floor_correspondence_resolved",),
+            authority_blockers=(),
+            commercial_projection_allowed=True,
+            takeoff_eligible=True,
+            document_id=floor.document_id,
+            revision_id=rev_id,
+            source_sha256=sha,
+            snapshot_id=floor.snapshot_id,
+        )
+        issued = _REGISTERED_FLOOR_CORRESPONDENCES_BY_SNAPSHOT.register_issued(
+            ((str(floor.snapshot_id), str(rec_id)), (str(rev_id), str(rec_id))),
+            record,
+        )
+        registered.append(issued)
+
+    return tuple(registered)
+
+
+__all__ = ["register_cross_sheet_floor_finish_correspondences"]

@@ -1480,6 +1480,20 @@ def _collect_live_physical_net_wall_claim(
         canonical_ceiling_objects.extend(recovered_ceilings)
         ceiling_lining_quantity_evidence.extend(recovered_ceiling_quantities)
 
+    if include_surface_finishes and cross_view_area is not None and canonical_rooms.rooms:
+        from pb_registered_floor_finish_scope import recover_registered_room_ceilings
+        room_ceilings, room_ceiling_quantities = recover_registered_room_ceilings(
+            rooms=canonical_rooms,
+            floors=canonical_floors,
+            room_areas=cross_view_area,
+            source=source,
+            existing_ceilings=canonical_ceiling_objects,
+            existing_quantities=ceiling_lining_quantity_evidence,
+            diagnostics=floor_finish_scope_diagnostics,
+        )
+        canonical_ceiling_objects.extend(room_ceilings)
+        ceiling_lining_quantity_evidence.extend(room_ceiling_quantities)
+
     # Native PDF green cross-hatching is original source evidence, not a wall.
     # Apply only to independently resolved physical floor rings. The ordinary
     # finish becomes ABSTAINED before any customer projector can reissue it.
