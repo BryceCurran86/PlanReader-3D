@@ -193,13 +193,21 @@ def test_no_kind_is_written_without_a_hosted_unkinded_opening():
 
 _ROOT = Path(__file__).resolve().parents[1]
 _SHADOWS = ("pb_source_quarter_swing_opening_kind_shadow", "pb_source_opening_identity_partition_shadow")
+_PROMOTED_KIND_CONSUMERS = {"pb_live_physical_opening_void_composition.py"}
 
 
 def test_no_live_or_application_module_imports_the_shadows_yet():
     wired = [
         path for pattern in ("pb_live_*.py", "pb_new_*.py", "pb_planreader_pdf_extractor.py", "tools/*.py")
         for path in _ROOT.glob(pattern)
-        if any(name in path.read_text(encoding="utf-8", errors="ignore") for name in _SHADOWS)
+        if any(
+            name in path.read_text(encoding="utf-8", errors="ignore")
+            and not (
+                name == "pb_source_quarter_swing_opening_kind_shadow"
+                and path.name in _PROMOTED_KIND_CONSUMERS
+            )
+            for name in _SHADOWS
+        )
     ]
     assert wired == []
 
