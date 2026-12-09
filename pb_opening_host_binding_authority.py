@@ -1983,6 +1983,8 @@ def _resolve_two_face_reveal_stub_flank_lineage_host_from_records(
     opening: Optional[_OpeningGeometry],
     equivalence: PhysicalWallEquivalenceResolution,
     source_lines_by_primitive: Mapping[str, Sequence[float]],
+    *,
+    require_stepped_reveal_stub: bool = False,
 ) -> _HostBandResolution:
     """Bind a two-face interruption whose opening support carries reveal stubs.
 
@@ -2080,6 +2082,7 @@ def _resolve_two_face_reveal_stub_flank_lineage_host_from_records(
         for pid in record.physical_identity.source_primitive_ids
     }
     max_step_pt = max(3.5, opening.thickness * 1.25)
+    stepped_any = False
     for side in ("left", "right"):
         neg_pids = roles_pids[(side, "neg")]
         pos_pids = roles_pids[(side, "pos")]
@@ -2113,15 +2116,26 @@ def _resolve_two_face_reveal_stub_flank_lineage_host_from_records(
             if stepped_pids[(side, "neg")] and stepped_pids[(side, "pos")]:
                 roles_pids[(side, "neg")] = stepped_pids[(side, "neg")]
                 roles_pids[(side, "pos")] = stepped_pids[(side, "pos")]
+                stepped_any = True
+
+    if require_stepped_reveal_stub and not stepped_any:
+        return _HostBandResolution(
+            EvidenceResolutionStatus.ABSTAINED,
+            (),
+            (HOST_TWO_FACE_LINEAGE_UNMAPPED,),
+        )
 
     local_wall_records = tuple(
         record
         for record in wall_records
         if _candidate_locally_participates_in_two_face_band(record, opening)
-        or any(
-            str(pid) in roles_pids[key]
-            for key in roles_pids
-            for pid in record.physical_identity.source_primitive_ids
+        or (
+            stepped_any
+            and any(
+                str(pid) in roles_pids[key]
+                for key in roles_pids
+                for pid in record.physical_identity.source_primitive_ids
+            )
         )
     )
     if not local_wall_records:
@@ -2879,6 +2893,7 @@ def _resolve_two_face_lineage_host(
             geometry,
             equivalence,
             corner_native_lines,
+            require_stepped_reveal_stub=True,
         )
         if (
             stepped_reveal_stub.status is not EvidenceResolutionStatus.ABSTAINED
