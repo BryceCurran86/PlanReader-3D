@@ -587,7 +587,7 @@ def recover_registered_room_ceilings(*, rooms, floors, room_areas, source,
     ceilings = []
     quantities = []
     for room in room_list:
-        if not getattr(room, "geometry_complete", False) or not getattr(room, "wall_relationships_complete", False):
+        if not getattr(room, "geometry_complete", False):
             continue
         if any(c.room_entity_id == room.canonical_room_id for c in (*existing_ceilings, *ceilings)):
             continue
@@ -596,6 +596,9 @@ def recover_registered_room_ceilings(*, rooms, floors, room_areas, source,
             if a.source_room_face_record_id == room.source_room_face_record_id
         ]
         if len(room_area_matches) != 1:
+            continue
+        if not getattr(room, "wall_relationships_complete", False):
+            note("room_ceiling_wall_relationships_incomplete")
             continue
         area_record = room_area_matches[0]
         ev = area_record.area_evidence

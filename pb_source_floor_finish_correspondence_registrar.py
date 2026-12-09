@@ -120,6 +120,13 @@ def _sheet_registration_bundle(
                     "ok": True,
                     "orientation": str(top["orientation"]),
                     "translation": (float(top["dx"]), float(top["dy"])),
+                    "registration_support_pt": float(top.get("min_support_pt", 0.0)),
+                    "registration_runner_up_support_pt": float(
+                        top.get("next_distinct_min_support_pt", 0.0)
+                    ),
+                    "registration_null_support_pt": float(
+                        null_res.get("max_min_support_pt", 0.0)
+                    ),
                     "lines_sup": lines_sup,
                     "lines_tgt": lines_tgt,
                     "marks": tuple(_extract_marks_from_page(p_sup)),
@@ -627,6 +634,9 @@ def register_cross_sheet_floor_finish_correspondences(
             registration_orientation=orientation,
             registration_translation_pdf_pts=translation,
             registration_scale=1.0,
+            registration_support_pt=bundle["registration_support_pt"],
+            registration_runner_up_support_pt=bundle["registration_runner_up_support_pt"],
+            registration_null_support_pt=bundle["registration_null_support_pt"],
             wall_bounded_on_both_sheets=True,
             wall_evidence_identical_on_both_sheets=True,
             side_kinds=side_kinds,
