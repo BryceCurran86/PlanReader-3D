@@ -2186,7 +2186,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         else reportTool(target.hint);
         return;
       }
-      if (!resize.current.enabled){syncItems();if(!multiSelect&&interaction.current.mode==="inspect"&&itemView.operateCabinet(raycaster,60)){reportTool("Cabinet front operated.");return;}const context=itemView.contextAt(raycaster,60);finishContext=context;finishGroup=context?initialFinishGroup(context):null;finishPage=0;cabinetPage="home";updateDraftSelection(null);selectAtRay();if(context?.component)reportTool("Selected "+context.component.label); }
+      if (!resize.current.enabled){syncItems();if(!multiSelect&&interaction.current.mode==="inspect"&&itemView.operateCabinet(raycaster,60)){reportTool("Fitting operated.");return;}const context=itemView.contextAt(raycaster,60);finishContext=context;finishGroup=context?initialFinishGroup(context):null;finishPage=0;cabinetPage="home";updateDraftSelection(null);selectAtRay();if(context?.component)reportTool("Selected "+context.component.label); }
     }
     function dragOver(event: DragEvent) {
       if (event.dataTransfer?.types.some(type => type === CATALOGUE_DRAG_TYPE || type === OPENING_DRAG_TYPE) &&
@@ -2429,7 +2429,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(fixture){
         const to=fixtureDestination(fixture,index);
         if(Math.hypot(to[0]-fixture.entry.point[0],to[1]-fixture.entry.point[2])>=.025)itemControls.current.onAction({kind:"edit-fixture",id:fixture.entry.id,edit:"move-to",move:{from:fixture.entry.point,to}});
-        else if(itemView.operateCabinet(raycaster,topEditing()?60:4))reportTool("Cabinet front operated.");
+        else if(itemView.operateCabinet(raycaster,topEditing()?60:4))reportTool("Fitting operated.");
         else reportTool("Fitting selected · hold trigger and move it, or right grip for finishes.");
         return;
       }
@@ -2927,7 +2927,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const currentStage = construction.current.stage;
       syncInputSelection();
       refreshDimensions();refreshShell();refreshImportedFinishes();roomFinishLayer.visible=construction.current.stage==="finished"&&!appliedProjection;for(const batch of roomFinishLayer.children)for(const mesh of batch.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial&&mesh.material.lightMap)mesh.material.lightMapIntensity=visualSettings.current.mood==="daylight"?.8:visualSettings.current.mood==="dusk"?.18:0;for(const m of stackedShells.children)m.visible=displaySurface(construction.current.stage,m.userData.surfaceKind);
-      if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);lastPreviewLighting=now;}
+      if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);renderer.domElement.dataset.photoFurniture=String(itemView.photoFurnitureCount());
+      itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);lastPreviewLighting=now;}
       const framing = currentStage === "framing" || currentStage === "rough-in" || currentStage==="insulation";
       const liningStage=isLiningStage(currentStage)?currentStage:null;
       // Preview only; keep original source surfaces, review openings and all quantity links intact.

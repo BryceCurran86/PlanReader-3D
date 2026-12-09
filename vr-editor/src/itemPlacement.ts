@@ -1,7 +1,7 @@
-import {roomFloorHostId,roomFloorContains,roomFloorCentre,subdivideFloorRegions} from "./roomFloorRegions.ts";
+import {roomFloorHostId,roomFloorContains,roomFloorCentre,subdivideFloorRegions,roomFloorVertices} from "./roomFloorRegions.ts";
 import {sameFixtureFamily} from "./contextFinishes.ts";
 import {localOutline,reconcilePreviewBoundary} from "./localOutline.ts";
-import {profileDetails,isExteriorBoundaryWall} from "./wallProfiles.ts";
+import {profileDetails,isExteriorBoundaryWall,wallAssembly} from "./wallProfiles.ts";
 import { catalogueGroupLabel, getCatalogueItem } from "./itemCatalogue.ts";
 import type { CatalogueItem, ItemTarget, TimberVisual, ItemVisual } from "./itemCatalogue.ts";
 import { openingFits, planLength, validWallLength } from "./buildPlacement.ts";
@@ -507,6 +507,67 @@ function localFixtureFloor(entry:PlacedItem,sourceKey:string,walls:readonly Wall
  const external=peers.filter(isExteriorBoundaryWall);
  const ring=previewFixtureOutline((external.length?external:peers) as import("./buildPlacement.ts").PlacedWall[]);
  return {peers,ring};
+}
+
+/** Source-review wall fixture anchor. Check the entire mount against the
+ * wall's height and openings, and face the declared room rather than guessing
+ * which side of a partition is the wet area. */
+export function placeRoomReviewWallFixture(draft:ItemDraft,sourceKey:string,id:string,itemId:string,wall:WallVisual,room:CeilingDraft,offsetM:number,heightM:number,side:1|-1):ItemDraft{
+ const item=getCatalogueItem(itemId),v=item?.visual;
+ const len=planLength(wall.start,wall.end);
+ if(v?.kind!=="fixture"||!item?.targets.includes("wall")||room.scopeKey!==sourceKey||wall.scopeKey!==sourceKey||wall.levelId!==room.levelId||![offsetM,heightM,len].every(Number.isFinite)||len<.05||(side!==1&&side!==-1))return draft;
+ const half=v.widthM/2,bottom=heightM-v.heightM/2,top=heightM+v.heightM/2;
+ if(offsetM-half<.005||offsetM+half>len-.005||bottom<0||top>wall.heightM)return draft;
+ if((wall.openings??[]).some(o=>openingFits(wall,o)&&offsetM+half>o.offsetM&&offsetM-half<o.offsetM+o.widthM&&top>o.sillHeightM&&bottom<o.sillHeightM+o.heightM))return draft;
+ const ux=(wall.end[0]-wall.start[0])/len,uz=(wall.end[1]-wall.start[1])/len,x=wall.start[0]+ux*offsetM,z=wall.start[1]+uz*offsetM;
+ const nx=uz*side,nz=-ux*side,step=wallAssembly(wall.assembly).thicknessMm/2000+.03;
+ if(!roomFloorContains(room,x+nx*step,z+nz*step))return draft;
+ return placeItem(draft,sourceKey,id,itemId,{target:"wall",hostId:makeItemHostId("draft-wall",wall.proposalId),point:[x,heightM,z],normal:[nx,0,nz],side,anchor:{kind:"wall",offsetM}},0);
+}
+
+/** Room-bound presentation insertion. No source quantities are issued.
+ * Validate the complete footprint, real wall faces and floor-height door
+ * clearance; a generic whole-house floor is insufficient for auto furnishing. */
+export function placeRoomReviewFixture(draft:ItemDraft,sourceKey:string,id:string,itemId:string,hit:ItemHit,turn:number,walls:readonly WallVisual[],room:CeilingDraft,options?:{size?:FixtureSize;cabinet?:CabinetOptions;doorClearance?:number}):ItemDraft{
+ if(hit.target!=="floor"||room.scopeKey!==sourceKey||hit.hostId!=="draft-floor:"+room.levelId||getCatalogueItem(itemId)?.visual.kind!=="fixture")return draft;
+ if(options?.doorClearance!==undefined&&!Number.isFinite(options.doorClearance))return draft;
+ const next=placeItem(draft,sourceKey,id,itemId,hit,turn);if(next===draft)return draft;
+ const entry=next.items.find(i=>i.id===id)!;
+ if(options?.size){if(cabinetOptions(entry)||!validFixtureSize(options.size))return draft;entry.fixtureSize={...options.size};}
+ if(options?.cabinet){if(!cabinetOptions(entry)||!validCabinetOptions(options.cabinet))return draft;entry.cabinet={...options.cabinet};}
+ const {peers,ring}=localFixtureFloor(entry,sourceKey,walls),r=fixtureRect(entry);
+ if(!ring||!r||floorFixtureClearance(draft,entry,peers,ring.points,null))return draft;
+ // Sample entire rectangle, including edge midpoints. Room polygons are
+ // source-review regions, not inferred room types or commercial authority.
+ for(const x of [r.left,(r.left+r.right)/2,r.right])for(const z of [r.front,(r.front+r.back)/2,r.back])if(!roomFloorContains(room,x,z))return draft;
+ const a:Vector=[r.left,0,r.front],b:Vector=[r.right,0,r.front],c:Vector=[r.right,0,r.back],d:Vector=[r.left,0,r.back];
+ const clipped=roomFloorVertices([a,b,c,a,c,d],room);
+ let insideArea=0;for(let i=0;i+2<clipped.length;i+=3){const [p,q,t]=clipped.slice(i,i+3);insideArea+=Math.abs((q[0]-p[0])*(t[2]-p[2])-(q[2]-p[2])*(t[0]-p[0]))/2;}
+ if(Math.abs(insideArea-(r.right-r.left)*(r.back-r.front))>1e-5)return draft;
+ for(const w of peers){
+  const half=wallAssembly(w.assembly).thicknessMm/2000;
+  if(crossesRect(w,{left:r.left-half+.012,right:r.right+half-.012,front:r.front-half+.012,back:r.back+half-.012}))return draft;
+  const len=planLength(w.start,w.end);if(len<.05)continue;
+  const ux=(w.end[0]-w.start[0])/len,uz=(w.end[1]-w.start[1])/len;
+  for(const o of w.openings??[]){
+   if(!openingFits(w,o)||o.sillHeightM>.05||o.openingKind==="window")continue;
+   const depth=Math.max(.15,Math.min(1.2,options?.doorClearance??.45));
+   const a=w.start[0]+ux*o.offsetM,b=w.start[1]+uz*o.offsetM,c=a+ux*o.widthM,e=b+uz*o.widthM;
+   // Restrict the path to the aperture plus the local access depth; do
+   // not block windows, overhead openings or unrelated room space.
+   const marginX=Math.abs(uz)*depth,marginZ=Math.abs(ux)*depth;
+   if(r.left<Math.max(a,c)+marginX-.005&&r.right>Math.min(a,c)-marginX+.005&&r.front<Math.max(b,e)+marginZ-.005&&r.back>Math.min(b,e)-marginZ+.005)return draft;
+   if(o.openingKind==="door"&&o.doorMechanism==="swing"&&!o.doorSwingUnverified&&o.doorHingeEnd&&o.doorSwingSide){
+    const leaf=o.doorLeafWidthM??o.widthM,offset=o.offsetM+(o.widthM-leaf)/2+(o.doorHingeEnd==="end"?leaf:0);
+    const hx=w.start[0]+ux*offset,hz=w.start[1]+uz*offset,dir=o.doorHingeEnd==="end"?-1:1,side=o.doorSwingSide==="left"?1:-1;
+    const xx=[hx,hx+ux*leaf*dir,hx-uz*leaf*side],zz=[hz,hz+uz*leaf*dir,hz+ux*leaf*side];
+    // Axis-aligned conservative sweep envelope of the verified leaf; this
+    // prevents a proposed furniture placement inside the 90-degree swing.
+    if(r.left<Math.max(...xx)-.005&&r.right>Math.min(...xx)+.005&&r.front<Math.max(...zz)-.005&&r.back>Math.min(...zz)+.005)return draft;
+   }
+  }
+ }
+ return next;
 }
 
 export function placeReviewFloorFixture(draft:ItemDraft,sourceKey:string,id:string,itemId:string,hit:ItemHit,turn:number,walls:readonly WallVisual[]):ItemDraft{

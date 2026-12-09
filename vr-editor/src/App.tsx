@@ -1132,7 +1132,7 @@ export function App() {
     <header className="app-header">
       <h1>PlanReader 3D &amp; VR</h1>
       <div className="project-actions">
-        {manifest && <span className="header-state" data-source-key={scopeKey(manifest)} data-draft-walls={buildState.walls.length} data-placed-items={placedItems.length}>{planKind}</span>}
+        {manifest && <span className="header-state" data-source-key={scopeKey(manifest)} data-draft-walls={buildState.walls.length} data-placed-items={placedItems.length} title="Presentation assets: Poly Haven (CC0) and PlanReader">{planKind}</span>}
         <button type="button" onClick={() => planFile.current?.click()}>Open scene</button>
         <input ref={planFile} type="file" accept="application/json,.json" hidden
           onChange={event => { void importManifest(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />

@@ -75,20 +75,27 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
   switch (shape) {
     case "shower-recess":
     case "shower-corner": {
-      // Finished-view glass assembly. Door is shown closed; physical
+      // Finished-view glass assembly with an operable local hinge. Physical
       // catalogue dimensions and room placement remain editable.
       const glass=new THREE.MeshPhysicalMaterial({color:0xe9f3f3,roughness:.07,metalness:0,transparent:true,opacity:.22,depthWrite:false,side:THREE.DoubleSide,envMapIntensity:1.25});
       const metal=new THREE.MeshStandardMaterial({color:0xb7bfc2,roughness:.26,metalness:.75});
       const panel=(a:number,b:number,z:number,rotate:boolean,door=false,leftHinge=false)=>{
         const length=b-a;if(length<.025)return;
-        const x=(a+b)/2;
+        const x=(a+b)/2,firstPart=group.children.length;
         const add=(width:number,height:number,depth:number,along:number,y:number,offset:number,mat:THREE.MeshStandardMaterial)=>{
           const m=box(width,height,depth,rotate?z+offset:along,y,rotate?along:z+offset,mat);
           if(rotate)m.rotation.y=Math.PI/2;return m;
         };
         const pane=add(length-.014,h-.025,.008,x,h/2,0,glass);pane.name=door?"Shower hinged glass door (closed)":"Fixed shower glass";pane.castShadow=false;
         if(!door){add(.018,h,.022,a+.009,h/2,0,metal).name="Wall channel";add(length,.012,.023,x,.006,0,metal).name="Fixed glass bottom channel";}
-        else {for(const y of [h*.22,h*.78])add(.045,.045,.027,leftHinge?a+.026:b-.026,y,0,metal).name="Glass door hinge";add(.024,.18,.035,leftHinge?b-.065:a+.065,h*.54,0,metal).name="Glass door pull";}
+        else {
+          for(const y of [h*.22,h*.78])add(.045,.045,.027,leftHinge?a+.026:b-.026,y,0,metal).name="Glass door hinge";
+          add(.024,.18,.035,leftHinge?b-.065:a+.065,h*.54,0,metal).name="Glass door pull";
+          const hinge=leftHinge?a:b,moving=new THREE.Group();
+          moving.name="Operable shower glass door";moving.position.set(rotate?z:hinge,0,rotate?hinge:z);
+          moving.userData.cabinetMotion={kind:"door",closed:moving.position.toArray(),travel:0,angle:-Math.PI/2,open:false};
+          const pieces=group.children.slice(firstPart);group.add(moving);group.updateMatrixWorld(true);for(const part of pieces)moving.attach(part);
+        }
       };
       if(shape==="shower-corner"){
         panel(-w/2,w/2,-d/2,false);
@@ -296,19 +303,39 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         rail.rotation.z = Math.PI / 2;
       }
       break;
-    case "sofa":
-      softBox(w*.94,h*.20,d*.9,0,h*.17,0);
-      softBox(w*.94,h*.57,d*.18,0,h*.67,-d*.39);
-      for(let i=0;i<3;i++){const x=(i-1)*w*.28;softBox(w*.27,h*.19,d*.68,x,h*.40,d*.04);softBox(w*.27,h*.35,d*.13,x,h*.65,-d*.27);}
-      for(const sign of [-1,1]){softBox(w*.105,h*.43,d*.91,sign*w*.447,h*.48,0);for(const z of [-1,1])box(.045,.11,.045,sign*w*.43,.055,z*d*.39,detail);}
+    case "sofa": {
+      softBox(w*.94,h*.20,d*.90,0,h*.17,0).name="Upholstered sofa plinth";
+      softBox(w*.94,h*.57,d*.18,0,h*.67,-d*.39).name="Upholstered back";
+      const cushion=(sx:number,sy:number,sz:number,x:number,y:number,z:number)=>{
+        const g=new RoundedBoxGeometry(sx,sy,sz,4,Math.min(sx,sy,sz)*.34);
+        const m=mesh(g,x,y,z);m.name="Soft upholstered cushion";return m;
+      };
+      for(let i=0;i<3;i++){
+        const x=(i-1)*w*.276;
+        cushion(w*.27,h*.205,d*.675,x,h*.402,d*.045);
+        const back=cushion(w*.27,h*.40,d*.19,x,h*.69,-d*.29);back.rotation.x=-.12;
+      }
+      for(const sign of [-1,1]){
+        cushion(w*.105,h*.43,d*.91,sign*w*.447,h*.48,0);
+        const pillow=cushion(w*.19,h*.37,d*.16,sign*w*.29,h*.65,-d*.12);pillow.rotation.z=sign*.19;pillow.rotation.x=-.24;
+        for(const z of [-1,1])softBox(.045,.11,.045,sign*w*.43,.055,z*d*.39,detail);
+      }
       break;
-    case "bed":
-      softBox(w,h*.26,d,0,h*.19,0,detail);
-      softBox(w*.98,h*.27,d*.98,0,h*.45,0,white);
-      softBox(w*.98,h*.075,d*.71,0,h*.62,d*.14);softBox(w*.96,h*.045,d*.22,0,h*.665,d*.34).name="Folded bed throw";
-      softBox(w,h*.8,.07,0,h*.60,-d*.48);
-      for(const sign of [-1,1])oval(w*.41,.12,d*.22,sign*w*.25,h*.65,-d*.30,white);
+    }
+    case "bed": {
+      softBox(w,h*.26,d,0,h*.19,0,detail).name="Bed base";
+      mesh(new RoundedBoxGeometry(w*.98,h*.27,d*.98,4,.045),0,h*.45,0,white).name="Rounded mattress";
+      const quilt=new RoundedBoxGeometry(w*.98,h*.10,d*.71,4,.035),positions=quilt.getAttribute("position");
+      for(let i=0;i<positions.count;i++){
+        const x=positions.getX(i),z=positions.getZ(i),y=positions.getY(i);
+        if(y>0)positions.setY(i,y+.012*Math.cos(x*13+z*3)*Math.cos(z*9));
+      }
+      quilt.computeVertexNormals();mesh(quilt,0,h*.62,d*.14).name="Soft draped quilt";
+      softBox(w*.96,h*.05,d*.23,0,h*.69,d*.34).name="Folded bed throw";
+      mesh(new RoundedBoxGeometry(w,h*.8,.07,4,.028),0,h*.60,-d*.48).name="Upholstered headboard";
+      for(const sign of [-1,1]){const pillow=mesh(new RoundedBoxGeometry(w*.42,.14,d*.22,4,.065),sign*w*.25,h*.67,-d*.30,white);pillow.rotation.z=sign*.045;pillow.name="Rounded linen pillow";}
       break;
+    }
     case "dining-table": {
       softBox(w,.043,d,0,h-.0215,0).name="Rounded dining tabletop";
       for(const x of [-1,1])for(const z of [-1,1])softBox(.065,h-.05,.065,x*(w/2-.12),(h-.05)/2,z*(d/2-.10),detail).name="Dining table leg";
@@ -377,7 +404,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       if (h >= 1.3) worktop = undefined;
       break;
   }
-  if(shape==="sofa"||shape==="bed")applyFixtureFabric(group,shape==="bed"?[body,white]:[body]);
+  if(shape==="sofa"||shape==="bed"||shape==="dining-chair")applyFixtureFabric(group,shape==="bed"?[body,white]:[body]);
   const used = new Set<THREE.Material>();group.traverse(part=>{if(part instanceof THREE.Mesh)for(const material of Array.isArray(part.material)?part.material:[part.material])used.add(material);});
   for (const material of [body, detail, white, lens]) if (!used.has(material)) material.dispose();
   return { group, worktop };
@@ -397,5 +424,5 @@ export function ceramicBowlGeometry(w:number,h:number,d:number){
 
 /** Toggle a selected front without moving the carcass or benchtop. */
 export function toggleCabinetFront(object:THREE.Object3D):boolean{
- for(let node:THREE.Object3D|null=object;node;node=node.parent){const m=node.userData.cabinetMotion;if(!m)continue;m.open=!m.open;node.position.fromArray(m.closed);if(m.kind==="drawer")node.position.z+=m.open?m.travel:0;else node.rotation.y=m.open?-Math.PI*.55:0;node.updateMatrixWorld(true);return true;}return false;
+ for(let node:THREE.Object3D|null=object;node;node=node.parent){const m=node.userData.cabinetMotion;if(!m)continue;m.open=!m.open;node.position.fromArray(m.closed);if(m.kind==="drawer")node.position.z+=m.open?m.travel:0;else node.rotation.y=m.open?(m.angle??-Math.PI*.55):0;node.updateMatrixWorld(true);return true;}return false;
 }
