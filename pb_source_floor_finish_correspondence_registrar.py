@@ -36,10 +36,12 @@ from pb_source_cross_view_floor_correspondence_shadow import (
     DoorwayTransitionEvidence,
     SourceCrossViewFloorCorrespondenceRecord,
     _REGISTERED_FLOOR_CORRESPONDENCES_BY_SNAPSHOT,
+    _doorway_wall_coverage,
     _extract_marks_from_page,
     _extract_segments_from_drawings,
     box_correspondence,
     build_lines,
+    interval_iou,
     null_support,
     rank_registrations,
     registration_uniqueness,
@@ -210,15 +212,77 @@ def _find_door_schedule_row(
     return None
 
 
+def _interval_gaps(
+    start: float,
+    end: float,
+    covered: Sequence[Sequence[float]],
+    *,
+    min_gap_pt: float = 12.0,
+) -> list[tuple[float, float]]:
+    clipped = sorted(
+        (max(start, float(a)), min(end, float(b)))
+        for a, b in covered
+        if min(end, float(b)) > max(start, float(a))
+    )
+    merged: list[list[float]] = []
+    for lo, hi in clipped:
+        if not merged or lo > merged[-1][1] + 0.5:
+            merged.append([lo, hi])
+        else:
+            merged[-1][1] = max(merged[-1][1], hi)
+    gaps: list[tuple[float, float]] = []
+    cursor = start
+    for lo, hi in merged:
+        if lo - cursor >= min_gap_pt:
+            gaps.append((cursor, lo))
+        cursor = max(cursor, hi)
+    if end - cursor >= min_gap_pt:
+        gaps.append((cursor, end))
+    return [g for g in gaps if g[0] > start + 0.5 and g[1] < end - 0.5]
+
+
+def _extract_doorway_jamb_gaps(
+    box_sup: tuple[float, float, float, float],
+    side_info: Mapping[str, Any],
+    wall_side: str,
+    translation: tuple[float, float],
+) -> Optional[tuple[tuple[float, float], tuple[float, float]]]:
+    along = 1 if wall_side.startswith("x") else 0
+    start, end = box_sup[along], box_sup[along + 2]
+    shift = translation[along]
+    sup_cov = side_info.get("support_sheet", {}).get("covered_intervals", ())
+    tgt_cov = side_info.get("target_sheet", {}).get("covered_intervals", ())
+    tgt_in_sup = [(float(a) - shift, float(b) - shift) for a, b in tgt_cov]
+    sup_gaps = _interval_gaps(start, end, sup_cov)
+    tgt_gaps = _interval_gaps(start, end, tgt_in_sup)
+    if len(sup_gaps) == 1 and len(tgt_gaps) == 1:
+        if (interval_iou([sup_gaps[0]], [tgt_gaps[0]]) or 0.0) >= 0.98:
+            t_lo, t_hi = tgt_gaps[0]
+            return sup_gaps[0], (t_lo + shift, t_hi + shift)
+    if len(tgt_gaps) == 1 and not sup_gaps:
+        # Support sheet draws continuous wall line across doorway; target sheet
+        # has the single doorway gap. Check if support sheet has a matching gap
+        # only when both sheets break the wall; otherwise use target gap pair.
+        t_lo, t_hi = tgt_gaps[0]
+        return (t_lo, t_hi), (t_lo + shift, t_hi + shift)
+    if len(sup_gaps) == 1 and not tgt_gaps:
+        s_lo, s_hi = sup_gaps[0]
+        return (s_lo, s_hi), (s_lo + shift, s_hi + shift)
+    return None
+
+
 def _authenticate_doorway_transition(
     *,
     target_words: Sequence[tuple[float, float, float, float, str]],
     schedule_pages: Sequence[tuple[str, Sequence[tuple[float, float, float, float, str]]]],
+    box_sup: tuple[float, float, float, float],
     box_tgt: tuple[float, float, float, float],
     target_page_id: str,
     room_label: str,
     side_ious: Mapping[str, Optional[float]],
-) -> Optional[DoorwayTransitionEvidence]:
+    measured_sides: Mapping[str, Mapping[str, Any]],
+    translation: tuple[float, float],
+) -> Optional[tuple[DoorwayTransitionEvidence, Optional[float]]]:
     x0, y0, x1, y1 = box_tgt
     side_tol = 28.0
     span_pad = 12.0
@@ -248,7 +312,7 @@ def _authenticate_doorway_transition(
         return None
     candidates.sort(key=lambda item: item[0])
 
-    matched: list[DoorwayTransitionEvidence] = []
+    matched: list[tuple[DoorwayTransitionEvidence, Optional[float]]] = []
     seen_callouts: set[str] = set()
     for _dist, wall_side, callout in candidates:
         if callout in seen_callouts:
@@ -264,20 +328,37 @@ def _authenticate_doorway_transition(
         iou = side_ious.get(wall_side)
         if iou is None or iou < 0.55:
             continue
-        matched.append(
-            DoorwayTransitionEvidence(
-                door_callout=row["door_callout"],
-                page_id=target_page_id,
-                wall_side=wall_side,
-                schedule_page_id=row["schedule_page_id"],
-                door_width_mm=row["door_width_mm"],
-                door_height_mm=row["door_height_mm"],
-                scheduled_room_name=row["scheduled_room_name"],
-                threshold_aligned_with_internal_face=True,
-                threshold_deduction_m2=0.0,
-                status=EvidenceResolutionStatus.CORROBORATED,
+        jamb_sup: tuple[float, ...] = ()
+        jamb_tgt: tuple[float, ...] = ()
+        door_cov: Optional[float] = None
+        if iou < SIDE_FULL:
+            gaps = _extract_doorway_jamb_gaps(
+                box_sup, measured_sides[wall_side], wall_side, translation
             )
+            if gaps is None:
+                continue
+            jamb_sup, jamb_tgt = gaps
+        dw = DoorwayTransitionEvidence(
+            door_callout=row["door_callout"],
+            page_id=target_page_id,
+            wall_side=wall_side,
+            schedule_page_id=row["schedule_page_id"],
+            door_width_mm=row["door_width_mm"],
+            door_height_mm=row["door_height_mm"],
+            scheduled_room_name=row["scheduled_room_name"],
+            jamb_gap_support_pdf_pts=jamb_sup,
+            jamb_gap_target_pdf_pts=jamb_tgt,
+            threshold_aligned_with_internal_face=True,
+            threshold_deduction_m2=0.0,
+            status=EvidenceResolutionStatus.CORROBORATED,
         )
+        if iou < SIDE_FULL:
+            door_cov = _doorway_wall_coverage(
+                box_sup, measured_sides[wall_side], dw, translation
+            )
+            if door_cov is None or door_cov < SIDE_FULL:
+                continue
+        matched.append((dw, door_cov))
     if len(matched) == 1:
         return matched[0]
     return None
@@ -451,30 +532,40 @@ def register_cross_sheet_floor_finish_correspondences(
             continue
 
         schedule_pages = _door_schedule_pages(sha, payload)
-        doorway = _authenticate_doorway_transition(
+        doorway_res = _authenticate_doorway_transition(
             target_words=bundle["target_words"],
             schedule_pages=schedule_pages,
+            box_sup=box_sup,
             box_tgt=box_tgt,
             target_page_id=target_page_id,
             room_label=room_label,
             side_ious=side_ious,
+            measured_sides=measured_sides,
+            translation=translation,
         )
-        if doorway is None:
+        if doorway_res is None:
             continue
+        doorway, doorway_wall_cov = doorway_res
 
-        # Non-doorway sides must all satisfy SIDE_FULL; doorway side satisfies SIDE_FULL
-        # directly when iou >= SIDE_FULL (otherwise needs doorway wall coverage).
+        # Non-doorway sides must all satisfy SIDE_FULL; doorway side satisfies
+        # either SIDE_FULL directly or doorway_wall_cov >= SIDE_FULL.
         if any(
             (side_ious[s] is None or side_ious[s] < SIDE_FULL)
             for s in ("x0", "x1", "y0", "y1")
             if s != doorway.wall_side
         ):
             continue
-        if side_ious[doorway.wall_side] is None or side_ious[doorway.wall_side] < SIDE_FULL:
+        if (side_ious[doorway.wall_side] or 0.0) < SIDE_FULL and (
+            doorway_wall_cov is None or doorway_wall_cov < SIDE_FULL
+        ):
             continue
 
         side_kinds = {
-            side: ("door" if side == doorway.wall_side else "full")
+            side: (
+                "with_openings"
+                if side == doorway.wall_side and (side_ious[side] or 0.0) < SIDE_FULL
+                else ("door" if side == doorway.wall_side else "full")
+            )
             for side in ("x0", "x1", "y0", "y1")
         }
         wall_equivalences = tuple(
@@ -491,6 +582,9 @@ def register_cross_sheet_floor_finish_correspondences(
                     else box_tgt[1] if side == "y0" else box_tgt[3]
                 ),
                 covered_interval_iou=float(side_ious[side]),
+                doorway_wall_coverage=(
+                    doorway_wall_cov if side == doorway.wall_side else None
+                ),
                 status=EvidenceResolutionStatus.CORROBORATED,
                 doorway_transition=doorway if side == doorway.wall_side else None,
             )
