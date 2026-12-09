@@ -1,4 +1,5 @@
 import {sourceRoomFinishBatches,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
+import {bakeFloorContactLight,type FloorLightmap} from "./floorContactLightmap";
 import {validFloorFinishRegions,finishVertices} from "./floorFinishRegions";
 import {localDesignElevations} from "./designStoreys";
 import {localBuildingShell} from "./connectedDraftShell";
@@ -1359,12 +1360,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let shellGeometryKey="";
     const roomFinishLayer=new THREE.Group();roomFinishLayer.name="Imported room finishes";scene.add(roomFinishLayer);
     let roomFinishInputs:readonly unknown[]=[];
+    let roomContactLight:FloorLightmap|null=null;
     function refreshImportedFinishes(){
       const state=build.current.buildState,level=build.current.buildLevel;
       const slabs=visualSettings.current.independentSlabs,items=itemControls.current.items;
       const inputs=[state.ceilings,state.walls,state.floorFinishRegions,level,slabs,items,currentShell];
       if(inputs.every((v,i)=>v===roomFinishInputs[i]))return;
       roomFinishInputs=inputs;
+      roomContactLight?.texture.dispose();roomContactLight=null;
       for(const child of [...roomFinishLayer.children]){roomFinishLayer.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
       if(!level||level==="all"||!state.ceilings.some(c=>c.previewFloorFinish))return;
       // Explicit user finishes always win. Do not double-coat an edited room.
@@ -1372,7 +1375,15 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const excluded=new Set(state.ceilings.filter(c=>items.some(i=>i.target==="floor"&&i.hostId===roomFloorHostId(c.proposalId))).map(c=>c.proposalId));
       let top=(currentShell?.levelId===level?currentShell.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices.flatMap((_,i)=>i%3===0&&s.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?s.vertices.slice(i,i+3):[])):[]);
       if(!top.length){const base=slabs.filter(s=>s.levelId===level&&s.kind==="house"&&Math.abs(s.topM)<.005);if(base.length===1){const s=base[0];top=previewSlabTop(s.x,s.z,s.widthM,s.depthM);}}
-      const layer=renderSourceRoomFinishes(sourceRoomFinishBatches(state.ceilings,top,level,sceneScope,excluded),details);
+      if(top.length){
+        const bounds={minX:Infinity,minZ:Infinity,maxX:-Infinity,maxZ:-Infinity};
+        for(const v of top){bounds.minX=Math.min(bounds.minX,v[0]);bounds.maxX=Math.max(bounds.maxX,v[0]);bounds.minZ=Math.min(bounds.minZ,v[2]);bounds.maxZ=Math.max(bounds.maxZ,v[2]);}
+        roomContactLight=bakeFloorContactLight(state.walls,sceneScope,level,bounds);
+      }
+      const layer=renderSourceRoomFinishes(sourceRoomFinishBatches(state.ceilings,top,level,sceneScope,excluded),details,roomContactLight);
+      renderer.domElement.dataset.floorContactLight=roomContactLight?"baked":"none";
+      renderer.domElement.dataset.draftWalls=String(state.walls.length);
+      renderer.domElement.dataset.connectedShell=currentShell?"closed":"open";
       roomFinishLayer.add(layer);
       renderer.domElement.dataset.importedFinishBatches=String(layer.children.length);
     }
@@ -2942,13 +2953,15 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       junctionLayer.visible=layerVisible(construction.current.layers,"framing",currentStage==="framing"||currentStage==="insulation");
       for(const child of junctionLayer.children)child.visible=junctionLayer.visible;
-      const visibilityKey=[currentStage,construction.current.layers,interaction.current.visibleIds,
+      const visibilityKey=[currentStage,build.current.buildState.walls,construction.current.layers,interaction.current.visibleIds,
         resize.current.projection,draftMap.current,topEditing(),directSelection.current.kind,gripMode,selectedDraftId,lastAddedWall,construction.current.liningBoard,inspectedWall];
       if(!visibilityKey.every((v,i)=>v===surfaceVisibilityKey[i])){
       surfaceVisibilityKey=visibilityKey;
       for (const obj of pickables) {
         const kind = obj.userData.surfaceKind;
-        const displayed = sourceVisible(obj);
+        const row=sourceById.get(obj.userData.objectId);
+        const importedDraft=build.current.buildState.walls.some(w=>w.scopeKey===sceneScope&&/^design-/.test(w.proposalId));
+        const displayed = sourceVisible(obj)&&!(currentStage==="finished"&&importedDraft&&row?.geometry?.kind==="wallLine");
         const visible = displaySurface(currentStage, kind);
         if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
           obj.visible = displayed;
@@ -3457,7 +3470,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }
       });
       disposedScene=true;outdoorHdr?.dispose();
-      roughTile.dispose();wallTextures.dispose();details.dispose();environment.dispose();siteFence.dispose();slabsView.dispose();environmentMap.dispose();
+      roughTile.dispose();wallTextures.dispose();roomContactLight?.texture.dispose();details.dispose();environment.dispose();siteFence.dispose();slabsView.dispose();environmentMap.dispose();
       buildOverlay.dispose();
       planOverview.dispose();
       presentationFloor.geometry.dispose();

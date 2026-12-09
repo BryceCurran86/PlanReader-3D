@@ -362,7 +362,9 @@ export function App() {
   }
   const catalogue = catalogueSession?.scene === manifest ? catalogueSession : null;
   const serviceConnections=serviceStore?.scene===manifest?serviceStore.connections:EMPTY_SERVICE_CONNECTIONS;
-  const recoveryKey=manifest?"planreader-vr-recovery:"+scopeKey(manifest):null;
+  const draftSlot=new URLSearchParams(window.location.search).get("draftSlot");
+  const recoverySuffix=draftSlot&&/^[a-zA-Z0-9_-]{1,64}$/.test(draftSlot)?":slot:"+draftSlot:"";
+  const recoveryKey=manifest?"planreader-vr-recovery:"+scopeKey(manifest)+recoverySuffix:null;
   const recoveryDraft=catalogue?.draft??null;
   const slabHistory = slabStore?.scene === manifest ? slabStore.history : EMPTY_SLAB_HISTORY;
   const independentSlabs = slabHistory.slabs;
@@ -1130,7 +1132,7 @@ export function App() {
     <header className="app-header">
       <h1>PlanReader 3D &amp; VR</h1>
       <div className="project-actions">
-        {manifest && <span className="header-state">{planKind}</span>}
+        {manifest && <span className="header-state" data-source-key={scopeKey(manifest)} data-draft-walls={buildState.walls.length}>{planKind}</span>}
         <button type="button" onClick={() => planFile.current?.click()}>Open scene</button>
         <input ref={planFile} type="file" accept="application/json,.json" hidden
           onChange={event => { void importManifest(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} />
