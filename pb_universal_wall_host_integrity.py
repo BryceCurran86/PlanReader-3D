@@ -263,3 +263,21 @@ def audit_wall_and_door_host_integrity(
         commercial_projection_allowed=False,
         _seal=_WALL_HOST_SEAL,
     )
+
+
+def audit_native_wall_path_coverage(
+    canonical_path_ids: Sequence[int],
+    physical_wall_path_ids: Sequence[int],
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Compare independent same-page source path inventories, not wall authority.
+
+    A shared native path is only a correspondence candidate. Unmatched paths
+    are retained as diagnostics, since either producer may represent additional
+    legitimate wall geometry or use different primitive decomposition.
+    """
+    if any(type(i) is not int or i < 0 for ids in
+           (canonical_path_ids, physical_wall_path_ids) for i in ids):
+        raise ValueError("invalid_native_wall_path_identity")
+    canonical = set(canonical_path_ids)
+    physical = set(physical_wall_path_ids)
+    return tuple(sorted(canonical - physical)), tuple(sorted(physical - canonical))
