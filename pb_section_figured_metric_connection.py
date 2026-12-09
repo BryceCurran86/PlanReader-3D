@@ -43,6 +43,14 @@ def resolve_figured_section_metric_receipt(*, floor, room, quantity, runtime_res
     shape = Polygon(floor.polygon_pdf_pts)
     if not shape.is_valid or shape.area <= 0:
         return None
+    expected_viewport = (
+        floor.viewport_id
+        if floor.viewport_id is not None
+        else getattr(floor, "metric_viewport_id", None)
+    )
+    if (type(expected_viewport) is not str or not expected_viewport
+            or expected_viewport.strip() != expected_viewport):
+        return None
     matches = []
     for evidence_id in quantity.evidence_ids:
         record = get_authenticated_room_area_record(floor.snapshot_id, evidence_id)
@@ -58,7 +66,7 @@ def resolve_figured_section_metric_receipt(*, floor, room, quantity, runtime_res
                 or atom.evidence_id != evidence_id
                 or atom.document_id != floor.document_id
                 or atom.page_id != floor.page_id
-                or atom.viewport_id != floor.viewport_id
+                or atom.viewport_id != expected_viewport
                 or record.physical_room_id != room.physical_room_id
                 or record.source_room_face_record_id != floor.source_room_face_record_id
                 or record.source_dimension_page_id != floor.page_id

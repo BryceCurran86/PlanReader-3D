@@ -119,7 +119,14 @@ class SourceRcpBulkheadSoffitGeometryShadowAuthority:
         step_length_pt: float,
         soffit_polygon: Sequence[Tuple[float, float]],
     ) -> BulkheadStepRecord:
+        if (any(type(v) not in (int, float) or not math.isfinite(float(v))
+                for v in (high_level_pt, low_level_pt, step_length_pt))
+                or step_length_pt < 0.0):
+            raise ValueError("bulkhead step dimensions must be finite and non-negative")
         poly_tuple = tuple(soffit_polygon)
+        if any(len(pt) != 2 or any(type(c) not in (int, float) or not math.isfinite(float(c)) for c in pt)
+               for pt in poly_tuple):
+            raise ValueError("bulkhead soffit polygon coordinates must be finite")
         soffit_area = _polygon_area(poly_tuple)
         step_h = max(0.0, high_level_pt - low_level_pt)
         fascia_area = step_length_pt * step_h

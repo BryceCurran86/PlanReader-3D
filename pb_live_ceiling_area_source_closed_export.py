@@ -28,6 +28,14 @@ def _clean(value: object) -> str:
     return str(value or "").strip()
 
 
+def _valid_original_source_sha(value: object) -> bool:
+    return (
+        type(value) is str
+        and len(value) == 64
+        and all(ch in "0123456789abcdefABCDEF" for ch in value)
+    )
+
+
 def build_live_ceiling_area_source_traces(
     result: LiveCeilingLiningResult,
     *,
@@ -116,6 +124,14 @@ def build_live_ceiling_area_source_traces(
             raise SourceClosedRunConflictError(
                 f"ceiling quantity references unknown canonical ceiling: {canonical_id}"
             )
+        if _clean(quantity.unit) != "m2":
+            raise SourceClosedRunConflictError(
+                f"ceiling quantity unit must be m2: {quantity.quantity_id}"
+            )
+        if type(quantity.value) not in (int, float) or type(ceiling.area_m2) not in (int, float):
+            raise SourceClosedRunConflictError(
+                f"ceiling quantity is not typed metric: {quantity.quantity_id}"
+            )
         try:
             qvalue = float(quantity.value)
             ceiling_value = float(ceiling.area_m2)
@@ -134,12 +150,24 @@ def build_live_ceiling_area_source_traces(
             )
 
         metadata = quantity.metadata if isinstance(quantity.metadata, Mapping) else {}
+        if (
+            metadata.get("shadow_only") is True
+            or (
+                "inclusion_status" in metadata
+                and metadata.get("inclusion_status") != "INCLUSION"
+            )
+        ):
+            raise SourceClosedRunConflictError(
+                f"non-commercial or excluded ceiling quantity cannot seal: {quantity.quantity_id}"
+            )
         if _clean(metadata.get("canonical_ceiling_id")) != canonical_id:
             raise SourceClosedRunConflictError(
                 f"ceiling quantity canonical identity mismatch: {quantity.quantity_id}"
             )
         if (
-            _clean(metadata.get("source_sha256")).lower()
+            not _valid_original_source_sha(ceiling.source_sha256)
+            or not _valid_original_source_sha(metadata.get("source_sha256"))
+            or _clean(metadata.get("source_sha256")).lower()
             != _clean(ceiling.source_sha256).lower()
         ):
             raise SourceClosedRunConflictError(
