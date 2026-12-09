@@ -1,3 +1,5 @@
+import {createPhotoFurnitureInstances} from "./photoFurnitureInstances.ts";
+import {createRoomReflectionLighting} from "./roomReflectionLighting.ts";
 import {batchStaticFixtureParts} from "./fixtureDrawBatch.ts";
 import {createPhotographicFurniture,furnitureAssetId} from "./photographicFurniture.ts";
 import * as THREE from "three";
@@ -195,6 +197,7 @@ import {MAX_PREVIEW_LIGHTS,nearestPreviewLights,previewLightingRole,previewBeam}
 export function createCatalogueScene(scene: THREE.Scene) {
   const mounts: THREE.Object3D[] = [];
   const photoFurniture=createPhotographicFurniture();let furnitureDetail=true;
+  const photoInstances=createPhotoFurnitureInstances(scene),roomReflections=createRoomReflectionLighting();let fixtureRevision=0;
   const contactShadows = createFixtureContactShadows(scene);
   const mountedEntries=new Map<THREE.Object3D,PlacedItem>();
   const previewFixtures: {id:string;node:THREE.Object3D;shape:string}[]=[];
@@ -232,6 +235,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
   const front = new THREE.Vector3(0, 0, 1);
 
   function clear() {
+    roomReflections.reset();photoInstances.clear();fixtureRevision++;
     for (const [leaf, visible] of coveredLeaves) leaf.visible = visible;
     coveredLeaves.clear();
     for (const root of mounts) root.removeFromParent();
@@ -406,7 +410,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
       mounts.push(node);mountedEntries.set(node,placement);
       if(node instanceof THREE.Group&&host.target==="floor"&&visual.kind==="fixture"&&furnitureAssetId(placement.itemId)){
         const group=node,size=placement.fixtureSize??visual;
-        void photoFurniture.attach(group,placement,size,()=>mountedEntries.get(group)===placement&&!!group.parent,dispose,()=>furnitureDetail);
+        void photoFurniture.attach(group,placement,size,()=>mountedEntries.get(group)===placement&&!!group.parent,dispose,()=>furnitureDetail).then(()=>{photoInstances.invalidate();fixtureRevision++;});
       }
       if (host.target === "floor" && visual.kind === "fixture" && normal.y >= 0.999&&!["shower-screen","shower-recess","shower-corner"].includes(visual.shape)) {
         const size = placement.cabinet ?? placement.fixtureSize ?? visual;
@@ -553,9 +557,13 @@ export function createCatalogueScene(scene: THREE.Scene) {
     for(const [target,outline] of groupOutlines)if(!targets.has(target)){scene.remove(outline);outline.dispose();groupOutlines.delete(target);}
     for(const target of targets){let outline=groupOutlines.get(target);if(!outline){outline=new THREE.BoxHelper(target,0x39e6b0);outline.raycast=()=>{};groupOutlines.set(target,outline);scene.add(outline);}else outline.update();}
   }
-  function setDetailEnabled(enabled:boolean){furnitureDetail=enabled;for(const root of mounts)applyMaterialDetailBudget(root,enabled);}
-  return { savedFixtureDraws:()=>mounts.reduce((n,m)=>n+(m.userData.savedDraws??0),0), photoFurnitureCount:()=>mounts.filter(m=>!!m.userData.photographicFurniture).length, sync, clear, candidate, aim, highlightGroup,contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled,
+  function setDetailEnabled(enabled:boolean){furnitureDetail=enabled;for(const root of mounts)applyMaterialDetailBudget(root,enabled);applyMaterialDetailBudget(photoInstances.layer,enabled);}
+  return { refreshPhotoInstances:()=>photoInstances.refresh(mounts,visibleInScene),
+    photoInstanceSavings:photoInstances.saved,
+    refreshRoomReflections:(rooms:readonly import("./buildPlacement.ts").CeilingDraft[],walls:readonly import("./buildPlacement.ts").WallVisual[],scope:string,level:string|null,enabled:boolean)=>roomReflections.update(rooms,walls,mounts,scope,level,enabled,fixtureRevision),
+    reflectionCounts:roomReflections.counts,
+    savedFixtureDraws:()=>mounts.reduce((n,m)=>n+(m.userData.savedDraws??0),0), photoFurnitureCount:()=>mounts.filter(m=>!!m.userData.photographicFurniture).length, sync, clear, candidate, aim, highlightGroup,contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled,
     setContactShadows: contactShadows.setVisible,
-    dispose() { highlightGroup([],[]);clear();photoFurniture.dispose(); contactShadows.dispose();scene.remove(marker,componentOutline);marker.geometry.dispose();marker.material.dispose();componentOutline.dispose();for(const light of previewPool){scene.remove(light,light.target);light.dispose();} },
+    dispose() { highlightGroup([],[]);clear();photoInstances.dispose();photoFurniture.dispose(); contactShadows.dispose();scene.remove(marker,componentOutline);marker.geometry.dispose();marker.material.dispose();componentOutline.dispose();for(const light of previewPool){scene.remove(light,light.target);light.dispose();} },
   };
 }

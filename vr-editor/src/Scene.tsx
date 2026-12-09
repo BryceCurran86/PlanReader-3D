@@ -3409,6 +3409,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           }
         }
       }
+      itemView.refreshPhotoInstances();
+      // Build room reflections only in finished, unprojected local review.
+      // Do not create new HDR/PMREM maps while the headset is presenting.
+      if(!presenting||activeMood!=="daylight"||!budget.detail||currentStage!=="finished"||appliedProjection) itemView.refreshRoomReflections(buildState.ceilings,buildState.walls,sceneScope,build.current.buildLevel,currentStage==="finished"&&activeMood==="daylight"&&budget.detail&&!appliedProjection);
+      const reflections=itemView.reflectionCounts();
+      renderer.domElement.dataset.roomReflectionMaps=String(reflections.rooms);
+      renderer.domElement.dataset.roomReflectiveMaterials=String(reflections.materials);
+      renderer.domElement.dataset.photoInstanceSavings=String(itemView.photoInstanceSavings());
       renderer.render(scene, camera);
       if(!presenting)desktopGovernor.complete(now,performance.now()-renderStarted);
       // Frame callback cadence is diagnostic, not a compositor/GPU time measurement.
