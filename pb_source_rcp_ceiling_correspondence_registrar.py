@@ -17,6 +17,7 @@ quantity: the consumer decides. Returned receipts are held weakly by the registr
 from __future__ import annotations
 
 import hashlib
+import math
 import threading
 from dataclasses import dataclass, field
 
@@ -259,6 +260,12 @@ def assign_ceiling_to_footprint(evidence: RcpSetEvidence, *, target_page_no: int
     from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
 
+    if footprint_area_m2 is not None and (
+        type(footprint_area_m2) not in (int, float)
+        or not math.isfinite(footprint_area_m2)
+        or footprint_area_m2 <= 0
+    ):
+        return FootprintCeilingAssignment(STATUS_ABSTAINED, "invalid_footprint_area_m2")
     regs = evidence.registered.get(int(target_page_no), ())
     if len(regs) != 1:
         return FootprintCeilingAssignment(
@@ -306,6 +313,8 @@ def assign_ceiling_to_footprint(evidence: RcpSetEvidence, *, target_page_no: int
         return FootprintCeilingAssignment(STATUS_ABSTAINED, "footprint_not_covered_by_rcp_ceiling", reg.rcp_page_no)
     merged = {k: unary_union(v) for k, v in pieces.items()}
     total = sum(g.area for g in merged.values())
+    if not math.isfinite(total) or total <= 0:
+        return FootprintCeilingAssignment(STATUS_ABSTAINED, "footprint_not_covered_by_rcp_ceiling", reg.rcp_page_no)
     if abs(unary_union(list(merged.values())).area - total) > 1e-6 * max(total, 1.0):
         return FootprintCeilingAssignment(STATUS_ABSTAINED, "ceiling_parts_overlap", reg.rcp_page_no)
     parts = []
@@ -350,29 +359,64 @@ def register_rcp_ceiling_correspondence(
         SourceCrossViewCeilingCorrespondenceRecord,
     )
 
-    if type(source_bytes) is not bytes or hashlib.sha256(source_bytes).hexdigest() != source_sha256:
+    if (
+        type(source_bytes) is not bytes
+        or type(source_sha256) is not str
+        or len(source_sha256) != 64
+        or hashlib.sha256(source_bytes).hexdigest() != source_sha256.lower()
+    ):
+        return None
+    for tok in (
+        document_id,
+        revision_id,
+        snapshot_id,
+        canonical_ceiling_id,
+        physical_room_id,
+        canonical_room_id,
+        source_room_face_record_id,
+        target_viewport_id,
+    ):
+        if type(tok) is not str or not tok or tok != tok.strip():
+            return None
+    try:
+        if type(target_page_id) is bool:
+            return None
+        target_page_no = int(target_page_id)
+    except (TypeError, ValueError):
+        return None
+    if target_page_no <= 0:
+        return None
+    if footprint_area_m2 is not None and (
+        type(footprint_area_m2) not in (int, float)
+        or not math.isfinite(footprint_area_m2)
+        or footprint_area_m2 <= 0
+    ):
         return None
     evidence = rcp_set_evidence(source_bytes)
     room_box = _rect(room_polygon_pdf_pts)
-    hit = None if room_box is None else match_room(evidence, target_page_no=int(target_page_id),
+    hit = None if room_box is None else match_room(evidence, target_page_no=target_page_no,
                                                    room_polygon_pdf_pts=room_polygon_pdf_pts)
     if hit is not None:
         e, region = hit.extent, hit.extent.region
         code, height, description = str(region.material_code), float(region.ceiling_height_mm), hit.material_description
         rcp_page_no, ring, support_box = hit.rcp_page_no, region.ring_pdf_pts, hit.rcp_native_box
         area = float(e.figured_area_m2)
-        dims = tuple(sorted({f"dim_{round(e.width_mm)}", f"dim_{round(e.depth_mm)}"}))
+        w_mm, d_mm = round(e.width_mm), round(e.depth_mm)
+        if w_mm == d_mm:
+            dims = (f"dim_h_{w_mm}", f"dim_v_{d_mm}")
+        else:
+            dims = tuple(sorted({f"dim_{w_mm}", f"dim_{d_mm}"}))
         reasons = (RESOLVED_REASON, e.reason, *(f"figure_source:{i}" for i in e.dimension_ids))
     else:
         if footprint_area_m2 is None:
             return None
-        assignment = assign_ceiling_to_footprint(evidence, target_page_no=int(target_page_id),
+        assignment = assign_ceiling_to_footprint(evidence, target_page_no=target_page_no,
                                                  room_polygon_pdf_pts=room_polygon_pdf_pts,
                                                  footprint_area_m2=footprint_area_m2)
         if assignment.status != STATUS_RESOLVED or len(assignment.parts) != 1:
             return None
         part = assignment.parts[0]
-        reg = evidence.registered[int(target_page_id)][0]
+        reg = evidence.registered[target_page_no][0]
         code, height, description = part.material_code, part.ceiling_height_mm, part.material_description
         rcp_page_no = reg.rcp_page_no
         mapped = _to_rcp(reg, room_polygon_pdf_pts)
