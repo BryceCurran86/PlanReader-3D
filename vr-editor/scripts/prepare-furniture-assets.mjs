@@ -3,7 +3,7 @@ import {createHash} from "node:crypto";
 import {fileURLToPath} from "node:url";
 import {join,dirname} from "node:path";
 const root=fileURLToPath(new URL("../public/furniture-assets/",import.meta.url));
-const ids=["dining_chair_02","dining_table","coffee_table_round_01","sofa_03"];
+const ids=["dining_chair_02","dining_table","coffee_table_round_01","sofa_03","modern_arm_chair_01","painted_wooden_nightstand"];
 const hash=(kind,data)=>createHash(kind).update(data).digest("hex");
 const fetchChecked=async(url)=>{
  const u=new URL(url);

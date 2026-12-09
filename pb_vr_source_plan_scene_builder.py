@@ -3914,6 +3914,11 @@ def _extract_source_plan_geometry_with_doc(
 
     # Bridge collinear wall stubs across traced doorway/window gaps so openings have continuous hosts.
     bridged_walls = bridge_opening_wall_gaps(consolidated_walls, openings)
+    from pb_vr_native_partition_returns import recover_native_partition_returns
+    bridged_walls = recover_native_partition_returns(
+        bridged_walls, drawings, _to_m, m_per_pt, openings,
+        bounds_pt=(min_x-pad_pt,min_y-pad_pt,max_x+pad_pt,max_y+pad_pt),
+    )
 
     # Apply source-documented wall height when corroborated across elevation/section sheets.
     if vertical.wall_height_m is not None and vertical.wall_height_authority != "unknown_height":

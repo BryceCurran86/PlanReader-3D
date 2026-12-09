@@ -1,3 +1,4 @@
+import {startArchitecturalCompression} from "./architecturalAssets.ts";
 import {createFinishedCorniceBatch} from "./finishedCorniceBatch";
 import {xrFoveationWindow,type XrFoveationState} from "./visualRealism";
 import {bakeFloorDaylight} from "./floorDaylightBake";
@@ -373,6 +374,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     if (!parent) return;
 
     const scene = new THREE.Scene();
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    } catch {
+      setRenderError("WebGL is unavailable. The source evidence inspector remains usable without 3D.");
+      return;
+    }
+    const compressedAssets=startArchitecturalCompression(renderer);
     const wallTextures=createWallTextureLibrary();
     const details=createMaterialDetailLibrary();
     const initialPreset = VISUAL_PRESETS[visualSettings.current.mood];
@@ -405,13 +414,6 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     scene.add(grid);
 
     const camera = new THREE.PerspectiveCamera(65, 1, 0.01, 2500);
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-    } catch {
-      setRenderError("WebGL is unavailable. The source evidence inspector remains usable without 3D.");
-      return;
-    }
     setRenderError(null);
     renderer.domElement.tabIndex = 0;
     renderer.domElement.setAttribute(
@@ -463,7 +465,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     roughTile.colorSpace = THREE.NoColorSpace;
     roughTile.needsUpdate = true;
 
-    const itemView = createCatalogueScene(scene);
+    const itemView = createCatalogueScene(scene,compressedAssets.loader);
     const sourceItemHosts = itemControls.current.demo ? demoCatalogueHosts(scene) : [];
     sourceItemHosts.push(draftSiteHost(scene));
     let renderHosts = sourceItemHosts;
@@ -3283,7 +3285,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       sunlight.castShadow=useShadows;renderer.shadowMap.enabled=useShadows;
       presentationFloor.visible=useShadows&&!outdoor;
       itemView.setContactShadows(useShadows);
-      const nextShadowKey=[itemView.motionRevision(),itemView.photoFurnitureCount(),activeMood,activeQuality,useShadows,renderer.xr.isPresenting,openDoors,lastAddedWall,currentShell,buildState.walls,buildState.ceilings,visualSettings.current.independentSlabs,itemControls.current.items,currentStage,construction.current.layers,interaction.current.visibleIds,resize.current.projection,draftMap.current,moveSettings.current.wallMoveState];
+      const nextShadowKey=[itemView.lodTriangleSavings(),itemView.motionRevision(),itemView.photoFurnitureCount(),activeMood,activeQuality,useShadows,renderer.xr.isPresenting,openDoors,lastAddedWall,currentShell,buildState.walls,buildState.ceilings,visualSettings.current.independentSlabs,itemControls.current.items,currentStage,construction.current.layers,interaction.current.visibleIds,resize.current.projection,draftMap.current,moveSettings.current.wallMoveState];
       if(useShadows&&now-lastShadowRefresh>=budget.shadowRefreshMs&&(!nextShadowKey.every((v,i)=>v===shadowKey[i])||renderer.xr.isPresenting!==lastPresenting)){
         shadowKey=nextShadowKey;lastShadowRefresh=now;renderer.shadowMap.needsUpdate=true;
       }
@@ -3422,7 +3424,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const reflections=itemView.reflectionCounts();
       renderer.domElement.dataset.roomReflectionMaps=String(reflections.rooms);
       renderer.domElement.dataset.roomReflectiveMaterials=String(reflections.materials);
-      renderer.domElement.dataset.photoInstanceSavings=String(itemView.photoInstanceSavings());
+      renderer.domElement.dataset.photoInstanceSavings=String(itemView.photoInstanceSavings());renderer.domElement.dataset.lodTriangleSavings=String(itemView.lodTriangleSavings());
       finishedCornices.refresh(wallAdditionLayer.children,[surfaceVisibilityKey,lastAddedWall],currentStage==="finished"&&!topEditing()&&!appliedProjection,activeMood);
       renderer.domElement.dataset.corniceDrawSavings=String(finishedCornices.saved());
       renderer.render(scene, camera);
@@ -3531,7 +3533,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       if(draftDimension){scene.remove(draftDimension);draftDimension.material.map?.dispose();draftDimension.material.dispose();}
       clearDimensions();scene.remove(dimensionGroup);
-      windowDaylight.dispose();itemView.dispose();finishedCornices.dispose();
+      windowDaylight.dispose();itemView.dispose();finishedCornices.dispose();compressedAssets.dispose();
       editHandles.dispose();scene.remove(editHandles.group);objectHandles.dispose();objectOutline.dispose();clearObjectDimension();gizmo.dispose();
       scene.traverse((o) => {
         if (o instanceof THREE.Mesh || o instanceof THREE.Line) {

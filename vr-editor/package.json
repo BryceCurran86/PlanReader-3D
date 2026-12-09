@@ -6,12 +6,13 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
-    "prebuild": "node scripts/prepare-architectural-assets.mjs && node scripts/prepare-furniture-assets.mjs",
-    "assets:prepare": "node scripts/prepare-architectural-assets.mjs && node scripts/prepare-furniture-assets.mjs",
+    "prebuild": "node scripts/prepare-architectural-assets.mjs && node scripts/prepare-furniture-assets.mjs && node --experimental-strip-types scripts/prepare-compressed-assets.mjs",
+    "assets:prepare": "node scripts/prepare-architectural-assets.mjs && node scripts/prepare-furniture-assets.mjs && node --experimental-strip-types scripts/prepare-compressed-assets.mjs",
     "build": "tsc -p tsconfig.json && vite build",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
+    "meshoptimizer": "1.0.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "three": "^0.181.0"
@@ -21,6 +22,8 @@
     "@types/react-dom": "^19.2.0",
     "@types/three": "^0.181.0",
     "@vitejs/plugin-react": "^5.1.0",
+    "basis_universal": "1.16.4-1",
+    "sharp": "0.34.5",
     "typescript": "^5.9.0",
     "vite": "^7.1.0"
   }
