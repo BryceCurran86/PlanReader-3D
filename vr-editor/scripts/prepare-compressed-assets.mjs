@@ -1,4 +1,4 @@
-import {readFile,writeFile,mkdir,copyFile,readdir,rename,rm} from "node:fs/promises";
+import {readFile,writeFile,mkdir,copyFile,readdir,rename,rm,chmod} from "node:fs/promises";
 import {join,dirname} from "node:path";
 import {fileURLToPath} from "node:url";
 import {createHash} from "node:crypto";
@@ -8,6 +8,9 @@ import {plankAtlasPixels} from "../src/plankAtlas.ts";
 const base=fileURLToPath(new URL("../",import.meta.url)),pub=join(base,"public"),root=join(pub,"compressed-assets");
 const hash=b=>createHash("sha256").update(b).digest("hex"),version="uastc2-mips-v1";
 const encoder=process.env.BASISU_PATH||join(base,"node_modules/basis_universal/bin",process.platform==="win32"?"basisu.exe":"basisu");
+// npm's pinned Basis package does not retain the Unix executable bit.
+// Repair only the bundled encoder, never chmod an arbitrary user override.
+if(process.platform!=="win32"&&!process.env.BASISU_PATH)await chmod(encoder,0o755);
 await mkdir(root,{recursive:true});await mkdir(join(pub,"basis"),{recursive:true});
 for(const name of ["basis_transcoder.js","basis_transcoder.wasm"])await copyFile(join(base,"node_modules/three/examples/jsm/libs/basis",name),join(pub,"basis",name));
 let old={};try{old=JSON.parse(await readFile(join(root,"manifest.json"),"utf8")).files;}catch{}
