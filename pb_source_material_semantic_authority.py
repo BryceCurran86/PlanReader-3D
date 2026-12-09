@@ -2793,6 +2793,9 @@ class SourceMaterialSemanticProducer:
                                 *text_reasons,
                             )
                             continue
+                        if (str(page_number) in self._source_connected_rcp_plan_page_ids
+                                and viewport.view_type == "reflected_ceiling_plan"):
+                            self._plan_viewports[(str(page_number), viewport.view_id)] = viewport
                         drawing_viewports.append(
                             (page_number, viewport, scoped_words)
                         )

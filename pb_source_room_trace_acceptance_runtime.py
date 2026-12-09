@@ -1691,7 +1691,10 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
         if required_labels and excluded_labels:
             directed = recover_directed_opening_boundary(ring_result, words,
                 required_labels=required_labels, excluded_labels=excluded_labels)
-            if directed:
+            # A finish sheet's topology alone cannot complete its metric review.
+            # When an architectural support view is supplied, independently
+            # register the finished faces even if the target has its own cut.
+            if directed and (architectural_page_id is None or str(architectural_page_id)==str(page_id) or not finish_code):
                 result.update(directed, status="CANDIDATE", reason="directed_native_opening_threshold",
                               quantity_scope="shared_physical_room")
                 return result
