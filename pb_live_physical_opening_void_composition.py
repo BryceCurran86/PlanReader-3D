@@ -724,10 +724,10 @@ def compose_live_physical_opening_voids(
     }
     local_scale_cache = {}
     all_opening_selectors_tuple = tuple(opening_selectors.values())
-    local_frame_cache: dict[str, Any] = {}
-    local_peers_cache: Optional[list[Any]] = None
-    local_page_drawings_cache: dict[tuple[str, str], Any] = {}
-    local_trusted_words_cache: dict[Any, Any] = {}
+    local_frame_cache = {}
+    local_peers_cache = None
+    local_page_drawings_cache = {}
+    local_trusted_words_cache = {}
     for opening_id, opening_selector in opening_selectors.items():
         page_id = opening_pages[opening_id]
         binding_selector = wall_opening_composition.binding_selectors.get(opening_id)
