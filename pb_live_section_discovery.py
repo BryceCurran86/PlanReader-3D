@@ -9,12 +9,17 @@ from __future__ import annotations
 from shapely.geometry import Polygon, box
 
 from pb_migration_contracts import EvidenceResolutionStatus as Status
-from pb_source_material_semantic_authority import SourceMaterialSemanticProducer
+from pb_source_material_semantic_authority import (
+    SourceMaterialDefinitionSelector,
+    SourceMaterialSemanticProducer,
+)
 
 
 def discover_native_section_ownership(*,source,revision_id,snapshot_id,page_id,
                                       viewport_id,physical_room_id,parent_ring,
-                                      material_producer=None):
+                                      material_producer=None,family=None):
+    if family is not None and family not in ("floor", "ceiling"):
+        raise ValueError("unsupported section discovery family")
     # Confirm that the source snapshot really owns the requested parent.
     # A separately ingested semantic sheet may carry another snapshot even
     # when the PDF bytes and revision are identical.
@@ -29,12 +34,20 @@ def discover_native_section_ownership(*,source,revision_id,snapshot_id,page_id,
     # to an actual producer belonging to this original source.
     if material_producer is None:
         material_producer=SourceMaterialSemanticProducer.from_source_visibility_producer(source)
-        material_producer.publish(revision_id)
+        authority=material_producer.publish(revision_id)
     elif (type(material_producer) is not SourceMaterialSemanticProducer
           or material_producer._source is not source):
         raise ValueError("original material producer required")
     else:
-        material_producer.publish(revision_id)
+        authority=material_producer.publish(revision_id)
+    role_gate=None
+    if family is not None:
+        if family=="floor":
+            from pb_cross_view_floor_finish_authority import _definition_is_floor_finish
+            role_gate=_definition_is_floor_finish
+        else:
+            from pb_cross_view_ceiling_finish_authority import _definition_is_ceiling_finish
+            role_gate=_definition_is_ceiling_finish
     rows={}
     for scope in material_producer.published_occurrence_results():
         scoped=[o for o in scope.records
@@ -44,6 +57,20 @@ def discover_native_section_ownership(*,source,revision_id,snapshot_id,page_id,
         for occurrence in scoped:
             if occurrence.revision_id!=revision_id or occurrence.snapshot_id!=snapshot_id:
                 return {"physical_room_id":physical_room_id,"sections":()}
+            if role_gate is not None:
+                if authority is None or not hasattr(authority, "resolve_definition"):
+                    return {"physical_room_id":physical_room_id,"sections":()}
+                res=authority.resolve_definition(SourceMaterialDefinitionSelector(
+                    document_id=occurrence.document_id,revision_id=revision_id,
+                    source_sha256=occurrence.source_sha256,snapshot_id=snapshot_id,
+                    code=occurrence.code))
+                definition=res.record
+                if (res.status is not Status.CORROBORATED or definition is None
+                        or definition.record_id!=occurrence.definition_record_id
+                        or definition.semantic_finish!=occurrence.semantic_finish):
+                    continue
+                if not role_gate(definition):
+                    continue
             glyph=box(*occurrence.bbox_pdf_pts)
             if glyph.area<=0 or not shape.contains(glyph) or shape.boundary.intersects(glyph):
                 continue
