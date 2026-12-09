@@ -1,3 +1,4 @@
+import {createArchitecturalGlass} from "./architecturalGlazing.ts";
 import * as THREE from "three";
 import {openingFinishLayout,coveringFor,fullArchitrave,profileSection} from "./openingFinishGeometry.ts";
 import type {FinishPart} from "./openingFinishGeometry.ts";
@@ -45,12 +46,40 @@ export function openingFrameVisual(wall:WallVisual,o:WallAdditionOpening):THREE.
  frame.instanceMatrix.needsUpdate=true;frame.computeBoundingBox();frame.computeBoundingSphere();
  frame.userData.openingComponent={openingId:o.openingId,part:"frame"};frame.userData.nominalOpeningFrame=true;frame.castShadow=true;frame.receiveShadow=true;return frame;
 }
+/** Exterior sliders are glazed joinery; internal sliders are neutral painted
+ * leaves unless a finish is explicitly selected. Presentation only. */
+export function isGlazedSlider(wall:WallVisual,o:WallAdditionOpening){
+ return isExteriorBoundaryWall(wall)&&["sliding","stacker","wide-stacker"].includes(o.doorMechanism??"");
+}
 export function nominalDoorSlab(wall:WallVisual,o:WallAdditionOpening):THREE.Mesh|null{
  if(o.openingKind!=="door"||!openingFits(wall,o)||o.widthM<.25||o.heightM<.25)return null;
  const l=planLength(wall.start,wall.end),dx=(wall.end[0]-wall.start[0])/l,dz=(wall.end[1]-wall.start[1])/l;
- const mesh=new THREE.Mesh(new RoundedBoxGeometry(o.doorLeafWidthM??(o.widthM-.014),o.heightM-.014,.038,2,.0025),new THREE.MeshStandardMaterial({color:0xb68b60,roughness:.72}));
+ const glazed=isGlazedSlider(wall,o),width=o.doorLeafWidthM??(o.widthM-.014);
+ const border=Math.min(.045,width/8,o.heightM/8);
+ const mesh=new THREE.Mesh(glazed?new THREE.BoxGeometry(width-2*border,o.heightM-2*border,.012):new RoundedBoxGeometry(width,o.heightM-.014,.038,2,.0025),glazed?createArchitecturalGlass(o.glassFinish??"clear"):new THREE.MeshStandardMaterial({color:0xe8e6df,roughness:.68}));
+ mesh.userData.glazedSlider=glazed;
+ mesh.castShadow=!glazed;mesh.receiveShadow=true;
  mesh.position.set(wall.start[0]+dx*(o.offsetM+o.widthM/2),o.sillHeightM+o.heightM/2,wall.start[1]+dz*(o.offsetM+o.widthM/2));
  mesh.rotation.y=-Math.atan2(dz,dx);mesh.userData.nominalDoorSlab=true;return mesh;
+}
+
+/** Joinery sash follows the moving pane. Geometry is in world coordinates
+ * because the draft door animation uses world-space leaf pivots. */
+export function glazedSliderSash(wall:WallVisual,o:WallAdditionOpening,track=0){
+ if(!isGlazedSlider(wall,o))return null;
+ const width=o.doorLeafWidthM??(o.widthM-.014),h=o.heightM,b=Math.min(.045,width/8,h/8);
+ const l=planLength(wall.start,wall.end);if(l<.05||width<=2*b||h<=2*b)return null;
+ const dx=(wall.end[0]-wall.start[0])/l,dz=(wall.end[1]-wall.start[1])/l;
+ const offset=o.offsetM+(o.widthM-width)/2;
+ const parts:THREE.BufferGeometry[]=[];
+ for(const [x,y,sx,sy] of [[b/2,h/2,b,h],[width-b/2,h/2,b,h],[width/2,b/2,width-2*b,b],[width/2,h-b/2,width-2*b,b]]){
+  const g=new THREE.BoxGeometry(sx,sy,.042).rotateY(-Math.atan2(dz,dx));
+  g.translate(wall.start[0]+dx*(offset+x)-dz*track,o.sillHeightM+y,wall.start[1]+dz*(offset+x)+dx*track);
+  parts.push(g);
+ }
+ const geometry=mergeGeometries(parts,false);parts.forEach(g=>g.dispose());if(!geometry)return null;
+ const mesh=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({color:o.frameColor??0x50585a,roughness:.42,metalness:.35}));
+ mesh.name="Glazed slider aluminium sash";mesh.castShadow=true;mesh.receiveShadow=true;mesh.userData.openingComponent={openingId:o.openingId,part:"frame"};return mesh;
 }
 
 /** Recessed glazing perimeter, sash rails and sill, using just two instanced

@@ -1,3 +1,4 @@
+import {glazedSliderSash,isGlazedSlider} from "./openingFinishVisual.ts";
 import {hardwareMaterial} from "./hardwareMaterial.ts";
 import type {CeilingEdge} from "./ceilingFeatures.ts";
 import {grabRayMotion} from "./grabRayMotion.ts";
@@ -179,7 +180,8 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
         for(const p of panels){
           const slab=nominalDoorSlab(wall,{...opening,offsetM:p.offsetM,widthM:p.widthM});if(!slab)continue;
           slab.position.addScaledVector(normal,p.track);slab.updateMatrix();slab.geometry.applyMatrix4(slab.matrix);slab.position.set(0,0,0);slab.quaternion.identity();slab.scale.set(1,1,1);
-          slab.userData.catalogueDoorLeaf=opening.openingId;slab.userData.localDoorMotion={...localDoorMotion(wall,opening,0),translation:p.translation};slab.castShadow=true;slab.receiveShadow=true;
+          slab.userData.catalogueDoorLeaf=opening.openingId;slab.userData.localDoorMotion={...localDoorMotion(wall,opening,0),translation:p.translation};slab.castShadow=!slab.userData.glazedSlider;slab.receiveShadow=true;
+          const sash=glazedSliderSash(wall,{...opening,offsetM:p.offsetM,widthM:p.widthM},p.track);if(sash)slab.add(sash);
           if(Math.hypot(...p.translation)>.001){
             const material=hardwareMaterial(opening.doorHardware);
             for(const side of [-1,1]){
@@ -201,8 +203,12 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
       const slab=nominalDoorSlab(wall,opening);
       if(slab&&door instanceof THREE.Mesh){
         slab.updateMatrix();door.geometry.dispose();door.geometry=slab.geometry.applyMatrix4(slab.matrix);
-        (Array.isArray(slab.material)?slab.material:[slab.material]).forEach(m=>m.dispose());door.userData.nominalDoorSlab=true;
-        if(door.material instanceof THREE.MeshStandardMaterial){door.material.roughness=.52;door.castShadow=true;door.receiveShadow=true;}
+        if(isGlazedSlider(wall,opening)){
+          (Array.isArray(door.material)?door.material:[door.material]).forEach(m=>m.dispose());door.material=slab.material;door.userData.glazedSlider=true;
+          const sash=glazedSliderSash(wall,opening);if(sash)door.add(sash);
+        }else (Array.isArray(slab.material)?slab.material:[slab.material]).forEach(m=>m.dispose());
+        door.userData.nominalDoorSlab=true;
+        if(door.material instanceof THREE.MeshStandardMaterial){if(!door.userData.glazedSlider)door.material.roughness=.52;door.castShadow=!door.userData.glazedSlider;door.receiveShadow=true;}
       }
       for(const detail of openingAccessoryVisual(wall,opening))group.add(detail);
       door.userData.localDoorMotion=localDoorMotion(wall,opening,wallAssembly(wall.assembly).thicknessMm/2000);
@@ -215,7 +221,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
           const position=atOffset(wall,opening.offsetM+(opening.doorHingeEnd==="end"?.10:opening.widthM-.10),opening.sillHeightM+Math.min(1.02,opening.heightM*.6)).addScaledVector(normal,side*.04);
           const plate=new THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>(new RoundedBoxGeometry(.045,.095,.018,2,.005),material);plate.name="Door hardware backplate";plate.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
           plate.position.copy(position);plate.rotation.y=angle;door.add(plate);
-          const lever=new THREE.Mesh(new RoundedBoxGeometry(.105,.024,.035,2,.008),material);lever.name="Radiused door lever";lever.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
+          const sliding=["cavity","sliding","stacker","wide-stacker","barn"].includes(opening.doorMechanism??"");const lever=new THREE.Mesh(new RoundedBoxGeometry(sliding?.032:.105,sliding?.115:.024,sliding?.008:.035,2,.003),material);lever.name=sliding?"Sliding door recessed pull":"Radiused door lever";lever.userData.openingComponent={openingId:opening.openingId,part:"hardware"};
           lever.position.copy(position).addScaledVector(normal,side*.025);lever.rotation.y=angle;door.add(lever);
           const escutcheon=new RoundedBoxGeometry(.027,.026,.008,2,.003).translate(0,-.065,0);
           const combinedPlate=mergeGeometries([plate.geometry,escutcheon],false);escutcheon.dispose();
