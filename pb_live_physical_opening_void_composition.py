@@ -7,7 +7,7 @@ from the exact source-owned opening/host/completeness lineage.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence
@@ -140,6 +140,8 @@ class LiveCanonicalOpeningObject:
     elevation_frame_height_mm: Optional[float] = None
     local_aperture_frame_record_id: Optional[str] = None
     local_aperture_width_m: Optional[float] = None
+    document_joinery_head_height_mm: Optional[float] = None
+    document_joinery_head_height_record_id: Optional[str] = None
     local_aperture_height_m: Optional[float] = None
     local_aperture_area_m2: Optional[float] = None
     local_aperture_scale_record_id: Optional[str] = None
@@ -210,6 +212,16 @@ class LiveCanonicalOpeningObject:
             })
         if self.figured_single_axis_mm is not None:
             result["figured_single_axis_mm"] = self.figured_single_axis_mm
+        if (
+            self.document_joinery_head_height_mm is not None
+            and self.document_joinery_head_height_record_id is not None
+        ):
+            result["document_joinery_head_height_mm"] = (
+                self.document_joinery_head_height_mm
+            )
+            result["document_joinery_head_height_record_id"] = (
+                self.document_joinery_head_height_record_id
+            )
         if self.external_wall_role_record_id is not None:
             result["external_wall_role_record_id"] = self.external_wall_role_record_id
         if self.elevation_frame_width_mm is not None and self.elevation_frame_height_mm is not None:
@@ -1361,7 +1373,7 @@ def compose_live_physical_opening_voids(
             *(reason for trace in traces for reason in trace.void_reason_codes),
         )
 
-    return LivePhysicalOpeningVoidComposition(
+    composition = LivePhysicalOpeningVoidComposition(
         revision_id=wall_opening_composition.revision_id,
         status=status,
         reason_codes=_reason_tuple(reasons),
@@ -1370,6 +1382,181 @@ def compose_live_physical_opening_voids(
         physical_opening_void_authorities=MappingProxyType(dict(void_authorities)),
         void_selectors=MappingProxyType(dict(void_selectors)),
     )
+    return _apply_source_swing_and_document_joinery_door_heights(
+        composition,
+        source_visibility_producer=source_visibility_producer,
+        scale_producer=scale_producer,
+    )
+
+
+def _apply_source_swing_and_document_joinery_door_heights(
+    composition: LivePhysicalOpeningVoidComposition,
+    *,
+    source_visibility_producer: SourceVisibilityProducer,
+    scale_producer: PhysicalScaleProducer,
+) -> LivePhysicalOpeningVoidComposition:
+    """Apply source-drawn door swing hosts/kinds and document joinery head heights.
+
+    1. Unique cubic quarter-swing / radial leaf witnesses bind unhosted hinged
+       doors (never overwriting an existing host) and classify hosted hinged
+       doors with ``opening_kind = "door"`` and a ``source_drawn_door_leaf_*``
+       evidence receipt.
+    2. When ``DocumentJoineryHeadHeightProducer`` corroborates a single
+       document-wide AFL joinery head height (e.g. ``JOINERY HEIGHTS TO BE
+       2100 AFL U.N.O.``), any hosted personnel hinged door that carries both
+       a ``source_drawn_door_leaf_*`` floor-level swing witness and a
+       corroborated printed single-axis width (with no conflicting schedule or
+       height exception) receives an authenticated door area.
+    """
+    if not composition.canonical_openings:
+        return composition
+    first = composition.canonical_openings[0]
+    scope = PhysicalScaleSelector(
+        first.document_id,
+        first.revision_id,
+        first.source_sha256,
+        first.snapshot_id,
+        first.page_id,
+        first.viewport_id,
+    )
+    inputs = scale_producer._revision_inputs(scope)
+    if inputs is not None:
+        _published, pdf_bytes = inputs
+        if pdf_bytes:
+            import fitz
+            from pb_source_quarter_swing_opening_kind_shadow import (
+                apply_source_quarter_swing_opening_kinds,
+            )
+
+            page_ids = sorted(
+                {str(o.page_id) for o in composition.canonical_openings if str(o.page_id).isdigit()},
+                key=int,
+            )
+            drawings_by_page_id: dict[str, list[dict[str, object]]] = {}
+            try:
+                with fitz.open(stream=pdf_bytes, filetype="pdf") as pdf_doc:
+                    for page_id in page_ids:
+                        idx = int(page_id) - 1
+                        if 0 <= idx < len(pdf_doc):
+                            drawings_by_page_id[page_id] = pdf_doc[idx].get_drawings()
+            except Exception:
+                drawings_by_page_id = {}
+            if drawings_by_page_id:
+                composition = apply_source_quarter_swing_opening_kinds(
+                    composition,
+                    drawings_by_page_id=drawings_by_page_id,
+                )
+
+    from pb_document_joinery_head_height_authority import (
+        DocumentJoineryHeadHeightProducer,
+    )
+    from pb_live_opening_external_door_height_estimate_publication import (
+        _HEIGHT_EXCEPTION_NOTE_RE,
+        _blocked_non_personnel_door,
+    )
+
+    joinery_res = DocumentJoineryHeadHeightProducer.from_source_visibility_producer(
+        source_visibility_producer
+    ).publish_revision(composition.revision_id)
+    if (
+        joinery_res.status is not EvidenceResolutionStatus.CORROBORATED
+        or joinery_res.evidence is None
+        or joinery_res.evidence.datum != "AFL"
+        or not math.isfinite(float(joinery_res.evidence.head_height_mm))
+        or float(joinery_res.evidence.head_height_mm) <= 0.0
+    ):
+        return composition
+
+    head_mm = float(joinery_res.evidence.head_height_mm)
+    head_record_id = str(joinery_res.evidence.evidence_id).strip()
+    if not head_record_id:
+        return composition
+
+    updated_openings: list[LiveCanonicalOpeningObject] = []
+    changed = False
+    for opening in composition.canonical_openings:
+        width_mm = opening.figured_single_axis_mm
+        label_record_id = str(opening.figured_area_record_id or "").strip()
+        has_swing_leaf = any(
+            str(eid).startswith("source_drawn_door_leaf_")
+            for eid in opening.evidence_ids
+        )
+        exception_blob = " ".join(
+            str(value or "").strip()
+            for value in (
+                opening.schedule_row_description,
+                opening.type_mark,
+                opening.profile_kind,
+            )
+            if value
+        )
+        if (
+            opening.area_m2 is None
+            and not opening.area_basis
+            and opening.height_m is None
+            and not opening.height_record_id
+            and opening.elevation_frame_height_mm is None
+            and opening.schedule_declared_height_mm is None
+            and str(opening.opening_kind or "").strip().lower() == "door"
+            and has_swing_leaf
+            and str(opening.host_wall_id or "").strip()
+            and (
+                str(opening.host_binding_record_id or "").strip()
+                or str(opening.host_frame_record_id or "").strip()
+            )
+            and type(width_mm) in (int, float)
+            and math.isfinite(float(width_mm))
+            and float(width_mm) > 0.0
+            and label_record_id
+            and label_record_id in opening.evidence_ids
+            and not _blocked_non_personnel_door(opening)
+            and not _HEIGHT_EXCEPTION_NOTE_RE.search(exception_blob)
+            and (
+                opening.schedule_declared_width_mm is None
+                or (
+                    type(opening.schedule_declared_width_mm) in (int, float)
+                    and math.isclose(
+                        float(opening.schedule_declared_width_mm),
+                        float(width_mm),
+                        rel_tol=0.0,
+                        abs_tol=1e-6,
+                    )
+                )
+            )
+            and (
+                opening.width_m is None
+                or (
+                    type(opening.width_m) in (int, float)
+                    and math.isclose(
+                        float(opening.width_m) * 1000.0,
+                        float(width_mm),
+                        rel_tol=0.0,
+                        abs_tol=1e-6,
+                    )
+                )
+            )
+        ):
+            area_m2 = round(float(width_mm) * head_mm / 1_000_000.0, 6)
+            if math.isfinite(area_m2) and area_m2 > 0.0:
+                updated_openings.append(
+                    replace(
+                        opening,
+                        area_m2=area_m2,
+                        area_basis="authenticated_document_joinery_door_height",
+                        document_joinery_head_height_mm=head_mm,
+                        document_joinery_head_height_record_id=head_record_id,
+                        evidence_ids=_canonical_provenance_ids(
+                            (*opening.evidence_ids, head_record_id)
+                        ),
+                    )
+                )
+                changed = True
+                continue
+        updated_openings.append(opening)
+
+    if not changed:
+        return composition
+    return replace(composition, canonical_openings=tuple(updated_openings))
 
 
 __all__ = [

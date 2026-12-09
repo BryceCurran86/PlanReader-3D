@@ -18,8 +18,16 @@ from types import MappingProxyType
 from typing import Mapping, Optional
 
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
+from pb_raster_text_corroboration_authority import (
+    RasterTextCorroborationProducer,
+    RasterTextCorroborationSelector,
+)
 from pb_source_observation_authority import ObservationSelector
 from pb_source_visibility_authority import SourceVisibilityProducer
+from pb_pdf_text_integrity_authority import (
+    TEXT_CLIP_STATE_UNRESOLVED,
+    TEXT_GLYPH_MAPPING_UNVERIFIED,
+)
 
 
 JOINERY_HEAD_HEIGHT_SCHEMA_VERSION = "1.0.0"
@@ -164,6 +172,14 @@ class DocumentJoineryHeadHeightProducer:
             tuple[str, object, object],
             list[tuple[int, str, str]],
         ] = {}
+        candidate_grouped: dict[
+            tuple[str, object, object],
+            list[tuple[int, str, str, bool]],
+        ] = {}
+        _raster_recoverable_reasons = {
+            TEXT_GLYPH_MAPPING_UNVERIFIED,
+            TEXT_CLIP_STATE_UNRESOLVED,
+        }
         for observation_id in published.text_observation_ids:
             resolved = integrity.resolve_text(
                 ObservationSelector(
@@ -174,13 +190,9 @@ class DocumentJoineryHeadHeightProducer:
                     observation_id=observation_id,
                 )
             )
-            if (
-                resolved.status is not EvidenceResolutionStatus.CORROBORATED
-                or resolved.trusted_text is None
-                or resolved.receipt is None
-            ):
-                continue
             receipt = resolved.receipt
+            if receipt is None:
+                continue
             page_id = str(receipt.page_id)
             if receipt.block_no is None or receipt.line_no is None:
                 group_key = (page_id, "observation", observation_id)
@@ -188,12 +200,30 @@ class DocumentJoineryHeadHeightProducer:
             else:
                 group_key = (page_id, int(receipt.block_no), int(receipt.line_no))
                 order = int(receipt.word_no or 0)
-            grouped.setdefault(group_key, []).append(
-                (order, observation_id, resolved.trusted_text)
-            )
+            if (
+                resolved.status is EvidenceResolutionStatus.CORROBORATED
+                and resolved.trusted_text is not None
+            ):
+                grouped.setdefault(group_key, []).append(
+                    (order, observation_id, resolved.trusted_text)
+                )
+                candidate_grouped.setdefault(group_key, []).append(
+                    (order, observation_id, resolved.trusted_text, True)
+                )
+            elif (
+                resolved.status is EvidenceResolutionStatus.ABSTAINED
+                and receipt.raw_text is not None
+                and resolved.reason_codes
+                and set(resolved.reason_codes) <= _raster_recoverable_reasons
+            ):
+                candidate_grouped.setdefault(group_key, []).append(
+                    (order, observation_id, str(receipt.raw_text), False)
+                )
 
         matches: list[tuple[float, str, tuple[str, ...], str]] = []
-        for (page_id, _block, _line), rows in grouped.items():
+        matched_keys: set[tuple[str, object, object]] = set()
+        for group_key, rows in grouped.items():
+            page_id = group_key[0]
             rows.sort(key=lambda item: (item[0], item[1]))
             text_value = " ".join(row[2] for row in rows)
             heights = _joinery_head_height_values(text_value)
@@ -209,10 +239,65 @@ class DocumentJoineryHeadHeightProducer:
             if len(distinct_heights) != 1:
                 continue
             height_mm = heights[0]
+            matched_keys.add(group_key)
             matches.append(
                 (
                     height_mm,
                     page_id,
+                    tuple(row[1] for row in rows),
+                    text_value,
+                )
+            )
+
+        # Targeted fail-closed raster corroboration for candidate lines whose raw
+        # native text matches a joinery head-height note. Every unverified word on
+        # the line must independently pass RasterTextCorroborationProducer.
+        raster_producer: Optional[RasterTextCorroborationProducer] = None
+        for group_key, rows in candidate_grouped.items():
+            if group_key in matched_keys or all(row[3] for row in rows):
+                continue
+            rows.sort(key=lambda item: (item[0], item[1]))
+            text_value = " ".join(row[2] for row in rows)
+            heights = _joinery_head_height_values(text_value)
+            if not heights:
+                continue
+            if raster_producer is None:
+                raster_producer = (
+                    RasterTextCorroborationProducer.from_source_visibility_producer(
+                        self._source
+                    )
+                )
+            all_corroborated = True
+            for _order, obs_id, _raw, already_trusted in rows:
+                if already_trusted:
+                    continue
+                raster_res = raster_producer.publish(
+                    RasterTextCorroborationSelector(
+                        document_id=published.revision.document_id,
+                        revision_id=published.revision.revision_id,
+                        source_sha256=published.revision.source_sha256,
+                        snapshot_id=published.snapshot.snapshot_id,
+                        observation_id=obs_id,
+                    )
+                )
+                if raster_res.status is not EvidenceResolutionStatus.CORROBORATED:
+                    all_corroborated = False
+                    break
+            if not all_corroborated:
+                continue
+            distinct_heights = {round(value, 6) for value in heights}
+            if len(distinct_heights) > 1:
+                return self._store(
+                    key,
+                    _blocked(
+                        EvidenceResolutionStatus.CONFLICT,
+                        JOINERY_HEAD_HEIGHT_CONFLICT,
+                    ),
+                )
+            matches.append(
+                (
+                    heights[0],
+                    group_key[0],
                     tuple(row[1] for row in rows),
                     text_value,
                 )
