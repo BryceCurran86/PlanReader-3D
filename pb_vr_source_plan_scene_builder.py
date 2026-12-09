@@ -674,6 +674,20 @@ def consolidate_wall_segments(
     different structural roles (``exterior``, ``party_wall``, ``internal``).
     """
     cos_tol = math.cos(math.radians(angle_tol_deg))
+
+    def compatible_band(a, d, thickness, t0, t1, path_ids):
+        separation = abs(a["d"]-d)
+        if separation > max(lateral_tol_m, 0.6*max(a["thickness_m"],thickness)):
+            return False
+        # Never collapse distinct, side-by-side source-owned internal bands.
+        # Preserve established consolidation for overlapping bodies, mitered
+        # end fragments, exterior-ring offsets and provisional raster rows.
+        if (a["role"] == "internal" and a["path_ids"] and path_ids
+                and a["path_ids"].isdisjoint(path_ids)
+                and min(a["t1"],t1)-max(a["t0"],t0) > .15
+                and separation > (a["thickness_m"]+thickness)/2 + .002):
+            return False
+        return True
     # Represent each segment as canonical direction (ux, uy) with ux > 0 or (ux == 0 and uy > 0).
     groups: list[dict[str, Any]] = []
 
@@ -712,7 +726,7 @@ def consolidate_wall_segments(
             dot = abs(g["ux"] * ux + g["uy"] * uy)
             if dot < cos_tol:
                 continue
-            if abs(g["d"] - d) > max(lateral_tol_m, 0.6 * max(g["thickness_m"], seg.thickness_m)):
+            if not compatible_band(g,d,seg.thickness_m,t0,t1,set(seg.native_path_ids)):
                 continue
             # Check axial overlap or tight touch (never bridge doorways).
             if t0 <= g["t1"] + gap_tol_m and t1 >= g["t0"] - gap_tol_m:
@@ -764,7 +778,7 @@ def consolidate_wall_segments(
                 if (
                     a["role"] == b["role"]
                     and abs(a["ux"] * b["ux"] + a["uy"] * b["uy"]) >= cos_tol
-                    and abs(a["d"] - b["d"]) <= max(lateral_tol_m, 0.6 * max(a["thickness_m"], b["thickness_m"]))
+                    and compatible_band(a,b["d"],b["thickness_m"],b["t0"],b["t1"],b["path_ids"])
                     and b["t0"] <= a["t1"] + gap_tol_m
                     and b["t1"] >= a["t0"] - gap_tol_m
                 ):
@@ -2641,7 +2655,9 @@ def _internal_walls_from_recorded_wall_fills(
     from shapely.geometry import LineString as _LineString
     from shapely.ops import unary_union as _unary_union
 
-    from pb_layered_wall_doorway_room_ring_shadow import is_explicit_wall_layer_name
+    from pb_layered_wall_doorway_room_ring_shadow import (
+        is_explicit_wall_layer_name, _orthogonal_wall_fill_strips,
+    )
 
     covered = _unary_union([
         _LineString([w.start_m, w.end_m]).buffer(0.5 * w.thickness_m, cap_style=2)
@@ -2650,7 +2666,26 @@ def _internal_walls_from_recorded_wall_fills(
     ]) if existing else ShapelyPolygon()
     fx0, fy0, fx1, fy1 = footprint_bbox_pt
     out: list[SourceWallSegment] = []
+    # A polygon bounding box is not a wall body. Use the already established
+    # canonical orthogonal-fill decomposition for notches/pockets. Do not fill
+    # their missing quadrants or holes. Unresolved curved/mitered shapes stay
+    # in the canonical candidate model, rather than inventing a rectangle.
+    pieces = []
     for key, poly in sorted(fills.items(), key=lambda kv: (int(kv[0][0]), tuple(kv[1].bounds))):
+        if not poly.is_valid or poly.is_empty:
+            continue
+        bbox_area = (poly.bounds[2]-poly.bounds[0])*(poly.bounds[3]-poly.bounds[1])
+        if bbox_area <= 0:
+            continue
+        if not poly.interiors and poly.area >= .85*bbox_area:
+            pieces.append((key,poly,0))
+        elif not poly.interiors and len(poly.exterior.coords) <= 128:
+            for i,bar in enumerate(_orthogonal_wall_fill_strips(int(key[0]),poly)):
+                # The producer has a noise buffer. Require the actual cell to
+                # be inside the unbuffered source polygon for VR wall bodies.
+                if bar.polygon.difference(poly).area <= 1e-6*bar.polygon.area:
+                    pieces.append((key,bar.polygon,i+1))
+    for key, poly, part in pieces:
         path_idx = int(key[0])
         if path_idx in excluded_path_ids or not 0 <= path_idx < len(drawings):
             continue
@@ -2678,7 +2713,7 @@ def _internal_walls_from_recorded_wall_fills(
             continue
         out.append(
             SourceWallSegment(
-                wall_id=f"raw-int-fill-{path_idx:05d}",
+                wall_id=f"raw-int-fill-{path_idx:05d}" + (f"-part-{part}" if part else ""),
                 role="internal",
                 start_m=p0,
                 end_m=p1,
@@ -3914,11 +3949,13 @@ def _extract_source_plan_geometry_with_doc(
 
     # Bridge collinear wall stubs across traced doorway/window gaps so openings have continuous hosts.
     bridged_walls = bridge_opening_wall_gaps(consolidated_walls, openings)
-    from pb_vr_native_partition_returns import recover_native_partition_returns
+    from pb_vr_native_partition_returns import recover_native_partition_returns, recover_native_wall_end_contacts
     bridged_walls = recover_native_partition_returns(
         bridged_walls, drawings, _to_m, m_per_pt, openings,
         bounds_pt=(min_x-pad_pt,min_y-pad_pt,max_x+pad_pt,max_y+pad_pt),
+        canonical_path_ids={pid for row in traced_walls for pid in row.get("native_path_indices", ())},
     )
+    bridged_walls = recover_native_wall_end_contacts(bridged_walls, drawings, traced_walls, _to_m, openings)
 
     # Apply source-documented wall height when corroborated across elevation/section sheets.
     if vertical.wall_height_m is not None and vertical.wall_height_authority != "unknown_height":

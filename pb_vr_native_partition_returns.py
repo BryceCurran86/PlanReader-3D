@@ -11,7 +11,7 @@ from shapely.geometry import LineString, Polygon, box
 from shapely.ops import unary_union
 
 
-def recover_native_partition_returns(walls, drawings, to_m, m_per_pt, openings, *, bounds_pt):
+def recover_native_partition_returns(walls, drawings, to_m, m_per_pt, openings, *, bounds_pt, canonical_path_ids):
     from pb_layered_wall_doorway_room_ring_shadow import is_explicit_wall_layer_name
     if not math.isfinite(m_per_pt) or m_per_pt <= 0 or len(walls) > 1000:
         return tuple(walls)
@@ -21,7 +21,10 @@ def recover_native_partition_returns(walls, drawings, to_m, m_per_pt, openings, 
     solids = [(w, LineString([w.start_m, w.end_m]).buffer(w.thickness_m / 2, cap_style=2)) for w in walls if w.length_m > .02]
     union = unary_union([p for _, p in solids])
     out = []
-    for pid, drawing in enumerate(drawings):
+    for pid in sorted(canonical_path_ids):
+        if type(pid) is not int or not 0 <= pid < len(drawings):
+            continue
+        drawing = drawings[pid]
         layer = str(drawing.get("layer") or "")
         if not is_explicit_wall_layer_name(layer) or "internal" not in layer.lower():
             continue
@@ -103,3 +106,112 @@ def recover_native_partition_returns(walls, drawings, to_m, m_per_pt, openings, 
         if len(out)>=32:
             break
     return tuple(walls)+tuple(out)
+
+def recover_native_wall_end_contacts(walls, drawings, traced_walls, to_m, openings):
+    """Extend a native wall end only over independently recorded solid wall ink.
+
+    Same-page canonical geometry is the admission authority. Native path
+    polygons must be opaque black explicit wall-layer fills; topology-only
+    closure strokes and inferred bands cannot supply missing physical ink.
+    No new wall, opening, or measurement authority is manufactured.
+    """
+    from shapely.geometry import Point
+    from shapely.strtree import STRtree
+    from pb_layered_wall_doorway_room_ring_shadow import (
+        is_explicit_wall_layer_name, _polygon_of_closed_line_path, _rect_of_item,
+        _is_black,
+    )
+    walls = tuple(walls)
+    if not walls or len(walls) > 1000:
+        return walls
+    native_ids = {pid for row in traced_walls for pid in row.get("native_path_indices", ())
+                  if type(pid) is int and 0 <= pid < len(drawings)}
+    evidence = []
+    for pid in sorted(native_ids):
+        row = drawings[pid]
+        if not is_explicit_wall_layer_name(str(row.get("layer") or "")) or not _is_black(row.get("fill")):
+            continue
+        try:
+            opacity = float(row.get("fill_opacity", 1))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(opacity) or opacity < .995:
+            continue
+        items = row.get("items", ())
+        polys = [box(*r) for it in items if (r := _rect_of_item(it)) is not None]
+        if not polys:
+            poly = _polygon_of_closed_line_path(items)
+            if poly is not None:
+                polys = [poly]
+        for poly in polys:
+            if poly.is_empty or not poly.is_valid or poly.interiors:
+                continue
+            metric = Polygon([to_m(*p) for p in poly.exterior.coords])
+            if metric.is_valid and metric.area > 1e-7:
+                evidence.append((pid, metric))
+    if not evidence:
+        return walls
+    shapes = [p for _, p in evidence]
+    tree = STRtree(shapes)
+    bodies = [LineString([w.start_m, w.end_m]).buffer(w.thickness_m/2, cap_style=2)
+              for w in walls]
+    apertures = []
+    for op in openings:
+        if not math.isfinite(op.width_m) or op.width_m <= 0:
+            continue
+        x,y = op.center_m
+        half = op.width_m/2
+        apertures.append(box(x-half,y-.15,x+half,y+.15) if op.horizontal
+                         else box(x-.15,y-half,x+.15,y+half))
+    out = []
+    for i,w in enumerate(walls):
+        if w.role != "internal" or not set(w.native_path_ids)&native_ids or w.length_m < .20:
+            out.append(w)
+            continue
+        ends = [w.start_m,w.end_m]
+        for k in (0,1):
+            p,q = ends[k],ends[1-k]
+            length = math.dist(p,q)
+            if length < .20:
+                continue
+            u = ((p[0]-q[0])/length,(p[1]-q[1])/length)
+            if min(abs(u[0]),abs(u[1])) > .01:
+                continue
+            probe = LineString([p,(p[0]+.12*u[0],p[1]+.12*u[1])])
+            hits = []
+            for j,host in enumerate(walls):
+                if i==j or host.length_m < .20 or host.role not in ("internal","exterior","party_wall"):
+                    continue
+                if bodies[j].distance(Point(p)) <= .001:
+                    continue
+                v = ((host.end_m[0]-host.start_m[0])/host.length_m,
+                     (host.end_m[1]-host.start_m[1])/host.length_m)
+                if abs(u[0]*v[0]+u[1]*v[1]) > .02:
+                    continue
+                crossing = probe.intersection(bodies[j])
+                if crossing.geom_type != "LineString" or crossing.length < .002:
+                    continue
+                d = min(probe.project(Point(pt)) for pt in crossing.coords)
+                if .003 <= d <= .115:
+                    hits.append((d,j))
+            if len(hits) != 1:
+                continue
+            distance,j = hits[0]
+            new = (round(p[0]+(distance+.002)*u[0],4),round(p[1]+(distance+.002)*u[1],4))
+            addition = LineString([p,new]).buffer(w.thickness_m/2,cap_style=2)
+            if addition.area < 1e-7 or any(addition.intersection(a).area > .00005 for a in apertures):
+                continue
+            near = [int(idx) for idx in tree.query(addition,predicate="intersects")]
+            if not near:
+                continue
+            supported = unary_union([shapes[n] for n in near])
+            # Require actual ink across the added wall width, not a nearby
+            # thin dimension stroke or simply the presence of a host.
+            if addition.difference(supported.buffer(.0005)).area > .005*addition.area:
+                continue
+            if not any(evidence[n][0] in w.native_path_ids and shapes[n].distance(Point(p)) <= .002
+                       for n in near):
+                continue
+            ends[k]=new
+        out.append(replace(w,start_m=ends[0],end_m=ends[1]) if tuple(ends)!=(w.start_m,w.end_m) else w)
+    return tuple(out)
