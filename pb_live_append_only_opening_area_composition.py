@@ -368,9 +368,29 @@ def _append_reproved_areas(baseline, openings, quantities, *, physical_opening_a
                 physical_claims.add(oid)
     for qid, previous in old.items():
         current = fresh.get(qid)
-        if current is None or _measurement_core(previous) != _measurement_core(current):
-            raise SourceClosedRunConflictError("previously published opening measurement changed or disappeared")
         oid = previous.input_entity_ids[0]
+        if current is None:
+            # A document-scoped joinery head-height door area uses a cross-page
+            # revision note that is absent from a single-page opening replay.
+            # Retain it only when the exact physical opening, door kind, and
+            # printed single-axis width still match identically in the fresh pass.
+            if (
+                previous.metadata.get("area_basis")
+                == "authenticated_document_joinery_door_height"
+                and oid in fresh_objects
+                and _physical_core(old_objects[oid]) == _physical_core(fresh_objects[oid])
+                and old_objects[oid].source_observation_ids
+                == fresh_objects[oid].source_observation_ids
+                and old_objects[oid].source_lineage_root_ids
+                == fresh_objects[oid].source_lineage_root_ids
+                and fresh_objects[oid].opening_kind == "door"
+                and fresh_objects[oid].figured_single_axis_mm
+                == old_objects[oid].figured_single_axis_mm
+            ):
+                continue
+            raise SourceClosedRunConflictError("previously published opening measurement changed or disappeared")
+        if _measurement_core(previous) != _measurement_core(current):
+            raise SourceClosedRunConflictError("previously published opening measurement changed or disappeared")
         before, after = old_objects[oid], fresh_objects[oid]
         if (_physical_core(before) != _physical_core(after)
                 or before.source_observation_ids != after.source_observation_ids
@@ -572,6 +592,12 @@ def _preserve_page_local_area_receipts(broad, local):
     local_objects = _indexed(local.canonical_openings, "canonical_opening_id", LiveCanonicalOpeningObject)
     broad_quantities = _indexed(broad.opening_quantity_evidence, "quantity_id", QuantityEvidence)
     local_quantities = _indexed(local.opening_quantity_evidence, "quantity_id", QuantityEvidence)
+    if broad_quantities.keys() - local_quantities.keys():
+        # Broad already carries authenticated cross-page opening receipts (e.g.
+        # document-scoped joinery head-height door areas) that do not exist on a
+        # single-page decode. Replacing only a subset with page-local snapshots
+        # would mix two snapshot IDs inside one signed run.
+        return broad
     retained_objects = {}
     retained_quantities = {}
     for qid in broad_quantities.keys() & local_quantities.keys():
@@ -621,6 +647,12 @@ def _page_local_receipt_reproof_skip_reason(baseline) -> str | None:
         return "coupled_baseline_receipts_retained_directly"
     if not getattr(baseline, "opening_quantity_evidence", ()):
         return "empty_baseline_opening_quantity_evidence"
+    if any(
+        getattr(q, "metadata", {}).get("area_basis")
+        == "authenticated_document_joinery_door_height"
+        for q in baseline.opening_quantity_evidence
+    ):
+        return "cross_page_document_joinery_receipts_retained_directly"
     return None
 
 
