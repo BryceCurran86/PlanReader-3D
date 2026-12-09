@@ -1173,7 +1173,7 @@ class OpeningLabelDimensionProducer:
         if (
             not ok
             and raster_res.status is EvidenceResolutionStatus.ABSTAINED
-            and "raster_text_view_disagreement" in tuple(raster_res.reason_codes or ())
+            and "raster_text_view_disagreement" in tuple(getattr(raster_res, "reason_codes", None) or ())
             and line_bbox is not None
         ):
             ok = self._corroborate_word_in_line_context(
