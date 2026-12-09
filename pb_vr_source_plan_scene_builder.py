@@ -198,6 +198,7 @@ class SourceOpeningCandidate:
     physical_opening_authenticated: bool = False
     native_path_ids: tuple[int, ...] = ()
     door_mechanism: str | None = None  # "hinged", "sliding", or None
+    host_wall_path_ids: tuple[int, ...] = ()  # canonical threshold wall witnesses, not opening-symbol paths
 
 
 @dataclass(frozen=True)
@@ -3796,6 +3797,7 @@ def _extract_source_plan_geometry_with_doc(
         topology_only: bool = True,
         door_mechanism: str | None = None,
         native_path_ids: Sequence[int] = (),
+        host_wall_path_ids: Sequence[int] = (),
     ) -> None:
         nonlocal op_counter
         x0, y0, x1, y1 = (float(v) for v in bbox_pts[:4])
@@ -3817,6 +3819,7 @@ def _extract_source_plan_geometry_with_doc(
                 physical_opening_authenticated=False,
                 native_path_ids=tuple(int(p) for p in native_path_ids),
                 door_mechanism=door_mechanism,
+                host_wall_path_ids=tuple(sorted(set(int(p) for p in host_wall_path_ids))),
             )
         )
 
@@ -3873,6 +3876,7 @@ def _extract_source_plan_geometry_with_doc(
                 family="internal_swing",
                 door_mechanism="swing",
                 native_path_ids=closure["native_path_indices"],
+                host_wall_path_ids=closure.get("wall_path_indices", ()),
             )
         elif closure["kind"] == "cavity_slider_cs_closure":
             closure_internal_count += 1
@@ -3883,6 +3887,7 @@ def _extract_source_plan_geometry_with_doc(
                 topology_only=True,
                 door_mechanism="cavity",
                 native_path_ids=closure["native_path_indices"],
+                host_wall_path_ids=closure.get("wall_path_indices", ()),
             )
         elif closure["kind"] == KIND_SLIDING_LEAF:
             _add_bbox_opening(
@@ -3892,6 +3897,7 @@ def _extract_source_plan_geometry_with_doc(
                 topology_only=True,
                 door_mechanism="sliding",
                 native_path_ids=closure["native_path_indices"],
+                host_wall_path_ids=closure.get("wall_path_indices", ()),
             )
 
     # Emit internal doorways recovered via strict door-mark-to-gap corroboration (deduplicated).
@@ -4201,6 +4207,7 @@ def _project_openings_onto_walls(
     wall_height_m: float,
     max_perp_dist_m: float = 0.45,
     unhosted_out: list[dict[str, Any]] | None = None,
+    host_diagnostics_out: list[dict[str, Any]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Attach traced openings cleanly onto their nearest host wall without overlap."""
     hosted: dict[str, list[dict[str, Any]]] = {w.wall_id: [] for w in walls}
@@ -4209,6 +4216,8 @@ def _project_openings_onto_walls(
         best_dist = max_perp_dist_m
         best_offset = 0.0
         saw_short_aligned = False
+        lineage_hosts = []
+        witnesses = set(op.host_wall_path_ids)
         for w in walls:
             length = w.length_m
             dx = w.end_m[0] - w.start_m[0]
@@ -4224,16 +4233,34 @@ def _project_openings_onto_walls(
             ry = op.center_m[1] - w.start_m[1]
             along = rx * ux + ry * uy
             perp = abs(-uy * rx + ux * ry)
-            if perp > best_dist:
+            if perp > max_perp_dist_m:
                 continue
             if along < 0.05 or along > length - 0.05:
                 continue
             if length < max(0.50, op.width_m - 0.25):
                 saw_short_aligned = True
                 continue
-            best_dist = perp
-            best_wall = w
-            best_offset = along - 0.5 * op.width_m
+            offset = along - .5 * op.width_m
+            # Source wall witnesses can disambiguate two nearby parallel walls,
+            # but only if the whole original aperture fits inside that host and
+            # its centre lies within the physical wall band. No forced shifts.
+            if (witnesses and witnesses.intersection(w.native_path_ids)
+                    and perp <= w.thickness_m/2 + .015
+                    and offset >= .05-1e-6 and offset+op.width_m <= length-.05+1e-6):
+                lineage_hosts.append((w,offset))
+            if perp <= best_dist:
+                best_dist = perp
+                best_wall = w
+                best_offset = offset
+        # Multiple source-owned candidates are not resolved by an arbitrary
+        # nearest-path tie; preserve the old provisional preview placement and
+        # explicitly distinguish it from a unique source-backed host.
+        lineage_status = "provisional_geometry_only"
+        if len(lineage_hosts)==1:
+            best_wall,best_offset=lineage_hosts[0]
+            lineage_status="unique_canonical_wall_witness"
+        elif witnesses:
+            lineage_status="ambiguous_canonical_wall_witness" if lineage_hosts else "canonical_wall_witness_unresolved"
         if best_wall is None:
             if unhosted_out is not None:
                 unhosted_out.append(
@@ -4351,6 +4378,12 @@ def _project_openings_onto_walls(
                 elif width_m >= 1.5:
                     row["doorMechanism"] = "stacker"
         existing.append(row)
+        if host_diagnostics_out is not None:
+            changed = abs(width_m-op.width_m) > .001 or abs(offset_m-best_offset) > .001
+            host_diagnostics_out.append({"openingId":op.opening_id,"wallId":best_wall.wall_id,
+                "status":lineage_status,"sourceWallPathIds":list(op.host_wall_path_ids),
+                "previewApertureAdjusted":changed,"sourceWidthM":op.width_m,
+                "previewWidthM":round(width_m,4),"measurementAuthorized":False})
 
     wall_len_by_id = {w.wall_id: w.length_m for w in walls}
     for wid, openings_list in hosted.items():
@@ -4436,11 +4469,13 @@ def build_editable_vr_design_copy(
     )
 
     unhosted_openings: list[dict[str, Any]] = []
+    host_diagnostics: list[dict[str, Any]] = []
     hosted_openings = _project_openings_onto_walls(
         extracted.walls,
         extracted.openings,
         wall_height_m=wall_h,
         unhosted_out=unhosted_openings,
+        host_diagnostics_out=host_diagnostics,
     )
     # Apply documented door head height when present and valid inside wall height.
     if ve.door_head_height_m is not None and 1.8 <= ve.door_head_height_m <= wall_h - 0.05:
@@ -4551,6 +4586,7 @@ def build_editable_vr_design_copy(
                 "unhostedCount": len(unhosted_openings),
                 "unhostedByReason": unhosted_by_reason,
                 "unhosted": unhosted_openings,
+                "hostDiagnostics": host_diagnostics,
             },
         },
         "source": scope,
