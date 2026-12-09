@@ -1,8 +1,8 @@
 import * as THREE from "three";
 import {attachFloorContactLight,type FloorLightmap} from "./floorContactLightmap.ts";
-import type {CeilingDraft} from "./buildPlacement.ts";
+import type {CeilingDraft,WallVisual} from "./buildPlacement.ts";
 import {regionTriangles} from "./floorFinishRegions.ts";
-import {roomFloorVertices} from "./roomFloorRegions.ts";
+import {roomFloorVertices,clipImportedFinishAtWalls} from "./roomFloorRegions.ts";
 import {physicalUV,type MaterialDetailLibrary} from "./materialDetail.ts";
 export const ROOM_FINISH_HINTS=["vinyl","timber","tile","concrete","carpet"] as const;
 export type RoomFinishHint=typeof ROOM_FINISH_HINTS[number];
@@ -20,12 +20,12 @@ const specs={
 /** Visual-only surfaces from existing room polygons, clipped to an existing slab.
  * No additional measurement entities, no cost lines, no guessed finish for unlabeled rooms.
  * Batch by material, not by room or board. */
-export function sourceRoomFinishBatches(rooms:readonly CeilingDraft[],top:readonly Vertex[],level:string,scope:string,excluded:ReadonlySet<string>=new Set()){
+export function sourceRoomFinishBatches(rooms:readonly CeilingDraft[],top:readonly Vertex[],level:string,scope:string,excluded:ReadonlySet<string>=new Set(),walls:readonly WallVisual[]=[]){
  const batches=new Map<RoomFinishHint,Vertex[]>();
  if(!top.length)return batches;
  for(const c of rooms){
   if(c.scopeKey!==scope||c.levelId!==level||excluded.has(c.proposalId)||!c.polygon||!isRoomFinishHint(c.previewFloorFinish))continue;
-  const v=roomFloorVertices(top,c);if(!v.length)continue;
+  const v=clipImportedFinishAtWalls(roomFloorVertices(top,c),c,walls);if(!v.length)continue;
   const list=batches.get(c.previewFloorFinish)??[];
   list.push(...v.map(p=>[p[0],.007,p[2]] as Vertex));batches.set(c.previewFloorFinish,list);
  }

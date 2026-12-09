@@ -1,3 +1,4 @@
+import {createFinishedCorniceBatch} from "./finishedCorniceBatch";
 import {xrFoveationWindow,type XrFoveationState} from "./visualRealism";
 import {bakeFloorDaylight} from "./floorDaylightBake";
 import {whiteCeilingPaint,updateCeilingPaintLight} from "./ceilingPaint";
@@ -1246,6 +1247,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     // Source-independent wall proposals stay in a clearly tinted review layer.
     // Never insert them into pickables, original source witness, or quantity DTO.
     const wallAdditionLayer = new THREE.Group();
+    const finishedCornices=createFinishedCorniceBatch(scene);
     wallAdditionLayer.name = "UnapprovedNewWallStudy";
     scene.add(wallAdditionLayer);
     const serviceLayer=new THREE.Group();serviceLayer.name="Provisional service routes";scene.add(serviceLayer);
@@ -1421,7 +1423,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         roomContactLight=bakeFloorContactLight(state.walls,sceneScope,level,bounds);
         if(roomContactLight)roomDaylight=bakeFloorDaylight(state.walls,sceneScope,level,bounds);
       }
-      const layer=renderSourceRoomFinishes(sourceRoomFinishBatches(state.ceilings,top,level,sceneScope,excluded),details,roomContactLight);
+      const layer=renderSourceRoomFinishes(sourceRoomFinishBatches(state.ceilings,top,level,sceneScope,excluded,state.walls),details,roomContactLight);
       if(roomDaylight)for(const mesh of layer.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial){mesh.material.lightMap=roomDaylight;mesh.material.lightMapIntensity=0.8;}
       renderer.domElement.dataset.bakedDaylight=roomDaylight?"ready":"none";
       renderer.domElement.dataset.floorContactLight=roomContactLight?"baked":"none";
@@ -1584,13 +1586,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const { buildState, buildLevel } = build.current;
       const ceilingCutouts=appliedProjection?undefined:construction.current.shell?.skylights;
       const stacked=!buildLevel&&!!buildState.designStoreys?.length;
-      const elevations=stacked?localDesignElevations([...new Set(manifest.objects.map(o=>o.levelId).filter((v):v is string=>!!v))],buildState):{};
-      const offset=(id:string)=>stacked?(elevations[id]??0):0;
+
       refreshStackedShells();
       if (lastCeilingCutouts===ceilingCutouts&&lastBuildWalls === buildState.walls && lastBuildCeilings === buildState.ceilings &&
           lastBuildLevel === buildLevel &&lastBuildStoreys===buildState.designStoreys&& lastDraftProjection === appliedProjection &&
           lastReviewSketch === addedWallRef.current && lastReviewWalls === addedWallsRef.current) return;
       lastCeilingCutouts=ceilingCutouts;
+      const elevations=stacked?localDesignElevations([...new Set(manifest.objects.map(o=>o.levelId).filter((v):v is string=>!!v))],buildState):{};
+      const offset=(id:string)=>stacked?(elevations[id]??0):0;
       lastDraftProjection = appliedProjection;
       lastBuildWalls = buildState.walls;
       lastBuildCeilings = buildState.ceilings;
@@ -1613,6 +1616,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         .map(ceiling => appliedProjection ? projectCeiling(ceiling, appliedProjection) : ceiling);
       const signature = JSON.stringify([active, ceilings,ceilingCutouts?.cutDrafts,ceilingCutouts?.cutRanges,elevations,stacked]);
       if (lastAddedWall === signature) return;
+      finishedCornices.clear();
       lastAddedWall = signature;
       // Separate adjacency mesh: rebuilding junctions must not reset unchanged door poses.
       for(const child of [...junctionLayer.children]){junctionLayer.remove(child);if(child instanceof THREE.Mesh){child.geometry.dispose();(Array.isArray(child.material)?child.material:[child.material]).forEach(m=>m.dispose());}}
@@ -3189,6 +3193,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if (part.userData.originalDraftColor === undefined)
             part.userData.originalDraftColor=material.color.getHex();
           const base = part.userData.originalDraftColor as number;
+          if(part.userData.nominalCornice)continue;
           if(part.userData.selectionEdge){part.visible=selected||hovered;material.color.setHex(0x85dce8);continue;}
           if (material instanceof THREE.MeshStandardMaterial) {
             material.emissive.setHex(selected ? 0x208b9e : 0);
@@ -3418,6 +3423,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       renderer.domElement.dataset.roomReflectionMaps=String(reflections.rooms);
       renderer.domElement.dataset.roomReflectiveMaterials=String(reflections.materials);
       renderer.domElement.dataset.photoInstanceSavings=String(itemView.photoInstanceSavings());
+      finishedCornices.refresh(wallAdditionLayer.children,[surfaceVisibilityKey,lastAddedWall],currentStage==="finished"&&!topEditing()&&!appliedProjection,activeMood);
+      renderer.domElement.dataset.corniceDrawSavings=String(finishedCornices.saved());
       renderer.render(scene, camera);
       if(!presenting)desktopGovernor.complete(now,performance.now()-renderStarted);
       // Frame callback cadence is diagnostic, not a compositor/GPU time measurement.
@@ -3524,7 +3531,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       if(draftDimension){scene.remove(draftDimension);draftDimension.material.map?.dispose();draftDimension.material.dispose();}
       clearDimensions();scene.remove(dimensionGroup);
-      windowDaylight.dispose();itemView.dispose();
+      windowDaylight.dispose();itemView.dispose();finishedCornices.dispose();
       editHandles.dispose();scene.remove(editHandles.group);objectHandles.dispose();objectOutline.dispose();clearObjectDimension();gizmo.dispose();
       scene.traverse((o) => {
         if (o instanceof THREE.Mesh || o instanceof THREE.Line) {

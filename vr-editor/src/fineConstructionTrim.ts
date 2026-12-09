@@ -1,7 +1,7 @@
 import {whiteCeilingPaint} from "./ceilingPaint.ts";
 import {roomFloorContains} from "./roomFloorRegions.ts";
 import * as THREE from "three";
-import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
+import {mergeGeometries,mergeVertices} from "three/addons/utils/BufferGeometryUtils.js";
 import {nominalTrimLayout} from "./constructionTrimVisual.ts";
 import {trimRun} from "./catalogueGeometry.ts";
 import {architraveMitres} from "./architraveMitres.ts";
@@ -28,7 +28,7 @@ function collect(mesh:THREE.Mesh,parts:THREE.BufferGeometry[]){
 }
 function batch(parts:THREE.BufferGeometry[],name:string){
  if(!parts.length)return null;
- const g=mergeGeometries(parts,false);parts.forEach(p=>p.dispose());if(!g)return null;
+ const merged=mergeGeometries(parts,false);parts.forEach(p=>p.dispose());if(!merged)return null;const g=mergeVertices(merged,1e-7);merged.dispose();
  const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:0xf4f1e8,roughness:.61,side:THREE.DoubleSide}));m.name=name;m.receiveShadow=true;m.userData.illustrativeTrim=true;m.visible=false;return m;
 }
 /** Replace box trim with moulded profiles. Complete door architraves use
@@ -63,7 +63,7 @@ export type CorniceRun={side:number;start:number;end:number};
 export function corniceContactRuns(wall:WallVisual,ceilings:readonly CeilingDraft[]):CorniceRun[]{
  const b=basis(wall);if(!b)return [];
  const result:CorniceRun[]=[];
- for(const side of b.sides){
+ for(const side of (wall.assembly?.sourceRole?[1,-1]:b.sides)){
   const p=b.point(0,wall.heightM,side).addScaledVector(b.left,side*.025),dir=b.along;
   const intervals:{start:number;end:number}[]=[];
   for(const c of ceilings){
@@ -100,7 +100,7 @@ export function corniceMesh(wall:WallVisual,runs:readonly CorniceRun[],joins?:Wa
   if(len<=.025)continue;
   // Concave cove profile with a small lip at the ceiling and wall edges.
   const s=new THREE.Shape();s.moveTo(0,0);s.lineTo(.055,0);s.lineTo(.055,.004);
-  for(let j=1;j<=8;j++){const t=j*Math.PI/16;s.lineTo(.004+.051*Math.cos(t),.004+.051*Math.sin(t));}
+  for(let j=1;j<=8;j++){const t=j*Math.PI/16;s.lineTo(.055-.051*Math.sin(t),.055-.051*Math.cos(t));}
   s.lineTo(0,.055);s.closePath();
   const g=new THREE.ExtrudeGeometry(s,{depth:len,bevelEnabled:false});
   g.applyMatrix4(new THREE.Matrix4().makeBasis(normal,b.up.clone().negate(),b.along).setPosition(start));

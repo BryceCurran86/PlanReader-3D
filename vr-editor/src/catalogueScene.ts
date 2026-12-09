@@ -197,7 +197,8 @@ import {MAX_PREVIEW_LIGHTS,nearestPreviewLights,previewLightingRole,previewBeam}
 export function createCatalogueScene(scene: THREE.Scene) {
   const mounts: THREE.Object3D[] = [];
   const photoFurniture=createPhotographicFurniture();let furnitureDetail=true;
-  const photoInstances=createPhotoFurnitureInstances(scene),roomReflections=createRoomReflectionLighting();let fixtureRevision=0;
+  const photoInstances=createPhotoFurnitureInstances(scene),roomReflections=createRoomReflectionLighting();let fixtureRevision=0;let countsRevision=-1,cachedCounts={photos:0,saved:0};
+  function renderCounts(){if(countsRevision!==fixtureRevision){countsRevision=fixtureRevision;cachedCounts={photos:mounts.filter(m=>!!m.userData.photographicFurniture).length,saved:mounts.reduce((n,m)=>n+(m.userData.savedDraws??0),0)};}return cachedCounts;}
   const contactShadows = createFixtureContactShadows(scene);
   const mountedEntries=new Map<THREE.Object3D,PlacedItem>();
   const previewFixtures: {id:string;node:THREE.Object3D;shape:string}[]=[];
@@ -562,7 +563,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     photoInstanceSavings:photoInstances.saved,
     refreshRoomReflections:(rooms:readonly import("./buildPlacement.ts").CeilingDraft[],walls:readonly import("./buildPlacement.ts").WallVisual[],scope:string,level:string|null,enabled:boolean)=>roomReflections.update(rooms,walls,mounts,scope,level,enabled,fixtureRevision),
     reflectionCounts:roomReflections.counts,
-    savedFixtureDraws:()=>mounts.reduce((n,m)=>n+(m.userData.savedDraws??0),0), photoFurnitureCount:()=>mounts.filter(m=>!!m.userData.photographicFurniture).length, sync, clear, candidate, aim, highlightGroup,contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled,
+    savedFixtureDraws:()=>renderCounts().saved, photoFurnitureCount:()=>renderCounts().photos, sync, clear, candidate, aim, highlightGroup,contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled,
     setContactShadows: contactShadows.setVisible,
     dispose() { highlightGroup([],[]);clear();photoInstances.dispose();photoFurniture.dispose(); contactShadows.dispose();scene.remove(marker,componentOutline);marker.geometry.dispose();marker.material.dispose();componentOutline.dispose();for(const light of previewPool){scene.remove(light,light.target);light.dispose();} },
   };

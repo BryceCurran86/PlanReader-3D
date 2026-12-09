@@ -333,7 +333,18 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       quilt.computeVertexNormals();mesh(quilt,0,h*.62,d*.14).name="Soft draped quilt";
       softBox(w*.96,h*.05,d*.23,0,h*.69,d*.34).name="Folded bed throw";
       mesh(new RoundedBoxGeometry(w,h*.8,.07,4,.028),0,h*.60,-d*.48).name="Upholstered headboard";
-      for(const sign of [-1,1]){const pillow=mesh(new RoundedBoxGeometry(w*.42,.14,d*.22,4,.065),sign*w*.25,h*.67,-d*.30,white);pillow.rotation.z=sign*.045;pillow.name="Rounded linen pillow";}
+      const seams:THREE.Mesh[]=[];
+      const stitch=new THREE.MeshStandardMaterial({color:0xd9d8d3,roughness:.91});
+      for(const sign of [-1,1]){
+        const pillow=mesh(new RoundedBoxGeometry(w*.42,.14,d*.22,4,.065),sign*w*.25,h*.67,-d*.30,white);pillow.rotation.z=sign*.045;pillow.name="Rounded linen pillow";
+        const pts:THREE.Vector3[]=[];
+        // A soft rounded rectangular seam around the pillow's midline.
+        const rx=w*.195,rz=d*.099,r=Math.min(.065,rx*.4,rz*.4);
+        for(const [cx,cz,angle] of [[rx-r,rz-r,0],[-rx+r,rz-r,Math.PI/2],[-rx+r,-rz+r,Math.PI],[rx-r,-rz+r,Math.PI*1.5]])for(let j=0;j<=4;j++){const t=angle+j*Math.PI/8;pts.push(new THREE.Vector3(cx+r*Math.cos(t),0,cz+r*Math.sin(t)));}
+        const curve=new THREE.CatmullRomCurve3(pts,true,"centripetal");
+        const seam=mesh(new THREE.TubeGeometry(curve,32,.0026,5,true),sign*w*.25,h*.67,-d*.30,stitch);seam.rotation.z=sign*.045;seam.name="Linen pillow piping";seams.push(seam);
+      }
+      batchParts(seams,"Batched linen pillow seams",stitch);
       break;
     }
     case "dining-table": {
