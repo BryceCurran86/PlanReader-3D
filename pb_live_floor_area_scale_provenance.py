@@ -118,6 +118,8 @@ def _same_original_owners(
     selector = physical.selector
     meta = quantity.metadata if isinstance(quantity.metadata, dict) else dict(quantity.metadata or {})
     page = _canonical_page(meta.get("page_no"))
+    meta_sha = meta.get("source_sha256")
+    meta_doc = meta.get("document_id")
     if (
         floor.metric_area_authority != MeasurementAuthorityType.PDF_SCALED.value
         or quantity.authority != MeasurementAuthorityType.PDF_SCALED.value
@@ -129,13 +131,16 @@ def _same_original_owners(
         or not floor.canonical_floor_id or not floor.physical_floor_surface_id
         or not floor.room_entity_id or not floor.source_room_face_record_id
         or not floor.snapshot_id or not floor.document_id or not floor.revision_id
-        or not floor.source_sha256 or not floor.page_id
+        or type(floor.source_sha256) is not str or len(floor.source_sha256) != 64
+        or any(c not in "0123456789abcdefABCDEF" for c in floor.source_sha256)
+        or not floor.page_id
         or (floor.viewport_id is not None and
             (type(floor.viewport_id) is not str or not floor.viewport_id))
         or page != floor.page_id
         or type(meta.get("viewport_id")) is not str or not meta.get("viewport_id")
         or (floor.viewport_id is not None and meta.get("viewport_id") != floor.viewport_id)
-        or meta.get("source_sha256") != floor.source_sha256
+        or (meta_doc is not None and meta_doc != floor.document_id)
+        or type(meta_sha) is not str or meta_sha.lower() != floor.source_sha256.lower()
         or meta.get("revision_id") != floor.revision_id
         or (meta.get("room_snapshot_id") is not None
             and meta.get("room_snapshot_id") != floor.snapshot_id)
@@ -144,14 +149,15 @@ def _same_original_owners(
         or (
             selector.document_id,
             selector.revision_id,
-            selector.source_sha256,
+            selector.source_sha256.lower(),
             selector.snapshot_id,
             selector.page_id,
         ) != (
-            floor.document_id, floor.revision_id, floor.source_sha256,
+            floor.document_id, floor.revision_id, floor.source_sha256.lower(),
             floor.snapshot_id, floor.page_id,
         )
         or (selector.viewport_id is not None and selector.viewport_id != meta.get("viewport_id"))
+        or (floor.viewport_id is not None and selector.viewport_id is None)
         or physical.viewport_id != selector.viewport_id
         or physical.source_kind != "native_graphic_scale_bar"
         or type(physical.record_id) is not str or not physical.record_id
@@ -262,17 +268,18 @@ def validated_floor_scale_metadata(
     """Return a customer-scale grant ONLY when original producer owners agree."""
     if type(receipt) is not LiveFloorScaleSourceReceipt or receipt._seal is not _SOURCE_SEAL:
         return None
+    source_meta = source.metadata if isinstance(source.metadata, dict) else dict(source.metadata or {})
     if (
         (receipt.canonical_floor_id, receipt.physical_floor_surface_id,
          receipt.room_entity_id, receipt.source_room_face_record_id,
          receipt.room_area_quantity_id, receipt.document_id,
-         receipt.revision_id, receipt.source_sha256, receipt.snapshot_id,
+         receipt.revision_id, receipt.source_sha256.lower(), receipt.snapshot_id,
          receipt.page_id, receipt.viewport_id)
         != (floor.canonical_floor_id, floor.physical_floor_surface_id,
             floor.room_entity_id, floor.source_room_face_record_id,
             source.quantity_id, floor.document_id, floor.revision_id,
-            floor.source_sha256, floor.snapshot_id, floor.page_id,
-            source.metadata.get("viewport_id"))
+            floor.source_sha256.lower(), floor.snapshot_id, floor.page_id,
+            source_meta.get("viewport_id"))
         or receipt.scale_fingerprint != scale_calibration_fingerprint(receipt.calibration)
         or not _same_original_owners(floor, source, receipt.physical_scale_evidence, receipt.calibration)
         or not _authority_owns_original_scale(
