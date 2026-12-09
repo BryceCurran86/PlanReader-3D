@@ -255,6 +255,10 @@ def quarantine_ordinary_hatched_floor_quantities(
     for w in witnesses:
         if type(w) is not SourceGreenHatchRoomWitness:
             raise TypeError("untyped green hatch physical source witness")
+        if not all(_valid_identity(getattr(w, field, None)) for field in (
+                "witness_id", "canonical_floor_id", "physical_floor_surface_id",
+                "source_room_face_record_id", "source_sha256", "page_id")):
+            continue
         if w.canonical_floor_id in by_owner:
             conflicts.add(w.canonical_floor_id)
         by_owner[w.canonical_floor_id] = w
@@ -271,8 +275,13 @@ def quarantine_ordinary_hatched_floor_quantities(
             output.append(quantity)
             continue
         meta = quantity.metadata if isinstance(quantity.metadata, Mapping) else {}
-        if (meta.get("source_sha256") not in (None, w.source_sha256)
-                or ("source_page_id" in meta and str(meta["source_page_id"]) != w.page_id)):
+        meta_sha = meta.get("source_sha256")
+        if meta_sha is not None and (
+                type(meta_sha) is not str or meta_sha.lower() != w.source_sha256.lower()):
+            output.append(quantity)
+            continue
+        if any(page_key in meta and meta[page_key] is not None and str(meta[page_key]) != w.page_id
+               for page_key in ("source_page_id", "page_no", "page_id")):
             output.append(quantity)
             continue
         output.append(replace(
