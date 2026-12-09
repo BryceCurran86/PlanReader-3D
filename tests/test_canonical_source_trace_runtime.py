@@ -181,3 +181,34 @@ def test_live_spatial_review_reuses_canonical_candidate_identities(tmp_path):
             source_sha256=trace.source_sha256,
             page_index=0,
         )
+
+def test_canonical_candidate_boundary_rejects_foreign_lineage_and_authority(tmp_path):
+    from pb_canonical_source_trace_runtime import validate_canonical_source_trace_model
+    trace = trace_canonical_source_page(_plan(tmp_path / "lineage.pdf"), 0, include_preview_png=False)
+    def validate(model):
+        return validate_canonical_source_trace_model(model, source_sha256=trace.source_sha256, page_index=0)
+    validate(trace.model)
+    for kind, flag in (("openings", "physical_opening_authenticated"), ("rooms", "physical_room_authenticated")):
+        key = {"openings": "trace_opening_id", "rooms": "trace_room_id"}[kind]
+        model = deepcopy(trace.model)
+        row = {key: "synthetic", "source_sha256": "f"*64, "page_index": 0,
+               "measurement_authorized": False, "commercial_publishable": False,
+               flag: False, "metric_area_issued": False}
+        model[kind] = [row]
+        with pytest.raises(CanonicalSourceTraceRouteError, match="lineage_mismatch"):
+            validate(model)
+        row["source_sha256"] = trace.source_sha256
+        row[flag] = True
+        with pytest.raises(CanonicalSourceTraceRouteError, match="authority_leak"):
+            validate(model)
+    model = deepcopy(trace.model)
+    model["exterior"]["page_index"] = 1
+    with pytest.raises(CanonicalSourceTraceRouteError, match="exterior_lineage_mismatch"):
+        validate(model)
+    model = deepcopy(trace.model)
+    model["rooms"] = [{"trace_room_id": "synthetic", "source_sha256": trace.source_sha256,
+                       "page_index": 0, "measurement_authorized": False, "commercial_publishable": False,
+                       "physical_room_authenticated": False, "metric_area_issued": False,
+                       "bounding_closure_ids": ["foreign"]}]
+    with pytest.raises(CanonicalSourceTraceRouteError, match="room_closure_lineage_mismatch"):
+        validate(model)
