@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import math
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from pb_migration_contracts import (
@@ -118,6 +119,17 @@ class SourceCeilingAccessHatchShadowAuthority:
         panel_type: str = "",
         min_code_dimension_pt: Optional[float] = None,
     ) -> CeilingAccessHatchRecord:
+        if (any(type(v) not in (int, float) or not math.isfinite(float(v))
+                for v in (width_pt, length_pt))
+                or width_pt < 0.0 or length_pt < 0.0
+                or len(center_pt) != 2
+                or any(type(c) not in (int, float) or not math.isfinite(float(c)) for c in center_pt)
+                or (min_code_dimension_pt is not None and (
+                    type(min_code_dimension_pt) not in (int, float)
+                    or not math.isfinite(float(min_code_dimension_pt))
+                    or min_code_dimension_pt < 0.0
+                ))):
+            raise ValueError("ceiling access hatch dimensions and coordinates must be finite and non-negative")
         area = width_pt * length_pt
         perimeter = 2.0 * (width_pt + length_pt)
         is_compliant = (
