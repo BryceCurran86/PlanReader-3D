@@ -92,16 +92,20 @@ def detect_missing_internal_walls(
     geom_tol_m: float = 0.08,
 ) -> Tuple[str, ...]:
     """AG36: Return canonical internal wall IDs absent from exported walls (by ID or geometry)."""
-    exp_cids = {w.canonical_wall_id for w in exported_walls if _valid_token(w.canonical_wall_id)}
-    exp_lines = [LineString([w.start_m, w.end_m]) for w in exported_walls if w.length_m > 1e-4]
     missing: list[str] = []
     for cw in canonical_internal_walls:
         cid = cw.canonical_wall_id or cw.wall_id
-        if cid in exp_cids:
-            continue
         cline = LineString([cw.start_m, cw.end_m])
-        matched = any(cline.hausdorff_distance(el) <= geom_tol_m for el in exp_lines)
-        if not matched:
+        # Geometric similarity is corroboration, not identity or source evidence.
+        matches = [
+            w for w in exported_walls
+            if w.canonical_wall_id == cid
+            and bool(cw.native_path_ids)
+            and set(w.native_path_ids) == set(cw.native_path_ids)
+            and w.length_m > 1e-4
+            and cline.hausdorff_distance(LineString([w.start_m, w.end_m])) <= geom_tol_m
+        ]
+        if len(matches) != 1:
             missing.append(cid)
     return tuple(sorted(set(missing)))
 
@@ -116,9 +120,11 @@ def reject_invented_walls(
     kept: list[StructuralWallCandidate] = []
     invented: list[str] = []
     for w in walls:
-        has_native = bool(w.native_path_ids)
-        has_canon = _valid_token(w.canonical_wall_id) and (not canon_set or w.canonical_wall_id in canon_set)
-        if (canon_set and not has_canon) or (not has_canon and not has_native):
+        has_native = bool(w.native_path_ids) and all(
+            type(i) is int and i >= 0 for i in w.native_path_ids
+        )
+        has_canon = _valid_token(w.canonical_wall_id) and w.canonical_wall_id in canon_set
+        if not has_canon or not has_native:
             invented.append(w.wall_id)
             continue
         kept.append(w)
@@ -180,7 +186,14 @@ def authenticate_door_wall_hosts(
     walls: Sequence[StructuralWallCandidate],
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """AG40: Verify every door has a genuine host wall and fits within its structural span."""
-    wall_by_id = {w.wall_id: w for w in walls}
+    from collections import Counter
+    counts = Counter(w.wall_id for w in walls)
+    wall_by_id = {
+        w.wall_id: w for w in walls
+        if counts[w.wall_id] == 1 and _valid_token(w.canonical_wall_id)
+        and w.native_path_ids and all(type(i) is int and i >= 0 for i in w.native_path_ids)
+        and w.role in ("internal", "exterior", "party_wall", "pier")
+    }
     ok: list[str] = []
     unhosted: list[str] = []
     for d in doors:
@@ -190,6 +203,8 @@ def authenticate_door_wall_hosts(
         host = wall_by_id[d.host_wall_id]
         if (
             not _valid_pos(d.width_m)
+            or type(d.offset_along_wall_m) not in (int, float)
+            or not math.isfinite(d.offset_along_wall_m)
             or d.offset_along_wall_m < -1e-3
             or (d.offset_along_wall_m + d.width_m) > (host.length_m + 1e-2)
         ):
