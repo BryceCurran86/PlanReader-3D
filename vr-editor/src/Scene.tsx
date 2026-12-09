@@ -1,3 +1,4 @@
+import {whiteCeilingPaint,updateCeilingPaintLight} from "./ceilingPaint";
 import {sourceRoomFinishBatches,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
 import {bakeFloorContactLight,type FloorLightmap} from "./floorContactLightmap";
 import {validFloorFinishRegions,finishVertices} from "./floorFinishRegions";
@@ -1452,10 +1453,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           }
           const surfaceVertices=surface.kind==="ceiling"?next?.skylights?.ceilingVertices??surface.vertices:surface.vertices;
           const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(surfaceVertices.flat(),3));geometry.computeVertexNormals();
-          const material=new THREE.MeshStandardMaterial({color:surface.kind==="floor"?0xb4b1a8:0xf4f0e6,roughness:.85,side:THREE.DoubleSide});
+          const material=surface.kind==="ceiling"?whiteCeilingPaint():new THREE.MeshStandardMaterial({color:surface.kind==="floor"?0xb4b1a8:0xf4f0e6,roughness:.85,side:THREE.DoubleSide});
           physicalUV(geometry,.5,.5);
           if(surface.kind==="floor"){const maps=details.get("concrete");material.color.setHex(0xc8c5bc);material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.0015;material.roughness=.87;material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;}
-          if(surface.kind==="ceiling"){const maps=details.get("plaster");material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;material.normalScale.set(.15,.15);material.roughness=.86;}
+          if(surface.kind==="ceiling"){updateCeilingPaintLight(material,visualSettings.current.mood,false);const maps=details.get("plaster");material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;material.normalScale.set(.15,.15);material.roughness=.86;}
           const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind=surface.kind;mesh.receiveShadow=true;mesh.castShadow=surface.kind!=="floor";shellGroup.add(mesh);
           if(next&&surface.kind==="ceiling")registerShellComponent(mesh,next.levelId+":ceiling","Ceiling","ceiling");
           if(surface.kind==="floor"&&next){const vertices=surface.vertices.flatMap((_,i)=>i%3===0&&surface.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?surface.vertices.slice(i,i+3):[]);if(vertices.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();const host=new THREE.Mesh(g,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));host.userData.surfaceKind="floor";shellGroup.add(host);shellFloorHosts.push({id:localFloorHostId(next.levelId),target:"floor",mesh:host});for(const c of regions.filter(c=>c.levelId===next.levelId)){const room=roomFloorVertices(vertices,c);if(!room.length)continue;const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(room.flat(),3));geometry.computeVertexNormals();const region=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));region.userData.surfaceKind="floor";shellGroup.add(region);shellFloorHosts.push({id:roomFloorHostId(c.proposalId),target:"floor",mesh:region});}}}
@@ -3124,7 +3125,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       // Local draft-only selection/hover highlight. No source mesh or priced
       // quantity is modified; original colours are restored when deselected.
       for (const group of wallAdditionLayer.children) {
-        if(group instanceof THREE.Mesh&&group.userData.surfaceKind==="ceiling"&&group.material instanceof THREE.MeshStandardMaterial){group.material.emissive.setHex(group.userData.proposalId===selectedDraftId?0x16ad83:0);group.material.emissiveIntensity=group.userData.proposalId===selectedDraftId?.65:0;continue;}
+        if(group instanceof THREE.Mesh&&group.userData.surfaceKind==="ceiling"){for(const m of Array.isArray(group.material)?group.material:[group.material])if(m instanceof THREE.MeshStandardMaterial)updateCeilingPaintLight(m,activeMood,group.userData.proposalId===selectedDraftId);continue;}
         if (!group.userData.reviewOnlyWallProposal) continue;
         const id = group.userData.proposalId as string;
         const selected = id === selectedDraftId || (multiSelect&&selectedGroup.has(id))||finishContext?.hit.hostId==="draft-wall:"+id;
@@ -3251,6 +3252,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
             // Preserve authored PBR roughness across changes in illumination.
           }
         }
+        for(const mesh of shellGroup.children)if(mesh instanceof THREE.Mesh&&mesh.userData.surfaceKind==="ceiling"&&mesh.material instanceof THREE.MeshStandardMaterial&&mesh.material.userData.whiteCeilingPaint)updateCeilingPaintLight(mesh.material,activeMood,false);
         lastMood = activeMood;
       }
       if (lastDetail !== activeDetail) {

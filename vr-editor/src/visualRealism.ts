@@ -19,7 +19,7 @@ export interface VisualPreset {
 export const VISUAL_PRESETS: Readonly<Record<LightingMood, Readonly<VisualPreset>>> = {
   daylight: {
     label: "Architectural daylight (illustrative)",
-    background: 0xc6d9e5, ambientSky: 0xe9f0fa, ambientGround: 0x8d887d,
+    background: 0xc6d9e5, ambientSky: 0xe9f0fa, ambientGround: 0xb0b0b0,
     ambientIntensity: .65, sunColor: 0xfff8ee, sunIntensity: 3.1,
     sunPosition: [10, 9, 7], exposure: 0.88, materialRoughness: 0.78,
   },

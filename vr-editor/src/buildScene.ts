@@ -1,3 +1,4 @@
+import {whiteCeilingPaint} from "./ceilingPaint.ts";
 import {glazedSliderSash,isGlazedSlider} from "./openingFinishVisual.ts";
 import {hardwareMaterial} from "./hardwareMaterial.ts";
 import type {CeilingEdge} from "./ceilingFeatures.ts";
@@ -307,7 +308,7 @@ export function displayCeilingDraft(draft: CeilingDraft,cutVertices?:[number,num
   const ranges:import("./ceilingFeatures.ts").FeatureMeshRange[]=cutRanges?[...cutRanges]:[];
   const geometry = new THREE.BufferGeometry().setFromPoints(cutVertices?cutVertices.map(v=>new THREE.Vector3(...v)):(draft.profile||draft.features?.length)?ceilingFeatureVertices(draft,ranges).map(v=>new THREE.Vector3(...v)):triangles.flatMap(t=>t.map(i=>corners[i])));
   geometry.computeVertexNormals();
-  const base=new THREE.MeshStandardMaterial({color:0xf5f2eb,side:THREE.DoubleSide,roughness:.88});
+  const base=whiteCeilingPaint();
   const materials=[base];
   if(ranges.some(r=>r.feature.finish&&r.feature.finish!=="plaster")){
    geometry.addGroup(0,ranges[0].start,0);
