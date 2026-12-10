@@ -3169,6 +3169,21 @@ def compile_cursor_raster_recognition(
             "takeoff_eligible": False,
         }
     ]
+    section["raster_published_count_receipts"] = [
+        {
+            "kind": "raster_published_count",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -4216,6 +4231,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_scale_binding_universe_receipts", [])
         live.setdefault("raster_default_collector_receipts", [])
         live.setdefault("raster_historical_body_receipts", [])
+        live.setdefault("raster_published_count_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -6975,6 +6991,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(hs_bdy_rows) >= 8:
             break
     hs_bdy_packet = cursor_historical_bodies_are_retained(hs_bdy_rows)
+    pb_cnt_rows: list[Any] = list(
+        live.get("raster_published_count_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_published_count_receipts") or ():
+            pb_cnt_rows.append(row)
+            if len(pb_cnt_rows) >= 8:
+                break
+        if len(pb_cnt_rows) >= 8:
+            break
+    pb_cnt_packet = cursor_published_count_is_not_new_recovery(pb_cnt_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -7520,6 +7552,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_historical_body_receipts": list(
             hs_bdy_packet.get("raster_historical_body_receipts") or ()
+        )[:8],
+        "raster_published_count_receipts": list(
+            pb_cnt_packet.get("raster_published_count_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -16087,6 +16122,61 @@ def cursor_historical_bodies_are_retained(
     }
 
 
+def cursor_published_count_is_not_new_recovery(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """A published opening count is not new recovery.
+
+    Recovered published-count receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. An already published opening
+    count or net-wall total is not a new recovery.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_published_count"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_published_count_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "reason": "published_count_is_not_new_recovery",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -18480,6 +18570,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_scale_binding_universe_receipts: Sequence[Any] | None = None,
     raster_default_collector_receipts: Sequence[Any] | None = None,
     raster_historical_body_receipts: Sequence[Any] | None = None,
+    raster_published_count_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -19344,6 +19435,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_historical_body_receipts is not None
         else payload.get("raster_historical_body_receipts")
     )
+    pb_cnt_src = (
+        raster_published_count_receipts
+        if raster_published_count_receipts is not None
+        else payload.get("raster_published_count_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -19545,6 +19641,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     sc_uni = cursor_scale_binding_universe_must_be_complete(sc_uni_src)
     df_col = cursor_default_collector_keeps_behavior(df_col_src)
     hs_bdy = cursor_historical_bodies_are_retained(hs_bdy_src)
+    pb_cnt = cursor_published_count_is_not_new_recovery(pb_cnt_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -20059,6 +20156,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_historical_body_receipts"] = list(
         hs_bdy.get("raster_historical_body_receipts") or ()
     )
+    payload["raster_published_count_receipts"] = list(
+        pb_cnt.get("raster_published_count_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -20296,6 +20396,7 @@ def cursor_section_not_room_bind_gate(
     raster_scale_binding_universe_receipts: Sequence[Any] | None = None,
     raster_default_collector_receipts: Sequence[Any] | None = None,
     raster_historical_body_receipts: Sequence[Any] | None = None,
+    raster_published_count_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -20477,6 +20578,7 @@ def cursor_section_not_room_bind_gate(
     An incomplete scale-binding universe is not FIRM.
     Default collector calls keep existing behavior.
     Historical objects retain their original bodies.
+    A published opening count is not new recovery.
     """
     page_marks = tuple(
         row
@@ -21067,6 +21169,9 @@ def cursor_section_not_room_bind_gate(
     )
     hs_bdy = cursor_historical_bodies_are_retained(
         raster_historical_body_receipts,
+    )
+    pb_cnt = cursor_published_count_is_not_new_recovery(
+        raster_published_count_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -21833,6 +21938,10 @@ def cursor_section_not_room_bind_gate(
             hs_bdy.get("raster_historical_body_receipts") or ()
         ),
         "historical_bodies_are_retained": True,
+        "raster_published_count_receipts": list(
+            pb_cnt.get("raster_published_count_receipts") or ()
+        ),
+        "published_count_is_not_new_recovery": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -22410,6 +22519,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_historical_body_receipts": list(
             payload.get("raster_historical_body_receipts") or ()
+        ),
+        "raster_published_count_receipts": list(
+            payload.get("raster_published_count_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
