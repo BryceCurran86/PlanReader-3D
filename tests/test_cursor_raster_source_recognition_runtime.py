@@ -50,6 +50,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_skip_unique_floor_mark_registrar_for_support_box,
     cursor_open_plan_section_cross_view_bind,
     cursor_open_plan_section_boundary_receipt,
+    cursor_title_strip_room_name_receipts,
     cursor_same_native_block_dimension_tokens,
     stamp_cursor_extractor_finish_scope_live,
     cursor_raster_handoff_live_status,
@@ -2135,6 +2136,44 @@ def test_section_boundary_stays_ambiguous_without_exclusive_hatch():
     assert exclusive["exclusive_hatch_for_one_section"] is True
     assert exclusive["section_boundary_ambiguous"] is False
     assert exclusive["independent_section_quantity_allowed"] is False
+
+
+def test_title_strip_room_names_cannot_unique_own_finish_marks():
+    words = (
+        {"text": "DRY", "block_no": 2, "page_index": 2, "bbox": (10.0, 10.0, 30.0, 18.0)},
+        {"text": "STORE", "block_no": 2, "page_index": 2, "bbox": (32.0, 10.0, 50.0, 18.0)},
+        {"text": "COLD", "block_no": 2, "page_index": 2, "bbox": (60.0, 10.0, 80.0, 18.0)},
+        {"text": "ROOM", "block_no": 2, "page_index": 2, "bbox": (82.0, 10.0, 100.0, 18.0)},
+        {"text": "3950", "block_no": 2, "page_index": 2, "bbox": (10.0, 20.0, 30.0, 28.0)},
+        {"text": "OFFICE", "block_no": 3, "page_index": 2, "bbox": (10.0, 80.0, 40.0, 90.0)},
+    )
+    strips = cursor_title_strip_room_name_receipts(words)
+    names = sorted(set(row["text"] for row in strips))
+    assert {"COLD ROOM", "DRY STORE"} <= set(names)
+    assert "OFFICE" not in names
+    assert all(row["unique_floor_mark_bind_allowed"] is False for row in strips)
+    cold = cursor_skip_unique_floor_mark_registrar_for_support_box(
+        proposed_room_label="COLD ROOM",
+        title_strip_label_tokens=names,
+        marks=({"code": "EPX", "x": 20.0, "y": 20.0},),
+        box=(10.0, 10.0, 40.0, 40.0),
+    )
+    assert cold["matched_title_strip"] is True
+    assert cold["skip_wall_bounded_unique_mark_registrar"] is True
+    assert cold["unique_floor_mark_bind_allowed"] is False
+    office = cursor_open_plan_section_cross_view_bind(
+        proposed_room_label="OFFICE",
+        title_strip_label_tokens=names,
+        candidate_count=1,
+    )
+    assert office["matched_title_strip"] is False
+    assert office["skip_unique_cross_view_bind"] is False
+    epx = cursor_open_plan_section_cross_view_bind(
+        proposed_room_label="COLD ROOM",
+        title_strip_label_tokens=names,
+        candidate_count=1,
+    )
+    assert epx["skip_unique_cross_view_bind"] is True
 
 
 def test_plan_sheet_finish_code_counts_flag_competing_same_code():

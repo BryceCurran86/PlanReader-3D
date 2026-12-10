@@ -1938,6 +1938,129 @@ def cursor_open_plan_section_label_receipts(
     return tuple(out)
 
 
+def cursor_title_strip_room_name_receipts(
+    words: Sequence[Any] | None,
+    *,
+    negatives: Sequence[Mapping[str, Any]] | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Room names sharing a native block with another name and a millimetre figure.
+
+    Title-strip / dimension strings are not exclusive rooms and cannot
+    unique-own a finish mark, including competing EPX. Not measurement
+    authority.
+    """
+    fields_by_block: dict[tuple[Any, Any], list[dict[str, Any]]] = {}
+    for word in words or ():
+        fields = _cursor_word_fields(word)
+        if fields is None:
+            continue
+        fields_by_block.setdefault(
+            (fields["page_index"], fields["block_no"]),
+            [],
+        ).append(fields)
+
+    def _y_mid(row: Mapping[str, Any]) -> float | None:
+        box = _seg4(row.get("bbox"))
+        if box is None:
+            return None
+        return (box[1] + box[3]) / 2.0
+
+    def _x0(row: Mapping[str, Any]) -> float:
+        box = _seg4(row.get("bbox"))
+        return 0.0 if box is None else box[0]
+
+    out: list[dict[str, Any]] = []
+    join_pt = max(_GAP_MIN_PT * 2.0, 8.0)
+    mm_near_pt = 24.0
+    for (page_index, block_no), members in fields_by_block.items():
+        bands: list[list[dict[str, Any]]] = []
+        for row in sorted(members, key=lambda item: (_y_mid(item) or 0.0, _x0(item))):
+            y = _y_mid(row)
+            if y is None:
+                continue
+            if bands:
+                prev_y = _y_mid(bands[-1][0])
+                if prev_y is not None and abs(y - prev_y) <= _GAP_MIN_PT:
+                    bands[-1].append(row)
+                    continue
+            bands.append([row])
+        mm_ys = [
+            y
+            for row in members
+            if _MM_DIM_TOKEN.fullmatch(str(row.get("text") or "").replace(" ", ""))
+            for y in (_y_mid(row),)
+            if y is not None
+        ]
+        for band in bands:
+            alpha_rows = [
+                row for row in sorted(band, key=_x0)
+                if str(row.get("text") or "").strip().isalpha()
+            ]
+            runs: list[list[dict[str, Any]]] = []
+            current: list[dict[str, Any]] = []
+            for row in alpha_rows:
+                if current:
+                    prev = _seg4(current[-1].get("bbox"))
+                    box = _seg4(row.get("bbox"))
+                    if prev is not None and box is not None and box[0] - prev[2] > join_pt:
+                        runs.append(current)
+                        current = []
+                current.append(row)
+            if current:
+                runs.append(current)
+            phrases = [run for run in runs if len(run) >= 2]
+            band_y = _y_mid(band[0])
+            if (
+                len(phrases) < 2
+                or band_y is None
+                or not any(abs(band_y - mm_y) <= mm_near_pt for mm_y in mm_ys)
+            ):
+                continue
+            for run in phrases:
+                boxes = [_seg4(row.get("bbox")) for row in run]
+                boxes = [box for box in boxes if box is not None]
+                if not boxes:
+                    continue
+                bbox = (
+                    min(box[0] for box in boxes),
+                    min(box[1] for box in boxes),
+                    max(box[2] for box in boxes),
+                    max(box[3] for box in boxes),
+                )
+                if bbox_hits_cursor_schedule_or_legend_code_negative(
+                    bbox, negatives, page_index=page_index,
+                ):
+                    continue
+                mid = _midpoint_xy(bbox)
+                tokens = [
+                    str(row.get("text") or "").strip().upper() for row in run
+                ]
+                texts = [" ".join(tokens)]
+                if len(tokens) >= 2:
+                    reversed_text = " ".join(reversed(tokens))
+                    if reversed_text not in texts:
+                        texts.append(reversed_text)
+                for text in texts:
+                    out.append(
+                    {
+                        "text": text,
+                        "bbox": list(bbox),
+                        "x": None if mid is None else mid[0],
+                        "y": None if mid is None else mid[1],
+                        "page_index": page_index,
+                        "block_no": block_no,
+                        "title_strip": True,
+                        "exclusive_physical_room": False,
+                        "unique_floor_mark_bind_allowed": False,
+                        "implies_partition_wall": False,
+                        "splits_parent_room": False,
+                        "measurement_authorized": False,
+                        "commercial_publishable": False,
+                    }
+                )
+    return tuple(out)
+
+
 def cursor_finish_marks_inside_box(
     marks: Sequence[Mapping[str, Any]] | None,
     box: Sequence[float] | None,
@@ -2476,6 +2599,7 @@ def cursor_skip_unique_floor_mark_registrar_for_support_box(
     *,
     proposed_room_label: str | None = None,
     section_label_tokens: Sequence[str] | None = None,
+    title_strip_label_tokens: Sequence[str] | None = None,
     section_labels: Sequence[Mapping[str, Any]] | None = None,
     marks: Sequence[Mapping[str, Any]] | None = None,
     box: Sequence[float] | None = None,
@@ -2492,6 +2616,11 @@ def cursor_skip_unique_floor_mark_registrar_for_support_box(
         for token in (section_label_tokens or ())
         if str(token or "").strip()
     }
+    strip_names = {
+        " ".join(str(token or "").split()).upper()
+        for token in (title_strip_label_tokens or ())
+        if str(token or "").strip()
+    }
     label = " ".join(str(proposed_room_label or "").split()).upper()
     section = cursor_section_label_is_not_exclusive_room(
         proposed_room_label, section_labels,
@@ -2499,6 +2628,7 @@ def cursor_skip_unique_floor_mark_registrar_for_support_box(
     is_section = bool(section.get("matched_open_plan_section")) or (
         bool(label) and label in names
     )
+    is_title_strip = bool(label) and label in strip_names
     box4 = _seg4(box)
     in_box: list[Mapping[str, Any]] = []
     for row in marks or ():
@@ -2515,11 +2645,12 @@ def cursor_skip_unique_floor_mark_registrar_for_support_box(
         in_box.append(row)
     counts = cursor_plan_sheet_finish_code_counts(in_box)
     competing = bool(counts.get("competing_codes"))
-    skip = True if is_section or competing else False
+    skip = True if is_section or is_title_strip or competing else False
     return {
         **section,
         "proposed_room_label": label or None,
         "matched_section_token": is_section,
+        "matched_title_strip": is_title_strip,
         "skip_wall_bounded_unique_mark_registrar": skip,
         "unique_floor_mark_bind_allowed": False,
         "marks_in_box": [dict(row) for row in in_box],
@@ -2535,6 +2666,7 @@ def cursor_open_plan_section_cross_view_bind(
     *,
     proposed_room_label: str | None = None,
     section_label_tokens: Sequence[str] | None = None,
+    title_strip_label_tokens: Sequence[str] | None = None,
     candidate_count: int | None = None,
 ) -> dict[str, Any]:
     """Drop-in before CrossView ``len(candidates) == 1`` unique floor bind.
@@ -2550,15 +2682,22 @@ def cursor_open_plan_section_cross_view_bind(
         for token in (section_label_tokens or ())
         if str(token or "").strip()
     }
+    strip_names = {
+        " ".join(str(token or "").split()).upper()
+        for token in (title_strip_label_tokens or ())
+        if str(token or "").strip()
+    }
     is_section = bool(label) and label in names
+    is_title_strip = bool(label) and label in strip_names
     try:
         count = 0 if candidate_count is None else int(candidate_count)
     except (TypeError, ValueError):
         count = -1
-    skip = True if is_section or count != 1 else False
+    skip = True if is_section or is_title_strip or count != 1 else False
     return {
         "proposed_room_label": label or None,
         "matched_open_plan_section": is_section,
+        "matched_title_strip": is_title_strip,
         "candidate_count": count,
         "skip_unique_cross_view_bind": skip,
         "unique_floor_mark_bind_allowed": False,
