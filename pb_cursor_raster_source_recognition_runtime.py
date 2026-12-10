@@ -1292,6 +1292,128 @@ def cursor_exclude_schedule_or_legend_code_occurrences(
     return tuple(kept)
 
 
+# Existing sheet-type labels from weighted_page_type. Not a second resolver.
+_PLAN_FINISH_SCOPE_SHEET_TYPES = frozenset({
+    "Floor Plan",
+    "Finishes Schedule",
+    "Door / Window Schedule",
+    "Reflected Ceiling Plan",
+})
+
+
+def cursor_page_role_receipt(
+    *,
+    page_index: int,
+    page_type: str,
+    confidence: int,
+    evidence: str = "",
+) -> dict[str, Any]:
+    """Wrap an existing sheet-type result. Filename is not an input."""
+    src = _as_page_index(page_index)
+    kind = str(page_type or "Other")
+    try:
+        score = int(confidence)
+    except (TypeError, ValueError):
+        score = 0
+    unique = kind not in ("Other", "") and score > 0
+    physical = kind == "Floor Plan" and score >= 64
+    role = {
+        "page_index": 0 if src is None else src,
+        "page_id": "" if src is None else str(src + 1),
+        "page_type": kind,
+        "confidence": score,
+        "evidence": str(evidence or ""),
+        "unique": unique,
+        "physical_floor_plan": physical,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "sheet_type_resolver": "pb_page_registration_v1225.weighted_page_type",
+        "producer": CURSOR_RASTER_PRODUCER,
+    }
+    role["foreign_to_plan_finish_scope"] = cursor_decoded_page_is_foreign_to_plan_finish_scope(role)
+    return role
+
+
+def cursor_decoded_page_is_foreign_to_plan_finish_scope(
+    role: Mapping[str, Any] | None,
+) -> bool:
+    """True only when the existing sheet type uniquely excludes plan-finish scope.
+
+    Unknown or tied pages stay in-scope so this cannot invent a skip.
+    Floor plans, finish/door schedules and RCPs stay in-scope.
+    """
+    if not isinstance(role, Mapping):
+        return False
+    if role.get("unique") is not True:
+        return False
+    kind = str(role.get("page_type") or "")
+    return kind not in _PLAN_FINISH_SCOPE_SHEET_TYPES
+
+
+def cursor_foreign_decoded_page_ids(
+    roles: Sequence[Mapping[str, Any]] | None,
+) -> tuple[str, ...]:
+    ids = []
+    for role in roles or ():
+        if not isinstance(role, Mapping):
+            continue
+        if not cursor_decoded_page_is_foreign_to_plan_finish_scope(role):
+            continue
+        page_id = str(role.get("page_id") or "")
+        if page_id:
+            ids.append(page_id)
+    return tuple(dict.fromkeys(ids))
+
+
+def cursor_page_roles_from_native_words(
+    source_words_by_page: Mapping[Any, Sequence[Any]] | None,
+) -> tuple[dict[str, Any], ...]:
+    """Type each page from its own native words via the existing sheet-type authority."""
+    if not isinstance(source_words_by_page, Mapping):
+        return ()
+    from pb_page_registration_v1225 import weighted_page_type
+
+    roles: list[dict[str, Any]] = []
+    keys = sorted(
+        source_words_by_page,
+        key=lambda key: (
+            _as_page_index(key) is None,
+            _as_page_index(key) if _as_page_index(key) is not None else 0,
+            str(key),
+        ),
+    )
+    for page_key in keys:
+        idx = _as_page_index(page_key)
+        if idx is None:
+            continue
+        texts: list[str] = []
+        for row in source_words_by_page.get(page_key) or ():
+            if isinstance(row, Mapping):
+                token = str(row.get("text") or row.get("word") or "")
+            elif isinstance(row, Sequence) and not isinstance(row, (str, bytes)) and len(row) > 4:
+                token = str(row[4] or "")
+            else:
+                token = ""
+            if token:
+                texts.append(token)
+        page_type, confidence, evidence = weighted_page_type(
+            " ".join(texts),
+            "",
+            "",
+        )
+        roles.append(
+            cursor_page_role_receipt(
+                page_index=idx,
+                page_type=page_type,
+                confidence=int(confidence or 0),
+                evidence=str(evidence or ""),
+            )
+        )
+        if len(roles) >= MAX_PRIMITIVES:
+            break
+    return tuple(roles)
+
+
 def _midpoint_in_bbox(
     seg: tuple[float, float, float, float],
     bbox: tuple[float, float, float, float],

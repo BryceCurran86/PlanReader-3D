@@ -15,9 +15,13 @@ from pb_cursor_raster_source_recognition_runtime import (
     bbox_hits_cursor_schedule_or_legend_code_negative,
     compile_cursor_raster_recognition,
     corroborate_max_inside_face_on_receipt,
+    cursor_decoded_page_is_foreign_to_plan_finish_scope,
     cursor_document_schedule_or_legend_code_typed_negatives,
     cursor_exclude_schedule_or_legend_code_occurrences,
+    cursor_foreign_decoded_page_ids,
     cursor_native_words_from_fitz_page,
+    cursor_page_role_receipt,
+    cursor_page_roles_from_native_words,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
     max_inside_face_from_canonical_trace,
@@ -1302,6 +1306,50 @@ def test_native_fitz_words_carry_page_index_and_extractor_live_field(tmp_path):
     extractor.extract_from_pdf(pdf_path, pages=[0])
     live = extractor.cursor_raster_recognition_live
     assert "finish_mark_typed_negatives" in live
+    assert "page_roles" in live
+    assert "foreign_decoded_page_ids" in live
     assert live["measurement_authorized"] is False
     assert live["commercial_publishable"] is False
+
+
+def test_unique_elevation_page_is_foreign_to_plan_finish_scope():
+    elevation = cursor_page_role_receipt(
+        page_index=3, page_type="Elevation", confidence=80, evidence="title block: north elevation",
+    )
+    floor = cursor_page_role_receipt(
+        page_index=10, page_type="Floor Plan", confidence=80, evidence="page text: floor plan",
+    )
+    finishes = cursor_page_role_receipt(
+        page_index=27, page_type="Finishes Schedule", confidence=70, evidence="page text: finishes schedule",
+    )
+    tied = cursor_page_role_receipt(
+        page_index=5, page_type="Other", confidence=0, evidence="tied sheet types",
+    )
+    assert elevation["foreign_to_plan_finish_scope"] is True
+    assert elevation["page_id"] == "4"
+    assert cursor_decoded_page_is_foreign_to_plan_finish_scope(floor) is False
+    assert cursor_decoded_page_is_foreign_to_plan_finish_scope(finishes) is False
+    assert cursor_decoded_page_is_foreign_to_plan_finish_scope(tied) is False
+    assert cursor_foreign_decoded_page_ids((elevation, floor, finishes, tied)) == ("4",)
+
+
+def test_page_roles_from_native_words_use_existing_sheet_type_not_filename():
+    roles = cursor_page_roles_from_native_words(
+        {
+            0: (
+                (10.0, 10.0, 80.0, 20.0, "NORTH", 1, 1, 0),
+                (90.0, 10.0, 160.0, 20.0, "ELEVATION", 1, 1, 1),
+            ),
+            1: (
+                (10.0, 10.0, 80.0, 20.0, "FLOOR", 1, 1, 0),
+                (90.0, 10.0, 140.0, 20.0, "PLAN", 1, 1, 1),
+            ),
+        }
+    )
+    by_index = {row["page_index"]: row for row in roles}
+    assert by_index[0]["page_type"] == "Elevation"
+    assert by_index[0]["foreign_to_plan_finish_scope"] is True
+    assert by_index[1]["page_type"] == "Floor Plan"
+    assert by_index[1]["foreign_to_plan_finish_scope"] is False
+    assert by_index[1]["measurement_authorized"] is False
 
