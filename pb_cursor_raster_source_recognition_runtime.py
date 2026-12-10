@@ -1329,6 +1329,19 @@ def compile_cursor_raster_recognition(
         }
         for geom in swing[:256]
     ]
+    section["raster_slider_tracks_pdf_pts"] = [
+        {
+            "bbox": list(geom),
+            "kind": "raster_slider_track",
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "kind_authorized": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+        for geom in sliders[:256]
+    ]
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
     section["drop_occurrence_after_skip"] = False
@@ -1961,6 +1974,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_doorway_interruptions_pdf_pts", [])
         live.setdefault("raster_window_frame_linework_pdf_pts", [])
         live.setdefault("raster_door_leaf_or_swing_pdf_pts", [])
+        live.setdefault("raster_slider_tracks_pdf_pts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2359,6 +2373,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(swing_rows) >= 256:
             break
     swing_packet = cursor_raster_door_leaves_are_not_walls(swing_rows)
+    slider_rows: list[Any] = list(
+        live.get("raster_slider_tracks_pdf_pts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_slider_tracks_pdf_pts") or ():
+            slider_rows.append(row)
+            if len(slider_rows) >= 256:
+                break
+        if len(slider_rows) >= 256:
+            break
+    slider_packet = cursor_raster_slider_tracks_are_not_walls(slider_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -2458,6 +2488,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:256],
         "raster_door_leaf_or_swing_pdf_pts": list(
             swing_packet.get("raster_door_leaf_or_swing_pdf_pts") or ()
+        )[:256],
+        "raster_slider_tracks_pdf_pts": list(
+            slider_packet.get("raster_slider_tracks_pdf_pts") or ()
         )[:256],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -5830,6 +5863,48 @@ def cursor_raster_door_leaves_are_not_walls(
     }
 
 
+def cursor_raster_slider_tracks_are_not_walls(
+    tracks: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU24 sliding tracks / cavity pockets are not walls or door-kind.
+
+    Parallel thin runs beside a genuine gap stay review-only. Not
+    unique-bind skip. Never FIRM. Not a filled doorway or partition.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in tracks or ():
+        payload: dict[str, Any] = dict(row) if isinstance(row, Mapping) else {}
+        if isinstance(row, Mapping):
+            seg = _seg4(row.get("bbox") or row.get("bbox_pdf_pts") or row)
+        else:
+            seg = _seg4(row)
+        if seg is None:
+            continue
+        payload["bbox"] = list(seg)
+        payload["kind"] = str(payload.get("kind") or "raster_slider_track")
+        payload["wall_authority"] = False
+        payload["implies_partition_wall"] = False
+        payload["splits_parent_room"] = False
+        payload["kind_authorized"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 256:
+            break
+    return {
+        "raster_slider_tracks_pdf_pts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "kind_authorized": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "raster_slider_tracks_are_not_walls",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
@@ -5856,6 +5931,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_doorway_interruptions_pdf_pts: Sequence[Any] | None = None,
     raster_window_frame_linework_pdf_pts: Sequence[Any] | None = None,
     raster_door_leaf_or_swing_pdf_pts: Sequence[Any] | None = None,
+    raster_slider_tracks_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -5980,6 +6056,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_door_leaf_or_swing_pdf_pts is not None
         else payload.get("raster_door_leaf_or_swing_pdf_pts")
     )
+    slider_src = (
+        raster_slider_tracks_pdf_pts
+        if raster_slider_tracks_pdf_pts is not None
+        else payload.get("raster_slider_tracks_pdf_pts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -6017,6 +6098,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     )
     window_frames = cursor_raster_window_frames_are_not_walls(window_src)
     swing_leaves = cursor_raster_door_leaves_are_not_walls(swing_src)
+    slider_tracks = cursor_raster_slider_tracks_are_not_walls(slider_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -6086,6 +6168,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_door_leaf_or_swing_pdf_pts"] = list(
         swing_leaves.get("raster_door_leaf_or_swing_pdf_pts") or ()
     )
+    payload["raster_slider_tracks_pdf_pts"] = list(
+        slider_tracks.get("raster_slider_tracks_pdf_pts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["pick_winner"] = False
@@ -6154,6 +6239,7 @@ def cursor_section_not_room_bind_gate(
     raster_doorway_interruptions_pdf_pts: Sequence[Any] | None = None,
     raster_window_frame_linework_pdf_pts: Sequence[Any] | None = None,
     raster_door_leaf_or_swing_pdf_pts: Sequence[Any] | None = None,
+    raster_slider_tracks_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -6186,6 +6272,7 @@ def cursor_section_not_room_bind_gate(
     CU21 genuine doorway interruptions stay topology-only; do not fill as walls.
     CU22 window-frame linework is not a wall, opening, or full-height fill.
     CU23 door-leaf / swing-arc ink is not a wall, door-kind, or filled doorway.
+    CU24 sliding tracks / cavity pockets are not walls, door-kind, or partitions.
     """
     page_marks = tuple(
         row
@@ -6346,6 +6433,9 @@ def cursor_section_not_room_bind_gate(
     )
     swing_leaves = cursor_raster_door_leaves_are_not_walls(
         raster_door_leaf_or_swing_pdf_pts,
+    )
+    slider_tracks = cursor_raster_slider_tracks_are_not_walls(
+        raster_slider_tracks_pdf_pts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -6511,6 +6601,10 @@ def cursor_section_not_room_bind_gate(
             swing_leaves.get("raster_door_leaf_or_swing_pdf_pts") or ()
         ),
         "raster_door_leaves_are_not_walls": True,
+        "raster_slider_tracks_pdf_pts": list(
+            slider_tracks.get("raster_slider_tracks_pdf_pts") or ()
+        ),
+        "raster_slider_tracks_are_not_walls": True,
         "height_authority": False,
         "pick_winner": False,
         "measurement_authorized": False,
@@ -6640,6 +6734,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_door_leaf_or_swing_pdf_pts": list(
             payload.get("raster_door_leaf_or_swing_pdf_pts") or ()
+        ),
+        "raster_slider_tracks_pdf_pts": list(
+            payload.get("raster_slider_tracks_pdf_pts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,

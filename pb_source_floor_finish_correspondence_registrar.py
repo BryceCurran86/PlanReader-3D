@@ -758,6 +758,10 @@ def register_cross_sheet_floor_finish_correspondences(
                     "raster_door_leaf_or_swing_pdf_pts"
                 )
                 or (),
+                raster_slider_tracks_pdf_pts=pkt.get(
+                    "raster_slider_tracks_pdf_pts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:

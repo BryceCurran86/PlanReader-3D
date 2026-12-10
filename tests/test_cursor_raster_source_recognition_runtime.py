@@ -89,6 +89,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_raster_doorway_interruptions_are_topology_only,
     cursor_raster_window_frames_are_not_walls,
     cursor_raster_door_leaves_are_not_walls,
+    cursor_raster_slider_tracks_are_not_walls,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
@@ -4879,6 +4880,65 @@ def test_raster_door_leaves_are_not_walls():
         raster_door_leaf_or_swing_pdf_pts=pkt.get(
             "raster_door_leaf_or_swing_pdf_pts"
         ),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["wall_authority"] is False
+    assert copied["kind_authorized"] is False
+    assert copied["splits_parent_room"] is False
+    assert copied["measurement_authorized"] is False
+
+
+def test_raster_slider_tracks_are_not_walls():
+    tracks = (
+        (0.0, 1.0, 4.0, 1.0),
+        (0.0, 3.0, 4.0, 3.0),
+    )
+    sanitised = cursor_raster_slider_tracks_are_not_walls(tracks)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["kind_authorized"] is False
+    assert sanitised["splits_parent_room"] is False
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "raster_slider_tracks_pdf_pts": [
+                        {"bbox": list(tracks[0])},
+                        {"bbox": list(tracks[1])},
+                    ],
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["raster_slider_tracks_pdf_pts"]) == 2
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        raster_slider_tracks_pdf_pts=pkt.get("raster_slider_tracks_pdf_pts"),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["wall_authority"] is False
+    assert exclusive["raster_slider_tracks_are_not_walls"] is True
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        raster_slider_tracks_pdf_pts=pkt.get("raster_slider_tracks_pdf_pts"),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    assert section_skip["kind_authorized"] is False
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        raster_slider_tracks_pdf_pts=pkt.get("raster_slider_tracks_pdf_pts"),
     )
     assert copied["skip_unique_bind"] is True
     assert copied["wall_authority"] is False
