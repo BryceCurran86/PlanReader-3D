@@ -431,8 +431,8 @@ def compile_cursor_raster_recognition(
         )
 
     # CU15 — double-line walls vs single-line drafting.
-    paired = 0
-    singles = 0
+    paired_geoms: list[tuple[float, float, float, float]] = []
+    singles_geoms: list[tuple[float, float, float, float]] = []
     for face in faces:
         axis = _axis(face)
         partner = False
@@ -452,18 +452,21 @@ def compile_cursor_raster_recognition(
                     partner = True
                     break
         if partner:
-            paired += 1
+            paired_geoms.append(face)
         else:
-            singles += 1
+            singles_geoms.append(face)
+    paired = len(paired_geoms)
+    singles = len(singles_geoms)
     if paired and singles:
         tasks["CU15"] = _task(
             "CU15", "CANDIDATE",
             "double_line_wall_bands_and_single_line_symbols_retained_separately",
-            n=paired, competing=singles,
+            n=paired, competing=singles, geoms=tuple(paired_geoms[:12]),
         )
     elif paired:
         tasks["CU15"] = _task(
-            "CU15", "CANDIDATE", "double_line_wall_bands_only", n=paired,
+            "CU15", "CANDIDATE", "double_line_wall_bands_only",
+            n=paired, geoms=tuple(paired_geoms[:12]),
         )
     else:
         tasks["CU15"] = _task(
@@ -569,6 +572,10 @@ def compile_cursor_raster_recognition(
     max_face = max_inside_face_candidate if isinstance(max_inside_face_candidate, Mapping) else None
     max_status = str((max_face or {}).get("status") or "")
     max_reason = str((max_face or {}).get("reason") or "")
+    max_poly = (
+        _polygon_consecutive_edges((max_face or {}).get("polygon_pdf_pts"))
+        if max_face else ()
+    )
     if len(rings) > 1:
         tasks["CU18"] = _task(
             "CU18", "ABSTAINED",
@@ -590,7 +597,7 @@ def compile_cursor_raster_recognition(
             "CU01", "CANDIDATE",
             "max_inside_face_corroborated_as_raster_evidence_not_selection",
             n=len(perimeter_faces),
-            geoms=rings[0] if rings else (),
+            geoms=rings[0] if rings else max_poly,
         )
     elif max_face and "compet" in max_reason.lower():
         tasks["CU01"] = _task(
@@ -875,6 +882,7 @@ def compile_cursor_raster_recognition(
         source_sha256=source_sha256, page_index=page_index,
         thin=thin, lines=lines,
         thickness_spacings_pt=tuple(sorted({round(s, 1) for s in spacings})),
+        max_inside_face_candidate=max_face,
     )
     tasks["CU30"] = _task(
         "CU30",
@@ -1325,6 +1333,7 @@ def _max_canonical_handoff(
     thin: Sequence[tuple[float, float, float, float]] = (),
     lines: Sequence[tuple[float, float, float, float]] = (),
     thickness_spacings_pt: Sequence[float] = (),
+    max_inside_face_candidate: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     def _kind_rows(tid: str) -> list[list[float]]:
         rec = tasks.get(tid)
@@ -1366,6 +1375,7 @@ def _max_canonical_handoff(
     thickness_evidence = {
         "wall_vs_annotation_reason": getattr(tasks.get("CU03"), "reason", ""),
         "double_line_vs_drafting_reason": getattr(tasks.get("CU15"), "reason", ""),
+        "double_line_face_pdf_pts": _kind_rows("CU15"),
         "thickness_step_count": int(
             getattr(tasks.get("CU14"), "competing_candidate_count", 0) or 0
         ),
@@ -1420,6 +1430,10 @@ def _max_canonical_handoff(
         "commercial_publishable": False,
         "producer": CURSOR_RASTER_PRODUCER,
         "canonical_producer": "pb_canonical_source_trace_runtime",
+        "max_boundary_source_evidence_present": isinstance(
+            (max_inside_face_candidate or {}).get("boundary_source_evidence"), Mapping
+        ) if isinstance(max_inside_face_candidate, Mapping) else False,
+        "physical_exterior_authenticated": False,
     }
     if not isinstance(canonical_model, Mapping):
         return base
@@ -1633,13 +1647,37 @@ def _registration_from_receipt(
     )
 
 
+def _raster_trace_mapping(trace: Any) -> Mapping[str, Any] | None:
+    """Read MAX raster-trace payload. Cursor never retraces the wall ring."""
+    summary = getattr(trace, "summary", None)
+    if isinstance(summary, Mapping):
+        raster_trace = summary.get("raster_source_trace")
+        if isinstance(raster_trace, Mapping):
+            return raster_trace
+        payload = _mapping_from_to_dict(raster_trace)
+        if payload is not None:
+            return payload
+    raster_trace = getattr(trace, "raster_source_trace", None)
+    if isinstance(raster_trace, Mapping):
+        return raster_trace
+    return _mapping_from_to_dict(raster_trace)
+
+
+def _mapping_from_to_dict(row: Any) -> Mapping[str, Any] | None:
+    to_dict = getattr(row, "to_dict", None)
+    if not callable(to_dict):
+        return None
+    try:
+        payload = to_dict()
+    except Exception:
+        return None
+    return payload if isinstance(payload, Mapping) else None
+
+
 def max_inside_face_from_canonical_trace(trace: Any) -> dict[str, Any] | None:
     """Read MAX's already-computed inside-face candidate. Cursor never traces it."""
-    summary = getattr(trace, "summary", None)
-    if not isinstance(summary, Mapping):
-        return None
-    raster_trace = summary.get("raster_source_trace")
-    if not isinstance(raster_trace, Mapping):
+    raster_trace = _raster_trace_mapping(trace)
+    if raster_trace is None:
         return None
     candidate = raster_trace.get("inside_face_candidate")
     return dict(candidate) if isinstance(candidate, Mapping) else None
@@ -1649,11 +1687,8 @@ def max_raster_axis_segments_from_canonical_trace(
     trace: Any,
 ) -> tuple[tuple[float, float, float, float], ...]:
     """Read MAX's already-computed raster axis segments. Cursor never retraces them."""
-    summary = getattr(trace, "summary", None)
-    if not isinstance(summary, Mapping):
-        return ()
-    raster_trace = summary.get("raster_source_trace")
-    if not isinstance(raster_trace, Mapping):
+    raster_trace = _raster_trace_mapping(trace)
+    if raster_trace is None:
         return ()
     return _native_vector_segments(raster_trace.get("candidate_axis_segments_pdf_pts"))
 

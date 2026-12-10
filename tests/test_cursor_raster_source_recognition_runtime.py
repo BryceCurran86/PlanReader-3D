@@ -15,6 +15,8 @@ from pb_cursor_raster_source_recognition_runtime import (
     compile_cursor_raster_recognition,
     corroborate_max_inside_face_on_receipt,
     cursor_raster_handoff_live_status,
+    max_inside_face_from_canonical_trace,
+    max_raster_axis_segments_from_canonical_trace,
     native_vector_segments_from_page_drawings,
     registration_scale_from_authenticated_matrix,
     run_cursor_raster_recognition_stage,
@@ -630,7 +632,9 @@ def test_cu15_paired_faces_are_double_line_not_single_drafting():
     )
     assert receipt["tasks"]["CU15"]["status"] == "CANDIDATE"
     assert "double_line" in receipt["tasks"]["CU15"]["reason"]
+    assert receipt["tasks"]["CU15"]["geometries_pdf_pts"]
     assert receipt["max_canonical_handoff"]["thickness_evidence"]["wall_authority"] is False
+    assert receipt["max_canonical_handoff"]["thickness_evidence"]["double_line_face_pdf_pts"]
 
 
 def test_live_png_stage_recovers_existing_primitive_sheet():
@@ -991,4 +995,49 @@ def test_cu30_hex_sha_page_index_and_geometry_alias_replay():
     assert sidecar["mutates_canonical_walls_openings_rooms"] is False
     from pb_planreader_pdf_extractor import NATIVE_PAGE_FRAME_UNRESOLVED
     assert NATIVE_PAGE_FRAME_UNRESOLVED
+
+
+def test_snap_sized_split_is_not_a_join_and_max_polygon_is_corroboration_only():
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    near = _prim(RASTER_WALL_BAND_FACE, (42.4, 20.0, 80.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 40.0, 28.0))
+    snap = compile_cursor_raster_recognition(
+        (left, near, partner), source_sha256="d" * 64, page_index=0,
+    )
+    assert snap["tasks"]["CU05"]["status"] == "ABSTAINED"
+    assert snap["invented_geometry"] is False
+    face = _prim(RASTER_WALL_BAND_FACE, (10.0, 10.0, 90.0, 10.0))
+    receipt = compile_cursor_raster_recognition(
+        (face,),
+        source_sha256="d" * 64,
+        page_index=0,
+        max_inside_face_candidate={
+            "status": "CANDIDATE",
+            "reason": "raster_closed_inside_face_candidate_unverified",
+            "polygon_pdf_pts": ((0.0, 0.0), (100.0, 0.0), (100.0, 80.0), (0.0, 80.0)),
+            "boundary_source_evidence": {"source_page_index": 0},
+            "physical_exterior_authenticated": True,
+        },
+    )
+    assert receipt["tasks"]["CU01"]["status"] == "CANDIDATE"
+    assert "not_selection" in receipt["tasks"]["CU01"]["reason"]
+    assert receipt["tasks"]["CU01"]["geometries_pdf_pts"]
+    assert receipt["max_canonical_handoff"]["max_boundary_source_evidence_present"] is True
+    assert receipt["max_canonical_handoff"]["physical_exterior_authenticated"] is False
+
+    class _RasterTrace:
+        def to_dict(self):
+            return {
+                "candidate_axis_segments_pdf_pts": [[10.0, 10.0, 90.0, 10.0]],
+                "inside_face_candidate": {
+                    "status": "CANDIDATE",
+                    "reason": "raster_closed_inside_face_candidate_unverified",
+                },
+            }
+
+    trace = type("T", (), {"summary": None, "raster_source_trace": _RasterTrace()})()
+    assert max_inside_face_from_canonical_trace(trace)["status"] == "CANDIDATE"
+    assert max_raster_axis_segments_from_canonical_trace(trace) == (
+        (10.0, 10.0, 90.0, 10.0),
+    )
 
