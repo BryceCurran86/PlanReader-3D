@@ -2057,6 +2057,10 @@ class CrossViewFloorFinishProducer:
                         "raster_gap_arc_tag_receipts"
                     )
                     or (),
+                    raster_threshold_tune_receipts=pkt.get(
+                        "raster_threshold_tune_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

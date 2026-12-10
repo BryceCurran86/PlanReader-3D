@@ -644,6 +644,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_gap_arc_tag_receipts=row.get(
                     "raster_gap_arc_tag_receipts"
                 ),
+                raster_threshold_tune_receipts=row.get(
+                    "raster_threshold_tune_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
