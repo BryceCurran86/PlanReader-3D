@@ -2808,6 +2808,22 @@ def compile_cursor_raster_recognition(
             "takeoff_eligible": False,
         }
     ]
+    section["raster_fill_without_void_receipts"] = [
+        {
+            "kind": "raster_fill_without_void",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "fill_authority": False,
+            "void_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -3831,6 +3847,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_incomplete_schedule_receipts", [])
         live.setdefault("raster_undocumented_raked_pitch_receipts", [])
         live.setdefault("raster_ceiling_without_independent_frame_receipts", [])
+        live.setdefault("raster_fill_without_void_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -6206,6 +6223,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(cl_ifr_rows) >= 8:
             break
     cl_ifr_packet = cursor_ceiling_plan_without_independent_frame_is_not_firm(cl_ifr_rows)
+    fl_vod_rows: list[Any] = list(
+        live.get("raster_fill_without_void_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_fill_without_void_receipts") or ():
+            fl_vod_rows.append(row)
+            if len(fl_vod_rows) >= 8:
+                break
+        if len(fl_vod_rows) >= 8:
+            break
+    fl_vod_packet = cursor_fill_without_void_is_not_opening(fl_vod_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -6679,6 +6712,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_ceiling_without_independent_frame_receipts": list(
             cl_ifr_packet.get("raster_ceiling_without_independent_frame_receipts") or ()
+        )[:8],
+        "raster_fill_without_void_receipts": list(
+            fl_vod_packet.get("raster_fill_without_void_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -13924,6 +13960,63 @@ def cursor_ceiling_plan_without_independent_frame_is_not_firm(
     }
 
 
+def cursor_fill_without_void_is_not_opening(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """A door or window filling without an authenticated void is not an opening.
+
+    Recovered fill-without-void receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Fill, host, void, and schedule identity
+    stay separate objects; fill alone is not opening authority.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_fill_without_void"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["fill_authority"] = False
+        rec["void_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_fill_without_void_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "fill_authority": False,
+        "void_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "reason": "fill_without_void_is_not_opening",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -16293,6 +16386,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_incomplete_schedule_receipts: Sequence[Any] | None = None,
     raster_undocumented_raked_pitch_receipts: Sequence[Any] | None = None,
     raster_ceiling_without_independent_frame_receipts: Sequence[Any] | None = None,
+    raster_fill_without_void_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -17037,6 +17131,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_ceiling_without_independent_frame_receipts is not None
         else payload.get("raster_ceiling_without_independent_frame_receipts")
     )
+    fl_vod_src = (
+        raster_fill_without_void_receipts
+        if raster_fill_without_void_receipts is not None
+        else payload.get("raster_fill_without_void_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -17214,6 +17313,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     in_sch = cursor_incomplete_schedule_is_not_count(in_sch_src)
     ud_rpk = cursor_undocumented_raked_pitch_is_not_firm(ud_rpk_src)
     cl_ifr = cursor_ceiling_plan_without_independent_frame_is_not_firm(cl_ifr_src)
+    fl_vod = cursor_fill_without_void_is_not_opening(fl_vod_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -17656,6 +17756,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_ceiling_without_independent_frame_receipts"] = list(
         cl_ifr.get("raster_ceiling_without_independent_frame_receipts") or ()
     )
+    payload["raster_fill_without_void_receipts"] = list(
+        fl_vod.get("raster_fill_without_void_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -17869,6 +17972,7 @@ def cursor_section_not_room_bind_gate(
     raster_incomplete_schedule_receipts: Sequence[Any] | None = None,
     raster_undocumented_raked_pitch_receipts: Sequence[Any] | None = None,
     raster_ceiling_without_independent_frame_receipts: Sequence[Any] | None = None,
+    raster_fill_without_void_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -18026,6 +18130,7 @@ def cursor_section_not_room_bind_gate(
     Incomplete schedule parsing is not a published opening count.
     An undocumented raked pitch is not source FIRM.
     A ceiling plan without an independent frame is not source FIRM.
+    A door or window filling without an authenticated void is not an opening.
     """
     page_marks = tuple(
         row
@@ -18544,6 +18649,9 @@ def cursor_section_not_room_bind_gate(
     )
     cl_ifr = cursor_ceiling_plan_without_independent_frame_is_not_firm(
         raster_ceiling_without_independent_frame_receipts,
+    )
+    fl_vod = cursor_fill_without_void_is_not_opening(
+        raster_fill_without_void_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -19214,6 +19322,10 @@ def cursor_section_not_room_bind_gate(
             cl_ifr.get("raster_ceiling_without_independent_frame_receipts") or ()
         ),
         "ceiling_plan_without_independent_frame_is_not_firm": True,
+        "raster_fill_without_void_receipts": list(
+            fl_vod.get("raster_fill_without_void_receipts") or ()
+        ),
+        "fill_without_void_is_not_opening": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -19719,6 +19831,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_ceiling_without_independent_frame_receipts": list(
             payload.get("raster_ceiling_without_independent_frame_receipts") or ()
+        ),
+        "raster_fill_without_void_receipts": list(
+            payload.get("raster_fill_without_void_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
