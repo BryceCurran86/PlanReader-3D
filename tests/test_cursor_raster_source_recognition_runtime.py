@@ -1812,6 +1812,8 @@ def test_extractor_live_stamps_plan_sheet_marks_without_unique_winner():
     assert "FT9" in codes
     assert "WA12" in codes
     assert live.get("plan_sheet_finish_unique") is False
+    assert live.get("use_section_label_as_floor_polygon_target") is False
+    assert live.get("section_label_is_not_exclusive_room") is True
     assert live.get("measurement_authorized") is False
     doc.close()
 

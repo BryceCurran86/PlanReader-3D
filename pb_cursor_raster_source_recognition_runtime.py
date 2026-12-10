@@ -1358,6 +1358,8 @@ def cursor_extractor_finish_scope_placeholder() -> dict[str, Any]:
         "pages": [],
         "finish_mark_typed_negatives": [],
         "plan_sheet_finish_marks": [],
+        "use_section_label_as_floor_polygon_target": False,
+        "section_label_is_not_exclusive_room": True,
         "page_roles": [],
         "foreign_decoded_page_ids": [],
         "measurement_authorized": False,
@@ -1399,6 +1401,8 @@ def stamp_cursor_extractor_finish_scope_live(
             )
         ]
         live["plan_sheet_finish_unique"] = False
+        live["use_section_label_as_floor_polygon_target"] = False
+        live["section_label_is_not_exclusive_room"] = True
         live["page_roles"] = [dict(row) for row in roles]
         live["foreign_decoded_page_ids"] = list(cursor_foreign_decoded_page_ids(roles))
         live["measurement_authorized"] = False
@@ -1421,6 +1425,8 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("finish_mark_typed_negatives", [])
         live.setdefault("plan_sheet_finish_marks", [])
         live.setdefault("plan_sheet_finish_unique", False)
+        live.setdefault("use_section_label_as_floor_polygon_target", False)
+        live.setdefault("section_label_is_not_exclusive_room", True)
         live.setdefault("page_roles", [])
         live.setdefault("foreign_decoded_page_ids", [])
         live["measurement_authorized"] = False
