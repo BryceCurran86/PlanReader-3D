@@ -487,6 +487,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 native_vector_overlay_pdf_pts=row.get(
                     "native_vector_overlay_pdf_pts"
                 ),
+                raster_vector_registration_receipts=row.get(
+                    "raster_vector_registration_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")

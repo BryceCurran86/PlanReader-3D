@@ -1141,6 +1141,15 @@ def compile_cursor_raster_recognition(
         }
         for geom in overlay_geoms[:512]
     ]
+    rec = dict(reg.to_dict()) if hasattr(reg, "to_dict") else {}
+    rec["scale_authority"] = False
+    rec["skip_unique_bind"] = False
+    rec["unique_floor_mark_bind_allowed"] = False
+    rec["wall_authority"] = False
+    rec["page_scale_calibration"] = False
+    rec["measurement_authorized"] = False
+    rec["commercial_publishable"] = False
+    section["raster_vector_registration_receipts"] = [rec]
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
     section["drop_occurrence_after_skip"] = False
@@ -1759,6 +1768,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("annotation_thin_runs_pdf_pts", [])
         live.setdefault("overlapping_raster_tile_faces_pdf_pts", [])
         live.setdefault("native_vector_overlay_pdf_pts", [])
+        live.setdefault("raster_vector_registration_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -1928,6 +1938,27 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(overlay_rows) >= 512:
             break
     overlay_packet = cursor_native_vector_overlay_wins_over_raster(overlay_rows)
+    registration_rows: list[Any] = [
+        dict(row)
+        for row in (live.get("raster_vector_registration_receipts") or ())
+        if isinstance(row, Mapping)
+    ]
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_vector_registration_receipts") or ():
+            if isinstance(row, Mapping):
+                registration_rows.append(dict(row))
+            if len(registration_rows) >= 32:
+                break
+        if len(registration_rows) >= 32:
+            break
+    registration_packet = cursor_raster_vector_registration_is_not_scale_or_bind(
+        registration_rows,
+    )
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -1986,6 +2017,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "native_vector_overlay_pdf_pts": list(
             overlay_packet.get("native_vector_overlay_pdf_pts") or ()
         )[:512],
+        "raster_vector_registration_receipts": list(
+            registration_packet.get("raster_vector_registration_receipts") or ()
+        )[:32],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -4781,6 +4815,42 @@ def cursor_native_vector_overlay_wins_over_raster(
     }
 
 
+def cursor_raster_vector_registration_is_not_scale_or_bind(
+    receipts: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU09/CU10 raster-to-vector registration is not a page scale.
+
+    Axis-aligned registration stays review-only. Not unique-bind skip, not
+    wall authority, not a second scale resolver. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in receipts or ():
+        if not isinstance(row, Mapping):
+            continue
+        payload = dict(row)
+        payload["scale_authority"] = False
+        payload["page_scale_calibration"] = False
+        payload["skip_unique_bind"] = False
+        payload["unique_floor_mark_bind_allowed"] = False
+        payload["wall_authority"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 32:
+            break
+    return {
+        "raster_vector_registration_receipts": rows,
+        "scale_authority": False,
+        "page_scale_calibration": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "wall_authority": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "raster_vector_registration_is_not_scale_or_bind",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
@@ -4793,6 +4863,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     annotation_thin_runs_pdf_pts: Sequence[Any] | None = None,
     overlapping_raster_tile_faces_pdf_pts: Sequence[Any] | None = None,
     native_vector_overlay_pdf_pts: Sequence[Any] | None = None,
+    raster_vector_registration_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -4847,6 +4918,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if native_vector_overlay_pdf_pts is not None
         else payload.get("native_vector_overlay_pdf_pts")
     )
+    registration_src = (
+        raster_vector_registration_receipts
+        if raster_vector_registration_receipts is not None
+        else payload.get("raster_vector_registration_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -4856,6 +4932,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     annotations = cursor_annotation_thin_runs_are_not_walls(annotation_src)
     overlaps = cursor_overlapping_raster_tiles_are_not_merged_walls(overlap_src)
     overlay = cursor_native_vector_overlay_wins_over_raster(overlay_src)
+    registration = cursor_raster_vector_registration_is_not_scale_or_bind(
+        registration_src,
+    )
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -4882,6 +4961,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     )
     payload["native_vector_overlay_pdf_pts"] = list(
         overlay.get("native_vector_overlay_pdf_pts") or ()
+    )
+    payload["raster_vector_registration_receipts"] = list(
+        registration.get("raster_vector_registration_receipts") or ()
     )
     payload["raster_background_filled"] = False
     payload["kind_authorized"] = False
@@ -4934,6 +5016,7 @@ def cursor_section_not_room_bind_gate(
     annotation_thin_runs_pdf_pts: Sequence[Any] | None = None,
     overlapping_raster_tile_faces_pdf_pts: Sequence[Any] | None = None,
     native_vector_overlay_pdf_pts: Sequence[Any] | None = None,
+    raster_vector_registration_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -4952,6 +5035,7 @@ def cursor_section_not_room_bind_gate(
     CU06 thin annotation runs overlapping words are not partition walls.
     CU07 overlapping raster tile faces are not silently merged into a wall.
     CU08 native vector overlay wins over raster background; not a filled wall.
+    CU09/CU10 raster-to-vector registration is not a page scale or unique-bind.
     """
     page_marks = tuple(
         row
@@ -5071,6 +5155,9 @@ def cursor_section_not_room_bind_gate(
     native_overlay = cursor_native_vector_overlay_wins_over_raster(
         native_vector_overlay_pdf_pts,
     )
+    registration = cursor_raster_vector_registration_is_not_scale_or_bind(
+        raster_vector_registration_receipts,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -5177,6 +5264,11 @@ def cursor_section_not_room_bind_gate(
         "native_vector_overlay_wins_over_raster": True,
         "raster_background_filled": False,
         "kind_authorized": False,
+        "raster_vector_registration_receipts": list(
+            registration.get("raster_vector_registration_receipts") or ()
+        ),
+        "raster_vector_registration_is_not_scale_or_bind": True,
+        "page_scale_calibration": False,
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -5263,6 +5355,10 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_background_filled": False,
         "kind_authorized": False,
+        "raster_vector_registration_receipts": list(
+            payload.get("raster_vector_registration_receipts") or ()
+        ),
+        "page_scale_calibration": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": reason,
