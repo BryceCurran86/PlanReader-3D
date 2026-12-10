@@ -33,6 +33,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_plan_sheet_material_code_occurrences,
     cursor_same_native_block_room_label_and_code_pairs,
     cursor_extract_plan_sheet_finish_marks,
+    cursor_open_plan_section_label_receipts,
+    cursor_finish_marks_inside_box,
+    cursor_section_vs_parent_room_receipt,
     stamp_cursor_extractor_finish_scope_live,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
@@ -1798,6 +1801,36 @@ def test_extractor_live_stamps_plan_sheet_marks_without_unique_winner():
     assert live.get("plan_sheet_finish_unique") is False
     assert live.get("measurement_authorized") is False
     doc.close()
+
+
+def test_open_plan_section_receipts_do_not_invent_partition_walls():
+    words = (
+        {"text": "ZONEA", "block_no": 1, "page_index": 2, "bbox": (10.0, 10.0, 20.0, 20.0)},
+        {"text": "ZONEB", "block_no": 2, "page_index": 2, "bbox": (80.0, 10.0, 90.0, 20.0)},
+        {"text": "FT9", "block_no": 3, "page_index": 2, "bbox": (12.0, 40.0, 22.0, 50.0)},
+        {"text": "FT8", "block_no": 4, "page_index": 2, "bbox": (200.0, 200.0, 210.0, 210.0)},
+    )
+    labels = cursor_open_plan_section_label_receipts(
+        words, section_label_tokens=("ZONEA", "ZONEB"),
+    )
+    assert {row["text"] for row in labels} == {"ZONEA", "ZONEB"}
+    assert all(row["implies_partition_wall"] is False for row in labels)
+    assert all(row["splits_parent_room"] is False for row in labels)
+    marks = cursor_plan_sheet_material_code_occurrences(words, ())
+    inside = cursor_finish_marks_inside_box(marks, (0.0, 0.0, 100.0, 100.0))
+    assert [row["code"] for row in inside] == ["FT9"]
+    receipt = cursor_section_vs_parent_room_receipt(
+        section_labels=labels,
+        parent_room_box=(0.0, 0.0, 100.0, 100.0),
+        finish_marks=marks,
+        raster_gaps=((40.0, 10.0, 40.0, 50.0),),
+    )
+    assert receipt["implies_partition_wall"] is False
+    assert receipt["splits_parent_room"] is False
+    assert receipt["section_polygon_invented"] is False
+    assert receipt["unique_section_finish"] is False
+    assert receipt["distinct_finish_codes_in_parent"] == ["FT9"]
+    assert receipt["section_transition_gaps_pdf_pts"] == [[40.0, 10.0, 40.0, 50.0]]
 
 
 def test_extractor_class_source_does_not_embed_wall_topology_isolation_token():

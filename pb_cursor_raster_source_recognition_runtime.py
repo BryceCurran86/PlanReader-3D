@@ -1715,6 +1715,141 @@ def cursor_same_native_block_room_label_and_code_pairs(
     return tuple(out)
 
 
+def _midpoint_xy(bbox: Any) -> tuple[float, float] | None:
+    try:
+        x0, y0, x1, y1 = (float(v) for v in (bbox or ())[:4])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+        return None
+    return ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+
+
+def cursor_open_plan_section_label_receipts(
+    words: Sequence[Any] | None,
+    *,
+    section_label_tokens: Sequence[str] | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Native tokens that can name a finish/functional section.
+
+    Caller supplies labels from independently authenticated room-area records.
+    Does not invent partition walls, split a parent room, or pick a unique
+    section owner. Not measurement authority.
+    """
+    tokens = {
+        str(token or "").strip().upper()
+        for token in (section_label_tokens or ())
+        if str(token or "").strip()
+    }
+    if not tokens:
+        return ()
+    out: list[dict[str, Any]] = []
+    for word in words or ():
+        fields = _cursor_word_fields(word)
+        if fields is None or fields["text"].upper() not in tokens:
+            continue
+        mid = _midpoint_xy(fields["bbox"])
+        out.append(
+            {
+                "text": fields["text"],
+                "bbox": fields["bbox"],
+                "x": None if mid is None else mid[0],
+                "y": None if mid is None else mid[1],
+                "page_index": fields["page_index"],
+                "block_no": fields["block_no"],
+                "implies_partition_wall": False,
+                "splits_parent_room": False,
+                "unique_section_owner": False,
+            }
+        )
+    return tuple(out)
+
+
+def cursor_finish_marks_inside_box(
+    marks: Sequence[Mapping[str, Any]] | None,
+    box: Sequence[float] | None,
+) -> tuple[dict[str, Any], ...]:
+    """Retain every plan-sheet mark whose midpoint is inside ``box``.
+
+    Never picks a remaining winner. Not measurement authority.
+    """
+    try:
+        bx0, by0, bx1, by1 = (float(v) for v in (box or ())[:4])
+    except (TypeError, ValueError, IndexError):
+        return ()
+    if not all(math.isfinite(v) for v in (bx0, by0, bx1, by1)):
+        return ()
+    if bx1 < bx0:
+        bx0, bx1 = bx1, bx0
+    if by1 < by0:
+        by0, by1 = by1, by0
+    out: list[dict[str, Any]] = []
+    for mark in marks or ():
+        if not isinstance(mark, Mapping):
+            continue
+        x, y = mark.get("x"), mark.get("y")
+        if x is None or y is None:
+            mid = _midpoint_xy(mark.get("bbox") or mark.get("bbox_pdf_pts"))
+            if mid is None:
+                continue
+            x, y = mid
+        try:
+            px, py = float(x), float(y)
+        except (TypeError, ValueError):
+            continue
+        if not (bx0 <= px <= bx1 and by0 <= py <= by1):
+            continue
+        row = dict(mark)
+        row["unique_plan_occurrence"] = False
+        out.append(row)
+    return tuple(out)
+
+
+def cursor_section_vs_parent_room_receipt(
+    *,
+    section_labels: Sequence[Mapping[str, Any]] | None = None,
+    parent_room_box: Sequence[float] | None = None,
+    finish_marks: Sequence[Mapping[str, Any]] | None = None,
+    raster_gaps: Sequence[Sequence[float]] | None = None,
+) -> dict[str, Any]:
+    """Distinguish a parent room box from finish-section evidence.
+
+    Raster gaps are possible section transitions, never filled. A closed
+    section polygon is not invented. Not measurement authority.
+    """
+    labels = tuple(row for row in (section_labels or ()) if isinstance(row, Mapping))
+    marks = cursor_finish_marks_inside_box(finish_marks, parent_room_box)
+    codes = tuple(
+        dict.fromkeys(
+            str(row.get("code") or "").strip().upper()
+            for row in marks
+            if str(row.get("code") or "").strip()
+        )
+    )
+    gaps = []
+    for gap in raster_gaps or ():
+        try:
+            gx0, gy0, gx1, gy1 = (float(v) for v in gap[:4])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if all(math.isfinite(v) for v in (gx0, gy0, gx1, gy1)):
+            gaps.append((gx0, gy0, gx1, gy1))
+    return {
+        "parent_room_box": None if parent_room_box is None else list(parent_room_box),
+        "section_label_count": len(labels),
+        "section_labels": [dict(row) for row in labels],
+        "finish_marks_in_parent": [dict(row) for row in marks],
+        "distinct_finish_codes_in_parent": list(codes),
+        "unique_section_finish": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "section_polygon_invented": False,
+        "section_transition_gaps_pdf_pts": [list(g) for g in gaps[:MAX_PRIMITIVES]],
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
 # Existing sheet-type labels from weighted_page_type. Not a second resolver.
 _PLAN_FINISH_SCOPE_SHEET_TYPES = frozenset({
     "Floor Plan",
