@@ -537,6 +537,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_topology_only_doorway_closures_pdf_pts=row.get(
                     "raster_topology_only_doorway_closures_pdf_pts"
                 ),
+                raster_room_perimeter_gaps_pdf_pts=row.get(
+                    "raster_room_perimeter_gaps_pdf_pts"
+                ),
             )
         )
         note("open_plan_section_consumed")

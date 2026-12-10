@@ -1385,6 +1385,20 @@ def compile_cursor_raster_recognition(
         }
         for geom in genuine[:256]
     ]
+    section["raster_room_perimeter_gaps_pdf_pts"] = [
+        {
+            "bbox": list(geom),
+            "kind": "raster_room_perimeter_gap",
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "pick_winner": False,
+            "kind_authorized": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+        for geom in gaps[:256]
+    ]
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
     section["drop_occurrence_after_skip"] = False
@@ -2021,6 +2035,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_damaged_ink_pdf_pts", [])
         live.setdefault("raster_shared_pier_adjacent_openings_pdf_pts", [])
         live.setdefault("raster_topology_only_doorway_closures_pdf_pts", [])
+        live.setdefault("raster_room_perimeter_gaps_pdf_pts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2487,6 +2502,24 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
     closure_packet = cursor_raster_doorway_closures_are_topology_only(
         closure_rows,
     )
+    room_gap_rows: list[Any] = list(
+        live.get("raster_room_perimeter_gaps_pdf_pts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_room_perimeter_gaps_pdf_pts") or ():
+            room_gap_rows.append(row)
+            if len(room_gap_rows) >= 256:
+                break
+        if len(room_gap_rows) >= 256:
+            break
+    room_gap_packet = cursor_raster_room_perimeter_gaps_are_not_walls(
+        room_gap_rows,
+    )
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -2600,6 +2633,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "raster_topology_only_doorway_closures_pdf_pts": list(
             closure_packet.get("raster_topology_only_doorway_closures_pdf_pts")
             or ()
+        )[:256],
+        "raster_room_perimeter_gaps_pdf_pts": list(
+            room_gap_packet.get("raster_room_perimeter_gaps_pdf_pts") or ()
         )[:256],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -6152,6 +6188,50 @@ def cursor_raster_doorway_closures_are_topology_only(
     }
 
 
+def cursor_raster_room_perimeter_gaps_are_not_walls(
+    room_gaps: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU28 unresolved room-perimeter gaps stay open.
+
+    Gaps are not filled as walls and do not pick a ring. Not unique-bind
+    skip. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in room_gaps or ():
+        payload: dict[str, Any] = dict(row) if isinstance(row, Mapping) else {}
+        if isinstance(row, Mapping):
+            seg = _seg4(row.get("bbox") or row.get("bbox_pdf_pts") or row)
+        else:
+            seg = _seg4(row)
+        if seg is None:
+            continue
+        payload["bbox"] = list(seg)
+        payload["kind"] = str(payload.get("kind") or "raster_room_perimeter_gap")
+        payload["wall_authority"] = False
+        payload["implies_partition_wall"] = False
+        payload["splits_parent_room"] = False
+        payload["pick_winner"] = False
+        payload["kind_authorized"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 256:
+            break
+    return {
+        "raster_room_perimeter_gaps_pdf_pts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "pick_winner": False,
+        "kind_authorized": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "raster_room_perimeter_gaps_are_not_walls",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
@@ -6182,6 +6262,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_damaged_ink_pdf_pts: Sequence[Any] | None = None,
     raster_shared_pier_adjacent_openings_pdf_pts: Sequence[Any] | None = None,
     raster_topology_only_doorway_closures_pdf_pts: Sequence[Any] | None = None,
+    raster_room_perimeter_gaps_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -6326,6 +6407,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_topology_only_doorway_closures_pdf_pts is not None
         else payload.get("raster_topology_only_doorway_closures_pdf_pts")
     )
+    room_gap_src = (
+        raster_room_perimeter_gaps_pdf_pts
+        if raster_room_perimeter_gaps_pdf_pts is not None
+        else payload.get("raster_room_perimeter_gaps_pdf_pts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -6370,6 +6456,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     )
     doorway_closures = cursor_raster_doorway_closures_are_topology_only(
         closure_src,
+    )
+    room_perimeter_gaps = cursor_raster_room_perimeter_gaps_are_not_walls(
+        room_gap_src,
     )
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
@@ -6453,6 +6542,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         doorway_closures.get("raster_topology_only_doorway_closures_pdf_pts")
         or ()
     )
+    payload["raster_room_perimeter_gaps_pdf_pts"] = list(
+        room_perimeter_gaps.get("raster_room_perimeter_gaps_pdf_pts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -6526,6 +6618,7 @@ def cursor_section_not_room_bind_gate(
     raster_damaged_ink_pdf_pts: Sequence[Any] | None = None,
     raster_shared_pier_adjacent_openings_pdf_pts: Sequence[Any] | None = None,
     raster_topology_only_doorway_closures_pdf_pts: Sequence[Any] | None = None,
+    raster_room_perimeter_gaps_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -6562,6 +6655,7 @@ def cursor_section_not_room_bind_gate(
     CU25 damaged raster ink is not an opening, wall, or filled doorway.
     CU26 adjacent openings around a shared pier stay unmerged; not a wall.
     CU27 doorway closures are topology-only, not full-height walls.
+    CU28 unresolved room-perimeter gaps stay open; do not invent filling walls.
     """
     page_marks = tuple(
         row
@@ -6734,6 +6828,9 @@ def cursor_section_not_room_bind_gate(
     )
     doorway_closures = cursor_raster_doorway_closures_are_topology_only(
         raster_topology_only_doorway_closures_pdf_pts,
+    )
+    room_perimeter_gaps = cursor_raster_room_perimeter_gaps_are_not_walls(
+        raster_room_perimeter_gaps_pdf_pts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -6917,6 +7014,10 @@ def cursor_section_not_room_bind_gate(
             or ()
         ),
         "raster_doorway_closures_are_topology_only": True,
+        "raster_room_perimeter_gaps_pdf_pts": list(
+            room_perimeter_gaps.get("raster_room_perimeter_gaps_pdf_pts") or ()
+        ),
+        "raster_room_perimeter_gaps_are_not_walls": True,
         "height_authority": False,
         "pick_winner": False,
         "measurement_authorized": False,
@@ -7058,6 +7159,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_topology_only_doorway_closures_pdf_pts": list(
             payload.get("raster_topology_only_doorway_closures_pdf_pts") or ()
+        ),
+        "raster_room_perimeter_gaps_pdf_pts": list(
+            payload.get("raster_room_perimeter_gaps_pdf_pts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,

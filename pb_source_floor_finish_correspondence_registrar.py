@@ -774,6 +774,10 @@ def register_cross_sheet_floor_finish_correspondences(
                     "raster_topology_only_doorway_closures_pdf_pts"
                 )
                 or (),
+                raster_room_perimeter_gaps_pdf_pts=pkt.get(
+                    "raster_room_perimeter_gaps_pdf_pts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:
