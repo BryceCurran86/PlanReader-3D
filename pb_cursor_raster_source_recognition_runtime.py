@@ -1117,14 +1117,18 @@ def cursor_schedule_or_legend_code_typed_negatives(
 ) -> tuple[dict[str, Any], ...]:
     """CU06 extras: schedule/legend code rows are typed negatives, not unique marks.
 
-    Two or more finish/opening codes on one source line, or three or more of the
-    same prefix in one vertical code column, cannot uniquely own a plan-room
-    occurrence. Mixed FT/WA marks stacked in aligned rooms are not a schedule
-    column. A lone code is retained for AG to bind. Extra-page tagged words are
-    ignored. This is not measurement authority.
+    Two or more finish/opening codes on one source line, three or more of the
+    same prefix in one vertical code column, or three or more packed codes on
+    one paper-Y (CAD often gives each legend code its own block/line) cannot
+    uniquely own a plan-room occurrence. Mixed FT/WA marks stacked in aligned
+    rooms are not a schedule column. Same-Y room marks spaced farther than the
+    existing gap cap stay as candidates. A lone code is retained for AG to
+    bind. Extra-page tagged words are ignored. This is not measurement
+    authority.
     """
     by_line: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
     by_x: dict[float, list[dict[str, Any]]] = {}
+    items: list[dict[str, Any]] = []
     for row in source_words or ():
         if not _word_belongs_to_page(row, page_index):
             continue
@@ -1139,10 +1143,11 @@ def cursor_schedule_or_legend_code_typed_negatives(
             y_mid = _quantize_pt((box[1] + box[3]) / 2.0)
             line_key = ("y", y_mid)
         item = _code_item(code=code, box=box, page_index=page_index)
+        items.append(item)
         by_line.setdefault(tuple(line_key), []).append(item)
         x_mid = _quantize_pt((box[0] + box[2]) / 2.0)
         by_x.setdefault(x_mid, []).append(item)
-        if sum(len(v) for v in by_line.values()) >= MAX_PRIMITIVES:
+        if len(items) >= MAX_PRIMITIVES:
             break
     keyed: dict[tuple[Any, ...], dict[str, Any]] = {}
 
@@ -1169,6 +1174,50 @@ def cursor_schedule_or_legend_code_typed_negatives(
             }
             if len(ys) >= 3:
                 _keep(prefix_group)
+    by_y = sorted(
+        items,
+        key=lambda row: (
+            float(row["bbox_pdf_pts"][1]) + float(row["bbox_pdf_pts"][3])
+        )
+        / 2.0,
+    )
+    y_groups: list[list[dict[str, Any]]] = []
+    current: list[dict[str, Any]] = []
+    prev_y: float | None = None
+    for row in by_y:
+        y_mid = (
+            float(row["bbox_pdf_pts"][1]) + float(row["bbox_pdf_pts"][3])
+        ) / 2.0
+        if prev_y is not None and abs(y_mid - prev_y) > _GAP_MIN_PT:
+            if current:
+                y_groups.append(current)
+            current = []
+        current.append(row)
+        prev_y = y_mid
+    if current:
+        y_groups.append(current)
+    for group in y_groups:
+        ordered = sorted(
+            group,
+            key=lambda row: (
+                float(row["bbox_pdf_pts"][0]) + float(row["bbox_pdf_pts"][2])
+            )
+            / 2.0,
+        )
+        run: list[dict[str, Any]] = []
+        prev_x: float | None = None
+        for row in ordered:
+            x_mid = (
+                float(row["bbox_pdf_pts"][0]) + float(row["bbox_pdf_pts"][2])
+            ) / 2.0
+            if prev_x is not None and (x_mid - prev_x) > _GAP_MAX_PT:
+                if len(run) >= 3:
+                    _keep(run)
+                run = []
+            run.append(row)
+            prev_x = x_mid
+        if len(run) >= 3:
+            _keep(run)
     out = sorted(keyed.values(), key=lambda row: (row["code"], row["bbox_pdf_pts"]))
     return tuple(out[:MAX_PRIMITIVES])
 
@@ -1486,6 +1535,108 @@ def cursor_decoded_pages_for_plan_finish_scope(
     if not foreign:
         return pages
     return tuple(page for page in pages if str(page) not in foreign)
+
+
+def cursor_page_roles_from_fitz_document(
+    pdf: Any,
+    *,
+    decoded_pages: Sequence[Any] | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Title-authority sheet types from the PDF material publish already opened.
+
+    Filename is not an input. Unknown or tied pages stay in-scope. Fail-closed:
+    a title-authority error falls back to native text, then to a non-unique
+    Other role that cannot skip a page.
+    """
+    try:
+        page_count = int(getattr(pdf, "page_count", 0) or 0)
+    except (TypeError, ValueError):
+        return ()
+    if page_count <= 0:
+        return ()
+    pages: list[int] = []
+    if decoded_pages is None:
+        pages = list(range(1, min(page_count, 64) + 1))
+    else:
+        for raw in decoded_pages:
+            idx = _as_page_index(raw)
+            if idx is None or idx <= 0 or idx > page_count:
+                continue
+            pages.append(idx)
+        pages = sorted(set(pages))[:64]
+    if not pages:
+        return ()
+
+    titles: dict[int, tuple[str, int]] = {}
+    try:
+        from pb_page_title_authority import analyse_page, resolve_document
+
+        analyses = [
+            analyse_page(pdf[page_number - 1], page_number)
+            for page_number in pages
+        ]
+        resolved = resolve_document(analyses)
+        for page_number, result in zip(pages, resolved):
+            titles[page_number] = (
+                str(getattr(result, "title", "") or ""),
+                int(getattr(result, "confidence", 0) or 0),
+            )
+    except Exception:
+        titles = {}
+
+    roles: list[dict[str, Any]] = []
+    for page_number in pages:
+        heading, score = titles.get(page_number, ("", 0))
+        native = ""
+        if not heading or score <= 0:
+            try:
+                native = str(pdf[page_number - 1].get_text("text") or "")
+            except Exception:
+                native = ""
+        try:
+            roles.append(
+                cursor_page_role_from_title_or_native_text(
+                    page_index=page_number - 1,
+                    title=heading,
+                    title_confidence=score,
+                    native_text=native,
+                )
+            )
+        except Exception:
+            roles.append(
+                cursor_page_role_receipt(
+                    page_index=page_number - 1,
+                    page_type="Other",
+                    confidence=0,
+                    evidence="page_role_unavailable",
+                )
+            )
+        if len(roles) >= MAX_PRIMITIVES:
+            break
+    return tuple(roles)
+
+
+def cursor_decoded_pages_for_plan_finish_scope_from_fitz(
+    pdf: Any,
+    decoded_pages: Sequence[Any] | None,
+) -> tuple[int, ...]:
+    """Drop-in for ``sorted(decoded_pages)`` in material ``publish()``.
+
+    The producer already has ``pdf = fitz.open(stream=source_bytes)``. Unique
+    foreign sheets (elevations, sections, roofs) are skipped. Floor plans,
+    finish/door schedules, RCPs and unknown/tied sheets stay. Role failure
+    keeps the original decoded page set.
+    """
+    pages = cursor_decoded_pages_for_plan_finish_scope(decoded_pages, ())
+    if not pages:
+        return pages
+    try:
+        roles = cursor_page_roles_from_fitz_document(pdf, decoded_pages=pages)
+    except Exception:
+        return pages
+    if not roles:
+        return pages
+    return cursor_decoded_pages_for_plan_finish_scope(pages, roles)
 
 
 def cursor_filter_material_occurrence_results(

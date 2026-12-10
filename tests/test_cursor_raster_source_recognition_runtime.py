@@ -17,6 +17,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     corroborate_max_inside_face_on_receipt,
     cursor_decoded_page_is_foreign_to_plan_finish_scope,
     cursor_decoded_pages_for_plan_finish_scope,
+    cursor_decoded_pages_for_plan_finish_scope_from_fitz,
     cursor_document_schedule_or_legend_code_typed_negatives,
     cursor_exclude_schedule_or_legend_code_occurrences,
     cursor_filter_material_occurrence_results,
@@ -24,6 +25,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_native_words_from_fitz_page,
     cursor_page_role_from_title_or_native_text,
     cursor_page_role_receipt,
+    cursor_page_roles_from_fitz_document,
     cursor_page_roles_from_native_words,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
@@ -1456,4 +1458,116 @@ def test_occurrence_results_drop_foreign_pages_and_schedule_columns():
     assert len(kept) == 1
     assert kept[0]["page_id"] == "11"
     assert kept[0]["code"] == "FT3"
+
+
+def test_fitz_document_drop_in_skips_unique_elevation_keeps_unknown_and_finish_sheet():
+    doc = fitz.open()
+    floor = doc.new_page()
+    floor.insert_text((72.0, 72.0), "GENERAL ARRANGEMENT FLOOR PLAN")
+    floor.insert_text((200.0, 200.0), "FT3")
+    elevation = doc.new_page()
+    elevation.insert_text((72.0, 72.0), "NORTH ELEVATION")
+    elevation.insert_text((200.0, 200.0), "FT3 CARPET ON CONCRETE")
+    notes = doc.new_page()
+    notes.insert_text((72.0, 72.0), "GENERAL NOTES")
+    roles = cursor_page_roles_from_fitz_document(doc, decoded_pages=(1, 2, 3))
+    by_id = {row["page_id"]: row for row in roles}
+    assert by_id["2"]["page_type"] == "Elevation"
+    assert by_id["2"]["foreign_to_plan_finish_scope"] is True
+    assert by_id["1"]["foreign_to_plan_finish_scope"] is False
+    assert by_id["3"]["foreign_to_plan_finish_scope"] is False
+    kept = cursor_decoded_pages_for_plan_finish_scope_from_fitz(doc, (1, 2, 3))
+    assert kept == (1, 3)
+    assert cursor_decoded_pages_for_plan_finish_scope_from_fitz(doc, (1, 2)) == (1,)
+    doc.close()
+
+
+def test_packed_same_y_cad_legend_codes_are_typed_negatives_spaced_rooms_are_not():
+    legend = (
+        {
+            "bbox": (10.0, 20.0, 22.0, 28.0),
+            "text": "FT1",
+            "page_index": 10,
+            "block_no": 1,
+            "line_no": 0,
+        },
+        {
+            "bbox": (30.0, 20.4, 42.0, 28.4),
+            "text": "FT2",
+            "page_index": 10,
+            "block_no": 2,
+            "line_no": 0,
+        },
+        {
+            "bbox": (50.0, 20.8, 62.0, 28.8),
+            "text": "FT3",
+            "page_index": 10,
+            "block_no": 3,
+            "line_no": 0,
+        },
+        {
+            "bbox": (200.0, 80.0, 212.0, 88.0),
+            "text": "FT3",
+            "page_index": 10,
+            "block_no": 4,
+            "line_no": 0,
+        },
+    )
+    negatives = cursor_schedule_or_legend_code_typed_negatives(legend, page_index=10)
+    assert {row["code"] for row in negatives} == {"FT1", "FT2", "FT3"}
+    assert bbox_hits_cursor_schedule_or_legend_code_negative(
+        (50.0, 20.0, 62.0, 28.0), negatives, page_index=10,
+    ) is True
+    assert bbox_hits_cursor_schedule_or_legend_code_negative(
+        (200.0, 80.0, 212.0, 88.0), negatives, page_index=10,
+    ) is False
+    rooms = (
+        {
+            "bbox": (10.0, 20.0, 22.0, 28.0),
+            "text": "FT3",
+            "page_index": 10,
+            "block_no": 1,
+            "line_no": 0,
+        },
+        {
+            "bbox": (100.0, 20.0, 112.0, 28.0),
+            "text": "FT3",
+            "page_index": 10,
+            "block_no": 2,
+            "line_no": 0,
+        },
+        {
+            "bbox": (190.0, 20.0, 202.0, 28.0),
+            "text": "FT3",
+            "page_index": 10,
+            "block_no": 3,
+            "line_no": 0,
+        },
+    )
+    assert cursor_schedule_or_legend_code_typed_negatives(rooms, page_index=10) == ()
+    pair = (
+        {
+            "bbox": (10.0, 20.0, 22.0, 28.0),
+            "text": "FT2",
+            "page_index": 10,
+            "block_no": 1,
+            "line_no": 0,
+        },
+        {
+            "bbox": (30.0, 20.0, 42.0, 28.0),
+            "text": "FT3",
+            "page_index": 10,
+            "block_no": 2,
+            "line_no": 0,
+        },
+    )
+    assert cursor_schedule_or_legend_code_typed_negatives(pair, page_index=10) == ()
+
+
+def test_fitz_document_drop_in_keeps_all_pages_when_roles_cannot_skip():
+    doc = fitz.open()
+    doc.new_page()
+    kept = cursor_decoded_pages_for_plan_finish_scope_from_fitz(doc, (1,))
+    assert kept == (1,)
+    doc.close()
 
