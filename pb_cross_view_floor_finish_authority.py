@@ -2353,6 +2353,10 @@ class CrossViewFloorFinishProducer:
                         "raster_undocumented_raked_pitch_receipts"
                     )
                     or (),
+                    raster_ceiling_without_independent_frame_receipts=pkt.get(
+                        "raster_ceiling_without_independent_frame_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

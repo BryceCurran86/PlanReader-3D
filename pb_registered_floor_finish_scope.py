@@ -866,6 +866,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_undocumented_raked_pitch_receipts=row.get(
                     "raster_undocumented_raked_pitch_receipts"
                 ),
+                raster_ceiling_without_independent_frame_receipts=row.get(
+                    "raster_ceiling_without_independent_frame_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
