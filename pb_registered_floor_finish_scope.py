@@ -589,6 +589,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_hosted_opening_receipts=row.get(
                     "raster_hosted_opening_receipts"
                 ),
+                raster_canonical_translation_receipts=row.get(
+                    "raster_canonical_translation_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
