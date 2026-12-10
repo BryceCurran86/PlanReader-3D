@@ -51,6 +51,19 @@ from pb_source_cross_view_floor_correspondence_shadow import (
 _DOOR_CALLOUT_RE = re.compile(r"^D\d{1,3}[A-Z]?$")
 _INT_MM_RE = re.compile(r"^\d{3,4}$")
 
+
+def _cursor_or_legacy_plan_sheet_marks(page: Any) -> tuple[dict[str, Any], ...]:
+    """Prefer Cursor generic plan-sheet marks; job-literal extractor is fallback."""
+    try:
+        from pb_cursor_raster_source_recognition_runtime import (
+            cursor_plan_sheet_finish_marks_for_registrar,
+        )
+    except ImportError:
+        cursor_plan_sheet_finish_marks_for_registrar = None
+    if cursor_plan_sheet_finish_marks_for_registrar is not None:
+        return tuple(cursor_plan_sheet_finish_marks_for_registrar(page))
+    return tuple(_extract_marks_from_page(page))
+
 _SHEET_REG_CACHE: dict[tuple[str, str, str], dict[str, Any]] = {}
 _DOOR_SCHED_CACHE: dict[str, tuple[tuple[str, tuple[tuple[float, float, float, float, str], ...]], ...]] = {}
 _CACHE_LOCK = threading.Lock()
@@ -129,7 +142,7 @@ def _sheet_registration_bundle(
                     ),
                     "lines_sup": lines_sup,
                     "lines_tgt": lines_tgt,
-                    "marks": tuple(_extract_marks_from_page(p_sup)),
+                    "marks": tuple(_cursor_or_legacy_plan_sheet_marks(p_sup)),
                     "target_words": tuple(
                         (float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4]).strip())
                         for w in (p_tgt.get_text("words") or ())
