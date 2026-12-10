@@ -32,6 +32,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_page_roles_from_native_words,
     cursor_plan_sheet_material_code_occurrences,
     cursor_same_native_block_room_label_and_code_pairs,
+    cursor_extract_plan_sheet_finish_marks,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
     max_inside_face_from_canonical_trace,
@@ -1742,6 +1743,8 @@ def test_plan_sheet_occurrences_keep_cad_split_codes_and_do_not_invent_pairs():
     kept = cursor_plan_sheet_material_code_occurrences(words, (legend,))
     assert [row["block_no"] for row in kept] == [112, 114, 50]
     assert all(row["unique_plan_occurrence"] is False for row in kept)
+    assert kept[0]["x"] == (309.0 + 322.0) / 2.0
+    assert kept[0]["y"] == (615.0 + 630.0) / 2.0
     assert cursor_same_native_block_room_label_and_code_pairs(
         words, (legend,), room_label_tokens=("FOOD", "PREP"),
     ) == ()
@@ -1751,6 +1754,29 @@ def test_plan_sheet_occurrences_keep_cad_split_codes_and_do_not_invent_pairs():
     assert {row["label"] for row in pairs} == {"FOOD", "PREP"}
     assert {row["code"] for row in pairs} == {"FT3"}
     assert all(row["block_no"] == 106 and row["unique_pair"] is False for row in pairs)
+
+
+def test_plan_sheet_finish_marks_are_generic_and_drop_legend_glyphs():
+    doc = fitz.open()
+    page = doc.new_page(width=200, height=200)
+    page.insert_text((20, 40), "FT9")
+    page.insert_text((20, 80), "EPX")
+    page.insert_text((20, 120), "WA12")
+    page.insert_text((150, 180), "FT9")
+    page.insert_text((165, 180), "EPX")
+    page.insert_text((180, 180), "WA12")
+    marks = cursor_extract_plan_sheet_finish_marks(page, page_index=0)
+    codes = sorted({row["code"] for row in marks})
+    assert "FT9" in codes
+    assert "EPX" in codes
+    assert "WA12" in codes
+    assert all(row["unique_plan_occurrence"] is False for row in marks)
+    legend_hits = [
+        row for row in marks
+        if row["y"] is not None and row["y"] >= 170
+    ]
+    assert legend_hits == []
+    doc.close()
 
 
 def test_extractor_class_source_does_not_embed_wall_topology_isolation_token():

@@ -1598,11 +1598,22 @@ def cursor_plan_sheet_material_code_occurrences(
             fields["bbox"], negatives, page_index=fields["page_index"],
         ):
             continue
+        bbox = fields["bbox"]
+        mid_x = mid_y = None
+        try:
+            x0, y0, x1, y1 = (float(v) for v in (bbox or ())[:4])
+        except (TypeError, ValueError, IndexError):
+            x0 = y0 = x1 = y1 = None
+        if x0 is not None and all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+            mid_x = (x0 + x1) / 2.0
+            mid_y = (y0 + y1) / 2.0
         out.append(
             {
                 "code": code,
                 "text": fields["text"],
-                "bbox": fields["bbox"],
+                "bbox": bbox,
+                "x": mid_x,
+                "y": mid_y,
                 "page_index": fields["page_index"],
                 "block_no": fields["block_no"],
                 "line_no": fields["line_no"],
@@ -1610,6 +1621,25 @@ def cursor_plan_sheet_material_code_occurrences(
             }
         )
     return tuple(out)
+
+
+def cursor_extract_plan_sheet_finish_marks(
+    page: Any,
+    *,
+    page_index: int,
+    negatives: Sequence[Mapping[str, Any]] | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Generic plan-sheet finish marks from native words. No project literals.
+
+    Schedule/legend glyphs are dropped. Remaining marks are retained; never a
+    unique winner. Compatible with ``{code, x, y}`` registrar consume.
+    """
+    words = cursor_native_words_from_fitz_page(page, page_index=page_index)
+    if negatives is None:
+        negatives = cursor_schedule_or_legend_code_typed_negatives(
+            words, page_index=page_index,
+        )
+    return cursor_plan_sheet_material_code_occurrences(words, negatives)
 
 
 def cursor_same_native_block_room_label_and_code_pairs(
