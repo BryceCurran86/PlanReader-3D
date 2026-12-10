@@ -390,6 +390,7 @@ def register_cross_sheet_floor_finish_correspondences(
     cross_view_area: Any,
     canonical_floors: Any,
     existing_floor_ids: frozenset[str] = frozenset(),
+    section_handoffs_out: list[dict[str, Any]] | None = None,
 ) -> tuple[SourceCrossViewFloorCorrespondenceRecord, ...]:
     """Universally authenticate and register cross-sheet floor finish correspondences.
 
@@ -512,27 +513,6 @@ def register_cross_sheet_floor_finish_correspondences(
         if (inter_buf / floor_poly.area) < 0.95 or (inter_raw / tgt_poly.area) < 0.15:
             continue
 
-        # Unique single floor-finish code mark inside box_sup (excluding WA* and CL*).
-        marks_in_box = [
-            m
-            for m in bundle["marks"]
-            if box_sup[0] <= float(m.get("x", -1.0)) <= box_sup[2]
-            and box_sup[1] <= float(m.get("y", -1.0)) <= box_sup[3]
-        ]
-        floor_codes = [
-            str(m.get("code", "")).strip().upper()
-            for m in marks_in_box
-            if m.get("code")
-            and not str(m.get("code")).upper().startswith("WA")
-            and not str(m.get("code")).upper().startswith("CL")
-        ]
-        code_counts = Counter(floor_codes)
-        if len(code_counts) != 1:
-            continue
-        material_code, mark_count = next(iter(code_counts.items()))
-        if mark_count != 1:
-            continue
-
         # Collect authenticated area-record labels sharing this parent physical room
         # without an exclusive wall polygon (never every room label on the sheet).
         parent_shared_labels = tuple(
@@ -554,15 +534,31 @@ def register_cross_sheet_floor_finish_correspondences(
             else ()
         )
         all_sheet_marks = tuple(bundle["marks"])
+        marks_in_box = [
+            m
+            for m in bundle["marks"]
+            if box_sup[0] <= float(m.get("x", -1.0)) <= box_sup[2]
+            and box_sup[1] <= float(m.get("y", -1.0)) <= box_sup[3]
+        ]
+        floor_codes = [
+            str(m.get("code", "")).strip().upper()
+            for m in marks_in_box
+            if m.get("code")
+            and not str(m.get("code")).upper().startswith("WA")
+            and not str(m.get("code")).upper().startswith("CL")
+        ]
+        code_counts = Counter(floor_codes)
 
         try:
             from pb_cursor_raster_source_recognition_runtime import (
+                cursor_corroborated_figured_area_section_handoff,
                 cursor_finish_scope_packet_from_extractor,
                 cursor_finish_scope_packet_from_pdf_bytes,
                 cursor_merge_plan_sheet_finish_marks,
                 cursor_section_not_room_bind_gate,
             )
         except ImportError:
+            cursor_corroborated_figured_area_section_handoff = None
             cursor_finish_scope_packet_from_extractor = None
             cursor_finish_scope_packet_from_pdf_bytes = None
             cursor_merge_plan_sheet_finish_marks = None
@@ -607,7 +603,7 @@ def register_cross_sheet_floor_finish_correspondences(
                 title_strip_label_tokens=pkt.get("title_strip_room_names") or (),
                 marks=merged_marks,
                 box=box_sup,
-                candidate_count=mark_count,
+                candidate_count=len(floor_codes),
                 parent_intersection_area=inter_buf,
                 parent_area=floor_poly.area,
                 box_intersection_area=inter_raw,
@@ -618,8 +614,40 @@ def register_cross_sheet_floor_finish_correspondences(
                 parent_page_id=target_page_id,
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
+                if (
+                    section_handoffs_out is not None
+                    and cursor_corroborated_figured_area_section_handoff is not None
+                ):
+                    section = cursor_corroborated_figured_area_section_handoff(gate=gate)
+                    if (
+                        isinstance(section, Mapping)
+                        and section.get(
+                            "issue_section_quantity_from_corroborated_figured_area"
+                        )
+                    ):
+                        ev = getattr(area, "area_evidence", None)
+                        section_handoffs_out.append(
+                            {
+                                "canonical_floor_id": getattr(
+                                    floor, "canonical_floor_id", None
+                                ),
+                                "proposed_room_label": room_label,
+                                **dict(section),
+                                "area_record_normalized_m2": getattr(
+                                    ev, "normalized_value", None
+                                ),
+                                "measurement_authorized": False,
+                                "commercial_publishable": False,
+                            }
+                        )
                 continue
         elif open_plan_section_names and room_label in open_plan_section_names:
+            continue
+
+        if len(code_counts) != 1:
+            continue
+        material_code, mark_count = next(iter(code_counts.items()))
+        if mark_count != 1:
             continue
 
         corr = box_correspondence(

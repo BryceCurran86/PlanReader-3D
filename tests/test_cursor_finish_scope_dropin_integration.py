@@ -180,6 +180,16 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "cursor_corroborated_figured_area_section_handoff" in source
     assert "open_plan_section_handoffs" in source
     assert source.find("mark_page_ids") < source.find("if len(candidates) > 1")
+
+    from pb_source_floor_finish_correspondence_registrar import (
+        register_cross_sheet_floor_finish_correspondences,
+    )
+
+    registrar_src = inspect.getsource(register_cross_sheet_floor_finish_correspondences)
+    assert "section_handoffs_out" in registrar_src
+    assert registrar_src.find("cursor_section_not_room_bind_gate") < registrar_src.find(
+        "if mark_count != 1"
+    )
     empty = CrossViewFloorFinishResult(
         status=EvidenceResolutionStatus.ABSTAINED,
         reason_codes=("test",),
