@@ -2885,6 +2885,21 @@ def compile_cursor_raster_recognition(
             "takeoff_eligible": False,
         }
     ]
+    section["raster_w5_floor_area_receipts"] = [
+        {
+            "kind": "raster_w5_floor_area",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "area_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -3913,6 +3928,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_competing_cross_sheet_registration_receipts", [])
         live.setdefault("raster_unordered_width_height_receipts", [])
         live.setdefault("raster_plain_floor_area_receipts", [])
+        live.setdefault("raster_w5_floor_area_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -6368,6 +6384,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(pl_flr_rows) >= 8:
             break
     pl_flr_packet = cursor_plain_floor_area_is_not_finish(pl_flr_rows)
+    w5_far_rows: list[Any] = list(
+        live.get("raster_w5_floor_area_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w5_floor_area_receipts") or ():
+            w5_far_rows.append(row)
+            if len(w5_far_rows) >= 8:
+                break
+        if len(w5_far_rows) >= 8:
+            break
+    w5_far_packet = cursor_w5_floor_area_is_not_quantity(w5_far_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -6856,6 +6888,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_plain_floor_area_receipts": list(
             pl_flr_packet.get("raster_plain_floor_area_receipts") or ()
+        )[:8],
+        "raster_w5_floor_area_receipts": list(
+            w5_far_packet.get("raster_w5_floor_area_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -14381,6 +14416,61 @@ def cursor_plain_floor_area_is_not_finish(
     }
 
 
+def cursor_w5_floor_area_is_not_quantity(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """A W5 RoomCandidate floor area is not a measured quantity.
+
+    Recovered W5 floor-area receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. RoomCandidate.floor_area_m2 stays
+    None and is not area authority.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w5_floor_area"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["area_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w5_floor_area_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "area_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "reason": "w5_floor_area_is_not_quantity",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -16755,6 +16845,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_competing_cross_sheet_registration_receipts: Sequence[Any] | None = None,
     raster_unordered_width_height_receipts: Sequence[Any] | None = None,
     raster_plain_floor_area_receipts: Sequence[Any] | None = None,
+    raster_w5_floor_area_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -17524,6 +17615,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_plain_floor_area_receipts is not None
         else payload.get("raster_plain_floor_area_receipts")
     )
+    w5_far_src = (
+        raster_w5_floor_area_receipts
+        if raster_w5_floor_area_receipts is not None
+        else payload.get("raster_w5_floor_area_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -17706,6 +17802,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     cs_reg = cursor_competing_cross_sheet_registration_is_not_firm(cs_reg_src)
     wh_ord = cursor_unordered_width_height_is_not_two_axis(wh_ord_src)
     pl_flr = cursor_plain_floor_area_is_not_finish(pl_flr_src)
+    w5_far = cursor_w5_floor_area_is_not_quantity(w5_far_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -18163,6 +18260,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_plain_floor_area_receipts"] = list(
         pl_flr.get("raster_plain_floor_area_receipts") or ()
     )
+    payload["raster_w5_floor_area_receipts"] = list(
+        w5_far.get("raster_w5_floor_area_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -18381,6 +18481,7 @@ def cursor_section_not_room_bind_gate(
     raster_competing_cross_sheet_registration_receipts: Sequence[Any] | None = None,
     raster_unordered_width_height_receipts: Sequence[Any] | None = None,
     raster_plain_floor_area_receipts: Sequence[Any] | None = None,
+    raster_w5_floor_area_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -18543,6 +18644,7 @@ def cursor_section_not_room_bind_gate(
     Competing cross-sheet registrations stay candidate-tier, not FIRM.
     Unordered width/height axes are not a two-axis opening.
     A plain floor area is not a finish quantity.
+    A W5 RoomCandidate floor area is not a measured quantity.
     """
     page_marks = tuple(
         row
@@ -19076,6 +19178,9 @@ def cursor_section_not_room_bind_gate(
     )
     pl_flr = cursor_plain_floor_area_is_not_finish(
         raster_plain_floor_area_receipts,
+    )
+    w5_far = cursor_w5_floor_area_is_not_quantity(
+        raster_w5_floor_area_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -19766,6 +19871,10 @@ def cursor_section_not_room_bind_gate(
             pl_flr.get("raster_plain_floor_area_receipts") or ()
         ),
         "plain_floor_area_is_not_finish": True,
+        "raster_w5_floor_area_receipts": list(
+            w5_far.get("raster_w5_floor_area_receipts") or ()
+        ),
+        "w5_floor_area_is_not_quantity": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -20286,6 +20395,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_plain_floor_area_receipts": list(
             payload.get("raster_plain_floor_area_receipts") or ()
+        ),
+        "raster_w5_floor_area_receipts": list(
+            payload.get("raster_w5_floor_area_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
