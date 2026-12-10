@@ -77,6 +77,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_native_vector_overlay_wins_over_raster,
     cursor_raster_vector_registration_is_not_scale_or_bind,
     cursor_internal_raster_segments_are_not_walls,
+    cursor_raster_t_junctions_are_not_walls,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
@@ -4150,6 +4151,57 @@ def test_internal_raster_segments_are_not_partition_walls():
         internal_raster_wall_segments_pdf_pts=pkt.get(
             "internal_raster_wall_segments_pdf_pts"
         ),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["wall_authority"] is False
+    assert copied["implies_partition_wall"] is False
+    assert copied["measurement_authorized"] is False
+
+
+def test_raster_t_junctions_are_not_partition_walls():
+    junctions = ((30.0, 10.0, 31.0, 40.0),)
+    sanitised = cursor_raster_t_junctions_are_not_walls(junctions)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["implies_partition_wall"] is False
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "raster_t_junctions_pdf_pts": list(junctions),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["raster_t_junctions_pdf_pts"]) == 1
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        raster_t_junctions_pdf_pts=pkt.get("raster_t_junctions_pdf_pts"),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["wall_authority"] is False
+    assert exclusive["raster_t_junctions_are_not_walls"] is True
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        raster_t_junctions_pdf_pts=pkt.get("raster_t_junctions_pdf_pts"),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    assert section_skip["implies_partition_wall"] is False
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        raster_t_junctions_pdf_pts=pkt.get("raster_t_junctions_pdf_pts"),
     )
     assert copied["skip_unique_bind"] is True
     assert copied["wall_authority"] is False
