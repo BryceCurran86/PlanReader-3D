@@ -3559,6 +3559,35 @@ def cursor_extra_codes_from_schedule_definitions(
     }
 
 
+def cursor_union_caller_extra_codes(*groups: Any) -> dict[str, Any]:
+    """Union caller-supplied extra_codes. Never harvests legend tokens.
+
+    Each group may be a sequence of codes or a mapping with ``extra_codes``.
+    Incomplete/empty tokens drop. Not a named-plan allowlist.
+    """
+    extra: list[str] = []
+    seen: set[str] = set()
+    for group in groups:
+        if isinstance(group, Mapping) and not isinstance(group, (str, bytes, bytearray)):
+            group = group.get("extra_codes")
+        if isinstance(group, (str, bytes, bytearray)) or not isinstance(group, Sequence):
+            continue
+        for raw in group:
+            token = str(raw or "").strip().upper()
+            if not token or token in seen:
+                continue
+            seen.add(token)
+            extra.append(token)
+    return {
+        "extra_codes": tuple(extra),
+        "legend_harvest": False,
+        "named_plan_allowlist": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
 def cursor_target_box_is_not_room_polygon(
     *,
     wall_bounded_polygon_pdf_pts: Sequence[Any] | None = None,

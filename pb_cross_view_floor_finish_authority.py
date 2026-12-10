@@ -730,6 +730,7 @@ class CrossViewFloorFinishResult:
     records: tuple[CrossViewFloorFinishRecord, ...]
     unresolved_canonical_floor_ids: tuple[str, ...]
     schema_version: str = CROSS_VIEW_FLOOR_FINISH_SCHEMA_VERSION
+    open_plan_section_handoffs: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def quantities(self) -> tuple[QuantityEvidence, ...]:
@@ -1316,6 +1317,7 @@ class CrossViewFloorFinishProducer:
 
         records: list[CrossViewFloorFinishRecord] = []
         unresolved: set[str] = set(unresolved_disputed_area_floors)
+        open_plan_section_handoffs: list[dict[str, Any]] = []
         conflict = bool(disputed_area_source_ids)
 
         # Cross-view fallback: a floor-finish plan may carry the room label and
@@ -1653,12 +1655,14 @@ class CrossViewFloorFinishProducer:
                 )
                 try:
                     from pb_cursor_raster_source_recognition_runtime import (
+                        cursor_corroborated_figured_area_section_handoff,
                         cursor_finish_scope_packet_from_extractor,
                         cursor_finish_scope_packet_from_pdf_bytes,
                         cursor_merge_plan_sheet_finish_marks,
                         cursor_section_not_room_bind_gate,
                     )
                 except ImportError:
+                    cursor_corroborated_figured_area_section_handoff = None
                     cursor_finish_scope_packet_from_extractor = None
                     cursor_finish_scope_packet_from_pdf_bytes = None
                     cursor_merge_plan_sheet_finish_marks = None
@@ -1716,6 +1720,23 @@ class CrossViewFloorFinishProducer:
                         parent_page_id=getattr(floor, "page_id", None),
                     )
                     if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
+                        if cursor_corroborated_figured_area_section_handoff is not None:
+                            section = cursor_corroborated_figured_area_section_handoff(
+                                gate=gate,
+                            )
+                            open_plan_section_handoffs.append(
+                                {
+                                    "canonical_floor_id": floor.canonical_floor_id,
+                                    "proposed_room_label": proposed_label,
+                                    **(
+                                        dict(section)
+                                        if isinstance(section, Mapping)
+                                        else {}
+                                    ),
+                                    "measurement_authorized": False,
+                                    "commercial_publishable": False,
+                                }
+                            )
                         unresolved.add(floor.canonical_floor_id)
                         continue
                 elif open_plan_section_names and proposed_label in open_plan_section_names:
@@ -1894,6 +1915,7 @@ class CrossViewFloorFinishProducer:
             reason_codes=reasons,
             records=tuple(records),
             unresolved_canonical_floor_ids=unresolved_ids,
+            open_plan_section_handoffs=tuple(open_plan_section_handoffs),
         )
 
 

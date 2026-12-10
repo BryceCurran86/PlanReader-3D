@@ -168,3 +168,21 @@ def test_section_not_room_bind_gate_hook_present_and_fail_closed(monkeypatch) ->
     assert res["skip_unique_bind"] is True
     assert res["skip_register_rcp_with_target_box"] is True
     assert len(calls) == 1
+
+
+def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
+    import inspect
+
+    from pb_cross_view_floor_finish_authority import CrossViewFloorFinishResult
+    from pb_migration_contracts import EvidenceResolutionStatus
+
+    source = inspect.getsource(CrossViewFloorFinishProducer.publish)
+    assert "cursor_corroborated_figured_area_section_handoff" in source
+    assert "open_plan_section_handoffs" in source
+    empty = CrossViewFloorFinishResult(
+        status=EvidenceResolutionStatus.ABSTAINED,
+        reason_codes=("test",),
+        records=(),
+        unresolved_canonical_floor_ids=(),
+    )
+    assert empty.open_plan_section_handoffs == ()

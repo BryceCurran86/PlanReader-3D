@@ -56,6 +56,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_tgt_in_floor_is_not_exclusive_room,
     cursor_parent_floor_covered_by_support_box,
     cursor_extra_codes_from_schedule_definitions,
+    cursor_union_caller_extra_codes,
     cursor_target_box_is_not_room_polygon,
     cursor_section_not_room_bind_gate,
     cursor_corroborated_figured_area_section_handoff,
@@ -2585,6 +2586,16 @@ def test_schedule_definition_extra_codes_drop_incomplete_and_never_harvest_legen
     assert "AIR" in rows["incomplete_definition_codes"]
     empty = cursor_extra_codes_from_schedule_definitions()
     assert empty["extra_codes"] == ()
+    unioned = cursor_union_caller_extra_codes(
+        packet,
+        ("FT3", "WFPB"),
+        {"extra_codes": ("FPB", "FT3")},
+        "LEGEND",
+    )
+    assert unioned["extra_codes"] == ("FPB", "FT3", "WFPB")
+    assert unioned["legend_harvest"] is False
+    assert unioned["named_plan_allowlist"] is False
+    assert unioned["measurement_authorized"] is False
 
 
 def test_tgt_in_floor_alone_is_not_exclusive_room_identity():
