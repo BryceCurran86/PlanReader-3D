@@ -3027,6 +3027,90 @@ def cursor_target_box_is_not_room_polygon(
     }
 
 
+def cursor_section_not_room_bind_gate(
+    *,
+    proposed_room_label: str | None = None,
+    section_label_tokens: Sequence[str] | None = None,
+    title_strip_label_tokens: Sequence[str] | None = None,
+    marks: Sequence[Mapping[str, Any]] | None = None,
+    box: Sequence[float] | None = None,
+    candidate_count: int | None = None,
+    parent_intersection_area: Any = None,
+    parent_area: Any = None,
+    box_intersection_area: Any = None,
+    box_area: Any = None,
+    wall_bounded_polygon_pdf_pts: Sequence[Any] | None = None,
+    target_box_pdf_pts: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
+
+    Composes registrar skip, CrossView skip, 0.95 parent-cover, and target-box
+    ring refusal. Cursor never sets unique_floor_mark_bind_allowed True and
+    never authorizes measurement.
+    """
+    registrar = cursor_skip_unique_floor_mark_registrar_for_support_box(
+        proposed_room_label=proposed_room_label,
+        section_label_tokens=section_label_tokens,
+        title_strip_label_tokens=title_strip_label_tokens,
+        marks=marks,
+        box=box,
+    )
+    cross_view = cursor_open_plan_section_cross_view_bind(
+        proposed_room_label=proposed_room_label,
+        section_label_tokens=section_label_tokens,
+        title_strip_label_tokens=title_strip_label_tokens,
+        candidate_count=candidate_count,
+    )
+    cover = cursor_parent_floor_covered_by_support_box(
+        parent_intersection_area=parent_intersection_area,
+        parent_area=parent_area,
+        box_intersection_area=box_intersection_area,
+        box_area=box_area,
+    )
+    polygon = cursor_target_box_is_not_room_polygon(
+        wall_bounded_polygon_pdf_pts=wall_bounded_polygon_pdf_pts,
+        target_box_pdf_pts=target_box_pdf_pts,
+    )
+    cover_numbers_supplied = all(
+        value is not None
+        for value in (
+            parent_intersection_area,
+            parent_area,
+            box_intersection_area,
+            box_area,
+        )
+    )
+    skip = bool(
+        registrar.get("skip_wall_bounded_unique_mark_registrar")
+        or cross_view.get("matched_open_plan_section")
+        or cross_view.get("matched_title_strip")
+        or (cover_numbers_supplied and cover.get("skip_half_cover_unique_bind"))
+    )
+    return {
+        "skip_unique_bind": skip,
+        "skip_wall_bounded_unique_mark_registrar": bool(
+            registrar.get("skip_wall_bounded_unique_mark_registrar")
+        ),
+        "skip_unique_cross_view_bind": bool(cross_view.get("skip_unique_cross_view_bind")),
+        "skip_half_cover_unique_bind": bool(cover.get("skip_half_cover_unique_bind")),
+        "skip_register_rcp_with_target_box": True,
+        "overlap_gate_allowed": bool(cover.get("overlap_gate_allowed")),
+        "min_parent_cover": 0.95,
+        "min_box_cover": 0.15,
+        "tgt_in_floor_unique_bind_forbidden": True,
+        "target_box_used_as_room_polygon": False,
+        "use_floor_in_tgt_only": True,
+        "unique_floor_mark_bind_allowed": False,
+        "room_polygon_pdf_pts": polygon.get("room_polygon_pdf_pts"),
+        "matched_open_plan_section": bool(cross_view.get("matched_open_plan_section")),
+        "matched_title_strip": bool(cross_view.get("matched_title_strip")),
+        "competing_codes": list(registrar.get("competing_codes") or ()),
+        "pick_winner": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
 def cursor_same_native_block_dimension_tokens(
     words: Sequence[Any] | None,
     section_labels: Sequence[Mapping[str, Any]] | None,

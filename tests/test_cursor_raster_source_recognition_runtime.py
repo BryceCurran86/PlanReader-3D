@@ -53,6 +53,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_parent_floor_covered_by_support_box,
     cursor_extra_codes_from_schedule_definitions,
     cursor_target_box_is_not_room_polygon,
+    cursor_section_not_room_bind_gate,
     cursor_open_plan_section_boundary_receipt,
     cursor_title_strip_room_name_receipts,
     cursor_same_native_block_dimension_tokens,
@@ -2469,6 +2470,56 @@ def test_tgt_in_floor_alone_is_not_exclusive_room_identity():
     )
     assert both_section["skip_tgt_in_floor_unique_bind"] is True
     assert both_section["overlap_gate_allowed"] is False
+
+
+def test_section_not_room_bind_gate_skips_section_and_half_cover():
+    tokens = ("FOOD PREP", "WASH UP", "DRY STORE")
+    section = cursor_section_not_room_bind_gate(
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=tokens,
+        candidate_count=1,
+        parent_intersection_area=96.0,
+        parent_area=100.0,
+        box_intersection_area=20.0,
+        box_area=80.0,
+        wall_bounded_polygon_pdf_pts=((0.0, 0.0), (10.0, 0.0), (10.0, 8.0), (0.0, 8.0)),
+        target_box_pdf_pts=(1.0, 1.0, 4.0, 3.0),
+    )
+    assert section["skip_unique_bind"] is True
+    assert section["unique_floor_mark_bind_allowed"] is False
+    assert section["skip_register_rcp_with_target_box"] is True
+    assert section["target_box_used_as_room_polygon"] is False
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="OFFICE",
+        section_label_tokens=tokens,
+        candidate_count=1,
+        parent_intersection_area=96.0,
+        parent_area=100.0,
+        box_intersection_area=20.0,
+        box_area=80.0,
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    half = cursor_section_not_room_bind_gate(
+        proposed_room_label="OFFICE",
+        section_label_tokens=tokens,
+        candidate_count=1,
+        parent_intersection_area=50.0,
+        parent_area=100.0,
+        box_intersection_area=20.0,
+        box_area=80.0,
+    )
+    assert half["skip_unique_bind"] is True
+    competing = cursor_section_not_room_bind_gate(
+        proposed_room_label="OFFICE",
+        section_label_tokens=tokens,
+        marks=(
+            {"code": "FT3", "x": 1.0, "y": 1.0},
+            {"code": "FT3", "x": 2.0, "y": 2.0},
+        ),
+        box=(0.0, 0.0, 5.0, 5.0),
+    )
+    assert competing["skip_unique_bind"] is True
 
 
 def test_target_box_is_never_a_physical_room_polygon():
