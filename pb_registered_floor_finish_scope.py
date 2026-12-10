@@ -559,6 +559,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_interrupted_faces_pdf_pts=row.get(
                     "raster_interrupted_faces_pdf_pts"
                 ),
+                raster_genuine_wall_gaps_pdf_pts=row.get(
+                    "raster_genuine_wall_gaps_pdf_pts"
+                ),
             )
         )
         note("open_plan_section_consumed")
