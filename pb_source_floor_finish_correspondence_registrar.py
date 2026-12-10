@@ -583,6 +583,7 @@ def register_cross_sheet_floor_finish_correspondences(
                 cursor_extra_codes_for_finish_scope_packet,
                 cursor_finish_scope_packet_from_extractor,
                 cursor_finish_scope_packet_from_pdf_bytes,
+                cursor_finish_scope_packet_from_source,
                 cursor_merge_plan_sheet_finish_marks,
                 cursor_section_not_room_bind_gate,
                 cursor_stamp_source_extra_codes,
@@ -592,40 +593,50 @@ def register_cross_sheet_floor_finish_correspondences(
             cursor_extra_codes_for_finish_scope_packet = None
             cursor_finish_scope_packet_from_extractor = None
             cursor_finish_scope_packet_from_pdf_bytes = None
+            cursor_finish_scope_packet_from_source = None
             cursor_merge_plan_sheet_finish_marks = None
             cursor_section_not_room_bind_gate = None
             cursor_stamp_source_extra_codes = None
         if cursor_section_not_room_bind_gate is not None:
-            extractor = getattr(source, "_extractor", None) or getattr(
-                getattr(source, "_producer", None), "_extractor", None
-            )
-            pkt = (
-                cursor_finish_scope_packet_from_extractor(extractor)
-                if extractor is not None and cursor_finish_scope_packet_from_extractor is not None
-                else {}
-            )
-            if not isinstance(pkt, Mapping) or not pkt.get("label_rows"):
-                if cursor_finish_scope_packet_from_pdf_bytes is not None:
-                    occ_codes = (
-                        cursor_extra_codes_for_finish_scope_packet(
-                            source, all_sheet_marks
-                        )
-                        if cursor_extra_codes_for_finish_scope_packet is not None
-                        else tuple(
-                            sorted(
-                                {
-                                    str(row.get("code") or "").strip().upper()
-                                    for row in all_sheet_marks
-                                    if isinstance(row, Mapping)
-                                    and str(row.get("code") or "").strip()
-                                }
-                            )
-                        )
+            occ_codes = (
+                cursor_extra_codes_for_finish_scope_packet(
+                    source, all_sheet_marks
+                )
+                if cursor_extra_codes_for_finish_scope_packet is not None
+                else tuple(
+                    sorted(
+                        {
+                            str(row.get("code") or "").strip().upper()
+                            for row in all_sheet_marks
+                            if isinstance(row, Mapping)
+                            and str(row.get("code") or "").strip()
+                        }
                     )
-                    if cursor_stamp_source_extra_codes is not None:
-                        cursor_stamp_source_extra_codes(
-                            source, extra_codes=occ_codes
-                        )
+                )
+            )
+            if cursor_stamp_source_extra_codes is not None:
+                cursor_stamp_source_extra_codes(
+                    source, extra_codes=occ_codes
+                )
+            if cursor_finish_scope_packet_from_source is not None:
+                pkt = cursor_finish_scope_packet_from_source(
+                    source,
+                    source_bytes=payload,
+                    extra_codes=occ_codes or None,
+                )
+            else:
+                extractor = getattr(source, "_extractor", None) or getattr(
+                    getattr(source, "_producer", None), "_extractor", None
+                )
+                pkt = (
+                    cursor_finish_scope_packet_from_extractor(extractor)
+                    if extractor is not None and cursor_finish_scope_packet_from_extractor is not None
+                    else {}
+                )
+                if (
+                    (not isinstance(pkt, Mapping) or not pkt.get("label_rows"))
+                    and cursor_finish_scope_packet_from_pdf_bytes is not None
+                ):
                     pkt = cursor_finish_scope_packet_from_pdf_bytes(
                         payload,
                         extra_codes=occ_codes or None,

@@ -1711,6 +1711,11 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "white_background_fill_exceed_safety_bound": bool(
             live.get("white_background_fill_exceed_safety_bound")
         ),
+        "extra_codes": [
+            str(code).strip().upper()
+            for code in (live.get("extra_codes") or ())
+            if str(code or "").strip()
+        ],
         "use_section_label_as_floor_polygon_target": False,
         "section_label_is_not_exclusive_room": True,
         "unique_floor_mark_bind_allowed": False,
@@ -1733,15 +1738,47 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
     }
 
 
+_CURSOR_FINISH_SCOPE_HOLDER_ATTR = "_cursor_finish_scope_holder"
+
+
+def _cursor_attach_finish_scope_holder(source: Any, holder: Any) -> Any:
+    """Sidecar the stamped packet holder. Never assigns ``source._extractor``."""
+    if source is None:
+        return holder
+    try:
+        object.__setattr__(source, _CURSOR_FINISH_SCOPE_HOLDER_ATTR, holder)
+    except (AttributeError, TypeError):
+        try:
+            setattr(source, _CURSOR_FINISH_SCOPE_HOLDER_ATTR, holder)
+        except Exception:
+            return holder
+    return holder
+
+
+def _cursor_finish_scope_holder_from_source(source: Any) -> Any:
+    if source is None:
+        return None
+    holder = getattr(source, _CURSOR_FINISH_SCOPE_HOLDER_ATTR, None)
+    if holder is not None:
+        return holder
+    producer = getattr(source, "_producer", None)
+    if producer is not None and producer is not source:
+        return getattr(producer, _CURSOR_FINISH_SCOPE_HOLDER_ATTR, None)
+    return None
+
+
 def cursor_finish_scope_packet_from_pdf_bytes(
     source_bytes: Any,
     *,
     extra_codes: Sequence[str] | None = None,
+    source: Any = None,
 ) -> dict[str, Any]:
     """Build the finish-scope packet from verified original PDF bytes.
 
-    Used when ``source._extractor`` is not attached. Does not authorize
-    measurement. Fails closed on missing or invalid bytes.
+    Used when ``source._extractor`` is not attached. Optionally stamps a
+    Cursor holder onto ``source`` so later floors reuse the packet. Does not
+    assign ``source._extractor``. Does not authorize measurement. Fails closed
+    on missing or invalid bytes.
     """
     if type(source_bytes) is not bytes or not source_bytes:
         return cursor_finish_scope_packet_from_extractor(None)
@@ -1758,9 +1795,37 @@ def cursor_finish_scope_packet_from_pdf_bytes(
         stamp_cursor_extractor_finish_scope_live(
             holder, doc, {}, extra_codes=extra_codes,
         )
+        _cursor_attach_finish_scope_holder(source, holder)
         return cursor_finish_scope_packet_from_extractor(holder)
     finally:
         doc.close()
+
+
+def cursor_finish_scope_packet_from_source(
+    source: Any = None,
+    *,
+    source_bytes: Any = None,
+    extra_codes: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """One packet per source: extractor, stamped holder, then PDF-bytes fallback.
+
+    ``source._extractor`` is never assigned. Later floors reuse
+    ``_cursor_finish_scope_holder``. Never FIRM.
+    """
+    extractor = getattr(source, "_extractor", None) or getattr(
+        getattr(source, "_producer", None), "_extractor", None
+    )
+    holder = _cursor_finish_scope_holder_from_source(source)
+    pkt = cursor_finish_scope_packet_from_extractor(
+        extractor if extractor is not None else holder
+    )
+    if isinstance(pkt, Mapping) and pkt.get("label_rows"):
+        return pkt
+    return cursor_finish_scope_packet_from_pdf_bytes(
+        source_bytes,
+        extra_codes=extra_codes,
+        source=source,
+    )
 
 
 def bbox_hits_cursor_schedule_or_legend_code_negative(

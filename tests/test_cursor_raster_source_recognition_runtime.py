@@ -90,6 +90,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     stamp_cursor_extractor_finish_scope_live,
     cursor_finish_scope_packet_from_extractor,
     cursor_finish_scope_packet_from_pdf_bytes,
+    cursor_finish_scope_packet_from_source,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
     max_inside_face_from_canonical_trace,
@@ -2356,6 +2357,44 @@ def test_finish_scope_packet_from_pdf_bytes_recovers_stacked_section_names():
     names = {row["text"] for row in packet.get("label_rows") or ()}
     assert "FOOD PREP" in names
     assert packet["unique_floor_mark_bind_allowed"] is False
+
+
+def test_finish_scope_packet_from_source_reuses_holder_without_assigning_extractor():
+    doc = fitz.open()
+    page = doc.new_page(width=80, height=80)
+    page.insert_text((12, 18), "WORK")
+    page.insert_text((12, 30), "ZONE")
+    payload = doc.tobytes()
+    doc.close()
+    source = type("Source", (), {})()
+    first = cursor_finish_scope_packet_from_source(
+        source, source_bytes=payload, extra_codes=("ZZQ",),
+    )
+    names = {row["text"] for row in first.get("label_rows") or ()}
+    assert "WORK ZONE" in names
+    assert "ZZQ" in (first.get("extra_codes") or ())
+    assert first["unique_floor_mark_bind_allowed"] is False
+    assert first["measurement_authorized"] is False
+    assert first["commercial_publishable"] is False
+    assert getattr(source, "_extractor", None) is None
+    assert getattr(source, "_cursor_finish_scope_holder", None) is not None
+    second = cursor_finish_scope_packet_from_source(
+        source, source_bytes=b"not-a-pdf",
+    )
+    reused = {row["text"] for row in second.get("label_rows") or ()}
+    assert "WORK ZONE" in reused
+    assert second["measurement_authorized"] is False
+    empty = cursor_finish_scope_packet_from_source(None)
+    assert empty["label_rows"] == []
+    assert empty["unique_floor_mark_bind_allowed"] is False
+    blocked = cursor_finish_scope_packet_from_pdf_bytes(b"nope")
+    assert blocked["label_rows"] == []
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        label_rows=first.get("label_rows") or (),
+    )
+    assert exclusive["skip_unique_bind"] is False
 
 
 def test_empty_tokens_and_empty_label_rows_do_not_skip_a_section_name():
