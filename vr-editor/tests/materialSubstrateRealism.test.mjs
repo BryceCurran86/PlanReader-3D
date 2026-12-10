@@ -33,3 +33,13 @@ test("tile grout is recessed and rougher than its polished face",()=>{
  assert.ok(p.relief[centre]>p.relief[edge]);
  assert.ok(m.roughness[edge]>m.roughness[centre]);
 });
+
+import {createCatalogueFixture} from "../src/catalogueFixtures.ts";
+test("benchtop gets its own stone finish without changing carcass or host",()=>{
+ const fixture=createCatalogueFixture({kind:"fixture",shape:"bench",widthM:1.8,heightM:.9,depthM:.6,color:0xaaaaaa,count:2,metalness:0},"floor");
+ const top=fixture.group.getObjectByName("Bevelled benchtop");
+ const carcass=fixture.group.getObjectByName("Cabinet carcass");
+ assert.ok(top.material.map&&top.material.normalMap&&top.material.roughnessMap);
+ assert.notEqual(top.material,carcass.material);
+ assert.equal(carcass.material.map,null);
+});

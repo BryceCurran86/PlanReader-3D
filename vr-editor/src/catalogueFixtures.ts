@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
-import {applyFixtureFabric} from "./fixtureFabric.ts";
+import {applyFixtureFabric,fabricUV} from "./fixtureFabric.ts";
+import {materialDetailMaps} from "./materialDetail.ts";
 import type { ItemTarget, ItemVisual } from "./itemCatalogue";
 
 import type {CabinetOptions} from "./itemPlacement.ts";
@@ -385,6 +386,15 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       const frontMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.frontColor,roughness:.55}):body;
       const hardware=cabinet?new THREE.MeshStandardMaterial({color:cabinet.handleColor,roughness:.34,metalness:.65}):detail;
       worktop=softBox(w*1.018,h*.047,d*1.02,0,h*.9765,0,topMaterial);worktop.name="Bevelled benchtop";
+      if(h<1.3){
+        // Finish only: keep the worktop dimensions and fitting host unchanged.
+        // A separately owned material avoids modifying ceramic or carcass surfaces.
+        const finish=topMaterial.clone(),maps=materialDetailMaps("stone");
+        finish.map=maps.map;finish.normalMap=maps.normalMap;finish.roughnessMap=maps.roughnessMap;
+        finish.roughness=.72;finish.normalScale.setScalar(.18);maps.bumpMap.dispose();
+        fabricUV(worktop.geometry,.85);worktop.material=finish;
+        if(cabinet)topMaterial.dispose();
+      }
       // Three-count cabinet is the catalogue drawer unit (not three skinny
       // doors); islands remain vertical panels. Reveals are actual gaps.
       const drawers=shape==="cabinet"&&count===3&&h<1.3;
