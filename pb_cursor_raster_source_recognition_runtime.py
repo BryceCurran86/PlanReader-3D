@@ -1049,6 +1049,11 @@ def compile_cursor_raster_recognition(
         source_words, negatives=finish_mark_typed_negatives,
     )
     section["label_rows"] = [dict(row) for row in labels]
+    mm_tokens = cursor_plan_sheet_mm_dimension_tokens(
+        source_words, negatives=finish_mark_typed_negatives,
+    )
+    section["plan_sheet_mm_dimension_tokens"] = [dict(row) for row in mm_tokens]
+    section["use_figured_box_as_room_polygon"] = False
     handoff["open_plan_section_evidence"] = section
     tasks["CU30"] = _task(
         "CU30",

@@ -161,6 +161,8 @@ def test_thickness_vs_annotation_and_no_invented_connectors():
     assert section["skip_half_cover_unique_bind"] is True
     assert section["section_boundary_ambiguous"] is True
     assert section["independent_section_quantity_allowed"] is False
+    assert section["use_figured_box_as_room_polygon"] is False
+    assert "plan_sheet_mm_dimension_tokens" in section
     assert section["title_strip_room_names"] == []
     assert section["label_rows"] == []
     assert section["mutates_canonical_walls_openings_rooms"] is False
