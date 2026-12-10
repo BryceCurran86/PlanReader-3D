@@ -83,3 +83,40 @@ def migrate_model_geometry(conn):
         raise
     finally:
         conn.execute(f"PRAGMA foreign_keys={fk}")
+
+
+def import_ai_model_geometry(workspace_id, data, lexecute, now_stamp):
+    """Shared importer used by both base app and historical startup overlay."""
+    counts = {"masses": 0, "openings": 0}
+    mass_label_to_ids: dict[str, list[int]] = {}
+    for row in (data.get("model_masses") or []):
+        mass_id = lexecute(
+            """INSERT INTO model_masses(workspace_id,label,level_name,x,y,z,width,depth,height,finish,source_reference,confidence,notes,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                workspace_id,
+                row.get("label", "Building mass"),
+                row.get("level_name", "Ground"),
+                optional_geometry(row.get("x")), optional_geometry(row.get("y")), optional_geometry(row.get("z")),
+                optional_geometry(row.get("width"), positive=True), optional_geometry(row.get("depth"), positive=True), optional_geometry(row.get("height"), positive=True),
+                row.get("finish", ""), row.get("source_reference", ""), "To review", row.get("notes", ""), now_stamp(),
+            ),
+        )
+        label = str(row.get("label") or "").strip().casefold()
+        if label:
+            mass_label_to_ids.setdefault(label, []).append(mass_id)
+        counts["masses"] += 1
+    for row in (data.get("model_openings") or []):
+        hosts = mass_label_to_ids.get(str(row.get("mass_label") or "").strip().casefold(), [])
+        mass_id = hosts[0] if len(hosts) == 1 else None
+        lexecute(
+            """INSERT INTO model_openings(workspace_id,mass_id,label,opening_type,face,offset_x,offset_z,width,height,count,notes,source_reference,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                workspace_id, mass_id, row.get("label", "Opening"), row.get("opening_type", "Unknown"), row.get("face"),
+                optional_geometry(row.get("offset_x"), nonnegative=True), optional_geometry(row.get("offset_z"), nonnegative=True), optional_geometry(row.get("width"), positive=True), optional_geometry(row.get("height"), positive=True), row.get("count", 1),
+                row.get("notes", ""), row.get("source_reference", ""), now_stamp(),
+            ),
+        )
+        counts["openings"] += 1
+    return counts

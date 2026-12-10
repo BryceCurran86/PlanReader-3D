@@ -3482,34 +3482,8 @@ def import_ai_result(workspace_id: int, data: dict[str, Any]) -> dict[str, int]:
             ),
         )
         counts["registers"] += 1
-    mass_label_to_id: dict[str, int] = {}
-    for row in data.get("model_masses", []):
-        mass_id = lexecute(
-            """INSERT INTO model_masses(workspace_id,label,level_name,x,y,z,width,depth,height,finish,source_reference,confidence,notes,created_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                workspace_id,
-                row.get("label", "Building mass"),
-                row.get("level_name", "Ground"),
-                optional_geometry(row.get("x")), optional_geometry(row.get("y")), optional_geometry(row.get("z")),
-                optional_geometry(row.get("width"), positive=True), optional_geometry(row.get("depth"), positive=True), optional_geometry(row.get("height"), positive=True),
-                row.get("finish", ""), row.get("source_reference", ""), "To review", row.get("notes", ""), now_stamp(),
-            ),
-        )
-        mass_label_to_id[str(row.get("label", "")).lower()] = mass_id
-        counts["masses"] += 1
-    for row in data.get("model_openings", []):
-        mass_id = mass_label_to_id.get(str(row.get("mass_label") or "").lower())
-        lexecute(
-            """INSERT INTO model_openings(workspace_id,mass_id,label,opening_type,face,offset_x,offset_z,width,height,count,notes,source_reference,created_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                workspace_id, mass_id, row.get("label", "Opening"), row.get("opening_type", "Unknown"), row.get("face"),
-                optional_geometry(row.get("offset_x"), nonnegative=True), optional_geometry(row.get("offset_z"), nonnegative=True), optional_geometry(row.get("width"), positive=True), optional_geometry(row.get("height"), positive=True), row.get("count", 1),
-                row.get("notes", ""), row.get("source_reference", ""), now_stamp(),
-            ),
-        )
-        counts["openings"] += 1
+    from pb_model_geometry_db import import_ai_model_geometry
+    counts.update(import_ai_model_geometry(workspace_id, data, lexecute, now_stamp))
     for unknown in data.get("unknowns", []):
         lexecute(
             """INSERT INTO register_items(workspace_id,register_name,item_no,title,detail,priority,source_reference,status,created_at)

@@ -66,3 +66,28 @@ def test_editor_confirmation_and_edit_invalidates_old_provenance(tmp_path):
         updated=app.lquery("SELECT * FROM model_masses WHERE workspace_id=?",(ws,))[0]
         assert updated["geometry_provenance"]=="unverified"
         assert updated["id"]==saved["id"]
+
+
+def test_v11_overlay_uses_same_geometry_importer_and_keeps_zero_ai_pricing(tmp_path):
+    from types import SimpleNamespace
+    from pb_takeoff_v11 import apply
+    # A fresh proxy exercises the actual historical startup apply path without
+    # permanently changing the shared module used by unrelated tests.
+    proxy = SimpleNamespace(**{k:v for k,v in vars(app).items() if not k.startswith("_pb_takeoff_v11_applied")})
+    with patch.object(app,"DB_PATH",tmp_path/"overlay.db"):
+        app.init_local_db()
+        ws=app.create_standalone_workspace("TEST","test","b","")
+        apply(proxy)
+        counts=proxy.import_ai_result(ws, {
+            "model_masses":[{"label":"M","confidence":"Measured"}],
+            "model_openings":[{"mass_label":"M","label":"O"}],
+            "takeoff_rows":[{"element":"Wall","rate_per_unit":100}],
+        })
+        assert counts["masses"]==counts["openings"]==counts["takeoff"]==1
+        m=app.lquery("SELECT * FROM model_masses WHERE workspace_id=?",(ws,))[0]
+        o=app.lquery("SELECT * FROM model_openings WHERE workspace_id=?",(ws,))[0]
+        assert all(m[k] is None for k in ("x","y","z","width","depth","height"))
+        assert all(o[k] is None for k in ("offset_x","offset_z","width","height","face"))
+        assert m["confidence"]=="To review"
+        assert o["mass_id"]==m["id"]
+        assert app.lquery("SELECT rate_per_unit FROM takeoff_rows WHERE workspace_id=?",(ws,))[0]["rate_per_unit"]==0
