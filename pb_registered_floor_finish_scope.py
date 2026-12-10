@@ -638,6 +638,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_proximity_bind_receipts=row.get(
                     "raster_proximity_bind_receipts"
                 ),
+                raster_typical_default_receipts=row.get(
+                    "raster_typical_default_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
