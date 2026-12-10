@@ -614,6 +614,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_second_schema_receipts=row.get(
                     "raster_second_schema_receipts"
                 ),
+                raster_evidence_contract_receipts=row.get(
+                    "raster_evidence_contract_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
