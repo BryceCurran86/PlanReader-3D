@@ -687,6 +687,7 @@ def register_cross_sheet_floor_finish_correspondences(
                     "section_transition_gaps_pdf_pts"
                 )
                 or (),
+                label_parent_box_pages=pkt.get("label_parent_box_pages") or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:

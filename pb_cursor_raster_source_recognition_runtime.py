@@ -1069,6 +1069,12 @@ def compile_cursor_raster_recognition(
         gap_rows.get("section_transition_gaps_pdf_pts") or ()
     )
     section["splits_parent_room"] = False
+    parent_box = cursor_parent_box_from_open_plan_section_labels(labels)
+    section["label_parent_box_pages"] = [
+        dict(row) for row in (parent_box.get("pages") or ())
+        if isinstance(row, Mapping)
+    ]
+    section["parent_box_is_wall"] = False
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
     section["drop_occurrence_after_skip"] = False
@@ -1544,6 +1550,12 @@ def stamp_cursor_extractor_finish_scope_live(
         ]
         live["label_rows"] = label_rows
         live["plan_sheet_room_label_receipts"] = label_rows
+        parent_box = cursor_parent_box_from_open_plan_section_labels(label_rows)
+        live["label_parent_box_pages"] = [
+            dict(row) for row in (parent_box.get("pages") or ())
+            if isinstance(row, Mapping)
+        ]
+        live["parent_box_is_wall"] = False
         mm_tokens = [
             dict(row)
             for _page_index, words in sorted(words_by_page.items())
@@ -1662,6 +1674,8 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("same_native_block_dimension_tokens_exceed_safety_bound", False)
         live.setdefault("false_internal_wall_assumption_faces", [])
         live.setdefault("section_transition_gaps_pdf_pts", [])
+        live.setdefault("label_parent_box_pages", [])
+        live.setdefault("parent_box_is_wall", False)
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -1743,6 +1757,25 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(transition_gaps) >= 512:
             break
     gap_packet = cursor_section_transition_gaps_are_not_walls(transition_gaps)
+    parent_pages: list[Any] = [
+        dict(row)
+        for row in (live.get("label_parent_box_pages") or ())
+        if isinstance(row, Mapping)
+    ]
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("label_parent_box_pages") or ():
+            if isinstance(row, Mapping):
+                parent_pages.append(dict(row))
+            if len(parent_pages) >= 64:
+                break
+        if len(parent_pages) >= 64:
+            break
+    parent_packet = cursor_label_parent_box_is_not_room_or_wall(pages=parent_pages)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -1782,6 +1815,11 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "section_transition_gaps_pdf_pts": list(
             gap_packet.get("section_transition_gaps_pdf_pts") or ()
         )[:512],
+        "label_parent_box_pages": list(
+            parent_packet.get("label_parent_box_pages") or ()
+        )[:64],
+        "parent_box_is_wall": False,
+        "parent_box_used_as_room_polygon": False,
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -4343,6 +4381,64 @@ def cursor_section_transition_gaps_are_not_walls(
     }
 
 
+def cursor_label_parent_box_is_not_room_or_wall(
+    parent_room_box: Sequence[float] | None = None,
+    *,
+    pages: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """AABB of named section labels is not a wall and not a room ring.
+
+    Coverage hint only. Does not skip exclusive-room unique-bind. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in pages or ():
+        if not isinstance(row, Mapping):
+            seg = _seg4(row)
+            if seg is None:
+                continue
+            payload = {"parent_room_box": list(seg)}
+        else:
+            payload = dict(row)
+            box = payload.get("parent_room_box")
+            if box is None:
+                box = payload.get("bbox")
+            seg = _seg4(box)
+            if seg is not None:
+                payload["parent_room_box"] = list(seg)
+        payload["parent_box_is_wall"] = False
+        payload["parent_box_used_as_room_polygon"] = False
+        payload["section_polygon_invented"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 64:
+            break
+    if not rows:
+        seg = _seg4(parent_room_box)
+        if seg is not None:
+            rows.append(
+                {
+                    "parent_room_box": list(seg),
+                    "parent_box_is_wall": False,
+                    "parent_box_used_as_room_polygon": False,
+                    "section_polygon_invented": False,
+                    "measurement_authorized": False,
+                    "commercial_publishable": False,
+                }
+            )
+    return {
+        "label_parent_box_pages": rows,
+        "parent_box_is_wall": False,
+        "parent_box_used_as_room_polygon": False,
+        "section_polygon_invented": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "label_parent_box_is_not_room_or_wall",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
@@ -4350,13 +4446,14 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     same_native_block_dimension_tokens: Sequence[Any] | None = None,
     false_internal_wall_assumption_faces: Sequence[Any] | None = None,
     section_transition_gaps_pdf_pts: Sequence[Any] | None = None,
+    label_parent_box_pages: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
     Never a scale, never a section box, never skips exclusive-room unique-bind
     from these tokens, never FIRM. Does not overwrite skip_unique_bind.
-    False-internal-wall faces and section-transition gaps stay typed
-    negatives, not partition walls.
+    False-internal-wall faces, section-transition gaps, and label AABBs stay
+    typed negatives, not partition walls or room rings.
     """
     payload = dict(row) if isinstance(row, Mapping) else {}
     mm_src = (
@@ -4379,10 +4476,16 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if section_transition_gaps_pdf_pts is not None
         else payload.get("section_transition_gaps_pdf_pts")
     )
+    parent_src = (
+        label_parent_box_pages
+        if label_parent_box_pages is not None
+        else payload.get("label_parent_box_pages")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
     gaps = cursor_section_transition_gaps_are_not_walls(gap_src)
+    parent = cursor_label_parent_box_is_not_room_or_wall(pages=parent_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -4395,6 +4498,12 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["section_transition_gaps_pdf_pts"] = list(
         gaps.get("section_transition_gaps_pdf_pts") or ()
     )
+    payload["label_parent_box_pages"] = list(
+        parent.get("label_parent_box_pages") or ()
+    )
+    payload["parent_box_is_wall"] = False
+    payload["parent_box_used_as_room_polygon"] = False
+    payload["section_polygon_invented"] = False
     payload["paired_section_box"] = False
     payload["scale_authority"] = False
     payload["mm_tokens_are_not_scale_or_section_box"] = True
@@ -4432,6 +4541,7 @@ def cursor_section_not_room_bind_gate(
     same_native_block_dimension_tokens: Sequence[Any] | None = None,
     false_internal_wall_assumption_faces: Sequence[Any] | None = None,
     section_transition_gaps_pdf_pts: Sequence[Any] | None = None,
+    label_parent_box_pages: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -4445,6 +4555,7 @@ def cursor_section_not_room_bind_gate(
     review-only: not a section area, not a skip for exclusive-room bind.
     Unpaired faces between section labels are not partition walls.
     Raster gaps between named sections are never filled as walls.
+    The AABB of named section labels is not a wall and not a room ring.
     """
     page_marks = tuple(
         row
@@ -4544,6 +4655,14 @@ def cursor_section_not_room_bind_gate(
     transition_gaps = cursor_section_transition_gaps_are_not_walls(
         section_transition_gaps_pdf_pts,
     )
+    parent_pages = label_parent_box_pages
+    if not parent_pages:
+        parent_pages = cursor_parent_box_from_open_plan_section_labels(
+            label_rows,
+        ).get("pages")
+    label_parent = cursor_label_parent_box_is_not_room_or_wall(
+        pages=parent_pages,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -4622,6 +4741,12 @@ def cursor_section_not_room_bind_gate(
         ),
         "splits_parent_room": False,
         "section_transition_gap_is_not_a_wall": True,
+        "label_parent_box_pages": list(
+            label_parent.get("label_parent_box_pages") or ()
+        ),
+        "parent_box_is_wall": False,
+        "parent_box_used_as_room_polygon": False,
+        "section_polygon_invented": False,
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -4684,6 +4809,12 @@ def cursor_corroborated_figured_area_section_handoff(
         "section_transition_gaps_pdf_pts": list(
             payload.get("section_transition_gaps_pdf_pts") or ()
         ),
+        "label_parent_box_pages": list(
+            payload.get("label_parent_box_pages") or ()
+        ),
+        "parent_box_is_wall": False,
+        "parent_box_used_as_room_polygon": False,
+        "section_polygon_invented": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": reason,

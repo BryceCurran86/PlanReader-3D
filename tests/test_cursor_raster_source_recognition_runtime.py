@@ -70,6 +70,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_copy_review_dimension_tokens_onto_section_row,
     cursor_false_internal_wall_faces_are_not_walls,
     cursor_section_transition_gaps_are_not_walls,
+    cursor_label_parent_box_is_not_room_or_wall,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
@@ -3765,6 +3766,51 @@ def test_section_transition_gaps_are_not_filled_as_partition_walls():
     assert copied["implies_partition_wall"] is False
     assert copied["measurement_authorized"] is False
     assert copied["section_transition_gaps_pdf_pts"][0]["filled"] is False
+
+
+def test_label_parent_box_is_not_a_wall_or_room_polygon():
+    labels = (
+        {"text": "ZONEA", "page_index": 0, "bbox": (10.0, 10.0, 20.0, 20.0)},
+        {"text": "ZONEB", "page_index": 0, "bbox": (80.0, 10.0, 90.0, 20.0)},
+    )
+    pages = cursor_parent_box_from_open_plan_section_labels(labels).get("pages")
+    sanitised = cursor_label_parent_box_is_not_room_or_wall(pages=pages)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["parent_box_is_wall"] is False
+    assert sanitised["parent_box_used_as_room_polygon"] is False
+    assert sanitised["section_polygon_invented"] is False
+    assert sanitised["measurement_authorized"] is False
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        label_parent_box_pages=pages,
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["parent_box_is_wall"] is False
+    assert exclusive["parent_box_used_as_room_polygon"] is False
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        label_rows=labels,
+    )
+    assert section_skip["skip_unique_bind"] is True
+    assert section_skip["parent_box_is_wall"] is False
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        label_parent_box_pages=pages,
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["parent_box_is_wall"] is False
+    assert copied["parent_box_used_as_room_polygon"] is False
+    assert copied["measurement_authorized"] is False
+    assert copied["label_parent_box_pages"][0]["parent_box_is_wall"] is False
 
 
 def test_target_box_is_never_a_physical_room_polygon():
