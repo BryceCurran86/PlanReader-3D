@@ -785,6 +785,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_shadow_graph_receipts=row.get(
                     "raster_shadow_graph_receipts"
                 ),
+                raster_rejected_crossing_receipts=row.get(
+                    "raster_rejected_crossing_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
