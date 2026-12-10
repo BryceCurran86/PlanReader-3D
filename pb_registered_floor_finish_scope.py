@@ -920,6 +920,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_duplicate_wall_id_receipts=row.get(
                     "raster_duplicate_wall_id_receipts"
                 ),
+                raster_overlapping_source_segment_receipts=row.get(
+                    "raster_overlapping_source_segment_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
