@@ -566,6 +566,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 protected_quantity_retention_receipts=row.get(
                     "protected_quantity_retention_receipts"
                 ),
+                raster_max_handoff_receipts=row.get(
+                    "raster_max_handoff_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
