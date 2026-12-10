@@ -968,6 +968,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_opening_provenance_shadow_receipts=row.get(
                     "raster_opening_provenance_shadow_receipts"
                 ),
+                raster_opening_deduction_readiness_receipts=row.get(
+                    "raster_opening_deduction_readiness_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
