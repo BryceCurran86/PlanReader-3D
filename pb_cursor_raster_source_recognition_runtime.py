@@ -1,0 +1,1088 @@
+"""Production-reachable Cursor CU01–CU30 raster source recognition.
+
+Compiles existing raster primitives (wall-band faces/ends, thin annotation
+strokes, line runs) into typed review receipts for perimeter, thickness,
+junctions, openings and room-gap diagnosis. Never invents connecting
+geometry, never resolves competing candidates by nearest/first/smallest,
+and never issues FIRM, customer or frozen120 authority.
+
+CU30 attaches a sidecar to the MAX canonical tracer
+(``pb_canonical_source_trace_runtime``) without mutating wall, opening or
+room candidate content.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from pb_migration_contracts import stable_contract_id
+from pb_raster_opening_source_primitives import (
+    RASTER_LINE_RUN,
+    RASTER_THIN_INK_RUN,
+    RASTER_WALL_BAND_END,
+    RASTER_WALL_BAND_FACE,
+    RasterOpeningSourcePrimitive,
+    detect_raster_opening_source_primitives,
+)
+
+CURSOR_RASTER_RUNTIME_SCHEMA_VERSION = "1.0.0"
+CURSOR_RASTER_PRODUCER = "pb_cursor_raster_source_recognition_runtime"
+TASK_IDS = tuple(f"CU{i:02d}" for i in range(1, 31))
+
+# Paper-space geometry only. Not a project, scale or BOQ value.
+_COLLINEAR_PT = 1.5
+_GAP_MIN_PT = 4.0
+_GAP_MAX_PT = 48.0
+_SHORT_RETURN_MAX_PT = 18.0
+_PIER_MAX_PT = 14.0
+_OVERLAP_PT = 2.0
+_SKEW_RATIO = 0.35
+
+
+@dataclass(frozen=True)
+class RasterTaskReceipt:
+    task_id: str
+    status: str
+    reason: str
+    observation_count: int = 0
+    competing_candidate_count: int = 0
+    geometries_pdf_pts: tuple[tuple[float, float, float, float], ...] = ()
+    invented_geometry: bool = False
+    measurement_authorized: bool = False
+    commercial_publishable: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "status": self.status,
+            "reason": self.reason,
+            "observation_count": self.observation_count,
+            "competing_candidate_count": self.competing_candidate_count,
+            "geometries_pdf_pts": [list(g) for g in self.geometries_pdf_pts],
+            "invented_geometry": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+
+
+def _finite_seg(geom: Sequence[float]) -> tuple[float, float, float, float] | None:
+    try:
+        x0, y0, x1, y1 = (float(v) for v in geom[:4])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+        return None
+    if math.hypot(x1 - x0, y1 - y0) <= 1e-9:
+        return None
+    if (x1, y1) < (x0, y0):
+        x0, y0, x1, y1 = x1, y1, x0, y0
+    return x0, y0, x1, y1
+
+
+def _length(seg: tuple[float, float, float, float]) -> float:
+    return math.hypot(seg[2] - seg[0], seg[3] - seg[1])
+
+
+def _axis(seg: tuple[float, float, float, float]) -> str | None:
+    dx = abs(seg[2] - seg[0])
+    dy = abs(seg[3] - seg[1])
+    if dx <= _COLLINEAR_PT and dy > _COLLINEAR_PT:
+        return "vertical"
+    if dy <= _COLLINEAR_PT and dx > _COLLINEAR_PT:
+        return "horizontal"
+    return None
+
+
+def _of_kind(
+    primitives: Sequence[RasterOpeningSourcePrimitive], kind: str,
+) -> tuple[tuple[float, float, float, float], ...]:
+    out: list[tuple[float, float, float, float]] = []
+    for prim in primitives:
+        if prim.primitive_kind != kind:
+            continue
+        seg = _finite_seg(prim.geometry_pt)
+        if seg is not None:
+            out.append(seg)
+    return tuple(sorted(out))
+
+
+def _collinear_gap(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+) -> tuple[float, float, float, float] | None:
+    """Report the open interval between two collinear faces. Never a wall."""
+    axis_a, axis_b = _axis(a), _axis(b)
+    if axis_a is None or axis_a != axis_b:
+        return None
+    if axis_a == "horizontal":
+        if abs(a[1] - b[1]) > _COLLINEAR_PT:
+            return None
+        left = a if a[0] <= b[0] else b
+        right = b if left is a else a
+        gap = right[0] - left[2]
+        if _GAP_MIN_PT <= gap <= _GAP_MAX_PT:
+            y = (left[1] + right[1]) / 2.0
+            return (left[2], y, right[0], y)
+        return None
+    if abs(a[0] - b[0]) > _COLLINEAR_PT:
+        return None
+    top = a if a[1] <= b[1] else b
+    bottom = b if top is a else a
+    gap = bottom[1] - top[3]
+    if _GAP_MIN_PT <= gap <= _GAP_MAX_PT:
+        x = (top[0] + bottom[0]) / 2.0
+        return (x, top[3], x, bottom[1])
+    return None
+
+
+def _point_on_seg(
+    px: float, py: float, seg: tuple[float, float, float, float], *, tol: float,
+) -> bool:
+    x0, y0, x1, y1 = seg
+    dx, dy = x1 - x0, y1 - y0
+    length = math.hypot(dx, dy)
+    if length <= 1e-9:
+        return False
+    t = ((px - x0) * dx + (py - y0) * dy) / (length * length)
+    if t < -1e-6 or t > 1.0 + 1e-6:
+        return False
+    qx, qy = x0 + t * dx, y0 + t * dy
+    return math.hypot(px - qx, py - qy) <= tol
+
+
+def _unique_or_abstain_bind(
+    geom: tuple[float, float, float, float],
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    id_key: str,
+    bounds_key: str = "bounds_pdf_pts",
+) -> str | None:
+    """Unique overlap bind. Two hits retain both and return None (ABSTAIN)."""
+    mx = (geom[0] + geom[2]) / 2.0
+    my = (geom[1] + geom[3]) / 2.0
+    hits: list[str] = []
+    for row in candidates:
+        ident = str(row.get(id_key) or "")
+        bounds = row.get(bounds_key) or ()
+        try:
+            x0, y0, x1, y1 = (float(v) for v in bounds[:4])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if x0 <= mx <= x1 and y0 <= my <= y1 and ident:
+            hits.append(ident)
+    if len(hits) == 1:
+        return hits[0]
+    return None
+
+
+def authenticate_raster_vector_registration(
+    *,
+    dpi: int | None,
+    source_image_sha256: str,
+    matrix_abcd: Sequence[float] | None = None,
+) -> RasterTaskReceipt:
+    """CU09/CU10: axis-aligned authenticated registration or ABSTAIN."""
+    digest = str(source_image_sha256 or "").strip()
+    if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest.lower()):
+        return RasterTaskReceipt(
+            task_id="CU09",
+            status="ABSTAINED",
+            reason="raster_source_image_sha256_unauthenticated",
+        )
+    if type(dpi) is not int or dpi <= 0:
+        return RasterTaskReceipt(
+            task_id="CU09",
+            status="ABSTAINED",
+            reason="raster_decode_dpi_unauthenticated",
+        )
+    if matrix_abcd is None:
+        return RasterTaskReceipt(
+            task_id="CU09",
+            status="CANDIDATE",
+            reason="raster_page_decode_dpi_identity_scale",
+            observation_count=1,
+        )
+    try:
+        a, b, c, d = (float(v) for v in matrix_abcd[:4])
+    except (TypeError, ValueError, IndexError):
+        return RasterTaskReceipt(
+            task_id="CU09",
+            status="ABSTAINED",
+            reason="raster_to_vector_matrix_unreadable",
+        )
+    if not all(math.isfinite(v) for v in (a, b, c, d)):
+        return RasterTaskReceipt(
+            task_id="CU09",
+            status="ABSTAINED",
+            reason="raster_to_vector_matrix_non_finite",
+        )
+    if abs(b) > 1e-5 or abs(c) > 1e-5 or a <= 0.0 or d <= 0.0:
+        return RasterTaskReceipt(
+            task_id="CU10",
+            status="ABSTAINED",
+            reason="rotated_or_skewed_raster_registration_not_axis_aligned",
+        )
+    return RasterTaskReceipt(
+        task_id="CU09",
+        status="CANDIDATE",
+        reason="authenticated_axis_aligned_raster_to_vector_registration",
+        observation_count=1,
+    )
+
+
+def _task(
+    task_id: str, status: str, reason: str, *, n: int = 0, competing: int = 0,
+    geoms: tuple[tuple[float, float, float, float], ...] = (),
+) -> RasterTaskReceipt:
+    return RasterTaskReceipt(
+        task_id=task_id,
+        status=status,
+        reason=reason,
+        observation_count=n,
+        competing_candidate_count=competing,
+        geometries_pdf_pts=geoms,
+    )
+
+
+def compile_cursor_raster_recognition(
+    primitives: Sequence[RasterOpeningSourcePrimitive],
+    *,
+    source_sha256: str,
+    page_index: int,
+    native_vector_segments: Sequence[Mapping[str, Any]] | Sequence[Sequence[float]] = (),
+    native_vector_openings: Sequence[Mapping[str, Any]] = (),
+    registration: RasterTaskReceipt | None = None,
+    canonical_model: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compile CU01–CU30 receipts from already-detected primitives.
+
+    Detection is not measurement authority. Gaps are reported, never filled.
+    """
+    faces = _of_kind(primitives, RASTER_WALL_BAND_FACE)
+    ends = _of_kind(primitives, RASTER_WALL_BAND_END)
+    thin = _of_kind(primitives, RASTER_THIN_INK_RUN)
+    lines = _of_kind(primitives, RASTER_LINE_RUN)
+    tasks: dict[str, RasterTaskReceipt] = {}
+
+    # CU03 — wall thickness vs annotation strokes.
+    if faces and thin:
+        tasks["CU03"] = _task(
+            "CU03", "CANDIDATE",
+            "wall_band_faces_distinct_from_thin_annotation_strokes",
+            n=len(faces), geoms=faces[:8],
+        )
+    elif faces and not thin:
+        tasks["CU03"] = _task(
+            "CU03", "CANDIDATE",
+            "wall_band_faces_present_no_annotation_strokes",
+            n=len(faces), geoms=faces[:8],
+        )
+    else:
+        tasks["CU03"] = _task(
+            "CU03", "ABSTAINED", "insufficient_wall_band_vs_annotation_evidence",
+        )
+
+    # CU15 — double-line walls vs single-line drafting.
+    paired = 0
+    singles = 0
+    for face in faces:
+        axis = _axis(face)
+        partner = False
+        for other in faces:
+            if other is face:
+                continue
+            if axis == "horizontal" and _axis(other) == "horizontal":
+                if abs(other[1] - face[1]) <= BAND_PAIR_PT() and _overlap_1d(
+                    face[0], face[2], other[0], other[2],
+                ):
+                    partner = True
+                    break
+            if axis == "vertical" and _axis(other) == "vertical":
+                if abs(other[0] - face[0]) <= BAND_PAIR_PT() and _overlap_1d(
+                    face[1], face[3], other[1], other[3],
+                ):
+                    partner = True
+                    break
+        if partner:
+            paired += 1
+        else:
+            singles += 1
+    if paired and singles:
+        tasks["CU15"] = _task(
+            "CU15", "CANDIDATE",
+            "double_line_wall_bands_and_single_line_symbols_retained_separately",
+            n=paired, competing=singles,
+        )
+    elif paired:
+        tasks["CU15"] = _task(
+            "CU15", "CANDIDATE", "double_line_wall_bands_only", n=paired,
+        )
+    else:
+        tasks["CU15"] = _task(
+            "CU15", "ABSTAINED", "no_paired_wall_faces_for_double_line_classification",
+        )
+
+    # CU05 / CU21 / CU25 / CU27 — interrupted faces; genuine gaps; topology only.
+    gaps: list[tuple[float, float, float, float]] = []
+    for i, a in enumerate(faces):
+        for b in faces[i + 1:]:
+            gap = _collinear_gap(a, b)
+            if gap is not None:
+                gaps.append(gap)
+    gaps = sorted(set(gaps))
+    vector_opening_hits = 0
+    for gap in gaps:
+        for opening in native_vector_openings:
+            bounds = opening.get("bounds_pdf_pts") if isinstance(opening, Mapping) else None
+            if not bounds:
+                continue
+            try:
+                x0, y0, x1, y1 = (float(v) for v in bounds[:4])
+            except (TypeError, ValueError, IndexError):
+                continue
+            mx, my = (gap[0] + gap[2]) / 2.0, (gap[1] + gap[3]) / 2.0
+            if x0 <= mx <= x1 and y0 <= my <= y1:
+                vector_opening_hits += 1
+                break
+    damaged = [
+        g for g in gaps
+        if not any(
+            _point_on_seg(g[0], g[1], ln, tol=_COLLINEAR_PT)
+            or _point_on_seg(g[2], g[3], ln, tol=_COLLINEAR_PT)
+            for ln in lines + thin
+        )
+    ]
+    genuine = [g for g in gaps if g not in damaged]
+    tasks["CU05"] = (
+        _task(
+            "CU05", "CANDIDATE",
+            "interrupted_raster_faces_reported_without_invented_connectors",
+            n=len(gaps), geoms=tuple(gaps[:12]),
+        )
+        if gaps else
+        _task("CU05", "ABSTAINED", "no_collinear_raster_face_interruptions")
+    )
+    tasks["CU21"] = (
+        _task(
+            "CU21", "CANDIDATE", "raster_doorway_interruptions_topology_only",
+            n=len(genuine), geoms=tuple(genuine[:12]),
+        )
+        if genuine else
+        _task("CU21", "ABSTAINED", "no_source_backed_raster_doorway_interruptions")
+    )
+    tasks["CU25"] = (
+        _task(
+            "CU25", "CANDIDATE",
+            "damaged_or_incomplete_raster_ink_retained_not_promoted_to_opening",
+            n=len(damaged), geoms=tuple(damaged[:8]),
+        )
+        if damaged else
+        _task(
+            "CU25", "CANDIDATE",
+            "no_damaged_raster_ink_masquerading_as_openings", n=0,
+        )
+    )
+    tasks["CU27"] = (
+        _task(
+            "CU27", "CANDIDATE",
+            "authenticated_raster_doorway_evidence_for_topology_only_closures",
+            n=len(genuine), geoms=tuple(genuine[:12]),
+        )
+        if genuine else
+        _task("CU27", "ABSTAINED", "no_topology_only_raster_doorway_evidence")
+    )
+
+    # CU08 — native vector openings win over raster background.
+    if vector_opening_hits:
+        tasks["CU08"] = _task(
+            "CU08", "CANDIDATE",
+            "native_vector_opening_evidence_preserved_over_raster_background",
+            n=vector_opening_hits,
+        )
+    elif native_vector_openings:
+        tasks["CU08"] = _task(
+            "CU08", "CANDIDATE",
+            "native_vector_openings_present_without_raster_gap_overlap",
+            n=len(native_vector_openings),
+        )
+    else:
+        tasks["CU08"] = _task(
+            "CU08", "ABSTAINED", "no_native_vector_opening_evidence_on_page",
+        )
+
+    # CU01 / CU18 — external perimeter: unique outer band-face ring or retain rivals.
+    perimeter_faces = tuple(f for f in faces if _length(f) >= 20.0)
+    # Competing closed chains: count distinct axis-aligned bounding rings.
+    rings = _bounding_ring_candidates(perimeter_faces)
+    if len(rings) == 1:
+        tasks["CU01"] = _task(
+            "CU01", "CANDIDATE",
+            "unique_raster_external_perimeter_from_wall_band_faces",
+            n=len(perimeter_faces), geoms=rings[0],
+        )
+        tasks["CU18"] = _task(
+            "CU18", "CANDIDATE", "single_independent_perimeter_candidate", n=1,
+        )
+    elif len(rings) > 1:
+        tasks["CU01"] = _task(
+            "CU01", "ABSTAINED",
+            "competing_raster_perimeter_candidates_retained",
+            n=len(perimeter_faces), competing=len(rings),
+        )
+        tasks["CU18"] = _task(
+            "CU18", "ABSTAINED",
+            "competing_raster_perimeters_not_resolved_by_nearest",
+            competing=len(rings),
+        )
+    else:
+        tasks["CU01"] = _task(
+            "CU01", "ABSTAINED", "incomplete_raster_external_perimeter",
+        )
+        tasks["CU18"] = _task(
+            "CU18", "ABSTAINED", "no_independent_perimeter_candidate",
+        )
+
+    # CU02 / CU11 — wall-face recognition / missing internals.
+    tasks["CU02"] = (
+        _task(
+            "CU02", "CANDIDATE", "raster_wall_band_faces_recognised",
+            n=len(faces), geoms=faces[:12],
+        )
+        if faces else
+        _task("CU02", "ABSTAINED", "no_raster_wall_band_faces")
+    )
+    internal_short = tuple(
+        f for f in faces if _SHORT_RETURN_MAX_PT < _length(f) < 80.0
+    )
+    tasks["CU11"] = (
+        _task(
+            "CU11", "CANDIDATE",
+            "internal_raster_wall_segments_retained_as_candidates",
+            n=len(internal_short), geoms=internal_short[:12],
+        )
+        if internal_short else
+        _task("CU11", "ABSTAINED", "no_internal_raster_wall_segments")
+    )
+
+    # CU04 / CU16 — short returns and isolated piers (band ends, not invented).
+    short_returns = tuple(f for f in faces if _length(f) <= _SHORT_RETURN_MAX_PT)
+    piers = tuple(e for e in ends if _length(e) <= _PIER_MAX_PT)
+    tasks["CU04"] = (
+        _task(
+            "CU04", "CANDIDATE", "short_structural_wall_returns_recognised",
+            n=len(short_returns), geoms=short_returns[:12],
+        )
+        if short_returns else
+        _task("CU04", "ABSTAINED", "no_short_raster_wall_returns")
+    )
+    tasks["CU16"] = (
+        _task(
+            "CU16", "CANDIDATE", "isolated_raster_piers_from_band_ends",
+            n=len(piers), geoms=piers[:12],
+        )
+        if piers else
+        _task("CU16", "ABSTAINED", "no_isolated_raster_piers")
+    )
+
+    # CU06 — compression artefacts vs structural ink: thin speckles vs poche.
+    artefact_like = tuple(t for t in thin if _length(t) < 3.0)
+    tasks["CU06"] = (
+        _task(
+            "CU06", "CANDIDATE",
+            "short_thin_runs_held_as_possible_compression_artefacts_not_walls",
+            n=len(artefact_like),
+        )
+        if artefact_like else
+        _task(
+            "CU06", "CANDIDATE",
+            "no_short_thin_runs_confused_with_structural_ink", n=0,
+        )
+    )
+
+    # CU07 — overlapping raster tiles: coincident faces with distinct geometry.
+    overlaps = _coincident_face_pairs(faces)
+    tasks["CU07"] = (
+        _task(
+            "CU07", "CANDIDATE",
+            "overlapping_raster_tile_faces_retained_without_silent_merge",
+            n=len(overlaps), competing=len(overlaps),
+        )
+        if overlaps else
+        _task("CU07", "ABSTAINED", "no_overlapping_raster_tile_faces")
+    )
+
+    # CU09 / CU10 — registration.
+    reg = registration or _task(
+        "CU09", "ABSTAINED", "raster_to_vector_registration_not_supplied",
+    )
+    tasks["CU09"] = (
+        reg if reg.task_id == "CU09"
+        else _task("CU09", "ABSTAINED", "registration_receipt_not_cu09")
+    )
+    if reg.task_id == "CU10":
+        tasks["CU10"] = reg
+    elif reg.status == "CANDIDATE":
+        tasks["CU10"] = _task(
+            "CU10", "CANDIDATE", "axis_aligned_registration_no_skew_detected",
+        )
+    else:
+        tasks["CU10"] = _task(
+            "CU10", "ABSTAINED", "rotated_or_skewed_drawings_not_authenticated",
+        )
+
+    # CU12 / CU13 — T-junctions and corners from actual intersecting faces.
+    t_hits, corners = _junctions(faces)
+    tasks["CU12"] = (
+        _task(
+            "CU12", "CANDIDATE",
+            "t_junctions_from_intersecting_internal_and_external_faces",
+            n=len(t_hits), geoms=tuple(t_hits[:12]),
+        )
+        if t_hits else
+        _task("CU12", "ABSTAINED", "no_source_t_junctions_from_raster_faces")
+    )
+    tasks["CU13"] = (
+        _task(
+            "CU13", "CANDIDATE",
+            "corner_junctions_from_actual_intersecting_wall_faces",
+            n=len(corners), geoms=tuple(corners[:12]),
+        )
+        if corners else
+        _task("CU13", "ABSTAINED", "no_source_corner_junctions")
+    )
+
+    # CU14 — thickness change: paired-face spacing steps.
+    spacings = _pair_spacings(faces)
+    distinct = {round(s, 1) for s in spacings}
+    tasks["CU14"] = (
+        _task(
+            "CU14", "CANDIDATE",
+            "structural_wall_thickness_steps_from_paired_faces",
+            n=len(distinct), competing=len(distinct),
+        )
+        if len(distinct) >= 2 else
+        _task("CU14", "ABSTAINED", "no_authenticated_thickness_step")
+    )
+
+    # CU17 — irregular/angled: non-axis faces abstain rather than orthogonalise.
+    angled = tuple(f for f in faces if _axis(f) is None)
+    tasks["CU17"] = (
+        _task(
+            "CU17", "CANDIDATE",
+            "angled_raster_wall_boundaries_retained_not_orthogonalised",
+            n=len(angled), geoms=angled[:8],
+        )
+        if angled else
+        _task(
+            "CU17", "ABSTAINED",
+            "no_angled_raster_faces_axis_aligned_only",
+        )
+    )
+
+    # CU19 / CU20 / CU28 — discontinuities and unresolved segments.
+    unresolved = tuple(
+        f for f in faces
+        if not any(_collinear_gap(f, o) or o is f for o in faces)
+        and _length(f) < 40.0
+    )
+    tasks["CU19"] = (
+        _task(
+            "CU19", "CANDIDATE", "raster_structural_coverage_discontinuities",
+            n=len(gaps) + len(unresolved),
+        )
+        if gaps or unresolved else
+        _task("CU19", "ABSTAINED", "no_raster_coverage_discontinuity")
+    )
+    tasks["CU20"] = _task(
+        "CU20", "CANDIDATE" if (unresolved or gaps) else "ABSTAINED",
+        "source_backed_unresolved_raster_wall_segment_report",
+        n=len(unresolved) + len(gaps),
+        geoms=tuple(unresolved[:8]) + tuple(gaps[:8]),
+    )
+    tasks["CU28"] = (
+        _task(
+            "CU28", "CANDIDATE", "unresolved_raster_room_perimeter_gaps",
+            n=len(gaps), geoms=tuple(gaps[:12]),
+        )
+        if gaps else
+        _task("CU28", "ABSTAINED", "no_raster_room_perimeter_gaps")
+    )
+
+    # CU22 — window frames: thin/line runs crossing a wall band without a doorway gap.
+    window_like = tuple(
+        ln for ln in lines + thin
+        if any(
+            _point_on_seg(
+                (ln[0] + ln[2]) / 2.0, (ln[1] + ln[3]) / 2.0, face, tol=_COLLINEAR_PT * 2,
+            )
+            for face in faces
+        )
+        and not any(_overlap_gap(ln, g) for g in genuine)
+    )
+    tasks["CU22"] = (
+        _task(
+            "CU22", "CANDIDATE",
+            "window_frame_linework_within_raster_structural_walls",
+            n=len(window_like), geoms=window_like[:8],
+        )
+        if window_like else
+        _task("CU22", "ABSTAINED", "no_window_frame_linework_in_raster_walls")
+    )
+
+    # CU23 — door-leaf / swing-arc: thin runs not collinear with the host gap.
+    swing = tuple(
+        t for t in thin
+        if _axis(t) is None or any(
+            _near_gap_endpoint(t, g) for g in genuine
+        )
+    )
+    tasks["CU23"] = (
+        _task(
+            "CU23", "CANDIDATE",
+            "raster_door_leaf_or_swing_arc_thin_ink_near_gaps",
+            n=len(swing), geoms=swing[:8],
+        )
+        if swing else
+        _task("CU23", "ABSTAINED", "no_raster_swing_or_leaf_evidence")
+    )
+
+    # CU24 — sliding tracks / cavity pockets: parallel thin runs beside a gap.
+    sliders = _slider_tracks(thin + lines, genuine)
+    tasks["CU24"] = (
+        _task(
+            "CU24", "CANDIDATE",
+            "sliding_door_tracks_or_cavity_pockets_from_parallel_thin_runs",
+            n=len(sliders), geoms=tuple(sliders[:8]),
+        )
+        if sliders else
+        _task("CU24", "ABSTAINED", "no_slider_track_or_pocket_evidence")
+    )
+
+    # CU26 — adjacent openings around shared piers.
+    shared = _gaps_sharing_pier(genuine, piers)
+    tasks["CU26"] = (
+        _task(
+            "CU26", "CANDIDATE",
+            "adjacent_opening_evidence_around_shared_structural_piers",
+            n=len(shared), geoms=tuple(shared[:8]),
+        )
+        if shared else
+        _task("CU26", "ABSTAINED", "no_shared_pier_adjacent_openings")
+    )
+
+    # CU29 — retention across styles: both poche faces and line-run styles kept.
+    styles = sum(1 for group in (faces, thin, lines) if group)
+    tasks["CU29"] = (
+        _task(
+            "CU29", "CANDIDATE",
+            "raster_wall_and_opening_evidence_retained_across_drawing_styles",
+            n=styles,
+        )
+        if styles >= 2 else
+        _task("CU29", "ABSTAINED", "single_raster_style_only")
+    )
+
+    # CU30 — MAX canonical tracer sidecar; never mutates candidate content.
+    handoff = _max_canonical_handoff(
+        tasks, canonical_model=canonical_model, faces=faces, gaps=tuple(gaps),
+        source_sha256=source_sha256, page_index=page_index,
+    )
+    tasks["CU30"] = _task(
+        "CU30",
+        "CANDIDATE" if handoff["status"] == "CANDIDATE" else "ABSTAINED",
+        handoff["reason"],
+        n=int(handoff.get("bound_wall_count") or 0)
+        + int(handoff.get("bound_opening_count") or 0),
+    )
+
+    payload = {
+        "schema_version": CURSOR_RASTER_RUNTIME_SCHEMA_VERSION,
+        "producer": CURSOR_RASTER_PRODUCER,
+        "source_sha256": str(source_sha256 or ""),
+        "page_index": int(page_index),
+        "status": (
+            "CANDIDATE"
+            if any(t.status == "CANDIDATE" for t in tasks.values())
+            else "ABSTAINED"
+        ),
+        "reason": "cursor_cu01_cu30_raster_recognition_review_only",
+        "tasks": {tid: tasks[tid].to_dict() for tid in TASK_IDS if tid in tasks},
+        "max_canonical_handoff": handoff,
+        "primitive_counts": {
+            "wall_band_face": len(faces),
+            "wall_band_end": len(ends),
+            "thin_ink_run": len(thin),
+            "line_run": len(lines),
+        },
+        "invented_geometry": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "official_frozen120_score_change": 0,
+    }
+    payload["receipt_id"] = stable_contract_id(
+        "cursor_raster_recognition",
+        {
+            "source_sha256": payload["source_sha256"],
+            "page_index": payload["page_index"],
+            "schema_version": payload["schema_version"],
+            "primitive_counts": payload["primitive_counts"],
+        },
+        digest_chars=32,
+    )
+    return payload
+
+
+def BAND_PAIR_PT() -> float:
+    return 12.0
+
+
+def _overlap_1d(a0: float, a1: float, b0: float, b1: float) -> bool:
+    lo = max(min(a0, a1), min(b0, b1))
+    hi = min(max(a0, a1), max(b0, b1))
+    return hi - lo >= _OVERLAP_PT
+
+
+def _bounding_ring_candidates(
+    faces: Sequence[tuple[float, float, float, float]],
+) -> tuple[tuple[tuple[float, float, float, float], ...], ...]:
+    if len(faces) < 4:
+        return ()
+    xs = [c for f in faces for c in (f[0], f[2])]
+    ys = [c for f in faces for c in (f[1], f[3])]
+    box = (min(xs), min(ys), max(xs), max(ys))
+    outer = tuple(
+        f for f in faces
+        if abs(f[0] - box[0]) <= 4.0
+        or abs(f[2] - box[2]) <= 4.0
+        or abs(f[1] - box[1]) <= 4.0
+        or abs(f[3] - box[3]) <= 4.0
+    )
+    if len(outer) < 4:
+        return ()
+    # A second inner cluster with its own min/max is a competing perimeter.
+    inner = tuple(f for f in faces if f not in outer)
+    rings = [outer]
+    if len(inner) >= 4:
+        ixs = [c for f in inner for c in (f[0], f[2])]
+        iys = [c for f in inner for c in (f[1], f[3])]
+        ibox = (min(ixs), min(iys), max(ixs), max(iys))
+        if (ibox[2] - ibox[0]) >= 20.0 and (ibox[3] - ibox[1]) >= 20.0:
+            rings.append(inner)
+    return tuple(rings)
+
+
+def _coincident_face_pairs(
+    faces: Sequence[tuple[float, float, float, float]],
+) -> tuple[tuple[tuple[float, float, float, float], tuple[float, float, float, float]], ...]:
+    pairs = []
+    for i, a in enumerate(faces):
+        for b in faces[i + 1:]:
+            if a == b:
+                continue
+            if _axis(a) == _axis(b) == "horizontal" and abs(a[1] - b[1]) <= 0.5:
+                if _overlap_1d(a[0], a[2], b[0], b[2]) and abs(_length(a) - _length(b)) > 1.0:
+                    pairs.append((a, b))
+            if _axis(a) == _axis(b) == "vertical" and abs(a[0] - b[0]) <= 0.5:
+                if _overlap_1d(a[1], a[3], b[1], b[3]) and abs(_length(a) - _length(b)) > 1.0:
+                    pairs.append((a, b))
+    return tuple(pairs)
+
+
+def _junctions(
+    faces: Sequence[tuple[float, float, float, float]],
+) -> tuple[
+    tuple[tuple[float, float, float, float], ...],
+    tuple[tuple[float, float, float, float], ...],
+]:
+    tees: list[tuple[float, float, float, float]] = []
+    corners: list[tuple[float, float, float, float]] = []
+    for a in faces:
+        for b in faces:
+            if a is b or _axis(a) is None or _axis(a) == _axis(b):
+                continue
+            # Endpoint of a on span of b → T; both endpoints meet → corner.
+            a_on_b = (
+                _point_on_seg(a[0], a[1], b, tol=_COLLINEAR_PT)
+                or _point_on_seg(a[2], a[3], b, tol=_COLLINEAR_PT)
+            )
+            b_on_a = (
+                _point_on_seg(b[0], b[1], a, tol=_COLLINEAR_PT)
+                or _point_on_seg(b[2], b[3], a, tol=_COLLINEAR_PT)
+            )
+            meet = (
+                _point_on_seg(a[0], a[1], b, tol=_COLLINEAR_PT)
+                and _point_on_seg(b[0], b[1], a, tol=_COLLINEAR_PT)
+            ) or (
+                _point_on_seg(a[2], a[3], b, tol=_COLLINEAR_PT)
+                and _point_on_seg(b[2], b[3], a, tol=_COLLINEAR_PT)
+            )
+            if meet:
+                corners.append(a)
+            elif a_on_b and not b_on_a:
+                tees.append(a)
+    return tuple(sorted(set(tees))), tuple(sorted(set(corners)))
+
+
+def _pair_spacings(
+    faces: Sequence[tuple[float, float, float, float]],
+) -> tuple[float, ...]:
+    out: list[float] = []
+    for i, a in enumerate(faces):
+        for b in faces[i + 1:]:
+            if _axis(a) == "horizontal" and _axis(b) == "horizontal":
+                if _overlap_1d(a[0], a[2], b[0], b[2]):
+                    gap = abs(a[1] - b[1])
+                    if 2.0 <= gap <= BAND_PAIR_PT():
+                        out.append(gap)
+            if _axis(a) == "vertical" and _axis(b) == "vertical":
+                if _overlap_1d(a[1], a[3], b[1], b[3]):
+                    gap = abs(a[0] - b[0])
+                    if 2.0 <= gap <= BAND_PAIR_PT():
+                        out.append(gap)
+    return tuple(out)
+
+
+def _overlap_gap(
+    ln: tuple[float, float, float, float],
+    gap: tuple[float, float, float, float],
+) -> bool:
+    mx, my = (ln[0] + ln[2]) / 2.0, (ln[1] + ln[3]) / 2.0
+    return _point_on_seg(mx, my, gap, tol=_COLLINEAR_PT * 2)
+
+
+def _near_gap_endpoint(
+    thin: tuple[float, float, float, float],
+    gap: tuple[float, float, float, float],
+) -> bool:
+    for px, py in ((thin[0], thin[1]), (thin[2], thin[3])):
+        if math.hypot(px - gap[0], py - gap[1]) <= 8.0:
+            return True
+        if math.hypot(px - gap[2], py - gap[3]) <= 8.0:
+            return True
+    return False
+
+
+def _slider_tracks(
+    thin: Sequence[tuple[float, float, float, float]],
+    gaps: Sequence[tuple[float, float, float, float]],
+) -> tuple[tuple[float, float, float, float], ...]:
+    hits: list[tuple[float, float, float, float]] = []
+    for gap in gaps:
+        axis = _axis(gap)
+        for run in thin:
+            if _axis(run) != axis:
+                continue
+            if axis == "horizontal" and abs(run[1] - gap[1]) <= 10.0:
+                if _overlap_1d(run[0], run[2], gap[0], gap[2]):
+                    hits.append(run)
+            if axis == "vertical" and abs(run[0] - gap[0]) <= 10.0:
+                if _overlap_1d(run[1], run[3], gap[1], gap[3]):
+                    hits.append(run)
+    return tuple(sorted(set(hits)))
+
+
+def _gaps_sharing_pier(
+    gaps: Sequence[tuple[float, float, float, float]],
+    piers: Sequence[tuple[float, float, float, float]],
+) -> tuple[tuple[float, float, float, float], ...]:
+    shared: list[tuple[float, float, float, float]] = []
+    for pier in piers:
+        nearby = [
+            g for g in gaps
+            if min(
+                math.hypot(g[0] - pier[0], g[1] - pier[1]),
+                math.hypot(g[2] - pier[2], g[3] - pier[3]),
+                math.hypot(g[0] - pier[2], g[1] - pier[3]),
+                math.hypot(g[2] - pier[0], g[3] - pier[1]),
+            ) <= 8.0
+        ]
+        if len(nearby) >= 2:
+            shared.extend(nearby)
+    return tuple(sorted(set(shared)))
+
+
+def _max_canonical_handoff(
+    tasks: Mapping[str, RasterTaskReceipt],
+    *,
+    canonical_model: Mapping[str, Any] | None,
+    faces: Sequence[tuple[float, float, float, float]],
+    gaps: Sequence[tuple[float, float, float, float]],
+    source_sha256: str,
+    page_index: int,
+) -> dict[str, Any]:
+    base = {
+        "status": "ABSTAINED",
+        "reason": "canonical_trace_model_not_supplied",
+        "mutates_canonical_walls_openings_rooms": False,
+        "bound_wall_count": 0,
+        "bound_opening_count": 0,
+        "ambiguous_wall_binds": 0,
+        "ambiguous_opening_binds": 0,
+        "wall_binds": [],
+        "opening_binds": [],
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "producer": CURSOR_RASTER_PRODUCER,
+        "canonical_producer": "pb_canonical_source_trace_runtime",
+    }
+    if not isinstance(canonical_model, Mapping):
+        return base
+    if str(canonical_model.get("source_sha256") or "") != str(source_sha256):
+        return {**base, "reason": "canonical_trace_source_mismatch"}
+    if canonical_model.get("page_index") != page_index:
+        return {**base, "reason": "canonical_trace_page_mismatch"}
+    walls = canonical_model.get("walls") or []
+    openings = canonical_model.get("openings") or []
+    if not isinstance(walls, list) or not isinstance(openings, list):
+        return {**base, "reason": "canonical_trace_rows_invalid"}
+    wall_binds: list[dict[str, Any]] = []
+    amb_w = 0
+    for face in faces:
+        ident = _unique_or_abstain_bind(face, walls, id_key="trace_wall_id")
+        if ident:
+            wall_binds.append({
+                "raster_face_pdf_pts": list(face),
+                "trace_wall_id": ident,
+            })
+        else:
+            # Count only when two-or-more walls actually overlap the face.
+            mx, my = (face[0] + face[2]) / 2.0, (face[1] + face[3]) / 2.0
+            n = 0
+            for row in walls:
+                bounds = row.get("bounds_pdf_pts") or ()
+                try:
+                    x0, y0, x1, y1 = (float(v) for v in bounds[:4])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if x0 <= mx <= x1 and y0 <= my <= y1:
+                    n += 1
+            if n >= 2:
+                amb_w += 1
+    opening_binds: list[dict[str, Any]] = []
+    amb_o = 0
+    for gap in gaps:
+        ident = _unique_or_abstain_bind(gap, openings, id_key="trace_opening_id")
+        if ident:
+            opening_binds.append({
+                "raster_gap_pdf_pts": list(gap),
+                "trace_opening_id": ident,
+            })
+        else:
+            mx, my = (gap[0] + gap[2]) / 2.0, (gap[1] + gap[3]) / 2.0
+            n = 0
+            for row in openings:
+                bounds = row.get("bounds_pdf_pts") or ()
+                try:
+                    x0, y0, x1, y1 = (float(v) for v in bounds[:4])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if x0 <= mx <= x1 and y0 <= my <= y1:
+                    n += 1
+            if n >= 2:
+                amb_o += 1
+    status = "CANDIDATE" if wall_binds or opening_binds or faces or gaps else "ABSTAINED"
+    return {
+        **base,
+        "status": status,
+        "reason": (
+            "raster_evidence_bound_to_canonical_ids_without_mutating_content"
+            if status == "CANDIDATE"
+            else "no_unique_raster_to_canonical_bind"
+        ),
+        "bound_wall_count": len(wall_binds),
+        "bound_opening_count": len(opening_binds),
+        "ambiguous_wall_binds": amb_w,
+        "ambiguous_opening_binds": amb_o,
+        "wall_binds": wall_binds,
+        "opening_binds": opening_binds,
+        "unresolved_task_ids": [
+            tid for tid, rec in tasks.items() if rec.status == "ABSTAINED"
+        ],
+    }
+
+
+def run_cursor_raster_recognition_stage(
+    *,
+    png_bytes: bytes | None = None,
+    dpi: int | None = None,
+    source_sha256: str,
+    page_index: int,
+    source_image_sha256: str = "",
+    matrix_abcd: Sequence[float] | None = None,
+    primitives: Sequence[RasterOpeningSourcePrimitive] | None = None,
+    native_vector_segments: Sequence[Any] = (),
+    native_vector_openings: Sequence[Mapping[str, Any]] = (),
+    canonical_model: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Extractor/canonical-tracer entry. Fail-closed; never FIRM."""
+    registration = authenticate_raster_vector_registration(
+        dpi=dpi,
+        source_image_sha256=source_image_sha256 or source_sha256,
+        matrix_abcd=matrix_abcd,
+    )
+    detected: tuple[RasterOpeningSourcePrimitive, ...]
+    if primitives is not None:
+        detected = tuple(primitives)
+    elif png_bytes:
+        if type(dpi) is not int or dpi <= 0:
+            return {
+                "status": "ABSTAINED",
+                "reason": "raster_png_without_authenticated_dpi",
+                "tasks": {},
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+                "official_frozen120_score_change": 0,
+            }
+        try:
+            detected = detect_raster_opening_source_primitives(
+                png_bytes, dpi=dpi,
+            )
+        except Exception as exc:
+            return {
+                "status": "ABSTAINED",
+                "reason": f"raster_primitive_detection_exception:{type(exc).__name__}",
+                "tasks": {},
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+                "official_frozen120_score_change": 0,
+            }
+    else:
+        detected = ()
+    return compile_cursor_raster_recognition(
+        detected,
+        source_sha256=source_sha256,
+        page_index=page_index,
+        native_vector_segments=native_vector_segments,
+        native_vector_openings=native_vector_openings,
+        registration=registration,
+        canonical_model=canonical_model,
+    )
+
+
+def attach_cursor_raster_evidence_to_canonical_trace(
+    trace: Any,
+    raster_receipt: Mapping[str, Any],
+) -> dict[str, Any]:
+    """CU30 MAX interface: sidecar only. Canonical model bytes stay identical."""
+    model = getattr(trace, "model", None) or {}
+    handoff = dict(raster_receipt.get("max_canonical_handoff") or {})
+    return {
+        "schema_version": CURSOR_RASTER_RUNTIME_SCHEMA_VERSION,
+        "canonical_trace_model_id": getattr(trace, "trace_model_id", None)
+        or model.get("trace_model_id"),
+        "source_sha256": getattr(trace, "source_sha256", None)
+        or model.get("source_sha256"),
+        "page_index": getattr(trace, "page_index", None)
+        if getattr(trace, "page_index", None) is not None
+        else model.get("page_index"),
+        "mutates_canonical_walls_openings_rooms": False,
+        "canonical_wall_count_unchanged": len(model.get("walls") or []),
+        "canonical_opening_count_unchanged": len(model.get("openings") or []),
+        "canonical_room_count_unchanged": len(model.get("rooms") or []),
+        "raster_receipt_id": raster_receipt.get("receipt_id"),
+        "handoff": handoff,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }

@@ -1,0 +1,237 @@
+"""CU01–CU30 raster recognition: fail-closed, no invented geometry, no FIRM."""
+from __future__ import annotations
+
+from pb_cursor_raster_source_recognition_runtime import (
+    TASK_IDS,
+    attach_cursor_raster_evidence_to_canonical_trace,
+    authenticate_raster_vector_registration,
+    compile_cursor_raster_recognition,
+    run_cursor_raster_recognition_stage,
+)
+from pb_raster_opening_source_primitives import (
+    RASTER_LINE_RUN,
+    RASTER_THIN_INK_RUN,
+    RASTER_WALL_BAND_END,
+    RASTER_WALL_BAND_FACE,
+    RasterOpeningSourcePrimitive,
+)
+
+
+def _prim(kind: str, geom: tuple[float, float, float, float]) -> RasterOpeningSourcePrimitive:
+    return RasterOpeningSourcePrimitive(
+        primitive_kind=kind,
+        pixel_geometry=geom,
+        geometry_pt=geom,
+    )
+
+
+def _box_faces() -> tuple[RasterOpeningSourcePrimitive, ...]:
+    # Unique outer rectangle of paired wall-band faces (double-line).
+    return (
+        _prim(RASTER_WALL_BAND_FACE, (10.0, 10.0, 110.0, 10.0)),
+        _prim(RASTER_WALL_BAND_FACE, (10.0, 18.0, 110.0, 18.0)),
+        _prim(RASTER_WALL_BAND_FACE, (10.0, 110.0, 110.0, 110.0)),
+        _prim(RASTER_WALL_BAND_FACE, (10.0, 118.0, 110.0, 118.0)),
+        _prim(RASTER_WALL_BAND_FACE, (10.0, 10.0, 10.0, 118.0)),
+        _prim(RASTER_WALL_BAND_FACE, (18.0, 10.0, 18.0, 118.0)),
+        _prim(RASTER_WALL_BAND_FACE, (110.0, 10.0, 110.0, 118.0)),
+        _prim(RASTER_WALL_BAND_FACE, (118.0, 10.0, 118.0, 118.0)),
+    )
+
+
+def test_registration_requires_authenticated_sha_and_dpi():
+    bad = authenticate_raster_vector_registration(
+        dpi=144, source_image_sha256="not-a-hash",
+    )
+    assert bad.status == "ABSTAINED"
+    skew = authenticate_raster_vector_registration(
+        dpi=144,
+        source_image_sha256="a" * 64,
+        matrix_abcd=(1.0, 0.5, 0.0, 1.0),
+    )
+    assert skew.task_id == "CU10"
+    assert skew.status == "ABSTAINED"
+    ok = authenticate_raster_vector_registration(
+        dpi=144, source_image_sha256="b" * 64, matrix_abcd=(2.0, 0.0, 0.0, 2.0),
+    )
+    assert ok.status == "CANDIDATE"
+    assert ok.measurement_authorized is False
+
+
+def test_thickness_vs_annotation_and_no_invented_connectors():
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 40.0, 28.0))
+    thin = _prim(RASTER_THIN_INK_RUN, (200.0, 5.0, 220.0, 5.0))
+    line = _prim(RASTER_LINE_RUN, (40.0, 20.0, 56.0, 20.0))
+    receipt = compile_cursor_raster_recognition(
+        (left, right, partner, thin, line),
+        source_sha256="c" * 64,
+        page_index=0,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="c" * 64,
+        ),
+    )
+    assert receipt["invented_geometry"] is False
+    assert receipt["measurement_authorized"] is False
+    assert receipt["commercial_publishable"] is False
+    assert receipt["official_frozen120_score_change"] == 0
+    tasks = receipt["tasks"]
+    assert set(tasks) <= set(TASK_IDS)
+    assert tasks["CU03"]["status"] == "CANDIDATE"
+    assert tasks["CU05"]["status"] == "CANDIDATE"
+    assert tasks["CU05"]["invented_geometry"] is False
+    assert tasks["CU21"]["status"] == "CANDIDATE"
+    assert tasks["CU27"]["status"] == "CANDIDATE"
+    # Gap is reported, not a new wall face.
+    gap = tuple(tasks["CU05"]["geometries_pdf_pts"][0])
+    assert gap[0] == 40.0 and gap[2] == 56.0
+
+
+def test_vector_openings_preserved_over_raster_and_competing_perimeters_abstain():
+    outer = _box_faces()
+    inner = (
+        _prim(RASTER_WALL_BAND_FACE, (40.0, 40.0, 80.0, 40.0)),
+        _prim(RASTER_WALL_BAND_FACE, (40.0, 48.0, 80.0, 48.0)),
+        _prim(RASTER_WALL_BAND_FACE, (40.0, 80.0, 80.0, 80.0)),
+        _prim(RASTER_WALL_BAND_FACE, (40.0, 88.0, 80.0, 88.0)),
+        _prim(RASTER_WALL_BAND_FACE, (40.0, 40.0, 40.0, 88.0)),
+        _prim(RASTER_WALL_BAND_FACE, (48.0, 40.0, 48.0, 88.0)),
+        _prim(RASTER_WALL_BAND_FACE, (80.0, 40.0, 80.0, 88.0)),
+        _prim(RASTER_WALL_BAND_FACE, (88.0, 40.0, 88.0, 88.0)),
+    )
+    receipt = compile_cursor_raster_recognition(
+        outer + inner,
+        source_sha256="d" * 64,
+        page_index=1,
+        native_vector_openings=(
+            {"trace_opening_id": "o1", "bounds_pdf_pts": (38.0, 16.0, 58.0, 24.0)},
+        ),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="d" * 64,
+        ),
+    )
+    assert receipt["tasks"]["CU18"]["status"] == "ABSTAINED"
+    assert receipt["tasks"]["CU18"]["competing_candidate_count"] >= 2
+    assert receipt["tasks"]["CU01"]["status"] == "ABSTAINED"
+    assert receipt["tasks"]["CU08"]["commercial_publishable"] is False
+
+
+def test_cu30_unique_bind_does_not_mutate_canonical_model():
+    faces = (
+        _prim(RASTER_WALL_BAND_FACE, (10.0, 10.0, 90.0, 10.0)),
+        _prim(RASTER_WALL_BAND_END, (10.0, 10.0, 10.0, 18.0)),
+    )
+    model = {
+        "source_sha256": "e" * 64,
+        "page_index": 2,
+        "trace_model_id": "tm1",
+        "walls": [
+            {
+                "trace_wall_id": "w-unique",
+                "bounds_pdf_pts": (0.0, 0.0, 100.0, 20.0),
+            }
+        ],
+        "openings": [],
+        "rooms": [{"trace_room_id": "r1"}],
+        "producer": "pb_layered_wall_doorway_room_ring_shadow.build_layered_wall_doorway_room_rings",
+    }
+    before = (tuple(model["walls"][0]["bounds_pdf_pts"]), len(model["walls"]))
+    receipt = compile_cursor_raster_recognition(
+        faces,
+        source_sha256="e" * 64,
+        page_index=2,
+        canonical_model=model,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="e" * 64,
+        ),
+    )
+    assert model["walls"][0]["bounds_pdf_pts"] == list(before[0]) or tuple(
+        model["walls"][0]["bounds_pdf_pts"]
+    ) == before[0]
+    assert len(model["walls"]) == before[1]
+    handoff = receipt["max_canonical_handoff"]
+    assert handoff["mutates_canonical_walls_openings_rooms"] is False
+    assert handoff["bound_wall_count"] == 1
+    sidecar = attach_cursor_raster_evidence_to_canonical_trace(
+        type("T", (), {
+            "model": model,
+            "trace_model_id": "tm1",
+            "source_sha256": "e" * 64,
+            "page_index": 2,
+        })(),
+        receipt,
+    )
+    assert sidecar["mutates_canonical_walls_openings_rooms"] is False
+    assert sidecar["canonical_wall_count_unchanged"] == 1
+    assert sidecar["canonical_room_count_unchanged"] == 1
+    assert receipt["tasks"]["CU30"]["status"] == "CANDIDATE"
+
+
+def test_cu30_ambiguous_host_does_not_pick_nearest():
+    face = _prim(RASTER_WALL_BAND_FACE, (50.0, 10.0, 90.0, 10.0))
+    model = {
+        "source_sha256": "f" * 64,
+        "page_index": 0,
+        "walls": [
+            {"trace_wall_id": "w1", "bounds_pdf_pts": (0.0, 0.0, 100.0, 20.0)},
+            {"trace_wall_id": "w2", "bounds_pdf_pts": (40.0, 0.0, 120.0, 20.0)},
+        ],
+        "openings": [],
+        "rooms": [],
+    }
+    receipt = compile_cursor_raster_recognition(
+        (face,),
+        source_sha256="f" * 64,
+        page_index=0,
+        canonical_model=model,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert receipt["max_canonical_handoff"]["bound_wall_count"] == 0
+    assert receipt["max_canonical_handoff"]["ambiguous_wall_binds"] == 1
+
+
+def test_stage_without_png_or_primitives_fail_closed():
+    receipt = run_cursor_raster_recognition_stage(
+        source_sha256="a" * 64,
+        page_index=0,
+        dpi=None,
+        source_image_sha256="a" * 64,
+    )
+    assert receipt["measurement_authorized"] is False
+    assert receipt["tasks"]["CU01"]["status"] == "ABSTAINED"
+
+
+def test_t_junction_and_short_return_and_damaged_gap():
+    host = _prim(RASTER_WALL_BAND_FACE, (0.0, 40.0, 100.0, 40.0))
+    tee = _prim(RASTER_WALL_BAND_FACE, (50.0, 40.0, 50.0, 80.0))
+    stub = _prim(RASTER_WALL_BAND_FACE, (50.0, 80.0, 60.0, 80.0))
+    pier = _prim(RASTER_WALL_BAND_END, (50.0, 40.0, 50.0, 48.0))
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 10.0, 30.0, 10.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (50.0, 10.0, 80.0, 10.0))
+    receipt = compile_cursor_raster_recognition(
+        (host, tee, stub, pier, left, right),
+        source_sha256="2" * 64,
+        page_index=0,
+    )
+    assert receipt["tasks"]["CU12"]["status"] == "CANDIDATE"
+    assert receipt["tasks"]["CU04"]["status"] == "CANDIDATE"
+    assert receipt["tasks"]["CU16"]["status"] == "CANDIDATE"
+    assert receipt["tasks"]["CU25"]["status"] == "CANDIDATE"
+    assert receipt["tasks"]["CU21"]["status"] == "ABSTAINED"
+
+
+def test_input_order_invariance():
+    a = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    b = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
+    c = _prim(RASTER_THIN_INK_RUN, (200.0, 5.0, 220.0, 5.0))
+    r1 = compile_cursor_raster_recognition(
+        (a, b, c), source_sha256="1" * 64, page_index=0,
+    )
+    r2 = compile_cursor_raster_recognition(
+        (c, b, a), source_sha256="1" * 64, page_index=0,
+    )
+    assert r1["receipt_id"] == r2["receipt_id"]
+    assert r1["tasks"]["CU05"]["geometries_pdf_pts"] == r2["tasks"]["CU05"]["geometries_pdf_pts"]

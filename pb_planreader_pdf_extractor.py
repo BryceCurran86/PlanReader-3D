@@ -1301,6 +1301,20 @@ class GenericPlanReaderExtractor:
             "reason_codes": ["canonical_source_trace_not_run"],
             "traces": [],
         }
+        self.cursor_raster_recognition_live = {
+            "status": "abstained",
+            "pages": [],
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+            "official_frozen120_score_change": 0,
+        }
+        self.cursor_raster_canonical_handoff_live = {
+            "status": "abstained",
+            "sidecars": [],
+            "mutates_canonical_walls_openings_rooms": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
         first_plan_pages = tuple(
             sorted({i for i in target_pages if 0 <= i < len(doc)
                     and _is_physical_floor_plan_page(i)})
@@ -1409,6 +1423,67 @@ class GenericPlanReaderExtractor:
                 "physical_openings_authenticated": False,
                 "measurement_authorized": False,
                 "classification_is_not_physical_opening_authority": True,
+            }
+
+            # CU01–CU30: raster source recognition. Review/topology only.
+            raster_stages: list[dict] = []
+            try:
+                from pb_cursor_raster_source_recognition_runtime import (
+                    run_cursor_raster_recognition_stage,
+                )
+
+                for plan_page in first_plan_pages:
+                    page = doc[plan_page]
+                    if not self._page_has_large_raster(page):
+                        raster_stages.append({
+                            "status": "ABSTAINED",
+                            "reason": "no_page_raster_images",
+                            "page_index": plan_page,
+                            "measurement_authorized": False,
+                            "commercial_publishable": False,
+                        })
+                        continue
+                    try:
+                        pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                        png = pix.tobytes("png")
+                    except Exception:
+                        raster_stages.append({
+                            "status": "ABSTAINED",
+                            "reason": "raster_page_render_unavailable",
+                            "page_index": plan_page,
+                            "measurement_authorized": False,
+                            "commercial_publishable": False,
+                        })
+                        continue
+                    raster_stages.append(
+                        run_cursor_raster_recognition_stage(
+                            png_bytes=png,
+                            dpi=144,
+                            source_sha256=_source_sha256(),
+                            page_index=plan_page,
+                            source_image_sha256=hashlib.sha256(png).hexdigest(),
+                        )
+                    )
+            except Exception as raster_exc:
+                raster_stages = [{
+                    "status": "ABSTAINED",
+                    "reason": (
+                        "cursor_raster_recognition_exception:"
+                        f"{type(raster_exc).__name__}"
+                    ),
+                    "measurement_authorized": False,
+                    "commercial_publishable": False,
+                }]
+            self.cursor_raster_recognition_live = {
+                "status": (
+                    "candidate"
+                    if any(stage.get("status") == "CANDIDATE" for stage in raster_stages)
+                    else "abstained"
+                ),
+                "pages": raster_stages,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+                "official_frozen120_score_change": 0,
             }
 
         # OCR evidence is source-document scoped. Never carry cached text or
@@ -4270,6 +4345,53 @@ class GenericPlanReaderExtractor:
                             ],
                             **supplementary_footprint_diagnostics,
                         }
+                        try:
+                            from pb_cursor_raster_source_recognition_runtime import (
+                                attach_cursor_raster_evidence_to_canonical_trace,
+                            )
+
+                            raster_pages = list(
+                                (getattr(self, "cursor_raster_recognition_live", {}) or {})
+                                .get("pages") or ()
+                            )
+                            sidecars = []
+                            for trace in canonical_source_traces:
+                                receipt = next(
+                                    (
+                                        row for row in raster_pages
+                                        if isinstance(row, dict)
+                                        and row.get("page_index") == trace.page_index
+                                    ),
+                                    None,
+                                )
+                                if not isinstance(receipt, dict):
+                                    continue
+                                sidecars.append(
+                                    attach_cursor_raster_evidence_to_canonical_trace(
+                                        trace, receipt,
+                                    )
+                                )
+                            self.cursor_raster_canonical_handoff_live = {
+                                "status": (
+                                    "candidate"
+                                    if sidecars else "abstained"
+                                ),
+                                "sidecars": sidecars,
+                                "mutates_canonical_walls_openings_rooms": False,
+                                "measurement_authorized": False,
+                                "commercial_publishable": False,
+                            }
+                        except Exception as handoff_exc:
+                            self.cursor_raster_canonical_handoff_live = {
+                                "status": "abstained",
+                                "reason": (
+                                    "cursor_raster_canonical_handoff_exception:"
+                                    f"{type(handoff_exc).__name__}"
+                                ),
+                                "mutates_canonical_walls_openings_rooms": False,
+                                "measurement_authorized": False,
+                                "commercial_publishable": False,
+                            }
 
                 self.physical_net_wall_live = {
                     "status": physical_wall_result.status.value,
