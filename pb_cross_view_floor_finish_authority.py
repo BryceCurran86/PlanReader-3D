@@ -1856,6 +1856,10 @@ class CrossViewFloorFinishProducer:
                         "angled_raster_boundaries_pdf_pts"
                     )
                     or (),
+                    competing_raster_perimeter_clusters=pkt.get(
+                        "competing_raster_perimeter_clusters"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
