@@ -544,6 +544,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 section_registration_handoffs=row.get(
                     "section_registration_handoffs"
                 ),
+                max_inside_face_candidates=row.get(
+                    "max_inside_face_candidates"
+                ),
             )
         )
         note("open_plan_section_consumed")

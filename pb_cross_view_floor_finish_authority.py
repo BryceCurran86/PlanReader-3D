@@ -1905,6 +1905,10 @@ class CrossViewFloorFinishProducer:
                         "section_registration_handoffs"
                     )
                     or (),
+                    max_inside_face_candidates=pkt.get(
+                        "max_inside_face_candidates"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

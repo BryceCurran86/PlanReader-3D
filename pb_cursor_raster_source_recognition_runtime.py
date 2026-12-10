@@ -1166,6 +1166,24 @@ def compile_cursor_raster_recognition(
             "commercial_publishable": False,
         }
     ]
+    section["max_inside_face_candidates"] = (
+        [
+            {
+                **dict(max_face),
+                "skip_unique_bind": False,
+                "unique_floor_mark_bind_allowed": False,
+                "pick_winner": False,
+                "use_figured_box_as_room_polygon": False,
+                "section_polygon_invented": False,
+                "wall_authority": False,
+                "mutates_canonical_walls_openings_rooms": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+            }
+        ]
+        if isinstance(max_face, Mapping)
+        else []
+    )
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2072,6 +2090,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_room_perimeter_gaps_pdf_pts", [])
         live.setdefault("raster_styles_retained", [])
         live.setdefault("section_registration_handoffs", [])
+        live.setdefault("max_inside_face_candidates", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2591,6 +2610,25 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
     section_reg_packet = cursor_section_registration_is_not_scale_or_bind(
         section_reg_rows,
     )
+    max_face_rows: list[Any] = [
+        dict(row)
+        for row in (live.get("max_inside_face_candidates") or ())
+        if isinstance(row, Mapping)
+    ]
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("max_inside_face_candidates") or ():
+            if isinstance(row, Mapping):
+                max_face_rows.append(dict(row))
+            if len(max_face_rows) >= 8:
+                break
+        if len(max_face_rows) >= 8:
+            break
+    max_face_packet = cursor_max_inside_face_is_not_section_or_bind(max_face_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -2714,6 +2752,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "section_registration_handoffs": list(
             section_reg_packet.get("section_registration_handoffs") or ()
         )[:32],
+        "max_inside_face_candidates": list(
+            max_face_packet.get("max_inside_face_candidates") or ()
+        )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -4188,6 +4229,46 @@ def cursor_section_registration_is_not_scale_or_bind(
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": "section_registration_is_not_scale_or_bind",
+    }
+
+
+def cursor_max_inside_face_is_not_section_or_bind(
+    candidates: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU-R01: MAX inside-face candidate is not a section polygon or unique-bind.
+
+    Cursor never picks a ring and never edits the MAX tracer. A MAX candidate
+    does not skip exclusive-room unique-bind. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for raw in candidates or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["pick_winner"] = False
+        rec["use_figured_box_as_room_polygon"] = False
+        rec["section_polygon_invented"] = False
+        rec["wall_authority"] = False
+        rec["mutates_canonical_walls_openings_rooms"] = False
+        rec["measurement_authorized"] = False
+        rec["commercial_publishable"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "max_inside_face_candidates": rows,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "pick_winner": False,
+        "use_figured_box_as_room_polygon": False,
+        "section_polygon_invented": False,
+        "wall_authority": False,
+        "mutates_canonical_walls_openings_rooms": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "max_inside_face_is_not_section_or_bind",
     }
 
 
@@ -6443,6 +6524,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_room_perimeter_gaps_pdf_pts: Sequence[Any] | None = None,
     raster_styles_retained: Sequence[Any] | None = None,
     section_registration_handoffs: Sequence[Any] | None = None,
+    max_inside_face_candidates: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -6602,6 +6684,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if section_registration_handoffs is not None
         else payload.get("section_registration_handoffs")
     )
+    max_face_src = (
+        max_inside_face_candidates
+        if max_inside_face_candidates is not None
+        else payload.get("max_inside_face_candidates")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -6654,6 +6741,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     section_registration = cursor_section_registration_is_not_scale_or_bind(
         section_reg_src,
     )
+    max_inside_face = cursor_max_inside_face_is_not_section_or_bind(max_face_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -6745,6 +6833,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["section_registration_handoffs"] = list(
         section_registration.get("section_registration_handoffs") or ()
     )
+    payload["max_inside_face_candidates"] = list(
+        max_inside_face.get("max_inside_face_candidates") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -6766,6 +6857,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["implies_partition_wall"] = False
     payload["splits_parent_room"] = False
     payload["wall_authority"] = False
+    payload["use_figured_box_as_room_polygon"] = False
     payload["unique_floor_mark_bind_allowed"] = False
     payload["measurement_authorized"] = False
     payload["commercial_publishable"] = False
@@ -6822,6 +6914,7 @@ def cursor_section_not_room_bind_gate(
     raster_room_perimeter_gaps_pdf_pts: Sequence[Any] | None = None,
     raster_styles_retained: Sequence[Any] | None = None,
     section_registration_handoffs: Sequence[Any] | None = None,
+    max_inside_face_candidates: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -6862,6 +6955,7 @@ def cursor_section_not_room_bind_gate(
     CU29 poche and line-run styles stay retained; Cursor never picks a winner.
     CU30 sidecar is unread by MAX tracer and is not unique-bind skip.
     CU-R07 section correspondence registration is not a page scale or unique-bind.
+    CU-R01 MAX inside-face is not a section polygon or unique-bind skip.
     """
     page_marks = tuple(
         row
@@ -7043,6 +7137,9 @@ def cursor_section_not_room_bind_gate(
     )
     section_registration = cursor_section_registration_is_not_scale_or_bind(
         section_registration_handoffs,
+    )
+    max_inside_face = cursor_max_inside_face_is_not_section_or_bind(
+        max_inside_face_candidates,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -7238,6 +7335,10 @@ def cursor_section_not_room_bind_gate(
             section_registration.get("section_registration_handoffs") or ()
         ),
         "section_registration_is_not_scale_or_bind": True,
+        "max_inside_face_candidates": list(
+            max_inside_face.get("max_inside_face_candidates") or ()
+        ),
+        "max_inside_face_is_not_section_or_bind": True,
         "cu30_sidecar_is_not_unique_bind": True,
         "mutates_canonical_walls_openings_rooms": False,
         "height_authority": False,
@@ -7390,6 +7491,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "section_registration_handoffs": list(
             payload.get("section_registration_handoffs") or ()
+        ),
+        "max_inside_face_candidates": list(
+            payload.get("max_inside_face_candidates") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
