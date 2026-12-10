@@ -1305,6 +1305,7 @@ def cursor_exclude_packed_legend_material_candidates(
 
 _DASH_TOKEN = re.compile(r"^[-–—−]+$")
 _SIZE_TOKEN = re.compile(r"^\d{2,5}\s*[xX×]\s*\d{2,5}$")
+_MM_DIM_TOKEN = re.compile(r"^\d{3,5}$")
 _QUOTE_CHARS = "“”‘’\"'"
 
 
@@ -1379,6 +1380,7 @@ def cursor_extractor_finish_scope_placeholder() -> dict[str, Any]:
         "plan_sheet_finish_marks": [],
         "use_section_label_as_floor_polygon_target": False,
         "section_label_is_not_exclusive_room": True,
+        "unique_floor_mark_bind_allowed": False,
         "page_roles": [],
         "foreign_decoded_page_ids": [],
         "measurement_authorized": False,
@@ -1422,6 +1424,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live["plan_sheet_finish_unique"] = False
         live["use_section_label_as_floor_polygon_target"] = False
         live["section_label_is_not_exclusive_room"] = True
+        live["unique_floor_mark_bind_allowed"] = False
         live["page_roles"] = [dict(row) for row in roles]
         live["foreign_decoded_page_ids"] = list(cursor_foreign_decoded_page_ids(roles))
         live["measurement_authorized"] = False
@@ -1446,6 +1449,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("plan_sheet_finish_unique", False)
         live.setdefault("use_section_label_as_floor_polygon_target", False)
         live.setdefault("section_label_is_not_exclusive_room", True)
+        live.setdefault("unique_floor_mark_bind_allowed", False)
         live.setdefault("page_roles", [])
         live.setdefault("foreign_decoded_page_ids", [])
         live["measurement_authorized"] = False
@@ -2280,6 +2284,58 @@ def cursor_unique_floor_mark_bind_for_claimed_xy(
     }
 
 
+def cursor_same_native_block_dimension_tokens(
+    words: Sequence[Any] | None,
+    section_labels: Sequence[Mapping[str, Any]] | None,
+    *,
+    negatives: Sequence[Mapping[str, Any]] | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Native mm or WxH tokens that share a block with a section label.
+
+    Not an m2, not a unique section owner, and not a second scale resolver.
+    Schedule/legend hits are dropped. Empty when CAD splits the label and figure.
+    """
+    label_keys = {
+        (row.get("page_index"), row.get("block_no"), str(row.get("text") or "").strip().upper())
+        for row in (section_labels or ())
+        if isinstance(row, Mapping) and row.get("block_no") is not None
+    }
+    if not label_keys:
+        return ()
+    out: list[dict[str, Any]] = []
+    for word in words or ():
+        fields = _cursor_word_fields(word)
+        if fields is None:
+            continue
+        token = fields["text"].replace(" ", "")
+        if not (_MM_DIM_TOKEN.fullmatch(token) or _SIZE_TOKEN.fullmatch(fields["text"])):
+            continue
+        if bbox_hits_cursor_schedule_or_legend_code_negative(
+            fields["bbox"], negatives, page_index=fields["page_index"],
+        ):
+            continue
+        names = [
+            name for page_index, block_no, name in label_keys
+            if page_index == fields["page_index"] and block_no == fields["block_no"]
+        ]
+        if not names:
+            continue
+        out.append(
+            {
+                "text": fields["text"],
+                "bbox": fields["bbox"],
+                "page_index": fields["page_index"],
+                "block_no": fields["block_no"],
+                "section_labels": names,
+                "unique_section_owner": False,
+                "section_polygon_invented": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+            }
+        )
+    return tuple(out)
+
+
 def cursor_plan_sheet_finish_marks_for_registrar(
     page: Any,
     *,
@@ -2328,6 +2384,9 @@ def cursor_open_plan_section_finish_handoff(
     single_line_faces: Sequence[Any] | None = None,
     paired_faces: Sequence[Any] | None = None,
     registration: Any = None,
+    claimed_x: Any = None,
+    claimed_y: Any = None,
+    finish_mark_typed_negatives: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """One AG consume packet: section labels are not wall-bounded rooms.
 
@@ -2358,11 +2417,25 @@ def cursor_open_plan_section_finish_handoff(
         cursor_section_label_is_not_exclusive_room(name, labels)
         for name in (proposed_room_labels or section_label_tokens or ())
     ]
+    claimed = cursor_unique_floor_mark_bind_for_claimed_xy(
+        proposed_room_label=(
+            tuple(proposed_room_labels)[0] if proposed_room_labels else None
+        ),
+        section_labels=labels,
+        marks=marks,
+        claimed_x=claimed_x,
+        claimed_y=claimed_y,
+    )
+    dimensions = cursor_same_native_block_dimension_tokens(
+        words, labels, negatives=finish_mark_typed_negatives,
+    )
     return {
         "section_labels": [dict(row) for row in labels],
         "label_parent_box": parent,
         "section_vs_parent": receipt,
         "room_label_decisions": decisions,
+        "claimed_mark": claimed,
+        "same_block_dimension_tokens": [dict(row) for row in dimensions],
         "skip_wall_bounded_unique_mark_registrar": any(
             row.get("skip_wall_bounded_unique_mark_registrar") is True
             for row in decisions
@@ -2372,6 +2445,7 @@ def cursor_open_plan_section_finish_handoff(
         "splits_parent_room": False,
         "section_polygon_invented": False,
         "unique_section_finish": False,
+        "unique_floor_mark_bind_allowed": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
     }
@@ -3336,6 +3410,8 @@ def _max_canonical_handoff(
             "section_polygon_invented": False,
             "use_section_label_as_floor_polygon_target": False,
             "section_label_is_not_exclusive_room": True,
+            "unique_floor_mark_bind_allowed": False,
+            "unique_section_finish": False,
             "registration_task_id": getattr(registration, "task_id", None),
             "registration_status": getattr(registration, "status", None),
             "mutates_canonical_walls_openings_rooms": False,
@@ -3796,6 +3872,8 @@ def attach_cursor_raster_evidence_to_canonical_trace(
             "section_polygon_invented": False,
             "use_section_label_as_floor_polygon_target": False,
             "section_label_is_not_exclusive_room": True,
+            "unique_floor_mark_bind_allowed": False,
+            "unique_section_finish": False,
             "mutates_canonical_walls_openings_rooms": False,
             "wall_authority": False,
             "measurement_authorized": False,

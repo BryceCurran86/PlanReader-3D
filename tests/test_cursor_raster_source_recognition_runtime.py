@@ -46,6 +46,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_open_plan_section_finish_handoff,
     cursor_competing_same_code_plan_marks,
     cursor_unique_floor_mark_bind_for_claimed_xy,
+    cursor_same_native_block_dimension_tokens,
     stamp_cursor_extractor_finish_scope_live,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
@@ -131,6 +132,7 @@ def test_thickness_vs_annotation_and_no_invented_connectors():
     assert section["section_polygon_invented"] is False
     assert section["use_section_label_as_floor_polygon_target"] is False
     assert section["section_label_is_not_exclusive_room"] is True
+    assert section["unique_floor_mark_bind_allowed"] is False
     assert section["mutates_canonical_walls_openings_rooms"] is False
     assert section["registration_status"] == "CANDIDATE"
     tasks = receipt["tasks"]
@@ -233,6 +235,7 @@ def test_attach_consumes_max_inside_face_from_canonical_summary():
     section = sidecar["open_plan_section_evidence"]
     assert section["use_section_label_as_floor_polygon_target"] is False
     assert section["section_label_is_not_exclusive_room"] is True
+    assert section["unique_floor_mark_bind_allowed"] is False
     assert section["mutates_canonical_walls_openings_rooms"] is False
     assert "not_selection" in receipt["tasks"]["CU01"]["reason"]
     assert sidecar["handoff"]["mutates_canonical_walls_openings_rooms"] is False
@@ -1828,6 +1831,7 @@ def test_extractor_live_stamps_plan_sheet_marks_without_unique_winner():
     assert live.get("plan_sheet_finish_unique") is False
     assert live.get("use_section_label_as_floor_polygon_target") is False
     assert live.get("section_label_is_not_exclusive_room") is True
+    assert live.get("unique_floor_mark_bind_allowed") is False
     assert live.get("measurement_authorized") is False
     doc.close()
 
@@ -1986,6 +1990,9 @@ def test_open_plan_section_finish_handoff_skips_wall_bounded_unique_mark():
     )
     assert packet["skip_wall_bounded_unique_mark_registrar"] is True
     assert packet["unique_section_finish"] is False
+    assert packet["unique_floor_mark_bind_allowed"] is False
+    assert packet["claimed_mark"]["unique_floor_mark_bind_allowed"] is False
+    assert packet["same_block_dimension_tokens"] == []
     assert packet["section_polygon_invented"] is False
     assert packet["parent_box_is_wall"] is False
     by_label = {
@@ -2033,6 +2040,27 @@ def test_claimed_xy_does_not_unique_bind_competing_same_code_marks():
     assert office["matched_open_plan_section"] is False
     assert office["unique_floor_mark_bind_allowed"] is False
     assert office["same_code_count"] == 2
+
+
+def test_same_block_dimension_tokens_are_not_section_area():
+    words = (
+        {"text": "ZONEA", "block_no": 1, "page_index": 2, "bbox": (10.0, 10.0, 20.0, 20.0)},
+        {"text": "4500", "block_no": 1, "page_index": 2, "bbox": (10.0, 22.0, 20.0, 32.0)},
+        {"text": "3200", "block_no": 9, "page_index": 2, "bbox": (80.0, 80.0, 90.0, 90.0)},
+    )
+    labels = cursor_open_plan_section_label_receipts(
+        words, section_label_tokens=("ZONEA",),
+    )
+    dims = cursor_same_native_block_dimension_tokens(words, labels)
+    assert [row["text"] for row in dims] == ["4500"]
+    assert dims[0]["unique_section_owner"] is False
+    assert dims[0]["measurement_authorized"] is False
+    legend = ({
+        "kind": "packed_legend_row",
+        "page_index": 2,
+        "bbox_pdf_pts": (10.0, 22.0, 20.0, 32.0),
+    },)
+    assert cursor_same_native_block_dimension_tokens(words, labels, negatives=legend) == ()
 
 
 def test_extractor_class_source_does_not_embed_wall_topology_isolation_token():
