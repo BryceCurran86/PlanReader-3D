@@ -2493,6 +2493,10 @@ class CrossViewFloorFinishProducer:
                         "raster_opening_deduction_readiness_receipts"
                     )
                     or (),
+                    raster_unwired_wall_net_area_receipts=pkt.get(
+                        "raster_unwired_wall_net_area_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
