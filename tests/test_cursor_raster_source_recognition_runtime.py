@@ -1243,6 +1243,23 @@ def test_extra_page_schedule_codes_do_not_change_this_page_receipts():
     ) == ()
 
 
+def test_mixed_floor_and_wall_codes_in_a_room_stack_are_not_schedule_columns():
+    words = (
+        (10.0, 20.0, 22.0, 28.0, "WA03", 1, 1, 0),
+        (10.0, 40.0, 22.0, 48.0, "WA04", 1, 2, 0),
+        (10.0, 60.0, 22.0, 68.0, "FT3", 1, 3, 0),
+        (200.0, 80.0, 212.0, 88.0, "FT3", 2, 1, 0),
+    )
+    negatives = cursor_schedule_or_legend_code_typed_negatives(words, page_index=10)
+    assert negatives == ()
+    assert bbox_hits_cursor_schedule_or_legend_code_negative(
+        (10.0, 60.0, 22.0, 68.0), negatives, page_index=10,
+    ) is False
+    assert bbox_hits_cursor_schedule_or_legend_code_negative(
+        (200.0, 80.0, 212.0, 88.0), negatives, page_index=10,
+    ) is False
+
+
 def test_column_stack_finish_codes_are_schedule_typed_negatives_not_unique_marks():
     words = (
         (10.0, 20.0, 22.0, 28.0, "FT2", 1, 1, 0),

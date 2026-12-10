@@ -260,6 +260,18 @@ def _source_material_or_opening_code(text: Any) -> str | None:
     return None
 
 
+def _code_prefix(code: str) -> str:
+    token = str(code or "").strip().upper()
+    if token == "EPX":
+        return "EPX"
+    for prefix in ("FT", "WA", "CL"):
+        if token.startswith(prefix):
+            return prefix
+    if token.startswith("D") and token[1:].isdigit():
+        return "D"
+    return token
+
+
 def _word_text_box_line(
     row: Any,
 ) -> tuple[str, tuple[float, float, float, float], tuple[Any, Any] | None] | None:
@@ -1105,10 +1117,11 @@ def cursor_schedule_or_legend_code_typed_negatives(
 ) -> tuple[dict[str, Any], ...]:
     """CU06 extras: schedule/legend code rows are typed negatives, not unique marks.
 
-    Two or more finish/opening codes on one source line, or three or more in one
-    vertical code column, cannot uniquely own a plan-room occurrence. A lone
-    code on its line and column is retained for AG to bind. Extra-page tagged
-    words are ignored. This is not measurement authority.
+    Two or more finish/opening codes on one source line, or three or more of the
+    same prefix in one vertical code column, cannot uniquely own a plan-room
+    occurrence. Mixed FT/WA marks stacked in aligned rooms are not a schedule
+    column. A lone code is retained for AG to bind. Extra-page tagged words are
+    ignored. This is not measurement authority.
     """
     by_line: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
     by_x: dict[float, list[dict[str, Any]]] = {}
@@ -1144,14 +1157,18 @@ def cursor_schedule_or_legend_code_typed_negatives(
             _keep(group)
     for x_key in sorted(by_x):
         group = by_x[x_key]
-        ys = {
-            _quantize_pt(
-                (float(row["bbox_pdf_pts"][1]) + float(row["bbox_pdf_pts"][3])) / 2.0
-            )
-            for row in group
-        }
-        if len(ys) >= 3:
-            _keep(group)
+        by_prefix: dict[str, list[dict[str, Any]]] = {}
+        for row in group:
+            by_prefix.setdefault(_code_prefix(str(row.get("code") or "")), []).append(row)
+        for prefix_group in by_prefix.values():
+            ys = {
+                _quantize_pt(
+                    (float(row["bbox_pdf_pts"][1]) + float(row["bbox_pdf_pts"][3])) / 2.0
+                )
+                for row in prefix_group
+            }
+            if len(ys) >= 3:
+                _keep(prefix_group)
     out = sorted(keyed.values(), key=lambda row: (row["code"], row["bbox_pdf_pts"]))
     return tuple(out[:MAX_PRIMITIVES])
 
