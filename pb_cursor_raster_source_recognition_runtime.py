@@ -1303,6 +1303,19 @@ def compile_cursor_raster_recognition(
         }
         for geom in genuine[:256]
     ]
+    section["raster_window_frame_linework_pdf_pts"] = [
+        {
+            "bbox": list(geom),
+            "kind": "raster_window_frame",
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "kind_authorized": False,
+            "height_authority": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+        for geom in window_like[:256]
+    ]
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
     section["drop_occurrence_after_skip"] = False
@@ -1933,6 +1946,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_coverage_discontinuities_pdf_pts", [])
         live.setdefault("unresolved_raster_wall_segment_receipts", [])
         live.setdefault("raster_doorway_interruptions_pdf_pts", [])
+        live.setdefault("raster_window_frame_linework_pdf_pts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2299,6 +2313,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
     doorway_packet = cursor_raster_doorway_interruptions_are_topology_only(
         doorway_rows,
     )
+    window_rows: list[Any] = list(
+        live.get("raster_window_frame_linework_pdf_pts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_window_frame_linework_pdf_pts") or ():
+            window_rows.append(row)
+            if len(window_rows) >= 256:
+                break
+        if len(window_rows) >= 256:
+            break
+    window_packet = cursor_raster_window_frames_are_not_walls(window_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -2392,6 +2422,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:256],
         "raster_doorway_interruptions_pdf_pts": list(
             doorway_packet.get("raster_doorway_interruptions_pdf_pts") or ()
+        )[:256],
+        "raster_window_frame_linework_pdf_pts": list(
+            window_packet.get("raster_window_frame_linework_pdf_pts") or ()
         )[:256],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -5680,6 +5713,48 @@ def cursor_raster_doorway_interruptions_are_topology_only(
     }
 
 
+def cursor_raster_window_frames_are_not_walls(
+    frames: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU22 window-frame linework in wall bands is not a wall or opening.
+
+    Frames stay review-only. Not unique-bind skip. Never FIRM. Not a
+    full-height wall.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in frames or ():
+        payload: dict[str, Any] = dict(row) if isinstance(row, Mapping) else {}
+        if isinstance(row, Mapping):
+            seg = _seg4(row.get("bbox") or row.get("bbox_pdf_pts") or row)
+        else:
+            seg = _seg4(row)
+        if seg is None:
+            continue
+        payload["bbox"] = list(seg)
+        payload["kind"] = str(payload.get("kind") or "raster_window_frame")
+        payload["wall_authority"] = False
+        payload["implies_partition_wall"] = False
+        payload["kind_authorized"] = False
+        payload["height_authority"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 256:
+            break
+    return {
+        "raster_window_frame_linework_pdf_pts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "kind_authorized": False,
+        "height_authority": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "raster_window_frames_are_not_walls",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
@@ -5704,6 +5779,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_coverage_discontinuities_pdf_pts: Sequence[Any] | None = None,
     unresolved_raster_wall_segment_receipts: Sequence[Any] | None = None,
     raster_doorway_interruptions_pdf_pts: Sequence[Any] | None = None,
+    raster_window_frame_linework_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -5818,6 +5894,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_doorway_interruptions_pdf_pts is not None
         else payload.get("raster_doorway_interruptions_pdf_pts")
     )
+    window_src = (
+        raster_window_frame_linework_pdf_pts
+        if raster_window_frame_linework_pdf_pts is not None
+        else payload.get("raster_window_frame_linework_pdf_pts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -5853,6 +5934,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     doorway_interruptions = cursor_raster_doorway_interruptions_are_topology_only(
         doorway_src,
     )
+    window_frames = cursor_raster_window_frames_are_not_walls(window_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -5915,6 +5997,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     )
     payload["raster_doorway_interruptions_pdf_pts"] = list(
         doorway_interruptions.get("raster_doorway_interruptions_pdf_pts") or ()
+    )
+    payload["raster_window_frame_linework_pdf_pts"] = list(
+        window_frames.get("raster_window_frame_linework_pdf_pts") or ()
     )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
@@ -5982,6 +6067,7 @@ def cursor_section_not_room_bind_gate(
     raster_coverage_discontinuities_pdf_pts: Sequence[Any] | None = None,
     unresolved_raster_wall_segment_receipts: Sequence[Any] | None = None,
     raster_doorway_interruptions_pdf_pts: Sequence[Any] | None = None,
+    raster_window_frame_linework_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -6012,6 +6098,7 @@ def cursor_section_not_room_bind_gate(
     CU19 coverage discontinuities stay open; do not invent filling walls.
     CU20 unresolved raster segments stay receipts; do not pick nearest/first/smallest.
     CU21 genuine doorway interruptions stay topology-only; do not fill as walls.
+    CU22 window-frame linework is not a wall, opening, or full-height fill.
     """
     page_marks = tuple(
         row
@@ -6166,6 +6253,9 @@ def cursor_section_not_room_bind_gate(
     )
     doorway_interruptions = cursor_raster_doorway_interruptions_are_topology_only(
         raster_doorway_interruptions_pdf_pts,
+    )
+    window_frames = cursor_raster_window_frames_are_not_walls(
+        raster_window_frame_linework_pdf_pts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -6323,6 +6413,10 @@ def cursor_section_not_room_bind_gate(
             doorway_interruptions.get("raster_doorway_interruptions_pdf_pts") or ()
         ),
         "raster_doorway_interruptions_are_topology_only": True,
+        "raster_window_frame_linework_pdf_pts": list(
+            window_frames.get("raster_window_frame_linework_pdf_pts") or ()
+        ),
+        "raster_window_frames_are_not_walls": True,
         "height_authority": False,
         "pick_winner": False,
         "measurement_authorized": False,
@@ -6446,6 +6540,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_doorway_interruptions_pdf_pts": list(
             payload.get("raster_doorway_interruptions_pdf_pts") or ()
+        ),
+        "raster_window_frame_linework_pdf_pts": list(
+            payload.get("raster_window_frame_linework_pdf_pts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
