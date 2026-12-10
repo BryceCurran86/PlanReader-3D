@@ -3572,6 +3572,17 @@ def attach_cursor_raster_evidence_to_canonical_trace(
             "measurement_authorized": False,
             "commercial_publishable": False,
         },
+        "open_plan_section_evidence": handoff.get("open_plan_section_evidence") or {
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "section_polygon_invented": False,
+            "use_section_label_as_floor_polygon_target": False,
+            "section_label_is_not_exclusive_room": True,
+            "mutates_canonical_walls_openings_rooms": False,
+            "wall_authority": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        },
         "page_roles": list(raster_receipt.get("page_roles") or [])
         if isinstance(raster_receipt, Mapping) else [],
         "foreign_decoded_page_ids": list(

@@ -226,6 +226,10 @@ def test_attach_consumes_max_inside_face_from_canonical_summary():
     )
     assert sidecar["max_inside_face_consumed"] is True
     assert sidecar["mutates_canonical_walls_openings_rooms"] is False
+    section = sidecar["open_plan_section_evidence"]
+    assert section["use_section_label_as_floor_polygon_target"] is False
+    assert section["section_label_is_not_exclusive_room"] is True
+    assert section["mutates_canonical_walls_openings_rooms"] is False
     assert "not_selection" in receipt["tasks"]["CU01"]["reason"]
     assert sidecar["handoff"]["mutates_canonical_walls_openings_rooms"] is False
     competing = corroborate_max_inside_face_on_receipt(
