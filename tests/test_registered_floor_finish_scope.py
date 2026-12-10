@@ -227,6 +227,17 @@ def test_recover_consumes_open_plan_section_without_unique_bind_or_firm(monkeypa
         "measurement_authorized": False,
         "commercial_publishable": False,
         "mint_unique_mark_correspondence": False,
+        "plan_sheet_mm_dimension_tokens": (
+            {"text": "4500", "bbox": (10.0, 26.0, 28.0, 34.0), "page_index": 0},
+        ),
+        "same_native_block_dimension_tokens": (
+            {
+                "text": "4500",
+                "bbox": (10.0, 26.0, 28.0, 34.0),
+                "page_index": 0,
+                "section_labels": ["WORK ZONE"],
+            },
+        ),
     }
     floors = LiveCanonicalFloorSurfaceComposition(
         status=EvidenceResolutionStatus.CANDIDATE,
@@ -262,6 +273,10 @@ def test_recover_consumes_open_plan_section_without_unique_bind_or_firm(monkeypa
     assert recoveries[0]["mint_unique_mark_correspondence"] is False
     assert recoveries[0]["measurement_authorized"] is False
     assert recoveries[0]["commercial_publishable"] is False
+    assert recoveries[0]["scale_authority"] is False
+    assert recoveries[0]["same_block_tokens_are_not_section_area"] is True
+    assert recoveries[0]["same_native_block_dimension_tokens"][0]["text"] == "4500"
+    assert recoveries[0]["plan_sheet_mm_dimension_tokens"][0]["text"] == "4500"
     empty_records = SourceFloorFinishCorrespondenceRecords((), (handoff,))
     assert len(empty_records) == 0
     diagnostics2 = []

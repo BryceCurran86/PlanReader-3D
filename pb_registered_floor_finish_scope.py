@@ -422,6 +422,7 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
         from collections.abc import Mapping
         from pb_cursor_raster_source_recognition_runtime import (
             cursor_attach_open_plan_section_recoveries,
+            cursor_copy_review_dimension_tokens_onto_section_row,
             cursor_hatch_cannot_issue_section_quantity,
             cursor_merge_open_plan_section_handoffs,
             cursor_open_plan_section_quantity_from_carriers,
@@ -458,7 +459,17 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
         ):
             note("open_plan_section_firm_or_unique_bind_blocked")
             continue
-        issued.append(dict(result))
+        issued.append(
+            cursor_copy_review_dimension_tokens_onto_section_row(
+                result,
+                plan_sheet_mm_dimension_tokens=row.get(
+                    "plan_sheet_mm_dimension_tokens"
+                ),
+                same_native_block_dimension_tokens=row.get(
+                    "same_native_block_dimension_tokens"
+                ),
+            )
+        )
         note("open_plan_section_consumed")
     if not issued:
         return

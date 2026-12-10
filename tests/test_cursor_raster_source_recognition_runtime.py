@@ -67,6 +67,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_target_box_is_not_room_polygon,
     cursor_section_not_room_bind_gate,
     cursor_mm_tokens_are_not_scale_or_section_box,
+    cursor_copy_review_dimension_tokens_onto_section_row,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
@@ -3568,6 +3569,72 @@ def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():
     )
     assert section_skip["skip_unique_bind"] is True
     assert section_skip["scale_authority"] is False
+
+
+def test_same_block_tokens_reach_packet_gate_and_recoveries():
+    words = (
+        {"text": "WORK", "block_no": 1, "page_index": 0, "bbox": (10.0, 10.0, 30.0, 18.0)},
+        {"text": "ZONE", "block_no": 1, "page_index": 0, "bbox": (10.0, 18.0, 30.0, 26.0)},
+        {"text": "4500", "block_no": 1, "page_index": 0, "bbox": (10.0, 26.0, 28.0, 34.0)},
+        {"text": "3200", "block_no": 9, "page_index": 0, "bbox": (80.0, 80.0, 90.0, 90.0)},
+    )
+    labels = cursor_plan_sheet_room_label_receipts(words)
+    same = cursor_same_native_block_dimension_tokens(words, labels)
+    assert [row["text"] for row in same] == ["4500"]
+    assert all(row["unique_section_owner"] is False for row in same)
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {
+        "same_native_block_dimension_tokens": [dict(row) for row in same],
+        "plan_sheet_mm_dimension_tokens": [
+            {"text": "4500", "bbox": (10.0, 26.0, 28.0, 34.0), "page_index": 0},
+            {"text": "3200", "bbox": (80.0, 80.0, 90.0, 90.0), "page_index": 0},
+        ],
+        "label_rows": [dict(row) for row in labels],
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert [row["text"] for row in pkt["same_native_block_dimension_tokens"]] == ["4500"]
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        same_native_block_dimension_tokens=pkt.get("same_native_block_dimension_tokens"),
+        plan_sheet_mm_dimension_tokens=pkt.get("plan_sheet_mm_dimension_tokens"),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["scale_authority"] is False
+    assert exclusive["paired_section_box"] is False
+    assert exclusive["same_block_tokens_are_not_section_area"] is True
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        same_native_block_dimension_tokens=pkt.get("same_native_block_dimension_tokens"),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    assert section_skip["same_block_tokens_are_not_section_area"] is True
+    handoff = cursor_corroborated_figured_area_section_handoff(gate=section_skip)
+    assert handoff["same_block_tokens_are_not_section_area"] is True
+    assert [row["text"] for row in handoff["same_native_block_dimension_tokens"]] == [
+        "4500"
+    ]
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        plan_sheet_mm_dimension_tokens=pkt.get("plan_sheet_mm_dimension_tokens"),
+        same_native_block_dimension_tokens=pkt.get("same_native_block_dimension_tokens"),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["scale_authority"] is False
+    assert copied["measurement_authorized"] is False
+    assert copied["commercial_publishable"] is False
+    assert copied["same_block_tokens_are_not_section_area"] is True
+    assert [row["text"] for row in copied["same_native_block_dimension_tokens"]] == [
+        "4500"
+    ]
 
 
 def test_target_box_is_never_a_physical_room_polygon():
