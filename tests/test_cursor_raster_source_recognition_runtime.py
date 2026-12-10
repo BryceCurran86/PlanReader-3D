@@ -74,6 +74,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_same_block_label_code_pairs_are_not_unique_bind,
     cursor_annotation_thin_runs_are_not_walls,
     cursor_overlapping_raster_tiles_are_not_merged_walls,
+    cursor_native_vector_overlay_wins_over_raster,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
@@ -3974,6 +3975,61 @@ def test_overlapping_raster_tiles_are_not_merged_walls():
     assert copied["skip_unique_bind"] is True
     assert copied["merged"] is False
     assert copied["silent_merge"] is False
+    assert copied["wall_authority"] is False
+    assert copied["measurement_authorized"] is False
+
+
+def test_native_vector_overlay_wins_over_raster_background():
+    overlays = ((20.0, 20.0, 40.0, 22.0),)
+    sanitised = cursor_native_vector_overlay_wins_over_raster(overlays)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["raster_background_filled"] is False
+    assert sanitised["filled"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["kind_authorized"] is False
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "native_vector_overlay_pdf_pts": list(overlays),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["native_vector_overlay_pdf_pts"]) == 1
+    assert pkt["native_vector_overlay_pdf_pts"][0]["raster_background_filled"] is False
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        native_vector_overlay_pdf_pts=pkt.get("native_vector_overlay_pdf_pts"),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["kind_authorized"] is False
+    assert exclusive["native_vector_overlay_wins_over_raster"] is True
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        native_vector_overlay_pdf_pts=pkt.get("native_vector_overlay_pdf_pts"),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    assert section_skip["raster_background_filled"] is False
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        native_vector_overlay_pdf_pts=pkt.get("native_vector_overlay_pdf_pts"),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["raster_background_filled"] is False
+    assert copied["kind_authorized"] is False
     assert copied["wall_authority"] is False
     assert copied["measurement_authorized"] is False
 

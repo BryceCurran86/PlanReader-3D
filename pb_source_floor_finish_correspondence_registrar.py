@@ -700,6 +700,10 @@ def register_cross_sheet_floor_finish_correspondences(
                     "overlapping_raster_tile_faces_pdf_pts"
                 )
                 or (),
+                native_vector_overlay_pdf_pts=pkt.get(
+                    "native_vector_overlay_pdf_pts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:

@@ -693,6 +693,22 @@ def compile_cursor_raster_recognition(
         tasks["CU08"] = _task(
             "CU08", "ABSTAINED", "no_native_vector_opening_evidence_on_page",
         )
+    overlay_geoms: list[tuple[float, float, float, float]] = []
+    for gap in gaps:
+        mx, my = (gap[0] + gap[2]) / 2.0, (gap[1] + gap[3]) / 2.0
+        opening_hit = False
+        for opening in native_vector_openings:
+            box = _row_aabb(opening, "bounds_pdf_pts")
+            if box is None:
+                continue
+            x0, y0, x1, y1 = box
+            if x0 <= mx <= x1 and y0 <= my <= y1:
+                opening_hit = True
+                break
+        if opening_hit or any(_overlap_gap(vseg, gap) for vseg in vector_segs):
+            overlay_geoms.append(gap)
+    if not overlay_geoms:
+        overlay_geoms = list(vector_segs[:512])
 
     # CU01 / CU18 — perimeter *evidence* only. MAX owns selection
     # (``trace_source_raster_inside_face_candidate``). Cursor never picks a ring.
@@ -1110,6 +1126,20 @@ def compile_cursor_raster_recognition(
             "commercial_publishable": False,
         }
         for pair in overlaps[:256]
+    ]
+    section["native_vector_overlay_pdf_pts"] = [
+        {
+            "bbox": list(geom),
+            "kind": "native_vector_overlay",
+            "raster_background_filled": False,
+            "filled": False,
+            "wall_authority": False,
+            "kind_authorized": False,
+            "implies_partition_wall": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+        for geom in overlay_geoms[:512]
     ]
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
@@ -1728,6 +1758,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("same_native_block_label_code_pairs", [])
         live.setdefault("annotation_thin_runs_pdf_pts", [])
         live.setdefault("overlapping_raster_tile_faces_pdf_pts", [])
+        live.setdefault("native_vector_overlay_pdf_pts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -1881,6 +1912,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
     overlap_packet = cursor_overlapping_raster_tiles_are_not_merged_walls(
         overlap_rows,
     )
+    overlay_rows: list[Any] = list(
+        live.get("native_vector_overlay_pdf_pts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("native_vector_overlay_pdf_pts") or ():
+            overlay_rows.append(row)
+            if len(overlay_rows) >= 512:
+                break
+        if len(overlay_rows) >= 512:
+            break
+    overlay_packet = cursor_native_vector_overlay_wins_over_raster(overlay_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -1936,6 +1983,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "overlapping_raster_tile_faces_pdf_pts": list(
             overlap_packet.get("overlapping_raster_tile_faces_pdf_pts") or ()
         )[:256],
+        "native_vector_overlay_pdf_pts": list(
+            overlay_packet.get("native_vector_overlay_pdf_pts") or ()
+        )[:512],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -4683,6 +4733,54 @@ def cursor_overlapping_raster_tiles_are_not_merged_walls(
     }
 
 
+def cursor_native_vector_overlay_wins_over_raster(
+    overlays: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU08 native vector overlay wins; raster background is not a wall.
+
+    Never filled. Not door-kind authority. Does not skip exclusive-room
+    unique-bind. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in overlays or ():
+        payload: dict[str, Any] = dict(row) if isinstance(row, Mapping) else {}
+        if isinstance(row, Mapping):
+            seg = _seg4(row.get("bbox") or row.get("bbox_pdf_pts") or row)
+        else:
+            seg = _seg4(row)
+        if seg is None:
+            continue
+        payload["bbox"] = list(seg)
+        payload["kind"] = str(payload.get("kind") or "native_vector_overlay")
+        payload["raster_background_filled"] = False
+        payload["filled"] = False
+        payload["wall_authority"] = False
+        payload["kind_authorized"] = False
+        payload["implies_partition_wall"] = False
+        payload["splits_parent_room"] = False
+        payload["section_polygon_invented"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 512:
+            break
+    return {
+        "native_vector_overlay_pdf_pts": rows,
+        "raster_background_filled": False,
+        "filled": False,
+        "wall_authority": False,
+        "kind_authorized": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "section_polygon_invented": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "native_vector_overlay_wins_over_raster",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
@@ -4694,6 +4792,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     same_native_block_label_code_pairs: Sequence[Any] | None = None,
     annotation_thin_runs_pdf_pts: Sequence[Any] | None = None,
     overlapping_raster_tile_faces_pdf_pts: Sequence[Any] | None = None,
+    native_vector_overlay_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -4743,6 +4842,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if overlapping_raster_tile_faces_pdf_pts is not None
         else payload.get("overlapping_raster_tile_faces_pdf_pts")
     )
+    overlay_src = (
+        native_vector_overlay_pdf_pts
+        if native_vector_overlay_pdf_pts is not None
+        else payload.get("native_vector_overlay_pdf_pts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -4751,6 +4855,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     pairs = cursor_same_block_label_code_pairs_are_not_unique_bind(pair_src)
     annotations = cursor_annotation_thin_runs_are_not_walls(annotation_src)
     overlaps = cursor_overlapping_raster_tiles_are_not_merged_walls(overlap_src)
+    overlay = cursor_native_vector_overlay_wins_over_raster(overlay_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -4775,6 +4880,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["overlapping_raster_tile_faces_pdf_pts"] = list(
         overlaps.get("overlapping_raster_tile_faces_pdf_pts") or ()
     )
+    payload["native_vector_overlay_pdf_pts"] = list(
+        overlay.get("native_vector_overlay_pdf_pts") or ()
+    )
+    payload["raster_background_filled"] = False
+    payload["kind_authorized"] = False
     payload["merged"] = False
     payload["silent_merge"] = False
     payload["unique_pair"] = False
@@ -4823,6 +4933,7 @@ def cursor_section_not_room_bind_gate(
     same_native_block_label_code_pairs: Sequence[Any] | None = None,
     annotation_thin_runs_pdf_pts: Sequence[Any] | None = None,
     overlapping_raster_tile_faces_pdf_pts: Sequence[Any] | None = None,
+    native_vector_overlay_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -4840,6 +4951,7 @@ def cursor_section_not_room_bind_gate(
     Same-block label+code pairs are not unique-mark ownership.
     CU06 thin annotation runs overlapping words are not partition walls.
     CU07 overlapping raster tile faces are not silently merged into a wall.
+    CU08 native vector overlay wins over raster background; not a filled wall.
     """
     page_marks = tuple(
         row
@@ -4956,6 +5068,9 @@ def cursor_section_not_room_bind_gate(
     overlap_tiles = cursor_overlapping_raster_tiles_are_not_merged_walls(
         overlapping_raster_tile_faces_pdf_pts,
     )
+    native_overlay = cursor_native_vector_overlay_wins_over_raster(
+        native_vector_overlay_pdf_pts,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -5056,6 +5171,12 @@ def cursor_section_not_room_bind_gate(
         "overlapping_raster_tiles_are_not_merged_walls": True,
         "merged": False,
         "silent_merge": False,
+        "native_vector_overlay_pdf_pts": list(
+            native_overlay.get("native_vector_overlay_pdf_pts") or ()
+        ),
+        "native_vector_overlay_wins_over_raster": True,
+        "raster_background_filled": False,
+        "kind_authorized": False,
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -5137,6 +5258,11 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "merged": False,
         "silent_merge": False,
+        "native_vector_overlay_pdf_pts": list(
+            payload.get("native_vector_overlay_pdf_pts") or ()
+        ),
+        "raster_background_filled": False,
+        "kind_authorized": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": reason,
