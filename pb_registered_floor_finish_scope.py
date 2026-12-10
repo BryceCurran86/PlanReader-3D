@@ -501,6 +501,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 double_line_vs_drafting_faces_pdf_pts=row.get(
                     "double_line_vs_drafting_faces_pdf_pts"
                 ),
+                isolated_raster_piers_pdf_pts=row.get(
+                    "isolated_raster_piers_pdf_pts"
+                ),
             )
         )
         note("open_plan_section_consumed")

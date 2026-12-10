@@ -81,6 +81,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_raster_corner_junctions_are_not_walls,
     cursor_raster_thickness_steps_are_not_wall_authority,
     cursor_double_line_drafting_is_not_wall_authority,
+    cursor_isolated_raster_piers_are_not_walls,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
@@ -4377,6 +4378,62 @@ def test_double_line_drafting_is_not_wall_authority():
     assert copied["skip_unique_bind"] is True
     assert copied["wall_authority"] is False
     assert copied["pick_winner"] is False
+    assert copied["measurement_authorized"] is False
+
+
+def test_isolated_raster_piers_are_not_partition_walls():
+    piers = ((0.0, 0.0, 2.0, 2.0), (20.0, 0.0, 22.0, 2.0))
+    sanitised = cursor_isolated_raster_piers_are_not_walls(piers)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["implies_partition_wall"] is False
+    assert sanitised["section_polygon_invented"] is False
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "isolated_raster_piers_pdf_pts": [
+                        {"bbox": list(piers[0])},
+                        {"bbox": list(piers[1])},
+                    ],
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["isolated_raster_piers_pdf_pts"]) == 2
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        isolated_raster_piers_pdf_pts=pkt.get("isolated_raster_piers_pdf_pts"),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["wall_authority"] is False
+    assert exclusive["isolated_raster_piers_are_not_walls"] is True
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        isolated_raster_piers_pdf_pts=pkt.get("isolated_raster_piers_pdf_pts"),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    assert section_skip["section_polygon_invented"] is False
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        isolated_raster_piers_pdf_pts=pkt.get("isolated_raster_piers_pdf_pts"),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["wall_authority"] is False
+    assert copied["implies_partition_wall"] is False
+    assert copied["section_polygon_invented"] is False
     assert copied["measurement_authorized"] is False
 
 

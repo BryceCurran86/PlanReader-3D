@@ -226,6 +226,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "raster_corner_junctions_pdf_pts" in source
     assert "raster_thickness_steps_pt" in source
     assert "double_line_vs_drafting_faces_pdf_pts" in source
+    assert "isolated_raster_piers_pdf_pts" in source
     assert "cursor_finish_scope_packet_from_source" in source
     assert "_matching_parent_floor_for_section_gate" in source
     assert "allow_unique_bind" in source
@@ -259,6 +260,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "raster_corner_junctions_pdf_pts" in registrar_src
     assert "raster_thickness_steps_pt" in registrar_src
     assert "double_line_vs_drafting_faces_pdf_pts" in registrar_src
+    assert "isolated_raster_piers_pdf_pts" in registrar_src
     assert "same_sheet" in registrar_src
     assert "support_page_id == target_page_id or not room_label" not in registrar_src
     assert registrar_src.find("cursor_section_not_room_bind_gate") < registrar_src.find(
