@@ -2281,6 +2281,10 @@ class CrossViewFloorFinishProducer:
                         "raster_partial_opening_universe_receipts"
                     )
                     or (),
+                    raster_commit_receipt_bypass_receipts=pkt.get(
+                        "raster_commit_receipt_bypass_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

@@ -812,6 +812,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_partial_opening_universe_receipts=row.get(
                     "raster_partial_opening_universe_receipts"
                 ),
+                raster_commit_receipt_bypass_receipts=row.get(
+                    "raster_commit_receipt_bypass_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
