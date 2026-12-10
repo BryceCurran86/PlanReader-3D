@@ -2393,6 +2393,10 @@ class CrossViewFloorFinishProducer:
                         "raster_w9_topology_receipts"
                     )
                     or (),
+                    raster_w4_length_receipts=pkt.get(
+                        "raster_w4_length_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
