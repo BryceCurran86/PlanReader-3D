@@ -2373,6 +2373,10 @@ class CrossViewFloorFinishProducer:
                         "raster_unordered_width_height_receipts"
                     )
                     or (),
+                    raster_plain_floor_area_receipts=pkt.get(
+                        "raster_plain_floor_area_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
