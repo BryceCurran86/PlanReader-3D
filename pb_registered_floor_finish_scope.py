@@ -722,6 +722,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_missing_jamb_receipts=row.get(
                     "raster_missing_jamb_receipts"
                 ),
+                raster_invalid_centerline_receipts=row.get(
+                    "raster_invalid_centerline_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
