@@ -580,6 +580,7 @@ def register_cross_sheet_floor_finish_correspondences(
                 wall_bounded_polygon_pdf_pts=floor.polygon_pdf_pts,
                 target_box_pdf_pts=box_tgt,
                 label_rows=pkt.get("label_rows") or (),
+                parent_page_id=target_page_id,
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 continue

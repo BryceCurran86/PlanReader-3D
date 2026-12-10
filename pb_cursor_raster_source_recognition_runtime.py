@@ -3283,23 +3283,72 @@ def cursor_target_box_is_not_room_polygon(
     }
 
 
+def _cursor_room_name_identity(text: Any) -> frozenset[str]:
+    """Token set so reading-order and reverse aliases are one name."""
+    return frozenset(
+        token
+        for token in str(text or "").upper().split()
+        if token
+    )
+
+
+def _row_matches_parent_page(
+    row: Any,
+    *,
+    parent_page_id: Any = None,
+    parent_page_index: Any = None,
+) -> bool:
+    """Keep untagged synthetic rows. Drop labels from a different sheet.
+
+    Extractor ``page_index`` is 0-based. Canonical ``page_id`` is 1-based.
+    """
+    want_id = _canonical_page_tag(parent_page_id)
+    want_index = _as_page_index(parent_page_index)
+    if want_id is None and want_index is None:
+        return True
+    if not isinstance(row, Mapping):
+        return True
+    tagged_index = _as_page_index(row.get("page_index"))
+    tagged_id = _canonical_page_tag(row.get("page_id"))
+    if tagged_index is None and tagged_id is None:
+        return True
+    if want_index is not None and tagged_index is not None and tagged_index == want_index:
+        return True
+    if want_id is not None:
+        if tagged_id is not None and tagged_id == want_id:
+            return True
+        if tagged_index is not None and tagged_index + 1 == want_id:
+            return True
+    return False
+
+
 def cursor_open_plan_section_names_inside_parent(
     *,
     proposed_room_label: str | None = None,
     label_rows: Sequence[Mapping[str, Any]] | None = None,
     parent_polygon_pdf_pts: Sequence[Any] | None = None,
+    parent_page_id: Any = None,
+    parent_page_index: Any = None,
 ) -> dict[str, Any]:
     """Section names whose label bbox sits inside the parent wall polygon.
 
     Does not use physical_room_id. Shared parent IDs are circular: unique-bind
     only happens when a section already has its own room id. Two or more
     distinct names inside the same wall-bounded parent are sections. A lone
-    name (exclusive room) is not. Cursor never invents a section polygon.
+    name (exclusive room) is not. Reverse-token aliases of one name are one
+    identity, not two sections. Cursor never invents a section polygon.
     """
     label = " ".join(str(proposed_room_label or "").split()).upper()
     names: list[str] = []
+    identities: list[frozenset[str]] = []
     for row in label_rows or ():
         if not isinstance(row, Mapping):
+            continue
+        if not _row_matches_parent_page(
+            row,
+            parent_page_id=parent_page_id,
+            parent_page_index=parent_page_index,
+        ):
             continue
         text = " ".join(
             str(row.get("text") or row.get("label") or row.get("room_label") or "").split()
@@ -3312,14 +3361,21 @@ def cursor_open_plan_section_names_inside_parent(
         cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
         if not _cursor_ring_contains_xy(parent_polygon_pdf_pts, cx, cy):
             continue
+        identity = _cursor_room_name_identity(text)
+        if not identity:
+            continue
         if text not in names:
             names.append(text)
-    tokens = tuple(names) if len(names) >= 2 else ()
-    skip = bool(label and label in tokens)
+        if identity not in identities:
+            identities.append(identity)
+    proposed_id = _cursor_room_name_identity(label)
+    tokens = tuple(names) if len(identities) >= 2 else ()
+    skip = bool(proposed_id and proposed_id in identities and len(identities) >= 2)
     return {
         "proposed_room_label": label or None,
         "names_inside_parent": tuple(names),
         "section_label_tokens": tokens,
+        "distinct_name_count": len(identities),
         "physical_room_id_not_used": True,
         "skip_unique_bind": skip,
         "unique_floor_mark_bind_allowed": False,
@@ -3345,6 +3401,8 @@ def cursor_section_not_room_bind_gate(
     wall_bounded_polygon_pdf_pts: Sequence[Any] | None = None,
     target_box_pdf_pts: Sequence[Any] | None = None,
     label_rows: Sequence[Mapping[str, Any]] | None = None,
+    parent_page_id: Any = None,
+    parent_page_index: Any = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -3375,6 +3433,8 @@ def cursor_section_not_room_bind_gate(
         proposed_room_label=proposed_room_label,
         label_rows=label_rows,
         parent_polygon_pdf_pts=wall_bounded_polygon_pdf_pts,
+        parent_page_id=parent_page_id,
+        parent_page_index=parent_page_index,
     )
     merged_section_tokens = tuple(
         dict.fromkeys(

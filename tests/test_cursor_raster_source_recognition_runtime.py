@@ -2567,6 +2567,73 @@ def test_section_names_inside_parent_ignore_physical_room_id_and_lone_labels():
     assert gate["physical_room_id_not_used"] is True
 
 
+def test_reverse_alias_of_one_name_is_not_two_sections():
+    parent = ((0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (0.0, 30.0))
+    rows = (
+        {"text": "FOOD PREP", "bbox": (10.0, 10.0, 20.0, 18.0)},
+        {"text": "PREP FOOD", "bbox": (10.0, 10.0, 20.0, 18.0)},
+    )
+    leaked = cursor_open_plan_section_names_inside_parent(
+        proposed_room_label="FOOD PREP",
+        label_rows=rows,
+        parent_polygon_pdf_pts=parent,
+    )
+    assert leaked["distinct_name_count"] == 1
+    assert leaked["skip_unique_bind"] is False
+    assert leaked["section_label_tokens"] == ()
+    gate = cursor_section_not_room_bind_gate(
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=(),
+        candidate_count=1,
+        wall_bounded_polygon_pdf_pts=parent,
+        label_rows=rows,
+    )
+    assert gate["skip_unique_bind"] is False
+    assert gate["unique_floor_mark_bind_allowed"] is False
+
+
+def test_parent_page_id_drops_foreign_sheet_label_rows():
+    parent = ((0.0, 0.0), (100.0, 0.0), (100.0, 80.0), (0.0, 80.0))
+    rows = (
+        {"text": "FOOD PREP", "bbox": (10.0, 10.0, 20.0, 18.0), "page_index": 6},
+        {"text": "WASH UP", "bbox": (40.0, 10.0, 50.0, 18.0), "page_index": 6},
+        {"text": "DRY STORE", "bbox": (70.0, 10.0, 85.0, 18.0), "page_index": 6},
+        {"text": "DESIGN CRITERIA", "bbox": (12.0, 12.0, 22.0, 20.0), "page_index": 0},
+    )
+    filtered = cursor_open_plan_section_names_inside_parent(
+        proposed_room_label="FOOD PREP",
+        label_rows=rows,
+        parent_polygon_pdf_pts=parent,
+        parent_page_id="7",
+    )
+    assert "DESIGN CRITERIA" not in filtered["names_inside_parent"]
+    assert filtered["skip_unique_bind"] is True
+    assert filtered["distinct_name_count"] == 3
+    reverse_proposed = cursor_open_plan_section_names_inside_parent(
+        proposed_room_label="PREP FOOD",
+        label_rows=rows,
+        parent_polygon_pdf_pts=parent,
+        parent_page_id="7",
+    )
+    assert reverse_proposed["skip_unique_bind"] is True
+    polluted = cursor_open_plan_section_names_inside_parent(
+        proposed_room_label="FOOD PREP",
+        label_rows=rows,
+        parent_polygon_pdf_pts=parent,
+    )
+    assert "DESIGN CRITERIA" in polluted["names_inside_parent"]
+    gate = cursor_section_not_room_bind_gate(
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=(),
+        candidate_count=1,
+        wall_bounded_polygon_pdf_pts=parent,
+        label_rows=rows,
+        parent_page_id="7",
+    )
+    assert gate["skip_unique_bind"] is True
+    assert "DESIGN CRITERIA" not in gate["names_inside_parent"]
+
+
 def test_section_not_room_bind_gate_skips_section_and_half_cover():
     tokens = ("FOOD PREP", "WASH UP", "DRY STORE")
     section = cursor_section_not_room_bind_gate(
