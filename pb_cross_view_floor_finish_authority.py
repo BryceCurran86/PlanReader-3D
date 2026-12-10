@@ -1993,6 +1993,10 @@ class CrossViewFloorFinishProducer:
                         "raster_ai_output_receipts"
                     )
                     or (),
+                    raster_abstain_receipts=pkt.get(
+                        "raster_abstain_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
