@@ -647,6 +647,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_threshold_tune_receipts=row.get(
                     "raster_threshold_tune_receipts"
                 ),
+                raster_commercial_row_receipts=row.get(
+                    "raster_commercial_row_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
