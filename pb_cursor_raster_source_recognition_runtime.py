@@ -1393,6 +1393,21 @@ def compile_cursor_raster_recognition(
             "commercial_publishable": False,
         }
     ]
+    section["raster_opening_host_receipts"] = [
+        {
+            "kind": "raster_opening_host_candidate",
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "ambiguous_host": True,
+            "hosted_opening_authorized": False,
+            "pick_winner": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2313,6 +2328,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_non_wall_loop_receipts", [])
         live.setdefault("raster_one_hop_receipts", [])
         live.setdefault("raster_ranking_receipts", [])
+        live.setdefault("raster_opening_host_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -3058,6 +3074,20 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
     ranking_packet = cursor_evidence_ranking_is_not_wall_authority(
         ranking_rows,
     )
+    host_rows: list[Any] = list(live.get("raster_opening_host_receipts") or ())
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_opening_host_receipts") or ():
+            host_rows.append(row)
+            if len(host_rows) >= 8:
+                break
+        if len(host_rows) >= 8:
+            break
+    host_packet = cursor_opening_host_candidates_are_ambiguous(host_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -3222,6 +3252,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_ranking_receipts": list(
             ranking_packet.get("raster_ranking_receipts") or ()
+        )[:8],
+        "raster_opening_host_receipts": list(
+            host_packet.get("raster_opening_host_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -5281,6 +5314,47 @@ def cursor_evidence_ranking_is_not_wall_authority(
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": "evidence_ranking_is_not_wall_authority",
+    }
+
+
+def cursor_opening_host_candidates_are_ambiguous(
+    receipts: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """Opening-host candidates stay ambiguous and are not unique-bind skip.
+
+    A host candidate is not a physical wall, not a hosted opening, and does
+    not skip exclusive-room unique-bind. Cursor never picks a host. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for raw in receipts or ():
+        rec = dict(raw) if isinstance(raw, Mapping) else {}
+        rec["kind"] = str(rec.get("kind") or "raster_opening_host_candidate")
+        rec["wall_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["ambiguous_host"] = True
+        rec["hosted_opening_authorized"] = False
+        rec["pick_winner"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["commercial_publishable"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_opening_host_receipts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "ambiguous_host": True,
+        "hosted_opening_authorized": False,
+        "pick_winner": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "opening_host_candidates_are_ambiguous",
     }
 
 
@@ -7550,6 +7624,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_non_wall_loop_receipts: Sequence[Any] | None = None,
     raster_one_hop_receipts: Sequence[Any] | None = None,
     raster_ranking_receipts: Sequence[Any] | None = None,
+    raster_opening_host_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -7779,6 +7854,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_ranking_receipts is not None
         else payload.get("raster_ranking_receipts")
     )
+    host_src = (
+        raster_opening_host_receipts
+        if raster_opening_host_receipts is not None
+        else payload.get("raster_opening_host_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -7851,6 +7931,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     non_wall_loops = cursor_non_wall_enclosed_loops_are_not_walls(loop_src)
     one_hop = cursor_one_hop_connectivity_is_not_wall_authority(one_hop_src)
     ranking = cursor_evidence_ranking_is_not_wall_authority(ranking_src)
+    hosts = cursor_opening_host_candidates_are_ambiguous(host_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -7984,6 +8065,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_ranking_receipts"] = list(
         ranking.get("raster_ranking_receipts") or ()
     )
+    payload["raster_opening_host_receipts"] = list(
+        hosts.get("raster_opening_host_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -8016,6 +8100,8 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["used_as_join"] = False
     payload["filled"] = False
     payload["opening_authorized"] = False
+    payload["ambiguous_host"] = True
+    payload["hosted_opening_authorized"] = False
     payload["thickness_authority"] = False
     payload["use_figured_box_as_room_polygon"] = False
     payload["unique_floor_mark_bind_allowed"] = False
@@ -8088,6 +8174,7 @@ def cursor_section_not_room_bind_gate(
     raster_non_wall_loop_receipts: Sequence[Any] | None = None,
     raster_one_hop_receipts: Sequence[Any] | None = None,
     raster_ranking_receipts: Sequence[Any] | None = None,
+    raster_opening_host_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -8142,6 +8229,7 @@ def cursor_section_not_room_bind_gate(
     Furniture / non-wall enclosed loops are not walls or unique-bind skip.
     One-hop connectivity is not wall authority and not unique-bind skip.
     Evidence ranking tiers are not wall authority and not unique-bind skip.
+    Opening-host candidates stay ambiguous and are not unique-bind skip.
     """
     page_marks = tuple(
         row
@@ -8363,6 +8451,9 @@ def cursor_section_not_room_bind_gate(
     )
     ranking = cursor_evidence_ranking_is_not_wall_authority(
         raster_ranking_receipts,
+    )
+    hosts = cursor_opening_host_candidates_are_ambiguous(
+        raster_opening_host_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -8615,6 +8706,12 @@ def cursor_section_not_room_bind_gate(
             ranking.get("raster_ranking_receipts") or ()
         ),
         "evidence_ranking_is_not_wall_authority": True,
+        "raster_opening_host_receipts": list(
+            hosts.get("raster_opening_host_receipts") or ()
+        ),
+        "opening_host_candidates_are_ambiguous": True,
+        "ambiguous_host": True,
+        "hosted_opening_authorized": False,
         "cu30_sidecar_is_not_unique_bind": True,
         "mutates_canonical_walls_openings_rooms": False,
         "height_authority": False,
@@ -8809,6 +8906,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_ranking_receipts": list(
             payload.get("raster_ranking_receipts") or ()
+        ),
+        "raster_opening_host_receipts": list(
+            payload.get("raster_opening_host_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,

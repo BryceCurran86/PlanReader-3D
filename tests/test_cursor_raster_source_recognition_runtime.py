@@ -61,6 +61,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_non_wall_enclosed_loops_are_not_walls,
     cursor_one_hop_connectivity_is_not_wall_authority,
     cursor_evidence_ranking_is_not_wall_authority,
+    cursor_opening_host_candidates_are_ambiguous,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -6215,6 +6216,65 @@ def test_evidence_ranking_is_not_wall_authority_or_unique_bind():
     assert copied["skip_unique_bind"] is True
     assert copied["wall_authority"] is False
     assert copied["pick_winner"] is False
+    assert copied["measurement_authorized"] is False
+
+
+def test_opening_host_candidates_are_ambiguous_not_unique_bind():
+    receipts = (
+        {"kind": "raster_opening_host_candidate"},
+    )
+    sanitised = cursor_opening_host_candidates_are_ambiguous(receipts)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["ambiguous_host"] is True
+    assert sanitised["hosted_opening_authorized"] is False
+    assert sanitised["pick_winner"] is False
+    assert sanitised["measurement_authorized"] is False
+    assert len(sanitised["raster_opening_host_receipts"]) == 1
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "raster_opening_host_receipts": list(receipts),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["raster_opening_host_receipts"]) == 1
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        raster_opening_host_receipts=pkt.get("raster_opening_host_receipts"),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["opening_host_candidates_are_ambiguous"] is True
+    assert exclusive["ambiguous_host"] is True
+    assert exclusive["hosted_opening_authorized"] is False
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    assert exclusive["cu30_sidecar_is_not_unique_bind"] is True
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        raster_opening_host_receipts=pkt.get("raster_opening_host_receipts"),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        raster_opening_host_receipts=pkt.get("raster_opening_host_receipts"),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["wall_authority"] is False
+    assert copied["ambiguous_host"] is True
+    assert copied["hosted_opening_authorized"] is False
     assert copied["measurement_authorized"] is False
 
 
