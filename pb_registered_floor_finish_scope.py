@@ -743,6 +743,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_junction_review_receipts=row.get(
                     "raster_junction_review_receipts"
                 ),
+                raster_dashed_layer_receipts=row.get(
+                    "raster_dashed_layer_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
