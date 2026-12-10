@@ -2955,6 +2955,18 @@ def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():
     assert "3600" not in texts
     assert all(row["paired_section_box"] is False for row in rows)
     assert all(row["measurement_authorized"] is False for row in rows)
+    doc = fitz.open()
+    try:
+        page = doc.new_page(width=200.0, height=200.0)
+        page.insert_text((20.0, 40.0), "TEST ROOM", fontsize=10.0)
+        page.insert_text((20.0, 60.0), "4000", fontsize=9.0)
+        payload = doc.tobytes()
+    finally:
+        doc.close()
+    pkt = cursor_finish_scope_packet_from_pdf_bytes(payload)
+    assert pkt["plan_sheet_mm_dimension_tokens_exceed_safety_bound"] is False
+    assert any(row.get("text") == "4000" for row in pkt.get("plan_sheet_mm_dimension_tokens") or ())
+    assert all(row.get("paired_section_box") is False for row in pkt.get("plan_sheet_mm_dimension_tokens") or ())
 
 
 def test_target_box_is_never_a_physical_room_polygon():

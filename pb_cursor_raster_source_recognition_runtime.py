@@ -1524,7 +1524,7 @@ def stamp_cursor_extractor_finish_scope_live(
                 words, negatives=document_negatives,
             )
         ]
-        if len(mm_tokens) > 512:
+        if len(mm_tokens) > 2048:
             live["plan_sheet_mm_dimension_tokens"] = []
             live["plan_sheet_mm_dimension_tokens_exceed_safety_bound"] = True
         else:
