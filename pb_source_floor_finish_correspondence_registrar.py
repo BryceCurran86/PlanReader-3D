@@ -1093,6 +1093,10 @@ def register_cross_sheet_floor_finish_correspondences(
                     "raster_cid_decoded_label_receipts"
                 )
                 or (),
+                raster_derived_viewport_receipts=pkt.get(
+                    "raster_derived_viewport_receipts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:
