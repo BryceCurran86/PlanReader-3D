@@ -2938,8 +2938,11 @@ def test_figured_box_with_one_parent_section_is_extent_candidate_not_room():
     )
     assert gate["skip_unique_bind"] is True
     assert gate["proposed_is_the_section_in_box"] is True
+    assert gate["use_corroborated_figured_area_as_section"] is True
     assert gate["unique_floor_mark_bind_allowed"] is False
     assert gate["use_figured_box_as_room_polygon"] is False
+    assert gate["measurement_authorized"] is False
+    assert gate["commercial_publishable"] is False
 
 
 def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():

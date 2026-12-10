@@ -3915,6 +3915,9 @@ def cursor_section_not_room_bind_gate(
         "proposed_is_the_section_in_box": bool(
             extent.get("proposed_is_the_section_in_box")
         ),
+        "use_corroborated_figured_area_as_section": bool(
+            extent.get("proposed_is_the_section_in_box")
+        ),
         "parent_section_count": int(extent.get("parent_section_count") or 0),
         "use_figured_box_as_room_polygon": False,
         "pick_winner": False,
