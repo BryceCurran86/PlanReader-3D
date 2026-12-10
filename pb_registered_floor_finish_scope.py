@@ -547,6 +547,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 max_inside_face_candidates=row.get(
                     "max_inside_face_candidates"
                 ),
+                raster_wall_band_faces_pdf_pts=row.get(
+                    "raster_wall_band_faces_pdf_pts"
+                ),
             )
         )
         note("open_plan_section_consumed")

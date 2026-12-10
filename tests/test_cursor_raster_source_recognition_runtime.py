@@ -48,6 +48,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_section_registration_handoff,
     cursor_section_registration_is_not_scale_or_bind,
     cursor_max_inside_face_is_not_section_or_bind,
+    cursor_wall_band_faces_are_not_wall_authority,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -5466,6 +5467,62 @@ def test_max_inside_face_is_not_section_or_unique_bind():
     assert copied["pick_winner"] is False
     assert copied["use_figured_box_as_room_polygon"] is False
     assert copied["wall_authority"] is False
+    assert copied["measurement_authorized"] is False
+
+
+def test_wall_band_faces_are_not_wall_authority_or_unique_bind():
+    faces = (
+        {"bbox": (10.0, 10.0, 90.0, 10.0), "kind": "raster_wall_band_face"},
+        {"bbox": (10.0, 10.0, 10.0, 80.0), "kind": "max_raster_axis_segment"},
+    )
+    sanitised = cursor_wall_band_faces_are_not_wall_authority(faces)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["implies_partition_wall"] is False
+    assert sanitised["measurement_authorized"] is False
+    assert len(sanitised["raster_wall_band_faces_pdf_pts"]) == 2
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "raster_wall_band_faces_pdf_pts": list(faces),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["raster_wall_band_faces_pdf_pts"]) == 2
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        raster_wall_band_faces_pdf_pts=pkt.get("raster_wall_band_faces_pdf_pts"),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["wall_band_faces_are_not_wall_authority"] is True
+    assert exclusive["wall_authority"] is False
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    assert exclusive["cu30_sidecar_is_not_unique_bind"] is True
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        raster_wall_band_faces_pdf_pts=pkt.get("raster_wall_band_faces_pdf_pts"),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        raster_wall_band_faces_pdf_pts=pkt.get("raster_wall_band_faces_pdf_pts"),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["wall_authority"] is False
+    assert copied["implies_partition_wall"] is False
     assert copied["measurement_authorized"] is False
 
 

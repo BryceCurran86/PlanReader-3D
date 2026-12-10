@@ -242,6 +242,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "raster_styles_retained" in source
     assert "section_registration_handoffs" in source
     assert "max_inside_face_candidates" in source
+    assert "raster_wall_band_faces_pdf_pts" in source
     assert "cursor_finish_scope_packet_from_source" in source
     assert "_matching_parent_floor_for_section_gate" in source
     assert "allow_unique_bind" in source
@@ -291,6 +292,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "raster_styles_retained" in registrar_src
     assert "section_registration_handoffs" in registrar_src
     assert "max_inside_face_candidates" in registrar_src
+    assert "raster_wall_band_faces_pdf_pts" in registrar_src
     assert "same_sheet" in registrar_src
     assert "support_page_id == target_page_id or not room_label" not in registrar_src
     assert registrar_src.find("cursor_section_not_room_bind_gate") < registrar_src.find(
@@ -317,6 +319,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "cursor_copy_review_dimension_tokens_onto_section_row" in consume_src
     assert "section_registration_handoffs" in consume_src
     assert "max_inside_face_candidates" in consume_src
+    assert "raster_wall_band_faces_pdf_pts" in consume_src
     assert "cursor_hatch_cannot_issue_section_quantity" in consume_src
     assert "issue_section_quantity_from_hatch" in consume_src
     assert "hatch_tick_regions" in registrar_src
