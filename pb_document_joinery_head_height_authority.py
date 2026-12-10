@@ -123,6 +123,110 @@ def _parse_joinery_head_height_mm(text: str) -> Optional[float]:
     return values[0]
 
 
+def _corroborated_elevation_datum_head_heights(
+    *,
+    published: object,
+    source: SourceVisibilityProducer,
+) -> list[tuple[float, str, tuple[str, ...], str]]:
+    """Corroborate a single document-wide AFL head height from paired elevation datums.
+
+    Requires at least two independent elevation views showing parallel vertical
+    dimension lines sharing the same FFL baseline with scale-consistent drawn
+    spans (shorter head height in [1950, 2400] mm paired with taller ceiling
+    height in [2300, 3800] mm). Any conflicting head height returns all pairs
+    so the caller fails closed with ``JOINERY_HEAD_HEIGHT_CONFLICT``.
+    """
+    store = getattr(source, "_store", None) or getattr(getattr(source, "_producer", None), "_store", None)
+    if store is None:
+        return []
+    pdf_bytes = store.source_bytes_by_revision.get(published.revision.revision_id)
+    if type(pdf_bytes) is not bytes or not pdf_bytes:
+        return []
+    import fitz
+
+    pairs: list[tuple[float, str, tuple[str, ...], str]] = []
+    try:
+        with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+            for page_index, page in enumerate(doc):
+                if "ELEVATION" not in str(page.get_text("text") or "").upper():
+                    continue
+                words: list[tuple[float, float, float, str]] = []
+                for w in page.get_text("words"):
+                    token = str(w[4] or "").replace(",", "").strip()
+                    if re.fullmatch(r"\d{4}", token):
+                        val = float(token)
+                        if 1900.0 <= val <= 3800.0:
+                            words.append(
+                                (val, (float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0, token)
+                            )
+                if len(words) < 2:
+                    continue
+                vlines: list[tuple[float, float, float]] = []
+                for drawing in page.get_drawings():
+                    for item in drawing.get("items", ()):
+                        if item and item[0] == "l":
+                            p1, p2 = item[1], item[2]
+                            if abs(float(p1.x) - float(p2.x)) <= 0.5 and abs(float(p1.y) - float(p2.y)) >= 25.0:
+                                vlines.append(
+                                    (float(p1.x), min(float(p1.y), float(p2.y)), max(float(p1.y), float(p2.y)))
+                                )
+                if len(vlines) < 2:
+                    continue
+                matched: list[tuple[float, float, float, float, float]] = []
+                for val, wx, wy, _tok in words:
+                    cands = [
+                        vl for vl in vlines
+                        if abs(vl[0] - wx) <= 15.0 and vl[1] - 5.0 <= wy <= vl[2] + 5.0
+                    ]
+                    if cands:
+                        best = min(cands, key=lambda vl: abs(vl[0] - wx))
+                        matched.append((val, best[0], best[1], best[2], best[2] - best[1]))
+                page_id = str(page_index + 1)
+                seen_page_pairs: set[tuple[int, int, int, int]] = set()
+                for i, a in enumerate(matched):
+                    for b in matched[i + 1:]:
+                        h, c = (a, b) if a[0] < b[0] else (b, a)
+                        if not (1950.0 <= h[0] <= 2400.0 and h[0] + 200.0 <= c[0] <= 3800.0):
+                            continue
+                        if abs(h[3] - c[3]) > 0.6 or not (5.0 <= abs(h[1] - c[1]) <= 45.0):
+                            continue
+                        d_span = c[4] - h[4]
+                        d_mm = c[0] - h[0]
+                        if d_span <= 1.0:
+                            continue
+                        scale = d_span / d_mm
+                        overshoot = h[4] - h[0] * scale
+                        if not (0.005 <= scale <= 0.5 and -1.0 <= overshoot <= 15.0):
+                            continue
+                        sig = (int(round(h[0])), int(round(c[0])), int(round(h[1])), int(round(h[3])))
+                        if sig in seen_page_pairs:
+                            continue
+                        seen_page_pairs.add(sig)
+                        obs_id = stable_contract_id(
+                            "elevation_datum_head_pair",
+                            {
+                                "revision_id": published.revision.revision_id,
+                                "page_id": page_id,
+                                "head_mm": round(h[0], 3),
+                                "ceil_mm": round(c[0], 3),
+                                "x_head": round(h[1], 2),
+                                "y_base": round(h[3], 2),
+                            },
+                            digest_chars=24,
+                        )
+                        pairs.append(
+                            (
+                                float(h[0]),
+                                page_id,
+                                (obs_id,),
+                                f"ELEVATION DATUM {int(round(h[0]))} / {int(round(c[0]))} AFL",
+                            )
+                        )
+    except Exception:
+        return []
+    return pairs if len(pairs) >= 2 else []
+
+
 class DocumentJoineryHeadHeightProducer:
     def __init__(
         self,
@@ -303,6 +407,11 @@ class DocumentJoineryHeadHeightProducer:
                 )
             )
 
+        if not matches:
+            matches = _corroborated_elevation_datum_head_heights(
+                published=published,
+                source=self._source,
+            )
         if not matches:
             return self._store(
                 key,

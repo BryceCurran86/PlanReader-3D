@@ -1140,6 +1140,20 @@ def compose_live_physical_opening_voids(
                     *schedule_row_observation_ids,
                     figured_area_record_id,
                     owner_approval_id,
+                    (
+                        stable_contract_id(
+                            "source_raster_door_swing",
+                            {
+                                "existence_record_id": existence_record.record_id,
+                                "structural_pattern": existence_record.structural_pattern,
+                                "source_observation_ids": existence_record.source_observation_ids,
+                            },
+                            digest_chars=24,
+                        )
+                        if getattr(existence_record, "structural_pattern", None)
+                        == "raster_door_swing_wall_band_interruption"
+                        else None
+                    ),
                     local_frame.record_id if local_frame is not None else None,
                     local_scale_id,
                     local_width_id,
@@ -1502,7 +1516,12 @@ def _apply_source_swing_and_document_joinery_door_heights(
         width_mm = opening.figured_single_axis_mm
         label_record_id = str(opening.figured_area_record_id or "").strip()
         has_swing_leaf = any(
-            str(eid).startswith("source_drawn_door_leaf_")
+            str(eid).startswith((
+                "source_drawn_door_leaf_",
+                "source_swing_",
+                "source_raster_door_swing_",
+                "local_opening_kind_",
+            ))
             for eid in opening.evidence_ids
         )
         exception_blob = " ".join(

@@ -118,3 +118,41 @@ def test_authority_replays_only_published_producer_result() -> None:
         snapshot_id=published.snapshot.snapshot_id,
     )
     assert replay == produced
+
+
+def test_paired_elevation_datum_corroborates_head_height_and_rejects_conflict() -> None:
+    def _elev_pdf(pairs: tuple[tuple[int, int], ...]) -> bytes:
+        doc = fitz.open()
+        try:
+            scale = 0.02835  # 1:100
+            for head_mm, ceil_mm in pairs:
+                page = doc.new_page(width=400.0, height=300.0)
+                page.insert_text((30.0, 30.0), "ELEVATION", fontsize=10.0)
+                y_ffl = 240.0
+                y_head = y_ffl - head_mm * scale
+                y_ceil = y_ffl - ceil_mm * scale
+                page.draw_line((120.0, y_head), (120.0, y_ffl), color=(0, 0, 0), width=0.5)
+                page.draw_line((100.0, y_ceil), (100.0, y_ffl), color=(0, 0, 0), width=0.5)
+                page.insert_text((123.0, (y_head + y_ffl) / 2.0), str(head_mm), fontsize=8.0)
+                page.insert_text((82.0, (y_ceil + y_ffl) / 2.0), str(ceil_mm), fontsize=8.0)
+            return bytes(doc.tobytes(garbage=4, deflate=True))
+        finally:
+            doc.close()
+
+    # Two consistent elevation views -> CORROBORATED 2100.0 mm
+    src, pub = _ingest(_elev_pdf(((2100, 2590), (2100, 2590))), "elev-ok")
+    res = DocumentJoineryHeadHeightProducer.from_source_visibility_producer(src).publish_revision(pub.revision.revision_id)
+    assert res.status is EvidenceResolutionStatus.CORROBORATED
+    assert res.reason_codes == (JOINERY_HEAD_HEIGHT_RESOLVED,)
+    assert res.evidence is not None and res.evidence.head_height_mm == 2100.0
+
+    # Single elevation view -> ABSTAINED (requires >= 2 independent views)
+    src1, pub1 = _ingest(_elev_pdf(((2100, 2590),)), "elev-single")
+    res1 = DocumentJoineryHeadHeightProducer.from_source_visibility_producer(src1).publish_revision(pub1.revision.revision_id)
+    assert res1.status is EvidenceResolutionStatus.ABSTAINED
+
+    # Conflicting head heights across elevation views -> CONFLICT
+    src_c, pub_c = _ingest(_elev_pdf(((2100, 2590), (2040, 2590))), "elev-conflict")
+    res_c = DocumentJoineryHeadHeightProducer.from_source_visibility_producer(src_c).publish_revision(pub_c.revision.revision_id)
+    assert res_c.status is EvidenceResolutionStatus.CONFLICT
+    assert JOINERY_HEAD_HEIGHT_CONFLICT in res_c.reason_codes
