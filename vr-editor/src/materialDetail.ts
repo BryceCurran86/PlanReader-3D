@@ -37,10 +37,11 @@ export function detailPixels(pattern:DetailPattern,size=SIZE){
   }else if(pattern==="fleck"||pattern==="stone"){
    // Continuous, branching mineral veins instead of a repeated single sine stripe.
    const tau=Math.PI*2;
-   const warp=.34*Math.sin(tau*v)+.12*Math.sin(tau*(u+2*v));
+   const warp=.34*Math.sin(tau*v)+.12*Math.sin(tau*(u+2*v))+.055*Math.sin(tau*(5*u-3*v));
    const vein=Math.sin(tau*(2*u+v+warp));
    const secondary=Math.sin(tau*(3*u-2*v+.19*Math.sin(tau*(u+v))));
-   const mineral=Math.pow(Math.max(0,vein),24)+.38*Math.pow(Math.max(0,secondary),38);
+   const branch=Math.sin(tau*(4*u+3*v+.23*Math.sin(tau*v)+.08*Math.sin(tau*(3*u-v))));
+   const mineral=Math.pow(Math.max(0,vein),24)+.38*Math.pow(Math.max(0,secondary),38)+.18*Math.pow(Math.max(0,branch),54);
    shade=pattern==="stone"?235-mineral*62+4*Math.cos(tau*(u-v))+n*6:221+n*28;
    height=pattern==="stone"?180-mineral*9+fine*3:115+fine*50;
   }else if(pattern==="concrete"){
@@ -117,7 +118,9 @@ export function createMaterialDetailLibrary(){
   }else if(pattern==="plaster"){
    replace("normalMap","plaster-normal.jpg");replace("roughnessMap","plaster-rough.jpg");
   }else if(pattern==="tile"){
-   replace("map","tile-colour.jpg");replace("normalMap","tile-normal.jpg");
+   // Keep the grout relief and roughness registered to the one-tile UV;
+   // the photographed granite has its own unrelated joint pattern.
+   // Use the coherent procedural set for this editable tile material.
   }else if(pattern==="woven"){
    replace("map","fabric-colour.jpg");replace("normalMap","fabric-normal.jpg");
   }else if(pattern==="concrete")replace("map","concrete-colour.jpg");

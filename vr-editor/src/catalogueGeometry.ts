@@ -178,18 +178,19 @@ export function finishMesh(
   const detail:DetailPattern|null=spec.pattern==="solid"&&(target==="wall"||target==="ceiling")?"plaster":(["plank","grain","tile","woven","fleck"].includes(spec.pattern)?spec.pattern as DetailPattern:null);
   const maps=detail&&!photoWood&&!photoPlaster?(staggeredPlank?plankDetailMaps():materialDetailMaps(detail)):null;
   const normalMap=photoWood?photoTexture("wood-normal.jpg",true):photoPlaster??maps?.normalMap??null;
-  const roughnessMap=photoWood?photoTexture("wood-rough.jpg",true):photoPlaster?photoTexture("plaster-rough.jpg"):maps?.roughnessMap??null;
+  const paintSurface=detail==="plaster"&&spec.slot==="finish";
+  const roughnessMap=paintSurface?null:photoWood?photoTexture("wood-rough.jpg",true):photoPlaster?photoTexture("plaster-rough.jpg"):maps?.roughnessMap??null;
   // Cladding relief follows the same physically scaled UV as its colour pattern.
   const profiled=["masonry","lap","rib","seam","corrugation","profiled-tile","sheet"].includes(spec.pattern);
   const patternMap=!maps&&!photoWood&&!photoPlaster&&spec.pattern!=="solid"?makePattern(spec.pattern):null;
   const relief=profiled?patternMap:null;
   const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
     color: spec.color, roughness: spec.roughness,
-    bumpMap:maps?.bumpMap??relief,bumpScale:profiled?.003:detail==="tile"?.002:detail==="plank"?.0015:.0008,
+    bumpMap:normalMap?null:maps?.bumpMap??relief,bumpScale:profiled?.003:detail==="tile"?.002:detail==="plank"?.0015:.0008,
     side: isRoof ? THREE.FrontSide : vertical ? (side === 1 ? THREE.FrontSide : THREE.BackSide)
       : host.material instanceof THREE.Material ? host.material.side : THREE.DoubleSide,
     map: photoWood??maps?.map??patternMap,
-    normalMap,normalScale:new THREE.Vector2(staggeredPlank ? .65 : .22,staggeredPlank ? .65 : .22),roughnessMap,
+    normalMap,normalScale:new THREE.Vector2(staggeredPlank?.65:paintSurface?.08+.16*spec.roughness:detail==="tile"?.55:.22,staggeredPlank?.65:paintSurface?.08+.16*spec.roughness:detail==="tile"?.55:.22),roughnessMap,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -1,
   }));
   if (!isRoof) mesh.position.copy(normal).multiplyScalar(target==="wall"?.0025:.0008);

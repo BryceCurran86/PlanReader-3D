@@ -13,3 +13,23 @@ test("substrate relief and roughness are deterministic distinct linear channels"
  assert.equal(m.normalMap,lib.get("brick-veneer-steel").normalMap);
  lib.dispose();
 });
+
+import * as THREE from "three";
+import {finishMesh} from "../src/catalogueGeometry.ts";
+import {detailPixels,microSurfacePixels} from "../src/materialDetail.ts";
+test("paint roughness is authoritative rather than multiplied by raw plaster",()=>{
+ const host=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.MeshStandardMaterial());
+ for(const roughness of [.95,.72,.44,.23]){
+  const mesh=finishMesh(host,{kind:"surface",slot:"finish",pattern:"solid",color:0xffffff,roughness},"wall",new THREE.Vector3(0,0,1),1);
+  assert.equal(mesh.material.roughness,roughness);
+  assert.equal(mesh.material.roughnessMap,null);
+  assert.ok(mesh.material.normalMap);
+  assert.equal(mesh.material.bumpMap,null);
+ }
+});
+test("tile grout is recessed and rougher than its polished face",()=>{
+ const p=detailPixels("tile",256),m=microSurfacePixels("tile",256);
+ const centre=(128*256+128)*4,edge=(128*256)*4;
+ assert.ok(p.relief[centre]>p.relief[edge]);
+ assert.ok(m.roughness[edge]>m.roughness[centre]);
+});

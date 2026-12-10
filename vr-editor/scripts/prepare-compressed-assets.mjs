@@ -6,7 +6,7 @@ import {execFileSync} from "node:child_process";
 import sharp from "sharp";
 import {plankAtlasPixels} from "../src/plankAtlas.ts";
 const base=fileURLToPath(new URL("../",import.meta.url)),pub=join(base,"public"),root=join(pub,"compressed-assets");
-const hash=b=>createHash("sha256").update(b).digest("hex"),version="uastc2-mips-v1";
+const hash=b=>createHash("sha256").update(b).digest("hex"),version="uastc2-mips-v2";
 const encoder=process.env.BASISU_PATH||join(base,"node_modules/basis_universal/bin",process.platform==="win32"?"basisu.exe":"basisu");
 // npm's pinned Basis package does not retain the Unix executable bit.
 // Repair only the bundled encoder, never chmod an arbitrary user override.
