@@ -1088,6 +1088,17 @@ def compile_cursor_raster_recognition(
             room_label_tokens=label_tokens,
         )
     ]
+    section["annotation_thin_runs_pdf_pts"] = [
+        {
+            "bbox": list(geom),
+            "kind": "annotation_thin_run",
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+        for geom in artefact_like[:512]
+    ]
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
     section["drop_occurrence_after_skip"] = False
@@ -1703,6 +1714,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("label_parent_box_pages", [])
         live.setdefault("parent_box_is_wall", False)
         live.setdefault("same_native_block_label_code_pairs", [])
+        live.setdefault("annotation_thin_runs_pdf_pts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -1822,6 +1834,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(pair_rows) >= 512:
             break
     pair_packet = cursor_same_block_label_code_pairs_are_not_unique_bind(pair_rows)
+    annotation_runs: list[Any] = list(
+        live.get("annotation_thin_runs_pdf_pts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("annotation_thin_runs_pdf_pts") or ():
+            annotation_runs.append(row)
+            if len(annotation_runs) >= 512:
+                break
+        if len(annotation_runs) >= 512:
+            break
+    annotation_packet = cursor_annotation_thin_runs_are_not_walls(annotation_runs)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -1871,6 +1899,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:512],
         "unique_pair": False,
         "unique_section_finish": False,
+        "annotation_thin_runs_pdf_pts": list(
+            annotation_packet.get("annotation_thin_runs_pdf_pts") or ()
+        )[:512],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -4523,6 +4554,47 @@ def cursor_same_block_label_code_pairs_are_not_unique_bind(
     }
 
 
+def cursor_annotation_thin_runs_are_not_walls(
+    runs: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU06 thin ink overlapping words is annotation, not a partition wall.
+
+    Does not skip exclusive-room unique-bind. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for run in runs or ():
+        payload: dict[str, Any] = dict(run) if isinstance(run, Mapping) else {}
+        if isinstance(run, Mapping):
+            seg = _seg4(run.get("bbox") or run.get("bbox_pdf_pts") or run)
+        else:
+            seg = _seg4(run)
+        if seg is None:
+            continue
+        payload["bbox"] = list(seg)
+        payload["kind"] = str(payload.get("kind") or "annotation_thin_run")
+        payload["wall_authority"] = False
+        payload["implies_partition_wall"] = False
+        payload["splits_parent_room"] = False
+        payload["section_polygon_invented"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 512:
+            break
+    return {
+        "annotation_thin_runs_pdf_pts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "section_polygon_invented": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "annotation_thin_run_is_not_a_wall",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
@@ -4532,6 +4604,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     section_transition_gaps_pdf_pts: Sequence[Any] | None = None,
     label_parent_box_pages: Sequence[Any] | None = None,
     same_native_block_label_code_pairs: Sequence[Any] | None = None,
+    annotation_thin_runs_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -4571,12 +4644,18 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if same_native_block_label_code_pairs is not None
         else payload.get("same_native_block_label_code_pairs")
     )
+    annotation_src = (
+        annotation_thin_runs_pdf_pts
+        if annotation_thin_runs_pdf_pts is not None
+        else payload.get("annotation_thin_runs_pdf_pts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
     gaps = cursor_section_transition_gaps_are_not_walls(gap_src)
     parent = cursor_label_parent_box_is_not_room_or_wall(pages=parent_src)
     pairs = cursor_same_block_label_code_pairs_are_not_unique_bind(pair_src)
+    annotations = cursor_annotation_thin_runs_are_not_walls(annotation_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -4594,6 +4673,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     )
     payload["same_native_block_label_code_pairs"] = list(
         pairs.get("same_native_block_label_code_pairs") or ()
+    )
+    payload["annotation_thin_runs_pdf_pts"] = list(
+        annotations.get("annotation_thin_runs_pdf_pts") or ()
     )
     payload["unique_pair"] = False
     payload["unique_section_finish"] = False
@@ -4639,6 +4721,7 @@ def cursor_section_not_room_bind_gate(
     section_transition_gaps_pdf_pts: Sequence[Any] | None = None,
     label_parent_box_pages: Sequence[Any] | None = None,
     same_native_block_label_code_pairs: Sequence[Any] | None = None,
+    annotation_thin_runs_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -4654,6 +4737,7 @@ def cursor_section_not_room_bind_gate(
     Raster gaps between named sections are never filled as walls.
     The AABB of named section labels is not a wall and not a room ring.
     Same-block label+code pairs are not unique-mark ownership.
+    CU06 thin annotation runs overlapping words are not partition walls.
     """
     page_marks = tuple(
         row
@@ -4764,6 +4848,9 @@ def cursor_section_not_room_bind_gate(
     label_code_pairs = cursor_same_block_label_code_pairs_are_not_unique_bind(
         same_native_block_label_code_pairs,
     )
+    annotation_runs = cursor_annotation_thin_runs_are_not_walls(
+        annotation_thin_runs_pdf_pts,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -4854,6 +4941,10 @@ def cursor_section_not_room_bind_gate(
         "unique_pair": False,
         "unique_section_finish": False,
         "same_block_label_code_is_not_unique_bind": True,
+        "annotation_thin_runs_pdf_pts": list(
+            annotation_runs.get("annotation_thin_runs_pdf_pts") or ()
+        ),
+        "annotation_thin_run_is_not_a_wall": True,
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -4927,6 +5018,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "unique_pair": False,
         "unique_section_finish": False,
+        "annotation_thin_runs_pdf_pts": list(
+            payload.get("annotation_thin_runs_pdf_pts") or ()
+        ),
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": reason,

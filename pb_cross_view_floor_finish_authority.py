@@ -1812,6 +1812,10 @@ class CrossViewFloorFinishProducer:
                         "same_native_block_label_code_pairs"
                     )
                     or (),
+                    annotation_thin_runs_pdf_pts=pkt.get(
+                        "annotation_thin_runs_pdf_pts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

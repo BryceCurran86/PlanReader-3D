@@ -478,6 +478,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 same_native_block_label_code_pairs=row.get(
                     "same_native_block_label_code_pairs"
                 ),
+                annotation_thin_runs_pdf_pts=row.get(
+                    "annotation_thin_runs_pdf_pts"
+                ),
             )
         )
         note("open_plan_section_consumed")

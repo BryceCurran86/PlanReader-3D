@@ -72,6 +72,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_section_transition_gaps_are_not_walls,
     cursor_label_parent_box_is_not_room_or_wall,
     cursor_same_block_label_code_pairs_are_not_unique_bind,
+    cursor_annotation_thin_runs_are_not_walls,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
@@ -3857,6 +3858,60 @@ def test_same_block_label_code_pairs_are_not_unique_bind():
     assert copied["unique_pair"] is False
     assert copied["measurement_authorized"] is False
     assert copied["same_native_block_label_code_pairs"][0]["unique_pair"] is False
+
+
+def test_annotation_thin_runs_are_not_partition_walls():
+    runs = ((12.0, 12.0, 18.0, 13.0),)
+    sanitised = cursor_annotation_thin_runs_are_not_walls(runs)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["implies_partition_wall"] is False
+    assert sanitised["measurement_authorized"] is False
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "annotation_thin_runs_pdf_pts": list(runs),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["annotation_thin_runs_pdf_pts"]) == 1
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        annotation_thin_runs_pdf_pts=pkt.get("annotation_thin_runs_pdf_pts"),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["wall_authority"] is False
+    assert exclusive["implies_partition_wall"] is False
+    assert exclusive["annotation_thin_run_is_not_a_wall"] is True
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        annotation_thin_runs_pdf_pts=pkt.get("annotation_thin_runs_pdf_pts"),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    assert section_skip["implies_partition_wall"] is False
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        annotation_thin_runs_pdf_pts=pkt.get("annotation_thin_runs_pdf_pts"),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["wall_authority"] is False
+    assert copied["implies_partition_wall"] is False
+    assert copied["measurement_authorized"] is False
+    assert copied["annotation_thin_runs_pdf_pts"][0]["wall_authority"] is False
 
 
 def test_target_box_is_never_a_physical_room_polygon():
