@@ -50,6 +50,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_skip_unique_floor_mark_registrar_for_support_box,
     cursor_open_plan_section_cross_view_bind,
     cursor_tgt_in_floor_is_not_exclusive_room,
+    cursor_parent_floor_covered_by_support_box,
     cursor_target_box_is_not_room_polygon,
     cursor_open_plan_section_boundary_receipt,
     cursor_title_strip_room_name_receipts,
@@ -2373,6 +2374,29 @@ def test_same_block_dimension_tokens_are_not_section_area():
         "bbox_pdf_pts": (10.0, 22.0, 20.0, 32.0),
     },)
     assert cursor_same_native_block_dimension_tokens(words, labels, negatives=legend) == ()
+
+
+def test_half_parent_cover_is_not_exclusive_room_identity():
+    half = cursor_parent_floor_covered_by_support_box(
+        parent_intersection_area=50.0,
+        parent_area=100.0,
+        box_intersection_area=20.0,
+        box_area=80.0,
+    )
+    assert half["skip_half_cover_unique_bind"] is True
+    assert half["overlap_gate_allowed"] is False
+    assert half["min_parent_cover"] == 0.95
+    covered = cursor_parent_floor_covered_by_support_box(
+        parent_intersection_area=96.0,
+        parent_area=100.0,
+        box_intersection_area=20.0,
+        box_area=80.0,
+    )
+    assert covered["overlap_gate_allowed"] is True
+    assert covered["skip_half_cover_unique_bind"] is False
+    assert covered["unique_floor_mark_bind_allowed"] is False
+    empty = cursor_parent_floor_covered_by_support_box()
+    assert empty["overlap_gate_allowed"] is False
 
 
 def test_tgt_in_floor_alone_is_not_exclusive_room_identity():

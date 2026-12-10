@@ -2878,6 +2878,47 @@ def cursor_tgt_in_floor_is_not_exclusive_room(
     }
 
 
+def cursor_parent_floor_covered_by_support_box(
+    *,
+    parent_intersection_area: Any = None,
+    parent_area: Any = None,
+    box_intersection_area: Any = None,
+    box_area: Any = None,
+) -> dict[str, Any]:
+    """Drop-in for registrar parent-cover. Half-cover is not exclusive-room identity.
+
+    The support AABB must cover the parent floor polygon (>= 0.95) and the
+    floor must occupy a real fraction of the box (>= 0.15). A 0.50 parent
+    cover lets a section box unique-bind. Cursor never authorizes measurement.
+    """
+    try:
+        parent_hit = float(parent_intersection_area)
+        parent = float(parent_area)
+        box_hit = float(box_intersection_area)
+        box = float(box_area)
+    except (TypeError, ValueError):
+        parent_hit = parent = box_hit = box = 0.0
+    values = (parent_hit, parent, box_hit, box)
+    finite = all(math.isfinite(v) and v > 0.0 for v in values)
+    parent_cover = (parent_hit / parent) if finite else 0.0
+    box_cover = (box_hit / box) if finite else 0.0
+    allowed = bool(finite and parent_cover >= 0.95 and box_cover >= 0.15)
+    return {
+        "parent_cover": parent_cover if finite else None,
+        "box_cover": box_cover if finite else None,
+        "min_parent_cover": 0.95,
+        "min_box_cover": 0.15,
+        "overlap_gate_allowed": allowed,
+        "skip_half_cover_unique_bind": not allowed,
+        "tgt_in_floor_unique_bind_forbidden": True,
+        "use_floor_in_tgt_only": True,
+        "unique_floor_mark_bind_allowed": False,
+        "pick_winner": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
 def cursor_target_box_is_not_room_polygon(
     *,
     wall_bounded_polygon_pdf_pts: Sequence[Any] | None = None,
