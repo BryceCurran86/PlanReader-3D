@@ -222,3 +222,62 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert skipped["issue_section_quantity_from_corroborated_figured_area"] is True
     assert skipped["mint_unique_mark_correspondence"] is False
     assert skipped["commercial_publishable"] is False
+
+
+def test_parent_floor_section_gate_match_does_not_unique_bind() -> None:
+    from types import SimpleNamespace
+
+    from pb_cross_view_floor_finish_authority import (
+        _matching_floor,
+        _matching_parent_floor_for_section_gate,
+    )
+    from pb_migration_contracts import EvidenceResolutionStatus
+
+    floor = SimpleNamespace(
+        source_room_face_record_id="face-parent",
+        document_id="doc-1",
+        source_sha256="abc",
+        revision_id="rev-1",
+        canonical_floor_id="floor-parent",
+        physical_floor_surface_id="floor-parent",
+        metric_area_m2=50.0,
+        evidence_ids=("parent-area-evidence",),
+        metric_area_quantity_id="parent-qty",
+        metric_area_authority="documented_dimension",
+    )
+    floors = SimpleNamespace(floors=(floor,))
+    evidence = SimpleNamespace(
+        status=EvidenceResolutionStatus.CORROBORATED,
+        kind="explicit_room_area",
+        method="authenticated_same_view_figured_dimensions",
+        document_id="doc-1",
+        evidence_id="section-area-evidence",
+        normalized_value=12.5,
+        unit="m2",
+        metadata={
+            "source_dimension_box_pdf_pts": (405.0, 578.0, 600.0, 811.0),
+            "source_dimension_page_id": "11",
+            "source_sha256": "abc",
+            "room_revision_id": "rev-1",
+        },
+    )
+    area = SimpleNamespace(
+        source_room_face_record_id="face-parent",
+        source_dimension_page_id="11",
+        physical_room_id="physical-parent",
+        area_evidence=evidence,
+    )
+    assert _matching_floor(floors, area) is None
+    assert _matching_parent_floor_for_section_gate(floors, area) is floor
+    competing = SimpleNamespace(
+        floors=(
+            floor,
+            SimpleNamespace(
+                source_room_face_record_id="face-parent",
+                document_id="doc-1",
+                source_sha256="abc",
+                revision_id="rev-1",
+            ),
+        ),
+    )
+    assert _matching_parent_floor_for_section_gate(competing, area) is None
