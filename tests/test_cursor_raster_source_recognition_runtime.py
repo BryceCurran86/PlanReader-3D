@@ -2673,6 +2673,55 @@ def test_reverse_alias_of_one_name_is_not_two_sections():
     assert gate["unique_floor_mark_bind_allowed"] is False
 
 
+def test_named_label_skips_when_sheet_finish_code_competes():
+    rows = (
+        {"text": "FOOD PREP", "bbox": (10.0, 10.0, 20.0, 18.0), "page_index": 10},
+    )
+    marks = (
+        {"code": "FT3", "x": 12.0, "y": 12.0},
+        {"code": "FT3", "x": 80.0, "y": 80.0},
+        {"code": "FT3", "x": 90.0, "y": 90.0},
+        {"code": "FT3", "x": 100.0, "y": 20.0},
+        {"code": "FT3", "x": 110.0, "y": 20.0},
+    )
+    leak = ((0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (0.0, 30.0))
+    section = cursor_section_not_room_bind_gate(
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=(),
+        candidate_count=1,
+        marks=marks,
+        box=(0.0, 0.0, 30.0, 30.0),
+        wall_bounded_polygon_pdf_pts=leak,
+        label_rows=rows,
+        parent_page_id="11",
+    )
+    assert section["skip_unique_bind"] is True
+    assert section["matched_named_label"] is True
+    assert "FT3" in section["competing_sheet_codes_in_box"]
+    office = cursor_section_not_room_bind_gate(
+        proposed_room_label="OFFICE",
+        section_label_tokens=(),
+        candidate_count=1,
+        marks=marks,
+        box=(0.0, 0.0, 30.0, 30.0),
+        wall_bounded_polygon_pdf_pts=leak,
+        label_rows=rows,
+        parent_page_id="11",
+    )
+    assert office["skip_unique_bind"] is False
+    lone = cursor_section_not_room_bind_gate(
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=(),
+        candidate_count=1,
+        marks=({"code": "FT3", "x": 12.0, "y": 12.0},),
+        box=(0.0, 0.0, 30.0, 30.0),
+        wall_bounded_polygon_pdf_pts=leak,
+        label_rows=rows,
+        parent_page_id="11",
+    )
+    assert lone["skip_unique_bind"] is False
+
+
 def test_parent_page_id_drops_foreign_sheet_label_rows():
     parent = ((0.0, 0.0), (100.0, 0.0), (100.0, 80.0), (0.0, 80.0))
     rows = (

@@ -3621,6 +3621,71 @@ def cursor_open_plan_section_names_inside_parent(
     }
 
 
+def cursor_named_label_has_competing_sheet_finish(
+    *,
+    proposed_room_label: str | None = None,
+    label_rows: Sequence[Mapping[str, Any]] | None = None,
+    marks: Sequence[Mapping[str, Any]] | None = None,
+    box: Sequence[float] | None = None,
+    parent_page_id: Any = None,
+    parent_page_index: Any = None,
+) -> dict[str, Any]:
+    """A 2–3 word in-room name cannot unique-own a competing sheet finish.
+
+    Does not need a parent wall ring. One-word exclusive rooms are not in
+    ``label_rows`` and are left unchanged. Cursor never picks a winner.
+    """
+    proposed_id = _cursor_room_name_identity(proposed_room_label)
+    matched = False
+    for row in label_rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        if not _row_matches_parent_page(
+            row,
+            parent_page_id=parent_page_id,
+            parent_page_index=parent_page_index,
+        ):
+            continue
+        text = " ".join(
+            str(row.get("text") or row.get("label") or row.get("room_label") or "").split()
+        ).upper()
+        if proposed_id and proposed_id == _cursor_room_name_identity(text):
+            matched = True
+            break
+    box4 = _seg4(box)
+    in_box: list[Mapping[str, Any]] = []
+    if box4 is not None:
+        for row in marks or ():
+            if not isinstance(row, Mapping):
+                continue
+            try:
+                px, py = float(row.get("x")), float(row.get("y"))
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(px) and math.isfinite(py)):
+                continue
+            if box4[0] <= px <= box4[2] and box4[1] <= py <= box4[3]:
+                in_box.append(row)
+    sheet = cursor_plan_sheet_finish_code_counts(marks)
+    box_counts = cursor_plan_sheet_finish_code_counts(in_box)
+    competing = [
+        code
+        for code, n in (box_counts.get("counts") or {}).items()
+        if (sheet.get("counts") or {}).get(code, 0) > 1
+    ]
+    skip = bool(matched and competing)
+    return {
+        "proposed_room_label": " ".join(str(proposed_room_label or "").split()).upper() or None,
+        "matched_named_label": matched,
+        "competing_sheet_codes_in_box": competing,
+        "skip_unique_bind": skip,
+        "unique_floor_mark_bind_allowed": False,
+        "pick_winner": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
 def cursor_section_not_room_bind_gate(
     *,
     proposed_room_label: str | None = None,
@@ -3696,11 +3761,20 @@ def cursor_section_not_room_bind_gate(
         title_strip_label_tokens=title_strip_label_tokens,
         candidate_count=candidate_count,
     )
+    competing_named = cursor_named_label_has_competing_sheet_finish(
+        proposed_room_label=proposed_room_label,
+        label_rows=label_rows,
+        marks=marks,
+        box=box,
+        parent_page_id=parent_page_id,
+        parent_page_index=parent_page_index,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
         or cross_view.get("matched_title_strip")
         or geo_names.get("skip_unique_bind")
+        or competing_named.get("skip_unique_bind")
         or (cover_numbers_supplied and cover.get("skip_half_cover_unique_bind"))
     )
     return {
@@ -3724,6 +3798,10 @@ def cursor_section_not_room_bind_gate(
         "section_label_tokens": merged_section_tokens,
         "names_inside_parent": list(geo_names.get("names_inside_parent") or ()),
         "physical_room_id_not_used": True,
+        "matched_named_label": bool(competing_named.get("matched_named_label")),
+        "competing_sheet_codes_in_box": list(
+            competing_named.get("competing_sheet_codes_in_box") or ()
+        ),
         "competing_codes": list(registrar.get("competing_codes") or ()),
         "pick_winner": False,
         "measurement_authorized": False,
