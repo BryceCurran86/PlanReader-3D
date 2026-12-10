@@ -1045,6 +1045,10 @@ def compile_cursor_raster_recognition(
         for row in strips
         if str(row.get("text") or "").strip()
     })
+    labels = cursor_plan_sheet_room_label_receipts(
+        source_words, negatives=finish_mark_typed_negatives,
+    )
+    section["label_rows"] = [dict(row) for row in labels]
     handoff["open_plan_section_evidence"] = section
     tasks["CU30"] = _task(
         "CU30",
@@ -4562,6 +4566,7 @@ def _max_canonical_handoff(
             "independent_section_quantity_allowed": False,
             "title_strip_room_names": [],
             "title_strip_room_name_receipts": [],
+            "label_rows": [],
             "unique_section_finish": False,
             "registration_task_id": getattr(registration, "task_id", None),
             "registration_status": getattr(registration, "status", None),
@@ -5040,6 +5045,7 @@ def attach_cursor_raster_evidence_to_canonical_trace(
             "independent_section_quantity_allowed": False,
             "title_strip_room_names": [],
             "title_strip_room_name_receipts": [],
+            "label_rows": [],
             "unique_section_finish": False,
             "mutates_canonical_walls_openings_rooms": False,
             "wall_authority": False,

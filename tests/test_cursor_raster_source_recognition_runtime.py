@@ -155,6 +155,7 @@ def test_thickness_vs_annotation_and_no_invented_connectors():
     assert section["section_boundary_ambiguous"] is True
     assert section["independent_section_quantity_allowed"] is False
     assert section["title_strip_room_names"] == []
+    assert section["label_rows"] == []
     assert section["mutates_canonical_walls_openings_rooms"] is False
     assert section["registration_status"] == "CANDIDATE"
     tasks = receipt["tasks"]
@@ -2209,6 +2210,16 @@ def test_section_boundary_stays_ambiguous_without_exclusive_hatch():
     assert exclusive["exclusive_hatch_for_one_section"] is True
     assert exclusive["section_boundary_ambiguous"] is False
     assert exclusive["independent_section_quantity_allowed"] is False
+
+
+def test_empty_tokens_and_empty_label_rows_do_not_skip_a_section_name():
+    gate = cursor_section_not_room_bind_gate(
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=(),
+        candidate_count=1,
+    )
+    assert gate["skip_unique_bind"] is False
+    assert gate["unique_floor_mark_bind_allowed"] is False
 
 
 def test_plan_sheet_room_labels_include_stacked_cad_names_not_one_word_rooms():
