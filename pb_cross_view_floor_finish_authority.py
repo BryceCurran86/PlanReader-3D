@@ -2301,6 +2301,10 @@ class CrossViewFloorFinishProducer:
                         "raster_default_two_point_eight_receipts"
                     )
                     or (),
+                    raster_w10_takeoff_eligible_receipts=pkt.get(
+                        "raster_w10_takeoff_eligible_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
