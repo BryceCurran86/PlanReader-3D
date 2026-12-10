@@ -65,6 +65,8 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_open_plan_section_quantity_from_floors,
     cursor_open_plan_section_handoffs_from_carrier,
     cursor_attach_open_plan_section_handoffs,
+    cursor_merge_open_plan_section_handoffs,
+    cursor_open_plan_section_quantity_from_carriers,
     cursor_open_plan_section_names_inside_parent,
     cursor_open_plan_section_boundary_receipt,
     cursor_title_strip_room_name_receipts,
@@ -3164,6 +3166,29 @@ def test_floors_sidecar_survives_enrich_without_unique_bind_quantity():
     )
     assert from_empty_tuple["issue_section_quantity_from_corroborated_figured_area"] is True
     assert from_empty_tuple["mint_unique_mark_correspondence"] is False
+    duplicate = dict(handoff)
+    duplicate["proposed_room_label"] = "ZONE WORK"
+    merged = cursor_merge_open_plan_section_handoffs(enriched, empty_records, duplicate)
+    assert len(merged) == 1
+    from_both = cursor_open_plan_section_quantity_from_carriers(
+        enriched,
+        empty_records,
+        canonical_floor_id="floor-parent",
+        proposed_room_label="WORK ZONE",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert from_both["issue_section_quantity_from_corroborated_figured_area"] is True
+    assert from_both["mint_unique_mark_correspondence"] is False
+    sibling = dict(handoff)
+    sibling["proposed_room_label"] = "WASH ZONE"
+    sibling["area_record_normalized_m2"] = 8.0
+    tied = cursor_open_plan_section_quantity_from_carriers(
+        enriched,
+        sibling,
+        canonical_floor_id="floor-parent",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert tied["reason"] == "competing_open_plan_section_handoffs"
 
 
 def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():

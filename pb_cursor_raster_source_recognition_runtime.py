@@ -4182,6 +4182,69 @@ def cursor_open_plan_section_quantity_from_floors(
     )
 
 
+def cursor_merge_open_plan_section_handoffs(
+    *carriers: Any,
+) -> tuple[dict[str, Any], ...]:
+    """Union handoffs from floors sidecar and registrar records.
+
+    Duplicate floor+label+area rows (including reverse-alias labels) collapse
+    to one receipt so GPT recover does not see a false competing pair. Distinct
+    sibling sections stay distinct. Never first/nearest, never FIRM.
+    """
+    merged: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for carrier in carriers:
+        rows: Sequence[Any]
+        if isinstance(carrier, Mapping):
+            rows = (carrier,)
+        elif isinstance(carrier, Sequence) and not isinstance(
+            carrier, (str, bytes, bytearray)
+        ):
+            rows = carrier
+        else:
+            rows = cursor_open_plan_section_handoffs_from_carrier(carrier)
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            payload = dict(row)
+            area = payload.get("area_record_normalized_m2")
+            try:
+                area_key: Any = float(area) if area is not None else None
+                if area_key is not None and not math.isfinite(area_key):
+                    area_key = None
+            except (TypeError, ValueError, OverflowError):
+                area_key = None
+            key = (
+                str(payload.get("canonical_floor_id") or "").strip(),
+                frozenset(_cursor_room_name_identity(payload.get("proposed_room_label"))),
+                area_key,
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(payload)
+    return tuple(merged)
+
+
+def cursor_open_plan_section_quantity_from_carriers(
+    *carriers: Any,
+    canonical_floor_id: str | None = None,
+    proposed_room_label: str | None = None,
+    corroborated_figured_area_m2: Any = None,
+) -> dict[str, Any]:
+    """GPT recover: one matching section after merging floors + registrar.
+
+    Identical receipts from enrich sidecar and registrar collapse. Sibling
+    sections on one parent still require proposed_room_label. Never FIRM.
+    """
+    return cursor_open_plan_section_quantity_from_handoffs(
+        handoffs=cursor_merge_open_plan_section_handoffs(*carriers),
+        canonical_floor_id=canonical_floor_id,
+        proposed_room_label=proposed_room_label,
+        corroborated_figured_area_m2=corroborated_figured_area_m2,
+    )
+
+
 def cursor_same_native_block_dimension_tokens(
     words: Sequence[Any] | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
