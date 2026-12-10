@@ -1743,6 +1743,19 @@ def compile_cursor_raster_recognition(
             "commercial_publishable": False,
         }
     ]
+    section["raster_gap_arc_tag_receipts"] = [
+        {
+            "kind": "raster_gap_arc_or_tag",
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "hosted_opening_authorized": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2690,6 +2703,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_negative_retention_receipts", [])
         live.setdefault("raster_proximity_bind_receipts", [])
         live.setdefault("raster_typical_default_receipts", [])
+        live.setdefault("raster_gap_arc_tag_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -3843,6 +3857,20 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(typical_rows) >= 8:
             break
     typical_packet = cursor_typical_or_default_is_not_scale_or_height(typical_rows)
+    gap_arc_rows: list[Any] = list(live.get("raster_gap_arc_tag_receipts") or ())
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_gap_arc_tag_receipts") or ():
+            gap_arc_rows.append(row)
+            if len(gap_arc_rows) >= 8:
+                break
+        if len(gap_arc_rows) >= 8:
+            break
+    gap_arc_packet = cursor_gap_arc_or_tag_does_not_fabricate_opening(gap_arc_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -4088,6 +4116,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_typical_default_receipts": list(
             typical_packet.get("raster_typical_default_receipts") or ()
+        )[:8],
+        "raster_gap_arc_tag_receipts": list(
+            gap_arc_packet.get("raster_gap_arc_tag_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -7359,6 +7390,53 @@ def cursor_typical_or_default_is_not_scale_or_height(
     }
 
 
+def cursor_gap_arc_or_tag_does_not_fabricate_opening(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """A gap, arc, or tag does not fabricate host, void, fill, or schedule.
+
+    Those marks stay unmerged. That is not unique-bind skip and never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("candidate_id"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_gap_arc_or_tag"
+        rec["wall_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["hosted_opening_authorized"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["commercial_publishable"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_gap_arc_tag_receipts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "hosted_opening_authorized": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "gap_arc_or_tag_does_not_fabricate_opening",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -9652,6 +9730,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_negative_retention_receipts: Sequence[Any] | None = None,
     raster_proximity_bind_receipts: Sequence[Any] | None = None,
     raster_typical_default_receipts: Sequence[Any] | None = None,
+    raster_gap_arc_tag_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -10016,6 +10095,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_typical_default_receipts is not None
         else payload.get("raster_typical_default_receipts")
     )
+    gap_arc_src = (
+        raster_gap_arc_tag_receipts
+        if raster_gap_arc_tag_receipts is not None
+        else payload.get("raster_gap_arc_tag_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -10117,6 +10201,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     negative = cursor_typed_negatives_do_not_delete_candidates(negative_src)
     proximity = cursor_proximity_or_envelope_bind_is_not_host(proximity_src)
     typical = cursor_typical_or_default_is_not_scale_or_height(typical_src)
+    gap_arc = cursor_gap_arc_or_tag_does_not_fabricate_opening(gap_arc_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -10331,6 +10416,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_typical_default_receipts"] = list(
         typical.get("raster_typical_default_receipts") or ()
     )
+    payload["raster_gap_arc_tag_receipts"] = list(
+        gap_arc.get("raster_gap_arc_tag_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -10468,6 +10556,7 @@ def cursor_section_not_room_bind_gate(
     raster_negative_retention_receipts: Sequence[Any] | None = None,
     raster_proximity_bind_receipts: Sequence[Any] | None = None,
     raster_typical_default_receipts: Sequence[Any] | None = None,
+    raster_gap_arc_tag_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -10549,6 +10638,7 @@ def cursor_section_not_room_bind_gate(
     Opposing typed-negative evidence stays on retained candidates.
     Proximity, first-bbox, or single-envelope bind is not host ownership.
     Typical door width is not page scale; a default ceiling is not firm height.
+    A gap, arc, or tag does not fabricate host, void, fill, or schedule.
     """
     page_marks = tuple(
         row
@@ -10839,6 +10929,9 @@ def cursor_section_not_room_bind_gate(
     )
     typical = cursor_typical_or_default_is_not_scale_or_height(
         raster_typical_default_receipts,
+    )
+    gap_arc = cursor_gap_arc_or_tag_does_not_fabricate_opening(
+        raster_gap_arc_tag_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -11205,6 +11298,10 @@ def cursor_section_not_room_bind_gate(
             typical.get("raster_typical_default_receipts") or ()
         ),
         "typical_or_default_is_not_scale_or_height": True,
+        "raster_gap_arc_tag_receipts": list(
+            gap_arc.get("raster_gap_arc_tag_receipts") or ()
+        ),
+        "gap_arc_or_tag_does_not_fabricate_opening": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -11482,6 +11579,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_typical_default_receipts": list(
             payload.get("raster_typical_default_receipts") or ()
+        ),
+        "raster_gap_arc_tag_receipts": list(
+            payload.get("raster_gap_arc_tag_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
