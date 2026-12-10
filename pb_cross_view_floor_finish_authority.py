@@ -2125,6 +2125,10 @@ class CrossViewFloorFinishProducer:
                         "raster_unnamed_default_height_receipts"
                     )
                     or (),
+                    raster_scorer_tolerance_receipts=pkt.get(
+                        "raster_scorer_tolerance_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

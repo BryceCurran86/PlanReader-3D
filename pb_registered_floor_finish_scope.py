@@ -695,6 +695,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_unnamed_default_height_receipts=row.get(
                     "raster_unnamed_default_height_receipts"
                 ),
+                raster_scorer_tolerance_receipts=row.get(
+                    "raster_scorer_tolerance_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
