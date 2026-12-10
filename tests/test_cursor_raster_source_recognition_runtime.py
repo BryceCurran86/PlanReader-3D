@@ -418,6 +418,36 @@ def test_cu02_corroborates_max_axis_segments_and_hands_structural_evidence():
     assert sidecar["structural_evidence"]["wall_band_faces_pdf_pts"]
 
 
+def test_cu14_competing_thickness_and_cu07_overlaps_not_resolved():
+    wide = (
+        _prim(RASTER_WALL_BAND_FACE, (0.0, 10.0, 80.0, 10.0)),
+        _prim(RASTER_WALL_BAND_FACE, (0.0, 18.0, 80.0, 18.0)),
+    )
+    narrow = (
+        _prim(RASTER_WALL_BAND_FACE, (0.0, 40.0, 80.0, 40.0)),
+        _prim(RASTER_WALL_BAND_FACE, (0.0, 44.0, 80.0, 44.0)),
+    )
+    overlap_b = _prim(RASTER_WALL_BAND_FACE, (0.0, 10.2, 50.0, 10.2))
+    receipt = compile_cursor_raster_recognition(
+        wide + narrow + (overlap_b,),
+        source_sha256="6" * 64,
+        page_index=0,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="6" * 64,
+        ),
+    )
+    assert receipt["tasks"]["CU14"]["status"] == "CANDIDATE"
+    assert receipt["tasks"]["CU14"]["competing_candidate_count"] >= 2
+    assert receipt["tasks"]["CU07"]["status"] == "CANDIDATE"
+    assert receipt["tasks"]["CU07"]["competing_candidate_count"] >= 1
+    thickness = receipt["max_canonical_handoff"]["thickness_evidence"]
+    coverage = receipt["max_canonical_handoff"]["coverage_evidence"]
+    assert thickness["thickness_step_resolved_by_nearest"] is False
+    assert thickness["wall_authority"] is False
+    assert coverage["silent_merge"] is False
+    assert coverage["wall_authority"] is False
+
+
 def test_cu08_recovers_native_vector_segment_overlay_without_inventing():
     left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
     right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))

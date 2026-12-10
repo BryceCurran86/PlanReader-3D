@@ -1047,6 +1047,34 @@ def _max_canonical_handoff(
         "artefact_thin_run_count": int(
             getattr(tasks.get("CU06"), "observation_count", 0) or 0
         ),
+        "short_returns_pdf_pts": _kind_rows("CU04"),
+        "isolated_piers_pdf_pts": _kind_rows("CU16"),
+        "wall_authority": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+    thickness_evidence = {
+        "wall_vs_annotation_reason": getattr(tasks.get("CU03"), "reason", ""),
+        "double_line_vs_drafting_reason": getattr(tasks.get("CU15"), "reason", ""),
+        "thickness_step_count": int(
+            getattr(tasks.get("CU14"), "competing_candidate_count", 0) or 0
+        ),
+        "thickness_step_resolved_by_nearest": False,
+        "wall_authority": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+    coverage_evidence = {
+        "unresolved_segments_pdf_pts": _kind_rows("CU20"),
+        "room_perimeter_gaps_pdf_pts": _kind_rows("CU28"),
+        "damaged_ink_pdf_pts": _kind_rows("CU25"),
+        "overlapping_tile_face_pairs": int(
+            getattr(tasks.get("CU07"), "competing_candidate_count", 0) or 0
+        ),
+        "styles_retained_count": int(
+            getattr(tasks.get("CU29"), "observation_count", 0) or 0
+        ),
+        "silent_merge": False,
         "wall_authority": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -1063,6 +1091,8 @@ def _max_canonical_handoff(
         "opening_binds": [],
         "opening_kind_evidence": opening_kind_evidence,
         "structural_evidence": structural_evidence,
+        "thickness_evidence": thickness_evidence,
+        "coverage_evidence": coverage_evidence,
         "measurement_authorized": False,
         "commercial_publishable": False,
         "producer": CURSOR_RASTER_PRODUCER,
@@ -1397,6 +1427,18 @@ def attach_cursor_raster_evidence_to_canonical_trace(
             "commercial_publishable": False,
         },
         "structural_evidence": handoff.get("structural_evidence") or {
+            "wall_authority": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        },
+        "thickness_evidence": handoff.get("thickness_evidence") or {
+            "thickness_step_resolved_by_nearest": False,
+            "wall_authority": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        },
+        "coverage_evidence": handoff.get("coverage_evidence") or {
+            "silent_merge": False,
             "wall_authority": False,
             "measurement_authorized": False,
             "commercial_publishable": False,
