@@ -479,6 +479,26 @@ _EXPECTED_FAMILIES_BY_GROUP: dict[str, tuple[str, ...]] = {
 }
 
 
+def _published_quantity_families(
+    family_runs: Sequence[tuple[str, SealedSourceClosedRun]],
+) -> set[str]:
+    """Families that really have sealed rows, by run name and by the family each quantity carries.
+
+    Run names and quantity families differ (the ``ceiling_area`` run seals ``ceiling_lining`` rows, the
+    ``opening_metric_axes`` run seals widths and heights), so comparing run names alone reported sealed rows as
+    unemitted. Emitted never means complete: it says a family has at least one sealed row.
+    """
+    published = {name for name, _run in family_runs}
+    for _name, run in family_runs:
+        published.update(
+            str(getattr(quantity, "family", "")) for quantity in (getattr(run, "quantities", ()) or ())
+        )
+    if {"opening_width", "opening_height"} <= published:
+        published.add("opening_linear")
+    published.discard("")
+    return published
+
+
 def _reject_symlink_ancestors(target: Path, *, trusted_root: Path) -> Path:
     """Resolve ``target`` and require it to stay strictly inside ``trusted_root`` with zero symlinks."""
     if trusted_root.is_symlink() or not trusted_root.is_dir():
@@ -922,7 +942,9 @@ def _publish_source_measurement_artifacts(
 
     emitted_families = sorted({family for family, _run in family_runs})
     expected_families = _EXPECTED_FAMILIES_BY_GROUP.get(clean_family_group, ())
-    unemitted_families = sorted(set(expected_families) - set(emitted_families))
+    unemitted_families = sorted(
+        set(expected_families) - _published_quantity_families(family_runs)
+    )
     all_expected_emitted = (
         len(unemitted_families) == 0 and not floor_finish_family_abstained
         and not summary.get("registered_source_family_failures")
