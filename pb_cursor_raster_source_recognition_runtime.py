@@ -1099,6 +1099,18 @@ def compile_cursor_raster_recognition(
         }
         for geom in artefact_like[:512]
     ]
+    section["overlapping_raster_tile_faces_pdf_pts"] = [
+        {
+            "bbox_a": list(pair[0]),
+            "bbox_b": list(pair[1]),
+            "merged": False,
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+        for pair in overlaps[:256]
+    ]
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
     section["drop_occurrence_after_skip"] = False
@@ -1715,6 +1727,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("parent_box_is_wall", False)
         live.setdefault("same_native_block_label_code_pairs", [])
         live.setdefault("annotation_thin_runs_pdf_pts", [])
+        live.setdefault("overlapping_raster_tile_faces_pdf_pts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -1850,6 +1863,24 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(annotation_runs) >= 512:
             break
     annotation_packet = cursor_annotation_thin_runs_are_not_walls(annotation_runs)
+    overlap_rows: list[Any] = list(
+        live.get("overlapping_raster_tile_faces_pdf_pts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("overlapping_raster_tile_faces_pdf_pts") or ():
+            overlap_rows.append(row)
+            if len(overlap_rows) >= 256:
+                break
+        if len(overlap_rows) >= 256:
+            break
+    overlap_packet = cursor_overlapping_raster_tiles_are_not_merged_walls(
+        overlap_rows,
+    )
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -1902,6 +1933,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "annotation_thin_runs_pdf_pts": list(
             annotation_packet.get("annotation_thin_runs_pdf_pts") or ()
         )[:512],
+        "overlapping_raster_tile_faces_pdf_pts": list(
+            overlap_packet.get("overlapping_raster_tile_faces_pdf_pts") or ()
+        )[:256],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -4595,6 +4629,60 @@ def cursor_annotation_thin_runs_are_not_walls(
     }
 
 
+def cursor_overlapping_raster_tiles_are_not_merged_walls(
+    pairs: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU07 overlapping raster tile faces are retained, never silently merged.
+
+    Not a partition wall. Does not skip exclusive-room unique-bind. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for pair in pairs or ():
+        payload: dict[str, Any] = {}
+        left = right = None
+        if isinstance(pair, Mapping):
+            payload = dict(pair)
+            left = _seg4(pair.get("bbox_a") or pair.get("bbox") or pair)
+            right = _seg4(pair.get("bbox_b"))
+        elif isinstance(pair, Sequence) and not isinstance(pair, (str, bytes, bytearray)):
+            if len(pair) >= 2 and not isinstance(pair[0], (int, float)):
+                left = _seg4(pair[0])
+                right = _seg4(pair[1])
+            else:
+                left = _seg4(pair)
+                right = None
+        if left is None:
+            continue
+        payload["bbox_a"] = list(left)
+        if right is not None:
+            payload["bbox_b"] = list(right)
+        payload["merged"] = False
+        payload["silent_merge"] = False
+        payload["wall_authority"] = False
+        payload["implies_partition_wall"] = False
+        payload["splits_parent_room"] = False
+        payload["section_polygon_invented"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 256:
+            break
+    return {
+        "overlapping_raster_tile_faces_pdf_pts": rows,
+        "merged": False,
+        "silent_merge": False,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "section_polygon_invented": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "overlapping_raster_tiles_are_not_merged_walls",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
@@ -4605,6 +4693,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     label_parent_box_pages: Sequence[Any] | None = None,
     same_native_block_label_code_pairs: Sequence[Any] | None = None,
     annotation_thin_runs_pdf_pts: Sequence[Any] | None = None,
+    overlapping_raster_tile_faces_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -4649,6 +4738,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if annotation_thin_runs_pdf_pts is not None
         else payload.get("annotation_thin_runs_pdf_pts")
     )
+    overlap_src = (
+        overlapping_raster_tile_faces_pdf_pts
+        if overlapping_raster_tile_faces_pdf_pts is not None
+        else payload.get("overlapping_raster_tile_faces_pdf_pts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -4656,6 +4750,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     parent = cursor_label_parent_box_is_not_room_or_wall(pages=parent_src)
     pairs = cursor_same_block_label_code_pairs_are_not_unique_bind(pair_src)
     annotations = cursor_annotation_thin_runs_are_not_walls(annotation_src)
+    overlaps = cursor_overlapping_raster_tiles_are_not_merged_walls(overlap_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -4677,6 +4772,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["annotation_thin_runs_pdf_pts"] = list(
         annotations.get("annotation_thin_runs_pdf_pts") or ()
     )
+    payload["overlapping_raster_tile_faces_pdf_pts"] = list(
+        overlaps.get("overlapping_raster_tile_faces_pdf_pts") or ()
+    )
+    payload["merged"] = False
+    payload["silent_merge"] = False
     payload["unique_pair"] = False
     payload["unique_section_finish"] = False
     payload["parent_box_is_wall"] = False
@@ -4722,6 +4822,7 @@ def cursor_section_not_room_bind_gate(
     label_parent_box_pages: Sequence[Any] | None = None,
     same_native_block_label_code_pairs: Sequence[Any] | None = None,
     annotation_thin_runs_pdf_pts: Sequence[Any] | None = None,
+    overlapping_raster_tile_faces_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -4738,6 +4839,7 @@ def cursor_section_not_room_bind_gate(
     The AABB of named section labels is not a wall and not a room ring.
     Same-block label+code pairs are not unique-mark ownership.
     CU06 thin annotation runs overlapping words are not partition walls.
+    CU07 overlapping raster tile faces are not silently merged into a wall.
     """
     page_marks = tuple(
         row
@@ -4851,6 +4953,9 @@ def cursor_section_not_room_bind_gate(
     annotation_runs = cursor_annotation_thin_runs_are_not_walls(
         annotation_thin_runs_pdf_pts,
     )
+    overlap_tiles = cursor_overlapping_raster_tiles_are_not_merged_walls(
+        overlapping_raster_tile_faces_pdf_pts,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -4945,6 +5050,12 @@ def cursor_section_not_room_bind_gate(
             annotation_runs.get("annotation_thin_runs_pdf_pts") or ()
         ),
         "annotation_thin_run_is_not_a_wall": True,
+        "overlapping_raster_tile_faces_pdf_pts": list(
+            overlap_tiles.get("overlapping_raster_tile_faces_pdf_pts") or ()
+        ),
+        "overlapping_raster_tiles_are_not_merged_walls": True,
+        "merged": False,
+        "silent_merge": False,
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -5021,6 +5132,11 @@ def cursor_corroborated_figured_area_section_handoff(
         "annotation_thin_runs_pdf_pts": list(
             payload.get("annotation_thin_runs_pdf_pts") or ()
         ),
+        "overlapping_raster_tile_faces_pdf_pts": list(
+            payload.get("overlapping_raster_tile_faces_pdf_pts") or ()
+        ),
+        "merged": False,
+        "silent_merge": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": reason,

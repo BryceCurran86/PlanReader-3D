@@ -218,6 +218,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "label_parent_box_pages" in source
     assert "same_native_block_label_code_pairs" in source
     assert "annotation_thin_runs_pdf_pts" in source
+    assert "overlapping_raster_tile_faces_pdf_pts" in source
     assert "cursor_finish_scope_packet_from_source" in source
     assert "_matching_parent_floor_for_section_gate" in source
     assert "allow_unique_bind" in source
@@ -243,6 +244,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "label_parent_box_pages" in registrar_src
     assert "same_native_block_label_code_pairs" in registrar_src
     assert "annotation_thin_runs_pdf_pts" in registrar_src
+    assert "overlapping_raster_tile_faces_pdf_pts" in registrar_src
     assert "same_sheet" in registrar_src
     assert "support_page_id == target_page_id or not room_label" not in registrar_src
     assert registrar_src.find("cursor_section_not_room_bind_gate") < registrar_src.find(

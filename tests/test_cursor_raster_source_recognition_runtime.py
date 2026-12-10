@@ -73,6 +73,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_label_parent_box_is_not_room_or_wall,
     cursor_same_block_label_code_pairs_are_not_unique_bind,
     cursor_annotation_thin_runs_are_not_walls,
+    cursor_overlapping_raster_tiles_are_not_merged_walls,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
@@ -3912,6 +3913,69 @@ def test_annotation_thin_runs_are_not_partition_walls():
     assert copied["implies_partition_wall"] is False
     assert copied["measurement_authorized"] is False
     assert copied["annotation_thin_runs_pdf_pts"][0]["wall_authority"] is False
+
+
+def test_overlapping_raster_tiles_are_not_merged_walls():
+    pairs = (
+        ((10.0, 10.0, 40.0, 11.0), (12.0, 10.2, 50.0, 11.2)),
+    )
+    sanitised = cursor_overlapping_raster_tiles_are_not_merged_walls(pairs)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["merged"] is False
+    assert sanitised["silent_merge"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["implies_partition_wall"] is False
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "overlapping_raster_tile_faces_pdf_pts": list(pairs),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["overlapping_raster_tile_faces_pdf_pts"]) == 1
+    assert pkt["overlapping_raster_tile_faces_pdf_pts"][0]["merged"] is False
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        overlapping_raster_tile_faces_pdf_pts=pkt.get(
+            "overlapping_raster_tile_faces_pdf_pts"
+        ),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["merged"] is False
+    assert exclusive["overlapping_raster_tiles_are_not_merged_walls"] is True
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        overlapping_raster_tile_faces_pdf_pts=pkt.get(
+            "overlapping_raster_tile_faces_pdf_pts"
+        ),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    assert section_skip["merged"] is False
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        overlapping_raster_tile_faces_pdf_pts=pkt.get(
+            "overlapping_raster_tile_faces_pdf_pts"
+        ),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["merged"] is False
+    assert copied["silent_merge"] is False
+    assert copied["wall_authority"] is False
+    assert copied["measurement_authorized"] is False
 
 
 def test_target_box_is_never_a_physical_room_polygon():

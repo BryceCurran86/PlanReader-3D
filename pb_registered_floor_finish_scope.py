@@ -481,6 +481,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 annotation_thin_runs_pdf_pts=row.get(
                     "annotation_thin_runs_pdf_pts"
                 ),
+                overlapping_raster_tile_faces_pdf_pts=row.get(
+                    "overlapping_raster_tile_faces_pdf_pts"
+                ),
             )
         )
         note("open_plan_section_consumed")
