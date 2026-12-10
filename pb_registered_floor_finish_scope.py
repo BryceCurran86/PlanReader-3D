@@ -725,6 +725,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_invalid_centerline_receipts=row.get(
                     "raster_invalid_centerline_receipts"
                 ),
+                raster_identity_mismatch_receipts=row.get(
+                    "raster_identity_mismatch_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
