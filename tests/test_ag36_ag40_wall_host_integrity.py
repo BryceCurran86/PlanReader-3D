@@ -79,3 +79,20 @@ def test_ag36_to_ag40_wall_excursion_pier_and_door_host_integrity():
 def test_ag36_ag40_module_has_zero_job_specific_rules():
     p = Path("pb_universal_wall_host_integrity.py")
     assert shared_audit.audit_shared_source(p.read_text(encoding="utf-8"), filename=str(p)) == ()
+
+def test_proximity_and_unregistered_paths_do_not_prove_wall_identity():
+    from dataclasses import replace
+    from pb_universal_wall_host_integrity import (
+        detect_missing_internal_walls, reject_invented_walls, authenticate_door_wall_hosts,
+    )
+    wall = StructuralWallCandidate("w", "cw", "internal", (0., 0.), (4., 0.), .1, (7,), True)
+    foreign = replace(wall, canonical_wall_id="other", native_path_ids=(8,))
+    assert detect_missing_internal_walls((wall,), (foreign,)) == ("cw",)
+    assert detect_missing_internal_walls((wall,), (replace(wall, native_path_ids=(8,)),)) == ("cw",)
+    assert detect_missing_internal_walls((wall,), (wall,)) == ()
+    assert reject_invented_walls((wall,))[0] == ()
+    assert reject_invented_walls((replace(wall, native_path_ids=()),), canonical_wall_ids=("cw",))[0] == ()
+    assert reject_invented_walls((wall,), canonical_wall_ids=("cw",))[0] == (wall,)
+    door = DoorHostCandidate("d", "w", float("nan"), .8)
+    assert authenticate_door_wall_hosts((door,), (wall,)) == ((), ("d",))
+    assert authenticate_door_wall_hosts((replace(door, offset_along_wall_m=1.),), (wall, wall)) == ((), ("d",))

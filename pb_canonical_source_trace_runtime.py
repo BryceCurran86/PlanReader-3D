@@ -157,6 +157,18 @@ def validate_canonical_source_trace_model(
                 f"canonical_trace_{kind}_invalid"
             )
         _require_candidate_only(rows, kind)
+        physical_flag = {
+            "walls": "physical_wall_authenticated",
+            "openings": "physical_opening_authenticated",
+            "rooms": "physical_room_authenticated",
+        }[kind]
+        for row in rows:
+            if row.get("source_sha256") != source_sha256 or row.get("page_index") != page_index:
+                raise CanonicalSourceTraceRouteError(f"canonical_trace_{kind}_lineage_mismatch")
+            if row.get(physical_flag) is not False or (
+                kind == "rooms" and row.get("metric_area_issued") is not False
+            ):
+                raise CanonicalSourceTraceRouteError(f"canonical_trace_{kind}_authority_leak")
         rows_by_kind[kind] = rows
 
     for wall in rows_by_kind["walls"]:
@@ -187,6 +199,15 @@ def validate_canonical_source_trace_model(
                 "canonical_trace_wall_identity_mismatch"
             )
 
+    closure_ids = {row["trace_opening_id"] for row in rows_by_kind["openings"]}
+    for room in rows_by_kind["rooms"]:
+        references = room.get("bounding_closure_ids")
+        if not isinstance(references, list) or any(
+            not isinstance(ref, str) or ref not in closure_ids for ref in references
+        ):
+            raise CanonicalSourceTraceRouteError("canonical_trace_room_closure_lineage_mismatch")
+    if exterior.get("source_sha256") != source_sha256 or exterior.get("page_index") != page_index:
+        raise CanonicalSourceTraceRouteError("canonical_trace_exterior_lineage_mismatch")
     exterior_identity = {
         "source_sha256": exterior.get("source_sha256"),
         "page_index": exterior.get("page_index"),
