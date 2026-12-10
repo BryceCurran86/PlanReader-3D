@@ -1852,10 +1852,13 @@ def cursor_open_plan_section_label_receipts(
     words: Sequence[Any] | None,
     *,
     section_label_tokens: Sequence[str] | None = None,
+    negatives: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Native tokens that can name a finish/functional section.
 
     Caller supplies labels from independently authenticated room-area records.
+    Title-strip rows that share a native block with another room name and a
+    millimetre figure are omitted so they cannot explode the parent AABB.
     Does not invent partition walls, split a parent room, or pick a unique
     section owner. Not measurement authority.
     """
@@ -1898,6 +1901,21 @@ def cursor_open_plan_section_label_receipts(
                 max(box[3] for box in boxes),
             )
             mid = _midpoint_xy(bbox)
+            if bbox_hits_cursor_schedule_or_legend_code_negative(
+                bbox, negatives, page_index=page_index,
+            ):
+                continue
+            other_names = False
+            has_mm = False
+            this_parts = set(parts)
+            for row in members:
+                token = row["text"].upper()
+                if _MM_DIM_TOKEN.fullmatch(token.replace(" ", "")):
+                    has_mm = True
+                elif token not in this_parts and any(ch.isalpha() for ch in token):
+                    other_names = True
+            if has_mm and other_names:
+                continue
             out.append(
                 {
                     "text": " ".join(parts),
@@ -2256,6 +2274,80 @@ def cursor_parent_box_from_open_plan_section_labels(
     }
 
 
+def cursor_open_plan_section_boundary_receipt(
+    *,
+    section_labels: Sequence[Mapping[str, Any]] | None = None,
+    finish_marks: Sequence[Mapping[str, Any]] | None = None,
+    hatch_regions: Sequence[Any] | None = None,
+    parent_room_box: Sequence[float] | None = None,
+) -> dict[str, Any]:
+    """Classify whether a section finish boundary is exclusive or ambiguous.
+
+    Exclusive means one hatch contains exactly one section label and exactly
+    one finish code, with no other labelled hatch. Cursor still does not
+    authorize an independent section quantity or unique bind.
+    """
+    labels = [row for row in (section_labels or ()) if isinstance(row, Mapping)]
+    parent = cursor_parent_box_from_open_plan_section_labels(labels)
+    box = parent_room_box
+    if box is None and parent["pages"]:
+        box = parent["pages"][0]["parent_room_box"]
+    marks = cursor_finish_marks_inside_box(finish_marks, box)
+    hatches = cursor_hatch_regions_inside_parent_box(hatch_regions, box)
+    codes = tuple(
+        dict.fromkeys(
+            str(row.get("code") or "").strip().upper()
+            for row in marks
+            if str(row.get("code") or "").strip()
+        )
+    )
+    exclusive_rows: list[dict[str, Any]] = []
+    for hatch in hatches:
+        hatch_box = hatch.get("bbox")
+        hatch_seg = _seg4(hatch_box)
+        labels_in: list[Mapping[str, Any]] = []
+        for row in labels:
+            mid = _midpoint_xy(row.get("bbox") or row.get("label_bbox"))
+            if hatch_seg is None or mid is None:
+                continue
+            if hatch_seg[0] <= mid[0] <= hatch_seg[2] and hatch_seg[1] <= mid[1] <= hatch_seg[3]:
+                labels_in.append(row)
+        marks_in = cursor_finish_marks_inside_box(marks, hatch_box)
+        hatch_codes = tuple(
+            dict.fromkeys(
+                str(row.get("code") or "").strip().upper()
+                for row in marks_in
+                if str(row.get("code") or "").strip()
+            )
+        )
+        if len(labels_in) == 1 and len(hatch_codes) == 1:
+            exclusive_rows.append(
+                {
+                    "label": labels_in[0].get("text"),
+                    "code": hatch_codes[0],
+                    "hatch_bbox": list(hatch_box),
+                }
+            )
+    exclusive = len(exclusive_rows) == 1 and len(hatches) >= 1
+    return {
+        "parent_room_box": None if box is None else list(box),
+        "section_label_count": len(labels),
+        "distinct_finish_codes_in_parent": list(codes),
+        "hatch_count_in_parent": len(hatches),
+        "exclusive_hatch_for_one_section": exclusive,
+        "exclusive_hatch_rows": exclusive_rows if exclusive else [],
+        "section_boundary_ambiguous": not exclusive,
+        "independent_section_quantity_allowed": False,
+        "unique_floor_mark_bind_allowed": False,
+        "section_polygon_invented": False,
+        "splits_parent_room": False,
+        "implies_partition_wall": False,
+        "pick_winner": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
 def cursor_competing_same_code_plan_marks(
     marks: Sequence[Mapping[str, Any]] | None,
     *,
@@ -2586,7 +2678,9 @@ def cursor_open_plan_section_finish_handoff(
     invent a section polygon, pick a unique finish, or mutate walls.
     """
     labels = cursor_open_plan_section_label_receipts(
-        words, section_label_tokens=section_label_tokens,
+        words,
+        section_label_tokens=section_label_tokens,
+        negatives=finish_mark_typed_negatives,
     )
     parent = cursor_parent_box_from_open_plan_section_labels(labels)
     box = parent_room_box
@@ -2635,6 +2729,12 @@ def cursor_open_plan_section_finish_handoff(
         "skip_unique_cross_view_bind": any(
             row.get("skip_wall_bounded_unique_mark_registrar") is True
             for row in decisions
+        ),
+        "section_boundary": cursor_open_plan_section_boundary_receipt(
+            section_labels=labels,
+            finish_marks=marks,
+            hatch_regions=hatch_regions,
+            parent_room_box=box,
         ),
         "parent_box_is_wall": False,
         "implies_partition_wall": False,

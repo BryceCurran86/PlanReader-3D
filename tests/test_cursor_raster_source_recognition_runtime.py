@@ -49,6 +49,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_unique_floor_mark_bind_for_claimed_xy,
     cursor_skip_unique_floor_mark_registrar_for_support_box,
     cursor_open_plan_section_cross_view_bind,
+    cursor_open_plan_section_boundary_receipt,
     cursor_same_native_block_dimension_tokens,
     stamp_cursor_extractor_finish_scope_live,
     cursor_raster_handoff_live_status,
@@ -2083,6 +2084,51 @@ def test_cross_view_section_skips_unique_bind_even_with_one_candidate():
         candidate_count=2,
     )
     assert many["skip_unique_cross_view_bind"] is True
+
+
+def test_title_strip_section_label_with_mm_and_other_name_is_omitted():
+    words = (
+        {"text": "FOOD", "block_no": 1, "page_index": 2, "bbox": (40.0, 60.0, 50.0, 80.0)},
+        {"text": "PREP", "block_no": 1, "page_index": 2, "bbox": (40.0, 40.0, 50.0, 58.0)},
+        {"text": "DRY", "block_no": 2, "page_index": 2, "bbox": (10.0, 10.0, 30.0, 18.0)},
+        {"text": "STORE", "block_no": 2, "page_index": 2, "bbox": (32.0, 10.0, 50.0, 18.0)},
+        {"text": "COLD", "block_no": 2, "page_index": 2, "bbox": (60.0, 10.0, 80.0, 18.0)},
+        {"text": "ROOM", "block_no": 2, "page_index": 2, "bbox": (82.0, 10.0, 100.0, 18.0)},
+        {"text": "3950", "block_no": 2, "page_index": 2, "bbox": (10.0, 20.0, 30.0, 28.0)},
+    )
+    labels = cursor_open_plan_section_label_receipts(
+        words, section_label_tokens=("FOOD PREP", "DRY STORE"),
+    )
+    texts = [row["text"] for row in labels]
+    assert texts == ["FOOD PREP"]
+    parent = cursor_parent_box_from_open_plan_section_labels(labels)
+    assert parent["pages"][0]["parent_room_box"] == [40.0, 40.0, 50.0, 80.0]
+
+
+def test_section_boundary_stays_ambiguous_without_exclusive_hatch():
+    labels = (
+        {"text": "ZONEA", "bbox": (10.0, 10.0, 20.0, 20.0)},
+        {"text": "ZONEB", "bbox": (80.0, 10.0, 90.0, 20.0)},
+    )
+    marks = (
+        {"code": "FT9", "x": 15.0, "y": 15.0},
+        {"code": "FT8", "x": 85.0, "y": 15.0},
+    )
+    ambiguous = cursor_open_plan_section_boundary_receipt(
+        section_labels=labels, finish_marks=marks,
+    )
+    assert ambiguous["section_boundary_ambiguous"] is True
+    assert ambiguous["exclusive_hatch_for_one_section"] is False
+    assert ambiguous["independent_section_quantity_allowed"] is False
+    assert ambiguous["unique_floor_mark_bind_allowed"] is False
+    exclusive = cursor_open_plan_section_boundary_receipt(
+        section_labels=labels,
+        finish_marks=marks,
+        hatch_regions=((5.0, 5.0, 25.0, 25.0),),
+    )
+    assert exclusive["exclusive_hatch_for_one_section"] is True
+    assert exclusive["section_boundary_ambiguous"] is False
+    assert exclusive["independent_section_quantity_allowed"] is False
 
 
 def test_plan_sheet_finish_code_counts_flag_competing_same_code():
