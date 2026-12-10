@@ -689,6 +689,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_signed_output_receipts=row.get(
                     "raster_signed_output_receipts"
                 ),
+                raster_truth_separation_receipts=row.get(
+                    "raster_truth_separation_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
