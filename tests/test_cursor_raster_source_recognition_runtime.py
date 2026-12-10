@@ -1,6 +1,12 @@
 """CU01–CU30 raster recognition: fail-closed, no invented geometry, no FIRM."""
 from __future__ import annotations
 
+import hashlib
+
+import cv2
+import fitz
+import numpy as np
+
 from pb_cursor_raster_source_recognition_runtime import (
     TASK_IDS,
     attach_cursor_raster_evidence_to_canonical_trace,
@@ -564,3 +570,65 @@ def test_translation_invariance_and_recovered_detector_lineage():
     assert r1["raster_primitive_schema_version"] == RASTER_OPENING_PRIMITIVE_SCHEMA_VERSION
     assert r1["raster_primitive_detector_version"] == RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION
     assert r1["official_frozen120_score_change"] == 0
+
+
+def test_cu15_paired_faces_are_double_line_not_single_drafting():
+    receipt = compile_cursor_raster_recognition(
+        _box_faces(),
+        source_sha256="9" * 64,
+        page_index=0,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="9" * 64,
+        ),
+    )
+    assert receipt["tasks"]["CU15"]["status"] == "CANDIDATE"
+    assert "double_line" in receipt["tasks"]["CU15"]["reason"]
+    assert receipt["max_canonical_handoff"]["thickness_evidence"]["wall_authority"] is False
+
+
+def test_live_png_stage_recovers_existing_primitive_sheet():
+    gray = np.full((220, 440), 255, np.uint8)
+    cv2.rectangle(gray, (20, 80), (160, 90), 0, -1)
+    cv2.rectangle(gray, (240, 80), (400, 90), 0, -1)
+    cv2.line(gray, (160, 83), (240, 83), 0, 1)
+    ok, encoded = cv2.imencode(".png", gray)
+    assert ok
+    png = bytes(encoded)
+    sha = hashlib.sha256(png).hexdigest()
+    scale = 200.0 / 72.0
+    receipt = run_cursor_raster_recognition_stage(
+        png_bytes=png,
+        dpi=200,
+        source_sha256=sha,
+        page_index=0,
+        source_image_sha256=sha,
+        matrix_abcd=(scale, 0.0, 0.0, scale),
+    )
+    assert receipt["tasks"]["CU09"]["status"] == "CANDIDATE"
+    assert receipt["measurement_authorized"] is False
+    assert receipt["commercial_publishable"] is False
+    assert receipt["official_frozen120_score_change"] == 0
+    assert receipt["primitive_counts"]["wall_band_face"] >= 1
+    assert receipt["raster_primitive_detector_version"] == (
+        RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION
+    )
+
+
+def test_extractor_large_raster_gate_recovers_existing_page_image_rule():
+    from pb_planreader_pdf_extractor import GenericPlanReaderExtractor
+
+    small = fitz.open()
+    small_page = small.new_page()
+    small_ok, small_png = cv2.imencode(".png", np.zeros((20, 20), np.uint8))
+    assert small_ok
+    small_page.insert_image(small_page.rect, stream=bytes(small_png))
+    assert GenericPlanReaderExtractor._page_has_large_raster(small_page) is False
+    small.close()
+
+    large = fitz.open()
+    large_page = large.new_page()
+    large_ok, large_png = cv2.imencode(".png", np.zeros((400, 400), np.uint8))
+    assert large_ok
+    large_page.insert_image(large_page.rect, stream=bytes(large_png))
+    assert GenericPlanReaderExtractor._page_has_large_raster(large_page) is True
+    large.close()
