@@ -528,6 +528,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_slider_tracks_pdf_pts=row.get(
                     "raster_slider_tracks_pdf_pts"
                 ),
+                raster_damaged_ink_pdf_pts=row.get(
+                    "raster_damaged_ink_pdf_pts"
+                ),
             )
         )
         note("open_plan_section_consumed")
