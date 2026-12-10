@@ -1161,6 +1161,10 @@ def register_cross_sheet_floor_finish_correspondences(
                     "raster_ranking_corroborated_receipts"
                 )
                 or (),
+                raster_default_two_point_eight_receipts=pkt.get(
+                    "raster_default_two_point_eight_receipts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:
