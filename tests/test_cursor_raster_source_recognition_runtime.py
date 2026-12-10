@@ -30,6 +30,8 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_page_role_receipt,
     cursor_page_roles_from_fitz_document,
     cursor_page_roles_from_native_words,
+    cursor_plan_sheet_material_code_occurrences,
+    cursor_same_native_block_room_label_and_code_pairs,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
     max_inside_face_from_canonical_trace,
@@ -1717,6 +1719,38 @@ def test_untrusted_typography_tokens_do_not_block_recovered_schedule_row():
     assert cursor_recovered_schedule_block_untrusted_is_typography_only(
         ({"text": "FT3", "trusted": True},)
     ) is False
+
+
+def test_plan_sheet_occurrences_keep_cad_split_codes_and_do_not_invent_pairs():
+    legend = {
+        "kind": "packed_legend_row",
+        "page_index": 11,
+        "bbox_pdf_pts": (1370.0, 2190.0, 1400.0, 2220.0),
+        "code": "FT3",
+    }
+    words = (
+        {"text": "FOOD", "block_no": 106, "page_index": 11, "bbox": (443.0, 668.0, 461.0, 698.0)},
+        {"text": "PREP", "block_no": 106, "page_index": 11, "bbox": (443.0, 632.0, 461.0, 662.0)},
+        {"text": "FT3", "block_no": 112, "page_index": 11, "bbox": (309.0, 615.0, 322.0, 630.0)},
+        {"text": "FT3", "block_no": 114, "page_index": 11, "bbox": (730.0, 500.0, 743.0, 515.0)},
+        {"text": "FT3", "block_no": 262, "page_index": 11, "bbox": (1376.0, 2197.0, 1390.0, 2213.0)},
+        {"text": "FT3", "block_no": 50, "page_index": 11, "bbox": (10.0, 10.0, 20.0, 20.0)},
+    )
+    same_block_words = words + (
+        {"text": "FT3", "block_no": 106, "page_index": 11, "bbox": (443.0, 600.0, 456.0, 616.0)},
+    )
+    kept = cursor_plan_sheet_material_code_occurrences(words, (legend,))
+    assert [row["block_no"] for row in kept] == [112, 114, 50]
+    assert all(row["unique_plan_occurrence"] is False for row in kept)
+    assert cursor_same_native_block_room_label_and_code_pairs(
+        words, (legend,), room_label_tokens=("FOOD", "PREP"),
+    ) == ()
+    pairs = cursor_same_native_block_room_label_and_code_pairs(
+        same_block_words, (legend,), room_label_tokens=("FOOD", "PREP"),
+    )
+    assert {row["label"] for row in pairs} == {"FOOD", "PREP"}
+    assert {row["code"] for row in pairs} == {"FT3"}
+    assert all(row["block_no"] == 106 and row["unique_pair"] is False for row in pairs)
 
 
 def test_extractor_class_source_does_not_embed_wall_topology_isolation_token():

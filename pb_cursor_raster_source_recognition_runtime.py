@@ -1541,11 +1541,130 @@ def cursor_exclude_schedule_or_legend_code_occurrences(
             if page is None:
                 page = _canonical_page_tag(getattr(occ, "page_id", None))
         if bbox_hits_cursor_schedule_or_legend_code_negative(
-            bbox, negatives, page_index=_as_page_index(page),
-        ):
-            continue
+                bbox, negatives, page_index=_as_page_index(page),
+            ):
+                continue
         kept.append(occ)
     return tuple(kept)
+
+
+def _cursor_word_fields(word: Any) -> dict[str, Any] | None:
+    if isinstance(word, Mapping):
+        text = str(word.get("text") or word.get("code") or "")
+        bbox = word.get("bbox_pdf_pts") or word.get("bbox")
+        page = word.get("page_index")
+        if page is None:
+            page = _canonical_page_tag(word.get("page_id"))
+        block = word.get("block_no")
+        line = word.get("line_no")
+    else:
+        text = str(getattr(word, "text", "") or "")
+        bbox = getattr(word, "bbox_pdf_pts", None) or getattr(word, "bbox", None)
+        page = getattr(word, "page_index", None)
+        if page is None:
+            page = _canonical_page_tag(getattr(word, "page_id", None))
+        block = getattr(word, "block_no", None)
+        line = getattr(word, "line_no", None)
+    token = text.strip()
+    if not token:
+        return None
+    return {
+        "text": token,
+        "bbox": bbox,
+        "page_index": _as_page_index(page),
+        "block_no": block,
+        "line_no": line,
+    }
+
+
+def cursor_plan_sheet_material_code_occurrences(
+    words: Sequence[Any] | None,
+    negatives: Sequence[Mapping[str, Any]] | None,
+) -> tuple[dict[str, Any], ...]:
+    """Native material codes whose glyph is not a schedule or legend mark.
+
+    Retains every remaining mark. Never picks a winner. Not measurement
+    authority.
+    """
+    out: list[dict[str, Any]] = []
+    for word in words or ():
+        fields = _cursor_word_fields(word)
+        if fields is None:
+            continue
+        code = _source_material_or_opening_code(fields["text"])
+        if code is None:
+            continue
+        if bbox_hits_cursor_schedule_or_legend_code_negative(
+            fields["bbox"], negatives, page_index=fields["page_index"],
+        ):
+            continue
+        out.append(
+            {
+                "code": code,
+                "text": fields["text"],
+                "bbox": fields["bbox"],
+                "page_index": fields["page_index"],
+                "block_no": fields["block_no"],
+                "line_no": fields["line_no"],
+                "unique_plan_occurrence": False,
+            }
+        )
+    return tuple(out)
+
+
+def cursor_same_native_block_room_label_and_code_pairs(
+    words: Sequence[Any] | None,
+    negatives: Sequence[Mapping[str, Any]] | None,
+    *,
+    room_label_tokens: Sequence[str] | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Pairs that share page and native block_no.
+
+    Empty when CAD splits the room name and finish code. Does not invent a
+    pair by nearest, first, or smallest. Not measurement authority.
+    """
+    labels = {
+        str(token or "").strip().upper()
+        for token in (room_label_tokens or ())
+        if str(token or "").strip()
+    }
+    if not labels:
+        return ()
+    codes = cursor_plan_sheet_material_code_occurrences(words, negatives)
+    if not codes:
+        return ()
+    label_rows: list[dict[str, Any]] = []
+    for word in words or ():
+        fields = _cursor_word_fields(word)
+        if fields is None:
+            continue
+        if fields["text"].upper() not in labels:
+            continue
+        label_rows.append(fields)
+    out: list[dict[str, Any]] = []
+    for label in label_rows:
+        for code in codes:
+            if (
+                label["page_index"] is None
+                or code["page_index"] is None
+                or label["page_index"] != code["page_index"]
+                or label["block_no"] is None
+                or code["block_no"] is None
+                or label["block_no"] != code["block_no"]
+            ):
+                continue
+            out.append(
+                {
+                    "label": label["text"],
+                    "code": code["code"],
+                    "page_index": label["page_index"],
+                    "block_no": label["block_no"],
+                    "label_bbox": label["bbox"],
+                    "code_bbox": code["bbox"],
+                    "unique_pair": False,
+                }
+            )
+    return tuple(out)
 
 
 # Existing sheet-type labels from weighted_page_type. Not a second resolver.
