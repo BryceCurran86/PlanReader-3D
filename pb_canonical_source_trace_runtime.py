@@ -232,6 +232,19 @@ def validate_canonical_source_trace_model(
     )
     if model.get("trace_model_id") != expected_id:
         raise CanonicalSourceTraceRouteError("canonical_trace_model_identity_mismatch")
+    # Stable physical-candidate IDs do not bind every serialized field. In
+    # particular, closure host paths and room hole rings are not inputs to the
+    # existing IDs. Reject corrupted cached or transferred payloads without
+    # changing those IDs or mistaking a checksum for source authority.
+    receipts = model.get("content_receipts")
+    expected_receipts = canonical_preview.canonical_trace_content_receipts(model)
+    if not isinstance(receipts, Mapping) or set(receipts) != set(expected_receipts):
+        raise CanonicalSourceTraceRouteError("canonical_trace_content_receipts_missing")
+    for kind, expected in expected_receipts.items():
+        if receipts.get(kind) != expected:
+            raise CanonicalSourceTraceRouteError(
+                f"canonical_trace_{kind}_content_mismatch"
+            )
     return model
 
 

@@ -74,7 +74,29 @@ from pb_source_owned_doorway_chord_preview_shadow import (
 # The summary key of the opt-in shadow block of source-owned doorway chords (read-only evidence, never applied to the rings).
 _CHORD_SHADOW_KEY = "source_owned_doorway_chord_shadow"
 _CHORD_CLOSURES_KEY = "source_owned_doorway_chord_closures"
-CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION = "1.0.0"
+CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION = "1.1.0"
+
+
+def canonical_trace_content_receipts(model: Mapping[str, object]) -> dict[str, str]:
+    """Bind serialized candidate geometry and lineage to the exact page/model.
+
+    These are content-integrity receipts, not signatures, source authentication,
+    or permission to issue any physical or metric object.
+    """
+    context = {
+        "schema_version": model["schema_version"],
+        "source_sha256": model["source_sha256"],
+        "page_index": model["page_index"],
+        "trace_model_id": model["trace_model_id"],
+    }
+    return {
+        kind: stable_contract_id(
+            "canonical_trace_content",
+            {**context, "kind": kind, "content": model[kind]},
+            digest_chars=64,
+        )
+        for kind in ("exterior", "walls", "openings", "rooms")
+    }
 
 
 def _polygon_points(polygon) -> list[list[float]]:
@@ -244,7 +266,7 @@ def _canonical_source_trace_model(
         "opening_ids": [row["trace_opening_id"] for row in openings],
         "room_ids": [row["trace_room_id"] for row in rooms],
     }
-    return {
+    model = {
         "schema_version": CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION,
         "trace_model_id": stable_contract_id(
             "canonical_source_trace", model_payload, digest_chars=32,
@@ -274,6 +296,8 @@ def _canonical_source_trace_model(
         "commercial_publishable": False,
         "diagnostic_only": True,
     }
+    model["content_receipts"] = canonical_trace_content_receipts(model)
+    return model
 
 
 def _full_page_source_tiles(width: float, height: float, drawing_count: int):
