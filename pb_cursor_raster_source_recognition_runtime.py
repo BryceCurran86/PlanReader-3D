@@ -1993,6 +1993,19 @@ def compile_cursor_raster_recognition(
             "takeoff_eligible": False,
         }
     ]
+    section["raster_benchmark_mapping_receipts"] = [
+        {
+            "kind": "raster_benchmark_mapping",
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2960,6 +2973,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_unnamed_default_height_receipts", [])
         live.setdefault("raster_scorer_tolerance_receipts", [])
         live.setdefault("raster_development_score_receipts", [])
+        live.setdefault("raster_benchmark_mapping_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -4437,6 +4451,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(dev_score_rows) >= 8:
             break
     dev_score_packet = cursor_development_score_is_not_authority(dev_score_rows)
+    bench_map_rows: list[Any] = list(
+        live.get("raster_benchmark_mapping_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_benchmark_mapping_receipts") or ():
+            bench_map_rows.append(row)
+            if len(bench_map_rows) >= 8:
+                break
+        if len(bench_map_rows) >= 8:
+            break
+    bench_map_packet = cursor_benchmark_mapping_is_not_prediction(bench_map_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -4742,6 +4772,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_development_score_receipts": list(
             dev_score_packet.get("raster_development_score_receipts") or ()
+        )[:8],
+        "raster_benchmark_mapping_receipts": list(
+            bench_map_packet.get("raster_benchmark_mapping_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -8983,6 +9016,56 @@ def cursor_development_score_is_not_authority(
     }
 
 
+def cursor_benchmark_mapping_is_not_prediction(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """A benchmark mapping is not a prediction input.
+
+    Recovered benchmark mappings stay unpublished. That is not unique-bind
+    skip and never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_benchmark_mapping"
+        rec["wall_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_benchmark_mapping_receipts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "reason": "benchmark_mapping_is_not_prediction",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -11296,6 +11379,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_unnamed_default_height_receipts: Sequence[Any] | None = None,
     raster_scorer_tolerance_receipts: Sequence[Any] | None = None,
     raster_development_score_receipts: Sequence[Any] | None = None,
+    raster_benchmark_mapping_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -11760,6 +11844,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_development_score_receipts is not None
         else payload.get("raster_development_score_receipts")
     )
+    bench_map_src = (
+        raster_benchmark_mapping_receipts
+        if raster_benchmark_mapping_receipts is not None
+        else payload.get("raster_benchmark_mapping_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -11881,6 +11970,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     unnamed_ht = cursor_unnamed_default_height_is_not_firm(unnamed_ht_src)
     scorer_tol = cursor_scorer_tolerance_is_not_authority(scorer_tol_src)
     dev_score = cursor_development_score_is_not_authority(dev_score_src)
+    bench_map = cursor_benchmark_mapping_is_not_prediction(bench_map_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -12155,6 +12245,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_development_score_receipts"] = list(
         dev_score.get("raster_development_score_receipts") or ()
     )
+    payload["raster_benchmark_mapping_receipts"] = list(
+        bench_map.get("raster_benchmark_mapping_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -12312,6 +12405,7 @@ def cursor_section_not_room_bind_gate(
     raster_unnamed_default_height_receipts: Sequence[Any] | None = None,
     raster_scorer_tolerance_receipts: Sequence[Any] | None = None,
     raster_development_score_receipts: Sequence[Any] | None = None,
+    raster_benchmark_mapping_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -12413,6 +12507,7 @@ def cursor_section_not_room_bind_gate(
     An unnamed default wall height is not source FIRM.
     A scorer tolerance is not measurement authority.
     A development score is not measurement authority.
+    A benchmark mapping is not a prediction input.
     """
     page_marks = tuple(
         row
@@ -12763,6 +12858,9 @@ def cursor_section_not_room_bind_gate(
     )
     dev_score = cursor_development_score_is_not_authority(
         raster_development_score_receipts,
+    )
+    bench_map = cursor_benchmark_mapping_is_not_prediction(
+        raster_benchmark_mapping_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -13209,6 +13307,10 @@ def cursor_section_not_room_bind_gate(
             dev_score.get("raster_development_score_receipts") or ()
         ),
         "development_score_is_not_authority": True,
+        "raster_benchmark_mapping_receipts": list(
+            bench_map.get("raster_benchmark_mapping_receipts") or ()
+        ),
+        "benchmark_mapping_is_not_prediction": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -13546,6 +13648,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_development_score_receipts": list(
             payload.get("raster_development_score_receipts") or ()
+        ),
+        "raster_benchmark_mapping_receipts": list(
+            payload.get("raster_benchmark_mapping_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
