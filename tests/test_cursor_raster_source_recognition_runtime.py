@@ -2921,6 +2921,23 @@ def test_figured_box_with_one_parent_section_is_extent_candidate_not_room():
         parent_page_id="11",
     )
     assert office["exactly_one_open_plan_section_in_figured_box"] is False
+    gate = cursor_section_not_room_bind_gate(
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=(),
+        candidate_count=1,
+        marks=(
+            {"code": "FT3", "x": 450.0, "y": 650.0, "page_index": 10},
+            {"code": "FT3", "x": 320.0, "y": 1020.0, "page_index": 10},
+        ),
+        box=(405.0, 578.0, 600.0, 811.0),
+        wall_bounded_polygon_pdf_pts=parent,
+        label_rows=rows,
+        parent_page_id="11",
+    )
+    assert gate["skip_unique_bind"] is True
+    assert gate["proposed_is_the_section_in_box"] is True
+    assert gate["unique_floor_mark_bind_allowed"] is False
+    assert gate["use_figured_box_as_room_polygon"] is False
 
 
 def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():

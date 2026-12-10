@@ -3862,6 +3862,14 @@ def cursor_section_not_room_bind_gate(
         parent_page_index=parent_page_index,
         parent_polygon_pdf_pts=wall_bounded_polygon_pdf_pts,
     )
+    extent = cursor_open_plan_section_identities_inside_box(
+        proposed_room_label=proposed_room_label,
+        label_rows=label_rows,
+        box=box,
+        parent_polygon_pdf_pts=wall_bounded_polygon_pdf_pts,
+        parent_page_id=parent_page_id,
+        parent_page_index=parent_page_index,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -3896,6 +3904,14 @@ def cursor_section_not_room_bind_gate(
             competing_named.get("competing_sheet_codes_in_box") or ()
         ),
         "competing_codes": list(registrar.get("competing_codes") or ()),
+        "exactly_one_open_plan_section_in_figured_box": bool(
+            extent.get("exactly_one_open_plan_section_in_figured_box")
+        ),
+        "proposed_is_the_section_in_box": bool(
+            extent.get("proposed_is_the_section_in_box")
+        ),
+        "parent_section_count": int(extent.get("parent_section_count") or 0),
+        "use_figured_box_as_room_polygon": False,
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
