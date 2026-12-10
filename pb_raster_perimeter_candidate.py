@@ -303,7 +303,23 @@ def _audit_boundary_pixels(ring, selected, barrier, outside, rgb, *, max_band):
             "opening_identity_authenticated":False,"commercial_publishable":False}
 
 
-def trace_source_raster_inside_face_candidate(page, *, source_raster_xrefs, boundary_evidence=None):
+def _single_raster_viewport(value, page_rect):
+    """Normalize a single native page-space scope without clipping source ink."""
+    import math
+    if not isinstance(value, (tuple, list)):
+        return None
+    if len(value) == 1 and isinstance(value[0], (tuple, list)):
+        value = value[0]
+    if len(value) != 4 or any(type(v) not in (int, float) or not math.isfinite(v) for v in value):
+        return None
+    x0, y0, x1, y1 = map(float, value)
+    if not (page_rect.x0 <= x0 < x1 <= page_rect.x1
+            and page_rect.y0 <= y0 < y1 <= page_rect.y1):
+        return None
+    return x0, y0, x1, y1
+
+
+def trace_source_raster_inside_face_candidate(page, *, source_raster_xrefs, boundary_evidence=None, viewport_pdf_pts=None):
     """Use the native image tile lattice, excluding unrelated vector overlays."""
     import math
     from io import BytesIO
@@ -314,6 +330,11 @@ def trace_source_raster_inside_face_candidate(page, *, source_raster_xrefs, boun
     rect = page.rect
     if page.rotation != 0 or rect.x0 != 0 or rect.y0 != 0 or rect.width <= 0 or rect.height <= 0:
         return (), "raster_perimeter_frame_unavailable"
+    viewport = None
+    if viewport_pdf_pts is not None:
+        viewport = _single_raster_viewport(viewport_pdf_pts, rect)
+        if viewport is None:
+            return (), "raster_perimeter_viewport_invalid_or_ambiguous"
     tiles = []
     for info in page.get_image_info(xrefs=True):
         xref = info.get("xref")
@@ -351,7 +372,18 @@ def trace_source_raster_inside_face_candidate(page, *, source_raster_xrefs, boun
     if not covered.all():
         return (), "raster_perimeter_tiles_incomplete"
     ring, reason = trace_closed_inside_face_pixels(np.asarray(stitched),pixels_per_pt=min(sx,sy), boundary_evidence=boundary_evidence)
+    # Never crop before tracing: a viewport edge is not a source wall.
+    # Only accept the complete full-page contour if every point is strictly
+    # inside the unique requested viewport.
+    if ring and viewport is not None:
+        x0, y0, x1, y1 = viewport
+        if not all(x0 < x/sx < x1 and y0 < y/sy < y1 for x, y in ring):
+            if boundary_evidence is not None:
+                boundary_evidence.clear()
+            return (), "raster_perimeter_ring_outside_viewport"
     if boundary_evidence is not None and ring:
+        if viewport is not None:
+            boundary_evidence["viewport_pdf_pts"] = list(viewport)
         boundary_evidence["pixels_per_pdf_pt"] = [sx,sy]
         boundary_evidence["tile_xrefs"] = sorted({i["xref"] for i in tiles})
         for edge in boundary_evidence["edges"]:

@@ -614,13 +614,11 @@ def source_native_trace_preview(
                 page,source_page_index=page_index,
                 source_raster_xrefs=source_modality.raster_unique_xrefs,
             )
-            if viewport_pdf_pts is None:
-                raster_inside_face, raster_inside_face_reason = trace_source_raster_inside_face_candidate(
-                    page, source_raster_xrefs=source_modality.raster_unique_xrefs,
-                    boundary_evidence=raster_boundary_evidence,
-                )
-            else:
-                raster_inside_face_reason = "raster_perimeter_explicit_viewport_not_supported"
+            raster_inside_face, raster_inside_face_reason = trace_source_raster_inside_face_candidate(
+                page, source_raster_xrefs=source_modality.raster_unique_xrefs,
+                boundary_evidence=raster_boundary_evidence,
+                viewport_pdf_pts=viewport_pdf_pts,
+            )
             # Preserve every native path offset, but mask ALL native-vector
             # wall candidates for this image-backed plan page.
             blank = {"layer":"","fill":None,"color":None,"items":()}
