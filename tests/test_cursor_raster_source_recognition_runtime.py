@@ -993,6 +993,7 @@ def test_cu30_hex_sha_page_index_and_geometry_alias_replay():
     )
     assert sidecar["handoff"]["bound_wall_count"] == 1
     assert sidecar["mutates_canonical_walls_openings_rooms"] is False
+    assert sidecar["physical_exterior_authenticated"] is False
     from pb_planreader_pdf_extractor import NATIVE_PAGE_FRAME_UNRESOLVED
     assert NATIVE_PAGE_FRAME_UNRESOLVED
 
@@ -1021,9 +1022,31 @@ def test_snap_sized_split_is_not_a_join_and_max_polygon_is_corroboration_only():
     )
     assert receipt["tasks"]["CU01"]["status"] == "CANDIDATE"
     assert "not_selection" in receipt["tasks"]["CU01"]["reason"]
-    assert receipt["tasks"]["CU01"]["geometries_pdf_pts"]
+    assert len(receipt["tasks"]["CU01"]["geometries_pdf_pts"]) == 4
     assert receipt["max_canonical_handoff"]["max_boundary_source_evidence_present"] is True
     assert receipt["max_canonical_handoff"]["physical_exterior_authenticated"] is False
+    mismatch = compile_cursor_raster_recognition(
+        (face,),
+        source_sha256="d" * 64,
+        page_index=0,
+        max_inside_face_candidate={
+            "status": "CANDIDATE",
+            "reason": "raster_closed_inside_face_candidate_unverified",
+            "boundary_source_evidence": {
+                "source_page_index": 7,
+                "source_sha256": "d" * 64,
+            },
+        },
+    )
+    assert mismatch["tasks"]["CU01"]["status"] == "ABSTAINED"
+    assert "identity_mismatch" in mismatch["tasks"]["CU01"]["reason"]
+    lone = _prim(RASTER_WALL_BAND_FACE, (200.0, 200.0, 260.0, 200.0))
+    mixed = compile_cursor_raster_recognition(
+        _box_faces() + (lone,),
+        source_sha256="d" * 64,
+        page_index=0,
+    )
+    assert mixed["max_canonical_handoff"]["thickness_evidence"]["single_line_symbol_pdf_pts"]
 
     class _RasterTrace:
         def to_dict(self):

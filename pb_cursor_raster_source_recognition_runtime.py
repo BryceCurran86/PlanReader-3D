@@ -49,6 +49,8 @@ _SHORT_RETURN_MAX_PT = 18.0
 _PIER_MAX_PT = 14.0
 _OVERLAP_PT = float(POCHE_MIN_PT)
 _SKEW_RATIO = 0.35
+# W2 join cap from the agent contract. Never used to close a raster gap.
+_SOURCE_SNAP_PT = 2.5
 
 
 @dataclass(frozen=True)
@@ -573,8 +575,11 @@ def compile_cursor_raster_recognition(
     max_status = str((max_face or {}).get("status") or "")
     max_reason = str((max_face or {}).get("reason") or "")
     max_poly = (
-        _polygon_consecutive_edges((max_face or {}).get("polygon_pdf_pts"))
+        _closed_polygon_edges((max_face or {}).get("polygon_pdf_pts"))
         if max_face else ()
+    )
+    max_identity_ok = _max_inside_face_identity_matches(
+        max_face, source_sha256=source_sha256, page_index=page_index,
     )
     if len(rings) > 1:
         tasks["CU18"] = _task(
@@ -592,7 +597,12 @@ def compile_cursor_raster_recognition(
         tasks["CU18"] = _task(
             "CU18", "ABSTAINED", "no_independent_perimeter_evidence_cluster",
         )
-    if max_face and max_status.upper() in {"CANDIDATE", "UNVERIFIED"} and len(rings) <= 1:
+    if max_face and not max_identity_ok:
+        tasks["CU01"] = _task(
+            "CU01", "ABSTAINED",
+            "max_inside_face_boundary_evidence_identity_mismatch",
+        )
+    elif max_face and max_status.upper() in {"CANDIDATE", "UNVERIFIED"} and len(rings) <= 1:
         tasks["CU01"] = _task(
             "CU01", "CANDIDATE",
             "max_inside_face_corroborated_as_raster_evidence_not_selection",
@@ -883,6 +893,7 @@ def compile_cursor_raster_recognition(
         thin=thin, lines=lines,
         thickness_spacings_pt=tuple(sorted({round(s, 1) for s in spacings})),
         max_inside_face_candidate=max_face,
+        single_line_symbol_pdf_pts=tuple(singles_geoms[:12]),
     )
     tasks["CU30"] = _task(
         "CU30",
@@ -1017,6 +1028,46 @@ def _xy(point: Any) -> tuple[float, float] | None:
         except (TypeError, ValueError, IndexError):
             return None
     return None
+
+
+def _max_inside_face_identity_matches(
+    max_face: Mapping[str, Any] | None,
+    *,
+    source_sha256: str,
+    page_index: int,
+) -> bool:
+    """True when MAX boundary evidence does not contradict this page/source."""
+    if not isinstance(max_face, Mapping):
+        return True
+    evidence = max_face.get("boundary_source_evidence")
+    if not isinstance(evidence, Mapping):
+        return True
+    ev_page = _as_page_index(evidence.get("source_page_index"))
+    src_page = _as_page_index(page_index)
+    if ev_page is not None and src_page is not None and ev_page != src_page:
+        return False
+    ev_sha = evidence.get("source_sha256")
+    if ev_sha and _hex_sha(ev_sha) != _hex_sha(source_sha256):
+        return False
+    return True
+
+
+def _closed_polygon_edges(
+    points: Sequence[Any] | None,
+) -> tuple[tuple[float, float, float, float], ...]:
+    """Recover a published closed ring, including the last-to-first source edge."""
+    consec = _polygon_consecutive_edges(points)
+    pts: list[tuple[float, float]] = []
+    for point in points or ():
+        xy = _xy(point)
+        if xy is not None:
+            pts.append(xy)
+    if len(pts) < 3:
+        return consec
+    closer = _finite_seg((pts[-1][0], pts[-1][1], pts[0][0], pts[0][1]))
+    if closer is None or closer in consec:
+        return consec
+    return consec + (closer,)
 
 
 def _polygon_consecutive_edges(
@@ -1334,6 +1385,7 @@ def _max_canonical_handoff(
     lines: Sequence[tuple[float, float, float, float]] = (),
     thickness_spacings_pt: Sequence[float] = (),
     max_inside_face_candidate: Mapping[str, Any] | None = None,
+    single_line_symbol_pdf_pts: Sequence[tuple[float, float, float, float]] = (),
 ) -> dict[str, Any]:
     def _kind_rows(tid: str) -> list[list[float]]:
         rec = tasks.get(tid)
@@ -1376,6 +1428,7 @@ def _max_canonical_handoff(
         "wall_vs_annotation_reason": getattr(tasks.get("CU03"), "reason", ""),
         "double_line_vs_drafting_reason": getattr(tasks.get("CU15"), "reason", ""),
         "double_line_face_pdf_pts": _kind_rows("CU15"),
+        "single_line_symbol_pdf_pts": [list(g) for g in single_line_symbol_pdf_pts],
         "thickness_step_count": int(
             getattr(tasks.get("CU14"), "competing_candidate_count", 0) or 0
         ),
@@ -1849,4 +1902,8 @@ def attach_cursor_raster_evidence_to_canonical_trace(
         },
         "measurement_authorized": False,
         "commercial_publishable": False,
+        "physical_exterior_authenticated": False,
+        "max_boundary_source_evidence_present": bool(
+            handoff.get("max_boundary_source_evidence_present")
+        ),
     }
