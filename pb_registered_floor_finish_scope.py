@@ -674,6 +674,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_dimension_role_receipts=row.get(
                     "raster_dimension_role_receipts"
                 ),
+                raster_hatch_tick_receipts=row.get(
+                    "raster_hatch_tick_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
