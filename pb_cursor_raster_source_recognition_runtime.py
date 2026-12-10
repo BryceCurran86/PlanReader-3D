@@ -2179,6 +2179,8 @@ def cursor_title_strip_room_name_receipts(
                     continue
                 if any(token in stop or len(token) < 3 for token in tokens):
                     continue
+                if _cursor_phrase_is_drafting_not_room(tokens):
+                    continue
                 phrases.append(run)
             band_y = _y_mid(band[0])
             phrase_boxes = [
@@ -2250,6 +2252,38 @@ _ROOM_NAME_STOP = frozenset({
     "TABLE", "PART", "VOL", "BCA", "NCC", "REV", "MM", "AFL", "UNO",
     "DWG", "NTS", "NOTED",
 })
+# Generic drafting/spec vocabulary. A phrase is not a room name when every
+# token is in this set. Nouns that can name rooms (STORE, ROOM, PREP, WASH)
+# stay out so DRY STORE / COLD ROOM / FOOD PREP / WASH UP still match.
+_ROOM_NAME_DRAFTING = frozenset({
+    "FLOOR", "FINISH", "TRANSITION", "WALL", "CEILING", "PLAN", "SECTION",
+    "DRAWING", "SCHEDULE", "TITLE", "SHEET", "NOTE", "NOTES", "GRID", "SITE",
+    "ROOF", "AREA", "THIS", "SHOWN", "DASHED", "DOOR", "DOORS", "SWING",
+    "SLIDING", "SINGLE", "BUILDING", "OVERALL", "REFLECTED", "ARCHITECTURAL",
+    "SETOUT", "DETAIL", "DETAILS", "TYPICAL", "REFER", "SEE", "VIEW",
+    "ELEVATION", "ELEVATIONS", "NORTH", "SOUTH", "EAST", "WEST", "SCALE",
+    "DATE", "PAGE", "PAGES", "DRAWN", "CHECKED", "APPROVED", "PROJECT",
+    "ENGINEER", "ARCHITECT", "DOCUMENTATION", "INDICATES", "PRIOR",
+    "DIMENSION", "DIMENSIONS", "ROOMS", "OPPOSING", "ASSUME", "ONLY",
+    "RELATES", "CRITERIA", "DESIGN", "FITTINGS", "SECURE", "RESTRICT",
+    "REQUIREMENTS", "COMPLYING", "LISTED", "STANDARD", "AUSTRALIAN",
+    "PROTECTION", "SYSTEM", "TERMITE", "WARRANTY", "YEAR", "SHALL",
+    "EGRESS", "EMERGENCY", "LIGHTING", "REVIEW", "UNDER", "RATES",
+    "SCHEDULED", "SHOULD", "USED", "TIMBERS", "LINE", "LINES", "HATCH",
+    "HATCHING", "LEGEND", "CODE", "CODES", "MATERIAL", "MATERIALS",
+    "TYPE", "TYPES", "EXISTING", "NEW", "PROPOSED", "REMOVE", "DEMOLISH",
+    "LAYOUT", "GENERAL", "REVISION", "ISSUE", "DRAWINGS",
+})
+
+
+def _cursor_phrase_is_drafting_not_room(tokens: Sequence[str] | None) -> bool:
+    """True when every token is a drafting/spec word, not a room name."""
+    words = [
+        str(token or "").strip().upper()
+        for token in (tokens or ())
+        if str(token or "").strip()
+    ]
+    return bool(words) and all(token in _ROOM_NAME_DRAFTING for token in words)
 
 
 def _cursor_room_name_phrase_receipts_from_run(
@@ -2266,6 +2300,8 @@ def _cursor_room_name_phrase_receipts_from_run(
     if any(token in _ROOM_NAME_STOP or len(token) < 2 for token in tokens):
         return ()
     if not any(len(token) >= 3 for token in tokens):
+        return ()
+    if _cursor_phrase_is_drafting_not_room(tokens):
         return ()
     boxes = [_seg4(row.get("bbox")) for row in run]
     boxes = [box for box in boxes if box is not None]

@@ -2268,6 +2268,31 @@ def test_plan_sheet_room_labels_include_stacked_cad_names_not_one_word_rooms():
     assert gate["skip_unique_bind"] is True
 
 
+def test_drafting_phrases_are_not_room_names():
+    words = (
+        {"text": "FLOOR", "block_no": 1, "page_index": 0, "bbox": (10.0, 10.0, 22.0, 18.0)},
+        {"text": "FINISH", "block_no": 1, "page_index": 0, "bbox": (24.0, 10.0, 40.0, 18.0)},
+        {"text": "TRANSITION", "block_no": 1, "page_index": 0, "bbox": (42.0, 10.0, 70.0, 18.0)},
+        {"text": "THIS", "block_no": 2, "page_index": 0, "bbox": (10.0, 30.0, 22.0, 38.0)},
+        {"text": "AREA", "block_no": 2, "page_index": 0, "bbox": (24.0, 30.0, 40.0, 38.0)},
+        {"text": "SHOWN", "block_no": 3, "page_index": 0, "bbox": (10.0, 50.0, 28.0, 58.0)},
+        {"text": "DASHED", "block_no": 3, "page_index": 0, "bbox": (30.0, 50.0, 52.0, 58.0)},
+        {"text": "COLD", "block_no": 4, "page_index": 0, "bbox": (10.0, 70.0, 22.0, 78.0)},
+        {"text": "ROOM", "block_no": 4, "page_index": 0, "bbox": (24.0, 70.0, 40.0, 78.0)},
+        {"text": "STAFF", "block_no": 5, "page_index": 0, "bbox": (50.0, 70.0, 66.0, 78.0)},
+        {"text": "ROOM", "block_no": 5, "page_index": 0, "bbox": (68.0, 70.0, 84.0, 78.0)},
+        {"text": "FOOD", "block_no": 6, "page_index": 0, "bbox": (10.0, 90.0, 22.0, 98.0)},
+        {"text": "PREP", "block_no": 6, "page_index": 0, "bbox": (10.0, 100.0, 22.0, 108.0)},
+    )
+    names = {row["text"] for row in cursor_plan_sheet_room_label_receipts(words)}
+    assert "FLOOR FINISH TRANSITION" not in names
+    assert "THIS AREA" not in names
+    assert "SHOWN DASHED" not in names
+    assert "COLD ROOM" in names
+    assert "STAFF ROOM" in names
+    assert "FOOD PREP" in names
+
+
 def test_title_strip_room_names_cannot_unique_own_finish_marks():
     words = (
         {"text": "DRY", "block_no": 2, "page_index": 2, "bbox": (10.0, 10.0, 30.0, 18.0)},
