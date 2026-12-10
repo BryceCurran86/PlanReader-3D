@@ -435,19 +435,18 @@ def register_cross_sheet_floor_finish_correspondences(
     for area in areas:
         face = getattr(area, "source_room_face_record_id", None)
         room = getattr(area, "physical_room_id", None)
-        if (
-            not face
-            or not room
-            or area_face_counts[face] != 1
-            or area_room_counts[room] != 1
-        ):
-            continue
-        floor = by_face.get(face)
-        if floor is None or by_room.get(room) is not floor:
-            continue
-        if floor_id_counts[floor.canonical_floor_id] != 1:
-            continue
-        if floor.canonical_floor_id in existing_floor_ids:
+        floor = by_face.get(face) if face else None
+        unique_owner = (
+            bool(face)
+            and bool(room)
+            and area_face_counts.get(face, 0) == 1
+            and area_room_counts.get(room, 0) == 1
+            and floor is not None
+            and by_room.get(room) is floor
+            and floor_id_counts[floor.canonical_floor_id] == 1
+            and floor.canonical_floor_id not in existing_floor_ids
+        )
+        if floor is None:
             continue
 
         ev = getattr(area, "area_evidence", None)
@@ -472,7 +471,8 @@ def register_cross_sheet_floor_finish_correspondences(
         support_page_id = str(getattr(area, "source_dimension_page_id", "") or "").strip()
         target_page_id = str(getattr(floor, "page_id", "") or "").strip()
         room_label = str(getattr(area, "room_label", "") or "").strip()
-        if not support_page_id or not target_page_id or support_page_id == target_page_id or not room_label:
+        same_sheet = bool(support_page_id) and support_page_id == target_page_id
+        if not support_page_id or not target_page_id or not room_label:
             continue
 
         rev_id = str(getattr(floor, "revision_id", "") or "")
@@ -491,27 +491,33 @@ def register_cross_sheet_floor_finish_correspondences(
         if payload is None:
             continue
 
-        bundle = _sheet_registration_bundle(sha, payload, support_page_id, target_page_id)
-        if bundle is None:
-            continue
+        bundle = None
+        orientation = None
+        translation = None
+        box_tgt = box_sup
+        all_sheet_marks: tuple[dict[str, Any], ...] = ()
+        if not same_sheet:
+            bundle = _sheet_registration_bundle(sha, payload, support_page_id, target_page_id)
+            if bundle is None:
+                continue
+            orientation = bundle["orientation"]
+            translation = bundle["translation"]
+            box_tgt = translate_box(box_sup, orientation, translation)
+            all_sheet_marks = tuple(bundle["marks"])
 
-        orientation = bundle["orientation"]
-        translation = bundle["translation"]
-        box_tgt = translate_box(box_sup, orientation, translation)
-
-        # Verify translated support box covers the canonical physical floor polygon.
-        # Rooms with internal benches/equipment may have a traced floor polygon
-        # carved out inside the room's wall-bounded box; require >=95% of the
-        # canonical floor polygon to lie within the translated support box (plus
-        # drafting tolerance) and cover at least 15% of the room box.
+        # Exclusive unique-bind still requires the translated support box to
+        # cover the canonical physical floor. A finish/functional section
+        # figured box is smaller than the parent room; keep the gate path.
         floor_poly = Polygon(floor.polygon_pdf_pts)
         tgt_poly = shapely_box(*box_tgt)
         if not floor_poly.is_valid or floor_poly.area <= 0 or not tgt_poly.is_valid or tgt_poly.area <= 0:
             continue
         inter_buf = floor_poly.intersection(tgt_poly.buffer(4.0)).area
         inter_raw = floor_poly.intersection(tgt_poly).area
-        if (inter_buf / floor_poly.area) < 0.95 or (inter_raw / tgt_poly.area) < 0.15:
-            continue
+        cover_ok = (
+            (inter_buf / floor_poly.area) >= 0.95
+            and (inter_raw / tgt_poly.area) >= 0.15
+        )
 
         # Collect authenticated area-record labels sharing this parent physical room
         # without an exclusive wall polygon (never every room label on the sheet).
@@ -533,10 +539,9 @@ def register_cross_sheet_floor_finish_correspondences(
             if len(parent_shared_labels) > 1 or (inter_buf / floor_poly.area) < 0.95
             else ()
         )
-        all_sheet_marks = tuple(bundle["marks"])
         marks_in_box = [
             m
-            for m in bundle["marks"]
+            for m in all_sheet_marks
             if box_sup[0] <= float(m.get("x", -1.0)) <= box_sup[2]
             and box_sup[1] <= float(m.get("y", -1.0)) <= box_sup[3]
         ]
@@ -642,6 +647,9 @@ def register_cross_sheet_floor_finish_correspondences(
                         )
                 continue
         elif open_plan_section_names and room_label in open_plan_section_names:
+            continue
+
+        if not unique_owner or same_sheet or not cover_ok or bundle is None:
             continue
 
         if len(code_counts) != 1:

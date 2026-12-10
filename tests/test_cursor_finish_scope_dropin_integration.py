@@ -192,9 +192,12 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
 
     registrar_src = inspect.getsource(register_cross_sheet_floor_finish_correspondences)
     assert "section_handoffs_out" in registrar_src
+    assert "same_sheet" in registrar_src
+    assert "support_page_id == target_page_id or not room_label" not in registrar_src
     assert registrar_src.find("cursor_section_not_room_bind_gate") < registrar_src.find(
         "if mark_count != 1"
     )
+    assert registrar_src.find("same_sheet") < registrar_src.find("if mark_count != 1")
     empty = CrossViewFloorFinishResult(
         status=EvidenceResolutionStatus.ABSTAINED,
         reason_codes=("test",),
