@@ -821,6 +821,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_hosted_opening_wall_binding_receipts=row.get(
                     "raster_hosted_opening_wall_binding_receipts"
                 ),
+                raster_ranking_corroborated_receipts=row.get(
+                    "raster_ranking_corroborated_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
