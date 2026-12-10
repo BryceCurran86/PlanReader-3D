@@ -2106,6 +2106,8 @@ def cursor_section_label_is_not_exclusive_room(
         "open_plan_section_count": len(distinct),
         "exclusive_physical_room": False if is_section else None,
         "use_as_floor_polygon_target": False if is_section else None,
+        "skip_wall_bounded_unique_mark_registrar": True if is_section else None,
+        "require_unique_plan_mark": False if is_section else None,
         "retain_parent_room_identity": True if is_section else None,
         "splits_parent_room": False,
         "implies_partition_wall": False,
@@ -2154,6 +2156,103 @@ def cursor_parent_box_from_open_plan_section_labels(
         "pages": pages,
         "parent_box_is_wall": False,
         "section_polygon_invented": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
+def cursor_plan_sheet_finish_marks_for_registrar(
+    page: Any,
+    *,
+    page_index: int,
+    negatives: Sequence[Mapping[str, Any]] | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Drop-in for job-literal ``_extract_marks_from_page``.
+
+    Returns ``{code, x, y}`` only. ``registered_region`` stays false: these
+    marks are not uniqueness or correspondence authority.
+    """
+    out: list[dict[str, Any]] = []
+    for row in cursor_extract_plan_sheet_finish_marks(
+        page, page_index=page_index, negatives=negatives,
+    ):
+        code = str(row.get("code") or "").strip().upper()
+        x, y = row.get("x"), row.get("y")
+        if not code or x is None or y is None:
+            continue
+        try:
+            px, py = float(x), float(y)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(px) and math.isfinite(py)):
+            continue
+        out.append(
+            {
+                "code": code,
+                "x": px,
+                "y": py,
+                "registered_region": False,
+            }
+        )
+    return tuple(out)
+
+
+def cursor_open_plan_section_finish_handoff(
+    words: Sequence[Any] | None,
+    *,
+    section_label_tokens: Sequence[str] | None = None,
+    proposed_room_labels: Sequence[str] | None = None,
+    finish_marks: Sequence[Mapping[str, Any]] | None = None,
+    parent_room_box: Sequence[float] | None = None,
+    hatch_regions: Sequence[Any] | None = None,
+    raster_gaps: Sequence[Sequence[float]] | None = None,
+    single_line_faces: Sequence[Any] | None = None,
+    paired_faces: Sequence[Any] | None = None,
+    registration: Any = None,
+) -> dict[str, Any]:
+    """One AG consume packet: section labels are not wall-bounded rooms.
+
+    Caller supplies section tokens from authenticated area records. Does not
+    invent a section polygon, pick a unique finish, or mutate walls.
+    """
+    labels = cursor_open_plan_section_label_receipts(
+        words, section_label_tokens=section_label_tokens,
+    )
+    parent = cursor_parent_box_from_open_plan_section_labels(labels)
+    box = parent_room_box
+    if box is None and parent["pages"]:
+        box = parent["pages"][0]["parent_room_box"]
+    marks = finish_marks
+    if marks is None:
+        marks = cursor_plan_sheet_material_code_occurrences(words, ())
+    receipt = cursor_section_vs_parent_room_receipt(
+        section_labels=labels,
+        parent_room_box=box,
+        finish_marks=marks,
+        raster_gaps=raster_gaps,
+        single_line_faces=single_line_faces,
+        paired_faces=paired_faces,
+        registration=registration,
+        hatch_regions=hatch_regions,
+    )
+    decisions = [
+        cursor_section_label_is_not_exclusive_room(name, labels)
+        for name in (proposed_room_labels or section_label_tokens or ())
+    ]
+    return {
+        "section_labels": [dict(row) for row in labels],
+        "label_parent_box": parent,
+        "section_vs_parent": receipt,
+        "room_label_decisions": decisions,
+        "skip_wall_bounded_unique_mark_registrar": any(
+            row.get("skip_wall_bounded_unique_mark_registrar") is True
+            for row in decisions
+        ),
+        "parent_box_is_wall": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "section_polygon_invented": False,
+        "unique_section_finish": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
     }

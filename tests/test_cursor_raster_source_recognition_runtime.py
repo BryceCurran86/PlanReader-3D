@@ -42,6 +42,8 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_section_registration_handoff,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
+    cursor_plan_sheet_finish_marks_for_registrar,
+    cursor_open_plan_section_finish_handoff,
     stamp_cursor_extractor_finish_scope_live,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
@@ -1938,16 +1940,58 @@ def test_section_label_is_not_exclusive_room_and_office_is_left_alone():
     assert section["matched_open_plan_section"] is True
     assert section["exclusive_physical_room"] is False
     assert section["use_as_floor_polygon_target"] is False
+    assert section["skip_wall_bounded_unique_mark_registrar"] is True
+    assert section["require_unique_plan_mark"] is False
     assert section["retain_parent_room_identity"] is True
     assert section["section_polygon_invented"] is False
     office = cursor_section_label_is_not_exclusive_room("OFFICE", labels)
     assert office["matched_open_plan_section"] is False
     assert office["exclusive_physical_room"] is None
     assert office["use_as_floor_polygon_target"] is None
+    assert office["skip_wall_bounded_unique_mark_registrar"] is None
     parent = cursor_parent_box_from_open_plan_section_labels(labels)
     assert parent["pages"][0]["parent_room_box"] == [10.0, 10.0, 90.0, 50.0]
     assert parent["parent_box_is_wall"] is False
     assert parent["section_polygon_invented"] is False
+
+
+def test_registrar_mark_adapter_is_not_a_unique_registered_region():
+    doc = fitz.open()
+    page = doc.new_page(width=200, height=200)
+    page.insert_text((20, 40), "FT9")
+    page.insert_text((80, 40), "WA12")
+    marks = cursor_plan_sheet_finish_marks_for_registrar(page, page_index=0)
+    codes = {row["code"] for row in marks}
+    assert "FT9" in codes
+    assert "WA12" in codes
+    assert all(row["registered_region"] is False for row in marks)
+    assert all({"code", "x", "y"} <= set(row) for row in marks)
+    doc.close()
+
+
+def test_open_plan_section_finish_handoff_skips_wall_bounded_unique_mark():
+    words = (
+        {"text": "ZONEA", "block_no": 1, "page_index": 2, "bbox": (10.0, 10.0, 20.0, 20.0)},
+        {"text": "ZONEB", "block_no": 2, "page_index": 2, "bbox": (80.0, 40.0, 90.0, 50.0)},
+        {"text": "FT9", "block_no": 3, "page_index": 2, "bbox": (12.0, 30.0, 22.0, 40.0)},
+        {"text": "FT8", "block_no": 4, "page_index": 2, "bbox": (200.0, 200.0, 210.0, 210.0)},
+    )
+    packet = cursor_open_plan_section_finish_handoff(
+        words,
+        section_label_tokens=("ZONEA", "ZONEB"),
+        proposed_room_labels=("ZONEA", "OFFICE"),
+    )
+    assert packet["skip_wall_bounded_unique_mark_registrar"] is True
+    assert packet["unique_section_finish"] is False
+    assert packet["section_polygon_invented"] is False
+    assert packet["parent_box_is_wall"] is False
+    by_label = {
+        row["proposed_room_label"]: row for row in packet["room_label_decisions"]
+    }
+    assert by_label["ZONEA"]["skip_wall_bounded_unique_mark_registrar"] is True
+    assert by_label["OFFICE"]["skip_wall_bounded_unique_mark_registrar"] is None
+    assert "FT9" in packet["section_vs_parent"]["distinct_finish_codes_in_parent"]
+    assert "FT8" not in packet["section_vs_parent"]["distinct_finish_codes_in_parent"]
 
 
 def test_extractor_class_source_does_not_embed_wall_topology_isolation_token():
