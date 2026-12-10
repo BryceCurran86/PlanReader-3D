@@ -61,6 +61,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_same_native_block_dimension_tokens,
     stamp_cursor_extractor_finish_scope_live,
     cursor_finish_scope_packet_from_extractor,
+    cursor_finish_scope_packet_from_pdf_bytes,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
     max_inside_face_from_canonical_trace,
@@ -2210,6 +2211,24 @@ def test_section_boundary_stays_ambiguous_without_exclusive_hatch():
     assert exclusive["exclusive_hatch_for_one_section"] is True
     assert exclusive["section_boundary_ambiguous"] is False
     assert exclusive["independent_section_quantity_allowed"] is False
+
+
+def test_finish_scope_packet_from_pdf_bytes_recovers_stacked_section_names():
+    empty = cursor_finish_scope_packet_from_extractor(None)
+    assert empty["label_rows"] == []
+    assert empty["unique_floor_mark_bind_allowed"] is False
+    doc = fitz.open()
+    page = doc.new_page(width=80, height=80)
+    page.insert_text((12, 18), "FOOD")
+    page.insert_text((12, 30), "PREP")
+    page.insert_text((40, 18), "DRY")
+    page.insert_text((40, 30), "STORE")
+    payload = doc.tobytes()
+    doc.close()
+    packet = cursor_finish_scope_packet_from_pdf_bytes(payload)
+    names = {row["text"] for row in packet.get("label_rows") or ()}
+    assert "FOOD PREP" in names
+    assert packet["unique_floor_mark_bind_allowed"] is False
 
 
 def test_empty_tokens_and_empty_label_rows_do_not_skip_a_section_name():

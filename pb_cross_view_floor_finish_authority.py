@@ -1654,10 +1654,12 @@ class CrossViewFloorFinishProducer:
                 try:
                     from pb_cursor_raster_source_recognition_runtime import (
                         cursor_finish_scope_packet_from_extractor,
+                        cursor_finish_scope_packet_from_pdf_bytes,
                         cursor_section_not_room_bind_gate,
                     )
                 except ImportError:
                     cursor_finish_scope_packet_from_extractor = None
+                    cursor_finish_scope_packet_from_pdf_bytes = None
                     cursor_section_not_room_bind_gate = None
                 if cursor_section_not_room_bind_gate is not None:
                     extractor = getattr(self._source, "_extractor", None) or getattr(
@@ -1668,6 +1670,13 @@ class CrossViewFloorFinishProducer:
                         if extractor is not None and cursor_finish_scope_packet_from_extractor is not None
                         else {}
                     )
+                    if not isinstance(pkt, Mapping) or not pkt.get("label_rows"):
+                        if cursor_finish_scope_packet_from_pdf_bytes is not None:
+                            pkt = cursor_finish_scope_packet_from_pdf_bytes(
+                                _cross_view_source_bytes(
+                                    self._source, floor.revision_id,
+                                )
+                            )
                     if not isinstance(pkt, Mapping):
                         pkt = {}
                     gate = cursor_section_not_room_bind_gate(

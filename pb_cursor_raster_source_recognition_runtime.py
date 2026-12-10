@@ -1578,10 +1578,14 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
     Merges ``cursor_raster_recognition_live`` with CU30 sidecars. Does not
     mutate walls, unique-bind a finish, or authorize measurement.
     """
-    live = getattr(extractor, "cursor_raster_recognition_live", None) or {}
+    if extractor is None:
+        live = {}
+        handoff = {}
+    else:
+        live = getattr(extractor, "cursor_raster_recognition_live", None) or {}
+        handoff = getattr(extractor, "cursor_raster_canonical_handoff_live", None) or {}
     if not isinstance(live, Mapping):
         live = {}
-    handoff = getattr(extractor, "cursor_raster_canonical_handoff_live", None) or {}
     if not isinstance(handoff, Mapping):
         handoff = {}
     names: list[str] = []
@@ -1636,6 +1640,36 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "measurement_authorized": False,
         "commercial_publishable": False,
     }
+
+
+def cursor_finish_scope_packet_from_pdf_bytes(
+    source_bytes: Any,
+    *,
+    extra_codes: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Build the finish-scope packet from verified original PDF bytes.
+
+    Used when ``source._extractor`` is not attached. Does not authorize
+    measurement. Fails closed on missing or invalid bytes.
+    """
+    if type(source_bytes) is not bytes or not source_bytes:
+        return cursor_finish_scope_packet_from_extractor(None)
+    try:
+        import fitz
+    except ImportError:
+        return cursor_finish_scope_packet_from_extractor(None)
+    try:
+        doc = fitz.open(stream=source_bytes, filetype="pdf")
+    except Exception:
+        return cursor_finish_scope_packet_from_extractor(None)
+    try:
+        holder = type("_CursorFinishScopeHolder", (), {})()
+        stamp_cursor_extractor_finish_scope_live(
+            holder, doc, {}, extra_codes=extra_codes,
+        )
+        return cursor_finish_scope_packet_from_extractor(holder)
+    finally:
+        doc.close()
 
 
 def bbox_hits_cursor_schedule_or_legend_code_negative(
