@@ -653,6 +653,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_live_prediction_receipts=row.get(
                     "raster_live_prediction_receipts"
                 ),
+                raster_furniture_loop_receipts=row.get(
+                    "raster_furniture_loop_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")

@@ -1793,6 +1793,17 @@ def compile_cursor_raster_recognition(
             "live_prediction_changed": False,
         }
     ]
+    section["raster_furniture_loop_receipts"] = [
+        {
+            "kind": "raster_furniture_loop",
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2744,6 +2755,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_threshold_tune_receipts", [])
         live.setdefault("raster_commercial_row_receipts", [])
         live.setdefault("raster_live_prediction_receipts", [])
+        live.setdefault("raster_furniture_loop_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -3957,6 +3969,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(live_pred_rows) >= 8:
             break
     live_pred_packet = cursor_live_predictions_stay_unchanged(live_pred_rows)
+    furniture_rows: list[Any] = list(
+        live.get("raster_furniture_loop_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_furniture_loop_receipts") or ():
+            furniture_rows.append(row)
+            if len(furniture_rows) >= 8:
+                break
+        if len(furniture_rows) >= 8:
+            break
+    furniture_packet = cursor_furniture_loops_are_not_walls(furniture_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -4214,6 +4242,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_live_prediction_receipts": list(
             live_pred_packet.get("raster_live_prediction_receipts") or ()
+        )[:8],
+        "raster_furniture_loop_receipts": list(
+            furniture_packet.get("raster_furniture_loop_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -7672,6 +7703,51 @@ def cursor_live_predictions_stay_unchanged(
     }
 
 
+def cursor_furniture_loops_are_not_walls(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """Furniture loops are not walls.
+
+    Recovered furniture loops are not walls, not unique-bind skip, and never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_furniture_loop"
+        rec["wall_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_furniture_loop_receipts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "reason": "furniture_loops_are_not_walls",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -9969,6 +10045,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_threshold_tune_receipts: Sequence[Any] | None = None,
     raster_commercial_row_receipts: Sequence[Any] | None = None,
     raster_live_prediction_receipts: Sequence[Any] | None = None,
+    raster_furniture_loop_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -10353,6 +10430,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_live_prediction_receipts is not None
         else payload.get("raster_live_prediction_receipts")
     )
+    furniture_src = (
+        raster_furniture_loop_receipts
+        if raster_furniture_loop_receipts is not None
+        else payload.get("raster_furniture_loop_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -10458,6 +10540,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     tune = cursor_threshold_tuning_is_not_authority(tune_src)
     commercial = cursor_commercial_rows_stay_unpublished(commercial_src)
     live_pred = cursor_live_predictions_stay_unchanged(live_pred_src)
+    furniture = cursor_furniture_loops_are_not_walls(furniture_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -10684,6 +10767,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_live_prediction_receipts"] = list(
         live_pred.get("raster_live_prediction_receipts") or ()
     )
+    payload["raster_furniture_loop_receipts"] = list(
+        furniture.get("raster_furniture_loop_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -10825,6 +10911,7 @@ def cursor_section_not_room_bind_gate(
     raster_threshold_tune_receipts: Sequence[Any] | None = None,
     raster_commercial_row_receipts: Sequence[Any] | None = None,
     raster_live_prediction_receipts: Sequence[Any] | None = None,
+    raster_furniture_loop_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -10910,6 +10997,7 @@ def cursor_section_not_room_bind_gate(
     Score or threshold tuning is not measurement authority.
     Raster recognition does not publish commercial or JobHub rows.
     Raster recognition does not change live predictions.
+    Furniture loops are not walls.
     """
     page_marks = tuple(
         row
@@ -11212,6 +11300,9 @@ def cursor_section_not_room_bind_gate(
     )
     live_pred = cursor_live_predictions_stay_unchanged(
         raster_live_prediction_receipts,
+    )
+    furniture = cursor_furniture_loops_are_not_walls(
+        raster_furniture_loop_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -11594,6 +11685,10 @@ def cursor_section_not_room_bind_gate(
             live_pred.get("raster_live_prediction_receipts") or ()
         ),
         "live_predictions_stay_unchanged": True,
+        "raster_furniture_loop_receipts": list(
+            furniture.get("raster_furniture_loop_receipts") or ()
+        ),
+        "furniture_loops_are_not_walls": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -11883,6 +11978,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_live_prediction_receipts": list(
             payload.get("raster_live_prediction_receipts") or ()
+        ),
+        "raster_furniture_loop_receipts": list(
+            payload.get("raster_furniture_loop_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
