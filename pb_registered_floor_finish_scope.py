@@ -977,6 +977,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_schedule_tag_deduction_receipts=row.get(
                     "raster_schedule_tag_deduction_receipts"
                 ),
+                raster_w7_hatch_span_unreconciled_receipts=row.get(
+                    "raster_w7_hatch_span_unreconciled_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
