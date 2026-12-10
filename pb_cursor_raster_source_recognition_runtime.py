@@ -1002,6 +1002,10 @@ def compile_cursor_raster_recognition(
         max_inside_face_candidate=max_face,
         single_line_symbol_pdf_pts=tuple(singles_geoms[:12]),
         finish_mark_typed_negatives=finish_mark_typed_negatives,
+        plan_sheet_finish_marks=cursor_plan_sheet_material_code_occurrences(
+            source_words, finish_mark_typed_negatives,
+        ),
+        registration=registration,
     )
     tasks["CU30"] = _task(
         "CU30",
@@ -2872,6 +2876,8 @@ def _max_canonical_handoff(
     max_inside_face_candidate: Mapping[str, Any] | None = None,
     single_line_symbol_pdf_pts: Sequence[tuple[float, float, float, float]] = (),
     finish_mark_typed_negatives: Sequence[Mapping[str, Any]] = (),
+    plan_sheet_finish_marks: Sequence[Mapping[str, Any]] = (),
+    registration: Any = None,
 ) -> dict[str, Any]:
     def _kind_rows(tid: str) -> list[list[float]]:
         rec = tasks.get(tid)
@@ -2996,6 +3002,22 @@ def _max_canonical_handoff(
                 if finish_mark_typed_negatives
                 else "no_schedule_or_legend_code_row_on_page"
             ),
+        },
+        "open_plan_section_evidence": {
+            "plan_sheet_finish_marks": [
+                dict(row) for row in plan_sheet_finish_marks
+                if isinstance(row, Mapping)
+            ],
+            "plan_sheet_finish_unique": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "section_polygon_invented": False,
+            "registration_task_id": getattr(registration, "task_id", None),
+            "registration_status": getattr(registration, "status", None),
+            "mutates_canonical_walls_openings_rooms": False,
+            "wall_authority": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
         },
     }
     if not isinstance(canonical_model, Mapping):

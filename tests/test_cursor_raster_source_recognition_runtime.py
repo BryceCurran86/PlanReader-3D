@@ -118,6 +118,12 @@ def test_thickness_vs_annotation_and_no_invented_connectors():
     assert receipt["measurement_authorized"] is False
     assert receipt["commercial_publishable"] is False
     assert receipt["official_frozen120_score_change"] == 0
+    section = receipt["max_canonical_handoff"]["open_plan_section_evidence"]
+    assert section["implies_partition_wall"] is False
+    assert section["splits_parent_room"] is False
+    assert section["section_polygon_invented"] is False
+    assert section["mutates_canonical_walls_openings_rooms"] is False
+    assert section["registration_status"] == "CANDIDATE"
     tasks = receipt["tasks"]
     assert set(tasks) <= set(TASK_IDS)
     assert tasks["CU03"]["status"] == "CANDIDATE"
