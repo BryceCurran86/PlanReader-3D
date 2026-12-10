@@ -585,6 +585,7 @@ def register_cross_sheet_floor_finish_correspondences(
                 cursor_finish_scope_packet_from_pdf_bytes,
                 cursor_merge_plan_sheet_finish_marks,
                 cursor_section_not_room_bind_gate,
+                cursor_stamp_source_extra_codes,
             )
         except ImportError:
             cursor_corroborated_figured_area_section_handoff = None
@@ -593,6 +594,7 @@ def register_cross_sheet_floor_finish_correspondences(
             cursor_finish_scope_packet_from_pdf_bytes = None
             cursor_merge_plan_sheet_finish_marks = None
             cursor_section_not_room_bind_gate = None
+            cursor_stamp_source_extra_codes = None
         if cursor_section_not_room_bind_gate is not None:
             extractor = getattr(source, "_extractor", None) or getattr(
                 getattr(source, "_producer", None), "_extractor", None
@@ -620,6 +622,10 @@ def register_cross_sheet_floor_finish_correspondences(
                             )
                         )
                     )
+                    if cursor_stamp_source_extra_codes is not None:
+                        cursor_stamp_source_extra_codes(
+                            source, extra_codes=occ_codes
+                        )
                     pkt = cursor_finish_scope_packet_from_pdf_bytes(
                         payload,
                         extra_codes=occ_codes or None,

@@ -207,6 +207,14 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     enrich_src = inspect.getsource(enrich_live_canonical_floor_finishes)
     assert "cursor_attach_open_plan_section_handoffs" in enrich_src
     assert "_with_section_handoffs" in enrich_src
+    import pb_registered_floor_finish_scope as scope_mod
+
+    assert "_consume_open_plan_section_handoffs" in inspect.getsource(
+        scope_mod.recover_registered_floor_finish_scopes
+    )
+    assert "cursor_attach_open_plan_section_recoveries" in inspect.getsource(
+        scope_mod._consume_open_plan_section_handoffs
+    )
     empty = CrossViewFloorFinishResult(
         status=EvidenceResolutionStatus.ABSTAINED,
         reason_codes=("test",),

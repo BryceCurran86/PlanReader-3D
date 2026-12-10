@@ -3639,6 +3639,45 @@ def cursor_extra_codes_for_finish_scope_packet(
     return tuple(packet.get("extra_codes") or ())
 
 
+def cursor_stamp_source_extra_codes(
+    source: Any = None,
+    *,
+    extra_codes: Sequence[str] | None = None,
+    definitions: Mapping[str, Any] | Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """Attach corroborated extra_codes onto source for later packet fallback.
+
+    Unions already-stamped source codes with caller extra_codes and schedule
+    definitions. Does not harvest legend. Never FIRM.
+    """
+    packet = cursor_union_caller_extra_codes(
+        cursor_extra_codes_from_source(source),
+        extra_codes,
+        cursor_extra_codes_from_schedule_definitions(definitions),
+    )
+    codes = tuple(packet.get("extra_codes") or ())
+    stamped = False
+    if source is not None:
+        try:
+            object.__setattr__(source, "cursor_extra_codes", codes)
+            stamped = True
+        except (AttributeError, TypeError):
+            try:
+                source.cursor_extra_codes = codes
+                stamped = True
+            except Exception:
+                stamped = False
+    return {
+        **packet,
+        "stamped": stamped,
+        "legend_harvest": False,
+        "named_plan_allowlist": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
 def cursor_target_box_is_not_room_polygon(
     *,
     wall_bounded_polygon_pdf_pts: Sequence[Any] | None = None,
@@ -4210,6 +4249,61 @@ def cursor_attach_open_plan_section_handoffs(
     except (AttributeError, TypeError):
         return target
     return target
+
+
+def cursor_attach_open_plan_section_recoveries(
+    target: Any = None,
+    recoveries: Sequence[Mapping[str, Any]] | None = None,
+) -> Any:
+    """Sidecar consumed section recoveries onto floors live copies into the claim.
+
+    Live copies ``canonical_floors.floors`` (the object tuple), not composition
+    attributes. Attach matching recoveries onto those floor objects. Never FIRM.
+    """
+    rows = tuple(
+        dict(row) for row in (recoveries or ()) if isinstance(row, Mapping)
+    )
+    if target is None:
+        return target
+    try:
+        object.__setattr__(target, "open_plan_section_recoveries", rows)
+    except (AttributeError, TypeError):
+        return target
+    return target
+
+
+def cursor_open_plan_section_recoveries_from_floors(
+    floors: Any = None,
+) -> tuple[dict[str, Any], ...]:
+    """Read recoveries from a composition, a floor object, or live's floor tuple."""
+    direct = getattr(floors, "open_plan_section_recoveries", None)
+    if direct:
+        return tuple(dict(row) for row in direct if isinstance(row, Mapping))
+    members = getattr(floors, "floors", None)
+    if members is None:
+        if isinstance(floors, Sequence) and not isinstance(
+            floors, (str, bytes, bytearray, Mapping)
+        ):
+            members = floors
+        else:
+            members = ()
+    collected: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for floor in members:
+        for row in getattr(floor, "open_plan_section_recoveries", None) or ():
+            if not isinstance(row, Mapping):
+                continue
+            payload = dict(row)
+            key = (
+                str(payload.get("canonical_floor_id") or ""),
+                str(payload.get("proposed_room_label") or ""),
+                payload.get("area_record_normalized_m2"),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            collected.append(payload)
+    return tuple(collected)
 
 
 def cursor_open_plan_section_quantity_from_floors(

@@ -421,6 +421,7 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
     try:
         from collections.abc import Mapping
         from pb_cursor_raster_source_recognition_runtime import (
+            cursor_attach_open_plan_section_recoveries,
             cursor_merge_open_plan_section_handoffs,
             cursor_open_plan_section_quantity_from_carriers,
         )
@@ -459,10 +460,16 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
         note("open_plan_section_consumed")
     if not issued:
         return
-    try:
-        object.__setattr__(floors, "open_plan_section_recoveries", tuple(issued))
-    except (AttributeError, TypeError):
-        note("open_plan_section_sidecar_unattachable")
+    cursor_attach_open_plan_section_recoveries(floors, issued)
+    for floor in getattr(floors, "floors", ()) or ():
+        floor_id = str(getattr(floor, "canonical_floor_id", "") or "").strip()
+        owned = [
+            row
+            for row in issued
+            if str(row.get("canonical_floor_id") or "").strip() == floor_id
+        ]
+        if owned:
+            cursor_attach_open_plan_section_recoveries(floor, owned)
 
 
 def _require_issued_recovery_scopes(scopes):

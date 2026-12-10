@@ -281,6 +281,63 @@ def test_recover_consumes_open_plan_section_without_unique_bind_or_firm(monkeypa
     assert "open_plan_section_consumed" in diagnostics2
 
 
+def test_recoveries_survive_on_floor_objects_live_copies(monkeypatch):
+    from pb_cursor_raster_source_recognition_runtime import (
+        cursor_extra_codes_from_source,
+        cursor_open_plan_section_recoveries_from_floors,
+        cursor_stamp_source_extra_codes,
+    )
+    from pb_registered_floor_finish_scope import recover_registered_floor_finish_scopes
+    from pb_source_floor_finish_correspondence_registrar import (
+        SourceFloorFinishCorrespondenceRecords,
+    )
+
+    monkeypatch.setattr(
+        "pb_source_cross_view_floor_correspondence_shadow.resolve_registered_cross_sheet_floor_correspondences",
+        lambda **kwargs: (),
+    )
+    handoff = {
+        "canonical_floor_id": "floor-parent",
+        "proposed_room_label": "WORK ZONE",
+        "issue_section_quantity_from_corroborated_figured_area": True,
+        "area_record_normalized_m2": 12.5,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "mint_unique_mark_correspondence": False,
+    }
+    parent = N(canonical_floor_id="floor-parent")
+    other = N(canonical_floor_id="floor-other")
+    floors = N(floors=(parent, other))
+    recover_registered_floor_finish_scopes(
+        source=N(),
+        rooms=N(rooms=()),
+        floors=floors,
+        room_areas=N(records=()),
+        correspondences=SourceFloorFinishCorrespondenceRecords((), (handoff,)),
+        quantities=(),
+        diagnostics=[],
+    )
+    claim_floors = floors.floors
+    found = cursor_open_plan_section_recoveries_from_floors(claim_floors)
+    assert len(found) == 1
+    assert found[0]["proposed_room_label"] == "WORK ZONE"
+    assert found[0]["measurement_authorized"] is False
+    assert found[0]["mint_unique_mark_correspondence"] is False
+    assert getattr(parent, "open_plan_section_recoveries")
+    assert not getattr(other, "open_plan_section_recoveries", ())
+    src = N()
+    stamped = cursor_stamp_source_extra_codes(
+        src,
+        extra_codes=("ZZQ",),
+        definitions={"FT9": [{"code": "FT9", "status": "corroborated"}]},
+    )
+    assert stamped["stamped"] is True
+    assert stamped["measurement_authorized"] is False
+    assert "ZZQ" in src.cursor_extra_codes
+    assert "FT9" in src.cursor_extra_codes
+    assert "ZZQ" in cursor_extra_codes_from_source(src)["extra_codes"]
+
+
 def test_recover_open_plan_siblings_require_label_and_abstain_when_tied(monkeypatch):
     from pb_live_canonical_floor_surface import LiveCanonicalFloorSurfaceComposition
     from pb_migration_contracts import EvidenceResolutionStatus
