@@ -16,8 +16,10 @@ from pb_cursor_raster_source_recognition_runtime import (
     compile_cursor_raster_recognition,
     corroborate_max_inside_face_on_receipt,
     cursor_decoded_page_is_foreign_to_plan_finish_scope,
+    cursor_decoded_pages_for_plan_finish_scope,
     cursor_document_schedule_or_legend_code_typed_negatives,
     cursor_exclude_schedule_or_legend_code_occurrences,
+    cursor_filter_material_occurrence_results,
     cursor_foreign_decoded_page_ids,
     cursor_native_words_from_fitz_page,
     cursor_page_role_receipt,
@@ -1352,4 +1354,61 @@ def test_page_roles_from_native_words_use_existing_sheet_type_not_filename():
     assert by_index[1]["page_type"] == "Floor Plan"
     assert by_index[1]["foreign_to_plan_finish_scope"] is False
     assert by_index[1]["measurement_authorized"] is False
+
+
+def test_decoded_pages_drop_in_skips_unique_foreign_sheets_only():
+    elevation = cursor_page_role_receipt(
+        page_index=3, page_type="Elevation", confidence=80,
+    )
+    floor = cursor_page_role_receipt(
+        page_index=10, page_type="Floor Plan", confidence=80,
+    )
+    tied = cursor_page_role_receipt(
+        page_index=5, page_type="Other", confidence=0,
+    )
+    kept = cursor_decoded_pages_for_plan_finish_scope(
+        (4, 11, 6, 11),
+        (elevation, floor, tied),
+    )
+    assert kept == (6, 11)
+    assert cursor_decoded_pages_for_plan_finish_scope((4, 11), ()) == (4, 11)
+
+
+def test_occurrence_results_drop_foreign_pages_and_schedule_columns():
+    schedule = (
+        (10.0, 20.0, 22.0, 28.0, "FT2", 1, 1, 0),
+        (10.0, 40.0, 22.0, 48.0, "FT3", 1, 2, 0),
+        (10.0, 60.0, 22.0, 68.0, "FT9", 1, 3, 0),
+    )
+    negatives = cursor_schedule_or_legend_code_typed_negatives(schedule, page_index=27)
+    results = (
+        {
+            "records": (
+                {
+                    "page_id": "11",
+                    "bbox_pdf_pts": (200.0, 80.0, 212.0, 88.0),
+                    "code": "FT3",
+                },
+                {
+                    "page_id": "4",
+                    "bbox_pdf_pts": (10.0, 10.0, 20.0, 20.0),
+                    "code": "FT3",
+                },
+                {
+                    "page_id": "28",
+                    "bbox_pdf_pts": (10.0, 40.0, 22.0, 48.0),
+                    "code": "FT3",
+                },
+            )
+        },
+    )
+    filtered = cursor_filter_material_occurrence_results(
+        results,
+        foreign_page_ids=("4",),
+        schedule_or_legend_negatives=negatives,
+    )
+    kept = filtered[0]["records"]
+    assert len(kept) == 1
+    assert kept[0]["page_id"] == "11"
+    assert kept[0]["code"] == "FT3"
 

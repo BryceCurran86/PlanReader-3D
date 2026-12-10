@@ -1539,6 +1539,20 @@ class GenericPlanReaderExtractor:
             live["foreign_decoded_page_ids"] = list(cursor_foreign_decoded_page_ids(page_roles))
             live["measurement_authorized"] = False
             live["commercial_publishable"] = False
+            stamped_pages = []
+            for stage in live.get("pages") or ():
+                if not isinstance(stage, dict):
+                    stamped_pages.append(stage)
+                    continue
+                row = dict(stage)
+                row.setdefault(
+                    "finish_mark_typed_negatives",
+                    live["finish_mark_typed_negatives"],
+                )
+                row["page_roles"] = live["page_roles"]
+                row["foreign_decoded_page_ids"] = live["foreign_decoded_page_ids"]
+                stamped_pages.append(row)
+            live["pages"] = stamped_pages
             self.cursor_raster_recognition_live = live
         except Exception:
             live = dict(getattr(self, "cursor_raster_recognition_live", None) or {})

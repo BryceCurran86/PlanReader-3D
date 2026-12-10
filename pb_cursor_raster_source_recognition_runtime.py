@@ -1181,12 +1181,18 @@ def bbox_hits_cursor_schedule_or_legend_code_negative(
         if not isinstance(row, Mapping):
             continue
         if src is not None:
-            neg_page = row.get("page_index")
-            if neg_page is None:
-                neg_page = _canonical_page_tag(row.get("page_id"))
-            tagged = _as_page_index(neg_page)
-            if tagged is not None and tagged != src and tagged != src + 1:
-                continue
+            neg_index = _as_page_index(row.get("page_index"))
+            neg_id = _canonical_page_tag(row.get("page_id"))
+            if neg_index is not None or neg_id is not None:
+                same_page = (
+                    (neg_id is not None and neg_id == src)
+                    or (
+                        neg_index is not None
+                        and (neg_index == src or neg_index + 1 == src)
+                    )
+                )
+                if not same_page:
+                    continue
         box = row.get("bbox_pdf_pts")
         try:
             nx0, ny0, nx1, ny1 = (float(v) for v in (box or ())[:4])
@@ -1412,6 +1418,74 @@ def cursor_page_roles_from_native_words(
         if len(roles) >= MAX_PRIMITIVES:
             break
     return tuple(roles)
+
+
+def cursor_decoded_pages_for_plan_finish_scope(
+    decoded_pages: Sequence[Any] | None,
+    roles: Sequence[Mapping[str, Any]] | None,
+) -> tuple[int, ...]:
+    """Drop-in for ``sorted(decoded_pages)`` in the full-document finish loop.
+
+    Coverage page numbers are 1-based. Unknown/tied roles never remove a page.
+    """
+    pages = []
+    for raw in decoded_pages or ():
+        idx = _as_page_index(raw)
+        if idx is None or idx <= 0:
+            continue
+        pages.append(idx)
+    pages = tuple(sorted(set(pages)))
+    if not roles:
+        return pages
+    foreign = set(cursor_foreign_decoded_page_ids(roles))
+    if not foreign:
+        return pages
+    return tuple(page for page in pages if str(page) not in foreign)
+
+
+def cursor_filter_material_occurrence_results(
+    occurrence_results: Sequence[Any] | None,
+    *,
+    foreign_page_ids: Sequence[Any] = (),
+    schedule_or_legend_negatives: Sequence[Mapping[str, Any]] = (),
+) -> tuple[Any, ...]:
+    """Drop extra-sheet and schedule-column marks. Never pick a remaining winner."""
+    from dataclasses import replace
+
+    foreign = {str(page) for page in foreign_page_ids if str(page or "").strip()}
+    out: list[Any] = []
+    for result in occurrence_results or ():
+        if isinstance(result, Mapping):
+            records = tuple(result.get("records") or ())
+        else:
+            records = tuple(getattr(result, "records", ()) or ())
+        kept: list[Any] = []
+        for rec in records:
+            if isinstance(rec, Mapping):
+                page_id = str(rec.get("page_id") or "")
+                bbox = rec.get("bbox_pdf_pts")
+            else:
+                page_id = str(getattr(rec, "page_id", "") or "")
+                bbox = getattr(rec, "bbox_pdf_pts", None)
+            if page_id and page_id in foreign:
+                continue
+            if bbox_hits_cursor_schedule_or_legend_code_negative(
+                bbox,
+                schedule_or_legend_negatives,
+                page_index=_canonical_page_tag(page_id),
+            ):
+                continue
+            kept.append(rec)
+        if isinstance(result, Mapping):
+            updated = dict(result)
+            updated["records"] = tuple(kept)
+            out.append(updated)
+            continue
+        try:
+            out.append(replace(result, records=tuple(kept)))
+        except (TypeError, ValueError):
+            out.append(result)
+    return tuple(out)
 
 
 def _midpoint_in_bbox(
@@ -2389,6 +2463,11 @@ def attach_cursor_raster_evidence_to_canonical_trace(
             "measurement_authorized": False,
             "commercial_publishable": False,
         },
+        "page_roles": list(raster_receipt.get("page_roles") or [])
+        if isinstance(raster_receipt, Mapping) else [],
+        "foreign_decoded_page_ids": list(
+            raster_receipt.get("foreign_decoded_page_ids") or []
+        ) if isinstance(raster_receipt, Mapping) else [],
         "measurement_authorized": False,
         "commercial_publishable": False,
         "physical_exterior_authenticated": False,
