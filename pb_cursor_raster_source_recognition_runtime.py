@@ -2464,6 +2464,20 @@ def compile_cursor_raster_recognition(
             "takeoff_eligible": False,
         }
     ]
+    section["raster_cross_project_authority_receipts"] = [
+        {
+            "kind": "raster_cross_project_authority",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -3464,6 +3478,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_default_ceiling_height_receipts", [])
         live.setdefault("raster_jobhub_blocked_row_receipts", [])
         live.setdefault("raster_text_frame_receipts", [])
+        live.setdefault("raster_cross_project_authority_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -5471,6 +5486,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(txt_fr_rows) >= 8:
             break
     txt_fr_packet = cursor_text_frame_is_not_a_discard(txt_fr_rows)
+    xp_auth_rows: list[Any] = list(
+        live.get("raster_cross_project_authority_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_cross_project_authority_receipts") or ():
+            xp_auth_rows.append(row)
+            if len(xp_auth_rows) >= 8:
+                break
+        if len(xp_auth_rows) >= 8:
+            break
+    xp_auth_packet = cursor_cross_project_authority_is_rejected(xp_auth_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -5875,6 +5906,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_text_frame_receipts": list(
             txt_fr_packet.get("raster_text_frame_receipts") or ()
+        )[:8],
+        "raster_cross_project_authority_receipts": list(
+            xp_auth_packet.get("raster_cross_project_authority_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -11861,6 +11895,59 @@ def cursor_text_frame_is_not_a_discard(
     }
 
 
+def cursor_cross_project_authority_is_rejected(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """Cross-project authority is not measurement authority.
+
+    Recovered cross-project receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Authority does not transfer across
+    projects or revisions.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_cross_project_authority"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_cross_project_authority_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "reason": "cross_project_authority_is_rejected",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -14207,6 +14294,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_default_ceiling_height_receipts: Sequence[Any] | None = None,
     raster_jobhub_blocked_row_receipts: Sequence[Any] | None = None,
     raster_text_frame_receipts: Sequence[Any] | None = None,
+    raster_cross_project_authority_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -14836,6 +14924,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_text_frame_receipts is not None
         else payload.get("raster_text_frame_receipts")
     )
+    xp_auth_src = (
+        raster_cross_project_authority_receipts
+        if raster_cross_project_authority_receipts is not None
+        else payload.get("raster_cross_project_authority_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -14990,6 +15083,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     def_ht = cursor_default_ceiling_height_is_not_firm(def_ht_src)
     jh_blk = cursor_jobhub_blocked_row_is_refused(jh_blk_src)
     txt_fr = cursor_text_frame_is_not_a_discard(txt_fr_src)
+    xp_auth = cursor_cross_project_authority_is_rejected(xp_auth_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -15363,6 +15457,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_text_frame_receipts"] = list(
         txt_fr.get("raster_text_frame_receipts") or ()
     )
+    payload["raster_cross_project_authority_receipts"] = list(
+        xp_auth.get("raster_cross_project_authority_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -15553,6 +15650,7 @@ def cursor_section_not_room_bind_gate(
     raster_default_ceiling_height_receipts: Sequence[Any] | None = None,
     raster_jobhub_blocked_row_receipts: Sequence[Any] | None = None,
     raster_text_frame_receipts: Sequence[Any] | None = None,
+    raster_cross_project_authority_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -15687,6 +15785,7 @@ def cursor_section_not_room_bind_gate(
     A default ceiling height is not source FIRM.
     JobHub commercial mode refuses blocked rows.
     A text-frame segment is metadata only, not a discard reason.
+    Cross-project authority is not measurement authority.
     """
     page_marks = tuple(
         row
@@ -16136,6 +16235,9 @@ def cursor_section_not_room_bind_gate(
     )
     txt_fr = cursor_text_frame_is_not_a_discard(
         raster_text_frame_receipts,
+    )
+    xp_auth = cursor_cross_project_authority_is_rejected(
+        raster_cross_project_authority_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -16714,6 +16816,10 @@ def cursor_section_not_room_bind_gate(
             txt_fr.get("raster_text_frame_receipts") or ()
         ),
         "text_frame_is_not_a_discard": True,
+        "raster_cross_project_authority_receipts": list(
+            xp_auth.get("raster_cross_project_authority_receipts") or ()
+        ),
+        "cross_project_authority_is_rejected": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -17150,6 +17256,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_text_frame_receipts": list(
             payload.get("raster_text_frame_receipts") or ()
+        ),
+        "raster_cross_project_authority_receipts": list(
+            payload.get("raster_cross_project_authority_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,

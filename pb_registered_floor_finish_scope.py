@@ -800,6 +800,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_text_frame_receipts=row.get(
                     "raster_text_frame_receipts"
                 ),
+                raster_cross_project_authority_receipts=row.get(
+                    "raster_cross_project_authority_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
