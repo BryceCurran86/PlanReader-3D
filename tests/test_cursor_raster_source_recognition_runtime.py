@@ -99,6 +99,8 @@ def test_thickness_vs_annotation_and_no_invented_connectors():
     # Gap is reported, not a new wall face.
     gap = tuple(tasks["CU05"]["geometries_pdf_pts"][0])
     assert gap[0] == 40.0 and gap[2] == 56.0
+    assert tasks["CU19"]["status"] == "CANDIDATE"
+    assert tasks["CU19"]["geometries_pdf_pts"]
 
 
 def test_vector_openings_preserved_over_raster_and_competing_perimeters_abstain():
@@ -944,4 +946,49 @@ def test_cu10_anisotropic_survives_attach_and_unique_room_bind():
         },),
     )
     assert "annotation_not_walls" in words["tasks"]["CU06"]["reason"]
+
+
+def test_cu30_hex_sha_page_index_and_geometry_alias_replay():
+    face = _prim(RASTER_WALL_BAND_FACE, (10.0, 10.0, 90.0, 10.0))
+    model = {
+        "source_sha256": "AB" + "c" * 62,
+        "page_index": "3",
+        "walls": [{
+            "trace_wall_id": "w-hex",
+            "bounds_pdf_pts": (0.0, 0.0, 100.0, 20.0),
+        }],
+        "openings": [],
+        "rooms": [],
+    }
+    receipt = compile_cursor_raster_recognition(
+        (face,),
+        source_sha256="ab" + "c" * 62,
+        page_index=3,
+        canonical_model=model,
+    )
+    assert receipt["max_canonical_handoff"]["bound_wall_count"] == 1
+    assert receipt["max_canonical_handoff"]["reason"] != "canonical_trace_page_mismatch"
+    alias_receipt = {
+        "source_sha256": "ab" + "c" * 62,
+        "page_index": 3,
+        "evidence_geometries": [{
+            "kind": RASTER_WALL_BAND_FACE,
+            "geometry_pdf_pts": (10.0, 10.0, 90.0, 10.0),
+        }],
+        "tasks": {},
+    }
+    sidecar = attach_cursor_raster_evidence_to_canonical_trace(
+        type("T", (), {
+            "model": model,
+            "trace_model_id": "tm-hex",
+            "source_sha256": "ab" + "c" * 62,
+            "page_index": 3,
+            "summary": {},
+        })(),
+        alias_receipt,
+    )
+    assert sidecar["handoff"]["bound_wall_count"] == 1
+    assert sidecar["mutates_canonical_walls_openings_rooms"] is False
+    from pb_planreader_pdf_extractor import NATIVE_PAGE_FRAME_UNRESOLVED
+    assert NATIVE_PAGE_FRAME_UNRESOLVED
 

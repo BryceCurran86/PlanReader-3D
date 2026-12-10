@@ -1434,6 +1434,16 @@ class GenericPlanReaderExtractor:
                 )
 
                 for plan_page in first_plan_pages:
+                    native_bounds = native_plan_bounds.get(plan_page)
+                    if native_bounds is None:
+                        raster_stages.append({
+                            "status": "ABSTAINED",
+                            "reason": NATIVE_PAGE_FRAME_UNRESOLVED,
+                            "page_index": plan_page,
+                            "measurement_authorized": False,
+                            "commercial_publishable": False,
+                        })
+                        continue
                     page = doc[plan_page]
                     if not self._page_has_large_raster(page):
                         raster_stages.append({

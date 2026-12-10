@@ -189,6 +189,19 @@ def _point_on_seg(
     return math.hypot(px - qx, py - qy) <= tol
 
 
+def _hex_sha(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
+def _as_page_index(value: Any) -> int | None:
+    if type(value) is bool:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _row_aabb(row: Mapping[str, Any], bounds_key: str) -> tuple[float, float, float, float] | None:
     """Recover an axis-aligned box from canonical bounds or polygon. No invented geometry."""
     bounds = row.get(bounds_key) if isinstance(row, Mapping) else None
@@ -394,6 +407,9 @@ def compile_cursor_raster_recognition(
     vector_segs = _native_vector_segments(native_vector_segments)[:MAX_PRIMITIVES]
     max_axis = _native_vector_segments(max_raster_axis_segments)[:MAX_PRIMITIVES]
     word_boxes = _word_bboxes(source_words)
+    native_vector_openings = tuple(
+        row for row in native_vector_openings if isinstance(row, Mapping)
+    )[:MAX_PRIMITIVES]
     tasks: dict[str, RasterTaskReceipt] = {}
 
     # CU03 — wall thickness vs annotation strokes.
@@ -755,6 +771,7 @@ def compile_cursor_raster_recognition(
         _task(
             "CU19", "CANDIDATE", "raster_structural_coverage_discontinuities",
             n=len(gaps) + len(unresolved),
+            geoms=tuple(unresolved[:8]) + tuple(gaps[:8]),
         )
         if gaps or unresolved else
         _task("CU19", "ABSTAINED", "no_raster_coverage_discontinuity")
@@ -1406,9 +1423,11 @@ def _max_canonical_handoff(
     }
     if not isinstance(canonical_model, Mapping):
         return base
-    if str(canonical_model.get("source_sha256") or "") != str(source_sha256):
+    if _hex_sha(canonical_model.get("source_sha256")) != _hex_sha(source_sha256):
         return {**base, "reason": "canonical_trace_source_mismatch"}
-    if canonical_model.get("page_index") != page_index:
+    model_page = _as_page_index(canonical_model.get("page_index"))
+    src_page = _as_page_index(page_index)
+    if model_page is None or src_page is None or model_page != src_page:
         return {**base, "reason": "canonical_trace_page_mismatch"}
     walls = canonical_model.get("walls") or []
     openings = canonical_model.get("openings") or []
@@ -1569,7 +1588,12 @@ def _primitives_from_evidence_geometries(
         if not isinstance(row, Mapping):
             continue
         kind = str(row.get("kind") or "")
-        geom = _finite_seg(row.get("geometry_pt") or ())
+        geom = _finite_seg(
+            row.get("geometry_pt")
+            or row.get("geometry_pdf_pts")
+            or row.get("pixel_geometry")
+            or ()
+        )
         if not kind or geom is None:
             continue
         out.append(
@@ -1579,6 +1603,8 @@ def _primitives_from_evidence_geometries(
                 geometry_pt=geom,
             )
         )
+        if len(out) >= MAX_PRIMITIVES:
+            break
     return tuple(out)
 
 
