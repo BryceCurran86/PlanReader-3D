@@ -475,6 +475,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                     "section_transition_gaps_pdf_pts"
                 ),
                 label_parent_box_pages=row.get("label_parent_box_pages"),
+                same_native_block_label_code_pairs=row.get(
+                    "same_native_block_label_code_pairs"
+                ),
             )
         )
         note("open_plan_section_consumed")

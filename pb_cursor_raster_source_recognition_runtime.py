@@ -1075,6 +1075,19 @@ def compile_cursor_raster_recognition(
         if isinstance(row, Mapping)
     ]
     section["parent_box_is_wall"] = False
+    label_tokens = [
+        str(row.get("text") or "").strip()
+        for row in labels
+        if str(row.get("text") or "").strip()
+    ]
+    section["same_native_block_label_code_pairs"] = [
+        dict(row)
+        for row in cursor_same_native_block_room_label_and_code_pairs(
+            source_words,
+            finish_mark_typed_negatives,
+            room_label_tokens=label_tokens,
+        )
+    ]
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
     section["drop_occurrence_after_skip"] = False
@@ -1588,6 +1601,19 @@ def stamp_cursor_extractor_finish_scope_live(
         else:
             live["same_native_block_dimension_tokens"] = same_block
             live["same_native_block_dimension_tokens_exceed_safety_bound"] = False
+        label_tokens = [
+            str(row.get("text") or "").strip()
+            for row in label_rows
+            if str(row.get("text") or "").strip()
+        ]
+        live["same_native_block_label_code_pairs"] = [
+            dict(row)
+            for row in cursor_same_native_block_room_label_and_code_pairs(
+                all_words,
+                document_negatives,
+                room_label_tokens=label_tokens,
+            )
+        ][:512]
         hatch_ticks: list[dict[str, Any]] = []
         white_fills: list[dict[str, Any]] = []
         for page_index in sorted(words_by_page):
@@ -1676,6 +1702,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("section_transition_gaps_pdf_pts", [])
         live.setdefault("label_parent_box_pages", [])
         live.setdefault("parent_box_is_wall", False)
+        live.setdefault("same_native_block_label_code_pairs", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -1776,6 +1803,25 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(parent_pages) >= 64:
             break
     parent_packet = cursor_label_parent_box_is_not_room_or_wall(pages=parent_pages)
+    pair_rows: list[Any] = [
+        dict(row)
+        for row in (live.get("same_native_block_label_code_pairs") or ())
+        if isinstance(row, Mapping)
+    ]
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("same_native_block_label_code_pairs") or ():
+            if isinstance(row, Mapping):
+                pair_rows.append(dict(row))
+            if len(pair_rows) >= 512:
+                break
+        if len(pair_rows) >= 512:
+            break
+    pair_packet = cursor_same_block_label_code_pairs_are_not_unique_bind(pair_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -1820,6 +1866,11 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:64],
         "parent_box_is_wall": False,
         "parent_box_used_as_room_polygon": False,
+        "same_native_block_label_code_pairs": list(
+            pair_packet.get("same_native_block_label_code_pairs") or ()
+        )[:512],
+        "unique_pair": False,
+        "unique_section_finish": False,
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -4439,6 +4490,39 @@ def cursor_label_parent_box_is_not_room_or_wall(
     }
 
 
+def cursor_same_block_label_code_pairs_are_not_unique_bind(
+    pairs: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """A native block sharing a room label and finish code is not unique-bind.
+
+    CAD-stacked label+code is review-only. Does not skip exclusive-room
+    unique-bind. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in pairs or ():
+        if not isinstance(row, Mapping):
+            continue
+        payload = dict(row)
+        payload["unique_pair"] = False
+        payload["unique_section_finish"] = False
+        payload["unique_floor_mark_bind_allowed"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 512:
+            break
+    return {
+        "same_native_block_label_code_pairs": rows,
+        "unique_pair": False,
+        "unique_section_finish": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "same_block_label_code_is_not_unique_bind",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
@@ -4447,6 +4531,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     false_internal_wall_assumption_faces: Sequence[Any] | None = None,
     section_transition_gaps_pdf_pts: Sequence[Any] | None = None,
     label_parent_box_pages: Sequence[Any] | None = None,
+    same_native_block_label_code_pairs: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -4481,11 +4566,17 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if label_parent_box_pages is not None
         else payload.get("label_parent_box_pages")
     )
+    pair_src = (
+        same_native_block_label_code_pairs
+        if same_native_block_label_code_pairs is not None
+        else payload.get("same_native_block_label_code_pairs")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
     gaps = cursor_section_transition_gaps_are_not_walls(gap_src)
     parent = cursor_label_parent_box_is_not_room_or_wall(pages=parent_src)
+    pairs = cursor_same_block_label_code_pairs_are_not_unique_bind(pair_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -4501,6 +4592,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["label_parent_box_pages"] = list(
         parent.get("label_parent_box_pages") or ()
     )
+    payload["same_native_block_label_code_pairs"] = list(
+        pairs.get("same_native_block_label_code_pairs") or ()
+    )
+    payload["unique_pair"] = False
+    payload["unique_section_finish"] = False
     payload["parent_box_is_wall"] = False
     payload["parent_box_used_as_room_polygon"] = False
     payload["section_polygon_invented"] = False
@@ -4542,6 +4638,7 @@ def cursor_section_not_room_bind_gate(
     false_internal_wall_assumption_faces: Sequence[Any] | None = None,
     section_transition_gaps_pdf_pts: Sequence[Any] | None = None,
     label_parent_box_pages: Sequence[Any] | None = None,
+    same_native_block_label_code_pairs: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -4556,6 +4653,7 @@ def cursor_section_not_room_bind_gate(
     Unpaired faces between section labels are not partition walls.
     Raster gaps between named sections are never filled as walls.
     The AABB of named section labels is not a wall and not a room ring.
+    Same-block label+code pairs are not unique-mark ownership.
     """
     page_marks = tuple(
         row
@@ -4663,6 +4761,9 @@ def cursor_section_not_room_bind_gate(
     label_parent = cursor_label_parent_box_is_not_room_or_wall(
         pages=parent_pages,
     )
+    label_code_pairs = cursor_same_block_label_code_pairs_are_not_unique_bind(
+        same_native_block_label_code_pairs,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -4747,6 +4848,12 @@ def cursor_section_not_room_bind_gate(
         "parent_box_is_wall": False,
         "parent_box_used_as_room_polygon": False,
         "section_polygon_invented": False,
+        "same_native_block_label_code_pairs": list(
+            label_code_pairs.get("same_native_block_label_code_pairs") or ()
+        ),
+        "unique_pair": False,
+        "unique_section_finish": False,
+        "same_block_label_code_is_not_unique_bind": True,
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -4815,6 +4922,11 @@ def cursor_corroborated_figured_area_section_handoff(
         "parent_box_is_wall": False,
         "parent_box_used_as_room_polygon": False,
         "section_polygon_invented": False,
+        "same_native_block_label_code_pairs": list(
+            payload.get("same_native_block_label_code_pairs") or ()
+        ),
+        "unique_pair": False,
+        "unique_section_finish": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": reason,

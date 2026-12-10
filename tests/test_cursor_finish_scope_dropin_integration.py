@@ -216,6 +216,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "false_internal_wall_assumption_faces" in source
     assert "section_transition_gaps_pdf_pts" in source
     assert "label_parent_box_pages" in source
+    assert "same_native_block_label_code_pairs" in source
     assert "cursor_finish_scope_packet_from_source" in source
     assert "_matching_parent_floor_for_section_gate" in source
     assert "allow_unique_bind" in source
@@ -239,6 +240,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "false_internal_wall_assumption_faces" in registrar_src
     assert "section_transition_gaps_pdf_pts" in registrar_src
     assert "label_parent_box_pages" in registrar_src
+    assert "same_native_block_label_code_pairs" in registrar_src
     assert "same_sheet" in registrar_src
     assert "support_page_id == target_page_id or not room_label" not in registrar_src
     assert registrar_src.find("cursor_section_not_room_bind_gate") < registrar_src.find(

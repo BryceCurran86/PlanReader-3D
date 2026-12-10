@@ -71,6 +71,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_false_internal_wall_faces_are_not_walls,
     cursor_section_transition_gaps_are_not_walls,
     cursor_label_parent_box_is_not_room_or_wall,
+    cursor_same_block_label_code_pairs_are_not_unique_bind,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
@@ -3811,6 +3812,51 @@ def test_label_parent_box_is_not_a_wall_or_room_polygon():
     assert copied["parent_box_used_as_room_polygon"] is False
     assert copied["measurement_authorized"] is False
     assert copied["label_parent_box_pages"][0]["parent_box_is_wall"] is False
+
+
+def test_same_block_label_code_pairs_are_not_unique_bind():
+    words = (
+        {"text": "ZONEA", "block_no": 1, "page_index": 0, "bbox": (10.0, 10.0, 30.0, 18.0)},
+        {"text": "FT9", "block_no": 1, "page_index": 0, "bbox": (10.0, 20.0, 24.0, 28.0)},
+        {"text": "FT9", "block_no": 8, "page_index": 0, "bbox": (80.0, 80.0, 94.0, 88.0)},
+    )
+    pairs = cursor_same_native_block_room_label_and_code_pairs(
+        words, (), room_label_tokens=("ZONEA",),
+    )
+    sanitised = cursor_same_block_label_code_pairs_are_not_unique_bind(pairs)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["unique_pair"] is False
+    assert sanitised["unique_section_finish"] is False
+    assert sanitised["unique_floor_mark_bind_allowed"] is False
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        same_native_block_label_code_pairs=pairs,
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["unique_pair"] is False
+    assert exclusive["same_block_label_code_is_not_unique_bind"] is True
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        same_native_block_label_code_pairs=pairs,
+    )
+    assert section_skip["skip_unique_bind"] is True
+    assert section_skip["unique_pair"] is False
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        same_native_block_label_code_pairs=pairs,
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["unique_pair"] is False
+    assert copied["measurement_authorized"] is False
+    assert copied["same_native_block_label_code_pairs"][0]["unique_pair"] is False
 
 
 def test_target_box_is_never_a_physical_room_polygon():

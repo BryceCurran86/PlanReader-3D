@@ -688,6 +688,10 @@ def register_cross_sheet_floor_finish_correspondences(
                 )
                 or (),
                 label_parent_box_pages=pkt.get("label_parent_box_pages") or (),
+                same_native_block_label_code_pairs=pkt.get(
+                    "same_native_block_label_code_pairs"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:
