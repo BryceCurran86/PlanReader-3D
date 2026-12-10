@@ -1642,6 +1642,18 @@ def compile_cursor_raster_recognition(
             "commercial_publishable": False,
         }
     ]
+    section["raster_second_graph_receipts"] = [
+        {
+            "kind": "raster_second_canonical_graph",
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2581,6 +2593,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_retained_candidate_receipts", [])
         live.setdefault("raster_second_schema_receipts", [])
         live.setdefault("raster_evidence_contract_receipts", [])
+        live.setdefault("raster_second_graph_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -3612,6 +3625,20 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
     contract_packet = cursor_existing_evidence_contracts_are_required(
         contract_rows,
     )
+    graph_rows: list[Any] = list(live.get("raster_second_graph_receipts") or ())
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_second_graph_receipts") or ():
+            graph_rows.append(row)
+            if len(graph_rows) >= 8:
+                break
+        if len(graph_rows) >= 8:
+            break
+    graph_packet = cursor_second_canonical_graph_is_not_authority(graph_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -3833,6 +3860,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_evidence_contract_receipts": list(
             contract_packet.get("raster_evidence_contract_receipts") or ()
+        )[:8],
+        "raster_second_graph_receipts": list(
+            graph_packet.get("raster_second_graph_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -6727,6 +6757,52 @@ def cursor_existing_evidence_contracts_are_required(
     }
 
 
+def cursor_second_canonical_graph_is_not_authority(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """A second canonical graph is not measurement authority.
+
+    A competing canonical graph is not a measurement, not unique-bind skip,
+    and never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("candidate_id"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_second_canonical_graph"
+        rec["wall_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["commercial_publishable"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_second_graph_receipts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "second_canonical_graph_is_not_authority",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -9012,6 +9088,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_retained_candidate_receipts: Sequence[Any] | None = None,
     raster_second_schema_receipts: Sequence[Any] | None = None,
     raster_evidence_contract_receipts: Sequence[Any] | None = None,
+    raster_second_graph_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -9336,6 +9413,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_evidence_contract_receipts is not None
         else payload.get("raster_evidence_contract_receipts")
     )
+    graph_src = (
+        raster_second_graph_receipts
+        if raster_second_graph_receipts is not None
+        else payload.get("raster_second_graph_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -9429,6 +9511,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     retain = cursor_retain_all_plausible_candidates(retain_src)
     schema = cursor_second_quantity_schema_is_not_authority(schema_src)
     contract = cursor_existing_evidence_contracts_are_required(contract_src)
+    graph = cursor_second_canonical_graph_is_not_authority(graph_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -9619,6 +9702,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_evidence_contract_receipts"] = list(
         contract.get("raster_evidence_contract_receipts") or ()
     )
+    payload["raster_second_graph_receipts"] = list(
+        graph.get("raster_second_graph_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -9748,6 +9834,7 @@ def cursor_section_not_room_bind_gate(
     raster_retained_candidate_receipts: Sequence[Any] | None = None,
     raster_second_schema_receipts: Sequence[Any] | None = None,
     raster_evidence_contract_receipts: Sequence[Any] | None = None,
+    raster_second_graph_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -9821,6 +9908,7 @@ def cursor_section_not_room_bind_gate(
     All plausible candidates stay retained.
     A second quantity schema is not measurement authority.
     Existing evidence contracts are required.
+    A second canonical graph is not measurement authority.
     """
     page_marks = tuple(
         row
@@ -10087,6 +10175,9 @@ def cursor_section_not_room_bind_gate(
     )
     contract = cursor_existing_evidence_contracts_are_required(
         raster_evidence_contract_receipts,
+    )
+    graph = cursor_second_canonical_graph_is_not_authority(
+        raster_second_graph_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -10421,6 +10512,10 @@ def cursor_section_not_room_bind_gate(
             contract.get("raster_evidence_contract_receipts") or ()
         ),
         "existing_evidence_contracts_are_required": True,
+        "raster_second_graph_receipts": list(
+            graph.get("raster_second_graph_receipts") or ()
+        ),
+        "second_canonical_graph_is_not_authority": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -10674,6 +10769,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_evidence_contract_receipts": list(
             payload.get("raster_evidence_contract_receipts") or ()
+        ),
+        "raster_second_graph_receipts": list(
+            payload.get("raster_second_graph_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
