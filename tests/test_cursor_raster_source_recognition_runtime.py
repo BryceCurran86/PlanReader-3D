@@ -56,6 +56,8 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_tgt_in_floor_is_not_exclusive_room,
     cursor_parent_floor_covered_by_support_box,
     cursor_extra_codes_from_schedule_definitions,
+    cursor_extra_codes_from_source,
+    cursor_extra_codes_for_finish_scope_packet,
     cursor_union_caller_extra_codes,
     cursor_target_box_is_not_room_polygon,
     cursor_section_not_room_bind_gate,
@@ -2603,6 +2605,33 @@ def test_schedule_definition_extra_codes_drop_incomplete_and_never_harvest_legen
     assert unioned["legend_harvest"] is False
     assert unioned["named_plan_allowlist"] is False
     assert unioned["measurement_authorized"] is False
+    from types import SimpleNamespace
+
+    stamped = SimpleNamespace(cursor_extra_codes=("ZZQ", "WFPB"))
+    from_source = cursor_extra_codes_from_source(stamped)
+    assert from_source["extra_codes"] == ("WFPB", "ZZQ") or set(from_source["extra_codes"]) == {
+        "WFPB",
+        "ZZQ",
+    }
+    assert from_source["legend_harvest"] is False
+    assert from_source["measurement_authorized"] is False
+    live_src = SimpleNamespace(
+        cursor_raster_recognition_live={"extra_codes": ["ZZQ"]},
+        raw_definitions={"FT9": [{"code": "FT9", "status": "corroborated"}]},
+    )
+    mixed = cursor_extra_codes_for_finish_scope_packet(
+        live_src,
+        ({"code": "FT3"}, {"code": "ZZQ"}),
+    )
+    assert "ZZQ" in mixed
+    assert "FT3" in mixed
+    assert "FT9" in mixed
+    assert "LEGEND" not in mixed
+    none_src = cursor_extra_codes_from_source(None)
+    assert none_src["extra_codes"] == ()
+    empty_marks = cursor_extra_codes_for_finish_scope_packet(stamped, ())
+    assert "ZZQ" in empty_marks
+    assert empty_marks  # same-sheet empty occurrence marks still keep source codes
 
 
 def test_tgt_in_floor_alone_is_not_exclusive_room_identity():

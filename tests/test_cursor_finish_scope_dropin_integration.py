@@ -197,6 +197,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "section_handoffs_out" in registrar_src
     assert "section_handoffs_acc" in registrar_src
     assert "SourceFloorFinishCorrespondenceRecords" in registrar_src
+    assert "cursor_extra_codes_for_finish_scope_packet" in registrar_src
     assert "same_sheet" in registrar_src
     assert "support_page_id == target_page_id or not room_label" not in registrar_src
     assert registrar_src.find("cursor_section_not_room_bind_gate") < registrar_src.find(

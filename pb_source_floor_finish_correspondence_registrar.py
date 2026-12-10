@@ -580,6 +580,7 @@ def register_cross_sheet_floor_finish_correspondences(
         try:
             from pb_cursor_raster_source_recognition_runtime import (
                 cursor_corroborated_figured_area_section_handoff,
+                cursor_extra_codes_for_finish_scope_packet,
                 cursor_finish_scope_packet_from_extractor,
                 cursor_finish_scope_packet_from_pdf_bytes,
                 cursor_merge_plan_sheet_finish_marks,
@@ -587,6 +588,7 @@ def register_cross_sheet_floor_finish_correspondences(
             )
         except ImportError:
             cursor_corroborated_figured_area_section_handoff = None
+            cursor_extra_codes_for_finish_scope_packet = None
             cursor_finish_scope_packet_from_extractor = None
             cursor_finish_scope_packet_from_pdf_bytes = None
             cursor_merge_plan_sheet_finish_marks = None
@@ -602,13 +604,20 @@ def register_cross_sheet_floor_finish_correspondences(
             )
             if not isinstance(pkt, Mapping) or not pkt.get("label_rows"):
                 if cursor_finish_scope_packet_from_pdf_bytes is not None:
-                    occ_codes = tuple(
-                        sorted(
-                            {
-                                str(row.get("code") or "").strip().upper()
-                                for row in all_sheet_marks
-                                if isinstance(row, Mapping) and str(row.get("code") or "").strip()
-                            }
+                    occ_codes = (
+                        cursor_extra_codes_for_finish_scope_packet(
+                            source, all_sheet_marks
+                        )
+                        if cursor_extra_codes_for_finish_scope_packet is not None
+                        else tuple(
+                            sorted(
+                                {
+                                    str(row.get("code") or "").strip().upper()
+                                    for row in all_sheet_marks
+                                    if isinstance(row, Mapping)
+                                    and str(row.get("code") or "").strip()
+                                }
+                            )
                         )
                     )
                     pkt = cursor_finish_scope_packet_from_pdf_bytes(

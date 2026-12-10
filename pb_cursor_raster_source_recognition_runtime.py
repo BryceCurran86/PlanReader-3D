@@ -3588,6 +3588,57 @@ def cursor_union_caller_extra_codes(*groups: Any) -> dict[str, Any]:
     }
 
 
+def cursor_extra_codes_from_source(source: Any = None) -> dict[str, Any]:
+    """Read schedule-authenticated extra_codes already attached to source.
+
+    Accepts ``cursor_extra_codes``, extractor live ``extra_codes``, and
+    definition mappings via ``cursor_extra_codes_from_schedule_definitions``.
+    Does not harvest legend tokens or named plans. Never FIRM.
+    """
+    if source is None:
+        return cursor_union_caller_extra_codes()
+    groups: list[Any] = [getattr(source, "cursor_extra_codes", None)]
+    live = getattr(source, "cursor_raster_recognition_live", None)
+    if isinstance(live, Mapping):
+        groups.append(live.get("extra_codes"))
+    extractor = getattr(source, "_extractor", None)
+    if extractor is None:
+        extractor = getattr(getattr(source, "_producer", None), "_extractor", None)
+    if extractor is not None and extractor is not source:
+        groups.append(getattr(extractor, "cursor_extra_codes", None))
+        live2 = getattr(extractor, "cursor_raster_recognition_live", None)
+        if isinstance(live2, Mapping):
+            groups.append(live2.get("extra_codes"))
+    for attr in ("raw_definitions", "material_definitions", "schedule_definitions"):
+        defs = getattr(source, attr, None)
+        if defs is not None:
+            groups.append(cursor_extra_codes_from_schedule_definitions(defs))
+    return cursor_union_caller_extra_codes(*groups)
+
+
+def cursor_extra_codes_for_finish_scope_packet(
+    source: Any = None,
+    occurrence_marks: Sequence[Any] | None = None,
+) -> tuple[str, ...]:
+    """Union source-authenticated extra_codes with occurrence mark codes.
+
+    Same-sheet registrar marks may be empty; source extra_codes still apply.
+    Never harvests legend. Never FIRM.
+    """
+    occ: list[str] = []
+    for row in occurrence_marks or ():
+        if not isinstance(row, Mapping):
+            continue
+        code = str(row.get("code") or "").strip().upper()
+        if code:
+            occ.append(code)
+    packet = cursor_union_caller_extra_codes(
+        occ,
+        cursor_extra_codes_from_source(source),
+    )
+    return tuple(packet.get("extra_codes") or ())
+
+
 def cursor_target_box_is_not_room_polygon(
     *,
     wall_bounded_polygon_pdf_pts: Sequence[Any] | None = None,
