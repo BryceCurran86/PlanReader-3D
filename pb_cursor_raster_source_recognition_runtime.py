@@ -3394,6 +3394,21 @@ def compile_cursor_raster_recognition(
             "takeoff_eligible": False,
         }
     ]
+    section["raster_new_shadow_opening_count_receipts"] = [
+        {
+            "kind": "raster_new_shadow_opening_count",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -4456,6 +4471,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_w7_hatch_span_unreconciled_receipts", [])
         live.setdefault("raster_width_without_scale_receipts", [])
         live.setdefault("raster_fill_hits_zero_receipts", [])
+        live.setdefault("raster_new_shadow_opening_count_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -7455,6 +7471,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(fh_zro_rows) >= 8:
             break
     fh_zro_packet = cursor_fill_hits_zero_is_not_wall(fh_zro_rows)
+    ns_opn_rows: list[Any] = list(
+        live.get("raster_new_shadow_opening_count_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_new_shadow_opening_count_receipts") or ():
+            ns_opn_rows.append(row)
+            if len(ns_opn_rows) >= 8:
+                break
+        if len(ns_opn_rows) >= 8:
+            break
+    ns_opn_packet = cursor_new_shadow_opening_count_is_not_firm(ns_opn_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -8045,6 +8077,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_fill_hits_zero_receipts": list(
             fh_zro_packet.get("raster_fill_hits_zero_receipts") or ()
+        )[:8],
+        "raster_new_shadow_opening_count_receipts": list(
+            ns_opn_packet.get("raster_new_shadow_opening_count_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -17437,6 +17472,61 @@ def cursor_fill_hits_zero_is_not_wall(
     }
 
 
+def cursor_new_shadow_opening_count_is_not_firm(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """new_shadow opening counts are not FIRM.
+
+    Recovered new-shadow opening-count receipts stay unpublished. That
+    is not unique-bind skip and never FIRM. CanonicalOpening.takeoff
+    stays ineligible.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_new_shadow_opening_count"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_new_shadow_opening_count_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "reason": "new_shadow_opening_count_is_not_firm",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -19845,6 +19935,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_w7_hatch_span_unreconciled_receipts: Sequence[Any] | None = None,
     raster_width_without_scale_receipts: Sequence[Any] | None = None,
     raster_fill_hits_zero_receipts: Sequence[Any] | None = None,
+    raster_new_shadow_opening_count_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -20784,6 +20875,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_fill_hits_zero_receipts is not None
         else payload.get("raster_fill_hits_zero_receipts")
     )
+    ns_opn_src = (
+        raster_new_shadow_opening_count_receipts
+        if raster_new_shadow_opening_count_receipts is not None
+        else payload.get("raster_new_shadow_opening_count_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -21000,6 +21096,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     hf_spn = cursor_w7_hatch_span_unreconciled_is_not_firm(hf_spn_src)
     wd_sc = cursor_width_without_scale_is_not_firm(wd_sc_src)
     fh_zro = cursor_fill_hits_zero_is_not_wall(fh_zro_src)
+    ns_opn = cursor_new_shadow_opening_count_is_not_firm(ns_opn_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -21559,6 +21656,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_fill_hits_zero_receipts"] = list(
         fh_zro.get("raster_fill_hits_zero_receipts") or ()
     )
+    payload["raster_new_shadow_opening_count_receipts"] = list(
+        ns_opn.get("raster_new_shadow_opening_count_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -21811,6 +21911,7 @@ def cursor_section_not_room_bind_gate(
     raster_w7_hatch_span_unreconciled_receipts: Sequence[Any] | None = None,
     raster_width_without_scale_receipts: Sequence[Any] | None = None,
     raster_fill_hits_zero_receipts: Sequence[Any] | None = None,
+    raster_new_shadow_opening_count_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -22642,6 +22743,9 @@ def cursor_section_not_room_bind_gate(
     fh_zro = cursor_fill_hits_zero_is_not_wall(
         raster_fill_hits_zero_receipts,
     )
+    ns_opn = cursor_new_shadow_opening_count_is_not_firm(
+        raster_new_shadow_opening_count_receipts,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -23467,6 +23571,10 @@ def cursor_section_not_room_bind_gate(
             fh_zro.get("raster_fill_hits_zero_receipts") or ()
         ),
         "fill_hits_zero_is_not_wall": True,
+        "raster_new_shadow_opening_count_receipts": list(
+            ns_opn.get("raster_new_shadow_opening_count_receipts") or ()
+        ),
+        "new_shadow_opening_count_is_not_firm": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -24089,6 +24197,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_fill_hits_zero_receipts": list(
             payload.get("raster_fill_hits_zero_receipts") or ()
+        ),
+        "raster_new_shadow_opening_count_receipts": list(
+            payload.get("raster_new_shadow_opening_count_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
