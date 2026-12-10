@@ -19,6 +19,7 @@ from typing import Any
 
 from pb_migration_contracts import stable_contract_id
 from pb_raster_opening_source_primitives import (
+    BAND_MAX_THICKNESS_PT,
     MAX_PRIMITIVES,
     RASTER_LINE_RUN,
     RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION,
@@ -138,6 +139,33 @@ def _collinear_gap(
         x = (top[0] + bottom[0]) / 2.0
         return (x, top[3], x, bottom[1])
     return None
+
+
+def _gap_occupied_by_face(
+    gap: tuple[float, float, float, float],
+    faces: Sequence[tuple[float, float, float, float]],
+) -> bool:
+    """True when another collinear face occupies the open interruption interval."""
+    axis = _axis(gap)
+    if axis is None:
+        return False
+    gx0, gy0, gx1, gy1 = gap
+    for face in faces:
+        if _axis(face) != axis:
+            continue
+        if axis == "horizontal":
+            if abs(face[1] - gy0) > _COLLINEAR_PT:
+                continue
+            lo = max(min(face[0], face[2]), min(gx0, gx1))
+            hi = min(max(face[0], face[2]), max(gx0, gx1))
+        else:
+            if abs(face[0] - gx0) > _COLLINEAR_PT:
+                continue
+            lo = max(min(face[1], face[3]), min(gy0, gy1))
+            hi = min(max(face[1], face[3]), max(gy0, gy1))
+        if hi - lo > _COLLINEAR_PT:
+            return True
+    return False
 
 
 def _point_on_seg(
@@ -374,7 +402,7 @@ def compile_cursor_raster_recognition(
     for i, a in enumerate(faces):
         for b in faces[i + 1:]:
             gap = _collinear_gap(a, b)
-            if gap is not None:
+            if gap is not None and not _gap_occupied_by_face(gap, faces):
                 gaps.append(gap)
     gaps = sorted(set(gaps))
     vector_opening_hits = 0
@@ -772,6 +800,8 @@ def compile_cursor_raster_recognition(
     handoff = _max_canonical_handoff(
         tasks, canonical_model=canonical_model, faces=faces, gaps=tuple(gaps),
         source_sha256=source_sha256, page_index=page_index,
+        thin=thin, lines=lines,
+        thickness_spacings_pt=tuple(sorted({round(s, 1) for s in spacings})),
     )
     tasks["CU30"] = _task(
         "CU30",
@@ -932,7 +962,7 @@ def native_vector_segments_from_page_drawings(
 
 
 def BAND_PAIR_PT() -> float:
-    return 12.0
+    return float(BAND_MAX_THICKNESS_PT)
 
 
 def _overlap_1d(a0: float, a1: float, b0: float, b1: float) -> bool:
@@ -1108,6 +1138,9 @@ def _max_canonical_handoff(
     gaps: Sequence[tuple[float, float, float, float]],
     source_sha256: str,
     page_index: int,
+    thin: Sequence[tuple[float, float, float, float]] = (),
+    lines: Sequence[tuple[float, float, float, float]] = (),
+    thickness_spacings_pt: Sequence[float] = (),
 ) -> dict[str, Any]:
     def _kind_rows(tid: str) -> list[list[float]]:
         rec = tasks.get(tid)
@@ -1153,6 +1186,7 @@ def _max_canonical_handoff(
             getattr(tasks.get("CU14"), "competing_candidate_count", 0) or 0
         ),
         "thickness_step_resolved_by_nearest": False,
+        "thickness_step_spacings_pt": [float(v) for v in thickness_spacings_pt],
         "wall_authority": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -1167,6 +1201,15 @@ def _max_canonical_handoff(
         "styles_retained_count": int(
             getattr(tasks.get("CU29"), "observation_count", 0) or 0
         ),
+        "style_kinds": [
+            kind
+            for kind, group in (
+                (RASTER_WALL_BAND_FACE, faces),
+                (RASTER_THIN_INK_RUN, thin),
+                (RASTER_LINE_RUN, lines),
+            )
+            if group
+        ],
         "silent_merge": False,
         "wall_authority": False,
         "measurement_authorized": False,

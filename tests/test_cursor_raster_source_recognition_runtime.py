@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 
 import cv2
 import fitz
@@ -675,3 +676,50 @@ def test_extractor_large_raster_gate_recovers_existing_page_image_rule():
     large_page.insert_image(large_page.rect, stream=bytes(large_png))
     assert GenericPlanReaderExtractor._page_has_large_raster(large_page) is True
     large.close()
+
+
+def test_split_rotation_unrelated_content_invariance_and_thickness_spacings():
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 40.0, 28.0))
+    split_left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 20.0, 20.0))
+    split_mid = _prim(RASTER_WALL_BAND_FACE, (20.0, 20.0, 40.0, 20.0))
+    far = _prim(RASTER_THIN_INK_RUN, (400.0, 400.0, 420.0, 400.0))
+    base = (left, right, partner)
+    split = (split_left, split_mid, right, partner)
+    unrelated = base + (far,)
+
+    def _rot90(prim):
+        x0, y0, x1, y1 = prim.geometry_pt
+        return _prim(prim.primitive_kind, (-y0, x0, -y1, x1))
+
+    r_base = compile_cursor_raster_recognition(base, source_sha256="c" * 64, page_index=0)
+    r_split = compile_cursor_raster_recognition(split, source_sha256="c" * 64, page_index=0)
+    r_extra = compile_cursor_raster_recognition(unrelated, source_sha256="c" * 64, page_index=0)
+    r_rot = compile_cursor_raster_recognition(
+        tuple(_rot90(p) for p in base), source_sha256="c" * 64, page_index=0,
+    )
+    gap = tuple(r_base["tasks"]["CU05"]["geometries_pdf_pts"][0])
+    split_gap = tuple(r_split["tasks"]["CU05"]["geometries_pdf_pts"][0])
+    extra_gap = tuple(r_extra["tasks"]["CU05"]["geometries_pdf_pts"][0])
+    rot_gap = tuple(r_rot["tasks"]["CU05"]["geometries_pdf_pts"][0])
+    assert abs((split_gap[2] - split_gap[0]) - (gap[2] - gap[0])) < 1e-9
+    assert tuple(extra_gap) == gap
+    assert abs(math.hypot(rot_gap[2] - rot_gap[0], rot_gap[3] - rot_gap[1]) - (gap[2] - gap[0])) < 1e-9
+    assert r_base["invented_geometry"] is False
+    assert r_split["invented_geometry"] is False
+    assert r_extra["tasks"]["CU29"]["status"] == "CANDIDATE"
+    coverage = r_extra["max_canonical_handoff"]["coverage_evidence"]
+    assert RASTER_WALL_BAND_FACE in coverage["style_kinds"]
+    assert RASTER_THIN_INK_RUN in coverage["style_kinds"]
+    wide = (
+        _prim(RASTER_WALL_BAND_FACE, (0.0, 10.0, 80.0, 10.0)),
+        _prim(RASTER_WALL_BAND_FACE, (0.0, 18.0, 80.0, 18.0)),
+        _prim(RASTER_WALL_BAND_FACE, (0.0, 40.0, 80.0, 40.0)),
+        _prim(RASTER_WALL_BAND_FACE, (0.0, 44.0, 80.0, 44.0)),
+    )
+    thick = compile_cursor_raster_recognition(wide, source_sha256="d" * 64, page_index=0)
+    spacings = thick["max_canonical_handoff"]["thickness_evidence"]["thickness_step_spacings_pt"]
+    assert spacings == sorted(spacings)
+    assert len(spacings) >= 2
+    assert thick["max_canonical_handoff"]["thickness_evidence"]["thickness_step_resolved_by_nearest"] is False
