@@ -2505,6 +2505,10 @@ class CrossViewFloorFinishProducer:
                         "raster_w7_hatch_span_unreconciled_receipts"
                     )
                     or (),
+                    raster_width_without_scale_receipts=pkt.get(
+                        "raster_width_without_scale_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

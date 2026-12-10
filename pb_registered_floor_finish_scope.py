@@ -980,6 +980,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_w7_hatch_span_unreconciled_receipts=row.get(
                     "raster_w7_hatch_span_unreconciled_receipts"
                 ),
+                raster_width_without_scale_receipts=row.get(
+                    "raster_width_without_scale_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
