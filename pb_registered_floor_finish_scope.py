@@ -516,6 +516,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 unresolved_raster_wall_segment_receipts=row.get(
                     "unresolved_raster_wall_segment_receipts"
                 ),
+                raster_doorway_interruptions_pdf_pts=row.get(
+                    "raster_doorway_interruptions_pdf_pts"
+                ),
             )
         )
         note("open_plan_section_consumed")

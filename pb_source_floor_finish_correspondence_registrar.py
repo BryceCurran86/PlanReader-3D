@@ -746,6 +746,10 @@ def register_cross_sheet_floor_finish_correspondences(
                     "unresolved_raster_wall_segment_receipts"
                 )
                 or (),
+                raster_doorway_interruptions_pdf_pts=pkt.get(
+                    "raster_doorway_interruptions_pdf_pts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:
