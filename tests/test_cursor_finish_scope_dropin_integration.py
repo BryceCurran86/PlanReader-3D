@@ -197,3 +197,23 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
         unresolved_canonical_floor_ids=(),
     )
     assert empty.open_plan_section_handoffs == ()
+
+    from pb_cursor_raster_source_recognition_runtime import (
+        cursor_open_plan_section_quantity_from_handoffs,
+    )
+
+    skipped = cursor_open_plan_section_quantity_from_handoffs(
+        handoffs=(
+            {
+                "canonical_floor_id": "floor-a",
+                "proposed_room_label": "FOOD PREP",
+                "issue_section_quantity_from_corroborated_figured_area": True,
+                "area_record_normalized_m2": 12.5,
+            },
+        ),
+        canonical_floor_id="floor-a",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert skipped["issue_section_quantity_from_corroborated_figured_area"] is True
+    assert skipped["mint_unique_mark_correspondence"] is False
+    assert skipped["commercial_publishable"] is False

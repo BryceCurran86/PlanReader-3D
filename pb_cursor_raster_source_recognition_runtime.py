@@ -4092,6 +4092,31 @@ def cursor_open_plan_section_quantity_from_finish_result(
     }
 
 
+def cursor_open_plan_section_quantity_from_handoffs(
+    *,
+    handoffs: Sequence[Mapping[str, Any]] | None = None,
+    canonical_floor_id: str | None = None,
+    corroborated_figured_area_m2: Any = None,
+) -> dict[str, Any]:
+    """AG recover after registrar skip: one matching section handoff, or abstain.
+
+    Same fail-closed rules as ``cursor_open_plan_section_quantity_from_finish_result``.
+    Does not mint unique-mark correspondence, treat the figured box as a room,
+    pick first/nearest, or authorize FIRM.
+    """
+
+    class _Rows:
+        open_plan_section_handoffs = tuple(
+            dict(row) for row in (handoffs or ()) if isinstance(row, Mapping)
+        )
+
+    return cursor_open_plan_section_quantity_from_finish_result(
+        finish_result=_Rows(),
+        canonical_floor_id=canonical_floor_id,
+        corroborated_figured_area_m2=corroborated_figured_area_m2,
+    )
+
+
 def cursor_same_native_block_dimension_tokens(
     words: Sequence[Any] | None,
     section_labels: Sequence[Mapping[str, Any]] | None,

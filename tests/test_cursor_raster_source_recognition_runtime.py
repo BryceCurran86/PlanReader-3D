@@ -61,6 +61,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_section_not_room_bind_gate,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
+    cursor_open_plan_section_quantity_from_handoffs,
     cursor_open_plan_section_names_inside_parent,
     cursor_open_plan_section_boundary_receipt,
     cursor_title_strip_room_name_receipts,
@@ -3029,6 +3030,28 @@ def test_figured_box_with_one_parent_section_is_extent_candidate_not_room():
         corroborated_figured_area_m2=1.0,
     )
     assert tied["reason"] == "competing_open_plan_section_handoffs"
+    rows = (
+        {
+            "canonical_floor_id": "floor-a",
+            "proposed_room_label": "FOOD PREP",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "area_record_normalized_m2": 12.5,
+        },
+    )
+    from_list = cursor_open_plan_section_quantity_from_handoffs(
+        handoffs=rows,
+        canonical_floor_id="floor-a",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert from_list["issue_section_quantity_from_corroborated_figured_area"] is True
+    assert from_list["mint_unique_mark_correspondence"] is False
+    assert from_list["measurement_authorized"] is False
+    empty = cursor_open_plan_section_quantity_from_handoffs(
+        handoffs=(),
+        canonical_floor_id="floor-a",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert empty["reason"] == "no_open_plan_section_handoff"
 
 
 def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():
