@@ -257,6 +257,7 @@ def compile_cursor_raster_recognition(
     registration: RasterTaskReceipt | None = None,
     canonical_model: Mapping[str, Any] | None = None,
     max_inside_face_candidate: Mapping[str, Any] | None = None,
+    max_raster_axis_segments: Sequence[Any] = (),
 ) -> dict[str, Any]:
     """Compile CU01–CU30 receipts from already-detected primitives.
 
@@ -267,6 +268,7 @@ def compile_cursor_raster_recognition(
     thin = _of_kind(primitives, RASTER_THIN_INK_RUN)
     lines = _of_kind(primitives, RASTER_LINE_RUN)
     vector_segs = _native_vector_segments(native_vector_segments)[:MAX_PRIMITIVES]
+    max_axis = _native_vector_segments(max_raster_axis_segments)[:MAX_PRIMITIVES]
     tasks: dict[str, RasterTaskReceipt] = {}
 
     # CU03 — wall thickness vs annotation strokes.
@@ -469,14 +471,19 @@ def compile_cursor_raster_recognition(
         )
 
     # CU02 / CU11 — wall-face recognition / missing internals.
-    tasks["CU02"] = (
-        _task(
+    if faces and max_axis:
+        tasks["CU02"] = _task(
+            "CU02", "CANDIDATE",
+            "max_raster_axis_segments_corroborated_as_face_evidence_not_wall_authority",
+            n=len(faces), geoms=faces[:12],
+        )
+    elif faces:
+        tasks["CU02"] = _task(
             "CU02", "CANDIDATE", "raster_wall_band_faces_recognised",
             n=len(faces), geoms=faces[:12],
         )
-        if faces else
-        _task("CU02", "ABSTAINED", "no_raster_wall_band_faces")
-    )
+    else:
+        tasks["CU02"] = _task("CU02", "ABSTAINED", "no_raster_wall_band_faces")
     internal_short = tuple(
         f for f in faces if _SHORT_RETURN_MAX_PT < _length(f) < 80.0
     )
@@ -1024,6 +1031,25 @@ def _max_canonical_handoff(
         "kind_authorized": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
+        "shared_pier_adjacent_openings_pdf_pts": _kind_rows("CU26"),
+    }
+    structural_evidence = {
+        "wall_band_faces_pdf_pts": _kind_rows("CU02"),
+        "internal_wall_segments_pdf_pts": _kind_rows("CU11"),
+        "angled_boundaries_pdf_pts": _kind_rows("CU17"),
+        "interrupted_faces_pdf_pts": _kind_rows("CU05"),
+        "coverage_discontinuities_pdf_pts": _kind_rows("CU19"),
+        "t_junctions_pdf_pts": _kind_rows("CU12"),
+        "corners_pdf_pts": _kind_rows("CU13"),
+        "competing_perimeter_clusters": int(
+            getattr(tasks.get("CU18"), "competing_candidate_count", 0) or 0
+        ),
+        "artefact_thin_run_count": int(
+            getattr(tasks.get("CU06"), "observation_count", 0) or 0
+        ),
+        "wall_authority": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
     }
     base = {
         "status": "ABSTAINED",
@@ -1036,6 +1062,7 @@ def _max_canonical_handoff(
         "wall_binds": [],
         "opening_binds": [],
         "opening_kind_evidence": opening_kind_evidence,
+        "structural_evidence": structural_evidence,
         "measurement_authorized": False,
         "commercial_publishable": False,
         "producer": CURSOR_RASTER_PRODUCER,
@@ -1130,6 +1157,7 @@ def run_cursor_raster_recognition_stage(
     native_vector_openings: Sequence[Mapping[str, Any]] = (),
     canonical_model: Mapping[str, Any] | None = None,
     max_inside_face_candidate: Mapping[str, Any] | None = None,
+    max_raster_axis_segments: Sequence[Any] = (),
 ) -> dict[str, Any]:
     """Extractor/canonical-tracer entry. Fail-closed; never FIRM."""
     registration = authenticate_raster_vector_registration(
@@ -1174,6 +1202,7 @@ def run_cursor_raster_recognition_stage(
         registration=registration,
         canonical_model=canonical_model,
         max_inside_face_candidate=max_inside_face_candidate,
+        max_raster_axis_segments=max_raster_axis_segments,
     )
 
 
@@ -1237,6 +1266,19 @@ def max_inside_face_from_canonical_trace(trace: Any) -> dict[str, Any] | None:
     return dict(candidate) if isinstance(candidate, Mapping) else None
 
 
+def max_raster_axis_segments_from_canonical_trace(
+    trace: Any,
+) -> tuple[tuple[float, float, float, float], ...]:
+    """Read MAX's already-computed raster axis segments. Cursor never retraces them."""
+    summary = getattr(trace, "summary", None)
+    if not isinstance(summary, Mapping):
+        return ()
+    raster_trace = summary.get("raster_source_trace")
+    if not isinstance(raster_trace, Mapping):
+        return ()
+    return _native_vector_segments(raster_trace.get("candidate_axis_segments_pdf_pts"))
+
+
 def corroborate_max_inside_face_on_receipt(
     raster_receipt: Mapping[str, Any],
     max_inside_face_candidate: Mapping[str, Any] | None,
@@ -1289,6 +1331,7 @@ def attach_cursor_raster_evidence_to_canonical_trace(
     """CU30 MAX interface: sidecar only. Canonical model bytes stay identical."""
     model = getattr(trace, "model", None) or {}
     max_face = max_inside_face_from_canonical_trace(trace)
+    max_axis = max_raster_axis_segments_from_canonical_trace(trace)
     primitives = _primitives_from_evidence_geometries(
         raster_receipt.get("evidence_geometries") if isinstance(raster_receipt, Mapping) else None
     )
@@ -1320,6 +1363,7 @@ def attach_cursor_raster_evidence_to_canonical_trace(
             canonical_model=model if isinstance(model, Mapping) else None,
             registration=_registration_from_receipt(raster_receipt),
             max_inside_face_candidate=max_face,
+            max_raster_axis_segments=max_axis,
         )
         receipt = compiled
     else:
@@ -1349,6 +1393,11 @@ def attach_cursor_raster_evidence_to_canonical_trace(
         "max_inside_face_consumed": bool(max_face),
         "opening_kind_evidence": handoff.get("opening_kind_evidence") or {
             "kind_authorized": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        },
+        "structural_evidence": handoff.get("structural_evidence") or {
+            "wall_authority": False,
             "measurement_authorized": False,
             "commercial_publishable": False,
         },

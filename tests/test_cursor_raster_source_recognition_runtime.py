@@ -371,6 +371,53 @@ def test_window_swing_slider_kind_evidence_handed_to_max_not_authorized():
     assert kind["slider_tracks_pdf_pts"]
 
 
+def test_cu02_corroborates_max_axis_segments_and_hands_structural_evidence():
+    faces = _box_faces()
+    receipt = compile_cursor_raster_recognition(
+        faces,
+        source_sha256="5" * 64,
+        page_index=0,
+        max_raster_axis_segments=((10.0, 10.0, 110.0, 10.0),),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="5" * 64,
+        ),
+    )
+    assert receipt["tasks"]["CU02"]["status"] == "CANDIDATE"
+    assert "not_wall_authority" in receipt["tasks"]["CU02"]["reason"]
+    structure = receipt["max_canonical_handoff"]["structural_evidence"]
+    assert structure["wall_authority"] is False
+    assert structure["measurement_authorized"] is False
+    assert structure["wall_band_faces_pdf_pts"]
+    live = compile_cursor_raster_recognition(
+        faces,
+        source_sha256="5" * 64,
+        page_index=0,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="5" * 64,
+        ),
+    )
+    sidecar = attach_cursor_raster_evidence_to_canonical_trace(
+        type("T", (), {
+            "model": {
+                "walls": [], "openings": [], "rooms": [],
+                "trace_model_id": "tm", "source_sha256": "5" * 64, "page_index": 0,
+            },
+            "trace_model_id": "tm",
+            "source_sha256": "5" * 64,
+            "page_index": 0,
+            "summary": {
+                "raster_source_trace": {
+                    "candidate_axis_segments_pdf_pts": [[10.0, 10.0, 110.0, 10.0]],
+                }
+            },
+        })(),
+        live,
+    )
+    assert "not_wall_authority" in live["tasks"]["CU02"]["reason"]
+    assert sidecar["structural_evidence"]["wall_authority"] is False
+    assert sidecar["structural_evidence"]["wall_band_faces_pdf_pts"]
+
+
 def test_cu08_recovers_native_vector_segment_overlay_without_inventing():
     left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
     right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
