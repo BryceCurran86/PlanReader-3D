@@ -932,6 +932,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_legacy_default_receipts=row.get(
                     "raster_legacy_default_receipts"
                 ),
+                raster_scale_binding_universe_receipts=row.get(
+                    "raster_scale_binding_universe_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
