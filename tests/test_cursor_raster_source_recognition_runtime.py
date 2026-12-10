@@ -1685,6 +1685,8 @@ def test_untrusted_typography_tokens_do_not_block_recovered_schedule_row():
     assert cursor_schedule_untrusted_token_is_typography_only("600x600") is True
     assert cursor_schedule_untrusted_token_is_typography_only("“DURA") is True
     assert cursor_schedule_untrusted_token_is_typography_only("GREY”") is True
+    assert cursor_schedule_untrusted_token_is_typography_only("WHITE’.") is True
+    assert cursor_schedule_untrusted_token_is_typography_only("‘STOCKTON") is True
     assert cursor_schedule_untrusted_token_is_typography_only("VINYL") is False
     assert cursor_schedule_untrusted_token_is_typography_only("FT3") is False
     words = (
@@ -1697,6 +1699,15 @@ def test_untrusted_typography_tokens_do_not_block_recovered_schedule_row():
         {"text": "GREY”", "trusted": False},
     )
     assert cursor_recovered_schedule_block_untrusted_is_typography_only(words) is True
+    ft2 = (
+        {"text": "FT2", "trusted": True},
+        {"text": "TILE", "trusted": True},
+        {"text": "–", "trusted": False},
+        {"text": "800x400", "trusted": False},
+        {"text": "‘STOCKTON", "trusted": False},
+        {"text": "WHITE’.", "trusted": False},
+    )
+    assert cursor_recovered_schedule_block_untrusted_is_typography_only(ft2) is True
     blocked = (
         {"text": "FT3", "trusted": True},
         {"text": "AMBER", "trusted": True},

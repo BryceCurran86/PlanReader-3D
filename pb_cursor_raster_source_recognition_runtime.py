@@ -1304,7 +1304,7 @@ def cursor_schedule_untrusted_token_is_typography_only(text: Any) -> bool:
         return False
     if _DASH_TOKEN.fullmatch(token) or _SIZE_TOKEN.fullmatch(token):
         return True
-    stripped = token.translate({ord(ch): None for ch in _QUOTE_CHARS})
+    stripped = token.translate({ord(ch): None for ch in _QUOTE_CHARS}).rstrip(".,;:")
     return bool(stripped) and stripped.isalpha() and stripped != token
 
 
