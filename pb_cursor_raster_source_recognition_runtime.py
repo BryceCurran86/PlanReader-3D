@@ -1485,6 +1485,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live["tgt_in_floor_unique_bind_forbidden"] = True
         live["target_box_used_as_room_polygon"] = False
         live["use_floor_in_tgt_only"] = True
+        live["min_parent_cover"] = 0.95
+        live["min_box_cover"] = 0.15
+        live["skip_half_cover_unique_bind"] = True
         live["section_boundary_ambiguous"] = True
         live["exclusive_hatch_for_one_section"] = False
         live["independent_section_quantity_allowed"] = False
@@ -1536,6 +1539,12 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("use_section_label_as_floor_polygon_target", False)
         live.setdefault("section_label_is_not_exclusive_room", True)
         live.setdefault("unique_floor_mark_bind_allowed", False)
+        live.setdefault("tgt_in_floor_unique_bind_forbidden", True)
+        live.setdefault("target_box_used_as_room_polygon", False)
+        live.setdefault("use_floor_in_tgt_only", True)
+        live.setdefault("min_parent_cover", 0.95)
+        live.setdefault("min_box_cover", 0.15)
+        live.setdefault("skip_half_cover_unique_bind", True)
         live.setdefault("section_boundary_ambiguous", True)
         live.setdefault("exclusive_hatch_for_one_section", False)
         live.setdefault("independent_section_quantity_allowed", False)
@@ -1598,6 +1607,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "tgt_in_floor_unique_bind_forbidden": True,
         "target_box_used_as_room_polygon": False,
         "use_floor_in_tgt_only": True,
+        "min_parent_cover": 0.95,
+        "min_box_cover": 0.15,
+        "skip_half_cover_unique_bind": True,
         "section_boundary_ambiguous": True,
         "exclusive_hatch_for_one_section": False,
         "independent_section_quantity_allowed": False,
@@ -2919,6 +2931,66 @@ def cursor_parent_floor_covered_by_support_box(
     }
 
 
+def cursor_extra_codes_from_schedule_definitions(
+    definitions: Mapping[str, Any] | Sequence[Any] | None = None,
+    *,
+    incomplete_definition_codes: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Caller-supplied schedule definition codes only. Incomplete rows drop the code.
+
+    Does not harvest 3-letter legend tokens. Pass AG cluster ``raw_definitions``
+    (code -> rows) or a sequence of ``{"code": ...}`` rows. Codes listed in
+    ``incomplete_definition_codes`` are excluded. Never a named-plan allowlist.
+    """
+    blocked = {
+        str(code or "").strip().upper()
+        for code in (incomplete_definition_codes or ())
+        if str(code or "").strip()
+    }
+    codes: set[str] = set()
+    if isinstance(definitions, Mapping):
+        for key, rows in definitions.items():
+            code = str(key or "").strip().upper()
+            if not code or code in blocked:
+                continue
+            if isinstance(rows, Sequence) and not isinstance(rows, (str, bytes, bytearray)):
+                row_blocked = False
+                for row in rows:
+                    if not isinstance(row, Mapping):
+                        continue
+                    status = str(row.get("status") or row.get("resolution") or "").strip().upper()
+                    if status in {"INCOMPLETE", "BLOCKED", "ABSTAIN", "CONFLICT"}:
+                        row_blocked = True
+                        break
+                if row_blocked:
+                    blocked.add(code)
+                    continue
+            codes.add(code)
+    elif isinstance(definitions, Sequence) and not isinstance(definitions, (str, bytes, bytearray)):
+        for row in definitions:
+            if not isinstance(row, Mapping):
+                continue
+            code = str(row.get("code") or row.get("material_code") or "").strip().upper()
+            if not code:
+                continue
+            status = str(row.get("status") or row.get("resolution") or "").strip().upper()
+            if status in {"INCOMPLETE", "BLOCKED", "ABSTAIN", "CONFLICT"} or code in blocked:
+                blocked.add(code)
+                continue
+            codes.add(code)
+    codes -= blocked
+    extra = tuple(sorted(codes))
+    return {
+        "extra_codes": extra,
+        "incomplete_definition_codes": tuple(sorted(blocked)),
+        "legend_harvest": False,
+        "named_plan_allowlist": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
 def cursor_target_box_is_not_room_polygon(
     *,
     wall_bounded_polygon_pdf_pts: Sequence[Any] | None = None,
@@ -4111,6 +4183,9 @@ def _max_canonical_handoff(
             "tgt_in_floor_unique_bind_forbidden": True,
             "target_box_used_as_room_polygon": False,
             "use_floor_in_tgt_only": True,
+            "min_parent_cover": 0.95,
+            "min_box_cover": 0.15,
+            "skip_half_cover_unique_bind": True,
             "section_boundary_ambiguous": True,
             "exclusive_hatch_for_one_section": False,
             "independent_section_quantity_allowed": False,
@@ -4586,6 +4661,9 @@ def attach_cursor_raster_evidence_to_canonical_trace(
             "tgt_in_floor_unique_bind_forbidden": True,
             "target_box_used_as_room_polygon": False,
             "use_floor_in_tgt_only": True,
+            "min_parent_cover": 0.95,
+            "min_box_cover": 0.15,
+            "skip_half_cover_unique_bind": True,
             "section_boundary_ambiguous": True,
             "exclusive_hatch_for_one_section": False,
             "independent_section_quantity_allowed": False,

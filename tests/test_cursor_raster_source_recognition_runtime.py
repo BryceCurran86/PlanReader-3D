@@ -51,6 +51,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_open_plan_section_cross_view_bind,
     cursor_tgt_in_floor_is_not_exclusive_room,
     cursor_parent_floor_covered_by_support_box,
+    cursor_extra_codes_from_schedule_definitions,
     cursor_target_box_is_not_room_polygon,
     cursor_open_plan_section_boundary_receipt,
     cursor_title_strip_room_name_receipts,
@@ -145,6 +146,9 @@ def test_thickness_vs_annotation_and_no_invented_connectors():
     assert section["tgt_in_floor_unique_bind_forbidden"] is True
     assert section["target_box_used_as_room_polygon"] is False
     assert section["use_floor_in_tgt_only"] is True
+    assert section["min_parent_cover"] == 0.95
+    assert section["min_box_cover"] == 0.15
+    assert section["skip_half_cover_unique_bind"] is True
     assert section["section_boundary_ambiguous"] is True
     assert section["independent_section_quantity_allowed"] is False
     assert section["title_strip_room_names"] == []
@@ -254,6 +258,9 @@ def test_attach_consumes_max_inside_face_from_canonical_summary():
     assert section["tgt_in_floor_unique_bind_forbidden"] is True
     assert section["target_box_used_as_room_polygon"] is False
     assert section["use_floor_in_tgt_only"] is True
+    assert section["min_parent_cover"] == 0.95
+    assert section["min_box_cover"] == 0.15
+    assert section["skip_half_cover_unique_bind"] is True
     assert section["section_boundary_ambiguous"] is True
     assert section["independent_section_quantity_allowed"] is False
     assert section["mutates_canonical_walls_openings_rooms"] is False
@@ -1855,6 +1862,9 @@ def test_extractor_live_stamps_plan_sheet_marks_without_unique_winner():
     assert live.get("use_section_label_as_floor_polygon_target") is False
     assert live.get("section_label_is_not_exclusive_room") is True
     assert live.get("unique_floor_mark_bind_allowed") is False
+    assert live.get("min_parent_cover") == 0.95
+    assert live.get("min_box_cover") == 0.15
+    assert live.get("skip_half_cover_unique_bind") is True
     assert live.get("section_boundary_ambiguous") is True
     assert live.get("independent_section_quantity_allowed") is False
     assert live.get("title_strip_room_names") == []
@@ -1864,6 +1874,9 @@ def test_extractor_live_stamps_plan_sheet_marks_without_unique_winner():
     assert packet["tgt_in_floor_unique_bind_forbidden"] is True
     assert packet["target_box_used_as_room_polygon"] is False
     assert packet["use_floor_in_tgt_only"] is True
+    assert packet["min_parent_cover"] == 0.95
+    assert packet["min_box_cover"] == 0.15
+    assert packet["skip_half_cover_unique_bind"] is True
     assert packet["section_boundary_ambiguous"] is True
     assert packet["independent_section_quantity_allowed"] is False
     assert packet["mutates_canonical_walls_openings_rooms"] is False
@@ -2397,6 +2410,27 @@ def test_half_parent_cover_is_not_exclusive_room_identity():
     assert covered["unique_floor_mark_bind_allowed"] is False
     empty = cursor_parent_floor_covered_by_support_box()
     assert empty["overlap_gate_allowed"] is False
+
+
+def test_schedule_definition_extra_codes_drop_incomplete_and_never_harvest_legend():
+    packet = cursor_extra_codes_from_schedule_definitions(
+        {"FT3": [{"code": "FT3"}], "FPB": [{"code": "FPB"}], "EPX": [{"code": "EPX"}]},
+        incomplete_definition_codes=("EPX",),
+    )
+    assert packet["extra_codes"] == ("FPB", "FT3")
+    assert "EPX" in packet["incomplete_definition_codes"]
+    assert packet["legend_harvest"] is False
+    assert packet["named_plan_allowlist"] is False
+    rows = cursor_extra_codes_from_schedule_definitions(
+        (
+            {"code": "WA06", "status": "corroborated"},
+            {"code": "AIR", "status": "incomplete"},
+        )
+    )
+    assert rows["extra_codes"] == ("WA06",)
+    assert "AIR" in rows["incomplete_definition_codes"]
+    empty = cursor_extra_codes_from_schedule_definitions()
+    assert empty["extra_codes"] == ()
 
 
 def test_tgt_in_floor_alone_is_not_exclusive_room_identity():
