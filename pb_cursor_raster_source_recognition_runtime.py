@@ -4127,6 +4127,61 @@ def cursor_open_plan_section_quantity_from_handoffs(
     )
 
 
+def cursor_open_plan_section_handoffs_from_carrier(
+    carrier: Any = None,
+) -> tuple[dict[str, Any], ...]:
+    """Read skipped section handoffs from registrar records or enriched floors.
+
+    Empty when the carrier has no sidecar. Never elects first/nearest and never
+    authorizes FIRM or unique-mark correspondence.
+    """
+    rows = getattr(carrier, "open_plan_section_handoffs", None) or ()
+    return tuple(dict(row) for row in rows if isinstance(row, Mapping))
+
+
+def cursor_attach_open_plan_section_handoffs(
+    target: Any = None,
+    handoffs: Sequence[Mapping[str, Any]] | None = None,
+) -> Any:
+    """Sidecar skipped section handoffs onto an object live already forwards.
+
+    Does not mint QuantityEvidence, unique-mark correspondence, or FIRM.
+    Frozen dataclasses without this field still accept the sidecar via
+    ``object.__setattr__``. Fail-closed: return the original target.
+    """
+    rows = tuple(
+        dict(row) for row in (handoffs or ()) if isinstance(row, Mapping)
+    )
+    if target is None:
+        return target
+    try:
+        object.__setattr__(target, "open_plan_section_handoffs", rows)
+    except (AttributeError, TypeError):
+        return target
+    return target
+
+
+def cursor_open_plan_section_quantity_from_floors(
+    *,
+    floors: Any = None,
+    canonical_floor_id: str | None = None,
+    proposed_room_label: str | None = None,
+    corroborated_figured_area_m2: Any = None,
+) -> dict[str, Any]:
+    """GPT recover after live enrich: one matching floors sidecar handoff.
+
+    Live copies CrossView ``.quantities`` and discards result-level handoffs,
+    but still forwards the enriched floors composition. Read the sidecar; do
+    not unique-bind FT codes or treat the figured box as a room. Never FIRM.
+    """
+    return cursor_open_plan_section_quantity_from_handoffs(
+        handoffs=cursor_open_plan_section_handoffs_from_carrier(floors),
+        canonical_floor_id=canonical_floor_id,
+        proposed_room_label=proposed_room_label,
+        corroborated_figured_area_m2=corroborated_figured_area_m2,
+    )
+
+
 def cursor_same_native_block_dimension_tokens(
     words: Sequence[Any] | None,
     section_labels: Sequence[Mapping[str, Any]] | None,

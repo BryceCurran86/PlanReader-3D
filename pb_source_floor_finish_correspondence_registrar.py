@@ -384,6 +384,26 @@ def _authenticate_doorway_transition(
     return None
 
 
+class SourceFloorFinishCorrespondenceRecords(tuple):
+    """Exclusive-room correspondence plus skipped open-plan section handoffs.
+
+    An empty record tuple can still carry section handoffs. Callers must not
+    treat ``if not records`` as proof that no section handoff exists. Handoffs
+    are never unique-mark correspondence and never FIRM.
+    """
+
+    open_plan_section_handoffs: tuple[dict[str, Any], ...] = ()
+
+    def __new__(cls, records=(), handoffs=()):
+        obj = super().__new__(cls, tuple(records))
+        object.__setattr__(
+            obj,
+            "open_plan_section_handoffs",
+            tuple(dict(row) for row in (handoffs or ()) if isinstance(row, Mapping)),
+        )
+        return obj
+
+
 def register_cross_sheet_floor_finish_correspondences(
     *,
     source: Any,
@@ -431,6 +451,9 @@ def register_cross_sheet_floor_finish_correspondences(
 
     registered: list[SourceCrossViewFloorCorrespondenceRecord] = []
     verified_payloads: dict[str, Optional[bytes]] = {}
+    section_handoffs_acc: list[dict[str, Any]] = (
+        section_handoffs_out if section_handoffs_out is not None else []
+    )
 
     for area in areas:
         face = getattr(area, "source_room_face_record_id", None)
@@ -619,10 +642,7 @@ def register_cross_sheet_floor_finish_correspondences(
                 parent_page_id=target_page_id,
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
-                if (
-                    section_handoffs_out is not None
-                    and cursor_corroborated_figured_area_section_handoff is not None
-                ):
+                if cursor_corroborated_figured_area_section_handoff is not None:
                     section = cursor_corroborated_figured_area_section_handoff(gate=gate)
                     if (
                         isinstance(section, Mapping)
@@ -631,7 +651,7 @@ def register_cross_sheet_floor_finish_correspondences(
                         )
                     ):
                         ev = getattr(area, "area_evidence", None)
-                        section_handoffs_out.append(
+                        section_handoffs_acc.append(
                             {
                                 "canonical_floor_id": getattr(
                                     floor, "canonical_floor_id", None
@@ -797,7 +817,10 @@ def register_cross_sheet_floor_finish_correspondences(
         )
         registered.append(issued)
 
-    return tuple(registered)
+    return SourceFloorFinishCorrespondenceRecords(registered, section_handoffs_acc)
 
 
-__all__ = ["register_cross_sheet_floor_finish_correspondences"]
+__all__ = [
+    "SourceFloorFinishCorrespondenceRecords",
+    "register_cross_sheet_floor_finish_correspondences",
+]

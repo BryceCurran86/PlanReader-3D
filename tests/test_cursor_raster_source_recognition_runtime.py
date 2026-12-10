@@ -62,6 +62,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
+    cursor_open_plan_section_quantity_from_floors,
+    cursor_open_plan_section_handoffs_from_carrier,
+    cursor_attach_open_plan_section_handoffs,
     cursor_open_plan_section_names_inside_parent,
     cursor_open_plan_section_boundary_receipt,
     cursor_title_strip_room_name_receipts,
@@ -3082,6 +3085,85 @@ def test_figured_box_with_one_parent_section_is_extent_candidate_not_room():
         corroborated_figured_area_m2=12.5,
     )
     assert empty["reason"] == "no_open_plan_section_handoff"
+
+
+def test_floors_sidecar_survives_enrich_without_unique_bind_quantity():
+    from pb_cross_view_floor_finish_authority import (
+        CrossViewFloorFinishResult,
+        enrich_live_canonical_floor_finishes,
+    )
+    from pb_live_canonical_floor_surface import LiveCanonicalFloorSurfaceComposition
+    from pb_migration_contracts import EvidenceResolutionStatus
+    from pb_source_floor_finish_correspondence_registrar import (
+        SourceFloorFinishCorrespondenceRecords,
+    )
+
+    handoff = {
+        "canonical_floor_id": "floor-parent",
+        "proposed_room_label": "WORK ZONE",
+        "issue_section_quantity_from_corroborated_figured_area": True,
+        "area_record_normalized_m2": 12.5,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+    floors = LiveCanonicalFloorSurfaceComposition(
+        status=EvidenceResolutionStatus.CANDIDATE,
+        reason_codes=("test",),
+        floors=(),
+        source_pages=(1,),
+    )
+    finishes = CrossViewFloorFinishResult(
+        status=EvidenceResolutionStatus.ABSTAINED,
+        reason_codes=("test",),
+        records=(),
+        unresolved_canonical_floor_ids=("floor-parent",),
+        open_plan_section_handoffs=(handoff,),
+    )
+    enriched = enrich_live_canonical_floor_finishes(floors, finishes)
+    sidecar = cursor_open_plan_section_handoffs_from_carrier(enriched)
+    assert len(sidecar) == 1
+    assert sidecar[0]["proposed_room_label"] == "WORK ZONE"
+    assert sidecar[0]["measurement_authorized"] is False
+    assert sidecar[0]["commercial_publishable"] is False
+    issued = cursor_open_plan_section_quantity_from_floors(
+        floors=enriched,
+        canonical_floor_id="floor-parent",
+        proposed_room_label="WORK ZONE",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert issued["issue_section_quantity_from_corroborated_figured_area"] is True
+    assert issued["mint_unique_mark_correspondence"] is False
+    assert issued["measurement_authorized"] is False
+    assert issued["commercial_publishable"] is False
+    exclusive = cursor_open_plan_section_quantity_from_floors(
+        floors=enriched,
+        canonical_floor_id="floor-parent",
+        proposed_room_label="EXCLUSIVE ROOM",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert exclusive["reason"] == "no_open_plan_section_handoff"
+    class _Carrier:
+        pass
+
+    attached = cursor_attach_open_plan_section_handoffs(_Carrier(), (handoff,))
+    assert cursor_open_plan_section_handoffs_from_carrier(attached)[0][
+        "commercial_publishable"
+    ] is False
+    assert cursor_attach_open_plan_section_handoffs(object(), (handoff,)) is not None
+    empty_records = SourceFloorFinishCorrespondenceRecords((), (handoff,))
+    assert len(empty_records) == 0
+    assert bool(empty_records) is False
+    assert empty_records.open_plan_section_handoffs[0]["proposed_room_label"] == (
+        "WORK ZONE"
+    )
+    from_empty_tuple = cursor_open_plan_section_quantity_from_handoffs(
+        handoffs=empty_records.open_plan_section_handoffs,
+        canonical_floor_id="floor-parent",
+        proposed_room_label="WORK ZONE",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert from_empty_tuple["issue_section_quantity_from_corroborated_figured_area"] is True
+    assert from_empty_tuple["mint_unique_mark_correspondence"] is False
 
 
 def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():

@@ -1991,6 +1991,24 @@ def enrich_live_canonical_floor_finishes(
     if type(finishes) is not CrossViewFloorFinishResult:
         raise TypeError("finishes must be CrossViewFloorFinishResult")
 
+    def _with_section_handoffs(composition):
+        # Live copies ``finishes.quantities`` and drops result-level handoffs.
+        # The enriched floors object is still forwarded to recover; sidecar
+        # them here without minting QuantityEvidence or FIRM.
+        try:
+            from pb_cursor_raster_source_recognition_runtime import (
+                cursor_attach_open_plan_section_handoffs,
+            )
+        except ImportError:
+            return composition
+        return (
+            cursor_attach_open_plan_section_handoffs(
+                composition,
+                getattr(finishes, "open_plan_section_handoffs", ()),
+            )
+            or composition
+        )
+
     # The public result may have been reconstructed from individually valid
     # producer records with rekeyed physical owners. Enrichment must consume
     # the same cross-room-quarantined view as downstream QuantityEvidence, not
@@ -2058,33 +2076,39 @@ def enrich_live_canonical_floor_finishes(
         resolved += 1
 
     if conflict:
-        return LiveCanonicalFloorSurfaceComposition(
-            status=EvidenceResolutionStatus.CONFLICT,
-            reason_codes=(CROSS_VIEW_FLOOR_FINISH_CONFLICT,),
-            floors=tuple(enriched),
-            source_pages=floors.source_pages,
+        return _with_section_handoffs(
+            LiveCanonicalFloorSurfaceComposition(
+                status=EvidenceResolutionStatus.CONFLICT,
+                reason_codes=(CROSS_VIEW_FLOOR_FINISH_CONFLICT,),
+                floors=tuple(enriched),
+                source_pages=floors.source_pages,
+            )
         )
     if resolved == len(floors.floors) and resolved:
-        return LiveCanonicalFloorSurfaceComposition(
-            status=floors.status,
-            reason_codes=(
-                *floors.reason_codes,
-                CROSS_VIEW_FLOOR_FINISH_RESOLVED,
-            ),
-            floors=tuple(enriched),
-            source_pages=floors.source_pages,
+        return _with_section_handoffs(
+            LiveCanonicalFloorSurfaceComposition(
+                status=floors.status,
+                reason_codes=(
+                    *floors.reason_codes,
+                    CROSS_VIEW_FLOOR_FINISH_RESOLVED,
+                ),
+                floors=tuple(enriched),
+                source_pages=floors.source_pages,
+            )
         )
     if resolved:
-        return LiveCanonicalFloorSurfaceComposition(
-            status=EvidenceResolutionStatus.CANDIDATE,
-            reason_codes=(
-                *floors.reason_codes,
-                CROSS_VIEW_FLOOR_FINISH_PARTIAL,
-            ),
-            floors=tuple(enriched),
-            source_pages=floors.source_pages,
+        return _with_section_handoffs(
+            LiveCanonicalFloorSurfaceComposition(
+                status=EvidenceResolutionStatus.CANDIDATE,
+                reason_codes=(
+                    *floors.reason_codes,
+                    CROSS_VIEW_FLOOR_FINISH_PARTIAL,
+                ),
+                floors=tuple(enriched),
+                source_pages=floors.source_pages,
+            )
         )
-    return floors
+    return _with_section_handoffs(floors)
 
 
 def build_green_exclusion_epoxy_linkage_consumer_shadow(

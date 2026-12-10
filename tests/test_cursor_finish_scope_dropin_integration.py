@@ -173,7 +173,10 @@ def test_section_not_room_bind_gate_hook_present_and_fail_closed(monkeypatch) ->
 def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     import inspect
 
-    from pb_cross_view_floor_finish_authority import CrossViewFloorFinishResult
+    from pb_cross_view_floor_finish_authority import (
+        CrossViewFloorFinishResult,
+        enrich_live_canonical_floor_finishes,
+    )
     from pb_migration_contracts import EvidenceResolutionStatus
 
     source = inspect.getsource(CrossViewFloorFinishProducer.publish)
@@ -192,12 +195,17 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
 
     registrar_src = inspect.getsource(register_cross_sheet_floor_finish_correspondences)
     assert "section_handoffs_out" in registrar_src
+    assert "section_handoffs_acc" in registrar_src
+    assert "SourceFloorFinishCorrespondenceRecords" in registrar_src
     assert "same_sheet" in registrar_src
     assert "support_page_id == target_page_id or not room_label" not in registrar_src
     assert registrar_src.find("cursor_section_not_room_bind_gate") < registrar_src.find(
         "if mark_count != 1"
     )
     assert registrar_src.find("same_sheet") < registrar_src.find("if mark_count != 1")
+    enrich_src = inspect.getsource(enrich_live_canonical_floor_finishes)
+    assert "cursor_attach_open_plan_section_handoffs" in enrich_src
+    assert "_with_section_handoffs" in enrich_src
     empty = CrossViewFloorFinishResult(
         status=EvidenceResolutionStatus.ABSTAINED,
         reason_codes=("test",),
