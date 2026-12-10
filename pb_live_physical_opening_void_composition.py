@@ -1115,6 +1115,117 @@ def compose_live_physical_opening_voids(
                     mm_per_point, local_scale_id = verified
                     local_axes = local_metric_axes(local_frame, mm_per_point=mm_per_point,
                         height_mm=height_m * 1000 if height_m is not None else None)
+        elif (
+            existence_record is not None
+            and area_m2 is None
+            and opening_kind is None
+            and _figured_single_axis_mm(figured_label_evidence) is not None
+            and figured_label.status is EvidenceResolutionStatus.CORROBORATED
+            and figured_area_record_id is not None
+        ):
+            # Single-axis figured-width openings still need local swing/slider
+            # door classification without rewriting their existing width receipt.
+            from pb_local_aperture_frame_authority import (
+                prove_local_aperture_frame,
+                local_swing_width,
+                raster_local_swing_width,
+                local_slider_words,
+                local_slider_geometry,
+                local_robe_slider_kind,
+                LocalOpeningKindEvidence,
+                local_figured_width_mm,
+            )
+            from pb_source_swing_callout_geometry import SwingFiguredWidthCallout
+            import fitz
+            import re
+
+            if opening_id not in local_frame_cache:
+                local_frame_cache[opening_id] = prove_local_aperture_frame(
+                    physical, opening_selector, all_opening_selectors_tuple
+                )
+            kind_frame = local_frame_cache[opening_id]
+            figured_width_mm = local_figured_width_mm(figured_label, opening_id, None)
+            if kind_frame is not None and figured_width_mm is not None:
+                scope = PhysicalScaleSelector(
+                    existence_record.document_id,
+                    existence_record.revision_id,
+                    existence_record.source_sha256,
+                    existence_record.snapshot_id,
+                    page_id,
+                    existence_record.viewport_id,
+                )
+                inputs = scale_producer._revision_inputs(scope)
+                if inputs is not None:
+                    drawings_key = (existence_record.revision_id, str(page_id))
+                    if drawings_key not in local_page_drawings_cache:
+                        with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
+                            local_page_drawings_cache[drawings_key] = pdf[int(page_id) - 1].get_drawings()
+                    drawings = local_page_drawings_cache[drawings_key]
+                    callouts = []
+                    for line in label_dimension_producer._trusted_text_lines_for_opening(existence_record):
+                        if re.fullmatch(r"[0-9]{3,4}", line.text.strip()) and all(
+                            label_dimension_producer._authenticate_word_observation(existence_record, oid)
+                            for oid in line.observation_ids
+                        ):
+                            callouts.append(
+                                SwingFiguredWidthCallout(
+                                    stable_contract_id(
+                                        "source_swing_width_text",
+                                        {"ids": line.observation_ids},
+                                        digest_chars=32,
+                                    ),
+                                    float(line.text),
+                                    line.bbox,
+                                )
+                            )
+                    if local_peers_cache is None:
+                        peers_built = []
+                        for peer_id, sel in opening_selectors.items():
+                            if peer_id not in local_frame_cache:
+                                local_frame_cache[peer_id] = prove_local_aperture_frame(
+                                    physical, sel, all_opening_selectors_tuple
+                                )
+                            f = local_frame_cache[peer_id]
+                            if f is not None:
+                                peers_built.append(f)
+                        local_peers_cache = peers_built
+                    swing = local_swing_width(kind_frame, local_peers_cache, drawings, callouts)
+                    if swing is None:
+                        swing = raster_local_swing_width(
+                            kind_frame, existence_record, source_visibility_producer, callouts
+                        )
+                    if swing is not None and math.isclose(
+                        float(figured_width_mm), float(swing[0]), rel_tol=0.0, abs_tol=0.01
+                    ):
+                        local_frame = kind_frame
+                        # Retain the original figured width; this is a second
+                        # source witness for door kind, not a replacement axis.
+                        local_width_id = swing[1]
+                        opening_kind = "door"
+                    elif swing is None:
+                        if scope.key not in local_trusted_words_cache:
+                            local_trusted_words_cache[scope.key] = scale_producer._trusted_words(
+                                scope, inputs[0]
+                            )
+                        words = local_trusted_words_cache[scope.key]
+                        slider = local_slider_words(kind_frame, words)
+                        slider_paths = local_slider_geometry(kind_frame, drawings)
+                        local_kind = local_robe_slider_kind(kind_frame, words, drawings)
+                        if slider is not None or slider_paths is not None or local_kind is not None:
+                            opening_kind = "door"
+                            local_frame = kind_frame
+                            if local_kind is None:
+                                text_ids = tuple(slider.observation_ids) if slider is not None else ()
+                                path_ids = tuple(slider_paths or ())
+                                local_kind = LocalOpeningKindEvidence(
+                                    stable_contract_id(
+                                        "local_opening_kind",
+                                        {"opening_id": opening_id, "kind": "sliding_door",
+                                         "text_ids": text_ids, "path_ids": path_ids},
+                                        digest_chars=32,
+                                    ),
+                                    opening_id, "sliding_door", text_ids, path_ids,
+                                )
         if existence_record is not None:
             evidence_ids = _canonical_provenance_ids(
                 (
@@ -1554,6 +1665,9 @@ def _apply_source_swing_and_document_joinery_door_heights(
             and opening.schedule_declared_height_mm is None
             and str(opening.opening_kind or "").strip().lower() == "door"
             and has_swing_leaf
+            and str(opening.opening_subtype or "").strip().lower() not in {
+                "sliding_door", "robe_slider", "cavity_slider", "stacker_door",
+            }
             and str(opening.host_wall_id or "").strip()
             and (
                 str(opening.host_binding_record_id or "").strip()
