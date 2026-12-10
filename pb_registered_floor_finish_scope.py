@@ -749,6 +749,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_scale_binding_receipts=row.get(
                     "raster_scale_binding_receipts"
                 ),
+                raster_dangling_end_receipts=row.get(
+                    "raster_dangling_end_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
