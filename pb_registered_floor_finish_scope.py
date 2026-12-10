@@ -605,6 +605,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_shadow_topology_receipts=row.get(
                     "raster_shadow_topology_receipts"
                 ),
+                raster_second_vocabulary_receipts=row.get(
+                    "raster_second_vocabulary_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")

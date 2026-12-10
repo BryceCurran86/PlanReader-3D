@@ -1593,6 +1593,18 @@ def compile_cursor_raster_recognition(
             "commercial_publishable": False,
         }
     ]
+    section["raster_second_vocabulary_receipts"] = [
+        {
+            "kind": "raster_second_vocabulary",
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2528,6 +2540,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_abstain_receipts", [])
         live.setdefault("raster_room_face_receipts", [])
         live.setdefault("raster_shadow_topology_receipts", [])
+        live.setdefault("raster_second_vocabulary_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -3501,6 +3514,20 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(shadow_rows) >= 8:
             break
     shadow_packet = cursor_new_topology_stays_in_shadow(shadow_rows)
+    vocab_rows: list[Any] = list(live.get("raster_second_vocabulary_receipts") or ())
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_second_vocabulary_receipts") or ():
+            vocab_rows.append(row)
+            if len(vocab_rows) >= 8:
+                break
+        if len(vocab_rows) >= 8:
+            break
+    vocab_packet = cursor_second_vocabulary_is_not_authority(vocab_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -3710,6 +3737,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_shadow_topology_receipts": list(
             shadow_packet.get("raster_shadow_topology_receipts") or ()
+        )[:8],
+        "raster_second_vocabulary_receipts": list(
+            vocab_packet.get("raster_second_vocabulary_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -6418,6 +6448,52 @@ def cursor_new_topology_stays_in_shadow(
     }
 
 
+def cursor_second_vocabulary_is_not_authority(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """A second evidence vocabulary is not measurement authority.
+
+    A competing schema, quantity vocabulary, or canonical graph is not a
+    measurement, not unique-bind skip, and never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("candidate_id"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_second_vocabulary"
+        rec["wall_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["commercial_publishable"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_second_vocabulary_receipts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "second_vocabulary_is_not_authority",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -8699,6 +8775,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_abstain_receipts: Sequence[Any] | None = None,
     raster_room_face_receipts: Sequence[Any] | None = None,
     raster_shadow_topology_receipts: Sequence[Any] | None = None,
+    raster_second_vocabulary_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -9003,6 +9080,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_shadow_topology_receipts is not None
         else payload.get("raster_shadow_topology_receipts")
     )
+    vocab_src = (
+        raster_second_vocabulary_receipts
+        if raster_second_vocabulary_receipts is not None
+        else payload.get("raster_second_vocabulary_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -9092,6 +9174,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     abstain = cursor_unknown_or_ambiguous_must_abstain(abstain_src)
     faces = cursor_room_face_candidates_are_not_walls(face_src)
     shadow = cursor_new_topology_stays_in_shadow(shadow_src)
+    vocab = cursor_second_vocabulary_is_not_authority(vocab_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -9270,6 +9353,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_shadow_topology_receipts"] = list(
         shadow.get("raster_shadow_topology_receipts") or ()
     )
+    payload["raster_second_vocabulary_receipts"] = list(
+        vocab.get("raster_second_vocabulary_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -9395,6 +9481,7 @@ def cursor_section_not_room_bind_gate(
     raster_abstain_receipts: Sequence[Any] | None = None,
     raster_room_face_receipts: Sequence[Any] | None = None,
     raster_shadow_topology_receipts: Sequence[Any] | None = None,
+    raster_second_vocabulary_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -9464,6 +9551,7 @@ def cursor_section_not_room_bind_gate(
     Unknown, conflicting, stale, or ambiguous evidence must abstain.
     Room-face candidates are not wall authority.
     New topology work stays in shadow.
+    A second evidence vocabulary is not measurement authority.
     """
     page_marks = tuple(
         row
@@ -9719,6 +9807,9 @@ def cursor_section_not_room_bind_gate(
     abstain = cursor_unknown_or_ambiguous_must_abstain(raster_abstain_receipts)
     faces = cursor_room_face_candidates_are_not_walls(raster_room_face_receipts)
     shadow = cursor_new_topology_stays_in_shadow(raster_shadow_topology_receipts)
+    vocab = cursor_second_vocabulary_is_not_authority(
+        raster_second_vocabulary_receipts,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -10036,6 +10127,10 @@ def cursor_section_not_room_bind_gate(
             shadow.get("raster_shadow_topology_receipts") or ()
         ),
         "new_topology_stays_in_shadow": True,
+        "raster_second_vocabulary_receipts": list(
+            vocab.get("raster_second_vocabulary_receipts") or ()
+        ),
+        "second_vocabulary_is_not_authority": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -10277,6 +10372,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_shadow_topology_receipts": list(
             payload.get("raster_shadow_topology_receipts") or ()
+        ),
+        "raster_second_vocabulary_receipts": list(
+            payload.get("raster_second_vocabulary_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
