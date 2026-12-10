@@ -48,6 +48,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_competing_same_code_plan_marks,
     cursor_unique_floor_mark_bind_for_claimed_xy,
     cursor_skip_unique_floor_mark_registrar_for_support_box,
+    cursor_open_plan_section_cross_view_bind,
     cursor_same_native_block_dimension_tokens,
     stamp_cursor_extractor_finish_scope_live,
     cursor_raster_handoff_live_status,
@@ -2056,6 +2057,32 @@ def test_skip_unique_mark_registrar_for_open_plan_section_even_with_one_mark():
     )
     assert competing["skip_wall_bounded_unique_mark_registrar"] is True
     assert competing["competing_codes"] == ["FT9"]
+
+
+def test_cross_view_section_skips_unique_bind_even_with_one_candidate():
+    food = cursor_open_plan_section_cross_view_bind(
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=("FOOD PREP", "WASH UP", "DRY STORE"),
+        candidate_count=1,
+    )
+    assert food["skip_unique_cross_view_bind"] is True
+    assert food["unique_floor_mark_bind_allowed"] is False
+    assert food["use_section_label_as_floor_polygon_target"] is False
+    assert food["retain_parent_room_identity"] is True
+    office = cursor_open_plan_section_cross_view_bind(
+        proposed_room_label="OFFICE",
+        section_label_tokens=("FOOD PREP", "WASH UP", "DRY STORE"),
+        candidate_count=1,
+    )
+    assert office["matched_open_plan_section"] is False
+    assert office["skip_unique_cross_view_bind"] is False
+    assert office["unique_floor_mark_bind_allowed"] is False
+    many = cursor_open_plan_section_cross_view_bind(
+        proposed_room_label="OFFICE",
+        section_label_tokens=("FOOD PREP",),
+        candidate_count=2,
+    )
+    assert many["skip_unique_cross_view_bind"] is True
 
 
 def test_plan_sheet_finish_code_counts_flag_competing_same_code():

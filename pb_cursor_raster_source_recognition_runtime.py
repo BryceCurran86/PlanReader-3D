@@ -2433,6 +2433,47 @@ def cursor_skip_unique_floor_mark_registrar_for_support_box(
     }
 
 
+def cursor_open_plan_section_cross_view_bind(
+    *,
+    proposed_room_label: str | None = None,
+    section_label_tokens: Sequence[str] | None = None,
+    candidate_count: int | None = None,
+) -> dict[str, Any]:
+    """Drop-in before CrossView ``len(candidates) == 1`` unique floor bind.
+
+    Caller supplies section names from authenticated area records. A matching
+    open-plan section never unique-owns a finish mark, even when exactly one
+    candidate sits in the dimension box or floor polygon. Cursor does not
+    invent a section polygon or pick a remaining winner.
+    """
+    label = " ".join(str(proposed_room_label or "").split()).upper()
+    names = {
+        " ".join(str(token or "").split()).upper()
+        for token in (section_label_tokens or ())
+        if str(token or "").strip()
+    }
+    is_section = bool(label) and label in names
+    try:
+        count = 0 if candidate_count is None else int(candidate_count)
+    except (TypeError, ValueError):
+        count = -1
+    skip = True if is_section or count != 1 else False
+    return {
+        "proposed_room_label": label or None,
+        "matched_open_plan_section": is_section,
+        "candidate_count": count,
+        "skip_unique_cross_view_bind": skip,
+        "unique_floor_mark_bind_allowed": False,
+        "use_section_label_as_floor_polygon_target": False,
+        "retain_parent_room_identity": True if is_section else None,
+        "section_polygon_invented": False,
+        "section_boundary_ambiguous": True if is_section else None,
+        "pick_winner": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
 def cursor_same_native_block_dimension_tokens(
     words: Sequence[Any] | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -2588,6 +2629,10 @@ def cursor_open_plan_section_finish_handoff(
         "claimed_mark": claimed,
         "same_block_dimension_tokens": [dict(row) for row in dimensions],
         "skip_wall_bounded_unique_mark_registrar": any(
+            row.get("skip_wall_bounded_unique_mark_registrar") is True
+            for row in decisions
+        ),
+        "skip_unique_cross_view_bind": any(
             row.get("skip_wall_bounded_unique_mark_registrar") is True
             for row in decisions
         ),
