@@ -2249,6 +2249,10 @@ class CrossViewFloorFinishProducer:
                         "raster_rejected_crossing_receipts"
                     )
                     or (),
+                    raster_unresolved_junction_receipts=pkt.get(
+                        "raster_unresolved_junction_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
