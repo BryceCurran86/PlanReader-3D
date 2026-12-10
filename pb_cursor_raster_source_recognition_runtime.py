@@ -1416,6 +1416,7 @@ def stamp_cursor_extractor_finish_scope_live(
     extractor: Any,
     doc: Any,
     page_role_rows: Mapping[Any, Mapping[str, Any]] | None = None,
+    extra_codes: Sequence[str] | None = None,
 ) -> None:
     """Fill extractor live finish-scope fields from the already-open PDF."""
     live = dict(getattr(extractor, "cursor_raster_recognition_live", None) or {})
@@ -1429,6 +1430,7 @@ def stamp_cursor_extractor_finish_scope_live(
                 )
         document_negatives = cursor_document_schedule_or_legend_code_typed_negatives(
             words_by_page,
+            extra_codes=extra_codes,
         )
         roles = tuple(
             dict(page_role_rows[index])
@@ -1441,7 +1443,7 @@ def stamp_cursor_extractor_finish_scope_live(
             dict(row)
             for page_index, words in sorted(words_by_page.items())
             for row in cursor_plan_sheet_material_code_occurrences(
-                words, document_negatives,
+                words, document_negatives, extra_codes=extra_codes,
             )
         ]
         live["plan_sheet_finish_code_counts"] = cursor_plan_sheet_finish_code_counts(
@@ -1544,6 +1546,8 @@ def bbox_hits_cursor_schedule_or_legend_code_negative(
 
 def cursor_document_schedule_or_legend_code_typed_negatives(
     source_words_by_page: Mapping[Any, Sequence[Any]] | None,
+    *,
+    extra_codes: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Per-page schedule/legend negatives for a full document. Extra sheets stay extra."""
     if not isinstance(source_words_by_page, Mapping):
@@ -1564,6 +1568,7 @@ def cursor_document_schedule_or_legend_code_typed_negatives(
         for row in cursor_schedule_or_legend_code_typed_negatives(
             source_words_by_page.get(page_key) or (),
             page_index=idx,
+            extra_codes=extra_codes,
         ):
             tagged = dict(row)
             tagged["page_index"] = idx

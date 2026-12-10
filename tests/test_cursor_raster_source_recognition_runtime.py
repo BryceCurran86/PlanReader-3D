@@ -1840,6 +1840,28 @@ def test_extractor_live_stamps_plan_sheet_marks_without_unique_winner():
     doc.close()
 
 
+def test_extractor_live_stamps_caller_extra_codes_without_unique_winner():
+    doc = fitz.open()
+    page = doc.new_page(width=200, height=200)
+    page.insert_text((20, 40), "ZZQ")
+    page.insert_text((20, 80), "ZZQ")
+
+    class _Extractor:
+        cursor_raster_recognition_live = {"status": "abstained", "pages": []}
+
+    extractor = _Extractor()
+    stamp_cursor_extractor_finish_scope_live(extractor, doc, {}, extra_codes=("ZZQ",))
+    live = extractor.cursor_raster_recognition_live
+    codes = [row["code"] for row in live.get("plan_sheet_finish_marks") or ()]
+    assert codes.count("ZZQ") == 2
+    counts = live.get("plan_sheet_finish_code_counts") or {}
+    assert counts.get("counts", {}).get("ZZQ") == 2
+    assert "ZZQ" in (counts.get("competing_codes") or ())
+    assert counts.get("unique_floor_mark_bind_allowed") is False
+    assert live.get("plan_sheet_finish_unique") is False
+    doc.close()
+
+
 def test_open_plan_section_receipts_do_not_invent_partition_walls():
     words = (
         {"text": "ZONEA", "block_no": 1, "page_index": 2, "bbox": (10.0, 10.0, 20.0, 20.0)},
