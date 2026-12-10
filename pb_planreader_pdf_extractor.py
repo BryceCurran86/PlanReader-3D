@@ -1445,7 +1445,11 @@ class GenericPlanReaderExtractor:
                         })
                         continue
                     try:
-                        pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                        dpi = int(self._memory_bounded_ocr_dpi(page, preferred_dpi=144))
+                        scale = float(dpi) / 72.0
+                        pix = page.get_pixmap(
+                            matrix=fitz.Matrix(scale, scale), alpha=False,
+                        )
                         png = pix.tobytes("png")
                     except Exception:
                         raster_stages.append({
@@ -1459,11 +1463,11 @@ class GenericPlanReaderExtractor:
                     raster_stages.append(
                         run_cursor_raster_recognition_stage(
                             png_bytes=png,
-                            dpi=144,
+                            dpi=dpi,
                             source_sha256=_source_sha256(),
                             page_index=plan_page,
                             source_image_sha256=hashlib.sha256(png).hexdigest(),
-                            matrix_abcd=(2.0, 0.0, 0.0, 2.0),
+                            matrix_abcd=(scale, 0.0, 0.0, scale),
                             native_vector_segments=(
                                 native_vector_segments_from_page_drawings(
                                     page.get_drawings(),

@@ -723,3 +723,36 @@ def test_split_rotation_unrelated_content_invariance_and_thickness_spacings():
     assert spacings == sorted(spacings)
     assert len(spacings) >= 2
     assert thick["max_canonical_handoff"]["thickness_evidence"]["thickness_step_resolved_by_nearest"] is False
+
+
+def test_native_rect_edges_and_memory_bounded_dpi_and_no_mutation():
+    from pb_planreader_pdf_extractor import GenericPlanReaderExtractor
+
+    segs = native_vector_segments_from_page_drawings(
+        [{"items": [("re", (40.0, 19.0, 56.0, 21.0))]}],
+    )
+    assert len(segs) == 4
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 40.0, 28.0))
+    prims = [left, right, partner]
+    before = tuple(p.geometry_pt for p in prims)
+    receipt = compile_cursor_raster_recognition(
+        prims,
+        source_sha256="e" * 64,
+        page_index=0,
+        native_vector_segments=segs,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="e" * 64,
+        ),
+    )
+    assert tuple(p.geometry_pt for p in prims) == before
+    assert receipt["tasks"]["CU08"]["status"] == "CANDIDATE"
+    assert "preserved" in receipt["tasks"]["CU08"]["reason"]
+    assert receipt["invented_geometry"] is False
+    doc = fitz.open()
+    page = doc.new_page(width=2000, height=2000)
+    dpi = GenericPlanReaderExtractor._memory_bounded_ocr_dpi(page, preferred_dpi=144)
+    assert dpi <= 144
+    assert dpi >= 60
+    doc.close()

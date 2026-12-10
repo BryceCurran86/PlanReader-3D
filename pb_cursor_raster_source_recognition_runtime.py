@@ -27,6 +27,7 @@ from pb_raster_opening_source_primitives import (
     RASTER_THIN_INK_RUN,
     RASTER_WALL_BAND_END,
     RASTER_WALL_BAND_FACE,
+    THIN_RUN_MIN_PT,
     RasterOpeningSourcePrimitive,
     detect_raster_opening_source_primitives,
 )
@@ -586,7 +587,7 @@ def compile_cursor_raster_recognition(
     )
 
     # CU06 — compression artefacts and text-overlapping thin ink: typed negatives.
-    short_artefacts = tuple(t for t in thin if _length(t) < 3.0)
+    short_artefacts = tuple(t for t in thin if _length(t) < THIN_RUN_MIN_PT)
     text_artefacts = tuple(
         t for t in thin if any(_midpoint_in_bbox(t, box) for box in word_boxes)
     )
@@ -898,6 +899,30 @@ def _midpoint_in_bbox(
     return bbox[0] <= mx <= bbox[2] and bbox[1] <= my <= bbox[3]
 
 
+def _rect_edges(rect: Any) -> tuple[tuple[float, float, float, float], ...]:
+    """Source rectangle edges only. Does not invent a closing connector."""
+    try:
+        if hasattr(rect, "x0"):
+            x0, y0, x1, y1 = (
+                float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1),
+            )
+        elif isinstance(rect, Sequence) and not isinstance(rect, (str, bytes)):
+            x0, y0, x1, y1 = (float(v) for v in rect[:4])
+        else:
+            return ()
+    except (TypeError, ValueError, IndexError):
+        return ()
+    if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+        return ()
+    edges = (
+        (x0, y0, x1, y0),
+        (x1, y0, x1, y1),
+        (x0, y1, x1, y1),
+        (x0, y0, x0, y1),
+    )
+    return tuple(seg for seg in (_finite_seg(edge) for edge in edges) if seg is not None)
+
+
 def _xy(point: Any) -> tuple[float, float] | None:
     if hasattr(point, "x") and hasattr(point, "y"):
         try:
@@ -947,15 +972,23 @@ def native_vector_segments_from_page_drawings(
         for item in drawing.get("items") or ():
             if not item:
                 continue
-            if str(item[0]) != "l" or len(item) < 3:
+            kind = str(item[0])
+            if kind == "l" and len(item) >= 3:
+                start, end = _xy(item[1]), _xy(item[2])
+                if start is None or end is None:
+                    continue
+                seg = _finite_seg((start[0], start[1], end[0], end[1]))
+                if seg is None:
+                    continue
+                out.append(seg)
+            elif kind == "re" and len(item) >= 2:
+                for seg in _rect_edges(item[1]):
+                    out.append(seg)
+                    if len(out) >= limit:
+                        return tuple(out)
                 continue
-            start, end = _xy(item[1]), _xy(item[2])
-            if start is None or end is None:
+            else:
                 continue
-            seg = _finite_seg((start[0], start[1], end[0], end[1]))
-            if seg is None:
-                continue
-            out.append(seg)
             if len(out) >= limit:
                 return tuple(out)
     return tuple(out)
