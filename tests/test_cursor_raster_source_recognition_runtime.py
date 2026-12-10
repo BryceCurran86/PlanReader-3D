@@ -19,6 +19,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_decoded_pages_for_plan_finish_scope,
     cursor_decoded_pages_for_plan_finish_scope_from_fitz,
     cursor_document_schedule_or_legend_code_typed_negatives,
+    cursor_exclude_packed_legend_material_candidates,
     cursor_exclude_schedule_or_legend_code_occurrences,
     cursor_filter_material_occurrence_results,
     cursor_foreign_decoded_page_ids,
@@ -1272,6 +1273,7 @@ def test_column_stack_finish_codes_are_schedule_typed_negatives_not_unique_marks
     )
     negatives = cursor_schedule_or_legend_code_typed_negatives(words, page_index=10)
     assert {row["code"] for row in negatives} == {"FT2", "FT3", "FT9"}
+    assert {row["kind"] for row in negatives} == {"schedule_column"}
     assert bbox_hits_cursor_schedule_or_legend_code_negative(
         (10.0, 40.0, 22.0, 48.0), negatives, page_index=10,
     ) is True
@@ -1561,6 +1563,7 @@ def test_packed_same_y_cad_legend_codes_are_typed_negatives_spaced_rooms_are_not
     )
     negatives = cursor_schedule_or_legend_code_typed_negatives(legend, page_index=10)
     assert {row["code"] for row in negatives} == {"FT1", "FT2", "FT3"}
+    assert {row["kind"] for row in negatives} == {"packed_legend_row"}
     assert bbox_hits_cursor_schedule_or_legend_code_negative(
         (50.0, 20.0, 62.0, 28.0), negatives, page_index=10,
     ) is True
@@ -1608,6 +1611,56 @@ def test_packed_same_y_cad_legend_codes_are_typed_negatives_spaced_rooms_are_not
         },
     )
     assert cursor_schedule_or_legend_code_typed_negatives(pair, page_index=10) == ()
+
+
+def test_packed_legend_kind_does_not_drop_schedule_column_definition_candidates():
+    legend = (
+        {
+            "bbox": (10.0, 20.0, 22.0, 28.0),
+            "text": "FT1",
+            "page_index": 10,
+            "block_no": 1,
+            "line_no": 0,
+        },
+        {
+            "bbox": (30.0, 20.4, 42.0, 28.4),
+            "text": "FT2",
+            "page_index": 10,
+            "block_no": 2,
+            "line_no": 0,
+        },
+        {
+            "bbox": (50.0, 20.8, 62.0, 28.8),
+            "text": "FT3",
+            "page_index": 10,
+            "block_no": 3,
+            "line_no": 0,
+        },
+    )
+    negatives = cursor_schedule_or_legend_code_typed_negatives(legend, page_index=10)
+    legend_hit = (
+        "part",
+        3,
+        ({"text": "FT3", "bbox": (50.0, 20.8, 62.0, 28.8), "page_index": 10},),
+        "FT3",
+        {"description": ""},
+    )
+    schedule_row = (
+        "part",
+        8,
+        (
+            {"text": "FT3", "bbox": (10.0, 200.0, 22.0, 208.0), "page_index": 10},
+            {"text": "VINYL", "bbox": (30.0, 200.0, 80.0, 208.0), "page_index": 10},
+        ),
+        "FT3",
+        {"description": "VINYL SHEETING"},
+    )
+    kept = cursor_exclude_packed_legend_material_candidates(
+        (legend_hit, schedule_row), negatives,
+    )
+    assert len(kept) == 1
+    assert kept[0][1] == 8
+    assert kept[0][3] == "FT3"
 
 
 def test_fitz_document_drop_in_keeps_all_pages_when_roles_cannot_skip():

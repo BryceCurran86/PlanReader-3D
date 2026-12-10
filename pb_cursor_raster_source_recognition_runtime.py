@@ -1104,6 +1104,7 @@ def _code_item(
         "unique_plan_occurrence": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
+        "kind": "",
         "reason": (
             "schedule_or_legend_codes_held_as_typed_negatives_not_unique_plan_occurrences"
         ),
@@ -1150,16 +1151,27 @@ def cursor_schedule_or_legend_code_typed_negatives(
         if len(items) >= MAX_PRIMITIVES:
             break
     keyed: dict[tuple[Any, ...], dict[str, Any]] = {}
+    _kind_rank = {
+        "schedule_line": 2,
+        "schedule_column": 2,
+        "packed_legend_row": 1,
+    }
 
-    def _keep(group: Sequence[Mapping[str, Any]]) -> None:
+    def _keep(group: Sequence[Mapping[str, Any]], *, kind: str) -> None:
         for row in group:
             key = (row["code"], tuple(row["bbox_pdf_pts"]), row.get("page_index"))
-            keyed[key] = dict(row)
+            item = dict(row)
+            item["kind"] = kind
+            existing = keyed.get(key)
+            if existing is not None:
+                if _kind_rank.get(str(existing.get("kind") or ""), 0) >= _kind_rank.get(kind, 0):
+                    continue
+            keyed[key] = item
 
     for key in sorted(by_line, key=lambda item: (str(item[0]), str(item[1]) if len(item) > 1 else "")):
         group = by_line[key]
         if len(group) >= 2:
-            _keep(group)
+            _keep(group, kind="schedule_line")
     for x_key in sorted(by_x):
         group = by_x[x_key]
         by_prefix: dict[str, list[dict[str, Any]]] = {}
@@ -1173,7 +1185,7 @@ def cursor_schedule_or_legend_code_typed_negatives(
                 for row in prefix_group
             }
             if len(ys) >= 3:
-                _keep(prefix_group)
+                _keep(prefix_group, kind="schedule_column")
     by_y = sorted(
         items,
         key=lambda row: (
@@ -1212,14 +1224,66 @@ def cursor_schedule_or_legend_code_typed_negatives(
             ) / 2.0
             if prev_x is not None and (x_mid - prev_x) > _GAP_MAX_PT:
                 if len(run) >= 3:
-                    _keep(run)
+                    _keep(run, kind="packed_legend_row")
                 run = []
             run.append(row)
             prev_x = x_mid
         if len(run) >= 3:
-            _keep(run)
+            _keep(run, kind="packed_legend_row")
     out = sorted(keyed.values(), key=lambda row: (row["code"], row["bbox_pdf_pts"]))
     return tuple(out[:MAX_PRIMITIVES])
+
+
+def cursor_exclude_packed_legend_material_candidates(
+    candidates: Sequence[Any] | None,
+    negatives: Sequence[Mapping[str, Any]] | None,
+) -> tuple[Any, ...]:
+    """Drop cluster definition candidates whose code glyph is a packed legend.
+
+    Schedule-column and same-line dictionary rows stay. Never picks a remaining
+    winner. AG can apply this before ``incomplete_definition_codes`` so a
+    failed legend mark cannot block an FT schedule row. Not measurement
+    authority.
+    """
+    legend = tuple(
+        row
+        for row in (negatives or ())
+        if isinstance(row, Mapping) and row.get("kind") == "packed_legend_row"
+    )
+    if not legend:
+        return tuple(candidates or ())
+    kept: list[Any] = []
+    for row in candidates or ():
+        words = ()
+        if isinstance(row, Mapping):
+            words = tuple(row.get("words") or row.get("block_words") or ())
+        elif isinstance(row, Sequence) and not isinstance(row, (str, bytes)) and len(row) >= 3:
+            words = tuple(row[2] or ())
+        hit = False
+        for word in words:
+            if isinstance(word, Mapping):
+                bbox = word.get("bbox_pdf_pts") or word.get("bbox")
+                page = word.get("page_index")
+                if page is None:
+                    page = _canonical_page_tag(word.get("page_id"))
+                text = word.get("text") or word.get("code")
+            else:
+                bbox = getattr(word, "bbox_pdf_pts", None) or getattr(word, "bbox", None)
+                page = getattr(word, "page_index", None)
+                if page is None:
+                    page = _canonical_page_tag(getattr(word, "page_id", None))
+                text = getattr(word, "text", None)
+            if _source_material_or_opening_code(text) is None:
+                continue
+            if bbox_hits_cursor_schedule_or_legend_code_negative(
+                bbox, legend, page_index=_as_page_index(page),
+            ):
+                hit = True
+                break
+        if hit:
+            continue
+        kept.append(row)
+    return tuple(kept)
 
 
 def bbox_hits_cursor_schedule_or_legend_code_negative(
