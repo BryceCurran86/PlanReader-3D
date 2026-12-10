@@ -334,6 +334,29 @@ def test_stage_without_png_or_primitives_fail_closed():
     )
     assert receipt["measurement_authorized"] is False
     assert receipt["tasks"]["CU01"]["status"] == "ABSTAINED"
+    no_dpi = run_cursor_raster_recognition_stage(
+        png_bytes=b"not-a-png",
+        dpi=None,
+        source_sha256="a" * 64,
+        page_index=0,
+        source_image_sha256="a" * 64,
+    )
+    assert no_dpi["status"] == "ABSTAINED"
+    assert no_dpi["reason"] == "raster_png_without_authenticated_dpi"
+    assert no_dpi["invented_geometry"] is False
+    assert no_dpi["raster_primitive_detector_constants"]["max_primitives"] == 20_000
+    bad_png = run_cursor_raster_recognition_stage(
+        png_bytes=b"not-a-png",
+        dpi=144,
+        source_sha256="a" * 64,
+        page_index=0,
+        source_image_sha256="a" * 64,
+        matrix_abcd=(2.0, 0.0, 0.0, 2.0),
+    )
+    assert bad_png["status"] == "ABSTAINED"
+    assert "detection_exception" in bad_png["reason"]
+    assert bad_png["commercial_publishable"] is False
+    assert bad_png["official_frozen120_score_change"] == 0
 
 
 def test_t_junction_and_short_return_and_damaged_gap():

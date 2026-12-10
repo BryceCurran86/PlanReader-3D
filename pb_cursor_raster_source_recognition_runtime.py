@@ -932,18 +932,7 @@ def compile_cursor_raster_recognition(
         "official_frozen120_score_change": 0,
         "raster_primitive_schema_version": RASTER_OPENING_PRIMITIVE_SCHEMA_VERSION,
         "raster_primitive_detector_version": RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION,
-        "raster_primitive_detector_constants": {
-            "mass_threshold": MASS_THRESHOLD,
-            "line_threshold": LINE_THRESHOLD,
-            "poche_min_pt": POCHE_MIN_PT,
-            "band_min_run_pt": BAND_MIN_RUN_PT,
-            "band_max_thickness_pt": BAND_MAX_THICKNESS_PT,
-            "band_min_aspect": BAND_MIN_ASPECT,
-            "thin_run_min_pt": THIN_RUN_MIN_PT,
-            "thin_run_max_thickness_pt": THIN_RUN_MAX_THICKNESS_PT,
-            "max_primitives": MAX_PRIMITIVES,
-            "source_snap_pt_unused_as_join": _SOURCE_SNAP_PT,
-        },
+        "raster_primitive_detector_constants": _detector_constant_lineage(),
         "evidence_geometries": [
             {"kind": kind, "geometry_pt": [float(v) for v in geom]}
             for kind, group in (
@@ -1585,6 +1574,44 @@ def _max_canonical_handoff(
     }
 
 
+def _detector_constant_lineage() -> dict[str, Any]:
+    return {
+        "mass_threshold": MASS_THRESHOLD,
+        "line_threshold": LINE_THRESHOLD,
+        "poche_min_pt": POCHE_MIN_PT,
+        "band_min_run_pt": BAND_MIN_RUN_PT,
+        "band_max_thickness_pt": BAND_MAX_THICKNESS_PT,
+        "band_min_aspect": BAND_MIN_ASPECT,
+        "thin_run_min_pt": THIN_RUN_MIN_PT,
+        "thin_run_max_thickness_pt": THIN_RUN_MAX_THICKNESS_PT,
+        "max_primitives": MAX_PRIMITIVES,
+        "source_snap_pt_unused_as_join": _SOURCE_SNAP_PT,
+    }
+
+
+def _fail_closed_stage(
+    reason: str,
+    *,
+    source_sha256: str = "",
+    page_index: int = 0,
+) -> dict[str, Any]:
+    idx = _as_page_index(page_index)
+    return {
+        "status": "ABSTAINED",
+        "reason": reason,
+        "tasks": {},
+        "source_sha256": str(source_sha256 or ""),
+        "page_index": 0 if idx is None else idx,
+        "invented_geometry": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "official_frozen120_score_change": 0,
+        "raster_primitive_schema_version": RASTER_OPENING_PRIMITIVE_SCHEMA_VERSION,
+        "raster_primitive_detector_version": RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION,
+        "raster_primitive_detector_constants": _detector_constant_lineage(),
+    }
+
+
 def run_cursor_raster_recognition_stage(
     *,
     png_bytes: bytes | None = None,
@@ -1612,14 +1639,11 @@ def run_cursor_raster_recognition_stage(
         detected = tuple(primitives)
     elif png_bytes:
         if type(dpi) is not int or dpi <= 0:
-            return {
-                "status": "ABSTAINED",
-                "reason": "raster_png_without_authenticated_dpi",
-                "tasks": {},
-                "measurement_authorized": False,
-                "commercial_publishable": False,
-                "official_frozen120_score_change": 0,
-            }
+            return _fail_closed_stage(
+                "raster_png_without_authenticated_dpi",
+                source_sha256=source_sha256,
+                page_index=page_index,
+            )
         if registration.status == "ABSTAINED":
             detected = ()
         else:
@@ -1642,14 +1666,11 @@ def run_cursor_raster_recognition_stage(
                             f"{type(exc).__name__}"
                         )
                     )
-                    return {
-                        "status": "ABSTAINED",
-                        "reason": reason,
-                        "tasks": {},
-                        "measurement_authorized": False,
-                        "commercial_publishable": False,
-                        "official_frozen120_score_change": 0,
-                    }
+                    return _fail_closed_stage(
+                        reason,
+                        source_sha256=source_sha256,
+                        page_index=page_index,
+                    )
     else:
         detected = ()
     return compile_cursor_raster_recognition(
