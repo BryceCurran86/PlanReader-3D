@@ -583,6 +583,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_title_block_scale_receipts=row.get(
                     "raster_title_block_scale_receipts"
                 ),
+                raster_competing_scale_receipts=row.get(
+                    "raster_competing_scale_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")

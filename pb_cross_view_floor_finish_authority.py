@@ -1960,6 +1960,10 @@ class CrossViewFloorFinishProducer:
                         "raster_title_block_scale_receipts"
                     )
                     or (),
+                    raster_competing_scale_receipts=pkt.get(
+                        "raster_competing_scale_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
