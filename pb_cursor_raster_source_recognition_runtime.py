@@ -520,6 +520,7 @@ def compile_cursor_raster_recognition(
     max_inside_face_candidate: Mapping[str, Any] | None = None,
     max_raster_axis_segments: Sequence[Any] = (),
     source_words: Sequence[Any] = (),
+    extra_codes: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Compile CU01–CU30 receipts from already-detected primitives.
 
@@ -533,7 +534,7 @@ def compile_cursor_raster_recognition(
     max_axis = _native_vector_segments(max_raster_axis_segments)[:MAX_PRIMITIVES]
     word_boxes = _word_bboxes(source_words, page_index=page_index)
     finish_mark_typed_negatives = cursor_schedule_or_legend_code_typed_negatives(
-        source_words, page_index=page_index,
+        source_words, page_index=page_index, extra_codes=extra_codes,
     )
     native_vector_openings = tuple(
         row for row in native_vector_openings if isinstance(row, Mapping)
@@ -1015,7 +1016,7 @@ def compile_cursor_raster_recognition(
     plan_sheet_finish_marks = [
         dict(row)
         for row in cursor_plan_sheet_material_code_occurrences(
-            source_words, finish_mark_typed_negatives,
+            source_words, finish_mark_typed_negatives, extra_codes=extra_codes,
         )
     ]
     plan_sheet_finish_code_counts = cursor_plan_sheet_finish_code_counts(
@@ -1502,6 +1503,7 @@ def stamp_cursor_extractor_finish_scope_live(
         })
         live["page_roles"] = [dict(row) for row in roles]
         live["foreign_decoded_page_ids"] = list(cursor_foreign_decoded_page_ids(roles))
+        live["extra_codes"] = [str(code).strip().upper() for code in (extra_codes or ()) if str(code or "").strip()]
         live["measurement_authorized"] = False
         live["commercial_publishable"] = False
         stamped_pages = []
@@ -1516,6 +1518,7 @@ def stamp_cursor_extractor_finish_scope_live(
             )
             row["page_roles"] = live["page_roles"]
             row["foreign_decoded_page_ids"] = live["foreign_decoded_page_ids"]
+            row["extra_codes"] = list(extra_codes or ())
             stamped_pages.append(row)
         live["pages"] = stamped_pages
     except Exception:
@@ -4472,6 +4475,11 @@ def attach_cursor_raster_evidence_to_canonical_trace(
                 raster_receipt.get("source_word_bboxes_pdf_pts")
                 if isinstance(raster_receipt, Mapping)
                 else ()
+            ),
+            extra_codes=(
+                raster_receipt.get("extra_codes")
+                if isinstance(raster_receipt, Mapping)
+                else None
             ),
         )
         receipt = compiled

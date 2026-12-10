@@ -1906,6 +1906,23 @@ def test_extractor_live_stamps_caller_extra_codes_without_unique_winner():
     assert "ZZQ" in (counts.get("competing_codes") or ())
     assert counts.get("unique_floor_mark_bind_allowed") is False
     assert live.get("plan_sheet_finish_unique") is False
+    assert live.get("extra_codes") == ["ZZQ"]
+    receipt = compile_cursor_raster_recognition(
+        _box_faces(),
+        source_sha256="c" * 64,
+        page_index=0,
+        source_words=(
+            {"text": "ZZQ", "bbox": (20.0, 36.0, 40.0, 48.0), "page_index": 0},
+            {"text": "ZZQ", "bbox": (20.0, 76.0, 40.0, 88.0), "page_index": 0},
+        ),
+        extra_codes=("ZZQ",),
+    )
+    codes = [
+        row["code"]
+        for row in receipt["max_canonical_handoff"]["open_plan_section_evidence"]["plan_sheet_finish_marks"]
+    ]
+    assert codes.count("ZZQ") == 2
+    assert receipt["max_canonical_handoff"]["open_plan_section_evidence"]["unique_floor_mark_bind_allowed"] is False
     doc.close()
 
 
