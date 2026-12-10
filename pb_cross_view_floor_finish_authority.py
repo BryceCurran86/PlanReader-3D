@@ -2209,6 +2209,10 @@ class CrossViewFloorFinishProducer:
                         "raster_typical_door_width_receipts"
                     )
                     or (),
+                    raster_generic_figured_dimension_receipts=pkt.get(
+                        "raster_generic_figured_dimension_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

@@ -758,6 +758,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_typical_door_width_receipts=row.get(
                     "raster_typical_door_width_receipts"
                 ),
+                raster_generic_figured_dimension_receipts=row.get(
+                    "raster_generic_figured_dimension_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
