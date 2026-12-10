@@ -4160,8 +4160,15 @@ def _project_openings_onto_walls(
     """Attach traced openings cleanly onto their nearest host wall without overlap."""
     hosted: dict[str, list[dict[str, Any]]] = {w.wall_id: [] for w in walls}
     for op in openings:
+        if (not math.isfinite(op.width_m) or op.width_m <= 0
+                or not all(math.isfinite(v) for v in op.center_m)):
+            if unhosted_out is not None:
+                unhosted_out.append({"openingId": op.opening_id, "family": op.family,
+                                     "widthM": op.width_m if math.isfinite(op.width_m) else None,
+                                     "reasonCode": "invalid_source_opening_geometry"})
+            continue
+        candidates: list[tuple[float, SourceWallSegment, float]] = []
         best_wall: SourceWallSegment | None = None
-        best_dist = max_perp_dist_m
         best_offset = 0.0
         saw_short_aligned = False
         for w in walls:
@@ -4179,16 +4186,26 @@ def _project_openings_onto_walls(
             ry = op.center_m[1] - w.start_m[1]
             along = rx * ux + ry * uy
             perp = abs(-uy * rx + ux * ry)
-            if perp > best_dist:
+            if perp > max_perp_dist_m:
                 continue
             if along < 0.05 or along > length - 0.05:
                 continue
             if length < max(0.50, op.width_m - 0.25):
                 saw_short_aligned = True
                 continue
-            best_dist = perp
-            best_wall = w
-            best_offset = along - 0.5 * op.width_m
+            candidates.append((perp, w, along - 0.5 * op.width_m))
+        if candidates:
+            candidates.sort(key=lambda row: row[0])
+            best_dist, best_wall, best_offset = candidates[0]
+            # An equal-distance host is not an authenticated choice. Never
+            # let drawing order select the wall into which an aperture is cut.
+            tied = [row for row in candidates if row[0] <= best_dist + 1e-6]
+            if len({row[1].wall_id for row in tied}) > 1:
+                if unhosted_out is not None:
+                    unhosted_out.append({"openingId": op.opening_id, "family": op.family,
+                                         "widthM": op.width_m,
+                                         "reasonCode": "ambiguous_host_wall"})
+                continue
         if best_wall is None:
             if unhosted_out is not None:
                 unhosted_out.append(
@@ -4202,7 +4219,16 @@ def _project_openings_onto_walls(
             continue
 
         length = best_wall.length_m
-        width_m = min(op.width_m, length - 0.10)
+        if op.physical_opening_authenticated and (
+            best_offset < 0.05 - 1e-6
+            or best_offset + op.width_m > length - 0.05 + 1e-6
+        ):
+            if unhosted_out is not None:
+                unhosted_out.append({"openingId": op.opening_id, "family": op.family,
+                                     "widthM": op.width_m,
+                                     "reasonCode": "authenticated_opening_outside_host"})
+            continue
+        width_m = op.width_m if op.physical_opening_authenticated else min(op.width_m, length - 0.10)
         if width_m < 0.40:
             if unhosted_out is not None:
                 unhosted_out.append(
@@ -4230,7 +4256,7 @@ def _project_openings_onto_walls(
             ov = min(hi_m, e_hi) - max(lo_m, e_lo)
             if ov <= -0.005:
                 continue
-            if ov > 0.06:
+            if op.physical_opening_authenticated or ov > 0.06:
                 hard_overlap = True
                 break
             if lo_m < e_lo and hi_m > e_lo - 0.005:
