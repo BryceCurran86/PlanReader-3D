@@ -63,6 +63,8 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_title_strip_room_name_receipts,
     cursor_plan_sheet_room_label_receipts,
     cursor_same_native_block_dimension_tokens,
+    cursor_plan_sheet_mm_dimension_tokens,
+    cursor_open_plan_section_identities_inside_box,
     stamp_cursor_extractor_finish_scope_live,
     cursor_finish_scope_packet_from_extractor,
     cursor_finish_scope_packet_from_pdf_bytes,
@@ -2880,6 +2882,62 @@ def test_section_not_room_bind_gate_skips_section_and_half_cover():
         box=(0.0, 0.0, 5.0, 5.0),
     )
     assert competing["skip_unique_bind"] is True
+
+
+def test_figured_box_with_one_parent_section_is_extent_candidate_not_room():
+    parent = ((300.0, 500.0), (700.0, 500.0), (700.0, 1200.0), (300.0, 1200.0))
+    rows = (
+        {"text": "FOOD PREP", "bbox": (443.0, 632.0, 461.0, 699.0), "page_index": 10},
+        {"text": "WASH UP", "bbox": (307.0, 644.0, 325.0, 700.0), "page_index": 10},
+        {"text": "DRY STORE", "bbox": (313.0, 1047.0, 331.0, 1116.0), "page_index": 10},
+    )
+    food = cursor_open_plan_section_identities_inside_box(
+        proposed_room_label="FOOD PREP",
+        label_rows=rows,
+        box=(405.0, 578.0, 600.0, 811.0),
+        parent_polygon_pdf_pts=parent,
+        parent_page_id="11",
+    )
+    assert food["exactly_one_open_plan_section_in_figured_box"] is True
+    assert food["proposed_is_the_section_in_box"] is True
+    assert food["unique_floor_mark_bind_allowed"] is False
+    assert food["independent_section_quantity_allowed"] is False
+    assert food["use_figured_box_as_room_polygon"] is False
+    whole = cursor_open_plan_section_identities_inside_box(
+        proposed_room_label="FOOD PREP",
+        label_rows=rows,
+        box=(300.0, 500.0, 700.0, 1200.0),
+        parent_polygon_pdf_pts=parent,
+        parent_page_id="11",
+    )
+    assert whole["exactly_one_open_plan_section_in_figured_box"] is False
+    office = cursor_open_plan_section_identities_inside_box(
+        proposed_room_label="OFFICE",
+        label_rows=(
+            {"text": "OFFICE", "bbox": (10.0, 10.0, 20.0, 18.0), "page_index": 10},
+        ),
+        box=(0.0, 0.0, 30.0, 30.0),
+        parent_polygon_pdf_pts=((0.0, 0.0), (40.0, 0.0), (40.0, 40.0), (0.0, 40.0)),
+        parent_page_id="11",
+    )
+    assert office["exactly_one_open_plan_section_in_figured_box"] is False
+
+
+def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():
+    words = (
+        {"text": "4000", "bbox": (10.0, 10.0, 30.0, 18.0), "page_index": 0, "block_no": 1},
+        {"text": "FT1 Porcelain", "bbox": (5.0, 5.0, 80.0, 14.0), "page_index": 1, "block_no": 2},
+        {"text": "3600", "bbox": (10.0, 6.0, 25.0, 12.0), "page_index": 1, "block_no": 2},
+    )
+    negatives = (
+        {"bbox_pdf_pts": (5.0, 5.0, 80.0, 14.0), "page_index": 1},
+    )
+    rows = cursor_plan_sheet_mm_dimension_tokens(words, negatives=negatives)
+    texts = [row["text"] for row in rows]
+    assert "4000" in texts
+    assert "3600" not in texts
+    assert all(row["paired_section_box"] is False for row in rows)
+    assert all(row["measurement_authorized"] is False for row in rows)
 
 
 def test_target_box_is_never_a_physical_room_polygon():

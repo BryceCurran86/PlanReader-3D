@@ -1517,6 +1517,19 @@ def stamp_cursor_extractor_finish_scope_live(
         ]
         live["label_rows"] = label_rows
         live["plan_sheet_room_label_receipts"] = label_rows
+        mm_tokens = [
+            dict(row)
+            for _page_index, words in sorted(words_by_page.items())
+            for row in cursor_plan_sheet_mm_dimension_tokens(
+                words, negatives=document_negatives,
+            )
+        ]
+        if len(mm_tokens) > 512:
+            live["plan_sheet_mm_dimension_tokens"] = []
+            live["plan_sheet_mm_dimension_tokens_exceed_safety_bound"] = True
+        else:
+            live["plan_sheet_mm_dimension_tokens"] = mm_tokens
+            live["plan_sheet_mm_dimension_tokens_exceed_safety_bound"] = False
         hatch_ticks: list[dict[str, Any]] = []
         white_fills: list[dict[str, Any]] = []
         for page_index in sorted(words_by_page):
@@ -1593,6 +1606,8 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("section_boundary_ambiguous", True)
         live.setdefault("exclusive_hatch_for_one_section", False)
         live.setdefault("independent_section_quantity_allowed", False)
+        live.setdefault("plan_sheet_mm_dimension_tokens", [])
+        live.setdefault("plan_sheet_mm_dimension_tokens_exceed_safety_bound", False)
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -1660,6 +1675,13 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
             dict(row) for row in (live.get("label_rows") or live.get("plan_sheet_room_label_receipts") or ())
             if isinstance(row, Mapping)
         ],
+        "plan_sheet_mm_dimension_tokens": [
+            dict(row) for row in (live.get("plan_sheet_mm_dimension_tokens") or ())
+            if isinstance(row, Mapping)
+        ],
+        "plan_sheet_mm_dimension_tokens_exceed_safety_bound": bool(
+            live.get("plan_sheet_mm_dimension_tokens_exceed_safety_bound")
+        ),
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -3930,6 +3952,110 @@ def cursor_same_native_block_dimension_tokens(
             }
         )
     return tuple(out)
+
+
+def cursor_plan_sheet_mm_dimension_tokens(
+    words: Sequence[Any] | None,
+    *,
+    negatives: Sequence[Mapping[str, Any]] | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Native 3-5 digit mm tokens. Not a scale resolver and not an m2.
+
+    Schedule/legend hits are dropped. Tokens are retained; Cursor never
+    pairs them into a unique section box.
+    """
+    out: list[dict[str, Any]] = []
+    for word in words or ():
+        fields = _cursor_word_fields(word)
+        if fields is None:
+            continue
+        token = fields["text"].replace(" ", "")
+        if not _MM_DIM_TOKEN.fullmatch(token):
+            continue
+        if bbox_hits_cursor_schedule_or_legend_code_negative(
+            fields["bbox"], negatives, page_index=fields["page_index"],
+        ):
+            continue
+        out.append(
+            {
+                "text": fields["text"],
+                "bbox": fields["bbox"],
+                "page_index": fields["page_index"],
+                "block_no": fields["block_no"],
+                "paired_section_box": False,
+                "unique_section_owner": False,
+                "section_polygon_invented": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+            }
+        )
+    return tuple(out)
+
+
+def cursor_open_plan_section_identities_inside_box(
+    *,
+    proposed_room_label: str | None = None,
+    label_rows: Sequence[Mapping[str, Any]] | None = None,
+    box: Sequence[float] | None = None,
+    parent_polygon_pdf_pts: Sequence[Any] | None = None,
+    parent_page_id: Any = None,
+    parent_page_index: Any = None,
+) -> dict[str, Any]:
+    """Count parent-page section identities whose label sits in a figured box.
+
+    Exactly one parent section in the box is a section-extent candidate, not
+    a wall-bounded room and not unique-mark bind. Cursor does not publish.
+    """
+    box4 = _seg4(box)
+    parent_ids: list[frozenset[str]] = []
+    box_ids: list[frozenset[str]] = []
+    for row in label_rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        if not _row_matches_parent_page(
+            row,
+            parent_page_id=parent_page_id,
+            parent_page_index=parent_page_index,
+        ):
+            continue
+        text = " ".join(
+            str(row.get("text") or row.get("label") or row.get("room_label") or "").split()
+        ).upper()
+        identity = _cursor_room_name_identity(text)
+        if not identity:
+            continue
+        bbox = _seg4(row.get("bbox") or row.get("label_bbox") or row.get("bbox_pdf_pts"))
+        if bbox is None:
+            continue
+        cx, cy = (bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0
+        if parent_polygon_pdf_pts and not _cursor_ring_contains_xy(
+            parent_polygon_pdf_pts, cx, cy,
+        ):
+            continue
+        if identity not in parent_ids:
+            parent_ids.append(identity)
+        if (
+            box4 is not None
+            and box4[0] <= cx <= box4[2]
+            and box4[1] <= cy <= box4[3]
+            and identity not in box_ids
+        ):
+            box_ids.append(identity)
+    proposed = _cursor_room_name_identity(proposed_room_label)
+    exactly_one = len(parent_ids) >= 2 and len(box_ids) == 1
+    return {
+        "parent_section_count": len(parent_ids),
+        "section_identities_in_box_count": len(box_ids),
+        "exactly_one_open_plan_section_in_figured_box": exactly_one,
+        "proposed_is_the_section_in_box": bool(exactly_one and proposed and proposed == box_ids[0]),
+        "use_figured_box_as_room_polygon": False,
+        "unique_floor_mark_bind_allowed": False,
+        "independent_section_quantity_allowed": False,
+        "section_polygon_invented": False,
+        "pick_winner": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
 
 
 def cursor_plan_sheet_finish_marks_for_registrar(
