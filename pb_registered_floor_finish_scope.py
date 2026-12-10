@@ -599,6 +599,7 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 ),
                 raster_filename_receipts=row.get("raster_filename_receipts"),
                 raster_detection_receipts=row.get("raster_detection_receipts"),
+                raster_ai_output_receipts=row.get("raster_ai_output_receipts"),
             )
         )
         note("open_plan_section_consumed")
