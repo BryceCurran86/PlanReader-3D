@@ -950,6 +950,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_non_floor_plan_page_receipts=row.get(
                     "raster_non_floor_plan_page_receipts"
                 ),
+                raster_published_net_wall_receipts=row.get(
+                    "raster_published_net_wall_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")

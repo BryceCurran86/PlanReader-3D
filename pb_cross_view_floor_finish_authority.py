@@ -2465,6 +2465,10 @@ class CrossViewFloorFinishProducer:
                         "raster_non_floor_plan_page_receipts"
                     )
                     or (),
+                    raster_published_net_wall_receipts=pkt.get(
+                        "raster_published_net_wall_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
