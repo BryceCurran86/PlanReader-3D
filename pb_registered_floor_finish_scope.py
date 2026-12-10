@@ -468,6 +468,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 same_native_block_dimension_tokens=row.get(
                     "same_native_block_dimension_tokens"
                 ),
+                false_internal_wall_assumption_faces=row.get(
+                    "false_internal_wall_assumption_faces"
+                ),
             )
         )
         note("open_plan_section_consumed")

@@ -679,6 +679,10 @@ def register_cross_sheet_floor_finish_correspondences(
                     "same_native_block_dimension_tokens"
                 )
                 or (),
+                false_internal_wall_assumption_faces=pkt.get(
+                    "false_internal_wall_assumption_faces"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:

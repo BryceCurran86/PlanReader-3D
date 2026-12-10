@@ -68,6 +68,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_section_not_room_bind_gate,
     cursor_mm_tokens_are_not_scale_or_section_box,
     cursor_copy_review_dimension_tokens_onto_section_row,
+    cursor_false_internal_wall_faces_are_not_walls,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
@@ -3635,6 +3636,75 @@ def test_same_block_tokens_reach_packet_gate_and_recoveries():
     assert [row["text"] for row in copied["same_native_block_dimension_tokens"]] == [
         "4500"
     ]
+
+
+def test_false_internal_wall_faces_do_not_skip_exclusive_room_or_invent_walls():
+    labels = (
+        {"text": "ZONEA", "page_index": 0, "bbox": (10.0, 10.0, 20.0, 20.0)},
+        {"text": "ZONEB", "page_index": 0, "bbox": (80.0, 10.0, 90.0, 20.0)},
+    )
+    unpaired = ((40.0, 8.0, 42.0, 22.0),)
+    assumed = cursor_false_internal_wall_assumption_faces(unpaired, labels)
+    sanitised = cursor_false_internal_wall_faces_are_not_walls(assumed)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["implies_partition_wall"] is False
+    assert sanitised["measurement_authorized"] is False
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "false_internal_wall_assumption_faces": list(assumed),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["false_internal_wall_assumption_faces"]) == 1
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        false_internal_wall_assumption_faces=pkt.get(
+            "false_internal_wall_assumption_faces"
+        ),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["implies_partition_wall"] is False
+    assert exclusive["wall_authority"] is False
+    assert exclusive["false_internal_wall_assumption_is_not_a_wall"] is True
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        false_internal_wall_assumption_faces=pkt.get(
+            "false_internal_wall_assumption_faces"
+        ),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    assert section_skip["implies_partition_wall"] is False
+    handoff = cursor_corroborated_figured_area_section_handoff(gate=section_skip)
+    assert handoff["implies_partition_wall"] is False
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        false_internal_wall_assumption_faces=pkt.get(
+            "false_internal_wall_assumption_faces"
+        ),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["wall_authority"] is False
+    assert copied["implies_partition_wall"] is False
+    assert copied["measurement_authorized"] is False
+    assert copied["false_internal_wall_assumption_faces"][0][
+        "false_internal_wall_assumption"
+    ] is True
 
 
 def test_target_box_is_never_a_physical_room_polygon():

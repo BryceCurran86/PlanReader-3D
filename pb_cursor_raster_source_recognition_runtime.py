@@ -1057,6 +1057,13 @@ def compile_cursor_raster_recognition(
         source_words, labels, negatives=finish_mark_typed_negatives,
     )
     section["same_native_block_dimension_tokens"] = [dict(row) for row in same_block]
+    false_walls = cursor_false_internal_wall_assumption_faces(
+        singles_geoms, labels, paired_faces=paired_geoms,
+    )
+    section["false_internal_wall_assumption_faces"] = [
+        dict(row) for row in false_walls
+    ]
+    section["implies_partition_wall"] = False
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
     section["drop_occurrence_after_skip"] = False
@@ -1648,6 +1655,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("plan_sheet_mm_dimension_tokens_exceed_safety_bound", False)
         live.setdefault("same_native_block_dimension_tokens", [])
         live.setdefault("same_native_block_dimension_tokens_exceed_safety_bound", False)
+        live.setdefault("false_internal_wall_assumption_faces", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -1695,6 +1703,24 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
             if token:
                 names.append(token)
     counts = live.get("plan_sheet_finish_code_counts")
+    false_walls: list[dict[str, Any]] = [
+        dict(row)
+        for row in (live.get("false_internal_wall_assumption_faces") or ())
+        if isinstance(row, Mapping)
+    ]
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("false_internal_wall_assumption_faces") or ():
+            if isinstance(row, Mapping):
+                false_walls.append(dict(row))
+            if len(false_walls) >= 512:
+                break
+        if len(false_walls) >= 512:
+            break
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -1730,6 +1756,7 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "same_native_block_dimension_tokens_exceed_safety_bound": bool(
             live.get("same_native_block_dimension_tokens_exceed_safety_bound")
         ),
+        "false_internal_wall_assumption_faces": false_walls[:512],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -4217,16 +4244,50 @@ def cursor_mm_tokens_are_not_scale_or_section_box(
     }
 
 
+def cursor_false_internal_wall_faces_are_not_walls(
+    faces: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """Unpaired faces between section labels are not partition walls.
+
+    Does not skip exclusive-room unique-bind. Does not delete faces. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in faces or ():
+        if not isinstance(row, Mapping):
+            continue
+        payload = dict(row)
+        payload["false_internal_wall_assumption"] = True
+        payload["wall_authority"] = False
+        payload["implies_partition_wall"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 512:
+            break
+    return {
+        "false_internal_wall_assumption_faces": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "false_internal_wall_assumption_is_not_a_wall",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
     plan_sheet_mm_dimension_tokens: Sequence[Any] | None = None,
     same_native_block_dimension_tokens: Sequence[Any] | None = None,
+    false_internal_wall_assumption_faces: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
     Never a scale, never a section box, never skips exclusive-room unique-bind
     from these tokens, never FIRM. Does not overwrite skip_unique_bind.
+    False-internal-wall faces stay typed negatives, not partition walls.
     """
     payload = dict(row) if isinstance(row, Mapping) else {}
     mm_src = (
@@ -4239,18 +4300,29 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if same_native_block_dimension_tokens is not None
         else payload.get("same_native_block_dimension_tokens")
     )
+    wall_src = (
+        false_internal_wall_assumption_faces
+        if false_internal_wall_assumption_faces is not None
+        else payload.get("false_internal_wall_assumption_faces")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
+    walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
     payload["same_native_block_dimension_tokens"] = list(
         same.get("plan_sheet_mm_dimension_tokens") or ()
     )
+    payload["false_internal_wall_assumption_faces"] = list(
+        walls.get("false_internal_wall_assumption_faces") or ()
+    )
     payload["paired_section_box"] = False
     payload["scale_authority"] = False
     payload["mm_tokens_are_not_scale_or_section_box"] = True
     payload["same_block_tokens_are_not_section_area"] = True
+    payload["implies_partition_wall"] = False
+    payload["wall_authority"] = False
     payload["unique_floor_mark_bind_allowed"] = False
     payload["measurement_authorized"] = False
     payload["commercial_publishable"] = False
@@ -4279,6 +4351,7 @@ def cursor_section_not_room_bind_gate(
     white_background_fill_receipts: Sequence[Any] | None = None,
     plan_sheet_mm_dimension_tokens: Sequence[Any] | None = None,
     same_native_block_dimension_tokens: Sequence[Any] | None = None,
+    false_internal_wall_assumption_faces: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -4290,6 +4363,7 @@ def cursor_section_not_room_bind_gate(
     Native mm tokens are not a scale and are not a section box.
     Same-block mm/WxH tokens sharing a CAD block with a section label are
     review-only: not a section area, not a skip for exclusive-room bind.
+    Unpaired faces between section labels are not partition walls.
     """
     page_marks = tuple(
         row
@@ -4383,6 +4457,9 @@ def cursor_section_not_room_bind_gate(
     same_block = cursor_mm_tokens_are_not_scale_or_section_box(
         same_native_block_dimension_tokens,
     )
+    false_walls = cursor_false_internal_wall_faces_are_not_walls(
+        false_internal_wall_assumption_faces,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -4450,6 +4527,12 @@ def cursor_section_not_room_bind_gate(
         "scale_authority": False,
         "mm_tokens_are_not_scale_or_section_box": True,
         "same_block_tokens_are_not_section_area": True,
+        "false_internal_wall_assumption_faces": list(
+            false_walls.get("false_internal_wall_assumption_faces") or ()
+        ),
+        "implies_partition_wall": False,
+        "wall_authority": False,
+        "false_internal_wall_assumption_is_not_a_wall": True,
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -4503,6 +4586,11 @@ def cursor_corroborated_figured_area_section_handoff(
         "paired_section_box": False,
         "scale_authority": False,
         "same_block_tokens_are_not_section_area": True,
+        "false_internal_wall_assumption_faces": list(
+            payload.get("false_internal_wall_assumption_faces") or ()
+        ),
+        "implies_partition_wall": False,
+        "wall_authority": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": reason,
