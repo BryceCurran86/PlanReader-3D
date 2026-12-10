@@ -22,6 +22,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_filter_material_occurrence_results,
     cursor_foreign_decoded_page_ids,
     cursor_native_words_from_fitz_page,
+    cursor_page_role_from_title_or_native_text,
     cursor_page_role_receipt,
     cursor_page_roles_from_native_words,
     cursor_raster_handoff_live_status,
@@ -1371,6 +1372,33 @@ def test_page_roles_from_native_words_use_existing_sheet_type_not_filename():
     assert by_index[1]["page_type"] == "Floor Plan"
     assert by_index[1]["foreign_to_plan_finish_scope"] is False
     assert by_index[1]["measurement_authorized"] is False
+
+
+def test_title_block_sheet_type_outranks_native_word_join():
+    elevation = cursor_page_role_from_title_or_native_text(
+        page_index=2,
+        title="NORTH ELEVATION",
+        title_confidence=80,
+        native_text="FLOOR PLAN",
+    )
+    floor = cursor_page_role_from_title_or_native_text(
+        page_index=6,
+        title="GENERAL ARRANGEMENT FLOOR PLAN",
+        title_confidence=80,
+        native_text="",
+    )
+    unknown = cursor_page_role_from_title_or_native_text(
+        page_index=0,
+        title="",
+        title_confidence=0,
+        native_text="",
+    )
+    assert elevation["page_type"] == "Elevation"
+    assert elevation["foreign_to_plan_finish_scope"] is True
+    assert floor["page_type"] == "Floor Plan"
+    assert floor["foreign_to_plan_finish_scope"] is False
+    assert unknown["unique"] is False
+    assert unknown["foreign_to_plan_finish_scope"] is False
 
 
 def test_decoded_pages_drop_in_skips_unique_foreign_sheets_only():

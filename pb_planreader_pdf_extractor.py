@@ -1231,6 +1231,7 @@ class GenericPlanReaderExtractor:
             return bool(cached)
 
         physical_floor_plan_page_flags: Dict[int, bool] = {}
+        page_role_rows: Dict[int, dict] = {}
         resolved_page_titles: Optional[Dict[int, tuple[str, int]]] = None
 
         def _resolved_page_title_map() -> Dict[int, tuple[str, int]]:
@@ -1266,6 +1267,7 @@ class GenericPlanReaderExtractor:
             """
             cached = physical_floor_plan_page_flags.get(page_index)
             if cached is None:
+                page_type, confidence, evidence = "Other", 0, ""
                 try:
                     from pb_page_registration_v1225 import weighted_page_type
 
@@ -1274,14 +1276,14 @@ class GenericPlanReaderExtractor:
                         ("", 0),
                     )
                     if title and title_confidence > 0:
-                        page_type, confidence, _evidence = weighted_page_type(
+                        page_type, confidence, evidence = weighted_page_type(
                             "",
                             p_path.name,
                             title,
                         )
                         cached = page_type == "Floor Plan" and confidence >= 60
                     else:
-                        page_type, confidence, _evidence = weighted_page_type(
+                        page_type, confidence, evidence = weighted_page_type(
                             _native_text(page_index),
                             p_path.name,
                             "",
@@ -1289,7 +1291,21 @@ class GenericPlanReaderExtractor:
                         cached = page_type == "Floor Plan" and confidence >= 64
                 except Exception:
                     cached = False
+                    page_type, confidence, evidence = "Other", 0, ""
                 physical_floor_plan_page_flags[page_index] = bool(cached)
+                try:
+                    from pb_cursor_raster_source_recognition_runtime import (
+                        cursor_page_role_receipt,
+                    )
+
+                    page_role_rows[page_index] = cursor_page_role_receipt(
+                        page_index=page_index,
+                        page_type=str(page_type or "Other"),
+                        confidence=int(confidence or 0),
+                        evidence=str(evidence or ""),
+                    )
+                except Exception:
+                    pass
             return bool(cached)
 
         # The physical claim below owns the one canonical source-native trace
@@ -1525,13 +1541,17 @@ class GenericPlanReaderExtractor:
             words_by_page: dict[int, tuple] = {}
             if 0 < len(doc) <= 64:
                 for page_index in range(len(doc)):
+                    _is_physical_floor_plan_page(page_index)
                     words_by_page[page_index] = cursor_native_words_from_fitz_page(
                         doc[page_index], page_index=page_index,
                     )
             document_negatives = cursor_document_schedule_or_legend_code_typed_negatives(
                 words_by_page,
             )
-            page_roles = cursor_page_roles_from_native_words(words_by_page)
+            page_roles = tuple(
+                page_role_rows[index]
+                for index in sorted(page_role_rows)
+            ) or cursor_page_roles_from_native_words(words_by_page)
             live = dict(getattr(self, "cursor_raster_recognition_live", None) or {})
             live["finish_mark_typed_negatives"] = [dict(row) for row in document_negatives]
             live["finish_mark_unique_plan_occurrence"] = False

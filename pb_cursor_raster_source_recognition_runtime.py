@@ -1357,6 +1357,34 @@ def cursor_page_role_receipt(
     return role
 
 
+def cursor_page_role_from_title_or_native_text(
+    *,
+    page_index: int,
+    title: str = "",
+    title_confidence: int = 0,
+    native_text: str = "",
+) -> dict[str, Any]:
+    """Same sheet-type order as the extractor floor-plan gate. Filename unused."""
+    from pb_page_registration_v1225 import weighted_page_type
+
+    heading = str(title or "").strip()
+    body = str(native_text or "")
+    try:
+        title_score = int(title_confidence or 0)
+    except (TypeError, ValueError):
+        title_score = 0
+    if heading and title_score > 0:
+        page_type, confidence, evidence = weighted_page_type("", "", heading)
+    else:
+        page_type, confidence, evidence = weighted_page_type(body, "", "")
+    return cursor_page_role_receipt(
+        page_index=page_index,
+        page_type=str(page_type or "Other"),
+        confidence=int(confidence or 0),
+        evidence=str(evidence or ""),
+    )
+
+
 def cursor_decoded_page_is_foreign_to_plan_finish_scope(
     role: Mapping[str, Any] | None,
 ) -> bool:
