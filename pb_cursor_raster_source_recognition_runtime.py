@@ -2055,6 +2055,85 @@ def cursor_section_registration_handoff(
     }
 
 
+def cursor_section_label_is_not_exclusive_room(
+    proposed_room_label: str | None,
+    section_labels: Sequence[Mapping[str, Any]] | None,
+) -> dict[str, Any]:
+    """A finish/functional section label is not an enclosed physical room.
+
+    Caller supplies section receipts from ``cursor_open_plan_section_label_receipts``.
+    Labels that are not among those receipts (for example an independent office)
+    are left unchanged. Does not invent a parent polygon or split a room.
+    """
+    needle = " ".join(str(proposed_room_label or "").strip().upper().split())
+    texts: list[str] = []
+    for row in section_labels or ():
+        if not isinstance(row, Mapping):
+            continue
+        text = " ".join(str(row.get("text") or "").strip().upper().split())
+        if text:
+            texts.append(text)
+    distinct = tuple(dict.fromkeys(texts))
+    is_section = bool(needle) and needle in distinct
+    return {
+        "proposed_room_label": needle or None,
+        "matched_open_plan_section": is_section,
+        "open_plan_section_count": len(distinct),
+        "exclusive_physical_room": False if is_section else None,
+        "use_as_floor_polygon_target": False if is_section else None,
+        "retain_parent_room_identity": True if is_section else None,
+        "splits_parent_room": False,
+        "implies_partition_wall": False,
+        "section_polygon_invented": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
+def cursor_parent_box_from_open_plan_section_labels(
+    section_labels: Sequence[Mapping[str, Any]] | None,
+) -> dict[str, Any]:
+    """Axis-aligned box of native section labels on each page.
+
+    Coverage hint only. Not a wall, not an invented section polygon, and
+    not measurement authority.
+    """
+    by_page: dict[Any, list[tuple[float, float, float, float]]] = {}
+    for row in section_labels or ():
+        if not isinstance(row, Mapping):
+            continue
+        box = _seg4(row.get("bbox") or row.get("label_bbox"))
+        if box is None:
+            continue
+        by_page.setdefault(row.get("page_index"), []).append(box)
+    pages: list[dict[str, Any]] = []
+    for page_index, boxes in by_page.items():
+        parent = (
+            min(box[0] for box in boxes),
+            min(box[1] for box in boxes),
+            max(box[2] for box in boxes),
+            max(box[3] for box in boxes),
+        )
+        pages.append(
+            {
+                "page_index": page_index,
+                "parent_room_box": list(parent),
+                "section_label_count": len(boxes),
+                "parent_box_is_wall": False,
+                "section_polygon_invented": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+            }
+        )
+    return {
+        "pages": pages,
+        "parent_box_is_wall": False,
+        "section_polygon_invented": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
 # Existing sheet-type labels from weighted_page_type. Not a second resolver.
 _PLAN_FINISH_SCOPE_SHEET_TYPES = frozenset({
     "Floor Plan",
@@ -3012,6 +3091,8 @@ def _max_canonical_handoff(
             "implies_partition_wall": False,
             "splits_parent_room": False,
             "section_polygon_invented": False,
+            "use_section_label_as_floor_polygon_target": False,
+            "section_label_is_not_exclusive_room": True,
             "registration_task_id": getattr(registration, "task_id", None),
             "registration_status": getattr(registration, "status", None),
             "mutates_canonical_walls_openings_rooms": False,

@@ -39,6 +39,8 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_false_internal_wall_assumption_faces,
     cursor_hatch_regions_inside_parent_box,
     cursor_section_registration_handoff,
+    cursor_section_label_is_not_exclusive_room,
+    cursor_parent_box_from_open_plan_section_labels,
     stamp_cursor_extractor_finish_scope_live,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
@@ -122,6 +124,8 @@ def test_thickness_vs_annotation_and_no_invented_connectors():
     assert section["implies_partition_wall"] is False
     assert section["splits_parent_room"] is False
     assert section["section_polygon_invented"] is False
+    assert section["use_section_label_as_floor_polygon_target"] is False
+    assert section["section_label_is_not_exclusive_room"] is True
     assert section["mutates_canonical_walls_openings_rooms"] is False
     assert section["registration_status"] == "CANDIDATE"
     tasks = receipt["tasks"]
@@ -1911,6 +1915,27 @@ def test_hatch_regions_and_registration_handoff_are_not_section_authority():
     assert ok["registration"]["status"] == "CANDIDATE"
     assert ok["measurement_authorized"] is False
     assert ok["section_polygon_invented"] is False
+
+
+def test_section_label_is_not_exclusive_room_and_office_is_left_alone():
+    labels = (
+        {"text": "ZONEA", "page_index": 2, "bbox": (10.0, 10.0, 20.0, 20.0)},
+        {"text": "ZONEB", "page_index": 2, "bbox": (80.0, 40.0, 90.0, 50.0)},
+    )
+    section = cursor_section_label_is_not_exclusive_room("ZONEA", labels)
+    assert section["matched_open_plan_section"] is True
+    assert section["exclusive_physical_room"] is False
+    assert section["use_as_floor_polygon_target"] is False
+    assert section["retain_parent_room_identity"] is True
+    assert section["section_polygon_invented"] is False
+    office = cursor_section_label_is_not_exclusive_room("OFFICE", labels)
+    assert office["matched_open_plan_section"] is False
+    assert office["exclusive_physical_room"] is None
+    assert office["use_as_floor_polygon_target"] is None
+    parent = cursor_parent_box_from_open_plan_section_labels(labels)
+    assert parent["pages"][0]["parent_room_box"] == [10.0, 10.0, 90.0, 50.0]
+    assert parent["parent_box_is_wall"] is False
+    assert parent["section_polygon_invented"] is False
 
 
 def test_extractor_class_source_does_not_embed_wall_topology_isolation_token():
