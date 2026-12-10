@@ -1227,6 +1227,22 @@ def compile_cursor_raster_recognition(
             "commercial_publishable": False,
         }
     ]
+    section["raster_short_returns_pdf_pts"] = [
+        {
+            "bbox": list(geom),
+            "kind": "raster_short_return",
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "section_polygon_invented": False,
+            "invented_connector": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+        for geom in short_returns[:256]
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2136,6 +2152,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("max_inside_face_candidates", [])
         live.setdefault("raster_wall_band_faces_pdf_pts", [])
         live.setdefault("wall_vs_annotation_receipts", [])
+        live.setdefault("raster_short_returns_pdf_pts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2711,6 +2728,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
     wall_vs_packet = cursor_wall_vs_annotation_is_not_thickness_authority(
         wall_vs_rows,
     )
+    short_return_rows: list[Any] = list(
+        live.get("raster_short_returns_pdf_pts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_short_returns_pdf_pts") or ():
+            short_return_rows.append(row)
+            if len(short_return_rows) >= 256:
+                break
+        if len(short_return_rows) >= 256:
+            break
+    short_return_packet = cursor_short_returns_are_not_walls(short_return_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -2843,6 +2876,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "wall_vs_annotation_receipts": list(
             wall_vs_packet.get("wall_vs_annotation_receipts") or ()
         )[:8],
+        "raster_short_returns_pdf_pts": list(
+            short_return_packet.get("raster_short_returns_pdf_pts") or ()
+        )[:256],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -4439,6 +4475,52 @@ def cursor_wall_vs_annotation_is_not_thickness_authority(
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": "wall_vs_annotation_is_not_thickness_authority",
+    }
+
+
+def cursor_short_returns_are_not_walls(
+    returns: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU-R04: short structural wall returns stay candidates, invent no connectors.
+
+    Recognition is not wall authority. Does not skip exclusive-room unique-bind.
+    Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in returns or ():
+        payload: dict[str, Any] = dict(row) if isinstance(row, Mapping) else {}
+        if isinstance(row, Mapping):
+            seg = _seg4(row.get("bbox") or row.get("bbox_pdf_pts") or row)
+        else:
+            seg = _seg4(row)
+        if seg is None:
+            continue
+        payload["bbox"] = list(seg)
+        payload["kind"] = str(payload.get("kind") or "raster_short_return")
+        payload["wall_authority"] = False
+        payload["implies_partition_wall"] = False
+        payload["splits_parent_room"] = False
+        payload["section_polygon_invented"] = False
+        payload["invented_connector"] = False
+        payload["skip_unique_bind"] = False
+        payload["unique_floor_mark_bind_allowed"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 256:
+            break
+    return {
+        "raster_short_returns_pdf_pts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "section_polygon_invented": False,
+        "invented_connector": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "short_returns_are_not_walls",
     }
 
 
@@ -6697,6 +6779,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     max_inside_face_candidates: Sequence[Any] | None = None,
     raster_wall_band_faces_pdf_pts: Sequence[Any] | None = None,
     wall_vs_annotation_receipts: Sequence[Any] | None = None,
+    raster_short_returns_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -6871,6 +6954,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if wall_vs_annotation_receipts is not None
         else payload.get("wall_vs_annotation_receipts")
     )
+    short_return_src = (
+        raster_short_returns_pdf_pts
+        if raster_short_returns_pdf_pts is not None
+        else payload.get("raster_short_returns_pdf_pts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -6928,6 +7016,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     wall_vs_annotation = cursor_wall_vs_annotation_is_not_thickness_authority(
         wall_vs_src,
     )
+    short_returns = cursor_short_returns_are_not_walls(short_return_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -7028,6 +7117,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["wall_vs_annotation_receipts"] = list(
         wall_vs_annotation.get("wall_vs_annotation_receipts") or ()
     )
+    payload["raster_short_returns_pdf_pts"] = list(
+        short_returns.get("raster_short_returns_pdf_pts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -7049,6 +7141,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["implies_partition_wall"] = False
     payload["splits_parent_room"] = False
     payload["wall_authority"] = False
+    payload["invented_connector"] = False
     payload["thickness_authority"] = False
     payload["use_figured_box_as_room_polygon"] = False
     payload["unique_floor_mark_bind_allowed"] = False
@@ -7110,6 +7203,7 @@ def cursor_section_not_room_bind_gate(
     max_inside_face_candidates: Sequence[Any] | None = None,
     raster_wall_band_faces_pdf_pts: Sequence[Any] | None = None,
     wall_vs_annotation_receipts: Sequence[Any] | None = None,
+    raster_short_returns_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -7153,6 +7247,7 @@ def cursor_section_not_room_bind_gate(
     CU-R01 MAX inside-face is not a section polygon or unique-bind skip.
     CU-R02 raster wall-band faces / MAX axis segments are not wall authority.
     CU-R03 wall-band vs thin-annotation distinction is not thickness authority.
+    CU-R04 short structural wall returns stay candidates; invent no connectors.
     """
     page_marks = tuple(
         row
@@ -7343,6 +7438,9 @@ def cursor_section_not_room_bind_gate(
     )
     wall_vs_annotation = cursor_wall_vs_annotation_is_not_thickness_authority(
         wall_vs_annotation_receipts,
+    )
+    short_returns = cursor_short_returns_are_not_walls(
+        raster_short_returns_pdf_pts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -7550,6 +7648,10 @@ def cursor_section_not_room_bind_gate(
             wall_vs_annotation.get("wall_vs_annotation_receipts") or ()
         ),
         "wall_vs_annotation_is_not_thickness_authority": True,
+        "raster_short_returns_pdf_pts": list(
+            short_returns.get("raster_short_returns_pdf_pts") or ()
+        ),
+        "short_returns_are_not_walls": True,
         "cu30_sidecar_is_not_unique_bind": True,
         "mutates_canonical_walls_openings_rooms": False,
         "height_authority": False,
@@ -7711,6 +7813,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "wall_vs_annotation_receipts": list(
             payload.get("wall_vs_annotation_receipts") or ()
+        ),
+        "raster_short_returns_pdf_pts": list(
+            payload.get("raster_short_returns_pdf_pts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
