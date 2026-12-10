@@ -400,10 +400,69 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
             note(f"recovery_exception:{type(exc).__name__}")
             # No fallback from a failed scope proof to a fabricated association.
             continue
+    _consume_open_plan_section_handoffs(
+        floors=floors,
+        correspondences=correspondences,
+        note=note,
+    )
     counts=Counter(s.old_floor_id for s in recovered)
     new_counts=Counter(s.correspondence.canonical_floor_id for s in recovered)
     return tuple(s for s in recovered if counts[s.old_floor_id]==1
                  and new_counts[s.correspondence.canonical_floor_id]==1)
+
+
+def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
+    """Consume skipped section handoffs without unique-mark accepted rows.
+
+    Each sibling on one parent must carry its own proposed_room_label.
+    Never first/nearest, never unique-bind FT3, never FIRM. Does not append
+    RegisteredFloorFinishScope objects (those remain exclusive-room recoveries).
+    """
+    try:
+        from collections.abc import Mapping
+        from pb_cursor_raster_source_recognition_runtime import (
+            cursor_merge_open_plan_section_handoffs,
+            cursor_open_plan_section_quantity_from_carriers,
+        )
+    except ImportError:
+        note("open_plan_section_helpers_unavailable")
+        return
+    merged = cursor_merge_open_plan_section_handoffs(floors, correspondences)
+    issued = []
+    for row in merged:
+        if not isinstance(row, Mapping):
+            continue
+        label = str(row.get("proposed_room_label") or "").strip()
+        floor_id = str(row.get("canonical_floor_id") or "").strip()
+        if not label or not floor_id:
+            note("open_plan_section_label_or_floor_unproven")
+            continue
+        result = cursor_open_plan_section_quantity_from_carriers(
+            floors,
+            correspondences,
+            canonical_floor_id=floor_id,
+            proposed_room_label=label,
+            corroborated_figured_area_m2=row.get("area_record_normalized_m2"),
+        )
+        if not result.get("issue_section_quantity_from_corroborated_figured_area"):
+            note(str(result.get("reason") or "open_plan_section_abstain"))
+            continue
+        if (
+            result.get("measurement_authorized")
+            or result.get("commercial_publishable")
+            or result.get("mint_unique_mark_correspondence")
+            or result.get("unique_floor_mark_bind_allowed")
+        ):
+            note("open_plan_section_firm_or_unique_bind_blocked")
+            continue
+        issued.append(dict(result))
+        note("open_plan_section_consumed")
+    if not issued:
+        return
+    try:
+        object.__setattr__(floors, "open_plan_section_recoveries", tuple(issued))
+    except (AttributeError, TypeError):
+        note("open_plan_section_sidecar_unattachable")
 
 
 def _require_issued_recovery_scopes(scopes):

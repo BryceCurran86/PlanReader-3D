@@ -4246,7 +4246,9 @@ def cursor_merge_open_plan_section_handoffs(
     seen: set[tuple[Any, ...]] = set()
     for carrier in carriers:
         rows: Sequence[Any]
-        if isinstance(carrier, Mapping):
+        if hasattr(carrier, "open_plan_section_handoffs"):
+            rows = cursor_open_plan_section_handoffs_from_carrier(carrier)
+        elif isinstance(carrier, Mapping):
             rows = (carrier,)
         elif isinstance(carrier, Sequence) and not isinstance(
             carrier, (str, bytes, bytearray)
