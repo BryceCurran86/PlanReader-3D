@@ -1517,6 +1517,19 @@ def compile_cursor_raster_recognition(
             "commercial_publishable": False,
         }
     ]
+    section["raster_filename_receipts"] = [
+        {
+            "kind": "raster_filename_or_project_name",
+            "prediction_input": False,
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2446,6 +2459,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_gold_receipts", [])
         live.setdefault("raster_tie_break_receipts", [])
         live.setdefault("raster_wall_candidate_status_receipts", [])
+        live.setdefault("raster_filename_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -3331,6 +3345,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(status_rows) >= 8:
             break
     status_packet = cursor_wall_candidate_status_is_not_existence(status_rows)
+    filename_rows: list[Any] = list(live.get("raster_filename_receipts") or ())
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_filename_receipts") or ():
+            filename_rows.append(row)
+            if len(filename_rows) >= 8:
+                break
+        if len(filename_rows) >= 8:
+            break
+    filename_packet = cursor_filename_or_project_name_is_not_prediction(
+        filename_rows,
+    )
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -3522,6 +3552,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_wall_candidate_status_receipts": list(
             status_packet.get("raster_wall_candidate_status_receipts") or ()
+        )[:8],
+        "raster_filename_receipts": list(
+            filename_packet.get("raster_filename_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -5948,6 +5981,54 @@ def cursor_wall_candidate_status_is_not_existence(
     }
 
 
+def cursor_filename_or_project_name_is_not_prediction(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """Filenames and project names are not prediction inputs.
+
+    A source filename, project name, or benchmark identifier is not a
+    measurement input, not unique-bind skip, and never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("token"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_filename_or_project_name"
+        rec["prediction_input"] = False
+        rec["wall_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["commercial_publishable"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_filename_receipts": rows,
+        "prediction_input": False,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "filename_or_project_name_is_not_prediction",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -8223,6 +8304,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_gold_receipts: Sequence[Any] | None = None,
     raster_tie_break_receipts: Sequence[Any] | None = None,
     raster_wall_candidate_status_receipts: Sequence[Any] | None = None,
+    raster_filename_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -8497,6 +8579,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_wall_candidate_status_receipts is not None
         else payload.get("raster_wall_candidate_status_receipts")
     )
+    filename_src = (
+        raster_filename_receipts
+        if raster_filename_receipts is not None
+        else payload.get("raster_filename_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -8580,6 +8667,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     gold = cursor_gold_or_expected_is_not_authority(gold_src)
     tie = cursor_tie_break_is_not_authority(tie_src)
     status = cursor_wall_candidate_status_is_not_existence(status_src)
+    filename = cursor_filename_or_project_name_is_not_prediction(filename_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -8740,6 +8828,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_wall_candidate_status_receipts"] = list(
         status.get("raster_wall_candidate_status_receipts") or ()
     )
+    payload["raster_filename_receipts"] = list(
+        filename.get("raster_filename_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -8780,6 +8871,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["takeoff_eligible"] = False
     payload["deduction_authority"] = False
     payload["existence_authority"] = False
+    payload["prediction_input"] = False
     payload["measurement_authorized"] = False
     payload["commercial_publishable"] = False
     return payload
@@ -8858,6 +8950,7 @@ def cursor_section_not_room_bind_gate(
     raster_gold_receipts: Sequence[Any] | None = None,
     raster_tie_break_receipts: Sequence[Any] | None = None,
     raster_wall_candidate_status_receipts: Sequence[Any] | None = None,
+    raster_filename_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -8921,6 +9014,7 @@ def cursor_section_not_room_bind_gate(
     Gold or expected values are not measurement authority.
     Nearest, first, or smallest is not a wall-authority tie-break.
     Candidate status is not physical existence authority.
+    Filenames and project names are not prediction inputs.
     """
     page_marks = tuple(
         row
@@ -9165,6 +9259,9 @@ def cursor_section_not_room_bind_gate(
     tie = cursor_tie_break_is_not_authority(raster_tie_break_receipts)
     status = cursor_wall_candidate_status_is_not_existence(
         raster_wall_candidate_status_receipts,
+    )
+    filename = cursor_filename_or_project_name_is_not_prediction(
+        raster_filename_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -9459,6 +9556,10 @@ def cursor_section_not_room_bind_gate(
         ),
         "wall_candidate_status_is_not_existence": True,
         "existence_authority": False,
+        "raster_filename_receipts": list(
+            filename.get("raster_filename_receipts") or ()
+        ),
+        "filename_or_project_name_is_not_prediction": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -9682,6 +9783,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_wall_candidate_status_receipts": list(
             payload.get("raster_wall_candidate_status_receipts") or ()
+        ),
+        "raster_filename_receipts": list(
+            payload.get("raster_filename_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
