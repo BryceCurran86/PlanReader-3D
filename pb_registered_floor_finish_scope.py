@@ -740,6 +740,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_unsafe_viewport_receipts=row.get(
                     "raster_unsafe_viewport_receipts"
                 ),
+                raster_junction_review_receipts=row.get(
+                    "raster_junction_review_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
