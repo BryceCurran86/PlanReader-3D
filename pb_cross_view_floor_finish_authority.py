@@ -1844,6 +1844,10 @@ class CrossViewFloorFinishProducer:
                         "raster_thickness_steps_pt"
                     )
                     or (),
+                    double_line_vs_drafting_faces_pdf_pts=pkt.get(
+                        "double_line_vs_drafting_faces_pdf_pts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

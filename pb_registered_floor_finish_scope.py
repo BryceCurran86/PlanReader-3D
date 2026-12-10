@@ -498,6 +498,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                     "raster_corner_junctions_pdf_pts"
                 ),
                 raster_thickness_steps_pt=row.get("raster_thickness_steps_pt"),
+                double_line_vs_drafting_faces_pdf_pts=row.get(
+                    "double_line_vs_drafting_faces_pdf_pts"
+                ),
             )
         )
         note("open_plan_section_consumed")

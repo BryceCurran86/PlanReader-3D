@@ -80,6 +80,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_raster_t_junctions_are_not_walls,
     cursor_raster_corner_junctions_are_not_walls,
     cursor_raster_thickness_steps_are_not_wall_authority,
+    cursor_double_line_drafting_is_not_wall_authority,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
@@ -4311,6 +4312,71 @@ def test_raster_thickness_steps_are_not_wall_authority():
     assert copied["skip_unique_bind"] is True
     assert copied["wall_authority"] is False
     assert copied["height_authority"] is False
+    assert copied["measurement_authorized"] is False
+
+
+def test_double_line_drafting_is_not_wall_authority():
+    faces = (
+        (0.0, 0.0, 10.0, 0.0),
+        (0.0, 4.0, 10.0, 4.0),
+        (20.0, 0.0, 24.0, 0.0),
+    )
+    sanitised = cursor_double_line_drafting_is_not_wall_authority(faces)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["pick_winner"] is False
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "double_line_vs_drafting_faces_pdf_pts": [
+                        {"bbox": list(faces[0]), "kind": "double_line_wall_band"},
+                        {"bbox": list(faces[1]), "kind": "double_line_wall_band"},
+                        {"bbox": list(faces[2]), "kind": "single_line_drafting"},
+                    ],
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["double_line_vs_drafting_faces_pdf_pts"]) == 3
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        double_line_vs_drafting_faces_pdf_pts=pkt.get(
+            "double_line_vs_drafting_faces_pdf_pts"
+        ),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["wall_authority"] is False
+    assert exclusive["double_line_drafting_is_not_wall_authority"] is True
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        double_line_vs_drafting_faces_pdf_pts=pkt.get(
+            "double_line_vs_drafting_faces_pdf_pts"
+        ),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    assert section_skip["pick_winner"] is False
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        double_line_vs_drafting_faces_pdf_pts=pkt.get(
+            "double_line_vs_drafting_faces_pdf_pts"
+        ),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["wall_authority"] is False
+    assert copied["pick_winner"] is False
     assert copied["measurement_authorized"] is False
 
 

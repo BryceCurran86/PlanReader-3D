@@ -1195,6 +1195,22 @@ def compile_cursor_raster_recognition(
         }
         for spacing in sorted(distinct)[:64]
     ]
+    section["double_line_vs_drafting_faces_pdf_pts"] = [
+        {
+            "bbox": list(geom),
+            "kind": kind,
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "pick_winner": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+        for kind, geoms in (
+            ("double_line_wall_band", paired_geoms),
+            ("single_line_drafting", singles_geoms),
+        )
+        for geom in geoms[:256]
+    ]
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
     section["drop_occurrence_after_skip"] = False
@@ -1818,6 +1834,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_t_junctions_pdf_pts", [])
         live.setdefault("raster_corner_junctions_pdf_pts", [])
         live.setdefault("raster_thickness_steps_pt", [])
+        live.setdefault("double_line_vs_drafting_faces_pdf_pts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2068,6 +2085,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
     thickness_packet = cursor_raster_thickness_steps_are_not_wall_authority(
         thickness_rows,
     )
+    drafting_rows: list[Any] = list(live.get("double_line_vs_drafting_faces_pdf_pts") or ())
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("double_line_vs_drafting_faces_pdf_pts") or ():
+            drafting_rows.append(row)
+            if len(drafting_rows) >= 512:
+                break
+        if len(drafting_rows) >= 512:
+            break
+    drafting_packet = cursor_double_line_drafting_is_not_wall_authority(
+        drafting_rows,
+    )
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -2141,6 +2174,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "raster_thickness_steps_pt": list(
             thickness_packet.get("raster_thickness_steps_pt") or ()
         )[:64],
+        "double_line_vs_drafting_faces_pdf_pts": list(
+            drafting_packet.get("double_line_vs_drafting_faces_pdf_pts") or ()
+        )[:512],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -5137,6 +5173,46 @@ def cursor_raster_thickness_steps_are_not_wall_authority(
     }
 
 
+def cursor_double_line_drafting_is_not_wall_authority(
+    faces: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU15 paired double-line bands and unpaired drafting stay candidates.
+
+    Competing styles are retained separately. Not unique-bind skip. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in faces or ():
+        payload: dict[str, Any] = dict(row) if isinstance(row, Mapping) else {}
+        if isinstance(row, Mapping):
+            seg = _seg4(row.get("bbox") or row.get("bbox_pdf_pts") or row)
+        else:
+            seg = _seg4(row)
+        if seg is None:
+            continue
+        payload["bbox"] = list(seg)
+        kind = str(payload.get("kind") or "").strip() or "double_line_or_drafting"
+        payload["kind"] = kind
+        payload["wall_authority"] = False
+        payload["implies_partition_wall"] = False
+        payload["pick_winner"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 512:
+            break
+    return {
+        "double_line_vs_drafting_faces_pdf_pts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "pick_winner": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "double_line_drafting_is_not_wall_authority",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
@@ -5154,6 +5230,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_t_junctions_pdf_pts: Sequence[Any] | None = None,
     raster_corner_junctions_pdf_pts: Sequence[Any] | None = None,
     raster_thickness_steps_pt: Sequence[Any] | None = None,
+    double_line_vs_drafting_faces_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -5233,6 +5310,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_thickness_steps_pt is not None
         else payload.get("raster_thickness_steps_pt")
     )
+    drafting_src = (
+        double_line_vs_drafting_faces_pdf_pts
+        if double_line_vs_drafting_faces_pdf_pts is not None
+        else payload.get("double_line_vs_drafting_faces_pdf_pts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -5250,6 +5332,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     corner_junctions = cursor_raster_corner_junctions_are_not_walls(corner_src)
     thickness_steps = cursor_raster_thickness_steps_are_not_wall_authority(
         thickness_src,
+    )
+    drafting_faces = cursor_double_line_drafting_is_not_wall_authority(
+        drafting_src,
     )
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
@@ -5293,7 +5378,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_thickness_steps_pt"] = list(
         thickness_steps.get("raster_thickness_steps_pt") or ()
     )
+    payload["double_line_vs_drafting_faces_pdf_pts"] = list(
+        drafting_faces.get("double_line_vs_drafting_faces_pdf_pts") or ()
+    )
     payload["height_authority"] = False
+    payload["pick_winner"] = False
     payload["raster_background_filled"] = False
     payload["kind_authorized"] = False
     payload["merged"] = False
@@ -5350,6 +5439,7 @@ def cursor_section_not_room_bind_gate(
     raster_t_junctions_pdf_pts: Sequence[Any] | None = None,
     raster_corner_junctions_pdf_pts: Sequence[Any] | None = None,
     raster_thickness_steps_pt: Sequence[Any] | None = None,
+    double_line_vs_drafting_faces_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -5373,6 +5463,7 @@ def cursor_section_not_room_bind_gate(
     CU12 T-junctions from intersecting faces are not partition walls.
     CU13 corner junctions from intersecting faces are not partition walls.
     CU14 paired-face thickness steps are not wall thickness authority.
+    CU15 double-line bands vs single-line drafting stay candidates, not walls.
     """
     page_marks = tuple(
         row
@@ -5507,6 +5598,9 @@ def cursor_section_not_room_bind_gate(
     thickness_steps = cursor_raster_thickness_steps_are_not_wall_authority(
         raster_thickness_steps_pt,
     )
+    drafting_faces = cursor_double_line_drafting_is_not_wall_authority(
+        double_line_vs_drafting_faces_pdf_pts,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -5634,6 +5728,10 @@ def cursor_section_not_room_bind_gate(
             thickness_steps.get("raster_thickness_steps_pt") or ()
         ),
         "raster_thickness_steps_are_not_wall_authority": True,
+        "double_line_vs_drafting_faces_pdf_pts": list(
+            drafting_faces.get("double_line_vs_drafting_faces_pdf_pts") or ()
+        ),
+        "double_line_drafting_is_not_wall_authority": True,
         "height_authority": False,
         "pick_winner": False,
         "measurement_authorized": False,
@@ -5736,6 +5834,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_thickness_steps_pt": list(
             payload.get("raster_thickness_steps_pt") or ()
+        ),
+        "double_line_vs_drafting_faces_pdf_pts": list(
+            payload.get("double_line_vs_drafting_faces_pdf_pts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
