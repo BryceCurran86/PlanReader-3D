@@ -1565,197 +1565,193 @@ class CrossViewFloorFinishProducer:
             binding_mode = "dimension_box"
             support_source_partition_id = ""
             support_block_no = None
-            if len(candidates) > 1:
-                unresolved.add(floor.canonical_floor_id)
-                conflict = True
-                continue
-            if len(candidates) == 1:
-                occurrence, definition = candidates[0]
-                if native_floor is not None and (
-                    occurrence.page_id != dimension_page
-                    or not _bbox_fully_inside(occurrence.bbox_pdf_pts, box)
-                    or any(not _bbox_fully_inside(mark.bbox_pdf_pts, box)
-                           for mark, _ in repeated_parent_marks)
-                ):
-                    binding_mode = "finished_floor_polygon"
-                # The explicit source-owned F07 shadow authenticates the
-                # finish DRAWING, not cross-sheet PHYSICAL room equivalence.
-                # A p11 mark inside p11 figured dimensions cannot silently
-                # become a p7 physical-floor material without an independent
-                # source wall/room correspondence producer. Preserve the
-                # ordinary existing consumer unmodified.
-                if not _source_owned_mark_eligible_for_existing_physical_floor(
-                    floor=floor,
-                    occurrence=occurrence,
-                    source_owned_shadow=bool(self._physical_plan_page_ids),
-                    require_registered_receipt=self._require_registered_cross_sheet,
-                    correspondence_records=self._correspondence_records,
-                    dimension_box=box,
-                ):
-                    unresolved.add(floor.canonical_floor_id)
-                    continue
-                proposed_label = _clean(area_record.room_label)
-                parent_shared_labels = tuple(
-                    sorted(
-                        {
-                            _clean(other.room_label)
-                            for other in area_records
-                            if _clean(other.room_label)
-                            and (
-                                other.physical_room_id == area_record.physical_room_id
-                                or other.source_room_face_record_id == area_record.source_room_face_record_id
-                            )
-                        }
-                    )
-                )
-                matched_corr = next(
-                    (
-                        cr
-                        for cr in (self._correspondence_records or ())
-                        if getattr(cr, "canonical_floor_id", None) == floor.canonical_floor_id
-                    ),
-                    None,
-                )
-                corr_target_box = getattr(matched_corr, "target_box_pdf_pts", None)
-                parent_inter_area = None
-                parent_total_area = None
-                box_inter_area = None
-                box_total_area = None
-                if (
-                    not same_sheet
-                    and corr_target_box is not None
-                    and len(corr_target_box) == 4
-                    and native_floor is not None
-                    and native_floor.is_valid
-                    and native_floor.area > 0
-                ):
-                    tgt_poly = geometry_box(*corr_target_box)
-                    if tgt_poly.area > 0:
-                        parent_inter_area = native_floor.intersection(tgt_poly.buffer(4.0)).area
-                        parent_total_area = native_floor.area
-                        box_inter_area = native_floor.intersection(tgt_poly).area
-                        box_total_area = tgt_poly.area
-                open_plan_section_names = (
-                    parent_shared_labels
-                    if len(parent_shared_labels) > 1
-                    or (
-                        parent_inter_area is not None
-                        and parent_total_area
-                        and (parent_inter_area / parent_total_area) < 0.95
-                    )
-                    else ()
-                )
-                all_page_marks = tuple(
+            proposed_label = _clean(area_record.room_label)
+            parent_shared_labels = tuple(
+                sorted(
                     {
-                        "code": occ_item.code,
-                        "x": 0.5 * (occ_item.bbox_pdf_pts[0] + occ_item.bbox_pdf_pts[2]),
-                        "y": 0.5 * (occ_item.bbox_pdf_pts[1] + occ_item.bbox_pdf_pts[3]),
-                    }
-                    for occ_item in page_occurrences.for_page(occurrence.page_id)
-                )
-                try:
-                    from pb_cursor_raster_source_recognition_runtime import (
-                        cursor_corroborated_figured_area_section_handoff,
-                        cursor_finish_scope_packet_from_extractor,
-                        cursor_finish_scope_packet_from_pdf_bytes,
-                        cursor_merge_plan_sheet_finish_marks,
-                        cursor_section_not_room_bind_gate,
-                    )
-                except ImportError:
-                    cursor_corroborated_figured_area_section_handoff = None
-                    cursor_finish_scope_packet_from_extractor = None
-                    cursor_finish_scope_packet_from_pdf_bytes = None
-                    cursor_merge_plan_sheet_finish_marks = None
-                    cursor_section_not_room_bind_gate = None
-                if cursor_section_not_room_bind_gate is not None:
-                    extractor = getattr(self._source, "_extractor", None) or getattr(
-                        getattr(self._source, "_producer", None), "_extractor", None
-                    )
-                    pkt = (
-                        cursor_finish_scope_packet_from_extractor(extractor)
-                        if extractor is not None and cursor_finish_scope_packet_from_extractor is not None
-                        else {}
-                    )
-                    if not isinstance(pkt, Mapping) or not pkt.get("label_rows"):
-                        if cursor_finish_scope_packet_from_pdf_bytes is not None:
-                            occ_codes = tuple(
-                                sorted(
-                                    {
-                                        str(row.get("code") or "").strip().upper()
-                                        for row in all_page_marks
-                                        if str(row.get("code") or "").strip()
-                                    }
-                                )
-                            )
-                            pkt = cursor_finish_scope_packet_from_pdf_bytes(
-                                _cross_view_source_bytes(
-                                    self._source, floor.revision_id,
-                                ),
-                                extra_codes=occ_codes or None,
-                            )
-                    if not isinstance(pkt, Mapping):
-                        pkt = {}
-                    merged_marks = (
-                        cursor_merge_plan_sheet_finish_marks(
-                            pkt.get("plan_sheet_finish_marks"),
-                            all_page_marks,
+                        _clean(other.room_label)
+                        for other in area_records
+                        if _clean(other.room_label)
+                        and (
+                            other.physical_room_id == area_record.physical_room_id
+                            or other.source_room_face_record_id == area_record.source_room_face_record_id
                         )
-                        if cursor_merge_plan_sheet_finish_marks is not None
-                        else (pkt.get("plan_sheet_finish_marks") or all_page_marks)
-                    )
-                    gate = cursor_section_not_room_bind_gate(
-                        proposed_room_label=proposed_label,
-                        section_label_tokens=open_plan_section_names,
-                        title_strip_label_tokens=pkt.get("title_strip_room_names") or (),
-                        marks=merged_marks,
-                        box=box,
-                        candidate_count=len(candidates),
-                        parent_intersection_area=parent_inter_area,
-                        parent_area=parent_total_area,
-                        box_intersection_area=box_inter_area,
-                        box_area=box_total_area,
-                        wall_bounded_polygon_pdf_pts=floor.polygon_pdf_pts,
-                        target_box_pdf_pts=corr_target_box,
-                        label_rows=pkt.get("label_rows") or (),
-                        parent_page_id=getattr(floor, "page_id", None),
-                    )
-                    if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
-                        if cursor_corroborated_figured_area_section_handoff is not None:
-                            section = cursor_corroborated_figured_area_section_handoff(
-                                gate=gate,
+                    }
+                )
+            )
+            matched_corr = next(
+                (
+                    cr
+                    for cr in (self._correspondence_records or ())
+                    if getattr(cr, "canonical_floor_id", None) == floor.canonical_floor_id
+                ),
+                None,
+            )
+            corr_target_box = getattr(matched_corr, "target_box_pdf_pts", None)
+            parent_inter_area = None
+            parent_total_area = None
+            box_inter_area = None
+            box_total_area = None
+            if (
+                not same_sheet
+                and corr_target_box is not None
+                and len(corr_target_box) == 4
+                and native_floor is not None
+                and native_floor.is_valid
+                and native_floor.area > 0
+            ):
+                tgt_poly = geometry_box(*corr_target_box)
+                if tgt_poly.area > 0:
+                    parent_inter_area = native_floor.intersection(tgt_poly.buffer(4.0)).area
+                    parent_total_area = native_floor.area
+                    box_inter_area = native_floor.intersection(tgt_poly).area
+                    box_total_area = tgt_poly.area
+            open_plan_section_names = (
+                parent_shared_labels
+                if len(parent_shared_labels) > 1
+                or (
+                    parent_inter_area is not None
+                    and parent_total_area
+                    and (parent_inter_area / parent_total_area) < 0.95
+                )
+                else ()
+            )
+            mark_page_ids: list[str] = []
+            for pid in (dimension_page, _clean(getattr(floor, "page_id", None))):
+                token = _clean(pid)
+                if token and token not in mark_page_ids:
+                    mark_page_ids.append(token)
+            all_page_marks = tuple(
+                {
+                    "code": occ_item.code,
+                    "x": 0.5 * (mark_box[0] + mark_box[2]),
+                    "y": 0.5 * (mark_box[1] + mark_box[3]),
+                    "page_id": occ_item.page_id,
+                }
+                for pid in mark_page_ids
+                for occ_item in page_occurrences.for_page(pid)
+                for mark_box in (_bbox(occ_item.bbox_pdf_pts),)
+                if mark_box is not None
+            )
+            try:
+                from pb_cursor_raster_source_recognition_runtime import (
+                    cursor_corroborated_figured_area_section_handoff,
+                    cursor_finish_scope_packet_from_extractor,
+                    cursor_finish_scope_packet_from_pdf_bytes,
+                    cursor_merge_plan_sheet_finish_marks,
+                    cursor_section_not_room_bind_gate,
+                )
+            except ImportError:
+                cursor_corroborated_figured_area_section_handoff = None
+                cursor_finish_scope_packet_from_extractor = None
+                cursor_finish_scope_packet_from_pdf_bytes = None
+                cursor_merge_plan_sheet_finish_marks = None
+                cursor_section_not_room_bind_gate = None
+            if cursor_section_not_room_bind_gate is not None:
+                extractor = getattr(self._source, "_extractor", None) or getattr(
+                    getattr(self._source, "_producer", None), "_extractor", None
+                )
+                pkt = (
+                    cursor_finish_scope_packet_from_extractor(extractor)
+                    if extractor is not None and cursor_finish_scope_packet_from_extractor is not None
+                    else {}
+                )
+                if not isinstance(pkt, Mapping) or not pkt.get("label_rows"):
+                    if cursor_finish_scope_packet_from_pdf_bytes is not None:
+                        occ_codes = tuple(
+                            sorted(
+                                {
+                                    str(row.get("code") or "").strip().upper()
+                                    for row in all_page_marks
+                                    if str(row.get("code") or "").strip()
+                                }
                             )
+                        )
+                        pkt = cursor_finish_scope_packet_from_pdf_bytes(
+                            _cross_view_source_bytes(
+                                self._source, floor.revision_id,
+                            ),
+                            extra_codes=occ_codes or None,
+                        )
+                if not isinstance(pkt, Mapping):
+                    pkt = {}
+                merged_marks = (
+                    cursor_merge_plan_sheet_finish_marks(
+                        pkt.get("plan_sheet_finish_marks"),
+                        all_page_marks,
+                    )
+                    if cursor_merge_plan_sheet_finish_marks is not None
+                    else (pkt.get("plan_sheet_finish_marks") or all_page_marks)
+                )
+                gate = cursor_section_not_room_bind_gate(
+                    proposed_room_label=proposed_label,
+                    section_label_tokens=open_plan_section_names,
+                    title_strip_label_tokens=pkt.get("title_strip_room_names") or (),
+                    marks=merged_marks,
+                    box=box,
+                    candidate_count=len(candidates),
+                    parent_intersection_area=parent_inter_area,
+                    parent_area=parent_total_area,
+                    box_intersection_area=box_inter_area,
+                    box_area=box_total_area,
+                    wall_bounded_polygon_pdf_pts=floor.polygon_pdf_pts,
+                    target_box_pdf_pts=corr_target_box,
+                    label_rows=pkt.get("label_rows") or (),
+                    parent_page_id=getattr(floor, "page_id", None),
+                )
+                if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
+                    if cursor_corroborated_figured_area_section_handoff is not None:
+                        section = cursor_corroborated_figured_area_section_handoff(
+                            gate=gate,
+                        )
+                        if (
+                            isinstance(section, Mapping)
+                            and section.get(
+                                "issue_section_quantity_from_corroborated_figured_area"
+                            )
+                        ):
                             open_plan_section_handoffs.append(
                                 {
                                     "canonical_floor_id": floor.canonical_floor_id,
                                     "proposed_room_label": proposed_label,
-                                    **(
-                                        dict(section)
-                                        if isinstance(section, Mapping)
-                                        else {}
-                                    ),
+                                    **dict(section),
                                     "area_record_normalized_m2": _area_value(area_record),
                                     "measurement_authorized": False,
                                     "commercial_publishable": False,
                                 }
                             )
-                        unresolved.add(floor.canonical_floor_id)
-                        continue
-                elif open_plan_section_names and proposed_label in open_plan_section_names:
                     unresolved.add(floor.canonical_floor_id)
                     continue
-            else:
-                # A native text block can span several physical spaces. An
-                # identical room label on two pages and a code in its text
-                # block do not establish physical wall, source-room-face or
-                # canonical-floor equivalence. Keep all exact-block candidate
-                # observations for diagnosis, but do not turn them into
-                # commercial floor-finish area without a separately proven
-                # cross-page *physical* owner. The dimension-box path above
-                # is unchanged and retains authenticated same-view output.
+            elif open_plan_section_names and proposed_label in open_plan_section_names:
+                unresolved.add(floor.canonical_floor_id)
+                continue
+            if len(candidates) > 1:
+                unresolved.add(floor.canonical_floor_id)
+                conflict = True
+                continue
+            if len(candidates) != 1:
                 owned = cross_view_candidates.get(area_record.physical_room_id, ())
                 unresolved.add(floor.canonical_floor_id)
                 if len(owned) > 1:
                     conflict = True
+                continue
+            occurrence, definition = candidates[0]
+            if native_floor is not None and (
+                occurrence.page_id != dimension_page
+                or not _bbox_fully_inside(occurrence.bbox_pdf_pts, box)
+                or any(not _bbox_fully_inside(mark.bbox_pdf_pts, box)
+                       for mark, _ in repeated_parent_marks)
+            ):
+                binding_mode = "finished_floor_polygon"
+            if not _source_owned_mark_eligible_for_existing_physical_floor(
+                floor=floor,
+                occurrence=occurrence,
+                source_owned_shadow=bool(self._physical_plan_page_ids),
+                require_registered_receipt=self._require_registered_cross_sheet,
+                correspondence_records=self._correspondence_records,
+                dimension_box=box,
+            ):
+                unresolved.add(floor.canonical_floor_id)
                 continue
             area_value = _area_value(area_record)
             if area_value is None:

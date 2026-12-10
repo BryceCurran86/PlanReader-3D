@@ -179,6 +179,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     source = inspect.getsource(CrossViewFloorFinishProducer.publish)
     assert "cursor_corroborated_figured_area_section_handoff" in source
     assert "open_plan_section_handoffs" in source
+    assert source.find("mark_page_ids") < source.find("if len(candidates) > 1")
     empty = CrossViewFloorFinishResult(
         status=EvidenceResolutionStatus.ABSTAINED,
         reason_codes=("test",),
