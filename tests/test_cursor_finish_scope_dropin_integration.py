@@ -208,6 +208,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "cursor_corroborated_figured_area_section_handoff" in source
     assert "open_plan_section_handoffs" in source
     assert "cursor_stamp_source_extra_codes" in source
+    assert "cursor_attach_cu30_canonical_handoff" in source
     assert "hatch_tick_regions" in source
     assert "_matching_parent_floor_for_section_gate" in source
     assert "allow_unique_bind" in source
@@ -233,6 +234,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert registrar_src.find("same_sheet") < registrar_src.find("if mark_count != 1")
     enrich_src = inspect.getsource(enrich_live_canonical_floor_finishes)
     assert "cursor_attach_open_plan_section_handoffs" in enrich_src
+    assert "cursor_attach_cu30_canonical_handoff" in enrich_src
     assert "_with_section_handoffs" in enrich_src
     import pb_registered_floor_finish_scope as scope_mod
 

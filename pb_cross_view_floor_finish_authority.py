@@ -1986,12 +1986,26 @@ class CrossViewFloorFinishProducer:
                 CROSS_VIEW_FLOOR_FINISH_OCCURRENCE_UNAVAILABLE,
                 CROSS_VIEW_FLOOR_FINISH_DEFINITION_UNAVAILABLE,
             )
-        return CrossViewFloorFinishResult(
+        result = CrossViewFloorFinishResult(
             status=status,
             reason_codes=reasons,
             records=tuple(records),
             unresolved_canonical_floor_ids=unresolved_ids,
             open_plan_section_handoffs=tuple(open_plan_section_handoffs),
+        )
+        try:
+            from pb_cursor_raster_source_recognition_runtime import (
+                cursor_attach_cu30_canonical_handoff,
+                cursor_cu30_canonical_handoff_from_carrier,
+            )
+        except ImportError:
+            return result
+        return (
+            cursor_attach_cu30_canonical_handoff(
+                result,
+                cursor_cu30_canonical_handoff_from_carrier(self._source),
+            )
+            or result
         )
 
 
@@ -2012,17 +2026,26 @@ def enrich_live_canonical_floor_finishes(
         # them here without minting QuantityEvidence or FIRM.
         try:
             from pb_cursor_raster_source_recognition_runtime import (
+                cursor_attach_cu30_canonical_handoff,
                 cursor_attach_open_plan_section_handoffs,
+                cursor_cu30_canonical_handoff_from_carrier,
             )
         except ImportError:
             return composition
-        return (
+        attached = (
             cursor_attach_open_plan_section_handoffs(
                 composition,
                 getattr(finishes, "open_plan_section_handoffs", ()),
             )
             or composition
         )
+        cu30 = cursor_cu30_canonical_handoff_from_carrier(finishes)
+        if not cu30.get("sidecars"):
+            cu30 = cursor_cu30_canonical_handoff_from_carrier(floors)
+        cursor_attach_cu30_canonical_handoff(attached, cu30)
+        for floor in getattr(attached, "floors", ()) or ():
+            cursor_attach_cu30_canonical_handoff(floor, cu30)
+        return attached
 
     # The public result may have been reconstructed from individually valid
     # producer records with rekeyed physical owners. Enrichment must consume

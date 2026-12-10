@@ -69,7 +69,10 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_open_plan_section_quantity_from_handoffs,
     cursor_open_plan_section_quantity_from_floors,
     cursor_open_plan_section_handoffs_from_carrier,
+    cursor_attach_cu30_canonical_handoff,
     cursor_attach_open_plan_section_handoffs,
+    cursor_cu30_canonical_handoff_from_carrier,
+    cursor_cu30_mm_tokens_from_carrier,
     cursor_merge_open_plan_section_handoffs,
     cursor_open_plan_section_quantity_from_carriers,
     cursor_open_plan_section_names_inside_parent,
@@ -3377,4 +3380,48 @@ def test_fitz_document_drop_in_keeps_all_pages_when_roles_cannot_skip():
     kept = cursor_decoded_pages_for_plan_finish_scope_from_fitz(doc, (1,))
     assert kept == (1,)
     doc.close()
+
+
+def test_cu30_sidecar_consume_helper_does_not_need_max_tracer():
+    empty = cursor_cu30_canonical_handoff_from_carrier(None)
+    assert empty["sidecars"] == ()
+    assert empty["measurement_authorized"] is False
+    assert empty["max_tracer_unread"] is True
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_canonical_handoff_live = {
+        "status": "candidate",
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "plan_sheet_mm_dimension_tokens": (
+                        {"text": "4000", "bbox": [1.0, 2.0, 3.0, 4.0]},
+                    ),
+                },
+            },
+        ),
+        "mutates_canonical_walls_openings_rooms": False,
+    }
+    source = type("Source", (), {})()
+    source._extractor = extractor
+    from_source = cursor_cu30_canonical_handoff_from_carrier(source)
+    assert from_source["status"] == "candidate"
+    assert len(from_source["sidecars"]) == 1
+    assert from_source["measurement_authorized"] is False
+    floors = type("Floors", (), {})()
+    floors.floors = (type("Floor", (), {})(),)
+    cursor_attach_cu30_canonical_handoff(floors, from_source)
+    cursor_attach_cu30_canonical_handoff(floors.floors[0], from_source)
+    from_floors = cursor_cu30_canonical_handoff_from_carrier(floors)
+    assert len(from_floors["sidecars"]) == 1
+    tokens = cursor_cu30_mm_tokens_from_carrier(floors)
+    assert tokens[0]["text"] == "4000"
+    assert tokens[0]["paired_section_box"] is False
+    assert tokens[0]["scale_authority"] is False
+    assert tokens[0]["measurement_authorized"] is False
+    blocked = cursor_attach_cu30_canonical_handoff(object(), from_source)
+    assert blocked is not None
+    claim = type("Claim", (), {})()
+    claim.canonical_floors = floors
+    from_claim = cursor_cu30_canonical_handoff_from_carrier(claim)
+    assert len(from_claim["sidecars"]) == 1
 

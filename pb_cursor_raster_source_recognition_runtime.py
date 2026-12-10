@@ -4429,6 +4429,130 @@ def cursor_open_plan_section_recoveries_from_floors(
     return tuple(collected)
 
 
+def cursor_cu30_canonical_handoff_from_carrier(
+    carrier: Any = None,
+) -> dict[str, Any]:
+    """Read CU30 sidecar that MAX tracer does not consume.
+
+    Looks at extractor ``cursor_raster_canonical_handoff_live``, ``source._extractor``,
+    floors composition, floor objects, and ``claim.canonical_floors``. Never
+    mutates canonical walls. Never FIRM.
+    """
+    empty = {
+        "status": "abstained",
+        "sidecars": (),
+        "reason": "cu30_sidecar_absent",
+        "mutates_canonical_walls_openings_rooms": False,
+        "unique_floor_mark_bind_allowed": False,
+        "max_tracer_unread": True,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+    seen: set[int] = set()
+
+    def _walk(obj: Any, depth: int) -> Mapping[str, Any] | None:
+        if obj is None or depth > 5:
+            return None
+        marker = id(obj)
+        if marker in seen:
+            return None
+        seen.add(marker)
+        if isinstance(obj, Mapping):
+            if obj.get("sidecars") is not None or "handoff" in obj:
+                return obj
+            inner = obj.get("cursor_raster_canonical_handoff_live")
+            found = _walk(inner, depth + 1)
+            if found is not None:
+                return found
+        live = getattr(obj, "cursor_raster_canonical_handoff_live", None)
+        if live is not None and live is not obj:
+            found = _walk(live, depth + 1)
+            if found is not None:
+                return found
+        for attr in ("_extractor", "_producer", "canonical_floors"):
+            child = getattr(obj, attr, None)
+            if child is not None and child is not obj:
+                found = _walk(child, depth + 1)
+                if found is not None:
+                    return found
+        members = getattr(obj, "floors", None)
+        if members is None and isinstance(obj, Sequence) and not isinstance(
+            obj, (str, bytes, bytearray, Mapping)
+        ):
+            members = obj
+        for floor in members or ():
+            found = _walk(floor, depth + 1)
+            if found is not None:
+                return found
+        return None
+
+    found = _walk(carrier, 0)
+    if not isinstance(found, Mapping):
+        return dict(empty)
+    sidecars = tuple(
+        dict(row) for row in (found.get("sidecars") or ()) if isinstance(row, Mapping)
+    )
+    if not sidecars and found.get("handoff") is None and found.get("status") is None:
+        return dict(empty)
+    return {
+        "status": str(found.get("status") or "abstained"),
+        "sidecars": sidecars,
+        "reason": str(found.get("reason") or "cu30_sidecar_unread_by_max_tracer"),
+        "mutates_canonical_walls_openings_rooms": False,
+        "unique_floor_mark_bind_allowed": False,
+        "max_tracer_unread": True,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
+def cursor_attach_cu30_canonical_handoff(
+    target: Any = None,
+    handoff: Any = None,
+) -> Any:
+    """Sidecar CU30 onto floors live copies into the claim. Never FIRM."""
+    payload = cursor_cu30_canonical_handoff_from_carrier(
+        handoff if handoff is not None else target
+    )
+    if target is None:
+        return target
+    try:
+        object.__setattr__(target, "cursor_raster_canonical_handoff_live", payload)
+    except (AttributeError, TypeError):
+        return target
+    return target
+
+
+def cursor_cu30_mm_tokens_from_carrier(
+    carrier: Any = None,
+) -> tuple[dict[str, Any], ...]:
+    """Native mm tokens from CU30 sidecar. Not a box, not a scale, never FIRM."""
+    handoff = cursor_cu30_canonical_handoff_from_carrier(carrier)
+    tokens: list[dict[str, Any]] = []
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence")
+        if not isinstance(section, Mapping):
+            nested = sidecar.get("handoff")
+            if isinstance(nested, Mapping):
+                section = nested.get("open_plan_section_evidence") or nested
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("plan_sheet_mm_dimension_tokens") or ():
+            if not isinstance(row, Mapping):
+                continue
+            payload = dict(row)
+            payload["paired_section_box"] = False
+            payload["scale_authority"] = False
+            payload["measurement_authorized"] = False
+            payload["commercial_publishable"] = False
+            tokens.append(payload)
+            if len(tokens) >= 2048:
+                return tuple(tokens)
+    return tuple(tokens)
+
+
 def cursor_open_plan_section_quantity_from_floors(
     *,
     floors: Any = None,
