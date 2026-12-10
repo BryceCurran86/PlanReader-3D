@@ -520,18 +520,52 @@ def register_cross_sheet_floor_finish_correspondences(
         if mark_count != 1:
             continue
 
+        # Collect authenticated area-record labels sharing this parent physical room
+        # without an exclusive wall polygon (never every room label on the sheet).
+        parent_shared_labels = tuple(
+            sorted(
+                {
+                    str(getattr(other, "room_label", "") or "").strip()
+                    for other in areas
+                    if str(getattr(other, "room_label", "") or "").strip()
+                    and (
+                        getattr(other, "physical_room_id", None) == room
+                        or getattr(other, "source_room_face_record_id", None) == face
+                    )
+                }
+            )
+        )
+        open_plan_section_names = (
+            parent_shared_labels
+            if len(parent_shared_labels) > 1 or (inter_buf / floor_poly.area) < 0.95
+            else ()
+        )
+        all_sheet_marks = tuple(bundle["marks"])
+
         try:
             from pb_cursor_raster_source_recognition_runtime import (
+                cursor_finish_scope_packet_from_extractor,
                 cursor_section_not_room_bind_gate,
             )
         except ImportError:
+            cursor_finish_scope_packet_from_extractor = None
             cursor_section_not_room_bind_gate = None
         if cursor_section_not_room_bind_gate is not None:
+            extractor = getattr(source, "_extractor", None) or getattr(
+                getattr(source, "_producer", None), "_extractor", None
+            )
+            pkt = (
+                cursor_finish_scope_packet_from_extractor(extractor)
+                if extractor is not None and cursor_finish_scope_packet_from_extractor is not None
+                else {}
+            )
+            if not isinstance(pkt, Mapping):
+                pkt = {}
             gate = cursor_section_not_room_bind_gate(
                 proposed_room_label=room_label,
-                section_label_tokens=(),
-                title_strip_label_tokens=(),
-                marks=marks_in_box,
+                section_label_tokens=open_plan_section_names,
+                title_strip_label_tokens=pkt.get("title_strip_room_names") or (),
+                marks=pkt.get("plan_sheet_finish_marks") or all_sheet_marks,
                 box=box_sup,
                 candidate_count=mark_count,
                 parent_intersection_area=inter_buf,
@@ -543,6 +577,8 @@ def register_cross_sheet_floor_finish_correspondences(
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 continue
+        elif open_plan_section_names and room_label in open_plan_section_names:
+            continue
 
         corr = box_correspondence(
             box_sup,
