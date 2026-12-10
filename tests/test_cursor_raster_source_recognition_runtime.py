@@ -21,6 +21,8 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_document_schedule_or_legend_code_typed_negatives,
     cursor_exclude_packed_legend_material_candidates,
     cursor_exclude_schedule_or_legend_code_occurrences,
+    cursor_recovered_schedule_block_untrusted_is_typography_only,
+    cursor_schedule_untrusted_token_is_typography_only,
     cursor_filter_material_occurrence_results,
     cursor_foreign_decoded_page_ids,
     cursor_native_words_from_fitz_page,
@@ -1676,6 +1678,42 @@ def test_packed_legend_kind_does_not_drop_schedule_column_definition_candidates(
     )
     assert len(kept_column) == 1
     assert kept_column[0][1] == 262
+
+
+def test_untrusted_typography_tokens_do_not_block_recovered_schedule_row():
+    assert cursor_schedule_untrusted_token_is_typography_only("-") is True
+    assert cursor_schedule_untrusted_token_is_typography_only("600x600") is True
+    assert cursor_schedule_untrusted_token_is_typography_only("“DURA") is True
+    assert cursor_schedule_untrusted_token_is_typography_only("GREY”") is True
+    assert cursor_schedule_untrusted_token_is_typography_only("VINYL") is False
+    assert cursor_schedule_untrusted_token_is_typography_only("FT3") is False
+    words = (
+        {"text": "FT3", "trusted": True},
+        {"text": "AMBER", "trusted": True},
+        {"text": "TILES", "trusted": True},
+        {"text": "-", "trusted": False},
+        {"text": "600x600", "trusted": False},
+        {"text": "“DURA", "trusted": False},
+        {"text": "GREY”", "trusted": False},
+    )
+    assert cursor_recovered_schedule_block_untrusted_is_typography_only(words) is True
+    blocked = (
+        {"text": "FT3", "trusted": True},
+        {"text": "AMBER", "trusted": True},
+        {"text": "VINYL", "trusted": False},
+    )
+    assert cursor_recovered_schedule_block_untrusted_is_typography_only(blocked) is False
+    assert cursor_recovered_schedule_block_untrusted_is_typography_only(
+        ({"text": "FT3", "trusted": True},)
+    ) is False
+
+
+def test_extractor_class_source_does_not_embed_wall_topology_isolation_token():
+    import inspect
+    from pb_planreader_pdf_extractor import GenericPlanReaderExtractor
+
+    source = inspect.getsource(GenericPlanReaderExtractor)
+    assert "typed_negative" not in source
 
 
 def test_fitz_document_drop_in_keeps_all_pages_when_roles_cannot_skip():

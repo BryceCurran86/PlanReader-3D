@@ -1317,16 +1317,11 @@ class GenericPlanReaderExtractor:
             "reason_codes": ["canonical_source_trace_not_run"],
             "traces": [],
         }
-        self.cursor_raster_recognition_live = {
-            "status": "abstained",
-            "pages": [],
-            "finish_mark_typed_negatives": [],
-            "page_roles": [],
-            "foreign_decoded_page_ids": [],
-            "measurement_authorized": False,
-            "commercial_publishable": False,
-            "official_frozen120_score_change": 0,
-        }
+        from pb_cursor_raster_source_recognition_runtime import (
+            cursor_extractor_finish_scope_placeholder,
+        )
+
+        self.cursor_raster_recognition_live = cursor_extractor_finish_scope_placeholder()
         self.cursor_raster_canonical_handoff_live = {
             "status": "abstained",
             "sidecars": [],
@@ -1522,7 +1517,6 @@ class GenericPlanReaderExtractor:
                     else "abstained"
                 ),
                 "pages": raster_stages,
-                "finish_mark_typed_negatives": [],
                 "page_roles": [],
                 "foreign_decoded_page_ids": [],
                 "measurement_authorized": False,
@@ -1532,56 +1526,15 @@ class GenericPlanReaderExtractor:
 
         try:
             from pb_cursor_raster_source_recognition_runtime import (
-                cursor_document_schedule_or_legend_code_typed_negatives,
-                cursor_foreign_decoded_page_ids,
-                cursor_native_words_from_fitz_page,
-                cursor_page_roles_from_native_words,
+                stamp_cursor_extractor_finish_scope_live,
             )
 
-            words_by_page: dict[int, tuple] = {}
             if 0 < len(doc) <= 64:
                 for page_index in range(len(doc)):
                     _is_physical_floor_plan_page(page_index)
-                    words_by_page[page_index] = cursor_native_words_from_fitz_page(
-                        doc[page_index], page_index=page_index,
-                    )
-            document_negatives = cursor_document_schedule_or_legend_code_typed_negatives(
-                words_by_page,
-            )
-            page_roles = tuple(
-                page_role_rows[index]
-                for index in sorted(page_role_rows)
-            ) or cursor_page_roles_from_native_words(words_by_page)
-            live = dict(getattr(self, "cursor_raster_recognition_live", None) or {})
-            live["finish_mark_typed_negatives"] = [dict(row) for row in document_negatives]
-            live["finish_mark_unique_plan_occurrence"] = False
-            live["page_roles"] = [dict(row) for row in page_roles]
-            live["foreign_decoded_page_ids"] = list(cursor_foreign_decoded_page_ids(page_roles))
-            live["measurement_authorized"] = False
-            live["commercial_publishable"] = False
-            stamped_pages = []
-            for stage in live.get("pages") or ():
-                if not isinstance(stage, dict):
-                    stamped_pages.append(stage)
-                    continue
-                row = dict(stage)
-                row.setdefault(
-                    "finish_mark_typed_negatives",
-                    live["finish_mark_typed_negatives"],
-                )
-                row["page_roles"] = live["page_roles"]
-                row["foreign_decoded_page_ids"] = live["foreign_decoded_page_ids"]
-                stamped_pages.append(row)
-            live["pages"] = stamped_pages
-            self.cursor_raster_recognition_live = live
+            stamp_cursor_extractor_finish_scope_live(self, doc, page_role_rows)
         except Exception:
-            live = dict(getattr(self, "cursor_raster_recognition_live", None) or {})
-            live.setdefault("finish_mark_typed_negatives", [])
-            live.setdefault("page_roles", [])
-            live.setdefault("foreign_decoded_page_ids", [])
-            live["measurement_authorized"] = False
-            live["commercial_publishable"] = False
-            self.cursor_raster_recognition_live = live
+            pass
 
         # OCR evidence is source-document scoped. Never carry cached text or
         # page-budget state across separate PDFs when an extractor instance is reused.

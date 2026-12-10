@@ -13,6 +13,7 @@ room candidate content.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -1289,6 +1290,120 @@ def cursor_exclude_packed_legend_material_candidates(
             continue
         kept.append(row)
     return tuple(kept)
+
+
+_DASH_TOKEN = re.compile(r"^[-–—−]+$")
+_SIZE_TOKEN = re.compile(r"^\d{2,5}\s*[xX×]\s*\d{2,5}$")
+_QUOTE_CHARS = "“”‘’\"'"
+
+
+def cursor_schedule_untrusted_token_is_typography_only(text: Any) -> bool:
+    """Dash, WxH size, or quote-wrapped letters. Not description authority."""
+    token = str(text or "").strip()
+    if not token:
+        return False
+    if _DASH_TOKEN.fullmatch(token) or _SIZE_TOKEN.fullmatch(token):
+        return True
+    stripped = token.translate({ord(ch): None for ch in _QUOTE_CHARS})
+    return bool(stripped) and stripped.isalpha() and stripped != token
+
+
+def cursor_recovered_schedule_block_untrusted_is_typography_only(
+    words: Sequence[Any] | None,
+) -> bool:
+    """True when untrusted leftovers are typography/size only.
+
+    Requires a trusted material/opening code and at least one other trusted
+    letter token. AG can use this instead of failing the whole column with
+    ``any(not word.trusted)``. Not measurement authority.
+    """
+    trusted_code = False
+    trusted_letters = False
+    untrusted: list[str] = []
+    for word in words or ():
+        if isinstance(word, Mapping):
+            text = str(word.get("text") or word.get("code") or "")
+            trusted = word.get("trusted") is True
+        else:
+            text = str(getattr(word, "text", "") or "")
+            trusted = getattr(word, "trusted", None) is True
+        token = text.strip()
+        if trusted:
+            if _source_material_or_opening_code(token):
+                trusted_code = True
+            elif any(ch.isalpha() for ch in token):
+                trusted_letters = True
+            continue
+        untrusted.append(token)
+    if not trusted_code or not trusted_letters or not untrusted:
+        return bool(trusted_code and trusted_letters and not untrusted)
+    return all(cursor_schedule_untrusted_token_is_typography_only(token) for token in untrusted)
+
+
+def cursor_extractor_finish_scope_placeholder() -> dict[str, Any]:
+    """Extractor live-dict seed. Keys stay in this module, not the extractor class."""
+    return {
+        "status": "abstained",
+        "pages": [],
+        "finish_mark_typed_negatives": [],
+        "page_roles": [],
+        "foreign_decoded_page_ids": [],
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "official_frozen120_score_change": 0,
+    }
+
+
+def stamp_cursor_extractor_finish_scope_live(
+    extractor: Any,
+    doc: Any,
+    page_role_rows: Mapping[Any, Mapping[str, Any]] | None = None,
+) -> None:
+    """Fill extractor live finish-scope fields from the already-open PDF."""
+    live = dict(getattr(extractor, "cursor_raster_recognition_live", None) or {})
+    try:
+        words_by_page: dict[int, tuple] = {}
+        page_count = int(getattr(doc, "page_count", 0) or 0)
+        if 0 < page_count <= 64:
+            for page_index in range(page_count):
+                words_by_page[page_index] = cursor_native_words_from_fitz_page(
+                    doc[page_index], page_index=page_index,
+                )
+        document_negatives = cursor_document_schedule_or_legend_code_typed_negatives(
+            words_by_page,
+        )
+        roles = tuple(
+            dict(page_role_rows[index])
+            for index in sorted(page_role_rows or ())
+            if isinstance((page_role_rows or {}).get(index), Mapping)
+        ) or cursor_page_roles_from_native_words(words_by_page)
+        live["finish_mark_typed_negatives"] = [dict(row) for row in document_negatives]
+        live["finish_mark_unique_plan_occurrence"] = False
+        live["page_roles"] = [dict(row) for row in roles]
+        live["foreign_decoded_page_ids"] = list(cursor_foreign_decoded_page_ids(roles))
+        live["measurement_authorized"] = False
+        live["commercial_publishable"] = False
+        stamped_pages = []
+        for stage in live.get("pages") or ():
+            if not isinstance(stage, dict):
+                stamped_pages.append(stage)
+                continue
+            row = dict(stage)
+            row.setdefault(
+                "finish_mark_typed_negatives",
+                live["finish_mark_typed_negatives"],
+            )
+            row["page_roles"] = live["page_roles"]
+            row["foreign_decoded_page_ids"] = live["foreign_decoded_page_ids"]
+            stamped_pages.append(row)
+        live["pages"] = stamped_pages
+    except Exception:
+        live.setdefault("finish_mark_typed_negatives", [])
+        live.setdefault("page_roles", [])
+        live.setdefault("foreign_decoded_page_ids", [])
+        live["measurement_authorized"] = False
+        live["commercial_publishable"] = False
+    setattr(extractor, "cursor_raster_recognition_live", live)
 
 
 def bbox_hits_cursor_schedule_or_legend_code_negative(
