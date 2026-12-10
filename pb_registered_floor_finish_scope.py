@@ -836,6 +836,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_unpublished_source_room_face_receipts=row.get(
                     "raster_unpublished_source_room_face_receipts"
                 ),
+                raster_missing_host_receipts=row.get(
+                    "raster_missing_host_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
