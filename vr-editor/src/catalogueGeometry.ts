@@ -155,9 +155,10 @@ function roofFinishGeometry(source: THREE.BufferGeometry, repeatX: number, repea
 }
 
 export function finishMesh(
-  host: THREE.Mesh, spec: FinishSpec, target: ItemTarget, normal: THREE.Vector3, side: number,
+  host: THREE.Mesh, spec: FinishSpec, target: ItemTarget, normal: THREE.Vector3, side: number, substrate?: "plywood"|"concrete"|"plaster",
 ) {
   const staggeredPlank=target==="floor"&&spec.pattern==="plank";
+  const photoSubstrate=substrate?photoTexture(substrate==="plywood"?"plywood-colour.jpg":substrate==="concrete"?"concrete-colour.jpg":"plaster-colour.jpg"):null;
   const photoWood=staggeredPlank?photoTexture("wood-colour.jpg",true):null;
   const photoPlaster=spec.pattern==="solid"&&(target==="wall"||target==="ceiling")?photoTexture("plaster-normal.jpg"):null;
   const [boardWidth,boardLength]=spec.repeatM??[.19,1.8];
@@ -176,20 +177,20 @@ export function finishMesh(
     geometry.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
   }
   const detail:DetailPattern|null=spec.pattern==="solid"&&(target==="wall"||target==="ceiling")?"plaster":(["plank","grain","tile","woven","fleck"].includes(spec.pattern)?spec.pattern as DetailPattern:null);
-  const maps=detail&&!photoWood&&!photoPlaster?(staggeredPlank?plankDetailMaps():materialDetailMaps(detail)):null;
-  const normalMap=photoWood?photoTexture("wood-normal.jpg",true):photoPlaster??maps?.normalMap??null;
+  const maps=detail&&!photoWood&&!photoPlaster&&!photoSubstrate?(staggeredPlank?plankDetailMaps():materialDetailMaps(detail)):null;
+  const normalMap=photoSubstrate?photoTexture(substrate==="plywood"?"plywood-normal.jpg":substrate==="concrete"?"concrete-normal.jpg":"plaster-normal.jpg"):photoWood?photoTexture("wood-normal.jpg",true):photoPlaster??maps?.normalMap??null;
   const paintSurface=detail==="plaster"&&spec.slot==="finish";
-  const roughnessMap=paintSurface?null:photoWood?photoTexture("wood-rough.jpg",true):photoPlaster?photoTexture("plaster-rough.jpg"):maps?.roughnessMap??null;
+  const roughnessMap=photoSubstrate?photoTexture(substrate==="plywood"?"plywood-rough.jpg":substrate==="concrete"?"concrete-rough.jpg":"plaster-rough.jpg"):paintSurface?null:photoWood?photoTexture("wood-rough.jpg",true):photoPlaster?photoTexture("plaster-rough.jpg"):maps?.roughnessMap??null;
   // Cladding relief follows the same physically scaled UV as its colour pattern.
   const profiled=["masonry","lap","rib","seam","corrugation","profiled-tile","sheet"].includes(spec.pattern);
-  const patternMap=!maps&&!photoWood&&!photoPlaster&&spec.pattern!=="solid"?makePattern(spec.pattern):null;
+  const patternMap=!maps&&!photoWood&&!photoPlaster&&!photoSubstrate&&spec.pattern!=="solid"?makePattern(spec.pattern):null;
   const relief=profiled?patternMap:null;
   const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
     color: spec.color, roughness: spec.roughness,
     bumpMap:normalMap?null:maps?.bumpMap??relief,bumpScale:profiled?.003:detail==="tile"?.002:detail==="plank"?.0015:.0008,
     side: isRoof ? THREE.FrontSide : vertical ? (side === 1 ? THREE.FrontSide : THREE.BackSide)
       : host.material instanceof THREE.Material ? host.material.side : THREE.DoubleSide,
-    map: photoWood??maps?.map??patternMap,
+    map: photoSubstrate??photoWood??maps?.map??patternMap,
     normalMap,normalScale:new THREE.Vector2(staggeredPlank?.65:paintSurface?.08+.16*spec.roughness:detail==="tile"?.55:.22,staggeredPlank?.65:paintSurface?.08+.16*spec.roughness:detail==="tile"?.55:.22),roughnessMap,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -1,
   }));

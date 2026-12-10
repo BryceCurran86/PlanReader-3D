@@ -116,14 +116,14 @@ export function createMaterialDetailLibrary(){
   }else if(pattern==="grain"){
    replace("map","wood-colour.jpg");replace("normalMap","wood-normal.jpg");replace("roughnessMap","wood-rough.jpg");
   }else if(pattern==="plaster"){
-   replace("normalMap","plaster-normal.jpg");replace("roughnessMap","plaster-rough.jpg");
+   replace("map","plaster-colour.jpg");replace("normalMap","plaster-normal.jpg");replace("roughnessMap","plaster-rough.jpg");
   }else if(pattern==="tile"){
    // Keep the grout relief and roughness registered to the one-tile UV;
    // the photographed granite has its own unrelated joint pattern.
    // Use the coherent procedural set for this editable tile material.
   }else if(pattern==="woven"){
    replace("map","fabric-colour.jpg");replace("normalMap","fabric-normal.jpg");
-  }else if(pattern==="concrete")replace("map","concrete-colour.jpg");
+  }else if(pattern==="concrete"){replace("map","concrete-colour.jpg");replace("normalMap","concrete-normal.jpg");replace("roughnessMap","concrete-rough.jpg");}
   cache.set(pattern,maps);
   return maps;
  }

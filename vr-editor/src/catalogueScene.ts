@@ -273,7 +273,7 @@ export function createCatalogueScene(scene: THREE.Scene,ktx2?:import("three/addo
       if(!host||host.target!==p.target||item?.visual.kind!=="surface"){for(const a of pending)dispose(a.node);return false;}
       const normal=new THREE.Vector3(...p.normal);
       const face=host.finishFaces&&host.run?((host.run.end[0]-host.run.start[0])*normal.z-(host.run.end[1]-host.run.start[1])*normal.x>0?host.finishFaces.left:host.finishFaces.right):null;
-      const node=finishMesh(face??host.mesh,item.visual,host.target,normal,face?1:p.side);
+      const node=finishMesh(face??host.mesh,item.visual,host.target,normal,face?1:p.side,item.id.startsWith("substrates-exterior-plywood-")?"plywood":item.id.startsWith("substrates-precast-concrete-")?"concrete":item.id.startsWith("facades-smooth-exterior-render-")?"plaster":undefined);
       if(face)node.position.set(0,0,0);
       if(host.target==="floor"&&host.id.startsWith("draft-"))node.position.set(0,localFloorFinishLift(host.id),0);
       if(host.target==="wall"&&host.halfThickness&&!face)node.position.addScaledVector(normal,host.halfThickness);
@@ -337,7 +337,7 @@ export function createCatalogueScene(scene: THREE.Scene,ktx2?:import("three/addo
         if (visual.slot === "lining" && visibleFinishes.has(surfaceKey(placement))) continue;
         const face=host.finishFaces&&host.run?((host.run.end[0]-host.run.start[0])*normal.z-(host.run.end[1]-host.run.start[1])*normal.x>0?host.finishFaces.left:host.finishFaces.right):null;
         actualFinishFace=!!face;
-        node = finishMesh(face??host.mesh, visual, host.target, normal, face?1:placement.side);
+        node = finishMesh(face??host.mesh, visual, host.target, normal, face?1:placement.side,item.id.startsWith("substrates-exterior-plywood-")?"plywood":item.id.startsWith("substrates-precast-concrete-")?"concrete":item.id.startsWith("facades-smooth-exterior-render-")?"plaster":undefined);
         if(face)node.position.set(0,0,0);
         if(host.target==="floor"&&host.id.startsWith("draft-"))node.position.set(0,localFloorFinishLift(host.id),0);
       } else if (visual.kind === "trim") {

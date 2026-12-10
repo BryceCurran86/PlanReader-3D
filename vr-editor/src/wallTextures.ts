@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import {photoTexture} from "./architecturalAssets.ts";
+import {photoTexture,type ArchitecturalMap} from "./architecturalAssets.ts";
 import type {WallProfileId} from "./wallProfiles.ts";
 type Pattern="brick"|"block"|"cladding"|"concrete";
 export function exteriorPattern(profile:WallProfileId):Pattern|null{
@@ -70,15 +70,15 @@ export function createWallTextureLibrary(){
    const pattern=exteriorPattern(profile);if(!pattern)return null;
    let texture=cache.get(pattern);
    if(!texture){
-    texture=(pattern==="brick"?photoTexture("brick-colour.jpg"):null)??new THREE.DataTexture(patternPixels(pattern,256),256,256,THREE.RGBAFormat);
+    texture=photoTexture((pattern+"-colour.jpg") as ArchitecturalMap)??new THREE.DataTexture(patternPixels(pattern,256),256,256,THREE.RGBAFormat);
     texture.colorSpace=THREE.SRGBColorSpace;
     texture.wrapS=texture.wrapT=THREE.RepeatWrapping;
     texture.magFilter=THREE.LinearFilter;
-    texture.minFilter=THREE.LinearMipmapLinearFilter;texture.anisotropy=4;
-    texture.generateMipmaps=true;texture.needsUpdate=true;cache.set(pattern,texture);
+    if(!(texture instanceof THREE.CompressedTexture))texture.minFilter=THREE.LinearMipmapLinearFilter;texture.anisotropy=4;
+    if(!(texture instanceof THREE.CompressedTexture)){texture.generateMipmaps=true;texture.needsUpdate=true;}cache.set(pattern,texture);
    }
    let maps=reliefCache.get(pattern);
-   if(!maps){const pixels=substrateMaps(pattern);maps={normalMap:linearTexture(pixels.normal,256),roughnessMap:linearTexture(pixels.roughness,256)};reliefCache.set(pattern,maps);}
+   if(!maps){const pixels=substrateMaps(pattern);maps={normalMap:photoTexture((pattern+"-normal.jpg") as ArchitecturalMap)??linearTexture(pixels.normal,256),roughnessMap:photoTexture((pattern+"-rough.jpg") as ArchitecturalMap)??linearTexture(pixels.roughness,256)};reliefCache.set(pattern,maps);}
    return {texture,...maps,repeat:patternRepeat(pattern)};
   },
   dispose(){for(const texture of cache.values())texture.dispose();cache.clear();for(const maps of reliefCache.values()){maps.normalMap.dispose();maps.roughnessMap.dispose();}reliefCache.clear();}
