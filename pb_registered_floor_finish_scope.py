@@ -471,6 +471,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 false_internal_wall_assumption_faces=row.get(
                     "false_internal_wall_assumption_faces"
                 ),
+                section_transition_gaps_pdf_pts=row.get(
+                    "section_transition_gaps_pdf_pts"
+                ),
             )
         )
         note("open_plan_section_consumed")

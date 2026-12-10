@@ -1064,6 +1064,11 @@ def compile_cursor_raster_recognition(
         dict(row) for row in false_walls
     ]
     section["implies_partition_wall"] = False
+    gap_rows = cursor_section_transition_gaps_are_not_walls(gaps)
+    section["section_transition_gaps_pdf_pts"] = list(
+        gap_rows.get("section_transition_gaps_pdf_pts") or ()
+    )
+    section["splits_parent_room"] = False
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
     section["drop_occurrence_after_skip"] = False
@@ -1656,6 +1661,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("same_native_block_dimension_tokens", [])
         live.setdefault("same_native_block_dimension_tokens_exceed_safety_bound", False)
         live.setdefault("false_internal_wall_assumption_faces", [])
+        live.setdefault("section_transition_gaps_pdf_pts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -1721,6 +1727,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
                 break
         if len(false_walls) >= 512:
             break
+    transition_gaps: list[Any] = list(
+        live.get("section_transition_gaps_pdf_pts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("section_transition_gaps_pdf_pts") or ():
+            transition_gaps.append(row)
+            if len(transition_gaps) >= 512:
+                break
+        if len(transition_gaps) >= 512:
+            break
+    gap_packet = cursor_section_transition_gaps_are_not_walls(transition_gaps)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -1757,6 +1779,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
             live.get("same_native_block_dimension_tokens_exceed_safety_bound")
         ),
         "false_internal_wall_assumption_faces": false_walls[:512],
+        "section_transition_gaps_pdf_pts": list(
+            gap_packet.get("section_transition_gaps_pdf_pts") or ()
+        )[:512],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -4276,18 +4301,62 @@ def cursor_false_internal_wall_faces_are_not_walls(
     }
 
 
+def cursor_section_transition_gaps_are_not_walls(
+    gaps: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """Raster gaps between named open-plan sections are not partition walls.
+
+    Never filled. Does not skip exclusive-room unique-bind. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for gap in gaps or ():
+        payload: dict[str, Any] = dict(gap) if isinstance(gap, Mapping) else {}
+        if isinstance(gap, Mapping):
+            seg = _seg4(gap.get("bbox") or gap.get("bbox_pdf_pts") or gap)
+        else:
+            seg = _seg4(gap)
+        if seg is None:
+            continue
+        payload["bbox"] = list(seg)
+        payload["filled"] = False
+        payload["wall_authority"] = False
+        payload["implies_partition_wall"] = False
+        payload["splits_parent_room"] = False
+        payload["section_polygon_invented"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 512:
+            break
+    return {
+        "section_transition_gaps_pdf_pts": rows,
+        "filled": False,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "section_polygon_invented": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "section_transition_gap_is_not_a_wall",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
     plan_sheet_mm_dimension_tokens: Sequence[Any] | None = None,
     same_native_block_dimension_tokens: Sequence[Any] | None = None,
     false_internal_wall_assumption_faces: Sequence[Any] | None = None,
+    section_transition_gaps_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
     Never a scale, never a section box, never skips exclusive-room unique-bind
     from these tokens, never FIRM. Does not overwrite skip_unique_bind.
-    False-internal-wall faces stay typed negatives, not partition walls.
+    False-internal-wall faces and section-transition gaps stay typed
+    negatives, not partition walls.
     """
     payload = dict(row) if isinstance(row, Mapping) else {}
     mm_src = (
@@ -4305,9 +4374,15 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if false_internal_wall_assumption_faces is not None
         else payload.get("false_internal_wall_assumption_faces")
     )
+    gap_src = (
+        section_transition_gaps_pdf_pts
+        if section_transition_gaps_pdf_pts is not None
+        else payload.get("section_transition_gaps_pdf_pts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
+    gaps = cursor_section_transition_gaps_are_not_walls(gap_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -4317,11 +4392,15 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["false_internal_wall_assumption_faces"] = list(
         walls.get("false_internal_wall_assumption_faces") or ()
     )
+    payload["section_transition_gaps_pdf_pts"] = list(
+        gaps.get("section_transition_gaps_pdf_pts") or ()
+    )
     payload["paired_section_box"] = False
     payload["scale_authority"] = False
     payload["mm_tokens_are_not_scale_or_section_box"] = True
     payload["same_block_tokens_are_not_section_area"] = True
     payload["implies_partition_wall"] = False
+    payload["splits_parent_room"] = False
     payload["wall_authority"] = False
     payload["unique_floor_mark_bind_allowed"] = False
     payload["measurement_authorized"] = False
@@ -4352,6 +4431,7 @@ def cursor_section_not_room_bind_gate(
     plan_sheet_mm_dimension_tokens: Sequence[Any] | None = None,
     same_native_block_dimension_tokens: Sequence[Any] | None = None,
     false_internal_wall_assumption_faces: Sequence[Any] | None = None,
+    section_transition_gaps_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -4364,6 +4444,7 @@ def cursor_section_not_room_bind_gate(
     Same-block mm/WxH tokens sharing a CAD block with a section label are
     review-only: not a section area, not a skip for exclusive-room bind.
     Unpaired faces between section labels are not partition walls.
+    Raster gaps between named sections are never filled as walls.
     """
     page_marks = tuple(
         row
@@ -4460,6 +4541,9 @@ def cursor_section_not_room_bind_gate(
     false_walls = cursor_false_internal_wall_faces_are_not_walls(
         false_internal_wall_assumption_faces,
     )
+    transition_gaps = cursor_section_transition_gaps_are_not_walls(
+        section_transition_gaps_pdf_pts,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -4533,6 +4617,11 @@ def cursor_section_not_room_bind_gate(
         "implies_partition_wall": False,
         "wall_authority": False,
         "false_internal_wall_assumption_is_not_a_wall": True,
+        "section_transition_gaps_pdf_pts": list(
+            transition_gaps.get("section_transition_gaps_pdf_pts") or ()
+        ),
+        "splits_parent_room": False,
+        "section_transition_gap_is_not_a_wall": True,
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -4590,7 +4679,11 @@ def cursor_corroborated_figured_area_section_handoff(
             payload.get("false_internal_wall_assumption_faces") or ()
         ),
         "implies_partition_wall": False,
+        "splits_parent_room": False,
         "wall_authority": False,
+        "section_transition_gaps_pdf_pts": list(
+            payload.get("section_transition_gaps_pdf_pts") or ()
+        ),
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": reason,

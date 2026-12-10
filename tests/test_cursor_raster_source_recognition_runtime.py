@@ -69,6 +69,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_mm_tokens_are_not_scale_or_section_box,
     cursor_copy_review_dimension_tokens_onto_section_row,
     cursor_false_internal_wall_faces_are_not_walls,
+    cursor_section_transition_gaps_are_not_walls,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
@@ -3705,6 +3706,65 @@ def test_false_internal_wall_faces_do_not_skip_exclusive_room_or_invent_walls():
     assert copied["false_internal_wall_assumption_faces"][0][
         "false_internal_wall_assumption"
     ] is True
+
+
+def test_section_transition_gaps_are_not_filled_as_partition_walls():
+    raw = ((40.0, 10.0, 40.0, 50.0),)
+    sanitised = cursor_section_transition_gaps_are_not_walls(raw)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["filled"] is False
+    assert sanitised["implies_partition_wall"] is False
+    assert sanitised["splits_parent_room"] is False
+    assert sanitised["section_polygon_invented"] is False
+    assert sanitised["measurement_authorized"] is False
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "section_transition_gaps_pdf_pts": list(raw),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["section_transition_gaps_pdf_pts"]) == 1
+    assert pkt["section_transition_gaps_pdf_pts"][0]["filled"] is False
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        section_transition_gaps_pdf_pts=pkt.get("section_transition_gaps_pdf_pts"),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["splits_parent_room"] is False
+    assert exclusive["implies_partition_wall"] is False
+    assert exclusive["section_transition_gap_is_not_a_wall"] is True
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        section_transition_gaps_pdf_pts=pkt.get("section_transition_gaps_pdf_pts"),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    assert section_skip["splits_parent_room"] is False
+    handoff = cursor_corroborated_figured_area_section_handoff(gate=section_skip)
+    assert handoff["splits_parent_room"] is False
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        section_transition_gaps_pdf_pts=pkt.get("section_transition_gaps_pdf_pts"),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["splits_parent_room"] is False
+    assert copied["implies_partition_wall"] is False
+    assert copied["measurement_authorized"] is False
+    assert copied["section_transition_gaps_pdf_pts"][0]["filled"] is False
 
 
 def test_target_box_is_never_a_physical_room_polygon():

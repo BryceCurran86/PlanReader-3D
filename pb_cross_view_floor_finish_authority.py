@@ -1803,6 +1803,10 @@ class CrossViewFloorFinishProducer:
                         "false_internal_wall_assumption_faces"
                     )
                     or (),
+                    section_transition_gaps_pdf_pts=pkt.get(
+                        "section_transition_gaps_pdf_pts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
