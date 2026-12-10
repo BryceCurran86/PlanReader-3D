@@ -1173,6 +1173,10 @@ def register_cross_sheet_floor_finish_correspondences(
                     "raster_unproven_opening_kind_receipts"
                 )
                 or (),
+                raster_unpublished_source_room_face_receipts=pkt.get(
+                    "raster_unpublished_source_room_face_receipts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:
