@@ -93,3 +93,78 @@ def test_floor_finish_producer_invokes_cursor_occurrence_filter(monkeypatch) -> 
     assert filtered_args["foreign_page_ids"] == ("2",)
     assert len(filtered_args["negatives"]) == 1
     assert hasattr(CrossViewFloorFinishProducer, "for_source_owned_plan_view_shadow")
+
+
+def test_schedule_block_typography_only_accepts_dash_size_and_quoted_leftovers(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from pb_source_material_semantic_authority import _schedule_block_untrusted_is_typography_only
+
+    monkeypatch.delitem(sys.modules, "pb_cursor_raster_source_recognition_runtime", raising=False)
+
+    w = lambda text, trusted: SimpleNamespace(text=text, trusted=trusted)
+    # Typical tile schedule row with dash, WxH size, and typographic quotes untrusted
+    ft3_row = [
+        w("FT3", True), w("FLOOR", True), w("TILE", True),
+        w("-", False), w("600x600", False), w("\u201cDURA", False), w("GREY\u201d", False),
+    ]
+    ft2_row = [
+        w("FT2", True), w("WALL", True), w("TILE", True),
+        w("\u2013", False), w("800x400", False), w("\u2018STOCKTON", False), w("WHITE\u2019.", False),
+    ]
+    assert _schedule_block_untrusted_is_typography_only(ft3_row) is True
+    assert _schedule_block_untrusted_is_typography_only(ft2_row) is True
+
+    # Fail-closed on bare untrusted word or second material code
+    assert _schedule_block_untrusted_is_typography_only([
+        w("FT3", True), w("FLOOR", True), w("VINYL", False),
+    ]) is False
+    assert _schedule_block_untrusted_is_typography_only([
+        w("FT3", True), w("FLOOR", True), w("FT2", False),
+    ]) is False
+    assert _schedule_block_untrusted_is_typography_only([
+        w("FT3", True), w("-", False),
+    ]) is False
+
+
+def test_schedule_block_typography_delegates_to_cursor_runtime(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from pb_source_material_semantic_authority import _schedule_block_untrusted_is_typography_only
+
+    seen: list[int] = []
+    fake_mod = types.ModuleType("pb_cursor_raster_source_recognition_runtime")
+
+    def _helper(words):
+        seen.append(len(words))
+        return True
+
+    fake_mod.cursor_recovered_schedule_block_untrusted_is_typography_only = _helper
+    monkeypatch.setitem(sys.modules, "pb_cursor_raster_source_recognition_runtime", fake_mod)
+
+    words = [SimpleNamespace(text="FT3", trusted=True), SimpleNamespace(text="VINYL", trusted=False)]
+    assert _schedule_block_untrusted_is_typography_only(words) is True
+    assert seen == [2]
+
+
+def test_section_not_room_bind_gate_hook_present_and_fail_closed(monkeypatch) -> None:
+    calls: list[dict[str, object]] = []
+    fake_mod = types.ModuleType("pb_cursor_raster_source_recognition_runtime")
+
+    def _gate(**kwargs):
+        calls.append(kwargs)
+        return {"skip_unique_bind": True, "skip_register_rcp_with_target_box": True}
+
+    fake_mod.cursor_section_not_room_bind_gate = _gate
+    monkeypatch.setitem(sys.modules, "pb_cursor_raster_source_recognition_runtime", fake_mod)
+
+    from pb_cursor_raster_source_recognition_runtime import cursor_section_not_room_bind_gate
+    res = cursor_section_not_room_bind_gate(
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=("FOOD PREP", "WASH UP"),
+        title_strip_label_tokens=(),
+        marks=({"code": "FT3", "x": 580.1, "y": 634.9},),
+        box=(483.12, 578.48, 678.48, 811.04),
+        candidate_count=1,
+    )
+    assert res["skip_unique_bind"] is True
+    assert res["skip_register_rcp_with_target_box"] is True
+    assert len(calls) == 1
