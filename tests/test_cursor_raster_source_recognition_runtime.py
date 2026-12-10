@@ -22,6 +22,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_exclude_packed_legend_material_candidates,
     cursor_exclude_schedule_or_legend_code_occurrences,
     cursor_recovered_schedule_block_untrusted_is_typography_only,
+    cursor_admit_recovered_schedule_block,
     cursor_schedule_untrusted_token_is_typography_only,
     cursor_filter_material_occurrence_results,
     cursor_foreign_decoded_page_ids,
@@ -1719,6 +1720,8 @@ def test_untrusted_typography_tokens_do_not_block_recovered_schedule_row():
         {"text": "GREY”", "trusted": False},
     )
     assert cursor_recovered_schedule_block_untrusted_is_typography_only(words) is True
+    assert cursor_admit_recovered_schedule_block(words) is True
+    assert cursor_admit_recovered_schedule_block(()) is False
     ft2 = (
         {"text": "FT2", "trusted": True},
         {"text": "TILE", "trusted": True},
@@ -1728,15 +1731,18 @@ def test_untrusted_typography_tokens_do_not_block_recovered_schedule_row():
         {"text": "WHITE’.", "trusted": False},
     )
     assert cursor_recovered_schedule_block_untrusted_is_typography_only(ft2) is True
+    assert cursor_admit_recovered_schedule_block(ft2) is True
     blocked = (
         {"text": "FT3", "trusted": True},
         {"text": "AMBER", "trusted": True},
         {"text": "VINYL", "trusted": False},
     )
     assert cursor_recovered_schedule_block_untrusted_is_typography_only(blocked) is False
+    assert cursor_admit_recovered_schedule_block(blocked) is False
     assert cursor_recovered_schedule_block_untrusted_is_typography_only(
         ({"text": "FT3", "trusted": True},)
     ) is False
+    assert cursor_admit_recovered_schedule_block(({"text": "FT3", "trusted": True},)) is True
 
 
 def test_plan_sheet_occurrences_keep_cad_split_codes_and_do_not_invent_pairs():

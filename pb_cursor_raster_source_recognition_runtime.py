@@ -1351,6 +1351,25 @@ def cursor_recovered_schedule_block_untrusted_is_typography_only(
     return all(cursor_schedule_untrusted_token_is_typography_only(token) for token in untrusted)
 
 
+def cursor_admit_recovered_schedule_block(words: Sequence[Any] | None) -> bool:
+    """One-call AG drop-in for cluster ``any(not word.trusted)``.
+
+    Admits a recovered code+description column when leftover untrusted tokens
+    are typography/size only. Empty or mixed-semantic leftovers stay blocked.
+    Not measurement authority.
+    """
+    if not words:
+        return False
+    if not any(
+        (word.get("trusted") is not True)
+        if isinstance(word, Mapping)
+        else (getattr(word, "trusted", None) is not True)
+        for word in words
+    ):
+        return True
+    return cursor_recovered_schedule_block_untrusted_is_typography_only(words)
+
+
 def cursor_extractor_finish_scope_placeholder() -> dict[str, Any]:
     """Extractor live-dict seed. Keys stay in this module, not the extractor class."""
     return {
