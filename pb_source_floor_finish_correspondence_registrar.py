@@ -578,7 +578,19 @@ def register_cross_sheet_floor_finish_correspondences(
             )
             if not isinstance(pkt, Mapping) or not pkt.get("label_rows"):
                 if cursor_finish_scope_packet_from_pdf_bytes is not None:
-                    pkt = cursor_finish_scope_packet_from_pdf_bytes(payload)
+                    occ_codes = tuple(
+                        sorted(
+                            {
+                                str(row.get("code") or "").strip().upper()
+                                for row in all_sheet_marks
+                                if isinstance(row, Mapping) and str(row.get("code") or "").strip()
+                            }
+                        )
+                    )
+                    pkt = cursor_finish_scope_packet_from_pdf_bytes(
+                        payload,
+                        extra_codes=occ_codes or None,
+                    )
             if not isinstance(pkt, Mapping):
                 pkt = {}
             merged_marks = (

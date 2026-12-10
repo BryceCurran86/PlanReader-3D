@@ -1674,10 +1674,20 @@ class CrossViewFloorFinishProducer:
                     )
                     if not isinstance(pkt, Mapping) or not pkt.get("label_rows"):
                         if cursor_finish_scope_packet_from_pdf_bytes is not None:
+                            occ_codes = tuple(
+                                sorted(
+                                    {
+                                        str(row.get("code") or "").strip().upper()
+                                        for row in all_page_marks
+                                        if str(row.get("code") or "").strip()
+                                    }
+                                )
+                            )
                             pkt = cursor_finish_scope_packet_from_pdf_bytes(
                                 _cross_view_source_bytes(
                                     self._source, floor.revision_id,
-                                )
+                                ),
+                                extra_codes=occ_codes or None,
                             )
                     if not isinstance(pkt, Mapping):
                         pkt = {}
