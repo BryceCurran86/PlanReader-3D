@@ -550,6 +550,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_wall_band_faces_pdf_pts=row.get(
                     "raster_wall_band_faces_pdf_pts"
                 ),
+                wall_vs_annotation_receipts=row.get(
+                    "wall_vs_annotation_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")

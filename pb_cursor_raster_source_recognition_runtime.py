@@ -1213,6 +1213,20 @@ def compile_cursor_raster_recognition(
         }
         for geom in max_axis[:256]
     ]
+    section["wall_vs_annotation_receipts"] = [
+        {
+            "wall_band_present": bool(faces),
+            "annotation_stroke_present": bool(thin),
+            "distinct_stroke_classes": bool(faces and thin),
+            "thickness_authority": False,
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2121,6 +2135,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("section_registration_handoffs", [])
         live.setdefault("max_inside_face_candidates", [])
         live.setdefault("raster_wall_band_faces_pdf_pts", [])
+        live.setdefault("wall_vs_annotation_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2675,6 +2690,27 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(wall_band_rows) >= 512:
             break
     wall_band_packet = cursor_wall_band_faces_are_not_wall_authority(wall_band_rows)
+    wall_vs_rows: list[Any] = [
+        dict(row)
+        for row in (live.get("wall_vs_annotation_receipts") or ())
+        if isinstance(row, Mapping)
+    ]
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("wall_vs_annotation_receipts") or ():
+            if isinstance(row, Mapping):
+                wall_vs_rows.append(dict(row))
+            if len(wall_vs_rows) >= 8:
+                break
+        if len(wall_vs_rows) >= 8:
+            break
+    wall_vs_packet = cursor_wall_vs_annotation_is_not_thickness_authority(
+        wall_vs_rows,
+    )
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -2804,6 +2840,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "raster_wall_band_faces_pdf_pts": list(
             wall_band_packet.get("raster_wall_band_faces_pdf_pts") or ()
         )[:512],
+        "wall_vs_annotation_receipts": list(
+            wall_vs_packet.get("wall_vs_annotation_receipts") or ()
+        )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -4364,6 +4403,42 @@ def cursor_wall_band_faces_are_not_wall_authority(
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": "wall_band_faces_are_not_wall_authority",
+    }
+
+
+def cursor_wall_vs_annotation_is_not_thickness_authority(
+    receipts: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU-R03: wall-band vs thin-annotation distinction is not thickness authority.
+
+    Recognition of two stroke classes is not a measured wall thickness and
+    does not skip exclusive-room unique-bind. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        rec["thickness_authority"] = False
+        rec["wall_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["commercial_publishable"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "wall_vs_annotation_receipts": rows,
+        "thickness_authority": False,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "wall_vs_annotation_is_not_thickness_authority",
     }
 
 
@@ -6621,6 +6696,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     section_registration_handoffs: Sequence[Any] | None = None,
     max_inside_face_candidates: Sequence[Any] | None = None,
     raster_wall_band_faces_pdf_pts: Sequence[Any] | None = None,
+    wall_vs_annotation_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -6790,6 +6866,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_wall_band_faces_pdf_pts is not None
         else payload.get("raster_wall_band_faces_pdf_pts")
     )
+    wall_vs_src = (
+        wall_vs_annotation_receipts
+        if wall_vs_annotation_receipts is not None
+        else payload.get("wall_vs_annotation_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -6844,6 +6925,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     )
     max_inside_face = cursor_max_inside_face_is_not_section_or_bind(max_face_src)
     wall_band_faces = cursor_wall_band_faces_are_not_wall_authority(wall_band_src)
+    wall_vs_annotation = cursor_wall_vs_annotation_is_not_thickness_authority(
+        wall_vs_src,
+    )
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -6941,6 +7025,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_wall_band_faces_pdf_pts"] = list(
         wall_band_faces.get("raster_wall_band_faces_pdf_pts") or ()
     )
+    payload["wall_vs_annotation_receipts"] = list(
+        wall_vs_annotation.get("wall_vs_annotation_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -6962,6 +7049,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["implies_partition_wall"] = False
     payload["splits_parent_room"] = False
     payload["wall_authority"] = False
+    payload["thickness_authority"] = False
     payload["use_figured_box_as_room_polygon"] = False
     payload["unique_floor_mark_bind_allowed"] = False
     payload["measurement_authorized"] = False
@@ -7021,6 +7109,7 @@ def cursor_section_not_room_bind_gate(
     section_registration_handoffs: Sequence[Any] | None = None,
     max_inside_face_candidates: Sequence[Any] | None = None,
     raster_wall_band_faces_pdf_pts: Sequence[Any] | None = None,
+    wall_vs_annotation_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -7063,6 +7152,7 @@ def cursor_section_not_room_bind_gate(
     CU-R07 section correspondence registration is not a page scale or unique-bind.
     CU-R01 MAX inside-face is not a section polygon or unique-bind skip.
     CU-R02 raster wall-band faces / MAX axis segments are not wall authority.
+    CU-R03 wall-band vs thin-annotation distinction is not thickness authority.
     """
     page_marks = tuple(
         row
@@ -7250,6 +7340,9 @@ def cursor_section_not_room_bind_gate(
     )
     wall_band_faces = cursor_wall_band_faces_are_not_wall_authority(
         raster_wall_band_faces_pdf_pts,
+    )
+    wall_vs_annotation = cursor_wall_vs_annotation_is_not_thickness_authority(
+        wall_vs_annotation_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -7453,6 +7546,10 @@ def cursor_section_not_room_bind_gate(
             wall_band_faces.get("raster_wall_band_faces_pdf_pts") or ()
         ),
         "wall_band_faces_are_not_wall_authority": True,
+        "wall_vs_annotation_receipts": list(
+            wall_vs_annotation.get("wall_vs_annotation_receipts") or ()
+        ),
+        "wall_vs_annotation_is_not_thickness_authority": True,
         "cu30_sidecar_is_not_unique_bind": True,
         "mutates_canonical_walls_openings_rooms": False,
         "height_authority": False,
@@ -7611,6 +7708,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_wall_band_faces_pdf_pts": list(
             payload.get("raster_wall_band_faces_pdf_pts") or ()
+        ),
+        "wall_vs_annotation_receipts": list(
+            payload.get("wall_vs_annotation_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
