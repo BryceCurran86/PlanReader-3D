@@ -1579,6 +1579,20 @@ def compile_cursor_raster_recognition(
             "commercial_publishable": False,
         }
     ]
+    section["raster_shadow_topology_receipts"] = [
+        {
+            "kind": "raster_shadow_topology",
+            "shadow_only": True,
+            "takeoff_eligible": False,
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2513,6 +2527,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_ai_output_receipts", [])
         live.setdefault("raster_abstain_receipts", [])
         live.setdefault("raster_room_face_receipts", [])
+        live.setdefault("raster_shadow_topology_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -3472,6 +3487,20 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(face_rows) >= 8:
             break
     face_packet = cursor_room_face_candidates_are_not_walls(face_rows)
+    shadow_rows: list[Any] = list(live.get("raster_shadow_topology_receipts") or ())
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_shadow_topology_receipts") or ():
+            shadow_rows.append(row)
+            if len(shadow_rows) >= 8:
+                break
+        if len(shadow_rows) >= 8:
+            break
+    shadow_packet = cursor_new_topology_stays_in_shadow(shadow_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -3678,6 +3707,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_room_face_receipts": list(
             face_packet.get("raster_room_face_receipts") or ()
+        )[:8],
+        "raster_shadow_topology_receipts": list(
+            shadow_packet.get("raster_shadow_topology_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -6337,6 +6369,55 @@ def cursor_room_face_candidates_are_not_walls(
     }
 
 
+def cursor_new_topology_stays_in_shadow(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """New topology work stays in shadow.
+
+    Unpromoted topology is not takeoff, not unique-bind skip, and never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("candidate_id"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_shadow_topology"
+        rec["shadow_only"] = True
+        rec["takeoff_eligible"] = False
+        rec["wall_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["commercial_publishable"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_shadow_topology_receipts": rows,
+        "shadow_only": True,
+        "takeoff_eligible": False,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "new_topology_stays_in_shadow",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -8617,6 +8698,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_ai_output_receipts: Sequence[Any] | None = None,
     raster_abstain_receipts: Sequence[Any] | None = None,
     raster_room_face_receipts: Sequence[Any] | None = None,
+    raster_shadow_topology_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -8916,6 +8998,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_room_face_receipts is not None
         else payload.get("raster_room_face_receipts")
     )
+    shadow_src = (
+        raster_shadow_topology_receipts
+        if raster_shadow_topology_receipts is not None
+        else payload.get("raster_shadow_topology_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -9004,6 +9091,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     ai = cursor_ai_output_is_not_firm(ai_src)
     abstain = cursor_unknown_or_ambiguous_must_abstain(abstain_src)
     faces = cursor_room_face_candidates_are_not_walls(face_src)
+    shadow = cursor_new_topology_stays_in_shadow(shadow_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -9179,6 +9267,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_room_face_receipts"] = list(
         faces.get("raster_room_face_receipts") or ()
     )
+    payload["raster_shadow_topology_receipts"] = list(
+        shadow.get("raster_shadow_topology_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -9303,6 +9394,7 @@ def cursor_section_not_room_bind_gate(
     raster_ai_output_receipts: Sequence[Any] | None = None,
     raster_abstain_receipts: Sequence[Any] | None = None,
     raster_room_face_receipts: Sequence[Any] | None = None,
+    raster_shadow_topology_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -9371,6 +9463,7 @@ def cursor_section_not_room_bind_gate(
     AI output is not FIRM.
     Unknown, conflicting, stale, or ambiguous evidence must abstain.
     Room-face candidates are not wall authority.
+    New topology work stays in shadow.
     """
     page_marks = tuple(
         row
@@ -9625,6 +9718,7 @@ def cursor_section_not_room_bind_gate(
     ai = cursor_ai_output_is_not_firm(raster_ai_output_receipts)
     abstain = cursor_unknown_or_ambiguous_must_abstain(raster_abstain_receipts)
     faces = cursor_room_face_candidates_are_not_walls(raster_room_face_receipts)
+    shadow = cursor_new_topology_stays_in_shadow(raster_shadow_topology_receipts)
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -9938,6 +10032,10 @@ def cursor_section_not_room_bind_gate(
             faces.get("raster_room_face_receipts") or ()
         ),
         "room_face_candidates_are_not_walls": True,
+        "raster_shadow_topology_receipts": list(
+            shadow.get("raster_shadow_topology_receipts") or ()
+        ),
+        "new_topology_stays_in_shadow": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -10176,6 +10274,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_room_face_receipts": list(
             payload.get("raster_room_face_receipts") or ()
+        ),
+        "raster_shadow_topology_receipts": list(
+            payload.get("raster_shadow_topology_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,

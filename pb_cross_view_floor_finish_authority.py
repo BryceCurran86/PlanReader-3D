@@ -2001,6 +2001,10 @@ class CrossViewFloorFinishProducer:
                         "raster_room_face_receipts"
                     )
                     or (),
+                    raster_shadow_topology_receipts=pkt.get(
+                        "raster_shadow_topology_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
