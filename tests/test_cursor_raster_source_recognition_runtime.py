@@ -14,6 +14,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     authenticate_raster_vector_registration,
     compile_cursor_raster_recognition,
     corroborate_max_inside_face_on_receipt,
+    cursor_raster_handoff_live_status,
     native_vector_segments_from_page_drawings,
     registration_scale_from_authenticated_matrix,
     run_cursor_raster_recognition_stage,
@@ -884,3 +885,63 @@ def test_cu08_unordered_opening_box_and_native_quad_polygon_overlay():
         "thickness_step_spacings_pt"
     ]
     assert spacings == [] or min(spacings) >= 2.0
+
+
+def test_cu10_anisotropic_survives_attach_and_unique_room_bind():
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 40.0, 28.0))
+    skipped = run_cursor_raster_recognition_stage(
+        png_bytes=b"not-a-png",
+        dpi=144,
+        source_sha256="c" * 64,
+        page_index=0,
+        source_image_sha256="c" * 64,
+        matrix_abcd=(2.0, 0.0, 0.0, 3.0),
+        primitives=(left, right, partner),
+    )
+    assert skipped["tasks"]["CU10"]["status"] == "ABSTAINED"
+    assert "anisotropic" in skipped["tasks"]["CU10"]["reason"]
+    sidecar = attach_cursor_raster_evidence_to_canonical_trace(
+        type("T", (), {
+            "model": {
+                "source_sha256": "c" * 64,
+                "page_index": 0,
+                "walls": [],
+                "openings": [],
+                "rooms": [{
+                    "trace_room_id": "r-unique",
+                    "bounds_pdf_pts": (36.0, 12.0, 60.0, 28.0),
+                }],
+            },
+            "trace_model_id": "tm-r",
+            "source_sha256": "c" * 64,
+            "page_index": 0,
+            "summary": {},
+        })(),
+        skipped,
+    )
+    assert skipped["tasks"]["CU10"]["status"] == "ABSTAINED"
+    assert "anisotropic" in skipped["tasks"]["CU10"]["reason"]
+    assert sidecar["mutates_canonical_walls_openings_rooms"] is False
+    assert sidecar["handoff"]["bound_room_count"] == 1
+    assert sidecar["handoff"]["room_binds"][0]["trace_room_id"] == "r-unique"
+    assert cursor_raster_handoff_live_status([sidecar]) == "candidate"
+    assert cursor_raster_handoff_live_status([]) == "abstained"
+    assert cursor_raster_handoff_live_status([{
+        "handoff": {"status": "ABSTAINED"},
+        "mutates_canonical_walls_openings_rooms": False,
+    }]) == "abstained"
+    words = compile_cursor_raster_recognition(
+        (
+            left, right, partner,
+            _prim(RASTER_THIN_INK_RUN, (40.0, 20.0, 48.0, 28.0)),
+        ),
+        source_sha256="c" * 64,
+        page_index=0,
+        source_words=({
+            "bbox": (50.0, 30.0, 38.0, 18.0),
+        },),
+    )
+    assert "annotation_not_walls" in words["tasks"]["CU06"]["reason"]
+

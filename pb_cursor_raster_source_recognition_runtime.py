@@ -244,6 +244,27 @@ def _unique_or_abstain_bind(
     return None
 
 
+def _aabb_overlap_count(
+    geom: tuple[float, float, float, float],
+    candidates: Sequence[Any],
+    *,
+    bounds_key: str = "bounds_pdf_pts",
+) -> int:
+    mx = (geom[0] + geom[2]) / 2.0
+    my = (geom[1] + geom[3]) / 2.0
+    n = 0
+    for row in candidates:
+        if not isinstance(row, Mapping):
+            continue
+        box = _row_aabb(row, bounds_key)
+        if box is None:
+            continue
+        x0, y0, x1, y1 = box
+        if x0 <= mx <= x1 and y0 <= my <= y1:
+            n += 1
+    return n
+
+
 def authenticate_raster_vector_registration(
     *,
     dpi: int | None,
@@ -901,22 +922,24 @@ def _word_bboxes(rows: Sequence[Any] | None) -> tuple[tuple[float, float, float,
     """Recover existing page-word boxes. Geometry only; text is not a quantity."""
     out: list[tuple[float, float, float, float]] = []
     for row in rows or ():
+        box = None
         if isinstance(row, Mapping):
-            geom = row.get("bbox") or row.get("bounds_pdf_pts") or ()
+            box = _row_aabb(row, "bbox") or _row_aabb(row, "bounds_pdf_pts")
         elif isinstance(row, Sequence) and not isinstance(row, (str, bytes)):
-            geom = row[:4]
-        else:
+            try:
+                x0, y0, x1, y1 = (float(v) for v in row[:4])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+                continue
+            if x1 < x0:
+                x0, x1 = x1, x0
+            if y1 < y0:
+                y0, y1 = y1, y0
+            box = (x0, y0, x1, y1)
+        if box is None:
             continue
-        try:
-            x0, y0, x1, y1 = (float(v) for v in geom[:4])
-        except (TypeError, ValueError, IndexError):
-            continue
-        if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
-            continue
-        if x1 < x0:
-            x0, x1 = x1, x0
-        if y1 < y0:
-            y0, y1 = y1, y0
+        x0, y0, x1, y1 = box
         if x1 - x0 <= 1e-9 and y1 - y0 <= 1e-9:
             continue
         out.append((x0, y0, x1, y1))
@@ -1125,10 +1148,10 @@ def _bounding_ring_candidates(
     box = (min(xs), min(ys), max(xs), max(ys))
     outer = tuple(
         f for f in faces
-        if abs(f[0] - box[0]) <= 4.0
-        or abs(f[2] - box[2]) <= 4.0
-        or abs(f[1] - box[1]) <= 4.0
-        or abs(f[3] - box[3]) <= 4.0
+        if abs(f[0] - box[0]) <= BAND_MIN_RUN_PT
+        or abs(f[2] - box[2]) <= BAND_MIN_RUN_PT
+        or abs(f[1] - box[1]) <= BAND_MIN_RUN_PT
+        or abs(f[3] - box[3]) <= BAND_MIN_RUN_PT
     )
     if len(outer) < 4:
         return ()
@@ -1365,10 +1388,13 @@ def _max_canonical_handoff(
         "mutates_canonical_walls_openings_rooms": False,
         "bound_wall_count": 0,
         "bound_opening_count": 0,
+        "bound_room_count": 0,
         "ambiguous_wall_binds": 0,
         "ambiguous_opening_binds": 0,
+        "ambiguous_room_binds": 0,
         "wall_binds": [],
         "opening_binds": [],
+        "room_binds": [],
         "opening_kind_evidence": opening_kind_evidence,
         "structural_evidence": structural_evidence,
         "thickness_evidence": thickness_evidence,
@@ -1398,19 +1424,7 @@ def _max_canonical_handoff(
                 "trace_wall_id": ident,
             })
         else:
-            # Count only when two-or-more walls actually overlap the face.
-            mx, my = (face[0] + face[2]) / 2.0, (face[1] + face[3]) / 2.0
-            n = 0
-            for row in walls:
-                if not isinstance(row, Mapping):
-                    continue
-                box = _row_aabb(row, "bounds_pdf_pts")
-                if box is None:
-                    continue
-                x0, y0, x1, y1 = box
-                if x0 <= mx <= x1 and y0 <= my <= y1:
-                    n += 1
-            if n >= 2:
+            if _aabb_overlap_count(face, walls) >= 2:
                 amb_w += 1
     opening_binds: list[dict[str, Any]] = []
     amb_o = 0
@@ -1422,22 +1436,27 @@ def _max_canonical_handoff(
                 "trace_opening_id": ident,
             })
         else:
-            mx, my = (gap[0] + gap[2]) / 2.0, (gap[1] + gap[3]) / 2.0
-            n = 0
-            for row in openings:
-                if not isinstance(row, Mapping):
-                    continue
-                box = _row_aabb(row, "bounds_pdf_pts")
-                if box is None:
-                    continue
-                x0, y0, x1, y1 = box
-                if x0 <= mx <= x1 and y0 <= my <= y1:
-                    n += 1
-            if n >= 2:
+            if _aabb_overlap_count(gap, openings) >= 2:
                 amb_o += 1
+    rooms = canonical_model.get("rooms") or []
+    if not isinstance(rooms, (list, tuple)):
+        rooms = []
+    room_binds: list[dict[str, Any]] = []
+    amb_r = 0
+    for gap in gaps:
+        ident = _unique_or_abstain_bind(gap, rooms, id_key="trace_room_id")
+        if ident:
+            room_binds.append({
+                "raster_gap_pdf_pts": list(gap),
+                "trace_room_id": ident,
+            })
+        else:
+            if _aabb_overlap_count(gap, rooms) >= 2:
+                amb_r += 1
     wall_binds.sort(key=lambda row: (str(row.get("trace_wall_id") or ""), list(row.get("raster_face_pdf_pts") or [])))
     opening_binds.sort(key=lambda row: (str(row.get("trace_opening_id") or ""), list(row.get("raster_gap_pdf_pts") or [])))
-    status = "CANDIDATE" if wall_binds or opening_binds or faces or gaps else "ABSTAINED"
+    room_binds.sort(key=lambda row: (str(row.get("trace_room_id") or ""), list(row.get("raster_gap_pdf_pts") or [])))
+    status = "CANDIDATE" if wall_binds or opening_binds or room_binds or faces or gaps else "ABSTAINED"
     return {
         **base,
         "status": status,
@@ -1448,10 +1467,13 @@ def _max_canonical_handoff(
         ),
         "bound_wall_count": len(wall_binds),
         "bound_opening_count": len(opening_binds),
+        "bound_room_count": len(room_binds),
         "ambiguous_wall_binds": amb_w,
         "ambiguous_opening_binds": amb_o,
+        "ambiguous_room_binds": amb_r,
         "wall_binds": wall_binds,
         "opening_binds": opening_binds,
+        "room_binds": room_binds,
         "unresolved_task_ids": [
             tid for tid, rec in tasks.items() if rec.status == "ABSTAINED"
         ],
@@ -1568,13 +1590,11 @@ def _registration_from_receipt(
         return None
     cu10 = tasks.get("CU10") if isinstance(tasks.get("CU10"), Mapping) else {}
     cu10_reason = str(cu10.get("reason") or "")
-    if str(cu10.get("status") or "") == "ABSTAINED" and (
-        "skew" in cu10_reason or "rotated" in cu10_reason
-    ):
+    if str(cu10.get("status") or "") == "ABSTAINED" and cu10_reason:
         return RasterTaskReceipt(
             task_id="CU10",
             status="ABSTAINED",
-            reason=cu10_reason or "rotated_or_skewed_raster_registration_not_axis_aligned",
+            reason=cu10_reason,
         )
     cu09 = tasks.get("CU09") if isinstance(tasks.get("CU09"), Mapping) else {}
     if not cu09:
@@ -1655,6 +1675,21 @@ def corroborate_max_inside_face_on_receipt(
     updated["measurement_authorized"] = False
     updated["commercial_publishable"] = False
     return updated
+
+
+def cursor_raster_handoff_live_status(sidecars: Sequence[Any]) -> str:
+    """Extractor live flag. Sidecar presence is not CANDIDATE authority."""
+    for row in sidecars or ():
+        if not isinstance(row, Mapping):
+            continue
+        if row.get("mutates_canonical_walls_openings_rooms"):
+            continue
+        if row.get("measurement_authorized") or row.get("commercial_publishable"):
+            continue
+        handoff = row.get("handoff") if isinstance(row.get("handoff"), Mapping) else {}
+        if str(handoff.get("status") or "") == "CANDIDATE":
+            return "candidate"
+    return "abstained"
 
 
 def attach_cursor_raster_evidence_to_canonical_trace(

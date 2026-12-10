@@ -4360,6 +4360,7 @@ class GenericPlanReaderExtractor:
                         try:
                             from pb_cursor_raster_source_recognition_runtime import (
                                 attach_cursor_raster_evidence_to_canonical_trace,
+                                cursor_raster_handoff_live_status,
                             )
 
                             raster_pages = list(
@@ -4384,10 +4385,7 @@ class GenericPlanReaderExtractor:
                                     )
                                 )
                             self.cursor_raster_canonical_handoff_live = {
-                                "status": (
-                                    "candidate"
-                                    if sidecars else "abstained"
-                                ),
+                                "status": cursor_raster_handoff_live_status(sidecars),
                                 "sidecars": sidecars,
                                 "mutates_canonical_walls_openings_rooms": False,
                                 "measurement_authorized": False,
