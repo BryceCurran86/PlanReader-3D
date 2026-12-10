@@ -563,6 +563,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                     "raster_genuine_wall_gaps_pdf_pts"
                 ),
                 raster_budget_receipts=row.get("raster_budget_receipts"),
+                protected_quantity_retention_receipts=row.get(
+                    "protected_quantity_retention_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")

@@ -54,6 +54,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_interrupted_faces_are_not_connectors,
     cursor_genuine_wall_gaps_are_not_bind_or_openings,
     cursor_raster_budget_is_not_unique_bind,
+    cursor_protected_quantities_are_retained,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -5820,6 +5821,66 @@ def test_raster_budget_is_not_unique_bind():
     assert copied["skip_unique_bind"] is True
     assert copied["wall_authority"] is False
     assert copied["raster_budget_exceeded"] is True
+    assert copied["measurement_authorized"] is False
+
+
+def test_protected_quantities_are_retained_not_unique_bind():
+    receipts = (
+        {"kind": "protected_quantity_retention"},
+    )
+    sanitised = cursor_protected_quantities_are_retained(receipts)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["mutates_signed_customer"] is False
+    assert sanitised["mutates_protected_quantities"] is False
+    assert sanitised["measurement_authorized"] is False
+    assert len(sanitised["protected_quantity_retention_receipts"]) == 1
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "protected_quantity_retention_receipts": list(receipts),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["protected_quantity_retention_receipts"]) == 1
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        protected_quantity_retention_receipts=pkt.get(
+            "protected_quantity_retention_receipts"
+        ),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["protected_quantities_are_retained"] is True
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    assert exclusive["cu30_sidecar_is_not_unique_bind"] is True
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        protected_quantity_retention_receipts=pkt.get(
+            "protected_quantity_retention_receipts"
+        ),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        protected_quantity_retention_receipts=pkt.get(
+            "protected_quantity_retention_receipts"
+        ),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["mutates_signed_customer"] is False
+    assert copied["mutates_protected_quantities"] is False
     assert copied["measurement_authorized"] is False
 
 

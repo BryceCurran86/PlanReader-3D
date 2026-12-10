@@ -1294,6 +1294,20 @@ def compile_cursor_raster_recognition(
             "commercial_publishable": False,
         }
     ]
+    section["protected_quantity_retention_receipts"] = [
+        {
+            "kind": "protected_quantity_retention",
+            "mutates_signed_customer": False,
+            "mutates_protected_quantities": False,
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2207,6 +2221,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_interrupted_faces_pdf_pts", [])
         live.setdefault("raster_genuine_wall_gaps_pdf_pts", [])
         live.setdefault("raster_budget_receipts", [])
+        live.setdefault("protected_quantity_retention_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2848,6 +2863,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(budget_rows) >= 8:
             break
     budget_packet = cursor_raster_budget_is_not_unique_bind(budget_rows)
+    retention_rows: list[Any] = list(
+        live.get("protected_quantity_retention_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("protected_quantity_retention_receipts") or ():
+            retention_rows.append(row)
+            if len(retention_rows) >= 8:
+                break
+        if len(retention_rows) >= 8:
+            break
+    retention_packet = cursor_protected_quantities_are_retained(retention_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -2991,6 +3022,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:256],
         "raster_budget_receipts": list(
             budget_packet.get("raster_budget_receipts") or ()
+        )[:8],
+        "protected_quantity_retention_receipts": list(
+            retention_packet.get("protected_quantity_retention_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -4773,6 +4807,45 @@ def cursor_raster_budget_is_not_unique_bind(
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": "raster_budget_is_not_unique_bind",
+    }
+
+
+def cursor_protected_quantities_are_retained(
+    receipts: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU-R09: raster recognition does not mutate protected quantities.
+
+    Signed/customer rows and benchmark-defining files stay untouched. Does not
+    skip exclusive-room unique-bind. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for raw in receipts or ():
+        rec = dict(raw) if isinstance(raw, Mapping) else {}
+        rec["kind"] = str(rec.get("kind") or "protected_quantity_retention")
+        rec["mutates_signed_customer"] = False
+        rec["mutates_protected_quantities"] = False
+        rec["wall_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["commercial_publishable"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "protected_quantity_retention_receipts": rows,
+        "mutates_signed_customer": False,
+        "mutates_protected_quantities": False,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "protected_quantities_are_retained",
     }
 
 
@@ -7035,6 +7108,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_interrupted_faces_pdf_pts: Sequence[Any] | None = None,
     raster_genuine_wall_gaps_pdf_pts: Sequence[Any] | None = None,
     raster_budget_receipts: Sequence[Any] | None = None,
+    protected_quantity_retention_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -7229,6 +7303,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_budget_receipts is not None
         else payload.get("raster_budget_receipts")
     )
+    retention_src = (
+        protected_quantity_retention_receipts
+        if protected_quantity_retention_receipts is not None
+        else payload.get("protected_quantity_retention_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -7294,6 +7373,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         genuine_gap_src,
     )
     raster_budget = cursor_raster_budget_is_not_unique_bind(budget_src)
+    protected_retention = cursor_protected_quantities_are_retained(retention_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -7406,6 +7486,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_budget_receipts"] = list(
         raster_budget.get("raster_budget_receipts") or ()
     )
+    payload["protected_quantity_retention_receipts"] = list(
+        protected_retention.get("protected_quantity_retention_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -7431,6 +7514,8 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_budget_exceeded"] = bool(
         raster_budget.get("raster_budget_exceeded")
     )
+    payload["mutates_signed_customer"] = False
+    payload["mutates_protected_quantities"] = False
     payload["filled"] = False
     payload["opening_authorized"] = False
     payload["thickness_authority"] = False
@@ -7498,6 +7583,7 @@ def cursor_section_not_room_bind_gate(
     raster_interrupted_faces_pdf_pts: Sequence[Any] | None = None,
     raster_genuine_wall_gaps_pdf_pts: Sequence[Any] | None = None,
     raster_budget_receipts: Sequence[Any] | None = None,
+    protected_quantity_retention_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -7545,6 +7631,7 @@ def cursor_section_not_room_bind_gate(
     CU-R05 interrupted raster faces stay open; invent no connectors.
     CU-R06 genuine wall gaps stay evidence; not unique-bind, not door-kind.
     CU-R08 raster primitive/memory budget is fail-closed, not unique-bind.
+    CU-R09 raster recognition retains protected quantities; not unique-bind.
     """
     page_marks = tuple(
         row
@@ -7747,6 +7834,9 @@ def cursor_section_not_room_bind_gate(
     )
     raster_budget = cursor_raster_budget_is_not_unique_bind(
         raster_budget_receipts,
+    )
+    protected_retention = cursor_protected_quantities_are_retained(
+        protected_quantity_retention_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -7970,6 +8060,10 @@ def cursor_section_not_room_bind_gate(
             raster_budget.get("raster_budget_receipts") or ()
         ),
         "raster_budget_is_not_unique_bind": True,
+        "protected_quantity_retention_receipts": list(
+            protected_retention.get("protected_quantity_retention_receipts") or ()
+        ),
+        "protected_quantities_are_retained": True,
         "cu30_sidecar_is_not_unique_bind": True,
         "mutates_canonical_walls_openings_rooms": False,
         "height_authority": False,
@@ -8143,6 +8237,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_budget_receipts": list(
             payload.get("raster_budget_receipts") or ()
+        ),
+        "protected_quantity_retention_receipts": list(
+            payload.get("protected_quantity_retention_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
