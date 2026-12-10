@@ -1515,6 +1515,18 @@ def _apply_source_swing_and_document_joinery_door_heights(
     for opening in composition.canonical_openings:
         width_mm = opening.figured_single_axis_mm
         label_record_id = str(opening.figured_area_record_id or "").strip()
+        if (
+            width_mm is None
+            and not label_record_id
+            and type(opening.local_aperture_width_m) in (int, float)
+            and math.isfinite(float(opening.local_aperture_width_m))
+            and float(opening.local_aperture_width_m) > 0.0
+            and str(opening.local_aperture_width_record_id or "").strip().startswith(
+                "source_swing_width_text_"
+            )
+        ):
+            width_mm = round(float(opening.local_aperture_width_m) * 1000.0, 3)
+            label_record_id = str(opening.local_aperture_width_record_id).strip()
         has_swing_leaf = any(
             str(eid).startswith((
                 "source_drawn_door_leaf_",
