@@ -69,9 +69,12 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
     cursor_open_plan_section_quantity_from_floors,
+    cursor_open_plan_section_quantity_from_claim,
     cursor_open_plan_section_handoffs_from_carrier,
+    cursor_open_plan_section_recoveries_from_floors,
     cursor_attach_cu30_canonical_handoff,
     cursor_attach_open_plan_section_handoffs,
+    cursor_attach_open_plan_section_recoveries,
     cursor_cu30_canonical_handoff_from_carrier,
     cursor_cu30_mm_tokens_from_carrier,
     cursor_merge_open_plan_section_handoffs,
@@ -3361,6 +3364,78 @@ def test_floors_sidecar_survives_enrich_without_unique_bind_quantity():
         corroborated_figured_area_m2=12.5,
     )
     assert tied["reason"] == "competing_open_plan_section_handoffs"
+
+
+def test_quantity_from_floors_reads_recoveries_on_live_copied_floor_tuple():
+    recovery = {
+        "canonical_floor_id": "floor-parent",
+        "proposed_room_label": "WORK ZONE",
+        "issue_section_quantity_from_corroborated_figured_area": True,
+        "area_record_normalized_m2": 12.5,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "mint_unique_mark_correspondence": False,
+    }
+    parent = type("Floor", (), {})()
+    other = type("Floor", (), {})()
+    parent.canonical_floor_id = "floor-parent"
+    other.canonical_floor_id = "floor-other"
+    cursor_attach_open_plan_section_recoveries(parent, (recovery,))
+    claim_floors = (parent, other)
+    found = cursor_open_plan_section_recoveries_from_floors(claim_floors)
+    assert len(found) == 1
+    issued = cursor_open_plan_section_quantity_from_floors(
+        floors=claim_floors,
+        canonical_floor_id="floor-parent",
+        proposed_room_label="WORK ZONE",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert issued["issue_section_quantity_from_corroborated_figured_area"] is True
+    assert issued["mint_unique_mark_correspondence"] is False
+    assert issued["measurement_authorized"] is False
+    assert issued["commercial_publishable"] is False
+    reverse_alias = cursor_open_plan_section_quantity_from_floors(
+        floors=claim_floors,
+        canonical_floor_id="floor-parent",
+        proposed_room_label="ZONE WORK",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert reverse_alias["issue_section_quantity_from_corroborated_figured_area"] is True
+    exclusive = cursor_open_plan_section_quantity_from_floors(
+        floors=claim_floors,
+        canonical_floor_id="floor-parent",
+        proposed_room_label="EXCLUSIVE ROOM",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert exclusive["reason"] == "no_open_plan_section_handoff"
+    claim = type("Claim", (), {})()
+    claim.canonical_floors = claim_floors
+    from_claim = cursor_open_plan_section_quantity_from_claim(
+        claim,
+        canonical_floor_id="floor-parent",
+        proposed_room_label="WORK ZONE",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert from_claim["issue_section_quantity_from_corroborated_figured_area"] is True
+    assert from_claim["measurement_authorized"] is False
+    sibling = dict(recovery)
+    sibling["proposed_room_label"] = "WASH ZONE"
+    sibling["area_record_normalized_m2"] = 8.0
+    cursor_attach_open_plan_section_recoveries(parent, (recovery, sibling))
+    tied = cursor_open_plan_section_quantity_from_claim(
+        claim,
+        canonical_floor_id="floor-parent",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert tied["reason"] == "competing_open_plan_section_handoffs"
+    unlabeled = cursor_open_plan_section_quantity_from_claim(
+        object(),
+        canonical_floor_id="floor-parent",
+        proposed_room_label="WORK ZONE",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert unlabeled["reason"] == "no_open_plan_section_handoff"
+    assert unlabeled["measurement_authorized"] is False
 
 
 def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():

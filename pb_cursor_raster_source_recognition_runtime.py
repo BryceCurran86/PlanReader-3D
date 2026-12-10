@@ -4265,6 +4265,43 @@ def cursor_corroborated_figured_area_section_handoff(
     }
 
 
+def _cursor_section_area_key(payload: Mapping[str, Any]) -> Any:
+    area = payload.get("area_record_normalized_m2")
+    try:
+        area_key: Any = float(area) if area is not None else None
+        if area_key is not None and not math.isfinite(area_key):
+            area_key = None
+    except (TypeError, ValueError, OverflowError):
+        area_key = None
+    return area_key
+
+
+def _cursor_section_row_key(payload: Mapping[str, Any]) -> tuple[Any, ...]:
+    return (
+        str(payload.get("canonical_floor_id") or "").strip(),
+        frozenset(_cursor_room_name_identity(payload.get("proposed_room_label"))),
+        _cursor_section_area_key(payload),
+    )
+
+
+def _cursor_collapse_section_rows(
+    rows: Sequence[Any] | None,
+) -> tuple[dict[str, Any], ...]:
+    """One receipt per floor+identity+area. Reverse aliases are not two sections."""
+    merged: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for row in rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        payload = dict(row)
+        key = _cursor_section_row_key(payload)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(payload)
+    return tuple(merged)
+
+
 def cursor_open_plan_section_quantity_from_finish_result(
     *,
     finish_result: Any = None,
@@ -4277,7 +4314,8 @@ def cursor_open_plan_section_quantity_from_finish_result(
     Does not pick first/nearest among several floors. Does not mint unique-mark
     correspondence, treat the figured box as a room, or authorize FIRM. A
     caller-supplied corroborated figured area that disagrees with the CrossView
-    area-record pass-through is CONFLICT, not a winner.
+    area-record pass-through is CONFLICT, not a winner. Reverse-token aliases
+    of one name are one identity.
     """
     blocked = {
         "issue_section_quantity_from_corroborated_figured_area": False,
@@ -4289,11 +4327,11 @@ def cursor_open_plan_section_quantity_from_finish_result(
         "measurement_authorized": False,
         "commercial_publishable": False,
     }
-    rows = [
-        dict(row)
-        for row in (getattr(finish_result, "open_plan_section_handoffs", None) or ())
-        if isinstance(row, Mapping)
-    ]
+    rows = list(
+        _cursor_collapse_section_rows(
+            getattr(finish_result, "open_plan_section_handoffs", None)
+        )
+    )
     floor_id = str(canonical_floor_id or "").strip()
     if floor_id:
         matched = [row for row in rows if str(row.get("canonical_floor_id") or "") == floor_id]
@@ -4301,11 +4339,13 @@ def cursor_open_plan_section_quantity_from_finish_result(
         matched = list(rows)
     proposed = str(proposed_room_label or "").strip()
     if proposed:
+        proposed_id = _cursor_room_name_identity(proposed)
         matched = [
             row
             for row in matched
-            if str(row.get("proposed_room_label") or "").strip() == proposed
+            if _cursor_room_name_identity(row.get("proposed_room_label")) == proposed_id
         ]
+    matched = list(_cursor_collapse_section_rows(matched))
     if len(matched) != 1:
         return {
             **blocked,
@@ -4388,11 +4428,46 @@ def cursor_open_plan_section_handoffs_from_carrier(
 ) -> tuple[dict[str, Any], ...]:
     """Read skipped section handoffs from registrar records or enriched floors.
 
-    Empty when the carrier has no sidecar. Never elects first/nearest and never
-    authorizes FIRM or unique-mark correspondence.
+    Walks a composition, live's floor tuple, floor objects, and
+    ``claim.canonical_floors``. Empty when the carrier has no sidecar. Never
+    elects first/nearest and never authorizes FIRM or unique-mark correspondence.
     """
-    rows = getattr(carrier, "open_plan_section_handoffs", None) or ()
-    return tuple(dict(row) for row in rows if isinstance(row, Mapping))
+    collected: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    walked: set[int] = set()
+
+    def _add(rows: Sequence[Any] | None) -> None:
+        for row in rows or ():
+            if not isinstance(row, Mapping):
+                continue
+            payload = dict(row)
+            key = _cursor_section_row_key(payload)
+            if key in seen:
+                continue
+            seen.add(key)
+            collected.append(payload)
+
+    def _walk(obj: Any, depth: int) -> None:
+        if obj is None or depth > 4:
+            return
+        marker = id(obj)
+        if marker in walked:
+            return
+        walked.add(marker)
+        _add(getattr(obj, "open_plan_section_handoffs", None))
+        nested = getattr(obj, "canonical_floors", None)
+        if nested is not None and nested is not obj:
+            _walk(nested, depth + 1)
+        members = getattr(obj, "floors", None)
+        if members is None and isinstance(obj, Sequence) and not isinstance(
+            obj, (str, bytes, bytearray, Mapping)
+        ):
+            members = obj
+        for floor in members or ():
+            _walk(floor, depth + 1)
+
+    _walk(carrier, 0)
+    return tuple(collected)
 
 
 def cursor_attach_open_plan_section_handoffs(
@@ -4441,34 +4516,42 @@ def cursor_attach_open_plan_section_recoveries(
 def cursor_open_plan_section_recoveries_from_floors(
     floors: Any = None,
 ) -> tuple[dict[str, Any], ...]:
-    """Read recoveries from a composition, a floor object, or live's floor tuple."""
-    direct = getattr(floors, "open_plan_section_recoveries", None)
-    if direct:
-        return tuple(dict(row) for row in direct if isinstance(row, Mapping))
-    members = getattr(floors, "floors", None)
-    if members is None:
-        if isinstance(floors, Sequence) and not isinstance(
-            floors, (str, bytes, bytearray, Mapping)
-        ):
-            members = floors
-        else:
-            members = ()
+    """Read recoveries from a composition, floor object, live tuple, or claim."""
     collected: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
-    for floor in members:
-        for row in getattr(floor, "open_plan_section_recoveries", None) or ():
+    walked: set[int] = set()
+
+    def _add(rows: Sequence[Any] | None) -> None:
+        for row in rows or ():
             if not isinstance(row, Mapping):
                 continue
             payload = dict(row)
-            key = (
-                str(payload.get("canonical_floor_id") or ""),
-                str(payload.get("proposed_room_label") or ""),
-                payload.get("area_record_normalized_m2"),
-            )
+            key = _cursor_section_row_key(payload)
             if key in seen:
                 continue
             seen.add(key)
             collected.append(payload)
+
+    def _walk(obj: Any, depth: int) -> None:
+        if obj is None or depth > 4:
+            return
+        marker = id(obj)
+        if marker in walked:
+            return
+        walked.add(marker)
+        _add(getattr(obj, "open_plan_section_recoveries", None))
+        nested = getattr(obj, "canonical_floors", None)
+        if nested is not None and nested is not obj:
+            _walk(nested, depth + 1)
+        members = getattr(obj, "floors", None)
+        if members is None and isinstance(obj, Sequence) and not isinstance(
+            obj, (str, bytes, bytearray, Mapping)
+        ):
+            members = obj
+        for floor in members or ():
+            _walk(floor, depth + 1)
+
+    _walk(floors, 0)
     return tuple(collected)
 
 
@@ -4596,6 +4679,33 @@ def cursor_cu30_mm_tokens_from_carrier(
     return tuple(tokens)
 
 
+def _cursor_open_plan_section_rows_from_carrier(
+    carrier: Any = None,
+) -> tuple[dict[str, Any], ...]:
+    """Handoffs plus recoveries, including live's floor tuple and claim.
+
+    A sequence of mapping rows is still a handoff list. Floor objects are not
+    treated as rows. Never first/nearest, never FIRM.
+    """
+    if carrier is None:
+        return ()
+    if isinstance(carrier, Mapping):
+        return _cursor_collapse_section_rows((carrier,))
+    rows = _cursor_collapse_section_rows(
+        (
+            *cursor_open_plan_section_handoffs_from_carrier(carrier),
+            *cursor_open_plan_section_recoveries_from_floors(carrier),
+        )
+    )
+    if rows:
+        return rows
+    if isinstance(carrier, Sequence) and not isinstance(
+        carrier, (str, bytes, bytearray)
+    ):
+        return _cursor_collapse_section_rows(carrier)
+    return ()
+
+
 def cursor_open_plan_section_quantity_from_floors(
     *,
     floors: Any = None,
@@ -4603,14 +4713,35 @@ def cursor_open_plan_section_quantity_from_floors(
     proposed_room_label: str | None = None,
     corroborated_figured_area_m2: Any = None,
 ) -> dict[str, Any]:
-    """GPT recover after live enrich: one matching floors sidecar handoff.
+    """GPT recover after live enrich: one matching floors sidecar or recovery.
 
     Live copies CrossView ``.quantities`` and discards result-level handoffs,
-    but still forwards the enriched floors composition. Read the sidecar; do
-    not unique-bind FT codes or treat the figured box as a room. Never FIRM.
+    then copies ``canonical_floors.floors`` (the object tuple) into the claim.
+    Recoveries survive on those floor objects. Read them; do not unique-bind
+    FT codes or treat the figured box as a room. Never FIRM.
     """
     return cursor_open_plan_section_quantity_from_handoffs(
-        handoffs=cursor_open_plan_section_handoffs_from_carrier(floors),
+        handoffs=_cursor_open_plan_section_rows_from_carrier(floors),
+        canonical_floor_id=canonical_floor_id,
+        proposed_room_label=proposed_room_label,
+        corroborated_figured_area_m2=corroborated_figured_area_m2,
+    )
+
+
+def cursor_open_plan_section_quantity_from_claim(
+    claim: Any = None,
+    *,
+    canonical_floor_id: str | None = None,
+    proposed_room_label: str | None = None,
+    corroborated_figured_area_m2: Any = None,
+) -> dict[str, Any]:
+    """GPT consume: ``claim.canonical_floors`` after live copies the floor tuple.
+
+    Same fail-closed rules as ``cursor_open_plan_section_quantity_from_floors``.
+    Never FIRM.
+    """
+    return cursor_open_plan_section_quantity_from_floors(
+        floors=claim,
         canonical_floor_id=canonical_floor_id,
         proposed_room_label=proposed_room_label,
         corroborated_figured_area_m2=corroborated_figured_area_m2,
@@ -4620,42 +4751,17 @@ def cursor_open_plan_section_quantity_from_floors(
 def cursor_merge_open_plan_section_handoffs(
     *carriers: Any,
 ) -> tuple[dict[str, Any], ...]:
-    """Union handoffs from floors sidecar and registrar records.
+    """Union handoffs and recoveries from floors sidecar and registrar records.
 
-    Duplicate floor+label+area rows (including reverse-alias labels) collapse
+    Duplicate floor+identity+area rows (including reverse-alias labels) collapse
     to one receipt so GPT recover does not see a false competing pair. Distinct
     sibling sections stay distinct. Never first/nearest, never FIRM.
     """
     merged: list[dict[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
     for carrier in carriers:
-        rows: Sequence[Any]
-        if hasattr(carrier, "open_plan_section_handoffs"):
-            rows = cursor_open_plan_section_handoffs_from_carrier(carrier)
-        elif isinstance(carrier, Mapping):
-            rows = (carrier,)
-        elif isinstance(carrier, Sequence) and not isinstance(
-            carrier, (str, bytes, bytearray)
-        ):
-            rows = carrier
-        else:
-            rows = cursor_open_plan_section_handoffs_from_carrier(carrier)
-        for row in rows:
-            if not isinstance(row, Mapping):
-                continue
-            payload = dict(row)
-            area = payload.get("area_record_normalized_m2")
-            try:
-                area_key: Any = float(area) if area is not None else None
-                if area_key is not None and not math.isfinite(area_key):
-                    area_key = None
-            except (TypeError, ValueError, OverflowError):
-                area_key = None
-            key = (
-                str(payload.get("canonical_floor_id") or "").strip(),
-                frozenset(_cursor_room_name_identity(payload.get("proposed_room_label"))),
-                area_key,
-            )
+        for payload in _cursor_open_plan_section_rows_from_carrier(carrier):
+            key = _cursor_section_row_key(payload)
             if key in seen:
                 continue
             seen.add(key)
