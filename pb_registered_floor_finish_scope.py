@@ -710,6 +710,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_length_discard_receipts=row.get(
                     "raster_length_discard_receipts"
                 ),
+                raster_owned_height_receipts=row.get(
+                    "raster_owned_height_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
