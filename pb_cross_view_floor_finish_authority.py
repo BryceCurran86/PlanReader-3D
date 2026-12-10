@@ -2137,6 +2137,10 @@ class CrossViewFloorFinishProducer:
                         "raster_benchmark_mapping_receipts"
                     )
                     or (),
+                    raster_shared_segment_receipts=pkt.get(
+                        "raster_shared_segment_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

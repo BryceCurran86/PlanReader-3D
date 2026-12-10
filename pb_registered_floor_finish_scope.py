@@ -704,6 +704,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_benchmark_mapping_receipts=row.get(
                     "raster_benchmark_mapping_receipts"
                 ),
+                raster_shared_segment_receipts=row.get(
+                    "raster_shared_segment_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
