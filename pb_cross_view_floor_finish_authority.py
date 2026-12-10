@@ -2101,6 +2101,10 @@ class CrossViewFloorFinishProducer:
                         "raster_hatch_tick_receipts"
                     )
                     or (),
+                    raster_count_area_default_receipts=pkt.get(
+                        "raster_count_area_default_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
