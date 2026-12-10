@@ -140,6 +140,7 @@ def test_thickness_vs_annotation_and_no_invented_connectors():
     assert section["unique_floor_mark_bind_allowed"] is False
     assert section["section_boundary_ambiguous"] is True
     assert section["independent_section_quantity_allowed"] is False
+    assert section["title_strip_room_names"] == []
     assert section["mutates_canonical_walls_openings_rooms"] is False
     assert section["registration_status"] == "CANDIDATE"
     tasks = receipt["tasks"]
@@ -1846,6 +1847,7 @@ def test_extractor_live_stamps_plan_sheet_marks_without_unique_winner():
     assert live.get("unique_floor_mark_bind_allowed") is False
     assert live.get("section_boundary_ambiguous") is True
     assert live.get("independent_section_quantity_allowed") is False
+    assert live.get("title_strip_room_names") == []
     assert live.get("measurement_authorized") is False
     doc.close()
 
@@ -2152,6 +2154,18 @@ def test_title_strip_room_names_cannot_unique_own_finish_marks():
     assert {"COLD ROOM", "DRY STORE"} <= set(names)
     assert "OFFICE" not in names
     assert all(row["unique_floor_mark_bind_allowed"] is False for row in strips)
+    receipt = compile_cursor_raster_recognition(
+        _box_faces(),
+        source_sha256="c" * 64,
+        page_index=2,
+        source_words=words,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="c" * 64,
+        ),
+    )
+    section = receipt["max_canonical_handoff"]["open_plan_section_evidence"]
+    assert {"COLD ROOM", "DRY STORE"} <= set(section["title_strip_room_names"])
+    assert "OFFICE" not in section["title_strip_room_names"]
     cold = cursor_skip_unique_floor_mark_registrar_for_support_box(
         proposed_room_label="COLD ROOM",
         title_strip_label_tokens=names,
@@ -2227,6 +2241,7 @@ def test_open_plan_section_finish_handoff_skips_wall_bounded_unique_mark():
     assert packet["same_block_dimension_tokens"] == []
     assert packet["section_polygon_invented"] is False
     assert packet["parent_box_is_wall"] is False
+    assert packet["title_strip_room_names"] == []
     by_label = {
         row["proposed_room_label"]: row for row in packet["room_label_decisions"]
     }

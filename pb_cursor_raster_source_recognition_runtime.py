@@ -1034,6 +1034,17 @@ def compile_cursor_raster_recognition(
         plan_sheet_finish_marks=plan_sheet_finish_marks,
         registration=registration,
     )
+    strips = cursor_title_strip_room_name_receipts(
+        source_words, negatives=finish_mark_typed_negatives,
+    )
+    section = dict(handoff.get("open_plan_section_evidence") or {})
+    section["title_strip_room_name_receipts"] = [dict(row) for row in strips]
+    section["title_strip_room_names"] = sorted({
+        str(row.get("text") or "")
+        for row in strips
+        if str(row.get("text") or "").strip()
+    })
+    handoff["open_plan_section_evidence"] = section
     tasks["CU30"] = _task(
         "CU30",
         "CANDIDATE" if handoff["status"] == "CANDIDATE" else "ABSTAINED",
@@ -1473,6 +1484,19 @@ def stamp_cursor_extractor_finish_scope_live(
         live["section_boundary_ambiguous"] = True
         live["exclusive_hatch_for_one_section"] = False
         live["independent_section_quantity_allowed"] = False
+        strip_rows = [
+            dict(row)
+            for _page_index, words in sorted(words_by_page.items())
+            for row in cursor_title_strip_room_name_receipts(
+                words, negatives=document_negatives,
+            )
+        ]
+        live["title_strip_room_name_receipts"] = strip_rows
+        live["title_strip_room_names"] = sorted({
+            str(row.get("text") or "")
+            for row in strip_rows
+            if str(row.get("text") or "").strip()
+        })
         live["page_roles"] = [dict(row) for row in roles]
         live["foreign_decoded_page_ids"] = list(cursor_foreign_decoded_page_ids(roles))
         live["measurement_authorized"] = False
@@ -1509,6 +1533,8 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("section_boundary_ambiguous", True)
         live.setdefault("exclusive_hatch_for_one_section", False)
         live.setdefault("independent_section_quantity_allowed", False)
+        live.setdefault("title_strip_room_name_receipts", [])
+        live.setdefault("title_strip_room_names", [])
         live.setdefault("page_roles", [])
         live.setdefault("foreign_decoded_page_ids", [])
         live["measurement_authorized"] = False
@@ -2860,6 +2886,9 @@ def cursor_open_plan_section_finish_handoff(
     dimensions = cursor_same_native_block_dimension_tokens(
         words, labels, negatives=finish_mark_typed_negatives,
     )
+    strips = cursor_title_strip_room_name_receipts(
+        words, negatives=finish_mark_typed_negatives,
+    )
     return {
         "section_labels": [dict(row) for row in labels],
         "label_parent_box": parent,
@@ -2887,6 +2916,12 @@ def cursor_open_plan_section_finish_handoff(
         "section_polygon_invented": False,
         "unique_section_finish": False,
         "unique_floor_mark_bind_allowed": False,
+        "title_strip_room_name_receipts": [dict(row) for row in strips],
+        "title_strip_room_names": sorted({
+            str(row.get("text") or "")
+            for row in strips
+            if str(row.get("text") or "").strip()
+        }),
         "measurement_authorized": False,
         "commercial_publishable": False,
     }
@@ -3858,6 +3893,8 @@ def _max_canonical_handoff(
             "section_boundary_ambiguous": True,
             "exclusive_hatch_for_one_section": False,
             "independent_section_quantity_allowed": False,
+            "title_strip_room_names": [],
+            "title_strip_room_name_receipts": [],
             "unique_section_finish": False,
             "registration_task_id": getattr(registration, "task_id", None),
             "registration_status": getattr(registration, "status", None),
@@ -4323,6 +4360,8 @@ def attach_cursor_raster_evidence_to_canonical_trace(
             "section_boundary_ambiguous": True,
             "exclusive_hatch_for_one_section": False,
             "independent_section_quantity_allowed": False,
+            "title_strip_room_names": [],
+            "title_strip_room_name_receipts": [],
             "unique_section_finish": False,
             "mutates_canonical_walls_openings_rooms": False,
             "wall_authority": False,
