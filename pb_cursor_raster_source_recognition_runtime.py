@@ -1278,6 +1278,22 @@ def compile_cursor_raster_recognition(
         }
         for geom in genuine[:256]
     ]
+    _primitive_count = len(faces) + len(ends) + len(thin) + len(lines)
+    _budget_exceeded = _primitive_count >= MAX_PRIMITIVES
+    section["raster_budget_receipts"] = [
+        {
+            "kind": "raster_primitive_budget",
+            "primitive_count": min(_primitive_count, MAX_PRIMITIVES),
+            "exceeded": _budget_exceeded,
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2190,6 +2206,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_short_returns_pdf_pts", [])
         live.setdefault("raster_interrupted_faces_pdf_pts", [])
         live.setdefault("raster_genuine_wall_gaps_pdf_pts", [])
+        live.setdefault("raster_budget_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2817,6 +2834,20 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
     genuine_gap_packet = cursor_genuine_wall_gaps_are_not_bind_or_openings(
         genuine_gap_rows,
     )
+    budget_rows: list[Any] = list(live.get("raster_budget_receipts") or ())
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_budget_receipts") or ():
+            budget_rows.append(row)
+            if len(budget_rows) >= 8:
+                break
+        if len(budget_rows) >= 8:
+            break
+    budget_packet = cursor_raster_budget_is_not_unique_bind(budget_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -2958,6 +2989,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "raster_genuine_wall_gaps_pdf_pts": list(
             genuine_gap_packet.get("raster_genuine_wall_gaps_pdf_pts") or ()
         )[:256],
+        "raster_budget_receipts": list(
+            budget_packet.get("raster_budget_receipts") or ()
+        )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -4699,6 +4733,46 @@ def cursor_genuine_wall_gaps_are_not_bind_or_openings(
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": "genuine_wall_gaps_are_not_bind_or_openings",
+    }
+
+
+def cursor_raster_budget_is_not_unique_bind(
+    receipts: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU-R08: raster primitive/memory budget is fail-closed, not unique-bind.
+
+    Hitting the existing primitive cap is ABSTAIN, not exclusive-room unique-bind
+    skip and not FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    exceeded = False
+    for raw in receipts or ():
+        rec = dict(raw) if isinstance(raw, Mapping) else {}
+        rec["kind"] = str(rec.get("kind") or "raster_primitive_budget")
+        rec["exceeded"] = bool(rec.get("exceeded"))
+        rec["wall_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["commercial_publishable"] = False
+        if rec["exceeded"]:
+            exceeded = True
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_budget_receipts": rows,
+        "raster_budget_exceeded": exceeded,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "raster_budget_is_not_unique_bind",
     }
 
 
@@ -6960,6 +7034,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_short_returns_pdf_pts: Sequence[Any] | None = None,
     raster_interrupted_faces_pdf_pts: Sequence[Any] | None = None,
     raster_genuine_wall_gaps_pdf_pts: Sequence[Any] | None = None,
+    raster_budget_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -7149,6 +7224,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_genuine_wall_gaps_pdf_pts is not None
         else payload.get("raster_genuine_wall_gaps_pdf_pts")
     )
+    budget_src = (
+        raster_budget_receipts
+        if raster_budget_receipts is not None
+        else payload.get("raster_budget_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -7213,6 +7293,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     genuine_gaps = cursor_genuine_wall_gaps_are_not_bind_or_openings(
         genuine_gap_src,
     )
+    raster_budget = cursor_raster_budget_is_not_unique_bind(budget_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -7322,6 +7403,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_genuine_wall_gaps_pdf_pts"] = list(
         genuine_gaps.get("raster_genuine_wall_gaps_pdf_pts") or ()
     )
+    payload["raster_budget_receipts"] = list(
+        raster_budget.get("raster_budget_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -7344,6 +7428,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["splits_parent_room"] = False
     payload["wall_authority"] = False
     payload["invented_connector"] = False
+    payload["raster_budget_exceeded"] = bool(
+        raster_budget.get("raster_budget_exceeded")
+    )
     payload["filled"] = False
     payload["opening_authorized"] = False
     payload["thickness_authority"] = False
@@ -7410,6 +7497,7 @@ def cursor_section_not_room_bind_gate(
     raster_short_returns_pdf_pts: Sequence[Any] | None = None,
     raster_interrupted_faces_pdf_pts: Sequence[Any] | None = None,
     raster_genuine_wall_gaps_pdf_pts: Sequence[Any] | None = None,
+    raster_budget_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -7456,6 +7544,7 @@ def cursor_section_not_room_bind_gate(
     CU-R04 short structural wall returns stay candidates; invent no connectors.
     CU-R05 interrupted raster faces stay open; invent no connectors.
     CU-R06 genuine wall gaps stay evidence; not unique-bind, not door-kind.
+    CU-R08 raster primitive/memory budget is fail-closed, not unique-bind.
     """
     page_marks = tuple(
         row
@@ -7655,6 +7744,9 @@ def cursor_section_not_room_bind_gate(
     )
     genuine_gaps = cursor_genuine_wall_gaps_are_not_bind_or_openings(
         raster_genuine_wall_gaps_pdf_pts,
+    )
+    raster_budget = cursor_raster_budget_is_not_unique_bind(
+        raster_budget_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -7874,6 +7966,10 @@ def cursor_section_not_room_bind_gate(
             genuine_gaps.get("raster_genuine_wall_gaps_pdf_pts") or ()
         ),
         "genuine_wall_gaps_are_not_bind_or_openings": True,
+        "raster_budget_receipts": list(
+            raster_budget.get("raster_budget_receipts") or ()
+        ),
+        "raster_budget_is_not_unique_bind": True,
         "cu30_sidecar_is_not_unique_bind": True,
         "mutates_canonical_walls_openings_rooms": False,
         "height_authority": False,
@@ -8044,6 +8140,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_genuine_wall_gaps_pdf_pts": list(
             payload.get("raster_genuine_wall_gaps_pdf_pts") or ()
+        ),
+        "raster_budget_receipts": list(
+            payload.get("raster_budget_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
