@@ -238,7 +238,7 @@ export function displayWallDraft(wall: WallVisual,textures?:WallTextureLibrary,j
   if(texture&&exteriorFaces.length){
     const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(exteriorFaces,3)).setAttribute("uv",new THREE.Float32BufferAttribute(exteriorUV,2));
     g.computeVertexNormals();
-    const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({map:texture.texture,color:profile.outerColor,roughness:.83,bumpMap:texture.texture,bumpScale:.0015,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}));
+    const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({map:texture.texture,color:profile.outerColor,roughness:1,normalMap:texture.normalMap,roughnessMap:texture.roughnessMap,normalScale:new THREE.Vector2(.65,.65),side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}));
     mesh.userData.exteriorTexture=true;group.add(mesh);
   }
   // Centre-plane witness retains the existing catalogue anchor convention.

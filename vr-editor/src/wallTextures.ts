@@ -36,8 +36,35 @@ export function patternPixels(pattern:Pattern,size=128){
  pixels[0]=pixels[1]=pixels[2]=255;
  return pixels;
 }
+export function substrateMaps(pattern:Pattern,size=256){
+ const relief=new Float32Array(size*size);
+ for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+  const u=(x+.5)/size,v=(y+.5)/size,n=((Math.imul(x+1,73856093)^Math.imul(y+1,19349663))>>>0)%101/100;
+  let h=.62+n*.12+.04*Math.cos(u*Math.PI*6)*Math.cos(v*Math.PI*6);
+  if(pattern==="brick"||pattern==="block"){
+   const a=((u+(Math.floor(v*2)%2)*.25)%1)%.5,b=v%.5;
+   h=.18+.52*Math.min(1,Math.min(a,.5-a,b,.5-b)/.035)+n*.035;
+  }else if(pattern==="cladding")h=.22+.6*Math.min(1,v/.045)-.16*v+n*.015;
+  relief[y*size+x]=h;
+ }
+ const normal=new Uint8Array(size*size*4),roughness=new Uint8Array(normal.length);
+ const at=(x:number,y:number)=>relief[((y+size)%size)*size+(x+size)%size];
+ for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+  const dx=(at(x-1,y)-at(x+1,y))*2,dy=(at(x,y-1)-at(x,y+1))*2,l=Math.hypot(dx,dy,1),i=(y*size+x)*4;
+  normal.set([Math.round(127.5*(1+dx/l)),Math.round(127.5*(1+dy/l)),Math.round(127.5*(1+1/l)),255],i);
+  const r=Math.round(255*(pattern==="cladding"?.65:at(x,y)<.4?.95:.82));
+  roughness.set([r,r,r,255],i);
+ }
+ return {normal,roughness};
+}
+function linearTexture(bytes:Uint8Array,size:number){
+ const t=new THREE.DataTexture(bytes,size,size);t.colorSpace=THREE.NoColorSpace;
+ t.wrapS=t.wrapT=THREE.RepeatWrapping;t.magFilter=THREE.LinearFilter;t.minFilter=THREE.LinearMipmapLinearFilter;
+ t.generateMipmaps=true;t.anisotropy=4;t.needsUpdate=true;return t;
+}
 export function createWallTextureLibrary(){
  const cache=new Map<Pattern,THREE.Texture>();
+ const reliefCache=new Map<Pattern,{normalMap:THREE.Texture;roughnessMap:THREE.Texture}>();
  return {
   get(profile:WallProfileId){
    const pattern=exteriorPattern(profile);if(!pattern)return null;
@@ -50,9 +77,11 @@ export function createWallTextureLibrary(){
     texture.minFilter=THREE.LinearMipmapLinearFilter;texture.anisotropy=4;
     texture.generateMipmaps=true;texture.needsUpdate=true;cache.set(pattern,texture);
    }
-   return {texture,repeat:patternRepeat(pattern)};
+   let maps=reliefCache.get(pattern);
+   if(!maps){const pixels=substrateMaps(pattern);maps={normalMap:linearTexture(pixels.normal,256),roughnessMap:linearTexture(pixels.roughness,256)};reliefCache.set(pattern,maps);}
+   return {texture,...maps,repeat:patternRepeat(pattern)};
   },
-  dispose(){for(const texture of cache.values())texture.dispose();cache.clear();}
+  dispose(){for(const texture of cache.values())texture.dispose();cache.clear();for(const maps of reliefCache.values()){maps.normalMap.dispose();maps.roughnessMap.dispose();}reliefCache.clear();}
  };
 }
 export type WallTextureLibrary=ReturnType<typeof createWallTextureLibrary>;

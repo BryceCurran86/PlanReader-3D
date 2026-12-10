@@ -15,19 +15,22 @@ export function detailPixels(pattern:DetailPattern,size=SIZE){
   let shade=245+n*5,height=126+fine*12;
   if(pattern==="plaster"){
    const cloud=Math.sin(u*Math.PI*8+Math.cos(v*Math.PI*6))*Math.cos(v*Math.PI*8);
-   shade=246+cloud*1.8+n*3;height=128+cloud*2+fine*18;
+   const roller=Math.sin(2*Math.PI*(u*37+.18*Math.sin(v*2*Math.PI)))*Math.sin(v*Math.PI*46);
+   shade=246+cloud*1.8+n*3+roller*.7;height=128+cloud*2+fine*12+roller*5;
   }else if(pattern==="plank"||pattern==="grain"){
-   const warp=.012*Math.sin(v*2*Math.PI)+.005*Math.sin(v*6*Math.PI);
+   const ku=Math.sin(Math.PI*(u-.62)),kv=Math.sin(Math.PI*(v-.38));
+   const knot=Math.exp(-85*ku*ku-17*kv*kv);
+   const warp=.012*Math.sin(v*2*Math.PI)+.005*Math.sin(v*6*Math.PI)+.075*knot*Math.sin(2*Math.PI*(u-.62));
    const ring=Math.sin((u+warp)*Math.PI*2*13+Math.sin(v*2*Math.PI)*.7);
    const grain=Math.sin((u+warp*.6)*Math.PI*2*49+Math.sin(v*4*Math.PI));
    const broad=Math.sin(u*Math.PI*2*3+Math.sin(v*Math.PI*2)*.7);
    const pore=Math.pow(Math.max(0,ring),12);
-   shade=226+broad*9+ring*7+grain*3-pore*13+n*5;height=143+ring*9+grain*4-pore*10;
+   shade=226+broad*9+ring*7+grain*3-pore*13+n*5-knot*28;height=143+ring*9+grain*4-pore*10-knot*8;
    if(pattern==="plank"&&(u<.008||v<.004)){shade=142;height=91;}
   }else if(pattern==="tile"){
    const edge=Math.min(u,v,1-u,1-v),grout=edge<.004;
    const cloud=Math.cos(u*Math.PI*4+Math.sin(v*Math.PI*2))*Math.cos(v*Math.PI*6);
-   shade=grout?185+n*6:239+cloud*5+n*4;height=grout?92:190+Math.min(1,edge/.012)*16;
+   shade=grout?185+n*6:239+cloud*5+n*4;height=grout?92:112+94*Math.min(1,(edge-.004)/.012);
   }else if(pattern==="woven"){
    const thread=(Math.sin(u*Math.PI*64)*Math.sin(v*Math.PI*64)+1)*.5;
    shade=224+thread*12+n*8;height=116+thread*42+fine*8;
@@ -75,7 +78,7 @@ function microSurfaceFromRelief(pattern:DetailPattern,size:number,relief:Uint8Ar
  for(let y=0;y<size;y++)for(let x=0;x<size;x++){
   const dx=(at(x-1,y)-at(x+1,y))*strength,dy=(at(x,y-1)-at(x,y+1))*strength,len=Math.hypot(dx,dy,1),i=(y*size+x)*4;
   normal[i]=clamp(127.5*(1+dx/len));normal[i+1]=clamp(127.5*(1+dy/len));normal[i+2]=clamp(127.5*(1+1/len));normal[i+3]=255;
-  const r=clamp(255*Math.max(.12,Math.min(.98,base[pattern]+(at(x,y)-.5)*.14+Math.hypot(dx,dy)*.10)));
+  const r=clamp(255*Math.max(.12,Math.min(.98,base[pattern]+(at(x,y)-.5)*.14+Math.hypot(dx,dy)*.10+(pattern==="tile"&&at(x,y)<.44?.48:0))));
   roughness[i]=roughness[i+1]=roughness[i+2]=r;roughness[i+3]=255;
  }
  return {normal,roughness};
