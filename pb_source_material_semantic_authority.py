@@ -2552,7 +2552,53 @@ class SourceMaterialSemanticProducer:
 
         pdf = fitz.open(stream=source_bytes, filetype="pdf")
         try:
-            for page_number in sorted(decoded_pages):
+            scoped_pages = tuple(sorted(decoded_pages))
+            self._cursor_foreign_page_ids = ()
+            self._cursor_schedule_or_legend_negatives = ()
+            if len(scoped_pages) > 1:
+                try:
+                    from pb_cursor_raster_source_recognition_runtime import (
+                        cursor_decoded_pages_for_plan_finish_scope,
+                        cursor_document_schedule_or_legend_code_typed_negatives,
+                        cursor_foreign_decoded_page_ids,
+                        cursor_native_words_from_fitz_page,
+                        cursor_page_roles_from_native_words,
+                    )
+                    native_words_by_page = {
+                        pno: cursor_native_words_from_fitz_page(
+                            pdf.load_page(pno - 1), page_index=pno
+                        )
+                        for pno in scoped_pages
+                        if 1 <= pno <= pdf.page_count
+                    }
+                    roles = cursor_page_roles_from_native_words(native_words_by_page)
+                    filtered_pages = cursor_decoded_pages_for_plan_finish_scope(
+                        scoped_pages, roles
+                    )
+                    explicit_pages = {
+                        int(p)
+                        for p in (
+                            *self._source_native_schedule_page_ids,
+                            *self._physical_plan_page_ids,
+                        )
+                        if str(p).isdigit()
+                    }
+                    scoped_pages = tuple(
+                        sorted(set(filtered_pages) | (explicit_pages & decoded_pages))
+                    )
+                    self._cursor_foreign_page_ids = tuple(
+                        pid
+                        for pid in cursor_foreign_decoded_page_ids(roles)
+                        if not (str(pid).isdigit() and int(pid) in explicit_pages)
+                    )
+                    self._cursor_schedule_or_legend_negatives = (
+                        cursor_document_schedule_or_legend_code_typed_negatives(
+                            native_words_by_page
+                        )
+                    )
+                except ImportError:
+                    pass
+            for page_number in scoped_pages:
                 if page_number < 1 or page_number > pdf.page_count:
                     if str(page_number) in self._source_native_schedule_page_ids:
                         raise ValueError("original_schedule_page_outside_actual_pdf")

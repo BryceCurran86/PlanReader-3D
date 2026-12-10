@@ -239,7 +239,10 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
                         correspondence_records=(receipt,),
                     ).publish()
                     if finish_res.status is not Status.CORROBORATED or len(finish_res.quantities) != 1:
-                        note("reissued_finish_unavailable")
+                        note(
+                            f"reissued_finish_unavailable:{finish_res.status.value}:"
+                            f"{','.join(finish_res.reason_codes)}:n={len(finish_res.quantities)}"
+                        )
                         continue
                     new_q = finish_res.quantities[0]
                     if new_q.abstained or new_q.blocking_reasons or new_q.value != area_value:
