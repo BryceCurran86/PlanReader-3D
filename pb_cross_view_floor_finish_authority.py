@@ -1294,6 +1294,24 @@ class CrossViewFloorFinishProducer:
             )
         material_authority = material_producer.publish(revision_id)
         occurrence_results = material_producer.published_occurrence_results()
+        cursor_foreign_page_ids = getattr(
+            material_producer, "_cursor_foreign_page_ids", ()
+        )
+        cursor_schedule_negatives = getattr(
+            material_producer, "_cursor_schedule_or_legend_negatives", ()
+        )
+        if cursor_foreign_page_ids or cursor_schedule_negatives:
+            try:
+                from pb_cursor_raster_source_recognition_runtime import (
+                    cursor_filter_material_occurrence_results,
+                )
+                occurrence_results = cursor_filter_material_occurrence_results(
+                    occurrence_results,
+                    foreign_page_ids=cursor_foreign_page_ids,
+                    schedule_or_legend_negatives=cursor_schedule_negatives,
+                )
+            except ImportError:
+                pass
         page_occurrences = _PublicationPageOccurrences(occurrence_results)
 
         records: list[CrossViewFloorFinishRecord] = []
