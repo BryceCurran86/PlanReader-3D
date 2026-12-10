@@ -761,6 +761,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_generic_figured_dimension_receipts=row.get(
                     "raster_generic_figured_dimension_receipts"
                 ),
+                raster_l_corner_endpoint_receipts=row.get(
+                    "raster_l_corner_endpoint_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
