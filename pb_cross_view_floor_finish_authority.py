@@ -1655,11 +1655,13 @@ class CrossViewFloorFinishProducer:
                     from pb_cursor_raster_source_recognition_runtime import (
                         cursor_finish_scope_packet_from_extractor,
                         cursor_finish_scope_packet_from_pdf_bytes,
+                        cursor_merge_plan_sheet_finish_marks,
                         cursor_section_not_room_bind_gate,
                     )
                 except ImportError:
                     cursor_finish_scope_packet_from_extractor = None
                     cursor_finish_scope_packet_from_pdf_bytes = None
+                    cursor_merge_plan_sheet_finish_marks = None
                     cursor_section_not_room_bind_gate = None
                 if cursor_section_not_room_bind_gate is not None:
                     extractor = getattr(self._source, "_extractor", None) or getattr(
@@ -1679,11 +1681,19 @@ class CrossViewFloorFinishProducer:
                             )
                     if not isinstance(pkt, Mapping):
                         pkt = {}
+                    merged_marks = (
+                        cursor_merge_plan_sheet_finish_marks(
+                            pkt.get("plan_sheet_finish_marks"),
+                            all_page_marks,
+                        )
+                        if cursor_merge_plan_sheet_finish_marks is not None
+                        else (pkt.get("plan_sheet_finish_marks") or all_page_marks)
+                    )
                     gate = cursor_section_not_room_bind_gate(
                         proposed_room_label=proposed_label,
                         section_label_tokens=open_plan_section_names,
                         title_strip_label_tokens=pkt.get("title_strip_room_names") or (),
-                        marks=pkt.get("plan_sheet_finish_marks") or all_page_marks,
+                        marks=merged_marks,
                         box=box,
                         candidate_count=len(candidates),
                         parent_intersection_area=parent_inter_area,

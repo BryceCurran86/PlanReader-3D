@@ -1971,6 +1971,42 @@ def cursor_plan_sheet_finish_code_counts(
     }
 
 
+def cursor_merge_plan_sheet_finish_marks(
+    *groups: Sequence[Mapping[str, Any]] | None,
+) -> tuple[dict[str, Any], ...]:
+    """Retain every mark from every group. Does not pick a winner.
+
+    Packet plan-sheet marks must not hide occurrence marks (including
+    schedule-authenticated extra codes). Dedup is exact code plus 0.01 pt.
+    """
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, float, float]] = set()
+    for group in groups:
+        for row in group or ():
+            if not isinstance(row, Mapping):
+                continue
+            code = str(row.get("code") or "").strip().upper()
+            try:
+                x, y = float(row.get("x")), float(row.get("y"))
+            except (TypeError, ValueError):
+                continue
+            if not code or not (math.isfinite(x) and math.isfinite(y)):
+                continue
+            key = (code, round(x, 2), round(y, 2))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(
+                {
+                    "code": code,
+                    "x": x,
+                    "y": y,
+                    "registered_region": False,
+                }
+            )
+    return tuple(out)
+
+
 def cursor_extract_plan_sheet_finish_marks(
     page: Any,
     page_index: int | None = None,
