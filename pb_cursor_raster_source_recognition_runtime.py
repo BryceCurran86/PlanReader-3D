@@ -4009,6 +4009,89 @@ def cursor_corroborated_figured_area_section_handoff(
     }
 
 
+def cursor_open_plan_section_quantity_from_finish_result(
+    *,
+    finish_result: Any = None,
+    canonical_floor_id: str | None = None,
+    corroborated_figured_area_m2: Any = None,
+) -> dict[str, Any]:
+    """AG recover after unique-mark skip: one matching section handoff, or abstain.
+
+    Does not pick first/nearest among several floors. Does not mint unique-mark
+    correspondence, treat the figured box as a room, or authorize FIRM. A
+    caller-supplied corroborated figured area that disagrees with the CrossView
+    area-record pass-through is CONFLICT, not a winner.
+    """
+    blocked = {
+        "issue_section_quantity_from_corroborated_figured_area": False,
+        "scope_kind": "abstain",
+        "mint_unique_mark_correspondence": False,
+        "use_figured_box_as_room_polygon": False,
+        "unique_floor_mark_bind_allowed": False,
+        "drop_occurrence_after_skip": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+    rows = [
+        dict(row)
+        for row in (getattr(finish_result, "open_plan_section_handoffs", None) or ())
+        if isinstance(row, Mapping)
+    ]
+    floor_id = str(canonical_floor_id or "").strip()
+    if floor_id:
+        matched = [row for row in rows if str(row.get("canonical_floor_id") or "") == floor_id]
+    else:
+        matched = list(rows)
+    if len(matched) != 1:
+        return {
+            **blocked,
+            "reason": (
+                "competing_open_plan_section_handoffs"
+                if len(matched) > 1
+                else "no_open_plan_section_handoff"
+            ),
+        }
+    row = matched[0]
+    if not row.get("issue_section_quantity_from_corroborated_figured_area"):
+        return {
+            **blocked,
+            "reason": str(row.get("reason") or "skip_unique_bind_without_single_section_extent"),
+        }
+    try:
+        caller_area = float(corroborated_figured_area_m2)
+    except (TypeError, ValueError, OverflowError):
+        caller_area = None
+    if caller_area is None or not math.isfinite(caller_area) or caller_area <= 0.0:
+        return {**blocked, "reason": "figured_area_unproven"}
+    passed = row.get("area_record_normalized_m2")
+    if passed is not None:
+        try:
+            passed_area = float(passed)
+        except (TypeError, ValueError, OverflowError):
+            passed_area = None
+        if (
+            passed_area is None
+            or not math.isfinite(passed_area)
+            or passed_area <= 0.0
+            or passed_area != caller_area
+        ):
+            return {**blocked, "reason": "figured_area_conflict"}
+    return {
+        "issue_section_quantity_from_corroborated_figured_area": True,
+        "scope_kind": "open_plan_section",
+        "canonical_floor_id": row.get("canonical_floor_id"),
+        "proposed_room_label": row.get("proposed_room_label"),
+        "area_record_normalized_m2": caller_area,
+        "mint_unique_mark_correspondence": False,
+        "use_figured_box_as_room_polygon": False,
+        "unique_floor_mark_bind_allowed": False,
+        "drop_occurrence_after_skip": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "figured_box_contains_exactly_one_parent_open_plan_section",
+    }
+
+
 def cursor_same_native_block_dimension_tokens(
     words: Sequence[Any] | None,
     section_labels: Sequence[Mapping[str, Any]] | None,

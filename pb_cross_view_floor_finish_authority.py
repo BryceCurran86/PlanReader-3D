@@ -1733,6 +1733,7 @@ class CrossViewFloorFinishProducer:
                                         if isinstance(section, Mapping)
                                         else {}
                                     ),
+                                    "area_record_normalized_m2": _area_value(area_record),
                                     "measurement_authorized": False,
                                     "commercial_publishable": False,
                                 }

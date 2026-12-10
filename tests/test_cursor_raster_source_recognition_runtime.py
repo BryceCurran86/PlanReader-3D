@@ -60,6 +60,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_target_box_is_not_room_polygon,
     cursor_section_not_room_bind_gate,
     cursor_corroborated_figured_area_section_handoff,
+    cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_names_inside_parent,
     cursor_open_plan_section_boundary_receipt,
     cursor_title_strip_room_name_receipts,
@@ -2979,6 +2980,55 @@ def test_figured_box_with_one_parent_section_is_extent_candidate_not_room():
     )
     assert exclusive["scope_kind"] == "exclusive_room_candidate"
     assert exclusive["mint_unique_mark_correspondence"] is False
+    class _Finish:
+        open_plan_section_handoffs = (
+            {
+                "canonical_floor_id": "floor-a",
+                "proposed_room_label": "FOOD PREP",
+                "issue_section_quantity_from_corroborated_figured_area": True,
+                "area_record_normalized_m2": 12.5,
+            },
+        )
+    issued = cursor_open_plan_section_quantity_from_finish_result(
+        finish_result=_Finish(),
+        canonical_floor_id="floor-a",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert issued["issue_section_quantity_from_corroborated_figured_area"] is True
+    assert issued["scope_kind"] == "open_plan_section"
+    assert issued["mint_unique_mark_correspondence"] is False
+    assert issued["measurement_authorized"] is False
+    conflict = cursor_open_plan_section_quantity_from_finish_result(
+        finish_result=_Finish(),
+        canonical_floor_id="floor-a",
+        corroborated_figured_area_m2=9.0,
+    )
+    assert conflict["issue_section_quantity_from_corroborated_figured_area"] is False
+    assert conflict["reason"] == "figured_area_conflict"
+    missing = cursor_open_plan_section_quantity_from_finish_result(
+        finish_result=_Finish(),
+        canonical_floor_id="floor-other",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert missing["reason"] == "no_open_plan_section_handoff"
+    class _Tied:
+        open_plan_section_handoffs = (
+            {
+                "canonical_floor_id": "a",
+                "issue_section_quantity_from_corroborated_figured_area": True,
+                "area_record_normalized_m2": 1.0,
+            },
+            {
+                "canonical_floor_id": "b",
+                "issue_section_quantity_from_corroborated_figured_area": True,
+                "area_record_normalized_m2": 2.0,
+            },
+        )
+    tied = cursor_open_plan_section_quantity_from_finish_result(
+        finish_result=_Tied(),
+        corroborated_figured_area_m2=1.0,
+    )
+    assert tied["reason"] == "competing_open_plan_section_handoffs"
 
 
 def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():
