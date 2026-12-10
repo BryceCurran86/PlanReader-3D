@@ -770,6 +770,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_graphic_scale_bar_receipts=row.get(
                     "raster_graphic_scale_bar_receipts"
                 ),
+                raster_cid_decoded_label_receipts=row.get(
+                    "raster_cid_decoded_label_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")

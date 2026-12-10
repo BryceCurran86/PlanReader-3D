@@ -2322,6 +2322,20 @@ def compile_cursor_raster_recognition(
             "takeoff_eligible": False,
         }
     ]
+    section["raster_cid_decoded_label_receipts"] = [
+        {
+            "kind": "raster_cid_decoded_label",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -3312,6 +3326,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_l_corner_endpoint_receipts", [])
         live.setdefault("raster_two_wall_host_receipts", [])
         live.setdefault("raster_graphic_scale_bar_receipts", [])
+        live.setdefault("raster_cid_decoded_label_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -5159,6 +5174,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(g_bar_rows) >= 8:
             break
     g_bar_packet = cursor_graphic_scale_bar_is_not_page_scale(g_bar_rows)
+    cid_lb_rows: list[Any] = list(
+        live.get("raster_cid_decoded_label_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_cid_decoded_label_receipts") or ():
+            cid_lb_rows.append(row)
+            if len(cid_lb_rows) >= 8:
+                break
+        if len(cid_lb_rows) >= 8:
+            break
+    cid_lb_packet = cursor_cid_decoded_label_is_not_firm(cid_lb_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -5533,6 +5564,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_graphic_scale_bar_receipts": list(
             g_bar_packet.get("raster_graphic_scale_bar_receipts") or ()
+        )[:8],
+        "raster_cid_decoded_label_receipts": list(
+            cid_lb_packet.get("raster_cid_decoded_label_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -10989,6 +11023,58 @@ def cursor_graphic_scale_bar_is_not_page_scale(
     }
 
 
+def cursor_cid_decoded_label_is_not_firm(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """A CID-decoded label is not firm geometry authority.
+
+    Recovered CID-decoded-label receipts stay unpublished. That is not
+    unique-bind skip and never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_cid_decoded_label"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_cid_decoded_label_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "reason": "cid_decoded_label_is_not_firm",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -13325,6 +13411,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_l_corner_endpoint_receipts: Sequence[Any] | None = None,
     raster_two_wall_host_receipts: Sequence[Any] | None = None,
     raster_graphic_scale_bar_receipts: Sequence[Any] | None = None,
+    raster_cid_decoded_label_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -13904,6 +13991,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_graphic_scale_bar_receipts is not None
         else payload.get("raster_graphic_scale_bar_receipts")
     )
+    cid_lb_src = (
+        raster_cid_decoded_label_receipts
+        if raster_cid_decoded_label_receipts is not None
+        else payload.get("raster_cid_decoded_label_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -14048,6 +14140,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     l_corn = cursor_l_corner_or_endpoint_is_not_chain(l_corn_src)
     two_wh = cursor_two_wall_host_is_ambiguous(two_wh_src)
     g_bar = cursor_graphic_scale_bar_is_not_page_scale(g_bar_src)
+    cid_lb = cursor_cid_decoded_label_is_not_firm(cid_lb_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -14391,6 +14484,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_graphic_scale_bar_receipts"] = list(
         g_bar.get("raster_graphic_scale_bar_receipts") or ()
     )
+    payload["raster_cid_decoded_label_receipts"] = list(
+        cid_lb.get("raster_cid_decoded_label_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -14571,6 +14667,7 @@ def cursor_section_not_room_bind_gate(
     raster_l_corner_endpoint_receipts: Sequence[Any] | None = None,
     raster_two_wall_host_receipts: Sequence[Any] | None = None,
     raster_graphic_scale_bar_receipts: Sequence[Any] | None = None,
+    raster_cid_decoded_label_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -14695,6 +14792,7 @@ def cursor_section_not_room_bind_gate(
     An L-corner, endpoint, or ambiguous junction is not a wall chain.
     Two candidate host walls are not hosted-opening ownership.
     A graphic scale bar is not page-scale authority.
+    A CID-decoded label is not firm geometry authority.
     """
     page_marks = tuple(
         row
@@ -15114,6 +15212,9 @@ def cursor_section_not_room_bind_gate(
     )
     g_bar = cursor_graphic_scale_bar_is_not_page_scale(
         raster_graphic_scale_bar_receipts,
+    )
+    cid_lb = cursor_cid_decoded_label_is_not_firm(
+        raster_cid_decoded_label_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -15652,6 +15753,10 @@ def cursor_section_not_room_bind_gate(
             g_bar.get("raster_graphic_scale_bar_receipts") or ()
         ),
         "graphic_scale_bar_is_not_page_scale": True,
+        "raster_cid_decoded_label_receipts": list(
+            cid_lb.get("raster_cid_decoded_label_receipts") or ()
+        ),
+        "cid_decoded_label_is_not_firm": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -16058,6 +16163,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_graphic_scale_bar_receipts": list(
             payload.get("raster_graphic_scale_bar_receipts") or ()
+        ),
+        "raster_cid_decoded_label_receipts": list(
+            payload.get("raster_cid_decoded_label_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
