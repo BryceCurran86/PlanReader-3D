@@ -2537,6 +2537,21 @@ def compile_cursor_raster_recognition(
             "takeoff_eligible": False,
         }
     ]
+    section["raster_duplicated_nested_json_receipts"] = [
+        {
+            "kind": "raster_duplicated_nested_json",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "parse_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -3542,6 +3557,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_silent_identity_conflict_receipts", [])
         live.setdefault("raster_partial_opening_universe_receipts", [])
         live.setdefault("raster_commit_receipt_bypass_receipts", [])
+        live.setdefault("raster_duplicated_nested_json_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -5629,6 +5645,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(cm_rcp_rows) >= 8:
             break
     cm_rcp_packet = cursor_commit_receipt_bypass_is_rejected(cm_rcp_rows)
+    nest_js_rows: list[Any] = list(
+        live.get("raster_duplicated_nested_json_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_duplicated_nested_json_receipts") or ():
+            nest_js_rows.append(row)
+            if len(nest_js_rows) >= 8:
+                break
+        if len(nest_js_rows) >= 8:
+            break
+    nest_js_packet = cursor_duplicated_nested_json_must_abstain(nest_js_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -6048,6 +6080,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_commit_receipt_bypass_receipts": list(
             cm_rcp_packet.get("raster_commit_receipt_bypass_receipts") or ()
+        )[:8],
+        "raster_duplicated_nested_json_receipts": list(
+            nest_js_packet.get("raster_duplicated_nested_json_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -12303,6 +12338,61 @@ def cursor_commit_receipt_bypass_is_rejected(
     }
 
 
+def cursor_duplicated_nested_json_must_abstain(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """Lossily parsed duplicated nested JSON keys must abstain.
+
+    Recovered duplicated-key receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Competing nested keys are not
+    resolved by first, last, or nearest.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_duplicated_nested_json"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["parse_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_duplicated_nested_json_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "parse_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "reason": "duplicated_nested_json_must_abstain",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -14654,6 +14744,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_silent_identity_conflict_receipts: Sequence[Any] | None = None,
     raster_partial_opening_universe_receipts: Sequence[Any] | None = None,
     raster_commit_receipt_bypass_receipts: Sequence[Any] | None = None,
+    raster_duplicated_nested_json_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -15308,6 +15399,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_commit_receipt_bypass_receipts is not None
         else payload.get("raster_commit_receipt_bypass_receipts")
     )
+    nest_js_src = (
+        raster_duplicated_nested_json_receipts
+        if raster_duplicated_nested_json_receipts is not None
+        else payload.get("raster_duplicated_nested_json_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -15467,6 +15563,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     sil_id = cursor_silent_identity_conflict_must_abstain(sil_id_src)
     op_uni = cursor_partial_opening_universe_is_not_count(op_uni_src)
     cm_rcp = cursor_commit_receipt_bypass_is_rejected(cm_rcp_src)
+    nest_js = cursor_duplicated_nested_json_must_abstain(nest_js_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -15855,6 +15952,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_commit_receipt_bypass_receipts"] = list(
         cm_rcp.get("raster_commit_receipt_bypass_receipts") or ()
     )
+    payload["raster_duplicated_nested_json_receipts"] = list(
+        nest_js.get("raster_duplicated_nested_json_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -16050,6 +16150,7 @@ def cursor_section_not_room_bind_gate(
     raster_silent_identity_conflict_receipts: Sequence[Any] | None = None,
     raster_partial_opening_universe_receipts: Sequence[Any] | None = None,
     raster_commit_receipt_bypass_receipts: Sequence[Any] | None = None,
+    raster_duplicated_nested_json_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -16189,6 +16290,7 @@ def cursor_section_not_room_bind_gate(
     A silent identity conflict must abstain.
     A partial opening universe is not a published count.
     Bypassing commit-receipt verification is rejected.
+    Lossily parsed duplicated nested JSON keys must abstain.
     """
     page_marks = tuple(
         row
@@ -16653,6 +16755,9 @@ def cursor_section_not_room_bind_gate(
     )
     cm_rcp = cursor_commit_receipt_bypass_is_rejected(
         raster_commit_receipt_bypass_receipts,
+    )
+    nest_js = cursor_duplicated_nested_json_must_abstain(
+        raster_duplicated_nested_json_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -17251,6 +17356,10 @@ def cursor_section_not_room_bind_gate(
             cm_rcp.get("raster_commit_receipt_bypass_receipts") or ()
         ),
         "commit_receipt_bypass_is_rejected": True,
+        "raster_duplicated_nested_json_receipts": list(
+            nest_js.get("raster_duplicated_nested_json_receipts") or ()
+        ),
+        "duplicated_nested_json_must_abstain": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -17702,6 +17811,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_commit_receipt_bypass_receipts": list(
             payload.get("raster_commit_receipt_bypass_receipts") or ()
+        ),
+        "raster_duplicated_nested_json_receipts": list(
+            payload.get("raster_duplicated_nested_json_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,

@@ -815,6 +815,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_commit_receipt_bypass_receipts=row.get(
                     "raster_commit_receipt_bypass_receipts"
                 ),
+                raster_duplicated_nested_json_receipts=row.get(
+                    "raster_duplicated_nested_json_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
