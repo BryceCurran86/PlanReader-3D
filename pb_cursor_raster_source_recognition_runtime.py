@@ -296,6 +296,7 @@ def compile_cursor_raster_recognition(
     canonical_model: Mapping[str, Any] | None = None,
     max_inside_face_candidate: Mapping[str, Any] | None = None,
     max_raster_axis_segments: Sequence[Any] = (),
+    source_words: Sequence[Any] = (),
 ) -> dict[str, Any]:
     """Compile CU01–CU30 receipts from already-detected primitives.
 
@@ -307,6 +308,7 @@ def compile_cursor_raster_recognition(
     lines = _of_kind(primitives, RASTER_LINE_RUN)
     vector_segs = _native_vector_segments(native_vector_segments)[:MAX_PRIMITIVES]
     max_axis = _native_vector_segments(max_raster_axis_segments)[:MAX_PRIMITIVES]
+    word_boxes = _word_bboxes(source_words)
     tasks: dict[str, RasterTaskReceipt] = {}
 
     # CU03 — wall thickness vs annotation strokes.
@@ -555,20 +557,29 @@ def compile_cursor_raster_recognition(
         _task("CU16", "ABSTAINED", "no_isolated_raster_piers")
     )
 
-    # CU06 — compression artefacts vs structural ink: thin speckles vs poche.
-    artefact_like = tuple(t for t in thin if _length(t) < 3.0)
-    tasks["CU06"] = (
-        _task(
+    # CU06 — compression artefacts and text-overlapping thin ink: typed negatives.
+    short_artefacts = tuple(t for t in thin if _length(t) < 3.0)
+    text_artefacts = tuple(
+        t for t in thin if any(_midpoint_in_bbox(t, box) for box in word_boxes)
+    )
+    artefact_like = tuple(sorted(set(short_artefacts + text_artefacts)))
+    if text_artefacts:
+        tasks["CU06"] = _task(
+            "CU06", "CANDIDATE",
+            "thin_runs_overlapping_source_words_held_as_annotation_not_walls",
+            n=len(artefact_like), geoms=artefact_like[:8],
+        )
+    elif short_artefacts:
+        tasks["CU06"] = _task(
             "CU06", "CANDIDATE",
             "short_thin_runs_held_as_possible_compression_artefacts_not_walls",
-            n=len(artefact_like),
+            n=len(short_artefacts), geoms=short_artefacts[:8],
         )
-        if artefact_like else
-        _task(
+    else:
+        tasks["CU06"] = _task(
             "CU06", "CANDIDATE",
             "no_short_thin_runs_confused_with_structural_ink", n=0,
         )
-    )
 
     # CU07 — overlapping raster tiles: coincident faces with distinct geometry.
     overlaps = _coincident_face_pairs(faces)
@@ -689,6 +700,7 @@ def compile_cursor_raster_recognition(
             for face in faces
         )
         and not any(_overlap_gap(ln, g) for g in genuine)
+        and not any(_midpoint_in_bbox(ln, box) for box in word_boxes)
     )
     tasks["CU22"] = (
         _task(
@@ -705,6 +717,7 @@ def compile_cursor_raster_recognition(
         t for t in thin
         if any(_near_gap_endpoint(t, g) for g in genuine)
         and not any(_overlap_gap(t, g) for g in genuine)
+        and not any(_midpoint_in_bbox(t, box) for box in word_boxes)
     )
     tasks["CU23"] = (
         _task(
@@ -717,7 +730,10 @@ def compile_cursor_raster_recognition(
     )
 
     # CU24 — sliding tracks / cavity pockets: parallel thin runs beside a gap.
-    sliders = _slider_tracks(thin + lines, genuine)
+    sliders = tuple(
+        run for run in _slider_tracks(thin + lines, genuine)
+        if not any(_midpoint_in_bbox(run, box) for box in word_boxes)
+    )
     tasks["CU24"] = (
         _task(
             "CU24", "CANDIDATE",
@@ -801,6 +817,7 @@ def compile_cursor_raster_recognition(
             for geom in group
         ],
         "native_vector_segments": [list(seg) for seg in vector_segs],
+        "source_word_bboxes_pdf_pts": [list(box) for box in word_boxes],
     }
     payload["receipt_id"] = stable_contract_id(
         "cursor_raster_recognition",
@@ -813,6 +830,42 @@ def compile_cursor_raster_recognition(
         digest_chars=32,
     )
     return payload
+
+
+def _word_bboxes(rows: Sequence[Any] | None) -> tuple[tuple[float, float, float, float], ...]:
+    """Recover existing page-word boxes. Geometry only; text is not a quantity."""
+    out: list[tuple[float, float, float, float]] = []
+    for row in rows or ():
+        if isinstance(row, Mapping):
+            geom = row.get("bbox") or row.get("bounds_pdf_pts") or ()
+        elif isinstance(row, Sequence) and not isinstance(row, (str, bytes)):
+            geom = row[:4]
+        else:
+            continue
+        try:
+            x0, y0, x1, y1 = (float(v) for v in geom[:4])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+            continue
+        if x1 < x0:
+            x0, x1 = x1, x0
+        if y1 < y0:
+            y0, y1 = y1, y0
+        if x1 - x0 <= 1e-9 and y1 - y0 <= 1e-9:
+            continue
+        out.append((x0, y0, x1, y1))
+        if len(out) >= MAX_PRIMITIVES:
+            break
+    return tuple(out)
+
+
+def _midpoint_in_bbox(
+    seg: tuple[float, float, float, float],
+    bbox: tuple[float, float, float, float],
+) -> bool:
+    mx, my = (seg[0] + seg[2]) / 2.0, (seg[1] + seg[3]) / 2.0
+    return bbox[0] <= mx <= bbox[2] and bbox[1] <= my <= bbox[3]
 
 
 def _xy(point: Any) -> tuple[float, float] | None:
@@ -1228,6 +1281,7 @@ def run_cursor_raster_recognition_stage(
     canonical_model: Mapping[str, Any] | None = None,
     max_inside_face_candidate: Mapping[str, Any] | None = None,
     max_raster_axis_segments: Sequence[Any] = (),
+    source_words: Sequence[Any] = (),
 ) -> dict[str, Any]:
     """Extractor/canonical-tracer entry. Fail-closed; never FIRM."""
     registration = authenticate_raster_vector_registration(
@@ -1260,12 +1314,19 @@ def run_cursor_raster_recognition_stage(
                         png_bytes, dpi=dpi, registration_scale=scale,
                     )
                 except Exception as exc:
-                    return {
-                        "status": "ABSTAINED",
-                        "reason": (
+                    detail = str(exc)
+                    reason = (
+                        "raster_primitive_count_exceeds_safety_bound"
+                        if isinstance(exc, ValueError)
+                        and "exceeds safety bound" in detail
+                        else (
                             "raster_primitive_detection_exception:"
                             f"{type(exc).__name__}"
-                        ),
+                        )
+                    )
+                    return {
+                        "status": "ABSTAINED",
+                        "reason": reason,
                         "tasks": {},
                         "measurement_authorized": False,
                         "commercial_publishable": False,
@@ -1283,6 +1344,7 @@ def run_cursor_raster_recognition_stage(
         canonical_model=canonical_model,
         max_inside_face_candidate=max_inside_face_candidate,
         max_raster_axis_segments=max_raster_axis_segments,
+        source_words=source_words,
     )
 
 
@@ -1444,6 +1506,11 @@ def attach_cursor_raster_evidence_to_canonical_trace(
             registration=_registration_from_receipt(raster_receipt),
             max_inside_face_candidate=max_face,
             max_raster_axis_segments=max_axis,
+            source_words=(
+                raster_receipt.get("source_word_bboxes_pdf_pts")
+                if isinstance(raster_receipt, Mapping)
+                else ()
+            ),
         )
         receipt = compiled
     else:

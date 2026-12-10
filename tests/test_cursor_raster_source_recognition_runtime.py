@@ -572,6 +572,49 @@ def test_translation_invariance_and_recovered_detector_lineage():
     assert r1["official_frozen120_score_change"] == 0
 
 
+def test_source_words_are_typed_negatives_not_openings_or_walls():
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 40.0, 28.0))
+    label = _prim(RASTER_THIN_INK_RUN, (40.0, 20.0, 48.0, 28.0))
+    receipt = compile_cursor_raster_recognition(
+        (left, right, partner, label),
+        source_sha256="a" * 64,
+        page_index=0,
+        source_words=((38.0, 18.0, 50.0, 30.0, "1200"),),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="a" * 64,
+        ),
+    )
+    assert "annotation_not_walls" in receipt["tasks"]["CU06"]["reason"]
+    assert receipt["tasks"]["CU23"]["status"] == "ABSTAINED"
+    assert receipt["tasks"]["CU02"]["status"] == "CANDIDATE"
+    assert receipt["source_word_bboxes_pdf_pts"]
+
+
+def test_scale_metamorphic_and_parallel_faces_are_not_t_junctions():
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 40.0, 28.0))
+    angled = _prim(RASTER_WALL_BAND_FACE, (10.0, 40.0, 40.0, 70.0))
+
+    def _scale(prim, k):
+        x0, y0, x1, y1 = prim.geometry_pt
+        return _prim(prim.primitive_kind, (x0 * k, y0 * k, x1 * k, y1 * k))
+
+    base = (left, right, partner, angled)
+    scaled = tuple(_scale(p, 2.0) for p in base)
+    r1 = compile_cursor_raster_recognition(base, source_sha256="b" * 64, page_index=0)
+    r2 = compile_cursor_raster_recognition(scaled, source_sha256="b" * 64, page_index=0)
+    g1 = tuple(r1["tasks"]["CU05"]["geometries_pdf_pts"][0])
+    g2 = tuple(r2["tasks"]["CU05"]["geometries_pdf_pts"][0])
+    assert abs((g2[2] - g2[0]) - 2.0 * (g1[2] - g1[0])) < 1e-9
+    assert r1["tasks"]["CU12"]["status"] == "ABSTAINED"
+    assert r1["tasks"]["CU17"]["status"] == "CANDIDATE"
+    assert "not_orthogonalised" in r1["tasks"]["CU17"]["reason"]
+    assert r1["invented_geometry"] is False
+
+
 def test_cu15_paired_faces_are_double_line_not_single_drafting():
     receipt = compile_cursor_raster_recognition(
         _box_faces(),

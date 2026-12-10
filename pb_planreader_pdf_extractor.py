@@ -1469,6 +1469,7 @@ class GenericPlanReaderExtractor:
                                     page.get_drawings(),
                                 )
                             ),
+                            source_words=tuple(page.get_text("words")),
                         )
                     )
             except Exception as raster_exc:
