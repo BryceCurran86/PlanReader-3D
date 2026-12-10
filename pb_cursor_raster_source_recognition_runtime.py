@@ -1481,6 +1481,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live["use_section_label_as_floor_polygon_target"] = False
         live["section_label_is_not_exclusive_room"] = True
         live["unique_floor_mark_bind_allowed"] = False
+        live["tgt_in_floor_unique_bind_forbidden"] = True
+        live["target_box_used_as_room_polygon"] = False
+        live["use_floor_in_tgt_only"] = True
         live["section_boundary_ambiguous"] = True
         live["exclusive_hatch_for_one_section"] = False
         live["independent_section_quantity_allowed"] = False
@@ -1589,6 +1592,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "use_section_label_as_floor_polygon_target": False,
         "section_label_is_not_exclusive_room": True,
         "unique_floor_mark_bind_allowed": False,
+        "tgt_in_floor_unique_bind_forbidden": True,
+        "target_box_used_as_room_polygon": False,
+        "use_floor_in_tgt_only": True,
         "section_boundary_ambiguous": True,
         "exclusive_hatch_for_one_section": False,
         "independent_section_quantity_allowed": False,
@@ -2815,6 +2821,91 @@ def cursor_open_plan_section_cross_view_bind(
         "section_polygon_invented": False,
         "section_boundary_ambiguous": True if is_section else None,
         "pick_winner": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
+def cursor_tgt_in_floor_is_not_exclusive_room(
+    *,
+    floor_in_tgt: bool | None = None,
+    tgt_in_floor: bool | None = None,
+    proposed_room_label: str | None = None,
+    section_label_tokens: Sequence[str] | None = None,
+    title_strip_label_tokens: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Drop-in for registrar overlap that ORs ``tgt_in_floor`` with ``floor_in_tgt``.
+
+    A support AABB inside a parent floor (tgt_in_floor, not floor_in_tgt) is a
+    section box, not exclusive-room identity. Exclusive rooms still proceed
+    when the parent polygon is covered by the support box (floor_in_tgt).
+    Open-plan section or title-strip labels skip unique bind even if both
+    overlap flags are true. Cursor never authorizes measurement.
+    """
+    label = " ".join(str(proposed_room_label or "").split()).upper()
+    names = {
+        " ".join(str(token or "").split()).upper()
+        for token in (section_label_tokens or ())
+        if str(token or "").strip()
+    }
+    strip_names = {
+        " ".join(str(token or "").split()).upper()
+        for token in (title_strip_label_tokens or ())
+        if str(token or "").strip()
+    }
+    is_section = bool(label) and label in names
+    is_title_strip = bool(label) and label in strip_names
+    parent_covered = bool(floor_in_tgt)
+    box_inside_parent = bool(tgt_in_floor)
+    skip = True if is_section or is_title_strip or (box_inside_parent and not parent_covered) else False
+    return {
+        "proposed_room_label": label or None,
+        "matched_open_plan_section": is_section,
+        "matched_title_strip": is_title_strip,
+        "floor_in_tgt": parent_covered,
+        "tgt_in_floor": box_inside_parent,
+        "skip_tgt_in_floor_unique_bind": skip,
+        "tgt_in_floor_unique_bind_forbidden": True,
+        "use_floor_in_tgt_only": True,
+        "overlap_gate_allowed": bool(parent_covered and not skip),
+        "unique_floor_mark_bind_allowed": False,
+        "pick_winner": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
+def cursor_target_box_is_not_room_polygon(
+    *,
+    wall_bounded_polygon_pdf_pts: Sequence[Any] | None = None,
+    target_box_pdf_pts: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """Drop-in before using correspondence ``target_box_pdf_pts`` as a room ring.
+
+    The translated support AABB is not a physical wall polygon. Callers must
+    keep the authenticated wall-bounded room polygon or abstain.
+    """
+    ring = None
+    if wall_bounded_polygon_pdf_pts:
+        try:
+            pts = tuple(
+                (float(x), float(y))
+                for x, y in (tuple(pt)[:2] for pt in wall_bounded_polygon_pdf_pts)
+            )
+        except (TypeError, ValueError, IndexError):
+            pts = ()
+        if len(pts) >= 3 and all(
+            math.isfinite(x) and math.isfinite(y) for x, y in pts
+        ):
+            ring = [(x, y) for x, y in pts]
+    return {
+        "room_polygon_pdf_pts": ring,
+        "target_box_pdf_pts": (
+            list(target_box_pdf_pts) if target_box_pdf_pts is not None else None
+        ),
+        "target_box_used_as_room_polygon": False,
+        "skip_register_rcp_with_target_box": True,
+        "unique_floor_mark_bind_allowed": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
     }

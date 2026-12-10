@@ -49,6 +49,8 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_unique_floor_mark_bind_for_claimed_xy,
     cursor_skip_unique_floor_mark_registrar_for_support_box,
     cursor_open_plan_section_cross_view_bind,
+    cursor_tgt_in_floor_is_not_exclusive_room,
+    cursor_target_box_is_not_room_polygon,
     cursor_open_plan_section_boundary_receipt,
     cursor_title_strip_room_name_receipts,
     cursor_same_native_block_dimension_tokens,
@@ -1852,6 +1854,9 @@ def test_extractor_live_stamps_plan_sheet_marks_without_unique_winner():
     assert live.get("measurement_authorized") is False
     packet = cursor_finish_scope_packet_from_extractor(extractor)
     assert packet["unique_floor_mark_bind_allowed"] is False
+    assert packet["tgt_in_floor_unique_bind_forbidden"] is True
+    assert packet["target_box_used_as_room_polygon"] is False
+    assert packet["use_floor_in_tgt_only"] is True
     assert packet["section_boundary_ambiguous"] is True
     assert packet["independent_section_quantity_allowed"] is False
     assert packet["mutates_canonical_walls_openings_rooms"] is False
@@ -2345,6 +2350,59 @@ def test_same_block_dimension_tokens_are_not_section_area():
         "bbox_pdf_pts": (10.0, 22.0, 20.0, 32.0),
     },)
     assert cursor_same_native_block_dimension_tokens(words, labels, negatives=legend) == ()
+
+
+def test_tgt_in_floor_alone_is_not_exclusive_room_identity():
+    tokens = ("FOOD PREP", "WASH UP", "DRY STORE")
+    section = cursor_tgt_in_floor_is_not_exclusive_room(
+        floor_in_tgt=False,
+        tgt_in_floor=True,
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=tokens,
+    )
+    assert section["skip_tgt_in_floor_unique_bind"] is True
+    assert section["overlap_gate_allowed"] is False
+    assert section["tgt_in_floor_unique_bind_forbidden"] is True
+    inside_parent = cursor_tgt_in_floor_is_not_exclusive_room(
+        floor_in_tgt=False,
+        tgt_in_floor=True,
+        proposed_room_label="OFFICE",
+        section_label_tokens=tokens,
+    )
+    assert inside_parent["skip_tgt_in_floor_unique_bind"] is True
+    assert inside_parent["overlap_gate_allowed"] is False
+    exclusive = cursor_tgt_in_floor_is_not_exclusive_room(
+        floor_in_tgt=True,
+        tgt_in_floor=True,
+        proposed_room_label="OFFICE",
+        section_label_tokens=tokens,
+    )
+    assert exclusive["skip_tgt_in_floor_unique_bind"] is False
+    assert exclusive["overlap_gate_allowed"] is True
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    both_section = cursor_tgt_in_floor_is_not_exclusive_room(
+        floor_in_tgt=True,
+        tgt_in_floor=True,
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=tokens,
+    )
+    assert both_section["skip_tgt_in_floor_unique_bind"] is True
+    assert both_section["overlap_gate_allowed"] is False
+
+
+def test_target_box_is_never_a_physical_room_polygon():
+    walls = ((0.0, 0.0), (10.0, 0.0), (10.0, 8.0), (0.0, 8.0))
+    box = (1.0, 1.0, 4.0, 3.0)
+    receipt = cursor_target_box_is_not_room_polygon(
+        wall_bounded_polygon_pdf_pts=walls,
+        target_box_pdf_pts=box,
+    )
+    assert receipt["room_polygon_pdf_pts"] == [(0.0, 0.0), (10.0, 0.0), (10.0, 8.0), (0.0, 8.0)]
+    assert receipt["target_box_used_as_room_polygon"] is False
+    assert receipt["skip_register_rcp_with_target_box"] is True
+    empty = cursor_target_box_is_not_room_polygon(target_box_pdf_pts=box)
+    assert empty["room_polygon_pdf_pts"] is None
+    assert empty["target_box_used_as_room_polygon"] is False
 
 
 def test_extractor_class_source_does_not_embed_wall_topology_isolation_token():
