@@ -15,6 +15,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     bbox_hits_cursor_schedule_or_legend_code_negative,
     compile_cursor_raster_recognition,
     corroborate_max_inside_face_on_receipt,
+    cursor_document_schedule_or_legend_code_typed_negatives,
+    cursor_exclude_schedule_or_legend_code_occurrences,
+    cursor_native_words_from_fitz_page,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
     max_inside_face_from_canonical_trace,
@@ -1232,4 +1235,73 @@ def test_extra_page_schedule_codes_do_not_change_this_page_receipts():
     assert cursor_schedule_or_legend_code_typed_negatives(
         extra, page_index=10,
     ) == ()
+
+
+def test_column_stack_finish_codes_are_schedule_typed_negatives_not_unique_marks():
+    words = (
+        (10.0, 20.0, 22.0, 28.0, "FT2", 1, 1, 0),
+        (10.0, 40.0, 22.0, 48.0, "FT3", 1, 2, 0),
+        (10.0, 60.0, 22.0, 68.0, "FT9", 1, 3, 0),
+        (200.0, 80.0, 212.0, 88.0, "FT3", 2, 1, 0),
+    )
+    negatives = cursor_schedule_or_legend_code_typed_negatives(words, page_index=10)
+    assert {row["code"] for row in negatives} == {"FT2", "FT3", "FT9"}
+    assert bbox_hits_cursor_schedule_or_legend_code_negative(
+        (10.0, 40.0, 22.0, 48.0), negatives, page_index=10,
+    ) is True
+    assert bbox_hits_cursor_schedule_or_legend_code_negative(
+        (200.0, 80.0, 212.0, 88.0), negatives, page_index=10,
+    ) is False
+
+
+def test_document_schedule_column_does_not_poison_plan_page_lone_mark():
+    plan = ((200.0, 80.0, 212.0, 88.0, "FT3", 2, 1, 0),)
+    schedule = (
+        (10.0, 20.0, 22.0, 28.0, "FT2", 1, 1, 0),
+        (10.0, 40.0, 22.0, 48.0, "FT3", 1, 2, 0),
+        (10.0, 60.0, 22.0, 68.0, "FT9", 1, 3, 0),
+    )
+    negatives = cursor_document_schedule_or_legend_code_typed_negatives(
+        {10: plan, 27: schedule},
+    )
+    assert negatives
+    assert all(row["page_index"] == 27 for row in negatives)
+    kept = cursor_exclude_schedule_or_legend_code_occurrences(
+        (
+            {
+                "code": "FT3",
+                "bbox_pdf_pts": (200.0, 80.0, 212.0, 88.0),
+                "page_index": 10,
+            },
+            {
+                "code": "FT3",
+                "bbox_pdf_pts": (10.0, 40.0, 22.0, 48.0),
+                "page_index": 27,
+            },
+        ),
+        negatives,
+    )
+    assert len(kept) == 1
+    assert kept[0]["page_index"] == 10
+    assert kept[0]["code"] == "FT3"
+
+
+def test_native_fitz_words_carry_page_index_and_extractor_live_field(tmp_path):
+    from pb_planreader_pdf_extractor import GenericPlanReaderExtractor
+
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72.0, 72.0), "FT3")
+    tagged = cursor_native_words_from_fitz_page(page, page_index=4)
+    pdf_path = tmp_path / "blank_codes.pdf"
+    doc.save(str(pdf_path))
+    doc.close()
+    assert tagged
+    assert all(row["page_index"] == 4 for row in tagged)
+    extractor = GenericPlanReaderExtractor()
+    extractor.extract_from_pdf(pdf_path, pages=[0])
+    live = extractor.cursor_raster_recognition_live
+    assert "finish_mark_typed_negatives" in live
+    assert live["measurement_authorized"] is False
+    assert live["commercial_publishable"] is False
 

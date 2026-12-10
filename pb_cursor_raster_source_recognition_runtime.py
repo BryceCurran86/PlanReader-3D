@@ -1075,6 +1075,29 @@ def _word_bboxes(
     return tuple(out)
 
 
+def _quantize_pt(value: float) -> float:
+    return round(value / _COLLINEAR_PT) * _COLLINEAR_PT
+
+
+def _code_item(
+    *,
+    code: str,
+    box: tuple[float, float, float, float],
+    page_index: int,
+) -> dict[str, Any]:
+    return {
+        "code": code,
+        "bbox_pdf_pts": [float(v) for v in box],
+        "page_index": int(page_index),
+        "unique_plan_occurrence": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": (
+            "schedule_or_legend_codes_held_as_typed_negatives_not_unique_plan_occurrences"
+        ),
+    }
+
+
 def cursor_schedule_or_legend_code_typed_negatives(
     source_words: Sequence[Any] | None,
     *,
@@ -1082,11 +1105,13 @@ def cursor_schedule_or_legend_code_typed_negatives(
 ) -> tuple[dict[str, Any], ...]:
     """CU06 extras: schedule/legend code rows are typed negatives, not unique marks.
 
-    Two or more finish/opening codes on one source line cannot uniquely own a
-    plan-room occurrence. A lone code on its line is retained for AG to bind.
-    Extra-page tagged words are ignored. This is not measurement authority.
+    Two or more finish/opening codes on one source line, or three or more in one
+    vertical code column, cannot uniquely own a plan-room occurrence. A lone
+    code on its line and column is retained for AG to bind. Extra-page tagged
+    words are ignored. This is not measurement authority.
     """
     by_line: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    by_x: dict[float, list[dict[str, Any]]] = {}
     for row in source_words or ():
         if not _word_belongs_to_page(row, page_index):
             continue
@@ -1098,34 +1123,44 @@ def cursor_schedule_or_legend_code_typed_negatives(
         if code is None:
             continue
         if line_key is None:
-            y_mid = round((box[1] + box[3]) / 2.0 / _COLLINEAR_PT) * _COLLINEAR_PT
+            y_mid = _quantize_pt((box[1] + box[3]) / 2.0)
             line_key = ("y", y_mid)
-        item = {
-            "code": code,
-            "bbox_pdf_pts": [float(v) for v in box],
-            "unique_plan_occurrence": False,
-            "measurement_authorized": False,
-            "commercial_publishable": False,
-            "reason": (
-                "schedule_or_legend_codes_held_as_typed_negatives_not_unique_plan_occurrences"
-            ),
-        }
+        item = _code_item(code=code, box=box, page_index=page_index)
         by_line.setdefault(tuple(line_key), []).append(item)
+        x_mid = _quantize_pt((box[0] + box[2]) / 2.0)
+        by_x.setdefault(x_mid, []).append(item)
         if sum(len(v) for v in by_line.values()) >= MAX_PRIMITIVES:
             break
-    out: list[dict[str, Any]] = []
+    keyed: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+    def _keep(group: Sequence[Mapping[str, Any]]) -> None:
+        for row in group:
+            key = (row["code"], tuple(row["bbox_pdf_pts"]), row.get("page_index"))
+            keyed[key] = dict(row)
+
     for key in sorted(by_line, key=lambda item: (str(item[0]), str(item[1]) if len(item) > 1 else "")):
         group = by_line[key]
-        if len(group) < 2:
-            continue
-        group.sort(key=lambda row: (row["code"], row["bbox_pdf_pts"]))
-        out.extend(group)
+        if len(group) >= 2:
+            _keep(group)
+    for x_key in sorted(by_x):
+        group = by_x[x_key]
+        ys = {
+            _quantize_pt(
+                (float(row["bbox_pdf_pts"][1]) + float(row["bbox_pdf_pts"][3])) / 2.0
+            )
+            for row in group
+        }
+        if len(ys) >= 3:
+            _keep(group)
+    out = sorted(keyed.values(), key=lambda row: (row["code"], row["bbox_pdf_pts"]))
     return tuple(out[:MAX_PRIMITIVES])
 
 
 def bbox_hits_cursor_schedule_or_legend_code_negative(
     bbox: Sequence[float] | None,
     negatives: Sequence[Mapping[str, Any]] | None,
+    *,
+    page_index: int | None = None,
 ) -> bool:
     """Read-only AG consumption seam. Containment only; never picks a winner."""
     if bbox is None:
@@ -1141,9 +1176,17 @@ def bbox_hits_cursor_schedule_or_legend_code_negative(
     if y1 < y0:
         y0, y1 = y1, y0
     mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    src = _as_page_index(page_index)
     for row in negatives or ():
         if not isinstance(row, Mapping):
             continue
+        if src is not None:
+            neg_page = row.get("page_index")
+            if neg_page is None:
+                neg_page = _canonical_page_tag(row.get("page_id"))
+            tagged = _as_page_index(neg_page)
+            if tagged is not None and tagged != src and tagged != src + 1:
+                continue
         box = row.get("bbox_pdf_pts")
         try:
             nx0, ny0, nx1, ny1 = (float(v) for v in (box or ())[:4])
@@ -1156,6 +1199,97 @@ def bbox_hits_cursor_schedule_or_legend_code_negative(
         if nx0 <= mx <= nx1 and ny0 <= my <= ny1:
             return True
     return False
+
+
+def cursor_document_schedule_or_legend_code_typed_negatives(
+    source_words_by_page: Mapping[Any, Sequence[Any]] | None,
+) -> tuple[dict[str, Any], ...]:
+    """Per-page schedule/legend negatives for a full document. Extra sheets stay extra."""
+    if not isinstance(source_words_by_page, Mapping):
+        return ()
+    out: list[dict[str, Any]] = []
+    keys = sorted(
+        source_words_by_page,
+        key=lambda key: (
+            _as_page_index(key) is None,
+            _as_page_index(key) if _as_page_index(key) is not None else 0,
+            str(key),
+        ),
+    )
+    for page_key in keys:
+        idx = _as_page_index(page_key)
+        if idx is None:
+            continue
+        for row in cursor_schedule_or_legend_code_typed_negatives(
+            source_words_by_page.get(page_key) or (),
+            page_index=idx,
+        ):
+            tagged = dict(row)
+            tagged["page_index"] = idx
+            out.append(tagged)
+            if len(out) >= MAX_PRIMITIVES:
+                return tuple(out)
+    return tuple(out)
+
+
+def cursor_native_words_from_fitz_page(page: Any, *, page_index: int) -> tuple[dict[str, Any], ...]:
+    """Native page words with an explicit page tag. Does not rasterize."""
+    try:
+        words = page.get_text("words") or ()
+    except Exception:
+        return ()
+    out: list[dict[str, Any]] = []
+    for row in words:
+        if not isinstance(row, Sequence) or isinstance(row, (str, bytes)) or len(row) < 5:
+            continue
+        try:
+            x0, y0, x1, y1 = (float(v) for v in row[:4])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+            continue
+        item: dict[str, Any] = {
+            "bbox": [x0, y0, x1, y1],
+            "text": str(row[4] or ""),
+            "page_index": int(page_index),
+        }
+        if len(row) > 5:
+            item["block_no"] = row[5]
+        if len(row) > 6:
+            item["line_no"] = row[6]
+        out.append(item)
+        if len(out) >= MAX_PRIMITIVES:
+            break
+    return tuple(out)
+
+
+def cursor_exclude_schedule_or_legend_code_occurrences(
+    occurrences: Sequence[Any] | None,
+    negatives: Sequence[Mapping[str, Any]] | None,
+) -> tuple[Any, ...]:
+    """Drop occurrences whose mark hits a typed negative. Never pick a winner."""
+    kept: list[Any] = []
+    for occ in occurrences or ():
+        bbox = None
+        page = None
+        if isinstance(occ, Mapping):
+            bbox = occ.get("bbox_pdf_pts") or occ.get("bbox")
+            page = occ.get("page_index")
+            if page is None:
+                page = _canonical_page_tag(occ.get("page_id"))
+        else:
+            bbox = getattr(occ, "bbox_pdf_pts", None)
+            if bbox is None:
+                bbox = getattr(occ, "bbox", None)
+            page = getattr(occ, "page_index", None)
+            if page is None:
+                page = _canonical_page_tag(getattr(occ, "page_id", None))
+        if bbox_hits_cursor_schedule_or_legend_code_negative(
+            bbox, negatives, page_index=_as_page_index(page),
+        ):
+            continue
+        kept.append(occ)
+    return tuple(kept)
 
 
 def _midpoint_in_bbox(
