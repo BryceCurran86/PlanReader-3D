@@ -571,6 +571,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 ),
                 raster_colour_receipts=row.get("raster_colour_receipts"),
                 raster_snap_receipts=row.get("raster_snap_receipts"),
+                raster_non_wall_loop_receipts=row.get(
+                    "raster_non_wall_loop_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")

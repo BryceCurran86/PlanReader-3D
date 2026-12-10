@@ -1351,6 +1351,20 @@ def compile_cursor_raster_recognition(
             "commercial_publishable": False,
         }
     ]
+    section["raster_non_wall_loop_receipts"] = [
+        {
+            "kind": "raster_non_wall_enclosed_loop",
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "section_polygon_invented": False,
+            "pick_winner": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2268,6 +2282,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_max_handoff_receipts", [])
         live.setdefault("raster_colour_receipts", [])
         live.setdefault("raster_snap_receipts", [])
+        live.setdefault("raster_non_wall_loop_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2967,6 +2982,20 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(snap_rows) >= 8:
             break
     snap_packet = cursor_source_snap_is_not_a_join(snap_rows)
+    loop_rows: list[Any] = list(live.get("raster_non_wall_loop_receipts") or ())
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_non_wall_loop_receipts") or ():
+            loop_rows.append(row)
+            if len(loop_rows) >= 8:
+                break
+        if len(loop_rows) >= 8:
+            break
+    loop_packet = cursor_non_wall_enclosed_loops_are_not_walls(loop_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -3122,6 +3151,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_snap_receipts": list(
             snap_packet.get("raster_snap_receipts") or ()
+        )[:8],
+        "raster_non_wall_loop_receipts": list(
+            loop_packet.get("raster_non_wall_loop_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -5062,6 +5094,46 @@ def cursor_source_snap_is_not_a_join(
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": "source_snap_is_not_a_join",
+    }
+
+
+def cursor_non_wall_enclosed_loops_are_not_walls(
+    receipts: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """Furniture / non-wall enclosed loops are not walls or unique-bind skip.
+
+    Enclosed loops that are not authenticated wall bands stay candidates.
+    They do not invent partitions and do not skip exclusive-room unique-bind.
+    Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for raw in receipts or ():
+        rec = dict(raw) if isinstance(raw, Mapping) else {}
+        rec["kind"] = str(rec.get("kind") or "raster_non_wall_enclosed_loop")
+        rec["wall_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["section_polygon_invented"] = False
+        rec["pick_winner"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["commercial_publishable"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_non_wall_loop_receipts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "section_polygon_invented": False,
+        "pick_winner": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "non_wall_enclosed_loops_are_not_walls",
     }
 
 
@@ -7328,6 +7400,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_max_handoff_receipts: Sequence[Any] | None = None,
     raster_colour_receipts: Sequence[Any] | None = None,
     raster_snap_receipts: Sequence[Any] | None = None,
+    raster_non_wall_loop_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -7542,6 +7615,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_snap_receipts is not None
         else payload.get("raster_snap_receipts")
     )
+    loop_src = (
+        raster_non_wall_loop_receipts
+        if raster_non_wall_loop_receipts is not None
+        else payload.get("raster_non_wall_loop_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -7611,6 +7689,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     max_handoff = cursor_raster_handoff_is_not_a_merge(max_handoff_src)
     raster_colour = cursor_raster_colour_is_not_finish_authority(colour_src)
     raster_snap = cursor_source_snap_is_not_a_join(snap_src)
+    non_wall_loops = cursor_non_wall_enclosed_loops_are_not_walls(loop_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -7735,6 +7814,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_snap_receipts"] = list(
         raster_snap.get("raster_snap_receipts") or ()
     )
+    payload["raster_non_wall_loop_receipts"] = list(
+        non_wall_loops.get("raster_non_wall_loop_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -7836,6 +7918,7 @@ def cursor_section_not_room_bind_gate(
     raster_max_handoff_receipts: Sequence[Any] | None = None,
     raster_colour_receipts: Sequence[Any] | None = None,
     raster_snap_receipts: Sequence[Any] | None = None,
+    raster_non_wall_loop_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -7887,6 +7970,7 @@ def cursor_section_not_room_bind_gate(
     CU-R10 raster MAX handoff is not a merge and not unique-bind skip.
     Raster/poche colour is not finish authority and not unique-bind skip.
     Source snap is not a wall join and not unique-bind skip.
+    Furniture / non-wall enclosed loops are not walls or unique-bind skip.
     """
     page_marks = tuple(
         row
@@ -8100,6 +8184,9 @@ def cursor_section_not_room_bind_gate(
         raster_colour_receipts,
     )
     raster_snap = cursor_source_snap_is_not_a_join(raster_snap_receipts)
+    non_wall_loops = cursor_non_wall_enclosed_loops_are_not_walls(
+        raster_non_wall_loop_receipts,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -8339,6 +8426,10 @@ def cursor_section_not_room_bind_gate(
             raster_snap.get("raster_snap_receipts") or ()
         ),
         "source_snap_is_not_a_join": True,
+        "raster_non_wall_loop_receipts": list(
+            non_wall_loops.get("raster_non_wall_loop_receipts") or ()
+        ),
+        "non_wall_enclosed_loops_are_not_walls": True,
         "cu30_sidecar_is_not_unique_bind": True,
         "mutates_canonical_walls_openings_rooms": False,
         "height_authority": False,
@@ -8524,6 +8615,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_snap_receipts": list(
             payload.get("raster_snap_receipts") or ()
+        ),
+        "raster_non_wall_loop_receipts": list(
+            payload.get("raster_non_wall_loop_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
