@@ -141,6 +141,9 @@ def test_thickness_vs_annotation_and_no_invented_connectors():
     assert section["use_section_label_as_floor_polygon_target"] is False
     assert section["section_label_is_not_exclusive_room"] is True
     assert section["unique_floor_mark_bind_allowed"] is False
+    assert section["tgt_in_floor_unique_bind_forbidden"] is True
+    assert section["target_box_used_as_room_polygon"] is False
+    assert section["use_floor_in_tgt_only"] is True
     assert section["section_boundary_ambiguous"] is True
     assert section["independent_section_quantity_allowed"] is False
     assert section["title_strip_room_names"] == []
@@ -247,6 +250,9 @@ def test_attach_consumes_max_inside_face_from_canonical_summary():
     assert section["use_section_label_as_floor_polygon_target"] is False
     assert section["section_label_is_not_exclusive_room"] is True
     assert section["unique_floor_mark_bind_allowed"] is False
+    assert section["tgt_in_floor_unique_bind_forbidden"] is True
+    assert section["target_box_used_as_room_polygon"] is False
+    assert section["use_floor_in_tgt_only"] is True
     assert section["section_boundary_ambiguous"] is True
     assert section["independent_section_quantity_allowed"] is False
     assert section["mutates_canonical_walls_openings_rooms"] is False
