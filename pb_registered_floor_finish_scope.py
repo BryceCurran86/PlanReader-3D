@@ -656,6 +656,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_furniture_loop_receipts=row.get(
                     "raster_furniture_loop_receipts"
                 ),
+                raster_extract_pdf_receipts=row.get(
+                    "raster_extract_pdf_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
