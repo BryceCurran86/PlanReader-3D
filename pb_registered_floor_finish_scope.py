@@ -902,6 +902,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_w4_thickness_receipts=row.get(
                     "raster_w4_thickness_receipts"
                 ),
+                raster_finish_under_wall_receipts=row.get(
+                    "raster_finish_under_wall_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
