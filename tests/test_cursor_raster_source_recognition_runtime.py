@@ -137,6 +137,8 @@ def test_thickness_vs_annotation_and_no_invented_connectors():
     assert section["use_section_label_as_floor_polygon_target"] is False
     assert section["section_label_is_not_exclusive_room"] is True
     assert section["unique_floor_mark_bind_allowed"] is False
+    assert section["section_boundary_ambiguous"] is True
+    assert section["independent_section_quantity_allowed"] is False
     assert section["mutates_canonical_walls_openings_rooms"] is False
     assert section["registration_status"] == "CANDIDATE"
     tasks = receipt["tasks"]
@@ -240,6 +242,8 @@ def test_attach_consumes_max_inside_face_from_canonical_summary():
     assert section["use_section_label_as_floor_polygon_target"] is False
     assert section["section_label_is_not_exclusive_room"] is True
     assert section["unique_floor_mark_bind_allowed"] is False
+    assert section["section_boundary_ambiguous"] is True
+    assert section["independent_section_quantity_allowed"] is False
     assert section["mutates_canonical_walls_openings_rooms"] is False
     assert "not_selection" in receipt["tasks"]["CU01"]["reason"]
     assert sidecar["handoff"]["mutates_canonical_walls_openings_rooms"] is False
@@ -1839,6 +1843,8 @@ def test_extractor_live_stamps_plan_sheet_marks_without_unique_winner():
     assert live.get("use_section_label_as_floor_polygon_target") is False
     assert live.get("section_label_is_not_exclusive_room") is True
     assert live.get("unique_floor_mark_bind_allowed") is False
+    assert live.get("section_boundary_ambiguous") is True
+    assert live.get("independent_section_quantity_allowed") is False
     assert live.get("measurement_authorized") is False
     doc.close()
 

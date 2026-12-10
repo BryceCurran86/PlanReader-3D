@@ -1470,6 +1470,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live["use_section_label_as_floor_polygon_target"] = False
         live["section_label_is_not_exclusive_room"] = True
         live["unique_floor_mark_bind_allowed"] = False
+        live["section_boundary_ambiguous"] = True
+        live["exclusive_hatch_for_one_section"] = False
+        live["independent_section_quantity_allowed"] = False
         live["page_roles"] = [dict(row) for row in roles]
         live["foreign_decoded_page_ids"] = list(cursor_foreign_decoded_page_ids(roles))
         live["measurement_authorized"] = False
@@ -1503,6 +1506,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("use_section_label_as_floor_polygon_target", False)
         live.setdefault("section_label_is_not_exclusive_room", True)
         live.setdefault("unique_floor_mark_bind_allowed", False)
+        live.setdefault("section_boundary_ambiguous", True)
+        live.setdefault("exclusive_hatch_for_one_section", False)
+        live.setdefault("independent_section_quantity_allowed", False)
         live.setdefault("page_roles", [])
         live.setdefault("foreign_decoded_page_ids", [])
         live["measurement_authorized"] = False
@@ -3710,6 +3716,9 @@ def _max_canonical_handoff(
             "use_section_label_as_floor_polygon_target": False,
             "section_label_is_not_exclusive_room": True,
             "unique_floor_mark_bind_allowed": False,
+            "section_boundary_ambiguous": True,
+            "exclusive_hatch_for_one_section": False,
+            "independent_section_quantity_allowed": False,
             "unique_section_finish": False,
             "registration_task_id": getattr(registration, "task_id", None),
             "registration_status": getattr(registration, "status", None),
@@ -4172,6 +4181,9 @@ def attach_cursor_raster_evidence_to_canonical_trace(
             "use_section_label_as_floor_polygon_target": False,
             "section_label_is_not_exclusive_room": True,
             "unique_floor_mark_bind_allowed": False,
+            "section_boundary_ambiguous": True,
+            "exclusive_hatch_for_one_section": False,
+            "independent_section_quantity_allowed": False,
             "unique_section_finish": False,
             "mutates_canonical_walls_openings_rooms": False,
             "wall_authority": False,
