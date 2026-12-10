@@ -863,6 +863,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_incomplete_schedule_receipts=row.get(
                     "raster_incomplete_schedule_receipts"
                 ),
+                raster_undocumented_raked_pitch_receipts=row.get(
+                    "raster_undocumented_raked_pitch_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
