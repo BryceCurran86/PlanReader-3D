@@ -1429,6 +1429,7 @@ class GenericPlanReaderExtractor:
             raster_stages: list[dict] = []
             try:
                 from pb_cursor_raster_source_recognition_runtime import (
+                    native_vector_segments_from_page_drawings,
                     run_cursor_raster_recognition_stage,
                 )
 
@@ -1462,6 +1463,12 @@ class GenericPlanReaderExtractor:
                             source_sha256=_source_sha256(),
                             page_index=plan_page,
                             source_image_sha256=hashlib.sha256(png).hexdigest(),
+                            matrix_abcd=(2.0, 0.0, 0.0, 2.0),
+                            native_vector_segments=(
+                                native_vector_segments_from_page_drawings(
+                                    page.get_drawings(),
+                                )
+                            ),
                         )
                     )
             except Exception as raster_exc:

@@ -6,6 +6,8 @@ from pb_cursor_raster_source_recognition_runtime import (
     attach_cursor_raster_evidence_to_canonical_trace,
     authenticate_raster_vector_registration,
     compile_cursor_raster_recognition,
+    corroborate_max_inside_face_on_receipt,
+    native_vector_segments_from_page_drawings,
     run_cursor_raster_recognition_stage,
 )
 from pb_raster_opening_source_primitives import (
@@ -114,7 +116,122 @@ def test_vector_openings_preserved_over_raster_and_competing_perimeters_abstain(
     assert receipt["tasks"]["CU18"]["status"] == "ABSTAINED"
     assert receipt["tasks"]["CU18"]["competing_candidate_count"] >= 2
     assert receipt["tasks"]["CU01"]["status"] == "ABSTAINED"
+    assert receipt["tasks"]["CU01"]["reason"] == (
+        "perimeter_selection_owned_by_max_no_candidate_supplied"
+    )
     assert receipt["tasks"]["CU08"]["commercial_publishable"] is False
+
+
+def test_cu01_corroborates_max_inside_face_without_selecting():
+    faces = _box_faces()
+    receipt = compile_cursor_raster_recognition(
+        faces,
+        source_sha256="d" * 64,
+        page_index=1,
+        max_inside_face_candidate={
+            "status": "CANDIDATE",
+            "reason": "raster_closed_inside_face_candidate_unverified",
+        },
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="d" * 64,
+        ),
+    )
+    assert receipt["tasks"]["CU01"]["status"] == "CANDIDATE"
+    assert "not_selection" in receipt["tasks"]["CU01"]["reason"]
+    assert receipt["tasks"]["CU01"]["measurement_authorized"] is False
+
+
+def test_attach_consumes_max_inside_face_from_canonical_summary():
+    faces = _box_faces()
+    receipt = compile_cursor_raster_recognition(
+        faces,
+        source_sha256="d" * 64,
+        page_index=1,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="d" * 64,
+        ),
+    )
+    assert receipt["tasks"]["CU01"]["reason"] == (
+        "perimeter_selection_owned_by_max_no_candidate_supplied"
+    )
+    sidecar = attach_cursor_raster_evidence_to_canonical_trace(
+        type("T", (), {
+            "model": {"walls": [], "openings": [], "rooms": [], "trace_model_id": "tm"},
+            "trace_model_id": "tm",
+            "source_sha256": "d" * 64,
+            "page_index": 1,
+            "summary": {
+                "raster_source_trace": {
+                    "inside_face_candidate": {
+                        "status": "CANDIDATE",
+                        "reason": "raster_closed_inside_face_candidate_unverified",
+                    }
+                }
+            },
+        })(),
+        receipt,
+    )
+    assert sidecar["max_inside_face_consumed"] is True
+    assert sidecar["mutates_canonical_walls_openings_rooms"] is False
+    assert "not_selection" in receipt["tasks"]["CU01"]["reason"]
+    assert sidecar["handoff"]["mutates_canonical_walls_openings_rooms"] is False
+    competing = corroborate_max_inside_face_on_receipt(
+        {
+            "tasks": {
+                "CU01": {"status": "ABSTAINED", "reason": "x"},
+                "CU18": {"status": "ABSTAINED", "competing_candidate_count": 2},
+            }
+        },
+        {"status": "ABSTAINED", "reason": "competing_closed_regions"},
+    )
+    assert competing["tasks"]["CU01"]["status"] == "ABSTAINED"
+    assert competing["tasks"]["CU01"]["reason"] == (
+        "max_inside_face_competing_regions_cursor_does_not_select"
+    )
+
+
+def test_attach_recompiles_cu30_bind_from_canonical_walls():
+    faces = (
+        _prim(RASTER_WALL_BAND_FACE, (10.0, 10.0, 90.0, 10.0)),
+        _prim(RASTER_WALL_BAND_END, (10.0, 10.0, 10.0, 18.0)),
+    )
+    receipt = compile_cursor_raster_recognition(
+        faces,
+        source_sha256="e" * 64,
+        page_index=2,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="e" * 64,
+        ),
+    )
+    assert receipt["max_canonical_handoff"]["bound_wall_count"] == 0
+    model = {
+        "source_sha256": "e" * 64,
+        "page_index": 2,
+        "trace_model_id": "tm1",
+        "walls": [
+            {
+                "trace_wall_id": "w-unique",
+                "bounds_pdf_pts": (0.0, 0.0, 100.0, 20.0),
+            }
+        ],
+        "openings": [],
+        "rooms": [{"trace_room_id": "r1"}],
+        "producer": "pb_layered_wall_doorway_room_ring_shadow.build_layered_wall_doorway_room_rings",
+    }
+    sidecar = attach_cursor_raster_evidence_to_canonical_trace(
+        type("T", (), {
+            "model": model,
+            "trace_model_id": "tm1",
+            "source_sha256": "e" * 64,
+            "page_index": 2,
+            "summary": {},
+        })(),
+        receipt,
+    )
+    assert sidecar["handoff"]["bound_wall_count"] == 1
+    assert sidecar["mutates_canonical_walls_openings_rooms"] is False
+    assert model["walls"][0]["trace_wall_id"] == "w-unique"
+    assert receipt["tasks"]["CU30"]["status"] == "CANDIDATE"
 
 
 def test_cu30_unique_bind_does_not_mutate_canonical_model():
@@ -221,6 +338,60 @@ def test_t_junction_and_short_return_and_damaged_gap():
     assert receipt["tasks"]["CU16"]["status"] == "CANDIDATE"
     assert receipt["tasks"]["CU25"]["status"] == "CANDIDATE"
     assert receipt["tasks"]["CU21"]["status"] == "ABSTAINED"
+
+
+def test_window_swing_slider_kind_evidence_handed_to_max_not_authorized():
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 40.0, 28.0))
+    window = _prim(RASTER_LINE_RUN, (70.0, 19.0, 70.0, 21.0))
+    swing = _prim(RASTER_THIN_INK_RUN, (40.0, 20.0, 48.0, 28.0))
+    track = _prim(RASTER_THIN_INK_RUN, (40.0, 18.0, 56.0, 18.0))
+    far = _prim(RASTER_THIN_INK_RUN, (200.0, 5.0, 220.0, 5.0))
+    receipt = compile_cursor_raster_recognition(
+        (left, right, partner, window, swing, track, far),
+        source_sha256="3" * 64,
+        page_index=0,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="3" * 64,
+        ),
+    )
+    tasks = receipt["tasks"]
+    assert tasks["CU21"]["status"] == "CANDIDATE"
+    assert tasks["CU22"]["status"] == "CANDIDATE"
+    assert tasks["CU23"]["status"] == "CANDIDATE"
+    assert tasks["CU24"]["status"] == "CANDIDATE"
+    kind = receipt["max_canonical_handoff"]["opening_kind_evidence"]
+    assert kind["kind_authorized"] is False
+    assert kind["measurement_authorized"] is False
+    assert kind["commercial_publishable"] is False
+    assert kind["doorway_interruptions_pdf_pts"]
+    assert kind["window_frames_pdf_pts"]
+    assert kind["door_leaf_or_swing_pdf_pts"]
+    assert kind["slider_tracks_pdf_pts"]
+
+
+def test_cu08_recovers_native_vector_segment_overlay_without_inventing():
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 40.0, 28.0))
+    receipt = compile_cursor_raster_recognition(
+        (left, right, partner),
+        source_sha256="4" * 64,
+        page_index=0,
+        native_vector_segments=((40.0, 20.0, 56.0, 20.0),),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="4" * 64, matrix_abcd=(2.0, 0.0, 0.0, 2.0),
+        ),
+    )
+    assert receipt["tasks"]["CU08"]["status"] == "CANDIDATE"
+    assert "preserved" in receipt["tasks"]["CU08"]["reason"]
+    assert receipt["tasks"]["CU09"]["status"] == "CANDIDATE"
+    assert receipt["invented_geometry"] is False
+    recovered = native_vector_segments_from_page_drawings(
+        [{"items": [("l", (40.0, 20.0), (56.0, 20.0))]}],
+    )
+    assert recovered == ((40.0, 20.0, 56.0, 20.0),)
 
 
 def test_input_order_invariance():

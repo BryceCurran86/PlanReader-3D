@@ -19,6 +19,7 @@ from typing import Any
 
 from pb_migration_contracts import stable_contract_id
 from pb_raster_opening_source_primitives import (
+    MAX_PRIMITIVES,
     RASTER_LINE_RUN,
     RASTER_THIN_INK_RUN,
     RASTER_WALL_BAND_END,
@@ -255,6 +256,7 @@ def compile_cursor_raster_recognition(
     native_vector_openings: Sequence[Mapping[str, Any]] = (),
     registration: RasterTaskReceipt | None = None,
     canonical_model: Mapping[str, Any] | None = None,
+    max_inside_face_candidate: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compile CU01–CU30 receipts from already-detected primitives.
 
@@ -264,6 +266,7 @@ def compile_cursor_raster_recognition(
     ends = _of_kind(primitives, RASTER_WALL_BAND_END)
     thin = _of_kind(primitives, RASTER_THIN_INK_RUN)
     lines = _of_kind(primitives, RASTER_LINE_RUN)
+    vector_segs = _native_vector_segments(native_vector_segments)[:MAX_PRIMITIVES]
     tasks: dict[str, RasterTaskReceipt] = {}
 
     # CU03 — wall thickness vs annotation strokes.
@@ -394,54 +397,75 @@ def compile_cursor_raster_recognition(
         _task("CU27", "ABSTAINED", "no_topology_only_raster_doorway_evidence")
     )
 
-    # CU08 — native vector openings win over raster background.
-    if vector_opening_hits:
+    # CU08 — native vector openings/segments win over raster background.
+    segment_gap_hits = 0
+    for gap in gaps:
+        if any(_overlap_gap(vseg, gap) for vseg in vector_segs):
+            segment_gap_hits += 1
+    overlay_hits = vector_opening_hits + segment_gap_hits
+    if overlay_hits:
         tasks["CU08"] = _task(
             "CU08", "CANDIDATE",
             "native_vector_opening_evidence_preserved_over_raster_background",
-            n=vector_opening_hits,
+            n=overlay_hits,
         )
-    elif native_vector_openings:
+    elif native_vector_openings or vector_segs:
         tasks["CU08"] = _task(
             "CU08", "CANDIDATE",
-            "native_vector_openings_present_without_raster_gap_overlap",
-            n=len(native_vector_openings),
+            "native_vector_overlay_present_without_raster_gap_overlap",
+            n=len(native_vector_openings) + len(vector_segs),
         )
     else:
         tasks["CU08"] = _task(
             "CU08", "ABSTAINED", "no_native_vector_opening_evidence_on_page",
         )
 
-    # CU01 / CU18 — external perimeter: unique outer band-face ring or retain rivals.
+    # CU01 / CU18 — perimeter *evidence* only. MAX owns selection
+    # (``trace_source_raster_inside_face_candidate``). Cursor never picks a ring.
     perimeter_faces = tuple(f for f in faces if _length(f) >= 20.0)
-    # Competing closed chains: count distinct axis-aligned bounding rings.
     rings = _bounding_ring_candidates(perimeter_faces)
-    if len(rings) == 1:
-        tasks["CU01"] = _task(
-            "CU01", "CANDIDATE",
-            "unique_raster_external_perimeter_from_wall_band_faces",
-            n=len(perimeter_faces), geoms=rings[0],
-        )
-        tasks["CU18"] = _task(
-            "CU18", "CANDIDATE", "single_independent_perimeter_candidate", n=1,
-        )
-    elif len(rings) > 1:
-        tasks["CU01"] = _task(
-            "CU01", "ABSTAINED",
-            "competing_raster_perimeter_candidates_retained",
-            n=len(perimeter_faces), competing=len(rings),
-        )
+    max_face = max_inside_face_candidate if isinstance(max_inside_face_candidate, Mapping) else None
+    max_status = str((max_face or {}).get("status") or "")
+    max_reason = str((max_face or {}).get("reason") or "")
+    if len(rings) > 1:
         tasks["CU18"] = _task(
             "CU18", "ABSTAINED",
-            "competing_raster_perimeters_not_resolved_by_nearest",
+            "competing_raster_perimeters_retained_for_max_not_resolved_by_nearest",
             competing=len(rings),
+        )
+    elif len(rings) == 1:
+        tasks["CU18"] = _task(
+            "CU18", "CANDIDATE",
+            "single_raster_perimeter_evidence_cluster_not_a_selection",
+            n=1, geoms=rings[0],
+        )
+    else:
+        tasks["CU18"] = _task(
+            "CU18", "ABSTAINED", "no_independent_perimeter_evidence_cluster",
+        )
+    if max_face and max_status.upper() in {"CANDIDATE", "UNVERIFIED"} and len(rings) <= 1:
+        tasks["CU01"] = _task(
+            "CU01", "CANDIDATE",
+            "max_inside_face_corroborated_as_raster_evidence_not_selection",
+            n=len(perimeter_faces),
+            geoms=rings[0] if rings else (),
+        )
+    elif max_face and "compet" in max_reason.lower():
+        tasks["CU01"] = _task(
+            "CU01", "ABSTAINED",
+            "max_inside_face_competing_regions_cursor_does_not_select",
+            competing=int(max_face.get("competing_candidate_count") or 0),
+        )
+    elif max_face:
+        tasks["CU01"] = _task(
+            "CU01", "ABSTAINED",
+            f"max_inside_face_not_unique:{max_reason or max_status}",
         )
     else:
         tasks["CU01"] = _task(
-            "CU01", "ABSTAINED", "incomplete_raster_external_perimeter",
-        )
-        tasks["CU18"] = _task(
-            "CU18", "ABSTAINED", "no_independent_perimeter_candidate",
+            "CU01", "ABSTAINED",
+            "perimeter_selection_owned_by_max_no_candidate_supplied",
+            n=len(perimeter_faces), competing=len(rings),
         )
 
     # CU02 / CU11 — wall-face recognition / missing internals.
@@ -720,6 +744,17 @@ def compile_cursor_raster_recognition(
         "measurement_authorized": False,
         "commercial_publishable": False,
         "official_frozen120_score_change": 0,
+        "evidence_geometries": [
+            {"kind": kind, "geometry_pt": [float(v) for v in geom]}
+            for kind, group in (
+                (RASTER_WALL_BAND_FACE, faces),
+                (RASTER_WALL_BAND_END, ends),
+                (RASTER_THIN_INK_RUN, thin),
+                (RASTER_LINE_RUN, lines),
+            )
+            for geom in group
+        ],
+        "native_vector_segments": [list(seg) for seg in vector_segs],
     }
     payload["receipt_id"] = stable_contract_id(
         "cursor_raster_recognition",
@@ -732,6 +767,69 @@ def compile_cursor_raster_recognition(
         digest_chars=32,
     )
     return payload
+
+
+def _xy(point: Any) -> tuple[float, float] | None:
+    if hasattr(point, "x") and hasattr(point, "y"):
+        try:
+            return (float(point.x), float(point.y))
+        except (TypeError, ValueError):
+            return None
+    if isinstance(point, Sequence) and not isinstance(point, (str, bytes)):
+        try:
+            return (float(point[0]), float(point[1]))
+        except (TypeError, ValueError, IndexError):
+            return None
+    return None
+
+
+def _native_vector_segments(
+    rows: Sequence[Any] | None,
+) -> tuple[tuple[float, float, float, float], ...]:
+    out: list[tuple[float, float, float, float]] = []
+    for row in rows or ():
+        if isinstance(row, Mapping):
+            seg = _finite_seg(
+                row.get("bounds_pdf_pts")
+                or row.get("geometry_pt")
+                or row.get("segment")
+                or ()
+            )
+        else:
+            seg = _finite_seg(row)
+        if seg is not None:
+            out.append(seg)
+        if len(out) >= MAX_PRIMITIVES:
+            break
+    return tuple(out)
+
+
+def native_vector_segments_from_page_drawings(
+    drawings: Sequence[Any],
+    *,
+    cap: int = MAX_PRIMITIVES,
+) -> tuple[tuple[float, float, float, float], ...]:
+    """Recover existing native line items. Perception only; no invented geometry."""
+    out: list[tuple[float, float, float, float]] = []
+    limit = cap if type(cap) is int and cap > 0 else MAX_PRIMITIVES
+    for drawing in drawings or ():
+        if not isinstance(drawing, Mapping):
+            continue
+        for item in drawing.get("items") or ():
+            if not item:
+                continue
+            if str(item[0]) != "l" or len(item) < 3:
+                continue
+            start, end = _xy(item[1]), _xy(item[2])
+            if start is None or end is None:
+                continue
+            seg = _finite_seg((start[0], start[1], end[0], end[1]))
+            if seg is None:
+                continue
+            out.append(seg)
+            if len(out) >= limit:
+                return tuple(out)
+    return tuple(out)
 
 
 def BAND_PAIR_PT() -> float:
@@ -912,6 +1010,21 @@ def _max_canonical_handoff(
     source_sha256: str,
     page_index: int,
 ) -> dict[str, Any]:
+    def _kind_rows(tid: str) -> list[list[float]]:
+        rec = tasks.get(tid)
+        if rec is None:
+            return []
+        return [list(g) for g in rec.geometries_pdf_pts]
+
+    opening_kind_evidence = {
+        "window_frames_pdf_pts": _kind_rows("CU22"),
+        "door_leaf_or_swing_pdf_pts": _kind_rows("CU23"),
+        "slider_tracks_pdf_pts": _kind_rows("CU24"),
+        "doorway_interruptions_pdf_pts": _kind_rows("CU21"),
+        "kind_authorized": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
     base = {
         "status": "ABSTAINED",
         "reason": "canonical_trace_model_not_supplied",
@@ -922,6 +1035,7 @@ def _max_canonical_handoff(
         "ambiguous_opening_binds": 0,
         "wall_binds": [],
         "opening_binds": [],
+        "opening_kind_evidence": opening_kind_evidence,
         "measurement_authorized": False,
         "commercial_publishable": False,
         "producer": CURSOR_RASTER_PRODUCER,
@@ -1015,6 +1129,7 @@ def run_cursor_raster_recognition_stage(
     native_vector_segments: Sequence[Any] = (),
     native_vector_openings: Sequence[Mapping[str, Any]] = (),
     canonical_model: Mapping[str, Any] | None = None,
+    max_inside_face_candidate: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Extractor/canonical-tracer entry. Fail-closed; never FIRM."""
     registration = authenticate_raster_vector_registration(
@@ -1058,7 +1173,113 @@ def run_cursor_raster_recognition_stage(
         native_vector_openings=native_vector_openings,
         registration=registration,
         canonical_model=canonical_model,
+        max_inside_face_candidate=max_inside_face_candidate,
     )
+
+
+def _primitives_from_evidence_geometries(
+    rows: Sequence[Any] | None,
+) -> tuple[RasterOpeningSourcePrimitive, ...]:
+    out: list[RasterOpeningSourcePrimitive] = []
+    for row in rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        kind = str(row.get("kind") or "")
+        geom = _finite_seg(row.get("geometry_pt") or ())
+        if not kind or geom is None:
+            continue
+        out.append(
+            RasterOpeningSourcePrimitive(
+                primitive_kind=kind,
+                pixel_geometry=geom,
+                geometry_pt=geom,
+            )
+        )
+    return tuple(out)
+
+
+def _registration_from_receipt(
+    raster_receipt: Mapping[str, Any],
+) -> RasterTaskReceipt | None:
+    tasks = raster_receipt.get("tasks") if isinstance(raster_receipt, Mapping) else None
+    if not isinstance(tasks, Mapping):
+        return None
+    cu10 = tasks.get("CU10") if isinstance(tasks.get("CU10"), Mapping) else {}
+    cu10_reason = str(cu10.get("reason") or "")
+    if str(cu10.get("status") or "") == "ABSTAINED" and (
+        "skew" in cu10_reason or "rotated" in cu10_reason
+    ):
+        return RasterTaskReceipt(
+            task_id="CU10",
+            status="ABSTAINED",
+            reason=cu10_reason or "rotated_or_skewed_raster_registration_not_axis_aligned",
+        )
+    cu09 = tasks.get("CU09") if isinstance(tasks.get("CU09"), Mapping) else {}
+    if not cu09:
+        return None
+    return RasterTaskReceipt(
+        task_id="CU09",
+        status=str(cu09.get("status") or "ABSTAINED"),
+        reason=str(cu09.get("reason") or ""),
+        observation_count=int(cu09.get("observation_count") or 0),
+    )
+
+
+def max_inside_face_from_canonical_trace(trace: Any) -> dict[str, Any] | None:
+    """Read MAX's already-computed inside-face candidate. Cursor never traces it."""
+    summary = getattr(trace, "summary", None)
+    if not isinstance(summary, Mapping):
+        return None
+    raster_trace = summary.get("raster_source_trace")
+    if not isinstance(raster_trace, Mapping):
+        return None
+    candidate = raster_trace.get("inside_face_candidate")
+    return dict(candidate) if isinstance(candidate, Mapping) else None
+
+
+def corroborate_max_inside_face_on_receipt(
+    raster_receipt: Mapping[str, Any],
+    max_inside_face_candidate: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Patch CU01 after MAX selection exists. Does not pick a perimeter."""
+    updated = dict(raster_receipt)
+    tasks = dict(updated.get("tasks") or {})
+    cu01 = dict(tasks.get("CU01") or {})
+    cu18 = dict(tasks.get("CU18") or {})
+    competing = int(cu18.get("competing_candidate_count") or 0)
+    max_face = max_inside_face_candidate if isinstance(max_inside_face_candidate, Mapping) else None
+    if not max_face:
+        tasks["CU01"] = cu01
+        updated["tasks"] = tasks
+        return updated
+    max_status = str(max_face.get("status") or "")
+    max_reason = str(max_face.get("reason") or "")
+    if max_status.upper() in {"CANDIDATE", "UNVERIFIED"}:
+        cu01["status"] = "CANDIDATE"
+        cu01["reason"] = "max_inside_face_corroborated_as_raster_evidence_not_selection"
+        if competing > 1:
+            cu01["reason"] = (
+                "max_inside_face_corroborated_with_competing_cursor_clusters_retained"
+            )
+            cu01["competing_candidate_count"] = competing
+    elif "compet" in max_reason.lower():
+        cu01["status"] = "ABSTAINED"
+        cu01["reason"] = "max_inside_face_competing_regions_cursor_does_not_select"
+        cu01["competing_candidate_count"] = int(
+            max_face.get("competing_candidate_count") or competing
+        )
+    else:
+        cu01["status"] = "ABSTAINED"
+        cu01["reason"] = f"max_inside_face_not_unique:{max_reason or max_status}"
+    cu01["measurement_authorized"] = False
+    cu01["commercial_publishable"] = False
+    cu01["invented_geometry"] = False
+    tasks["CU01"] = cu01
+    updated["tasks"] = tasks
+    updated["max_inside_face_consumed"] = True
+    updated["measurement_authorized"] = False
+    updated["commercial_publishable"] = False
+    return updated
 
 
 def attach_cursor_raster_evidence_to_canonical_trace(
@@ -1067,7 +1288,48 @@ def attach_cursor_raster_evidence_to_canonical_trace(
 ) -> dict[str, Any]:
     """CU30 MAX interface: sidecar only. Canonical model bytes stay identical."""
     model = getattr(trace, "model", None) or {}
-    handoff = dict(raster_receipt.get("max_canonical_handoff") or {})
+    max_face = max_inside_face_from_canonical_trace(trace)
+    primitives = _primitives_from_evidence_geometries(
+        raster_receipt.get("evidence_geometries") if isinstance(raster_receipt, Mapping) else None
+    )
+    if primitives:
+        openings = ()
+        if isinstance(model, Mapping):
+            openings = tuple(
+                row for row in (model.get("openings") or ())
+                if isinstance(row, Mapping)
+            )
+        compiled = compile_cursor_raster_recognition(
+            primitives,
+            source_sha256=str(
+                getattr(trace, "source_sha256", None)
+                or raster_receipt.get("source_sha256")
+                or ""
+            ),
+            page_index=int(
+                getattr(trace, "page_index", None)
+                if getattr(trace, "page_index", None) is not None
+                else raster_receipt.get("page_index") or 0
+            ),
+            native_vector_openings=openings,
+            native_vector_segments=_native_vector_segments(
+                raster_receipt.get("native_vector_segments")
+                if isinstance(raster_receipt, Mapping)
+                else ()
+            ),
+            canonical_model=model if isinstance(model, Mapping) else None,
+            registration=_registration_from_receipt(raster_receipt),
+            max_inside_face_candidate=max_face,
+        )
+        receipt = compiled
+    else:
+        receipt = corroborate_max_inside_face_on_receipt(raster_receipt, max_face)
+    if isinstance(raster_receipt, dict):
+        raster_receipt["tasks"] = receipt.get("tasks")
+        raster_receipt["max_canonical_handoff"] = receipt.get("max_canonical_handoff")
+        if max_face:
+            raster_receipt["max_inside_face_consumed"] = True
+    handoff = dict(receipt.get("max_canonical_handoff") or {})
     return {
         "schema_version": CURSOR_RASTER_RUNTIME_SCHEMA_VERSION,
         "canonical_trace_model_id": getattr(trace, "trace_model_id", None)
@@ -1081,8 +1343,15 @@ def attach_cursor_raster_evidence_to_canonical_trace(
         "canonical_wall_count_unchanged": len(model.get("walls") or []),
         "canonical_opening_count_unchanged": len(model.get("openings") or []),
         "canonical_room_count_unchanged": len(model.get("rooms") or []),
-        "raster_receipt_id": raster_receipt.get("receipt_id"),
+        "raster_receipt_id": receipt.get("receipt_id"),
         "handoff": handoff,
+        "cu01_reason": ((receipt.get("tasks") or {}).get("CU01") or {}).get("reason"),
+        "max_inside_face_consumed": bool(max_face),
+        "opening_kind_evidence": handoff.get("opening_kind_evidence") or {
+            "kind_authorized": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        },
         "measurement_authorized": False,
         "commercial_publishable": False,
     }
