@@ -47,6 +47,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_open_plan_section_finish_handoff,
     cursor_competing_same_code_plan_marks,
     cursor_unique_floor_mark_bind_for_claimed_xy,
+    cursor_skip_unique_floor_mark_registrar_for_support_box,
     cursor_same_native_block_dimension_tokens,
     stamp_cursor_extractor_finish_scope_live,
     cursor_raster_handoff_live_status,
@@ -2005,6 +2006,56 @@ def test_extra_schedule_codes_are_not_a_named_plan_allowlist():
     assert "ZZQ" in counts["competing_codes"]
     assert counts["unique_floor_mark_bind_allowed"] is False
     assert all(row["unique_plan_occurrence"] is False for row in extra)
+
+
+def test_registrar_dropin_accepts_one_arg_fitz_page_and_extra_codes():
+    doc = fitz.open()
+    page = doc.new_page(width=200, height=200)
+    page.insert_text((20, 40), "FT9")
+    page.insert_text((20, 80), "ZZQ")
+    page.insert_text((80, 140), "ZZQ")
+    one_arg = cursor_plan_sheet_finish_marks_for_registrar(page)
+    assert [row["code"] for row in one_arg] == ["FT9"]
+    assert all(row["registered_region"] is False for row in one_arg)
+    extra = cursor_plan_sheet_finish_marks_for_registrar(page, extra_codes=("ZZQ",))
+    codes = [row["code"] for row in extra]
+    assert codes.count("FT9") == 1
+    assert codes.count("ZZQ") == 2
+    assert all(row["registered_region"] is False for row in extra)
+    doc.close()
+
+
+def test_skip_unique_mark_registrar_for_open_plan_section_even_with_one_mark():
+    marks = ({"code": "FT9", "x": 20.0, "y": 20.0},)
+    food = cursor_skip_unique_floor_mark_registrar_for_support_box(
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=("FOOD PREP", "WASH UP", "DRY STORE"),
+        marks=marks,
+        box=(10.0, 10.0, 40.0, 40.0),
+    )
+    assert food["skip_wall_bounded_unique_mark_registrar"] is True
+    assert food["unique_floor_mark_bind_allowed"] is False
+    assert food["matched_section_token"] is True
+    office = cursor_skip_unique_floor_mark_registrar_for_support_box(
+        proposed_room_label="OFFICE",
+        section_label_tokens=("FOOD PREP", "WASH UP", "DRY STORE"),
+        marks=marks,
+        box=(10.0, 10.0, 40.0, 40.0),
+    )
+    assert office["matched_section_token"] is False
+    assert office["skip_wall_bounded_unique_mark_registrar"] is False
+    assert office["unique_floor_mark_bind_allowed"] is False
+    competing = cursor_skip_unique_floor_mark_registrar_for_support_box(
+        proposed_room_label="OFFICE",
+        section_label_tokens=("FOOD PREP",),
+        marks=(
+            {"code": "FT9", "x": 20.0, "y": 20.0},
+            {"code": "FT9", "x": 30.0, "y": 30.0},
+        ),
+        box=(10.0, 10.0, 40.0, 40.0),
+    )
+    assert competing["skip_wall_bounded_unique_mark_registrar"] is True
+    assert competing["competing_codes"] == ["FT9"]
 
 
 def test_plan_sheet_finish_code_counts_flag_competing_same_code():

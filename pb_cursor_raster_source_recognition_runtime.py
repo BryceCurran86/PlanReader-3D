@@ -209,6 +209,15 @@ def _as_page_index(value: Any) -> int | None:
         return None
 
 
+def _resolved_page_index(page: Any, page_index: Any = None) -> int:
+    """Prefer an explicit index; else fitz ``page.number`` (0-based)."""
+    idx = _as_page_index(page_index)
+    if idx is not None:
+        return idx
+    idx = _as_page_index(getattr(page, "number", None))
+    return 0 if idx is None else idx
+
+
 def _canonical_page_tag(value: Any) -> int | None:
     raw = value
     if type(raw) is str:
@@ -1337,6 +1346,8 @@ def cursor_schedule_untrusted_token_is_typography_only(text: Any) -> bool:
 
 def cursor_recovered_schedule_block_untrusted_is_typography_only(
     words: Sequence[Any] | None,
+    *,
+    extra_codes: Sequence[str] | None = None,
 ) -> bool:
     """True when untrusted leftovers are typography/size only.
 
@@ -1356,7 +1367,7 @@ def cursor_recovered_schedule_block_untrusted_is_typography_only(
             trusted = getattr(word, "trusted", None) is True
         token = text.strip()
         if trusted:
-            if _source_material_or_opening_code(token):
+            if _source_material_or_opening_code(token, extra_codes=extra_codes):
                 trusted_code = True
             elif any(ch.isalpha() for ch in token):
                 trusted_letters = True
@@ -1367,7 +1378,11 @@ def cursor_recovered_schedule_block_untrusted_is_typography_only(
     return all(cursor_schedule_untrusted_token_is_typography_only(token) for token in untrusted)
 
 
-def cursor_admit_recovered_schedule_block(words: Sequence[Any] | None) -> bool:
+def cursor_admit_recovered_schedule_block(
+    words: Sequence[Any] | None,
+    *,
+    extra_codes: Sequence[str] | None = None,
+) -> bool:
     """One-call AG drop-in for cluster ``any(not word.trusted)``.
 
     Admits a recovered code+description column when leftover untrusted tokens
@@ -1383,7 +1398,9 @@ def cursor_admit_recovered_schedule_block(words: Sequence[Any] | None) -> bool:
         for word in words
     ):
         return True
-    return cursor_recovered_schedule_block_untrusted_is_typography_only(words)
+    return cursor_recovered_schedule_block_untrusted_is_typography_only(
+        words, extra_codes=extra_codes,
+    )
 
 
 def cursor_extractor_finish_scope_placeholder() -> dict[str, Any]:
@@ -1744,8 +1761,8 @@ def cursor_plan_sheet_finish_code_counts(
 
 def cursor_extract_plan_sheet_finish_marks(
     page: Any,
+    page_index: int | None = None,
     *,
-    page_index: int,
     negatives: Sequence[Mapping[str, Any]] | None = None,
     extra_codes: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], ...]:
@@ -1755,10 +1772,11 @@ def cursor_extract_plan_sheet_finish_marks(
     named-plan allowlist). Schedule/legend glyphs are dropped. Remaining
     marks are retained; never a unique winner.
     """
-    words = cursor_native_words_from_fitz_page(page, page_index=page_index)
+    idx = _resolved_page_index(page, page_index)
+    words = cursor_native_words_from_fitz_page(page, page_index=idx)
     if negatives is None:
         negatives = cursor_schedule_or_legend_code_typed_negatives(
-            words, page_index=page_index, extra_codes=extra_codes,
+            words, page_index=idx, extra_codes=extra_codes,
         )
     return cursor_plan_sheet_material_code_occurrences(
         words, negatives, extra_codes=extra_codes,
@@ -2356,6 +2374,65 @@ def cursor_unique_floor_mark_bind_for_claimed_xy(
     }
 
 
+def cursor_skip_unique_floor_mark_registrar_for_support_box(
+    *,
+    proposed_room_label: str | None = None,
+    section_label_tokens: Sequence[str] | None = None,
+    section_labels: Sequence[Mapping[str, Any]] | None = None,
+    marks: Sequence[Mapping[str, Any]] | None = None,
+    box: Sequence[float] | None = None,
+) -> dict[str, Any]:
+    """Drop-in before wall-bounded ``mark_count == 1`` unique-bind.
+
+    Caller supplies section names from authenticated area records. A matching
+    open-plan section never unique-binds, even if one finish mark sits in the
+    support box. Competing same-code marks in the box also skip. Cursor never
+    authorizes the remaining exclusive-room case.
+    """
+    names = {
+        " ".join(str(token or "").split()).upper()
+        for token in (section_label_tokens or ())
+        if str(token or "").strip()
+    }
+    label = " ".join(str(proposed_room_label or "").split()).upper()
+    section = cursor_section_label_is_not_exclusive_room(
+        proposed_room_label, section_labels,
+    )
+    is_section = bool(section.get("matched_open_plan_section")) or (
+        bool(label) and label in names
+    )
+    box4 = _seg4(box)
+    in_box: list[Mapping[str, Any]] = []
+    for row in marks or ():
+        if not isinstance(row, Mapping):
+            continue
+        try:
+            px, py = float(row.get("x")), float(row.get("y"))
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(px) and math.isfinite(py)):
+            continue
+        if box4 is not None and not (box4[0] <= px <= box4[2] and box4[1] <= py <= box4[3]):
+            continue
+        in_box.append(row)
+    counts = cursor_plan_sheet_finish_code_counts(in_box)
+    competing = bool(counts.get("competing_codes"))
+    skip = True if is_section or competing else False
+    return {
+        **section,
+        "proposed_room_label": label or None,
+        "matched_section_token": is_section,
+        "skip_wall_bounded_unique_mark_registrar": skip,
+        "unique_floor_mark_bind_allowed": False,
+        "marks_in_box": [dict(row) for row in in_box],
+        "code_counts": counts.get("counts"),
+        "competing_codes": list(counts.get("competing_codes") or ()),
+        "pick_winner": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
 def cursor_same_native_block_dimension_tokens(
     words: Sequence[Any] | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -2410,18 +2487,20 @@ def cursor_same_native_block_dimension_tokens(
 
 def cursor_plan_sheet_finish_marks_for_registrar(
     page: Any,
+    page_index: int | None = None,
     *,
-    page_index: int,
     negatives: Sequence[Mapping[str, Any]] | None = None,
+    extra_codes: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], ...]:
-    """Drop-in for job-literal ``_extract_marks_from_page``.
+    """One-arg drop-in for job-literal ``_extract_marks_from_page``.
 
-    Returns ``{code, x, y}`` only. ``registered_region`` stays false: these
-    marks are not uniqueness or correspondence authority.
+    Infers ``page.number`` when ``page_index`` is omitted. Returns
+    ``{code, x, y}`` only. ``registered_region`` stays false: these marks
+    are not uniqueness or correspondence authority.
     """
     out: list[dict[str, Any]] = []
     for row in cursor_extract_plan_sheet_finish_marks(
-        page, page_index=page_index, negatives=negatives,
+        page, page_index=page_index, negatives=negatives, extra_codes=extra_codes,
     ):
         code = str(row.get("code") or "").strip().upper()
         x, y = row.get("x"), row.get("y")
