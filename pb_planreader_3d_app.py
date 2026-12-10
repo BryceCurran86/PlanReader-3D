@@ -8,6 +8,7 @@ import html
 import io
 import json
 import math
+from pb_model_geometry_db import optional_geometry
 import mimetypes
 import os
 import queue
@@ -491,7 +492,7 @@ def init_local_db() -> None:
             w_px REAL,
             h_px REAL,
             px_per_m REAL,
-            wall_height_m REAL DEFAULT 2.7,
+            wall_height_m REAL,
             area_m2 REAL DEFAULT 0,
             substrate TEXT,
             finish_system TEXT,
@@ -507,12 +508,12 @@ def init_local_db() -> None:
             workspace_id INTEGER NOT NULL,
             label TEXT,
             level_name TEXT,
-            x REAL DEFAULT 0,
-            y REAL DEFAULT 0,
-            z REAL DEFAULT 0,
-            width REAL DEFAULT 1,
-            depth REAL DEFAULT 1,
-            height REAL DEFAULT 2.7,
+            x REAL,
+            y REAL,
+            z REAL,
+            width REAL,
+            depth REAL,
+            height REAL,
             finish TEXT,
             source_reference TEXT,
             confidence TEXT,
@@ -553,10 +554,10 @@ def init_local_db() -> None:
             label TEXT,
             opening_type TEXT,
             face TEXT,
-            offset_x REAL DEFAULT 0,
-            offset_z REAL DEFAULT 0,
-            width REAL DEFAULT 0.9,
-            height REAL DEFAULT 2.1,
+            offset_x REAL,
+            offset_z REAL,
+            width REAL,
+            height REAL,
             count INTEGER DEFAULT 1,
             notes TEXT,
             source_reference TEXT,
@@ -639,6 +640,8 @@ def init_local_db() -> None:
         );
         """
     )
+    from pb_model_geometry_db import migrate_model_geometry
+    migrate_model_geometry(conn)
     _ensure_measurement_columns(conn)
     _ensure_takeoff_columns(conn)
     _ensure_pages_columns(conn)
@@ -2773,7 +2776,7 @@ def build_3d_figure(workspace_id: int) -> go.Figure:
             hold(mass, "mass", "missing or invalid plan geometry")
             continue
         confidence = str(mass.get("confidence") or "").strip().lower()
-        if h is None or h <= 0 or confidence not in {"measured","verified"}:
+        if h is None or h <= 0 or confidence not in {"measured","verified"} or mass.get("geometry_provenance", "unverified") != "user_confirmed":
             hold(mass, "mass", "height missing or not measured/verified")
             fig.add_trace(go.Scatter3d(
                 x=[x,x+w,x+w,x,x], y=[y,y,y+d,y+d,y], z=[z]*5,
@@ -2807,6 +2810,9 @@ def build_3d_figure(workspace_id: int) -> go.Figure:
             ))
     openings = lquery("SELECT * FROM model_openings WHERE workspace_id=? ORDER BY id", (workspace_id,))
     for opening in openings:
+        if opening.get("geometry_provenance", "unverified") != "user_confirmed":
+            hold(opening, "opening", "geometry provenance not confirmed")
+            continue
         mass = mass_by_id.get(to_int(opening.get("mass_id")))
         if mass is None:
             hold(opening, "opening", "host mass unresolved")
@@ -3398,7 +3404,7 @@ def apply_render_to_model(workspace_id: int, data: dict[str, Any], mode: str = "
         if match:
             lexecute(
                 "UPDATE model_masses SET width=?,depth=?,height=?,finish=?,confidence=?,source_reference=?,notes=? WHERE id=?",
-                (to_float(row.get("width"), 1), to_float(row.get("depth"), 1), to_float(row.get("height"), 2.7),
+                (optional_geometry(row.get("width"), positive=True), optional_geometry(row.get("depth"), positive=True), optional_geometry(row.get("height"), positive=True),
                  finish, confidence, str(row.get("source_reference") or "Render / artist's impression"),
                  str(row.get("notes") or ""), match["id"]),
             )
@@ -3407,8 +3413,8 @@ def apply_render_to_model(workspace_id: int, data: dict[str, Any], mode: str = "
             new_id = lexecute(
                 """INSERT INTO model_masses(workspace_id,label,level_name,x,y,z,width,depth,height,finish,source_reference,confidence,notes,created_at)
                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (workspace_id, label, "Ground", 0, 0, 0, to_float(row.get("width"), 1), to_float(row.get("depth"), 1),
-                 to_float(row.get("height"), 2.7), finish, str(row.get("source_reference") or "Render / artist's impression"),
+                (workspace_id, label, "Ground", 0, 0, 0, optional_geometry(row.get("width"), positive=True), optional_geometry(row.get("depth"), positive=True),
+                 optional_geometry(row.get("height"), positive=True), finish, str(row.get("source_reference") or "Render / artist's impression"),
                  confidence, str(row.get("notes") or ""), now_stamp()),
             )
             mass_id_by_label[label] = int(new_id)
@@ -3416,16 +3422,16 @@ def apply_render_to_model(workspace_id: int, data: dict[str, Any], mode: str = "
 
     for opening in data.get("model_openings", []):
         label = str(opening.get("mass_label") or "").strip()
-        mass_id = mass_id_by_label.get(label) or (next(iter(measured_existing.keys())) if measured_existing else None)
+        mass_id = mass_id_by_label.get(label)
         if mass_id is None:
-            continue
+            mass_id = None
         lexecute(
             """INSERT INTO model_openings(workspace_id,mass_id,label,opening_type,face,offset_x,offset_z,width,height,count,notes,source_reference,created_at)
                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (workspace_id, mass_id, str(opening.get("label") or opening.get("opening_type") or "Opening"),
-             str(opening.get("opening_type") or "Window"), str(opening.get("face") or "Front"),
-             to_float(opening.get("offset_x")), to_float(opening.get("offset_z")),
-             max(0.05, to_float(opening.get("width"), 0.9)), max(0.05, to_float(opening.get("height"), 2.1)),
+             str(opening.get("opening_type") or "Window"), opening.get("face"),
+             optional_geometry(opening.get("offset_x"), nonnegative=True), optional_geometry(opening.get("offset_z"), nonnegative=True),
+             optional_geometry(opening.get("width"), positive=True), optional_geometry(opening.get("height"), positive=True),
              max(1, to_int(opening.get("count"), 1)), str(opening.get("notes") or ""),
              f"Render / artist's impression · {str(opening.get('notes') or '').strip() or 'assumed from render'}", now_stamp()),
         )
@@ -3485,9 +3491,9 @@ def import_ai_result(workspace_id: int, data: dict[str, Any]) -> dict[str, int]:
                 workspace_id,
                 row.get("label", "Building mass"),
                 row.get("level_name", "Ground"),
-                row.get("x", 0), row.get("y", 0), row.get("z", 0),
-                row.get("width", 1), row.get("depth", 1), row.get("height", 2.7),
-                row.get("finish", ""), row.get("source_reference", ""), row.get("confidence", "Assumed"), row.get("notes", ""), now_stamp(),
+                optional_geometry(row.get("x")), optional_geometry(row.get("y")), optional_geometry(row.get("z")),
+                optional_geometry(row.get("width"), positive=True), optional_geometry(row.get("depth"), positive=True), optional_geometry(row.get("height"), positive=True),
+                row.get("finish", ""), row.get("source_reference", ""), "To review", row.get("notes", ""), now_stamp(),
             ),
         )
         mass_label_to_id[str(row.get("label", "")).lower()] = mass_id
@@ -3498,8 +3504,8 @@ def import_ai_result(workspace_id: int, data: dict[str, Any]) -> dict[str, int]:
             """INSERT INTO model_openings(workspace_id,mass_id,label,opening_type,face,offset_x,offset_z,width,height,count,notes,source_reference,created_at)
                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
-                workspace_id, mass_id, row.get("label", "Opening"), row.get("opening_type", "Door"), row.get("face", "Front"),
-                row.get("offset_x", 0), row.get("offset_z", 0), row.get("width", .9), row.get("height", 2.1), row.get("count", 1),
+                workspace_id, mass_id, row.get("label", "Opening"), row.get("opening_type", "Unknown"), row.get("face"),
+                optional_geometry(row.get("offset_x"), nonnegative=True), optional_geometry(row.get("offset_z"), nonnegative=True), optional_geometry(row.get("width"), positive=True), optional_geometry(row.get("height"), positive=True), row.get("count", 1),
                 row.get("notes", ""), row.get("source_reference", ""), now_stamp(),
             ),
         )
@@ -7303,7 +7309,7 @@ def plan_mapper_page(workspace:dict[str,Any]) -> None:
                     z=lquery("SELECT * FROM mapped_zones WHERE id=?",(choices[label],))[0]
                     p=to_float(z.get("px_per_m"))
                     if p<=0: continue
-                    lexecute("""INSERT INTO model_masses(workspace_id,label,level_name,x,y,z,width,depth,height,finish,source_reference,confidence,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",(workspace["id"],z.get("name","Zone"),"Ground",to_float(z.get("x_px"))/p,to_float(z.get("y_px"))/p,0,to_float(z.get("w_px"))/p,to_float(z.get("h_px"))/p,to_float(z.get("wall_height_m"),2.7),z.get("finish_system",""),z.get("source_reference",""),"Derived","Derived from calibrated rectangular mapped zone.",now_stamp()))
+                    lexecute("""INSERT INTO model_masses(workspace_id,label,level_name,x,y,z,width,depth,height,finish,source_reference,confidence,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",(workspace["id"],z.get("name","Zone"),"Ground",to_float(z.get("x_px"))/p,to_float(z.get("y_px"))/p,0,to_float(z.get("w_px"))/p,to_float(z.get("h_px"))/p,optional_geometry(z.get("wall_height_m"),positive=True),z.get("finish_system",""),z.get("source_reference",""),"Derived","Derived from calibrated rectangular mapped zone.",now_stamp()))
                 st.success("3D masses created.")
                 st.rerun()
             if selected and st.button("Delete selected zones"):
@@ -7334,21 +7340,30 @@ def save_building_masses(workspace_id: int, records: Iterable[dict[str, Any]]) -
         for row in records:
             if not str(row.get("label") or "").strip():
                 continue
-            values = (row.get("label", ""), row.get("level_name", "Ground"), row.get("x", 0), row.get("y", 0), row.get("z", 0),
-                      row.get("width", 1), row.get("depth", 1), row.get("height", 2.7), row.get("finish", ""),
+            values = (row.get("label", ""), row.get("level_name", "Ground"), optional_geometry(row.get("x")), optional_geometry(row.get("y")), optional_geometry(row.get("z")),
+                      optional_geometry(row.get("width"), positive=True), optional_geometry(row.get("depth"), positive=True), optional_geometry(row.get("height"), positive=True), row.get("finish", ""),
                       row.get("source_reference", ""), row.get("confidence", "To review"), row.get("notes", ""))
             mass_id = _mass_editor_id(row.get("id"))
+            provenance = "user_confirmed" if (
+                row.get("confirm_geometry") is True
+                and all(v is not None for v in values[2:8])
+                and str(values[10]).lower() in {"measured","verified"}
+            ) else "unverified"
+            if mass_id in existing and provenance == "unverified":
+                prior = conn.execute("SELECT x,y,z,width,depth,height,confidence,geometry_provenance FROM model_masses WHERE id=?", (mass_id,)).fetchone()
+                if prior and tuple(prior[:6]) == tuple(values[2:8]) and prior[6] == values[10]:
+                    provenance = prior[7]
             if mass_id in existing and mass_id not in kept:
                 conn.execute(
-                    "UPDATE model_masses SET label=?,level_name=?,x=?,y=?,z=?,width=?,depth=?,height=?,finish=?,source_reference=?,confidence=?,notes=? WHERE id=?",
-                    (*values, mass_id),
+                    "UPDATE model_masses SET label=?,level_name=?,x=?,y=?,z=?,width=?,depth=?,height=?,finish=?,source_reference=?,confidence=?,notes=?,geometry_provenance=? WHERE id=?",
+                    (*values, provenance, mass_id),
                 )
                 kept.add(mass_id)
             else:
                 conn.execute(
-                    """INSERT INTO model_masses(workspace_id,label,level_name,x,y,z,width,depth,height,finish,source_reference,confidence,notes,created_at)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (workspace_id, *values, now_stamp()),
+                    """INSERT INTO model_masses(workspace_id,label,level_name,x,y,z,width,depth,height,finish,source_reference,confidence,notes,created_at,geometry_provenance)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (workspace_id, *values, now_stamp(), provenance),
                 )
         for mass_id in existing - kept:
             conn.execute("DELETE FROM model_masses WHERE id=?", (mass_id,))
@@ -7381,7 +7396,8 @@ def model_3d_page(workspace:dict[str,Any], session_api_key: str = "", ai_provide
     with tabs[1]:
         masses=ldf("SELECT id,label,level_name,x,y,z,width,depth,height,finish,source_reference,confidence,notes FROM model_masses WHERE workspace_id=? ORDER BY id",(workspace["id"],))
         if masses.empty: masses=pd.DataFrame(columns=["id","label","level_name","x","y","z","width","depth","height","finish","source_reference","confidence","notes"])
-        edited=st.data_editor(masses,use_container_width=True,hide_index=True,num_rows="dynamic",column_config={"id":st.column_config.NumberColumn(disabled=True),"confidence":st.column_config.SelectboxColumn(options=["Measured","Verified","Derived","Assumed","To review"])},height=500)
+        masses["confirm_geometry"] = False
+        edited=st.data_editor(masses,use_container_width=True,hide_index=True,num_rows="dynamic",column_config={"confirm_geometry":st.column_config.CheckboxColumn("Confirm recorded geometry"),"id":st.column_config.NumberColumn(disabled=True),"confidence":st.column_config.SelectboxColumn(options=["Measured","Verified","Derived","Assumed","To review"])},height=500)
         if st.button("Save building masses",type="primary"):
             save_building_masses(workspace["id"],edited.to_dict("records"))
             st.success("Building masses saved.")
@@ -7397,17 +7413,20 @@ def model_3d_page(workspace:dict[str,Any], session_api_key: str = "", ai_provide
                 c1,c2=st.columns(2)
                 label=c1.text_input("Opening label",value="Door D01")
                 opening_type=c2.selectbox("Type",["Door","Window","Glazed opening","Roller door","Louvre","Other"],help="Door and window count toward the take-off schedule when linked to a location.")
-                face=c1.selectbox("Face",["Front","Back","Left","Right","North","South","East","West"],help="Which side of the mass the opening sits on.")
-                offset_x=c2.number_input("Offset along face (m)",value=0.0,step=.1,help="Horizontal distance from the face's left edge to the opening's left edge.")
-                offset_z=c1.number_input("Sill / base height (m)",value=0.0,step=.1,help="Height of the opening's bottom edge above ground / floor level.")
-                width=c2.number_input("Width (m)",value=.9,min_value=.05,step=.05,help="Width of the opening.")
-                height=c1.number_input("Height (m)",value=2.1,min_value=.05,step=.05,help="Height of the opening.")
+                face=c1.selectbox("Face",["Front","Back","Left","Right","North","South","East","West"],index=None,help="Which side of the mass the opening sits on.")
+                offset_x=c2.number_input("Offset along face (m)",value=None,min_value=0.0,step=.1,help="Horizontal distance from the face's left edge to the opening's left edge.")
+                offset_z=c1.number_input("Sill / base height (m)",value=None,min_value=0.0,step=.1,help="Height of the opening's bottom edge above ground / floor level.")
+                width=c2.number_input("Width (m)",value=None,min_value=.05,step=.05,help="Width of the opening.")
+                height=c1.number_input("Height (m)",value=None,min_value=.05,step=.05,help="Height of the opening.")
                 count=c2.number_input("Count",value=1,min_value=1,step=1,help="Repeats (e.g. a bank of identical windows).")
                 source=c1.text_input("Source reference")
                 notes=st.text_area("Notes")
+                confirmed=st.checkbox("I confirm these dimensions and offsets are recorded or measured")
                 save=st.form_submit_button("Add opening")
-            if save:
-                lexecute("""INSERT INTO model_openings(workspace_id,mass_id,label,opening_type,face,offset_x,offset_z,width,height,count,notes,source_reference,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(workspace["id"],mass_options[mass_label],label,opening_type,face,offset_x,offset_z,width,height,count,notes,source,now_stamp()))
+            if save and (not confirmed or any(v is None for v in (face, offset_x, offset_z, width, height))):
+                st.error("Enter the recorded opening dimensions and offsets before saving.")
+            elif save:
+                lexecute("""INSERT INTO model_openings(workspace_id,mass_id,label,opening_type,face,offset_x,offset_z,width,height,count,notes,source_reference,created_at,geometry_provenance) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",(workspace["id"],mass_options[mass_label],label,opening_type,face,offset_x,offset_z,width,height,count,notes,source,now_stamp(),"user_confirmed"))
                 st.rerun()
         else:
             st.info("Add at least one building mass first.")
