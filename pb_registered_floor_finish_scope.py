@@ -776,6 +776,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_derived_viewport_receipts=row.get(
                     "raster_derived_viewport_receipts"
                 ),
+                raster_non_representative_wall_receipts=row.get(
+                    "raster_non_representative_wall_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
