@@ -1,7 +1,7 @@
 import {KTX2Loader} from "three/addons/loaders/KTX2Loader.js";
 import * as THREE from "three";
 import {plankAtlasPixels} from "./plankAtlas.ts";
-export type ArchitecturalMap="brick-normal.jpg"|"brick-rough.jpg"|"concrete-normal.jpg"|"concrete-rough.jpg"|"block-colour.jpg"|"block-normal.jpg"|"block-rough.jpg"|"cladding-colour.jpg"|"cladding-normal.jpg"|"cladding-rough.jpg"|"plywood-colour.jpg"|"plywood-normal.jpg"|"plywood-rough.jpg"|"plaster-colour.jpg"|"wood-colour.jpg"|"wood-normal.jpg"|"wood-rough.jpg"|"plaster-normal.jpg"|"plaster-rough.jpg"|"grass-colour.jpg"|"tile-colour.jpg"|"tile-normal.jpg"|"fabric-colour.jpg"|"fabric-normal.jpg"|"concrete-colour.jpg"|"brick-colour.jpg";
+export type ArchitecturalMap="vinyl-colour.jpg"|"vinyl-normal.jpg"|"vinyl-rough.jpg"|"brick-normal.jpg"|"brick-rough.jpg"|"concrete-normal.jpg"|"concrete-rough.jpg"|"block-colour.jpg"|"block-normal.jpg"|"block-rough.jpg"|"cladding-colour.jpg"|"cladding-normal.jpg"|"cladding-rough.jpg"|"plywood-colour.jpg"|"plywood-normal.jpg"|"plywood-rough.jpg"|"plaster-colour.jpg"|"wood-colour.jpg"|"wood-normal.jpg"|"wood-rough.jpg"|"plaster-normal.jpg"|"plaster-rough.jpg"|"grass-colour.jpg"|"tile-colour.jpg"|"tile-normal.jpg"|"fabric-colour.jpg"|"fabric-normal.jpg"|"concrete-colour.jpg"|"brick-colour.jpg";
 export const architecturalAssetUrl=(name:ArchitecturalMap|"outdoor.hdr")=>new URL("architectural-assets/"+name,document.baseURI).href;
 let compression:{loader:KTX2Loader;cache:Map<string,Promise<THREE.CompressedTexture>>;disposed:boolean}|null=null;
 export function startArchitecturalCompression(renderer:THREE.WebGLRenderer){

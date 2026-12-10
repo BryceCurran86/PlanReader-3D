@@ -5,6 +5,9 @@ import {fileURLToPath} from "node:url";
 import {join} from "node:path";
 const dir=fileURLToPath(new URL("../public/architectural-assets/",import.meta.url));
 const plan=[
+ ["linoleum_brown","Diffuse","1k","jpg","vinyl-colour.jpg"],
+ ["linoleum_brown","nor_gl","1k","jpg","vinyl-normal.jpg"],
+ ["linoleum_brown","Rough","1k","jpg","vinyl-rough.jpg"],
  ["brick_wall_001","nor_gl","1k","jpg","brick-normal.jpg"],
  ["brick_wall_001","Rough","1k","jpg","brick-rough.jpg"],
  ["concrete_floor_02","nor_gl","1k","jpg","concrete-normal.jpg"],

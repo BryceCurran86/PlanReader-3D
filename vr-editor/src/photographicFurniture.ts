@@ -14,7 +14,11 @@ const MODELS:Readonly<Record<string,string>>={
  "furniture-lounge-armchair-linen":"modern_arm_chair_01",
  "furniture-bedside-table-oak":"painted_wooden_nightstand",
 };
-export const furnitureAssetId=(itemId:string)=>MODELS[itemId]??null;
+export const furnitureAssetId=(itemId:string)=>MODELS[itemId]??({
+ "furniture-three-seat-sofa-charcoal":"sofa_02",
+ "furniture-lounge-armchair-charcoal":"mid_century_lounge_chair",
+ "furniture-bedside-table-charcoal":"side_table_01",
+ } as Record<string,string>)[itemId]??null;
 export function fitFurnitureTemplate(model:THREE.Object3D,width:number,height:number,depth:number){
  const b=new THREE.Box3().setFromObject(model),size=b.getSize(new THREE.Vector3()),center=b.getCenter(new THREE.Vector3());
  if(b.isEmpty()||![width,height,depth,size.x,size.y,size.z].every(n=>Number.isFinite(n)&&n>.02))return null;

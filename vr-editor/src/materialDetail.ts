@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import {photoTexture} from "./architecturalAssets.ts";
 import {plankAtlasPixels} from "./plankAtlas.ts";
-export type DetailPattern="plaster"|"plank"|"grain"|"tile"|"woven"|"fleck"|"stone"|"roof"|"roof-tile"|"concrete";
+export type DetailPattern="vinyl"|"plaster"|"plank"|"grain"|"tile"|"woven"|"fleck"|"stone"|"roof"|"roof-tile"|"concrete";
 const SIZE=256;
 const noise=(x:number,y:number)=>((Math.imul(x+197,374761393)^Math.imul(y+123,668265263))>>>0)%1021/1020;
 const clamp=(v:number)=>Math.max(0,Math.min(255,Math.round(v)));
@@ -44,6 +44,8 @@ export function detailPixels(pattern:DetailPattern,size=SIZE){
    const mineral=Math.pow(Math.max(0,vein),24)+.38*Math.pow(Math.max(0,secondary),38)+.18*Math.pow(Math.max(0,branch),54);
    shade=pattern==="stone"?235-mineral*62+4*Math.cos(tau*(u-v))+n*6:221+n*28;
    height=pattern==="stone"?180-mineral*9+fine*3:115+fine*50;
+  }else if(pattern==="vinyl"){
+   const cloud=Math.sin(u*Math.PI*8)*Math.cos(v*Math.PI*6);shade=235+cloud*3+n*9;height=128+fine*5;
   }else if(pattern==="concrete"){
    // Subtle trowelled mottling and fine aggregate; tileable at the edges.
    const tau=Math.PI*2,cloud=Math.sin(tau*u*3+Math.sin(tau*v*2))*Math.cos(tau*v*3)+.4*Math.cos(tau*(u*5+v*4));
@@ -73,7 +75,7 @@ export function microSurfacePixels(pattern:DetailPattern,size=SIZE){
 }
 function microSurfaceFromRelief(pattern:DetailPattern,size:number,relief:Uint8Array){
  const normal=new Uint8Array(relief.length),roughness=new Uint8Array(relief.length);
- const base:Record<DetailPattern,number>={plaster:.83,plank:.57,grain:.48,tile:.34,woven:.91,fleck:.78,stone:.42,roof:.48,"roof-tile":.82,concrete:.86};
+ const base:Record<DetailPattern,number>={vinyl:.64,plaster:.83,plank:.57,grain:.48,tile:.34,woven:.91,fleck:.78,stone:.42,roof:.48,"roof-tile":.82,concrete:.86};
  const strength=pattern==="plaster"?.35:pattern==="roof"||pattern==="roof-tile"?2.1:1.15;
  const at=(x:number,y:number)=>relief[((y+size)%size*size+(x+size)%size)*4]/255;
  for(let y=0;y<size;y++)for(let x=0;x<size;x++){
@@ -123,6 +125,7 @@ export function createMaterialDetailLibrary(){
    // Use the coherent procedural set for this editable tile material.
   }else if(pattern==="woven"){
    replace("map","fabric-colour.jpg");replace("normalMap","fabric-normal.jpg");
+  }else if(pattern==="vinyl"){replace("map","vinyl-colour.jpg");replace("normalMap","vinyl-normal.jpg");replace("roughnessMap","vinyl-rough.jpg");
   }else if(pattern==="concrete"){replace("map","concrete-colour.jpg");replace("normalMap","concrete-normal.jpg");replace("roughnessMap","concrete-rough.jpg");}
   cache.set(pattern,maps);
   return maps;

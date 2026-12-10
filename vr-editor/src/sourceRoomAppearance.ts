@@ -11,7 +11,7 @@ export function isRoomFinishHint(value:unknown):value is RoomFinishHint{
 }
 type Vertex=[number,number,number];
 const specs={
- vinyl:{pattern:"plank",repeat:[.72,2.4],color:0xeeeeea,roughness:.73,normal:.48},
+ vinyl:{pattern:"vinyl",repeat:[1.2,1.2],color:0xe4dfd5,roughness:.88,normal:.12},
  timber:{pattern:"plank",repeat:[.64,2.4],color:0xe5dbce,roughness:.64,normal:.6},
  tile:{pattern:"tile",repeat:[.6,.6],color:0xe2ded4,roughness:.48,normal:.55},
  concrete:{pattern:"concrete",repeat:[1.2,1.2],color:0xb0aea7,roughness:.9,normal:.22},
