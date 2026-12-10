@@ -377,6 +377,48 @@ def _matching_floor(
     return floor
 
 
+def _matching_parent_floor_for_section_gate(
+    floors: LiveCanonicalFloorSurfaceComposition,
+    area_record: CrossViewRoomAreaRecord | SameViewRoomAreaRecord,
+) -> Optional[LiveCanonicalFloorSurfaceObject]:
+    """Unique parent floor by source-room face for section-gate only.
+
+    A finish/functional section figured area is smaller than the parent room
+    metric area, so ``_matching_floor`` correctly refuses unique-bind. This
+    match must never unique-bind a floor finish.
+    """
+    face = getattr(area_record, "source_room_face_record_id", None)
+    if type(face) is not str or not face or face != face.strip():
+        return None
+    matches = [
+        floor
+        for floor in floors.floors
+        if floor.source_room_face_record_id == face
+    ]
+    if len(matches) != 1:
+        return None
+    floor = matches[0]
+    area_evidence = getattr(area_record, "area_evidence", None)
+    if (
+        area_evidence is None
+        or area_evidence.status is not EvidenceResolutionStatus.CORROBORATED
+        or _dimension_box(area_record) is None
+    ):
+        return None
+    if floor.document_id != area_evidence.document_id:
+        return None
+    metadata = (
+        area_evidence.metadata
+        if isinstance(area_evidence.metadata, Mapping)
+        else {}
+    )
+    if _clean(metadata.get("source_sha256")).lower() != floor.source_sha256.lower():
+        return None
+    if _clean(metadata.get("room_revision_id")) != floor.revision_id:
+        return None
+    return floor
+
+
 def _floor_finish_viewports(
     source: SourceVisibilityProducer,
     *,
@@ -1198,23 +1240,28 @@ class CrossViewFloorFinishProducer:
             area_by_source_room[key]
             for key in sorted(area_by_source_room)
         )
+        disputed_area_records = tuple(
+            record
+            for record in (
+                *(self._room_areas.records if self._room_areas is not None else ()),
+                *(
+                    self._same_view_room_areas.records
+                    if self._same_view_room_areas is not None
+                    else ()
+                ),
+            )
+            if getattr(record, "source_room_face_record_id", None)
+            in disputed_area_source_ids
+        )
         unresolved_disputed_area_floors = {
             floor.canonical_floor_id
             for floor in self._floors.floors
             if floor.source_room_face_record_id in disputed_area_source_ids
         }
-        if not area_records:
+        if not area_records and not disputed_area_records:
             return CrossViewFloorFinishResult(
-                status=(
-                    EvidenceResolutionStatus.CONFLICT
-                    if disputed_area_source_ids
-                    else EvidenceResolutionStatus.ABSTAINED
-                ),
-                reason_codes=(
-                    (CROSS_VIEW_FLOOR_FINISH_CONFLICT,)
-                    if disputed_area_source_ids
-                    else (CROSS_VIEW_FLOOR_FINISH_UNAVAILABLE,)
-                ),
+                status=EvidenceResolutionStatus.ABSTAINED,
+                reason_codes=(CROSS_VIEW_FLOOR_FINISH_UNAVAILABLE,),
                 records=(),
                 unresolved_canonical_floor_ids=tuple(sorted(
                     unresolved_disputed_area_floors
@@ -1224,7 +1271,7 @@ class CrossViewFloorFinishProducer:
         document_ids: set[str] = set()
         revision_ids: set[str] = set()
         source_hashes: set[str] = set()
-        for record in area_records:
+        for record in area_records or disputed_area_records:
             metadata = (
                 record.area_evidence.metadata
                 if isinstance(record.area_evidence.metadata, Mapping)
@@ -1524,15 +1571,29 @@ class CrossViewFloorFinishProducer:
 
             return candidates
 
-        for area_record in area_records:
+        bind_work: list[tuple[Any, bool]] = [
+            (record, True) for record in area_records
+        ]
+        seen_area_ids = {id(record) for record in area_records}
+        for record in disputed_area_records:
+            if id(record) not in seen_area_ids:
+                bind_work.append((record, False))
+                seen_area_ids.add(id(record))
+
+        for area_record, allow_unique_bind in bind_work:
             floor = _matching_floor(self._floors, area_record)
             if floor is None:
-                expected = _expected_floor_id(
-                    document_id=area_record.area_evidence.document_id,
-                    physical_room_id=area_record.physical_room_id,
+                floor = _matching_parent_floor_for_section_gate(
+                    self._floors, area_record,
                 )
-                unresolved.add(expected)
-                continue
+                allow_unique_bind = False
+                if floor is None:
+                    expected = _expected_floor_id(
+                        document_id=area_record.area_evidence.document_id,
+                        physical_room_id=area_record.physical_room_id,
+                    )
+                    unresolved.add(expected)
+                    continue
             box = _dimension_box(area_record)
             if box is None:
                 unresolved.add(floor.canonical_floor_id)
@@ -1723,6 +1784,9 @@ class CrossViewFloorFinishProducer:
                     unresolved.add(floor.canonical_floor_id)
                     continue
             elif open_plan_section_names and proposed_label in open_plan_section_names:
+                unresolved.add(floor.canonical_floor_id)
+                continue
+            if not allow_unique_bind:
                 unresolved.add(floor.canonical_floor_id)
                 continue
             if len(candidates) > 1:

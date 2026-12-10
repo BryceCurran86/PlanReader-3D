@@ -4013,6 +4013,7 @@ def cursor_open_plan_section_quantity_from_finish_result(
     *,
     finish_result: Any = None,
     canonical_floor_id: str | None = None,
+    proposed_room_label: str | None = None,
     corroborated_figured_area_m2: Any = None,
 ) -> dict[str, Any]:
     """AG recover after unique-mark skip: one matching section handoff, or abstain.
@@ -4042,6 +4043,13 @@ def cursor_open_plan_section_quantity_from_finish_result(
         matched = [row for row in rows if str(row.get("canonical_floor_id") or "") == floor_id]
     else:
         matched = list(rows)
+    proposed = str(proposed_room_label or "").strip()
+    if proposed:
+        matched = [
+            row
+            for row in matched
+            if str(row.get("proposed_room_label") or "").strip() == proposed
+        ]
     if len(matched) != 1:
         return {
             **blocked,
@@ -4096,6 +4104,7 @@ def cursor_open_plan_section_quantity_from_handoffs(
     *,
     handoffs: Sequence[Mapping[str, Any]] | None = None,
     canonical_floor_id: str | None = None,
+    proposed_room_label: str | None = None,
     corroborated_figured_area_m2: Any = None,
 ) -> dict[str, Any]:
     """AG recover after registrar skip: one matching section handoff, or abstain.
@@ -4113,6 +4122,7 @@ def cursor_open_plan_section_quantity_from_handoffs(
     return cursor_open_plan_section_quantity_from_finish_result(
         finish_result=_Rows(),
         canonical_floor_id=canonical_floor_id,
+        proposed_room_label=proposed_room_label,
         corroborated_figured_area_m2=corroborated_figured_area_m2,
     )
 

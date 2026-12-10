@@ -3030,6 +3030,36 @@ def test_figured_box_with_one_parent_section_is_extent_candidate_not_room():
         corroborated_figured_area_m2=1.0,
     )
     assert tied["reason"] == "competing_open_plan_section_handoffs"
+    class _Siblings:
+        open_plan_section_handoffs = (
+            {
+                "canonical_floor_id": "parent",
+                "proposed_room_label": "FOOD PREP",
+                "issue_section_quantity_from_corroborated_figured_area": True,
+                "area_record_normalized_m2": 12.5,
+            },
+            {
+                "canonical_floor_id": "parent",
+                "proposed_room_label": "WASH UP",
+                "issue_section_quantity_from_corroborated_figured_area": True,
+                "area_record_normalized_m2": 8.0,
+            },
+        )
+    siblings = cursor_open_plan_section_quantity_from_finish_result(
+        finish_result=_Siblings(),
+        canonical_floor_id="parent",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert siblings["reason"] == "competing_open_plan_section_handoffs"
+    food = cursor_open_plan_section_quantity_from_finish_result(
+        finish_result=_Siblings(),
+        canonical_floor_id="parent",
+        proposed_room_label="FOOD PREP",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert food["issue_section_quantity_from_corroborated_figured_area"] is True
+    assert food["proposed_room_label"] == "FOOD PREP"
+    assert food["mint_unique_mark_correspondence"] is False
     rows = (
         {
             "canonical_floor_id": "floor-a",
