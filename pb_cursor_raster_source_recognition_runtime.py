@@ -1542,6 +1542,62 @@ def stamp_cursor_extractor_finish_scope_live(
     setattr(extractor, "cursor_raster_recognition_live", live)
 
 
+def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
+    """One-call AG/MAX packet from extractor live state already stamped.
+
+    Merges ``cursor_raster_recognition_live`` with CU30 sidecars. Does not
+    mutate walls, unique-bind a finish, or authorize measurement.
+    """
+    live = getattr(extractor, "cursor_raster_recognition_live", None) or {}
+    if not isinstance(live, Mapping):
+        live = {}
+    handoff = getattr(extractor, "cursor_raster_canonical_handoff_live", None) or {}
+    if not isinstance(handoff, Mapping):
+        handoff = {}
+    names: list[str] = []
+    for raw in live.get("title_strip_room_names") or ():
+        token = str(raw or "").strip().upper()
+        if token:
+            names.append(token)
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for raw in section.get("title_strip_room_names") or ():
+            token = str(raw or "").strip().upper()
+            if token:
+                names.append(token)
+    counts = live.get("plan_sheet_finish_code_counts")
+    return {
+        "page_roles": [
+            dict(row) for row in (live.get("page_roles") or ())
+            if isinstance(row, Mapping)
+        ],
+        "foreign_decoded_page_ids": list(live.get("foreign_decoded_page_ids") or ()),
+        "finish_mark_typed_negatives": [
+            dict(row) for row in (live.get("finish_mark_typed_negatives") or ())
+            if isinstance(row, Mapping)
+        ],
+        "plan_sheet_finish_marks": [
+            dict(row) for row in (live.get("plan_sheet_finish_marks") or ())
+            if isinstance(row, Mapping)
+        ],
+        "plan_sheet_finish_code_counts": dict(counts) if isinstance(counts, Mapping) else {},
+        "title_strip_room_names": sorted(set(names)),
+        "use_section_label_as_floor_polygon_target": False,
+        "section_label_is_not_exclusive_room": True,
+        "unique_floor_mark_bind_allowed": False,
+        "section_boundary_ambiguous": True,
+        "exclusive_hatch_for_one_section": False,
+        "independent_section_quantity_allowed": False,
+        "mutates_canonical_walls_openings_rooms": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
 def bbox_hits_cursor_schedule_or_legend_code_negative(
     bbox: Sequence[float] | None,
     negatives: Sequence[Mapping[str, Any]] | None,

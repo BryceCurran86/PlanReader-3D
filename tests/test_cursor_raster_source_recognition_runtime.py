@@ -53,6 +53,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_title_strip_room_name_receipts,
     cursor_same_native_block_dimension_tokens,
     stamp_cursor_extractor_finish_scope_live,
+    cursor_finish_scope_packet_from_extractor,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
     max_inside_face_from_canonical_trace,
@@ -1849,7 +1850,30 @@ def test_extractor_live_stamps_plan_sheet_marks_without_unique_winner():
     assert live.get("independent_section_quantity_allowed") is False
     assert live.get("title_strip_room_names") == []
     assert live.get("measurement_authorized") is False
+    packet = cursor_finish_scope_packet_from_extractor(extractor)
+    assert packet["unique_floor_mark_bind_allowed"] is False
+    assert packet["section_boundary_ambiguous"] is True
+    assert packet["independent_section_quantity_allowed"] is False
+    assert packet["mutates_canonical_walls_openings_rooms"] is False
     doc.close()
+
+
+def test_finish_scope_packet_merges_title_strip_names_from_live_and_sidecar():
+    class _Extractor:
+        cursor_raster_recognition_live = {
+            "title_strip_room_names": ["DRY STORE"],
+            "page_roles": [],
+        }
+        cursor_raster_canonical_handoff_live = {
+            "sidecars": [
+                {"open_plan_section_evidence": {"title_strip_room_names": ["COLD ROOM", "DRY STORE"]}},
+            ],
+        }
+
+    packet = cursor_finish_scope_packet_from_extractor(_Extractor())
+    assert packet["title_strip_room_names"] == ["COLD ROOM", "DRY STORE"]
+    assert packet["unique_floor_mark_bind_allowed"] is False
+    assert "OFFICE" not in packet["title_strip_room_names"]
 
 
 def test_extractor_live_stamps_caller_extra_codes_without_unique_winner():
