@@ -210,6 +210,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "cursor_stamp_source_extra_codes" in source
     assert "cursor_attach_cu30_canonical_handoff" in source
     assert "hatch_tick_regions" in source
+    assert "white_background_fill_receipts" in source
     assert "_matching_parent_floor_for_section_gate" in source
     assert "allow_unique_bind" in source
     assert source.find("mark_page_ids") < source.find("if len(candidates) > 1")
@@ -251,6 +252,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "cursor_hatch_cannot_issue_section_quantity" in consume_src
     assert "issue_section_quantity_from_hatch" in consume_src
     assert "hatch_tick_regions" in registrar_src
+    assert "white_background_fill_receipts" in registrar_src
     empty = CrossViewFloorFinishResult(
         status=EvidenceResolutionStatus.ABSTAINED,
         reason_codes=("test",),

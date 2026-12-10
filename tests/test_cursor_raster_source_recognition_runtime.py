@@ -43,6 +43,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_hatch_regions_inside_parent_box,
     cursor_extract_plan_sheet_hatch_tick_regions,
     cursor_white_background_fill_receipts,
+    cursor_white_fill_is_not_wall_or_room,
     cursor_hatch_ticks_inside_parent_polygon,
     cursor_section_registration_handoff,
     cursor_section_label_is_not_exclusive_room,
@@ -2117,6 +2118,23 @@ def test_hatch_ticks_require_repeating_unfilled_rects_and_white_fills_are_not_ha
     assert packet["independent_section_quantity_allowed"] is False
     assert any(row.get("hatch_tick") for row in packet.get("hatch_tick_regions") or ())
     assert any(row.get("white_background_fill") for row in packet.get("white_background_fill_receipts") or ())
+    white_gate = cursor_white_fill_is_not_wall_or_room(
+        white_background_fill_receipts=whites,
+        target_box_pdf_pts=(50.0, 50.0, 70.0, 70.0),
+    )
+    assert white_gate["white_fill_is_wall"] is False
+    assert white_gate["white_fill_is_hatch"] is False
+    assert white_gate["white_fill_used_as_room_polygon"] is False
+    assert white_gate["skip_unique_bind"] is False
+    assert white_gate["unique_floor_mark_bind_allowed"] is False
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        white_background_fill_receipts=whites,
+        candidate_count=1,
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["white_fill_is_wall"] is False
+    assert exclusive["white_fill_used_as_room_polygon"] is False
     labels = (
         {"text": "FOOD PREP", "bbox": (10.0, 8.0, 14.0, 12.0)},
         {"text": "WASH UP", "bbox": (16.0, 8.0, 20.0, 12.0)},

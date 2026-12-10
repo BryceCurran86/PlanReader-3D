@@ -2868,6 +2868,36 @@ def cursor_white_background_fill_receipts(
     return tuple(out)
 
 
+def cursor_white_fill_is_not_wall_or_room(
+    *,
+    white_background_fill_receipts: Sequence[Any] | None = None,
+    target_box_pdf_pts: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """Near-white CAD fills are not walls, hatch, or room polygons.
+
+    Does not skip exclusive-room unique-bind. Colour is not authority. Never FIRM.
+    """
+    fills = tuple(
+        dict(row)
+        for row in (white_background_fill_receipts or ())
+        if isinstance(row, Mapping)
+    )
+    return {
+        "white_background_fill_count": len(fills),
+        "target_box_pdf_pts": (
+            list(target_box_pdf_pts) if target_box_pdf_pts is not None else None
+        ),
+        "white_fill_is_wall": False,
+        "white_fill_is_hatch": False,
+        "white_fill_used_as_room_polygon": False,
+        "unique_floor_mark_bind_allowed": False,
+        "skip_unique_bind": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "white_background_fill_is_not_wall_or_room",
+    }
+
+
 def cursor_extract_plan_sheet_hatch_tick_regions(
     page: Any,
     page_index: int | None = None,
@@ -4030,13 +4060,15 @@ def cursor_section_not_room_bind_gate(
     parent_page_index: Any = None,
     hatch_tick_regions: Sequence[Any] | None = None,
     hatch_regions: Sequence[Any] | None = None,
+    white_background_fill_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
     Composes registrar skip, CrossView skip, 0.95 parent-cover, target-box
     ring refusal, and labels inside the parent wall polygon. Cursor never
     sets unique_floor_mark_bind_allowed True and never authorizes measurement.
-    Hatch ticks remain ABSTAIN for independent section m².
+    Hatch ticks remain ABSTAIN for independent section m². White fills are
+    not walls, hatch, or room polygons and do not skip exclusive-room bind.
     """
     page_marks = tuple(
         row
@@ -4120,6 +4152,10 @@ def cursor_section_not_room_bind_gate(
         hatch_tick_regions=hatch_tick_regions,
         hatch_regions=hatch_regions,
     )
+    white_fill = cursor_white_fill_is_not_wall_or_room(
+        white_background_fill_receipts=white_background_fill_receipts,
+        target_box_pdf_pts=target_box_pdf_pts,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -4172,6 +4208,11 @@ def cursor_section_not_room_bind_gate(
             hatch_qty.get("independent_section_quantity_allowed")
         ),
         "hatch_ticks_cannot_issue_section_quantity": True,
+        "white_fill_is_wall": bool(white_fill.get("white_fill_is_wall")),
+        "white_fill_is_hatch": bool(white_fill.get("white_fill_is_hatch")),
+        "white_fill_used_as_room_polygon": bool(
+            white_fill.get("white_fill_used_as_room_polygon")
+        ),
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
