@@ -2054,6 +2054,12 @@ def cursor_title_strip_room_name_receipts(
     out: list[dict[str, Any]] = []
     join_pt = max(_GAP_MIN_PT * 2.0, 8.0)
     mm_near_pt = 24.0
+    stop = frozenset({
+        "A", "AN", "AND", "THE", "TO", "OF", "IN", "FOR", "ALL", "BE", "OR",
+        "WE", "AT", "AS", "BY", "ON", "IS", "ARE", "NOT", "NO", "WITH",
+        "TABLE", "PART", "VOL", "BCA", "NCC", "REV", "MM", "AFL", "UNO",
+        "DWG", "NTS", "NOTED",
+    })
     for (page_index, block_no), members in fields_by_block.items():
         bands: list[list[dict[str, Any]]] = []
         for row in sorted(members, key=lambda item: (_y_mid(item) or 0.0, _x0(item))):
@@ -2090,12 +2096,33 @@ def cursor_title_strip_room_name_receipts(
                 current.append(row)
             if current:
                 runs.append(current)
-            phrases = [run for run in runs if len(run) >= 2]
+            phrases = []
+            for run in runs:
+                tokens = [
+                    str(row.get("text") or "").strip().upper() for row in run
+                ]
+                if not (2 <= len(tokens) <= 3):
+                    continue
+                if any(token in stop or len(token) < 3 for token in tokens):
+                    continue
+                phrases.append(run)
             band_y = _y_mid(band[0])
+            phrase_boxes = [
+                box
+                for run in phrases
+                for box in (_seg4(row.get("bbox")) for row in run)
+                if box is not None
+            ]
+            span_pt = (
+                max(box[2] for box in phrase_boxes) - min(box[0] for box in phrase_boxes)
+                if phrase_boxes else 0.0
+            )
+            mm_hits = sum(1 for mm_y in mm_ys if abs(band_y - mm_y) <= mm_near_pt) if band_y is not None else 0
             if (
                 len(phrases) < 2
                 or band_y is None
-                or not any(abs(band_y - mm_y) <= mm_near_pt for mm_y in mm_ys)
+                or span_pt > 480.0
+                or mm_hits < 2
             ):
                 continue
             for run in phrases:

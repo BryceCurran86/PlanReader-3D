@@ -2171,12 +2171,25 @@ def test_title_strip_room_names_cannot_unique_own_finish_marks():
         {"text": "COLD", "block_no": 2, "page_index": 2, "bbox": (60.0, 10.0, 80.0, 18.0)},
         {"text": "ROOM", "block_no": 2, "page_index": 2, "bbox": (82.0, 10.0, 100.0, 18.0)},
         {"text": "3950", "block_no": 2, "page_index": 2, "bbox": (10.0, 20.0, 30.0, 28.0)},
+        {"text": "150", "block_no": 2, "page_index": 2, "bbox": (60.0, 20.0, 78.0, 28.0)},
         {"text": "OFFICE", "block_no": 3, "page_index": 2, "bbox": (10.0, 80.0, 40.0, 90.0)},
     )
     strips = cursor_title_strip_room_name_receipts(words)
     names = sorted(set(row["text"] for row in strips))
     assert {"COLD ROOM", "DRY STORE"} <= set(names)
     assert "OFFICE" not in names
+    notes = (
+        {"text": "AN", "block_no": 9, "page_index": 2, "bbox": (10.0, 10.0, 18.0, 18.0)},
+        {"text": "ASSUMED", "block_no": 9, "page_index": 2, "bbox": (20.0, 10.0, 50.0, 18.0)},
+        {"text": "HEIGHT", "block_no": 9, "page_index": 2, "bbox": (52.0, 10.0, 80.0, 18.0)},
+        {"text": "OF", "block_no": 9, "page_index": 2, "bbox": (82.0, 10.0, 90.0, 18.0)},
+        {"text": "ALL", "block_no": 9, "page_index": 2, "bbox": (200.0, 10.0, 220.0, 18.0)},
+        {"text": "GLAZING", "block_no": 9, "page_index": 2, "bbox": (222.0, 10.0, 260.0, 18.0)},
+        {"text": "TO", "block_no": 9, "page_index": 2, "bbox": (262.0, 10.0, 274.0, 18.0)},
+        {"text": "COMPLY", "block_no": 9, "page_index": 2, "bbox": (276.0, 10.0, 310.0, 18.0)},
+        {"text": "2040", "block_no": 9, "page_index": 2, "bbox": (10.0, 22.0, 30.0, 30.0)},
+    )
+    assert cursor_title_strip_room_name_receipts(notes) == ()
     assert all(row["unique_floor_mark_bind_allowed"] is False for row in strips)
     receipt = compile_cursor_raster_recognition(
         _box_faces(),
