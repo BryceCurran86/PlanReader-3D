@@ -304,7 +304,7 @@ def _opening_quantity(
             )
         ):
             return None
-        measurement_record_id = head_record_id
+        measurement_record_id = label_record_id
         quantity_authority = (
             LIVE_OPENING_DOCUMENT_JOINERY_DOOR_HEIGHT_AREA_QUANTITY_AUTHORITY
         )
