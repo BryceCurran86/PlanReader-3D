@@ -20,7 +20,10 @@ from typing import Any
 from pb_migration_contracts import stable_contract_id
 from pb_raster_opening_source_primitives import (
     BAND_MAX_THICKNESS_PT,
+    BAND_MIN_ASPECT,
     BAND_MIN_RUN_PT,
+    LINE_THRESHOLD,
+    MASS_THRESHOLD,
     MAX_PRIMITIVES,
     POCHE_MIN_PT,
     RASTER_LINE_RUN,
@@ -900,7 +903,8 @@ def compile_cursor_raster_recognition(
         "CANDIDATE" if handoff["status"] == "CANDIDATE" else "ABSTAINED",
         handoff["reason"],
         n=int(handoff.get("bound_wall_count") or 0)
-        + int(handoff.get("bound_opening_count") or 0),
+        + int(handoff.get("bound_opening_count") or 0)
+        + int(handoff.get("bound_room_count") or 0),
     )
 
     payload = {
@@ -928,6 +932,18 @@ def compile_cursor_raster_recognition(
         "official_frozen120_score_change": 0,
         "raster_primitive_schema_version": RASTER_OPENING_PRIMITIVE_SCHEMA_VERSION,
         "raster_primitive_detector_version": RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION,
+        "raster_primitive_detector_constants": {
+            "mass_threshold": MASS_THRESHOLD,
+            "line_threshold": LINE_THRESHOLD,
+            "poche_min_pt": POCHE_MIN_PT,
+            "band_min_run_pt": BAND_MIN_RUN_PT,
+            "band_max_thickness_pt": BAND_MAX_THICKNESS_PT,
+            "band_min_aspect": BAND_MIN_ASPECT,
+            "thin_run_min_pt": THIN_RUN_MIN_PT,
+            "thin_run_max_thickness_pt": THIN_RUN_MAX_THICKNESS_PT,
+            "max_primitives": MAX_PRIMITIVES,
+            "source_snap_pt_unused_as_join": _SOURCE_SNAP_PT,
+        },
         "evidence_geometries": [
             {"kind": kind, "geometry_pt": [float(v) for v in geom]}
             for kind, group in (
@@ -948,6 +964,9 @@ def compile_cursor_raster_recognition(
             "page_index": payload["page_index"],
             "schema_version": payload["schema_version"],
             "primitive_counts": payload["primitive_counts"],
+            "raster_primitive_detector_version": payload[
+                "raster_primitive_detector_version"
+            ],
         },
         digest_chars=32,
     )
@@ -1483,6 +1502,9 @@ def _max_canonical_handoff(
         "commercial_publishable": False,
         "producer": CURSOR_RASTER_PRODUCER,
         "canonical_producer": "pb_canonical_source_trace_runtime",
+        "unresolved_task_ids": sorted(
+            tid for tid, rec in tasks.items() if rec.status == "ABSTAINED"
+        ),
         "max_boundary_source_evidence_present": isinstance(
             (max_inside_face_candidate or {}).get("boundary_source_evidence"), Mapping
         ) if isinstance(max_inside_face_candidate, Mapping) else False,
@@ -1560,9 +1582,6 @@ def _max_canonical_handoff(
         "wall_binds": wall_binds,
         "opening_binds": opening_binds,
         "room_binds": room_binds,
-        "unresolved_task_ids": [
-            tid for tid, rec in tasks.items() if rec.status == "ABSTAINED"
-        ],
     }
 
 

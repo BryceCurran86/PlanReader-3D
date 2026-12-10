@@ -575,7 +575,14 @@ def test_translation_invariance_and_recovered_detector_lineage():
     assert kind["kind_authorized"] is False
     assert r1["raster_primitive_schema_version"] == RASTER_OPENING_PRIMITIVE_SCHEMA_VERSION
     assert r1["raster_primitive_detector_version"] == RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION
+    constants = r1["raster_primitive_detector_constants"]
+    assert constants["max_primitives"] == 20_000
+    assert constants["source_snap_pt_unused_as_join"] == 2.5
+    assert constants["band_min_run_pt"] == 4.0
     assert r1["official_frozen120_score_change"] == 0
+    assert r1["max_canonical_handoff"]["unresolved_task_ids"] == sorted(
+        r1["max_canonical_handoff"]["unresolved_task_ids"]
+    )
 
 
 def test_source_words_are_typed_negatives_not_openings_or_walls():
