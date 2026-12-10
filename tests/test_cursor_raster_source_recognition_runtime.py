@@ -37,6 +37,8 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_finish_marks_inside_box,
     cursor_section_vs_parent_room_receipt,
     cursor_false_internal_wall_assumption_faces,
+    cursor_hatch_regions_inside_parent_box,
+    cursor_section_registration_handoff,
     stamp_cursor_extractor_finish_scope_live,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
@@ -1874,6 +1876,35 @@ def test_multiword_section_phrases_require_the_same_native_block():
     assert all(row[0] != "FOOD" for row in texts)
     assert all(not (row[0] == "WASH UP" and row[1] == 22) for row in texts)
     assert all(row["implies_partition_wall"] is False for row in labels)
+
+
+def test_hatch_regions_and_registration_handoff_are_not_section_authority():
+    inside = cursor_hatch_regions_inside_parent_box(
+        ((10.0, 10.0, 30.0, 30.0), (200.0, 200.0, 210.0, 210.0)),
+        (0.0, 0.0, 100.0, 100.0),
+    )
+    assert len(inside) == 1
+    assert inside[0]["section_transition"] is True
+    assert inside[0]["unique_section_finish"] is False
+    assert inside[0]["section_polygon_invented"] is False
+    blocked = cursor_section_registration_handoff(
+        dpi=144,
+        source_image_sha256="not-a-hash",
+        support_page_index=11,
+        target_page_index=7,
+    )
+    assert blocked["registration"]["status"] == "ABSTAINED"
+    assert blocked["mutates_canonical_walls_openings_rooms"] is False
+    ok = cursor_section_registration_handoff(
+        dpi=144,
+        source_image_sha256="b" * 64,
+        matrix_abcd=(2.0, 0.0, 0.0, 2.0),
+        support_page_index=11,
+        target_page_index=7,
+    )
+    assert ok["registration"]["status"] == "CANDIDATE"
+    assert ok["measurement_authorized"] is False
+    assert ok["section_polygon_invented"] is False
 
 
 def test_extractor_class_source_does_not_embed_wall_topology_isolation_token():

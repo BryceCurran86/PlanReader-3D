@@ -1840,6 +1840,7 @@ def cursor_section_vs_parent_room_receipt(
     single_line_faces: Sequence[Any] | None = None,
     paired_faces: Sequence[Any] | None = None,
     registration: Any = None,
+    hatch_regions: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Distinguish a parent room box from finish-section evidence.
 
@@ -1890,6 +1891,11 @@ def cursor_section_vs_parent_room_receipt(
             if registration is not None
             else (registration.get("status") if isinstance(registration, Mapping) else None)
         ),
+        "hatch_regions_in_parent": [
+            dict(row) for row in cursor_hatch_regions_inside_parent_box(
+                hatch_regions, parent_room_box,
+            )
+        ],
         "measurement_authorized": False,
         "commercial_publishable": False,
     }
@@ -1968,6 +1974,81 @@ def cursor_false_internal_wall_assumption_faces(
         if len(out) >= MAX_PRIMITIVES:
             break
     return tuple(out)
+
+
+def cursor_hatch_regions_inside_parent_box(
+    regions: Sequence[Any] | None,
+    parent_room_box: Sequence[float] | None,
+) -> tuple[dict[str, Any], ...]:
+    """Retain hatch/fill region boxes inside the parent room box.
+
+    Not an m2, not a unique finish, and not cold-room exclusion by colour.
+    Does not invent a section polygon. Not measurement authority.
+    """
+    try:
+        bx0, by0, bx1, by1 = (float(v) for v in (parent_room_box or ())[:4])
+    except (TypeError, ValueError, IndexError):
+        return ()
+    if not all(math.isfinite(v) for v in (bx0, by0, bx1, by1)):
+        return ()
+    if bx1 < bx0:
+        bx0, bx1 = bx1, bx0
+    if by1 < by0:
+        by0, by1 = by1, by0
+    out: list[dict[str, Any]] = []
+    for raw in regions or ():
+        box = None
+        if isinstance(raw, Mapping):
+            box = raw.get("bbox") or raw.get("bbox_pdf_pts") or raw.get("bounds_pdf_pts")
+        else:
+            box = raw
+        seg = _seg4(box)
+        if seg is None:
+            continue
+        mx, my = (seg[0] + seg[2]) / 2.0, (seg[1] + seg[3]) / 2.0
+        if not (bx0 <= mx <= bx1 and by0 <= my <= by1):
+            continue
+        out.append(
+            {
+                "bbox": list(seg),
+                "section_transition": True,
+                "unique_section_finish": False,
+                "section_polygon_invented": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+            }
+        )
+        if len(out) >= MAX_PRIMITIVES:
+            break
+    return tuple(out)
+
+
+def cursor_section_registration_handoff(
+    *,
+    dpi: int | None,
+    source_image_sha256: str,
+    matrix_abcd: Sequence[float] | None = None,
+    support_page_index: int | None = None,
+    target_page_index: int | None = None,
+) -> dict[str, Any]:
+    """CU-R07: existing CU09/CU10 registration for section correspondence.
+
+    Does not invent a second scale resolver or mutate canonical walls.
+    """
+    receipt = authenticate_raster_vector_registration(
+        dpi=dpi,
+        source_image_sha256=source_image_sha256,
+        matrix_abcd=matrix_abcd,
+    )
+    return {
+        "support_page_index": _as_page_index(support_page_index),
+        "target_page_index": _as_page_index(target_page_index),
+        "registration": receipt.to_dict(),
+        "mutates_canonical_walls_openings_rooms": False,
+        "section_polygon_invented": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
 
 
 # Existing sheet-type labels from weighted_page_type. Not a second resolver.
