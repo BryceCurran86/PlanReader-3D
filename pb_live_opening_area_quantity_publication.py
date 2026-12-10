@@ -272,7 +272,12 @@ def _opening_quantity(
         label_record_id = opening.figured_area_record_id
         head_record_id = opening.document_joinery_head_height_record_id
         has_swing_leaf = any(
-            str(eid).startswith("source_drawn_door_leaf_")
+            str(eid).startswith((
+                "source_drawn_door_leaf_",
+                "source_swing_",
+                "source_raster_door_swing_",
+                "local_opening_kind_",
+            ))
             for eid in evidence_ids
         )
         if (
