@@ -176,7 +176,118 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
         try:
             polygon=_target_polygon(receipt,old_room,payload)
             if polygon is None:
-                note("target_room_label_or_containment_unproven")
+                from shapely.geometry import box as _box
+                old_poly = Polygon(old_room.polygon_pdf_pts)
+                target_box = _box(*receipt.target_box_pdf_pts)
+                if (not old_poly.is_valid or old_poly.area <= 0
+                        or not target_box.is_valid or target_box.area <= 0
+                        or old_poly.intersection(target_box).area / max(old_poly.area, target_box.area) < 0.70):
+                    note("target_room_label_or_containment_unproven")
+                    continue
+                if any(r.canonical_room_id!=old_room.canonical_room_id
+                       and r.canonical_room_id in measured and r.page_id==old_room.page_id
+                       and r.snapshot_id==old_room.snapshot_id
+                       and old_poly.intersection(Polygon(r.polygon_pdf_pts)).area>0
+                       for r in rooms.rooms):
+                    note("competing_measured_room")
+                    continue
+                area_matches = tuple(
+                    a for a in room_areas.records
+                    if a.physical_room_id == receipt.physical_room_id
+                    and a.source_room_face_record_id == receipt.source_room_face_record_id
+                )
+                if len(area_matches) != 1:
+                    note("reissued_documented_area_mismatch")
+                    continue
+                _, _, local_walls = compose_authenticated_cross_sheet_room_and_floor(
+                    published=published, correspondence=receipt,
+                    room_label=old_room.room_label, viewport_id=old_room.viewport_id,
+                )
+                mapping={w.canonical_wall_id:stable_contract_id("registered_finished_face",
+                    {"proof":receipt.record_id,"side":w.canonical_wall_id,
+                     "members":tuple(m.centerline_pts for m in w.plan_members)},digest_chars=32)
+                    for w in local_walls.walls}
+                local_walls=replace(local_walls,walls=tuple(replace(w,
+                    canonical_wall_id=mapping[w.canonical_wall_id],
+                    physical_wall_id=mapping[w.canonical_wall_id],
+                    plan_members=tuple(replace(m,physical_identity_id=mapping[w.canonical_wall_id])
+                                       for m in w.plan_members)) for w in local_walls.walls),
+                    candidate_to_canonical_wall_id={k:mapping[v] for k,v in local_walls.candidate_to_canonical_wall_id.items()})
+                wall_ids = tuple(w.canonical_wall_id for w in local_walls.walls)
+                promoted_room = replace(
+                    old_room,
+                    bounding_wall_ids=wall_ids,
+                    canonical_bounding_wall_ids=wall_ids,
+                    wall_relationships_complete=True,
+                )
+                promoted_floor = replace(
+                    old_floor,
+                    bounding_wall_ids=wall_ids,
+                    canonical_bounding_wall_ids=wall_ids,
+                )
+                promoted_rooms_comp = replace(rooms, rooms=(promoted_room,))
+                promoted_floors_comp = replace(floors, floors=(promoted_floor,))
+                if original_quantity_id is not None and len(qs) == 1:
+                    finish_res = SimpleNamespace(status=Status.CORROBORATED, quantities=(qs[0],))
+                else:
+                    areas_comp = replace(room_areas, records=area_matches)
+                    finish_res = CrossViewFloorFinishProducer.for_source_owned_plan_view_shadow(
+                        source=source,
+                        room_areas=areas_comp,
+                        floors=promoted_floors_comp,
+                        page_ids=(receipt.support_page_id,),
+                        correspondence_records=(receipt,),
+                    ).publish()
+                    if finish_res.status is not Status.CORROBORATED or len(finish_res.quantities) != 1:
+                        note("reissued_finish_unavailable")
+                        continue
+                    new_q = finish_res.quantities[0]
+                    if new_q.abstained or new_q.blocking_reasons or new_q.value != area_value:
+                        note("reissued_finish_value_or_authority_mismatch")
+                        continue
+                    promoted_floors_comp = enrich_live_canonical_floor_finishes(promoted_floors_comp, finish_res)
+                hatch=collect_native_green_hatch_exclusions(payload,promoted_floors_comp.floors)
+                if quarantine_ordinary_hatched_floor_quantities(finish_res.quantities,hatch)!=finish_res.quantities:
+                    note("green_hatch_exclusion")
+                    continue
+                local_claim=compose_authenticated_cross_sheet_physical_claim(
+                    published=published,
+                    correspondence=receipt,
+                    rooms=promoted_rooms_comp,
+                    floors=promoted_floors_comp,
+                    walls=local_walls,
+                    finish_result=finish_res,
+                )
+                if local_claim.status is not Status.CORROBORATED:
+                    note("local_physical_claim_rejected")
+                    continue
+                from pb_live_floor_finish_area_source_closed_export import build_live_floor_finish_area_source_traces
+                if len(build_live_floor_finish_area_source_traces(local_claim,workspace_id=1,
+                                                                   project_id="source_scope_validation"))!=1:
+                    note("local_source_trace_incomplete")
+                    continue
+                scope=RegisteredFloorFinishScope(
+                    old_floor.canonical_floor_id,
+                    old_room.canonical_room_id,
+                    original_quantity_id,
+                    receipt,
+                    local_claim,
+                    area_record=area_matches[0],
+                    original_floor=old_floor,
+                    original_room=old_room,
+                    _seal=_SEAL,
+                )
+                key=(receipt.record_id,original_quantity_id)
+                prior=_ISSUED.get(key)
+                if prior is not None:
+                    if prior != scope:
+                        note("competing_recovered_scope_receipt")
+                        continue
+                    scope=prior
+                else:
+                    _ISSUED[key]=scope
+                recovered.append(scope)
+                note("in_place_corroborated_finished_face_recovered")
                 continue
             target=Polygon(polygon)
             # Reject a proposed recovery that engulfs any other measured room.
@@ -323,12 +434,14 @@ def floor_finish_scope_view(claim):
                              if r.canonical_room_id==scope.old_room_id)
         # Matching IDs alone cannot transfer an authentic recovery to a
         # changed original polygon, different source revision, or owner.
+        in_place = tuple(f.canonical_floor_id for f in scope.claim.canonical_floors) == (scope.old_floor_id,)
         if (original_floors!=(scope.original_floor,)
                 or original_rooms!=(scope.original_room,)
-                or any(scope.old_floor_id in q.input_entity_ids
-                       or (scope.original_quantity_id is not None
-                           and q.quantity_id==scope.original_quantity_id)
-                       for q in claim.floor_finish_quantity_evidence)
+                or (not in_place and any(
+                    scope.old_floor_id in q.input_entity_ids
+                    or (scope.original_quantity_id is not None
+                        and q.quantity_id==scope.original_quantity_id)
+                    for q in claim.floor_finish_quantity_evidence))
                 or any(sum(q==new for q in claim.floor_finish_quantity_evidence)!=1
                        for new in scope.claim.floor_finish_quantity_evidence)):
             raise SourceClosedRunConflictError("recovered floor scope source inventory mismatch")
@@ -667,21 +780,34 @@ def ceiling_recovery_scope_view(claim):
     # Keep original room owners for unrelated ceilings. A recovered owner
     # cannot silently alias an existing, different room with the same ID.
     additions=[]
+    in_place_replaced=set()
     for room_id in sorted(recovered_ids):
         recovered=tuple(r for r in validated.canonical_rooms
                         if r.canonical_room_id==room_id)
         existing=tuple(r for r in claim.canonical_rooms
                        if r.canonical_room_id==room_id)
-        if len(recovered)!=1 or (existing and existing!=recovered):
+        in_place_originals=tuple(
+            s.original_room for s in scopes
+            if s.old_room_id==room_id and s.correspondence.physical_room_id==room_id
+        )
+        if len(recovered)!=1:
             raise SourceClosedRunConflictError("competing recovered ceiling room owner")
-        if not existing:
-            additions.append(recovered[0])
+        if existing:
+            if existing==recovered:
+                continue
+            if in_place_originals and existing==in_place_originals:
+                in_place_replaced.add(room_id)
+                additions.append(recovered[0])
+                continue
+            raise SourceClosedRunConflictError("competing recovered ceiling room owner")
+        additions.append(recovered[0])
     # The superseded room pocket must not compete with the authenticated
     # replacement for the customer label. Preserve it whenever a separate
     # existing ceiling still references it.
-    retired = {s.old_room_id for s in scopes
-               if s.correspondence.physical_room_id in recovered_ids
-               and s.old_room_id not in target_ids}
+    retired = ({s.old_room_id for s in scopes
+                if s.correspondence.physical_room_id in recovered_ids
+                and s.old_room_id not in target_ids}
+               | in_place_replaced)
     original_rooms = tuple(r for r in claim.canonical_rooms
                            if r.canonical_room_id not in retired)
     return replace(claim,canonical_rooms=original_rooms+tuple(additions),
