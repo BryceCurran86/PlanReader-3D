@@ -189,6 +189,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_default_collector_keeps_behavior,
     cursor_historical_bodies_are_retained,
     cursor_published_count_is_not_new_recovery,
+    cursor_append_only_area_is_not_new_count,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -14168,6 +14169,70 @@ def test_published_count_is_not_new_recovery_not_unique_bind():
     assert copied["measurement_authorized"] is False
     assert copied["wall_authority"] is False
     assert len(copied["raster_published_count_receipts"]) == 1
+
+
+def test_append_only_area_is_not_new_count_not_unique_bind():
+    receipts = (
+        {"kind": "raster_append_only_area"},
+    )
+    sanitised = cursor_append_only_area_is_not_new_count(receipts)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["existence_authority"] is False
+    assert sanitised["opening_authority"] is False
+    assert sanitised["prediction_input"] is False
+    assert sanitised["takeoff_eligible"] is False
+    assert sanitised["measurement_authorized"] is False
+    assert len(sanitised["raster_append_only_area_receipts"]) == 1
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "raster_append_only_area_receipts": list(receipts),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["raster_append_only_area_receipts"]) == 1
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        raster_append_only_area_receipts=pkt.get(
+            "raster_append_only_area_receipts"
+        ),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["append_only_area_is_not_new_count"] is True
+    assert exclusive["measurement_authorized"] is False
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    assert exclusive["cu30_sidecar_is_not_unique_bind"] is True
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        raster_append_only_area_receipts=pkt.get(
+            "raster_append_only_area_receipts"
+        ),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        raster_append_only_area_receipts=pkt.get(
+            "raster_append_only_area_receipts"
+        ),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["measurement_authorized"] is False
+    assert copied["wall_authority"] is False
+    assert len(copied["raster_append_only_area_receipts"]) == 1
 
 
 def test_target_box_is_never_a_physical_room_polygon():
