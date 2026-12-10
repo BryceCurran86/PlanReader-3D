@@ -974,6 +974,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_unwired_wall_net_area_receipts=row.get(
                     "raster_unwired_wall_net_area_receipts"
                 ),
+                raster_schedule_tag_deduction_receipts=row.get(
+                    "raster_schedule_tag_deduction_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
