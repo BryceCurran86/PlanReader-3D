@@ -1471,7 +1471,7 @@ _TYPOGRAPHY_QUOTE_CHARS = "\"'\u2018\u2019\u201c\u201d"
 
 
 def _schedule_block_untrusted_is_typography_only(
-    recovered_words: Sequence[Any],
+    recovered_words: Sequence[object],
 ) -> bool:
     """Return True iff untrusted leftovers in a recovered schedule row are typography-only.
 
