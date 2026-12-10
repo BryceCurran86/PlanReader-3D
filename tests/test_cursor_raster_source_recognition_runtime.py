@@ -59,6 +59,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_extra_codes_from_source,
     cursor_extra_codes_for_finish_scope_packet,
     cursor_register_cross_sheet_floor_finish_with_section_handoffs,
+    cursor_skip_rcp_unique_bind_for_open_plan_section,
     cursor_union_caller_extra_codes,
     cursor_target_box_is_not_room_polygon,
     cursor_section_not_room_bind_gate,
@@ -2670,6 +2671,43 @@ def test_shadow_dropin_collects_section_handoffs_without_editing_p1(monkeypatch)
     assert rows[0]["proposed_room_label"] == "WORK ZONE"
     assert rows[0]["mint_unique_mark_correspondence"] is False
     assert rows[0]["commercial_publishable"] is False
+
+
+def test_rcp_unique_bind_skipped_for_section_not_exclusive_room():
+    floors = type("Floors", (), {})()
+    floors.open_plan_section_handoffs = (
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+        },
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WASH ZONE",
+        },
+    )
+    section = cursor_skip_rcp_unique_bind_for_open_plan_section(
+        proposed_room_label="WORK ZONE",
+        floors=floors,
+    )
+    assert section["skip_register_rcp_with_target_box"] is True
+    assert section["skip_unique_bind"] is True
+    assert section["measurement_authorized"] is False
+    assert section["commercial_publishable"] is False
+    reverse_alias = cursor_skip_rcp_unique_bind_for_open_plan_section(
+        proposed_room_label="ZONE WORK",
+        floors=floors,
+    )
+    assert reverse_alias["skip_register_rcp_with_target_box"] is True
+    exclusive = cursor_skip_rcp_unique_bind_for_open_plan_section(
+        proposed_room_label="TEST ROOM",
+        floors=floors,
+    )
+    assert exclusive["skip_register_rcp_with_target_box"] is False
+    empty = cursor_skip_rcp_unique_bind_for_open_plan_section(
+        proposed_room_label="WORK ZONE",
+        floors=None,
+    )
+    assert empty["skip_register_rcp_with_target_box"] is False
 
 
 def test_tgt_in_floor_alone_is_not_exclusive_room_identity():

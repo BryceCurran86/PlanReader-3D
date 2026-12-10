@@ -3702,6 +3702,51 @@ def cursor_register_cross_sheet_floor_finish_with_section_handoffs(
     return records, rows
 
 
+def cursor_skip_rcp_unique_bind_for_open_plan_section(
+    *,
+    proposed_room_label: str | None = None,
+    floors: Any = None,
+    section_label_tokens: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Skip exclusive RCP unique-bind when the label is an open-plan section.
+
+    Cursor-owned call sites use this instead of editing the RCP registrar.
+    A parent exclusive room with no matching section label is left unchanged.
+    Never FIRM.
+    """
+    tokens: list[str] = [
+        str(tok or "").strip()
+        for tok in (section_label_tokens or ())
+        if str(tok or "").strip()
+    ]
+    for row in (
+        *cursor_open_plan_section_recoveries_from_floors(floors),
+        *cursor_open_plan_section_handoffs_from_carrier(floors),
+    ):
+        lab = str(row.get("proposed_room_label") or "").strip()
+        if lab:
+            tokens.append(lab)
+    proposed = _cursor_room_name_identity(proposed_room_label)
+    identities = tuple(
+        dict.fromkeys(_cursor_room_name_identity(tok) for tok in tokens if tok)
+    )
+    identities = tuple(ident for ident in identities if ident)
+    skip = bool(proposed) and proposed in identities
+    return {
+        "skip_register_rcp_with_target_box": skip,
+        "skip_unique_bind": skip,
+        "scope_kind": "open_plan_section" if skip else "exclusive_room_candidate",
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": (
+            "open_plan_section_rcp_unique_bind_skipped"
+            if skip
+            else "exclusive_room_rcp_candidate"
+        ),
+    }
+
+
 def cursor_target_box_is_not_room_polygon(
     *,
     wall_bounded_polygon_pdf_pts: Sequence[Any] | None = None,

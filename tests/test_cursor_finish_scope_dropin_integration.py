@@ -216,6 +216,9 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "cursor_attach_open_plan_section_recoveries" in inspect.getsource(
         scope_mod._consume_open_plan_section_handoffs
     )
+    assert "cursor_skip_rcp_unique_bind_for_open_plan_section" in inspect.getsource(
+        scope_mod.recover_registered_room_ceilings
+    )
     empty = CrossViewFloorFinishResult(
         status=EvidenceResolutionStatus.ABSTAINED,
         reason_codes=("test",),

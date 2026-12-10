@@ -683,6 +683,20 @@ def recover_registered_scope_ceilings(*, scopes, source, existing_ceilings,
             receipt=resolve_registered_ceiling_for_room(
                 room=room,area_record=scope.area_record,source=source)
             keep=None
+            try:
+                from pb_cursor_raster_source_recognition_runtime import (
+                    cursor_skip_rcp_unique_bind_for_open_plan_section,
+                )
+            except ImportError:
+                cursor_skip_rcp_unique_bind_for_open_plan_section = None
+            if cursor_skip_rcp_unique_bind_for_open_plan_section is not None:
+                rcp_skip = cursor_skip_rcp_unique_bind_for_open_plan_section(
+                    proposed_room_label=getattr(room, "room_label", None),
+                    floors=getattr(scope.claim, "canonical_floors", None),
+                )
+                if rcp_skip.get("skip_register_rcp_with_target_box"):
+                    note("open_plan_section_rcp_unique_bind_skipped")
+                    continue
             if receipt is None:
                 keep=register_rcp_ceiling_correspondence(
                     document_id=room.document_id,revision_id=room.revision_id,
@@ -799,6 +813,20 @@ def recover_registered_room_ceilings(*, rooms, floors, room_areas, source,
             receipt = resolve_registered_ceiling_for_room(
                 room=room, area_record=area_record, source=source)
             keep = None
+            try:
+                from pb_cursor_raster_source_recognition_runtime import (
+                    cursor_skip_rcp_unique_bind_for_open_plan_section,
+                )
+            except ImportError:
+                cursor_skip_rcp_unique_bind_for_open_plan_section = None
+            if cursor_skip_rcp_unique_bind_for_open_plan_section is not None:
+                rcp_skip = cursor_skip_rcp_unique_bind_for_open_plan_section(
+                    proposed_room_label=getattr(room, "room_label", None),
+                    floors=floors,
+                )
+                if rcp_skip.get("skip_register_rcp_with_target_box"):
+                    note("open_plan_section_rcp_unique_bind_skipped")
+                    continue
             if receipt is None:
                 keep = register_rcp_ceiling_correspondence(
                     document_id=room.document_id, revision_id=room.revision_id,
