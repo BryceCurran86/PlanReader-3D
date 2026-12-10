@@ -34,6 +34,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_plan_sheet_material_code_occurrences,
     cursor_same_native_block_room_label_and_code_pairs,
     cursor_extract_plan_sheet_finish_marks,
+    cursor_plan_sheet_finish_code_counts,
     cursor_open_plan_section_label_receipts,
     cursor_finish_marks_inside_box,
     cursor_section_vs_parent_room_receipt,
@@ -1829,6 +1830,9 @@ def test_extractor_live_stamps_plan_sheet_marks_without_unique_winner():
     assert "FT9" in codes
     assert "WA12" in codes
     assert live.get("plan_sheet_finish_unique") is False
+    counts = live.get("plan_sheet_finish_code_counts") or {}
+    assert counts.get("unique_plan_occurrence") is False
+    assert counts.get("pick_winner") is False
     assert live.get("use_section_label_as_floor_polygon_target") is False
     assert live.get("section_label_is_not_exclusive_room") is True
     assert live.get("unique_floor_mark_bind_allowed") is False
@@ -1960,6 +1964,24 @@ def test_section_label_is_not_exclusive_room_and_office_is_left_alone():
     assert parent["pages"][0]["parent_room_box"] == [10.0, 10.0, 90.0, 50.0]
     assert parent["parent_box_is_wall"] is False
     assert parent["section_polygon_invented"] is False
+
+
+def test_plan_sheet_finish_code_counts_flag_competing_same_code():
+    marks = (
+        {"code": "FT9", "x": 1.0, "y": 1.0},
+        {"code": "FT9", "x": 2.0, "y": 2.0},
+        {"code": "WA12", "x": 3.0, "y": 3.0},
+    )
+    counts = cursor_plan_sheet_finish_code_counts(marks)
+    assert counts["counts"]["FT9"] == 2
+    assert counts["counts"]["WA12"] == 1
+    assert counts["competing_codes"] == ["FT9"]
+    assert counts["unique_floor_mark_bind_allowed"] is False
+    assert counts["unique_plan_occurrence"] is False
+    assert counts["pick_winner"] is False
+    empty = cursor_plan_sheet_finish_code_counts(())
+    assert empty["competing_codes"] == []
+    assert empty["unique_floor_mark_bind_allowed"] is None
 
 
 def test_registrar_mark_adapter_is_not_a_unique_registered_region():

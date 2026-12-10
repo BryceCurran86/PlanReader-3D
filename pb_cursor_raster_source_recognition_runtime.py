@@ -993,6 +993,16 @@ def compile_cursor_raster_recognition(
         _task("CU29", "ABSTAINED", "single_raster_style_only")
     )
 
+    plan_sheet_finish_marks = [
+        dict(row)
+        for row in cursor_plan_sheet_material_code_occurrences(
+            source_words, finish_mark_typed_negatives,
+        )
+    ]
+    plan_sheet_finish_code_counts = cursor_plan_sheet_finish_code_counts(
+        plan_sheet_finish_marks,
+    )
+
     # CU30 — MAX canonical tracer sidecar; never mutates candidate content.
     handoff = _max_canonical_handoff(
         tasks, canonical_model=canonical_model, faces=faces, gaps=tuple(gaps),
@@ -1002,9 +1012,7 @@ def compile_cursor_raster_recognition(
         max_inside_face_candidate=max_face,
         single_line_symbol_pdf_pts=tuple(singles_geoms[:12]),
         finish_mark_typed_negatives=finish_mark_typed_negatives,
-        plan_sheet_finish_marks=cursor_plan_sheet_material_code_occurrences(
-            source_words, finish_mark_typed_negatives,
-        ),
+        plan_sheet_finish_marks=plan_sheet_finish_marks,
         registration=registration,
     )
     tasks["CU30"] = _task(
@@ -1055,12 +1063,8 @@ def compile_cursor_raster_recognition(
         "native_vector_segments": [list(seg) for seg in vector_segs],
         "source_word_bboxes_pdf_pts": [list(box) for box in word_boxes],
         "finish_mark_typed_negatives": [dict(row) for row in finish_mark_typed_negatives],
-        "plan_sheet_finish_marks": [
-            dict(row)
-            for row in cursor_plan_sheet_material_code_occurrences(
-                source_words, finish_mark_typed_negatives,
-            )
-        ],
+        "plan_sheet_finish_marks": plan_sheet_finish_marks,
+        "plan_sheet_finish_code_counts": plan_sheet_finish_code_counts,
         "plan_sheet_finish_unique": False,
     }
     payload["receipt_id"] = stable_contract_id(
@@ -1378,6 +1382,14 @@ def cursor_extractor_finish_scope_placeholder() -> dict[str, Any]:
         "pages": [],
         "finish_mark_typed_negatives": [],
         "plan_sheet_finish_marks": [],
+        "plan_sheet_finish_code_counts": {
+            "counts": {},
+            "competing_codes": [],
+            "unique_plan_occurrence": False,
+            "pick_winner": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        },
         "use_section_label_as_floor_polygon_target": False,
         "section_label_is_not_exclusive_room": True,
         "unique_floor_mark_bind_allowed": False,
@@ -1421,6 +1433,9 @@ def stamp_cursor_extractor_finish_scope_live(
                 words, document_negatives,
             )
         ]
+        live["plan_sheet_finish_code_counts"] = cursor_plan_sheet_finish_code_counts(
+            live["plan_sheet_finish_marks"],
+        )
         live["plan_sheet_finish_unique"] = False
         live["use_section_label_as_floor_polygon_target"] = False
         live["section_label_is_not_exclusive_room"] = True
@@ -1446,6 +1461,14 @@ def stamp_cursor_extractor_finish_scope_live(
     except Exception:
         live.setdefault("finish_mark_typed_negatives", [])
         live.setdefault("plan_sheet_finish_marks", [])
+        live.setdefault("plan_sheet_finish_code_counts", {
+            "counts": {},
+            "competing_codes": [],
+            "unique_plan_occurrence": False,
+            "pick_winner": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        })
         live.setdefault("plan_sheet_finish_unique", False)
         live.setdefault("use_section_label_as_floor_polygon_target", False)
         live.setdefault("section_label_is_not_exclusive_room", True)
@@ -1672,6 +1695,33 @@ def cursor_plan_sheet_material_code_occurrences(
             }
         )
     return tuple(out)
+
+
+def cursor_plan_sheet_finish_code_counts(
+    marks: Sequence[Mapping[str, Any]] | None,
+) -> dict[str, Any]:
+    """Count retained plan-sheet codes. Never picks a unique winner.
+
+    A code with count > 1 cannot unique-bind. Not measurement authority.
+    """
+    counts: dict[str, int] = {}
+    for row in marks or ():
+        if not isinstance(row, Mapping):
+            continue
+        code = str(row.get("code") or "").strip().upper()
+        if not code:
+            continue
+        counts[code] = counts.get(code, 0) + 1
+    competing = tuple(sorted(code for code, n in counts.items() if n > 1))
+    return {
+        "counts": counts,
+        "competing_codes": list(competing),
+        "unique_plan_occurrence": False,
+        "unique_floor_mark_bind_allowed": False if competing else None,
+        "pick_winner": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
 
 
 def cursor_extract_plan_sheet_finish_marks(
@@ -3404,6 +3454,9 @@ def _max_canonical_handoff(
                 dict(row) for row in plan_sheet_finish_marks
                 if isinstance(row, Mapping)
             ],
+            "plan_sheet_finish_code_counts": cursor_plan_sheet_finish_code_counts(
+                plan_sheet_finish_marks,
+            ),
             "plan_sheet_finish_unique": False,
             "implies_partition_wall": False,
             "splits_parent_room": False,
