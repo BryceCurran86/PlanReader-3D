@@ -85,6 +85,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_angled_raster_boundaries_are_not_walls,
     cursor_competing_raster_perimeters_are_not_a_selection,
     cursor_raster_coverage_discontinuities_are_not_walls,
+    cursor_unresolved_raster_segment_receipts_are_not_walls,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
@@ -4619,6 +4620,72 @@ def test_raster_coverage_discontinuities_are_not_filled_walls():
     assert copied["skip_unique_bind"] is True
     assert copied["wall_authority"] is False
     assert copied["splits_parent_room"] is False
+    assert copied["section_polygon_invented"] is False
+    assert copied["measurement_authorized"] is False
+
+
+def test_unresolved_raster_segment_receipts_are_not_walls():
+    receipts = (
+        (0.0, 0.0, 5.0, 0.0),
+        (12.0, 8.0, 18.0, 8.0),
+    )
+    sanitised = cursor_unresolved_raster_segment_receipts_are_not_walls(receipts)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["pick_winner"] is False
+    assert sanitised["section_polygon_invented"] is False
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "unresolved_raster_wall_segment_receipts": [
+                        {"bbox": list(receipts[0])},
+                        {"bbox": list(receipts[1])},
+                    ],
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["unresolved_raster_wall_segment_receipts"]) == 2
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        unresolved_raster_wall_segment_receipts=pkt.get(
+            "unresolved_raster_wall_segment_receipts"
+        ),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["wall_authority"] is False
+    assert exclusive["unresolved_raster_segment_receipts_are_not_walls"] is True
+    assert exclusive["pick_winner"] is False
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        unresolved_raster_wall_segment_receipts=pkt.get(
+            "unresolved_raster_wall_segment_receipts"
+        ),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    assert section_skip["pick_winner"] is False
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        unresolved_raster_wall_segment_receipts=pkt.get(
+            "unresolved_raster_wall_segment_receipts"
+        ),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["wall_authority"] is False
+    assert copied["pick_winner"] is False
     assert copied["section_polygon_invented"] is False
     assert copied["measurement_authorized"] is False
 
