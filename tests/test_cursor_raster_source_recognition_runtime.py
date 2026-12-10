@@ -1376,6 +1376,52 @@ def test_page_roles_from_native_words_use_existing_sheet_type_not_filename():
     assert by_index[1]["measurement_authorized"] is False
 
 
+def test_one_based_decoded_page_keys_match_ag_material_publish_contract():
+    roles = cursor_page_roles_from_native_words(
+        {
+            1: (
+                (10.0, 10.0, 80.0, 20.0, "NORTH", 1, 1, 0),
+                (90.0, 10.0, 160.0, 20.0, "ELEVATION", 1, 1, 1),
+            ),
+            2: (
+                (10.0, 10.0, 80.0, 20.0, "FLOOR", 1, 1, 0),
+                (90.0, 10.0, 140.0, 20.0, "PLAN", 1, 1, 1),
+            ),
+        }
+    )
+    by_id = {row["page_id"]: row for row in roles}
+    assert by_id["1"]["page_index"] == 0
+    assert by_id["1"]["page_type"] == "Elevation"
+    assert by_id["1"]["foreign_to_plan_finish_scope"] is True
+    assert by_id["2"]["page_type"] == "Floor Plan"
+    assert by_id["2"]["foreign_to_plan_finish_scope"] is False
+    kept = cursor_decoded_pages_for_plan_finish_scope((1, 2), roles)
+    assert kept == (2,)
+    assert cursor_foreign_decoded_page_ids(roles) == ("1",)
+
+
+def test_ag_publish_snippet_uses_one_based_fitz_words_and_skips_elevation():
+    doc = fitz.open()
+    floor = doc.new_page()
+    floor.insert_text((72.0, 72.0), "GENERAL ARRANGEMENT FLOOR PLAN")
+    elevation = doc.new_page()
+    elevation.insert_text((72.0, 72.0), "NORTH ELEVATION")
+    scoped_pages = (1, 2)
+    native_words_by_page = {
+        pno: cursor_native_words_from_fitz_page(
+            doc.load_page(pno - 1), page_index=pno,
+        )
+        for pno in scoped_pages
+    }
+    roles = cursor_page_roles_from_native_words(native_words_by_page)
+    kept = cursor_decoded_pages_for_plan_finish_scope(scoped_pages, roles)
+    foreign = cursor_foreign_decoded_page_ids(roles)
+    doc.close()
+    assert "2" in foreign
+    assert 2 not in kept
+    assert 1 in kept
+
+
 def test_title_block_sheet_type_outranks_native_word_join():
     elevation = cursor_page_role_from_title_or_native_text(
         page_index=2,

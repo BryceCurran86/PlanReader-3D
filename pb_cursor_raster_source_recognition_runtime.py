@@ -1465,13 +1465,118 @@ def cursor_foreign_decoded_page_ids(
     return tuple(dict.fromkeys(ids))
 
 
+def _mapping_keys_are_one_based(keys: Sequence[Any]) -> bool:
+    """AG #5199 keys native words by 1-based decoded page numbers.
+
+    Extractor paths include page_index 0, so they stay 0-based.
+    """
+    nums: list[int] = []
+    for key in keys:
+        idx = _as_page_index(key)
+        if idx is None:
+            continue
+        nums.append(idx)
+    return bool(nums) and min(nums) >= 1
+
+
+def _receipt_page_index_for_mapping_key(
+    page_key: Any, *, one_based: bool,
+) -> int | None:
+    idx = _as_page_index(page_key)
+    if idx is None:
+        return None
+    if one_based:
+        return None if idx < 1 else idx - 1
+    return None if idx < 0 else idx
+
+
+def _native_word_spans_text_extent(
+    source_words: Sequence[Any] | None,
+) -> tuple[list[dict[str, Any]], str, float, float]:
+    spans: list[dict[str, Any]] = []
+    texts: list[str] = []
+    max_x = 1.0
+    max_y = 1.0
+    for row in source_words or ():
+        parsed = _word_text_box_line(row)
+        if parsed is None:
+            continue
+        text, box, _line = parsed
+        if text:
+            texts.append(text)
+        x0, y0, x1, y1 = box
+        spans.append({
+            "text": text,
+            "bbox": [float(x0), float(y0), float(x1), float(y1)],
+            "size": max(1.0, float(y1) - float(y0)),
+        })
+        max_x = max(max_x, float(x1))
+        max_y = max(max_y, float(y1))
+    return spans, " ".join(texts), max_x, max_y
+
+
+def _titles_from_native_words_by_page(
+    source_words_by_page: Mapping[Any, Sequence[Any]],
+    keys: Sequence[Any],
+    *,
+    one_based: bool,
+) -> dict[Any, tuple[str, int]]:
+    """Existing page-title authority from native word boxes. Filename unused."""
+    try:
+        from pb_page_title_authority import (
+            _cells_from_native_source_spans,
+            analyse_cells,
+            resolve_document,
+        )
+    except Exception:
+        return {}
+    analyses = []
+    kept_keys: list[Any] = []
+    for page_key in keys:
+        idx = _receipt_page_index_for_mapping_key(page_key, one_based=one_based)
+        if idx is None:
+            continue
+        spans, _text, width, height = _native_word_spans_text_extent(
+            source_words_by_page.get(page_key) or (),
+        )
+        try:
+            cells = _cells_from_native_source_spans(spans)
+            analyses.append(
+                analyse_cells(cells, width, height, idx + 1, "native")
+            )
+            kept_keys.append(page_key)
+        except Exception:
+            continue
+    if not analyses:
+        return {}
+    try:
+        resolved = resolve_document(analyses)
+    except Exception:
+        return {}
+    out: dict[Any, tuple[str, int]] = {}
+    for page_key, result in zip(kept_keys, resolved):
+        try:
+            out[page_key] = (
+                str(getattr(result, "title", "") or ""),
+                int(getattr(result, "confidence", 0) or 0),
+            )
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def cursor_page_roles_from_native_words(
     source_words_by_page: Mapping[Any, Sequence[Any]] | None,
 ) -> tuple[dict[str, Any], ...]:
-    """Type each page from its own native words via the existing sheet-type authority."""
+    """Type each page for AG #5199 and the extractor.
+
+    Mapping keys may be 0-based extractor ``page_index`` or 1-based decoded
+    page numbers (AG material ``publish``). Title-authority sheet type wins
+    when a drawing title binds; otherwise native-word ``weighted_page_type``.
+    Filename is not an input.
+    """
     if not isinstance(source_words_by_page, Mapping):
         return ()
-    from pb_page_registration_v1225 import weighted_page_type
 
     roles: list[dict[str, Any]] = []
     keys = sorted(
@@ -1482,31 +1587,24 @@ def cursor_page_roles_from_native_words(
             str(key),
         ),
     )
+    one_based = _mapping_keys_are_one_based(keys)
+    titles = _titles_from_native_words_by_page(
+        source_words_by_page, keys, one_based=one_based,
+    )
     for page_key in keys:
-        idx = _as_page_index(page_key)
+        idx = _receipt_page_index_for_mapping_key(page_key, one_based=one_based)
         if idx is None:
             continue
-        texts: list[str] = []
-        for row in source_words_by_page.get(page_key) or ():
-            if isinstance(row, Mapping):
-                token = str(row.get("text") or row.get("word") or "")
-            elif isinstance(row, Sequence) and not isinstance(row, (str, bytes)) and len(row) > 4:
-                token = str(row[4] or "")
-            else:
-                token = ""
-            if token:
-                texts.append(token)
-        page_type, confidence, evidence = weighted_page_type(
-            " ".join(texts),
-            "",
-            "",
+        _spans, native, _w, _h = _native_word_spans_text_extent(
+            source_words_by_page.get(page_key) or (),
         )
+        heading, score = titles.get(page_key, ("", 0))
         roles.append(
-            cursor_page_role_receipt(
+            cursor_page_role_from_title_or_native_text(
                 page_index=idx,
-                page_type=page_type,
-                confidence=int(confidence or 0),
-                evidence=str(evidence or ""),
+                title=heading,
+                title_confidence=score,
+                native_text=native,
             )
         )
         if len(roles) >= MAX_PRIMITIVES:
