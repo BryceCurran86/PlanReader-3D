@@ -1901,6 +1901,10 @@ class CrossViewFloorFinishProducer:
                     )
                     or (),
                     raster_styles_retained=pkt.get("raster_styles_retained") or (),
+                    section_registration_handoffs=pkt.get(
+                        "section_registration_handoffs"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

@@ -541,6 +541,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                     "raster_room_perimeter_gaps_pdf_pts"
                 ),
                 raster_styles_retained=row.get("raster_styles_retained"),
+                section_registration_handoffs=row.get(
+                    "section_registration_handoffs"
+                ),
             )
         )
         note("open_plan_section_consumed")

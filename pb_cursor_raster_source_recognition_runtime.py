@@ -1150,6 +1150,22 @@ def compile_cursor_raster_recognition(
     rec["measurement_authorized"] = False
     rec["commercial_publishable"] = False
     section["raster_vector_registration_receipts"] = [rec]
+    section["section_registration_handoffs"] = [
+        {
+            "support_page_index": _as_page_index(page_index),
+            "target_page_index": None,
+            "registration": rec,
+            "mutates_canonical_walls_openings_rooms": False,
+            "section_polygon_invented": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "page_scale_calibration": False,
+            "scale_authority": False,
+            "wall_authority": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2055,6 +2071,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_topology_only_doorway_closures_pdf_pts", [])
         live.setdefault("raster_room_perimeter_gaps_pdf_pts", [])
         live.setdefault("raster_styles_retained", [])
+        live.setdefault("section_registration_handoffs", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2553,6 +2570,27 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(style_rows) >= 16:
             break
     style_packet = cursor_raster_styles_are_retained_not_merged(style_rows)
+    section_reg_rows: list[Any] = [
+        dict(row)
+        for row in (live.get("section_registration_handoffs") or ())
+        if isinstance(row, Mapping)
+    ]
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("section_registration_handoffs") or ():
+            if isinstance(row, Mapping):
+                section_reg_rows.append(dict(row))
+            if len(section_reg_rows) >= 32:
+                break
+        if len(section_reg_rows) >= 32:
+            break
+    section_reg_packet = cursor_section_registration_is_not_scale_or_bind(
+        section_reg_rows,
+    )
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -2673,6 +2711,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "raster_styles_retained": list(
             style_packet.get("raster_styles_retained") or ()
         )[:16],
+        "section_registration_handoffs": list(
+            section_reg_packet.get("section_registration_handoffs") or ()
+        )[:32],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -4088,8 +4129,65 @@ def cursor_section_registration_handoff(
         "registration": receipt.to_dict(),
         "mutates_canonical_walls_openings_rooms": False,
         "section_polygon_invented": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "page_scale_calibration": False,
+        "scale_authority": False,
+        "wall_authority": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
+    }
+
+
+def cursor_section_registration_is_not_scale_or_bind(
+    handoffs: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU-R07: section correspondence registration is not a page scale.
+
+    Existing CU09/CU10 receipts may travel with support/target page indices.
+    They do not skip exclusive-room unique-bind, invent a second scale, or
+    mutate canonical walls. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for raw in handoffs or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        inner = rec.get("registration")
+        if isinstance(inner, Mapping):
+            inner = dict(inner)
+            inner["scale_authority"] = False
+            inner["page_scale_calibration"] = False
+            inner["skip_unique_bind"] = False
+            inner["unique_floor_mark_bind_allowed"] = False
+            inner["wall_authority"] = False
+            inner["measurement_authorized"] = False
+            inner["commercial_publishable"] = False
+            rec["registration"] = inner
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["page_scale_calibration"] = False
+        rec["scale_authority"] = False
+        rec["wall_authority"] = False
+        rec["mutates_canonical_walls_openings_rooms"] = False
+        rec["section_polygon_invented"] = False
+        rec["measurement_authorized"] = False
+        rec["commercial_publishable"] = False
+        rows.append(rec)
+        if len(rows) >= 32:
+            break
+    return {
+        "section_registration_handoffs": rows,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "page_scale_calibration": False,
+        "scale_authority": False,
+        "wall_authority": False,
+        "mutates_canonical_walls_openings_rooms": False,
+        "section_polygon_invented": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "section_registration_is_not_scale_or_bind",
     }
 
 
@@ -6344,6 +6442,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_topology_only_doorway_closures_pdf_pts: Sequence[Any] | None = None,
     raster_room_perimeter_gaps_pdf_pts: Sequence[Any] | None = None,
     raster_styles_retained: Sequence[Any] | None = None,
+    section_registration_handoffs: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -6498,6 +6597,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_styles_retained is not None
         else payload.get("raster_styles_retained")
     )
+    section_reg_src = (
+        section_registration_handoffs
+        if section_registration_handoffs is not None
+        else payload.get("section_registration_handoffs")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -6547,6 +6651,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         room_gap_src,
     )
     retained_styles = cursor_raster_styles_are_retained_not_merged(style_src)
+    section_registration = cursor_section_registration_is_not_scale_or_bind(
+        section_reg_src,
+    )
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -6635,6 +6742,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_styles_retained"] = list(
         retained_styles.get("raster_styles_retained") or ()
     )
+    payload["section_registration_handoffs"] = list(
+        section_registration.get("section_registration_handoffs") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -6650,6 +6760,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["section_polygon_invented"] = False
     payload["paired_section_box"] = False
     payload["scale_authority"] = False
+    payload["page_scale_calibration"] = False
     payload["mm_tokens_are_not_scale_or_section_box"] = True
     payload["same_block_tokens_are_not_section_area"] = True
     payload["implies_partition_wall"] = False
@@ -6710,6 +6821,7 @@ def cursor_section_not_room_bind_gate(
     raster_topology_only_doorway_closures_pdf_pts: Sequence[Any] | None = None,
     raster_room_perimeter_gaps_pdf_pts: Sequence[Any] | None = None,
     raster_styles_retained: Sequence[Any] | None = None,
+    section_registration_handoffs: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -6749,6 +6861,7 @@ def cursor_section_not_room_bind_gate(
     CU28 unresolved room-perimeter gaps stay open; do not invent filling walls.
     CU29 poche and line-run styles stay retained; Cursor never picks a winner.
     CU30 sidecar is unread by MAX tracer and is not unique-bind skip.
+    CU-R07 section correspondence registration is not a page scale or unique-bind.
     """
     page_marks = tuple(
         row
@@ -6927,6 +7040,9 @@ def cursor_section_not_room_bind_gate(
     )
     retained_styles = cursor_raster_styles_are_retained_not_merged(
         raster_styles_retained,
+    )
+    section_registration = cursor_section_registration_is_not_scale_or_bind(
+        section_registration_handoffs,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -7118,6 +7234,10 @@ def cursor_section_not_room_bind_gate(
             retained_styles.get("raster_styles_retained") or ()
         ),
         "raster_styles_are_retained_not_merged": True,
+        "section_registration_handoffs": list(
+            section_registration.get("section_registration_handoffs") or ()
+        ),
+        "section_registration_is_not_scale_or_bind": True,
         "cu30_sidecar_is_not_unique_bind": True,
         "mutates_canonical_walls_openings_rooms": False,
         "height_authority": False,
@@ -7267,6 +7387,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_styles_retained": list(
             payload.get("raster_styles_retained") or ()
+        ),
+        "section_registration_handoffs": list(
+            payload.get("section_registration_handoffs") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
