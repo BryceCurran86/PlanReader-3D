@@ -57,6 +57,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_open_plan_section_names_inside_parent,
     cursor_open_plan_section_boundary_receipt,
     cursor_title_strip_room_name_receipts,
+    cursor_plan_sheet_room_label_receipts,
     cursor_same_native_block_dimension_tokens,
     stamp_cursor_extractor_finish_scope_live,
     cursor_finish_scope_packet_from_extractor,
@@ -1870,6 +1871,7 @@ def test_extractor_live_stamps_plan_sheet_marks_without_unique_winner():
     assert live.get("section_boundary_ambiguous") is True
     assert live.get("independent_section_quantity_allowed") is False
     assert live.get("title_strip_room_names") == []
+    assert isinstance(live.get("label_rows"), list)
     assert live.get("measurement_authorized") is False
     packet = cursor_finish_scope_packet_from_extractor(extractor)
     assert packet["unique_floor_mark_bind_allowed"] is False
@@ -1879,6 +1881,7 @@ def test_extractor_live_stamps_plan_sheet_marks_without_unique_winner():
     assert packet["min_parent_cover"] == 0.95
     assert packet["min_box_cover"] == 0.15
     assert packet["skip_half_cover_unique_bind"] is True
+    assert isinstance(packet.get("label_rows"), list)
     assert packet["section_boundary_ambiguous"] is True
     assert packet["independent_section_quantity_allowed"] is False
     assert packet["mutates_canonical_walls_openings_rooms"] is False
@@ -2206,6 +2209,33 @@ def test_section_boundary_stays_ambiguous_without_exclusive_hatch():
     assert exclusive["exclusive_hatch_for_one_section"] is True
     assert exclusive["section_boundary_ambiguous"] is False
     assert exclusive["independent_section_quantity_allowed"] is False
+
+
+def test_plan_sheet_room_labels_include_stacked_cad_names_not_one_word_rooms():
+    stacked = (
+        {"text": "FOOD", "block_no": 1, "page_index": 0, "bbox": (10.0, 10.0, 18.0, 18.0)},
+        {"text": "PREP", "block_no": 1, "page_index": 0, "bbox": (10.0, 20.0, 18.0, 28.0)},
+        {"text": "WASH", "block_no": 1, "page_index": 0, "bbox": (40.0, 10.0, 48.0, 18.0)},
+        {"text": "UP", "block_no": 1, "page_index": 0, "bbox": (40.0, 20.0, 48.0, 28.0)},
+        {"text": "DRY", "block_no": 1, "page_index": 0, "bbox": (70.0, 10.0, 78.0, 18.0)},
+        {"text": "STORE", "block_no": 1, "page_index": 0, "bbox": (70.0, 20.0, 78.0, 28.0)},
+        {"text": "OFFICE", "block_no": 2, "page_index": 0, "bbox": (200.0, 10.0, 230.0, 18.0)},
+    )
+    rows = cursor_plan_sheet_room_label_receipts(stacked)
+    names = {row["text"] for row in rows}
+    assert "FOOD PREP" in names
+    assert "WASH UP" in names
+    assert "DRY STORE" in names
+    assert "OFFICE" not in names
+    parent = ((0.0, 0.0), (100.0, 0.0), (100.0, 40.0), (0.0, 40.0))
+    gate = cursor_section_not_room_bind_gate(
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=(),
+        candidate_count=1,
+        wall_bounded_polygon_pdf_pts=parent,
+        label_rows=rows,
+    )
+    assert gate["skip_unique_bind"] is True
 
 
 def test_title_strip_room_names_cannot_unique_own_finish_marks():

@@ -1504,6 +1504,15 @@ def stamp_cursor_extractor_finish_scope_live(
             for row in strip_rows
             if str(row.get("text") or "").strip()
         })
+        label_rows = [
+            dict(row)
+            for _page_index, words in sorted(words_by_page.items())
+            for row in cursor_plan_sheet_room_label_receipts(
+                words, negatives=document_negatives,
+            )
+        ]
+        live["label_rows"] = label_rows
+        live["plan_sheet_room_label_receipts"] = label_rows
         live["page_roles"] = [dict(row) for row in roles]
         live["foreign_decoded_page_ids"] = list(cursor_foreign_decoded_page_ids(roles))
         live["extra_codes"] = [str(code).strip().upper() for code in (extra_codes or ()) if str(code or "").strip()]
@@ -1550,6 +1559,8 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("independent_section_quantity_allowed", False)
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
+        live.setdefault("label_rows", [])
+        live.setdefault("plan_sheet_room_label_receipts", [])
         live.setdefault("page_roles", [])
         live.setdefault("foreign_decoded_page_ids", [])
         live["measurement_authorized"] = False
@@ -1601,6 +1612,10 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         ],
         "plan_sheet_finish_code_counts": dict(counts) if isinstance(counts, Mapping) else {},
         "title_strip_room_names": sorted(set(names)),
+        "label_rows": [
+            dict(row) for row in (live.get("label_rows") or live.get("plan_sheet_room_label_receipts") or ())
+            if isinstance(row, Mapping)
+        ],
         "use_section_label_as_floor_polygon_target": False,
         "section_label_is_not_exclusive_room": True,
         "unique_floor_mark_bind_allowed": False,
@@ -2188,6 +2203,176 @@ def cursor_title_strip_room_name_receipts(
                         "commercial_publishable": False,
                     }
                 )
+    return tuple(out)
+
+
+_ROOM_NAME_STOP = frozenset({
+    "A", "AN", "AND", "THE", "TO", "OF", "IN", "FOR", "ALL", "BE", "OR",
+    "WE", "AT", "AS", "BY", "ON", "IS", "ARE", "NOT", "NO", "WITH",
+    "TABLE", "PART", "VOL", "BCA", "NCC", "REV", "MM", "AFL", "UNO",
+    "DWG", "NTS", "NOTED",
+})
+
+
+def _cursor_room_name_phrase_receipts_from_run(
+    run: Sequence[Mapping[str, Any]],
+    *,
+    negatives: Sequence[Mapping[str, Any]] | None,
+    page_index: Any,
+    block_no: Any,
+    stacked: bool,
+) -> tuple[dict[str, Any], ...]:
+    tokens = [str(row.get("text") or "").strip().upper() for row in run]
+    if not (2 <= len(tokens) <= 3):
+        return ()
+    if any(token in _ROOM_NAME_STOP or len(token) < 2 for token in tokens):
+        return ()
+    if not any(len(token) >= 3 for token in tokens):
+        return ()
+    boxes = [_seg4(row.get("bbox")) for row in run]
+    boxes = [box for box in boxes if box is not None]
+    if not boxes:
+        return ()
+    bbox = (
+        min(box[0] for box in boxes),
+        min(box[1] for box in boxes),
+        max(box[2] for box in boxes),
+        max(box[3] for box in boxes),
+    )
+    if (bbox[2] - bbox[0] > 480.0) or (bbox[3] - bbox[1] > 480.0):
+        return ()
+    if bbox_hits_cursor_schedule_or_legend_code_negative(
+        bbox, negatives, page_index=page_index,
+    ):
+        return ()
+    mid = _midpoint_xy(bbox)
+    texts = [" ".join(tokens)]
+    reversed_text = " ".join(reversed(tokens))
+    if reversed_text not in texts:
+        texts.append(reversed_text)
+    out: list[dict[str, Any]] = []
+    for text in texts:
+        out.append(
+            {
+                "text": text,
+                "bbox": list(bbox),
+                "x": None if mid is None else mid[0],
+                "y": None if mid is None else mid[1],
+                "page_index": page_index,
+                "block_no": block_no,
+                "stacked": stacked,
+                "title_strip": False,
+                "exclusive_physical_room": False,
+                "unique_floor_mark_bind_allowed": False,
+                "implies_partition_wall": False,
+                "splits_parent_room": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+            }
+        )
+    return tuple(out)
+
+
+def cursor_plan_sheet_room_label_receipts(
+    words: Sequence[Any] | None,
+    *,
+    negatives: Sequence[Mapping[str, Any]] | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """In-room 2–3 word names, including stacked CAD labels.
+
+    Does not require a millimetre title-strip. One-word exclusive rooms are
+    omitted. Not a physical_room_id list and not measurement authority.
+    """
+    fields_by_block: dict[tuple[Any, Any], list[dict[str, Any]]] = {}
+    for word in words or ():
+        fields = _cursor_word_fields(word)
+        if fields is None:
+            continue
+        token = str(fields.get("text") or "").strip()
+        if not token.isalpha() or token.upper() in _ROOM_NAME_STOP or len(token) < 2:
+            continue
+        fields_by_block.setdefault(
+            (fields["page_index"], fields["block_no"]),
+            [],
+        ).append(fields)
+    join_pt = max(_GAP_MIN_PT * 2.0, 8.0)
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[Any, str, tuple[float, float, float, float]]] = set()
+
+    def _emit(run: Sequence[Mapping[str, Any]], *, stacked: bool) -> None:
+        if not run:
+            return
+        page_index = run[0].get("page_index")
+        block_no = run[0].get("block_no")
+        for row in _cursor_room_name_phrase_receipts_from_run(
+            run, negatives=negatives, page_index=page_index,
+            block_no=block_no, stacked=stacked,
+        ):
+            box = tuple(row["bbox"])
+            key = (row.get("page_index"), row["text"], box)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(row)
+
+    for (_page_index, _block_no), members in fields_by_block.items():
+        horizontal: list[list[dict[str, Any]]] = []
+        for row in sorted(
+            members,
+            key=lambda item: (
+                ((_seg4(item.get("bbox")) or (0, 0, 0, 0))[1]
+                 + (_seg4(item.get("bbox")) or (0, 0, 0, 0))[3]) / 2.0,
+                (_seg4(item.get("bbox")) or (0, 0, 0, 0))[0],
+            ),
+        ):
+            box = _seg4(row.get("bbox"))
+            if box is None:
+                continue
+            y = (box[1] + box[3]) / 2.0
+            if horizontal:
+                prev = _seg4(horizontal[-1][-1].get("bbox"))
+                prev_y = None if prev is None else (prev[1] + prev[3]) / 2.0
+                prev_x1 = None if prev is None else prev[2]
+                if (
+                    prev_y is not None
+                    and abs(y - prev_y) <= _GAP_MIN_PT
+                    and prev_x1 is not None
+                    and box[0] - prev_x1 <= join_pt
+                ):
+                    horizontal[-1].append(row)
+                    continue
+            horizontal.append([row])
+        for run in horizontal:
+            _emit(run, stacked=False)
+
+        vertical: list[list[dict[str, Any]]] = []
+        for row in sorted(
+            members,
+            key=lambda item: (
+                ((_seg4(item.get("bbox")) or (0, 0, 0, 0))[0]
+                 + (_seg4(item.get("bbox")) or (0, 0, 0, 0))[2]) / 2.0,
+                (_seg4(item.get("bbox")) or (0, 0, 0, 0))[1],
+            ),
+        ):
+            box = _seg4(row.get("bbox"))
+            if box is None:
+                continue
+            x = (box[0] + box[2]) / 2.0
+            if vertical:
+                prev = _seg4(vertical[-1][-1].get("bbox"))
+                prev_x = None if prev is None else (prev[0] + prev[2]) / 2.0
+                prev_y1 = None if prev is None else prev[3]
+                if (
+                    prev_x is not None
+                    and abs(x - prev_x) <= _GAP_MIN_PT
+                    and prev_y1 is not None
+                    and box[1] - prev_y1 <= join_pt
+                ):
+                    vertical[-1].append(row)
+                    continue
+            vertical.append([row])
+        for run in vertical:
+            _emit(run, stacked=True)
     return tuple(out)
 
 
