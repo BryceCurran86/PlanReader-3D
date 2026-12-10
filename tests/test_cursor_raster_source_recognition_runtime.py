@@ -91,6 +91,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_gap_arc_or_tag_does_not_fabricate_opening,
     cursor_threshold_tuning_is_not_authority,
     cursor_commercial_rows_stay_unpublished,
+    cursor_live_predictions_stay_unchanged,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -7948,6 +7949,60 @@ def test_commercial_rows_stay_unpublished_not_unique_bind():
             "skip_unique_bind": True,
         },
         raster_commercial_row_receipts=pkt.get("raster_commercial_row_receipts"),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["measurement_authorized"] is False
+    assert copied["wall_authority"] is False
+
+
+def test_live_predictions_stay_unchanged_not_unique_bind():
+    receipts = (
+        {"kind": "raster_live_prediction"},
+    )
+    sanitised = cursor_live_predictions_stay_unchanged(receipts)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["live_prediction_changed"] is False
+    assert sanitised["measurement_authorized"] is False
+    assert len(sanitised["raster_live_prediction_receipts"]) == 1
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "raster_live_prediction_receipts": list(receipts),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["raster_live_prediction_receipts"]) == 1
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        raster_live_prediction_receipts=pkt.get("raster_live_prediction_receipts"),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["live_predictions_stay_unchanged"] is True
+    assert exclusive["measurement_authorized"] is False
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    assert exclusive["cu30_sidecar_is_not_unique_bind"] is True
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        raster_live_prediction_receipts=pkt.get("raster_live_prediction_receipts"),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        raster_live_prediction_receipts=pkt.get("raster_live_prediction_receipts"),
     )
     assert copied["skip_unique_bind"] is True
     assert copied["measurement_authorized"] is False
