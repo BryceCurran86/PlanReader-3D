@@ -734,6 +734,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_physical_existence_atom_receipts=row.get(
                     "raster_physical_existence_atom_receipts"
                 ),
+                raster_tiny_loop_receipts=row.get(
+                    "raster_tiny_loop_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
