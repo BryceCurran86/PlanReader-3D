@@ -1517,6 +1517,38 @@ def stamp_cursor_extractor_finish_scope_live(
         ]
         live["label_rows"] = label_rows
         live["plan_sheet_room_label_receipts"] = label_rows
+        hatch_ticks: list[dict[str, Any]] = []
+        white_fills: list[dict[str, Any]] = []
+        for page_index in sorted(words_by_page):
+            try:
+                page = doc[page_index]
+            except Exception:
+                continue
+            hatch_ticks.extend(
+                dict(row)
+                for row in cursor_extract_plan_sheet_hatch_tick_regions(
+                    page, page_index=page_index,
+                )
+            )
+            white_fills.extend(
+                dict(row)
+                for row in cursor_white_background_fill_receipts(
+                    page, page_index=page_index,
+                )
+            )
+        hatch_cap = 512
+        if len(hatch_ticks) > hatch_cap:
+            live["hatch_tick_regions"] = []
+            live["hatch_tick_regions_exceed_safety_bound"] = True
+        else:
+            live["hatch_tick_regions"] = hatch_ticks
+            live["hatch_tick_regions_exceed_safety_bound"] = False
+        if len(white_fills) > hatch_cap:
+            live["white_background_fill_receipts"] = []
+            live["white_background_fill_exceed_safety_bound"] = True
+        else:
+            live["white_background_fill_receipts"] = white_fills
+            live["white_background_fill_exceed_safety_bound"] = False
         live["page_roles"] = [dict(row) for row in roles]
         live["foreign_decoded_page_ids"] = list(cursor_foreign_decoded_page_ids(roles))
         live["extra_codes"] = [str(code).strip().upper() for code in (extra_codes or ()) if str(code or "").strip()]
@@ -1565,6 +1597,10 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
         live.setdefault("plan_sheet_room_label_receipts", [])
+        live.setdefault("hatch_tick_regions", [])
+        live.setdefault("hatch_tick_regions_exceed_safety_bound", False)
+        live.setdefault("white_background_fill_receipts", [])
+        live.setdefault("white_background_fill_exceed_safety_bound", False)
         live.setdefault("page_roles", [])
         live.setdefault("foreign_decoded_page_ids", [])
         live["measurement_authorized"] = False
@@ -1624,6 +1660,20 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
             dict(row) for row in (live.get("label_rows") or live.get("plan_sheet_room_label_receipts") or ())
             if isinstance(row, Mapping)
         ],
+        "hatch_tick_regions": [
+            dict(row) for row in (live.get("hatch_tick_regions") or ())
+            if isinstance(row, Mapping)
+        ],
+        "hatch_tick_regions_exceed_safety_bound": bool(
+            live.get("hatch_tick_regions_exceed_safety_bound")
+        ),
+        "white_background_fill_receipts": [
+            dict(row) for row in (live.get("white_background_fill_receipts") or ())
+            if isinstance(row, Mapping)
+        ],
+        "white_background_fill_exceed_safety_bound": bool(
+            live.get("white_background_fill_exceed_safety_bound")
+        ),
         "use_section_label_as_floor_polygon_target": False,
         "section_label_is_not_exclusive_room": True,
         "unique_floor_mark_bind_allowed": False,
@@ -2666,6 +2716,155 @@ def cursor_false_internal_wall_assumption_faces(
         if len(out) >= MAX_PRIMITIVES:
             break
     return tuple(out)
+
+
+def _cursor_drawing_rect_pdf_pts(drawing: Any) -> tuple[float, float, float, float] | None:
+    if not isinstance(drawing, Mapping):
+        return None
+    rect = drawing.get("rect")
+    if rect is None:
+        return _seg4(drawing.get("bbox") or drawing.get("bbox_pdf_pts"))
+    try:
+        box = (
+            float(rect.x0),
+            float(rect.y0),
+            float(rect.x1),
+            float(rect.y1),
+        )
+    except (TypeError, ValueError, AttributeError):
+        box = _seg4(rect)
+    return _seg4(box)
+
+
+def _cursor_fill_rgb(drawing: Any) -> tuple[float, float, float] | None:
+    if not isinstance(drawing, Mapping):
+        return None
+    fill = drawing.get("fill")
+    try:
+        rgb = tuple(float(v) for v in (fill or ())[:3])
+    except (TypeError, ValueError):
+        return None
+    if len(rgb) < 3 or not all(math.isfinite(v) for v in rgb):
+        return None
+    return rgb
+
+
+def cursor_white_background_fill_receipts(
+    page: Any,
+    page_index: int | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Near-white filled native rects. Not walls and not hatch."""
+    idx = _resolved_page_index(page, page_index)
+    getter = getattr(page, "get_drawings", None)
+    if not callable(getter):
+        return ()
+    try:
+        rows = getter()
+    except Exception:
+        return ()
+    out: list[dict[str, Any]] = []
+    for drawing in rows or ():
+        rgb = _cursor_fill_rgb(drawing)
+        if rgb is None or min(rgb) < 0.95:
+            continue
+        box = _cursor_drawing_rect_pdf_pts(drawing)
+        if box is None:
+            continue
+        out.append(
+            {
+                "bbox": list(box),
+                "page_index": idx,
+                "white_background_fill": True,
+                "wall_authority": False,
+                "unique_section_finish": False,
+                "section_polygon_invented": False,
+                "colour_not_authority": True,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+            }
+        )
+        if len(out) >= MAX_PRIMITIVES:
+            break
+    return tuple(out)
+
+
+def cursor_extract_plan_sheet_hatch_tick_regions(
+    page: Any,
+    page_index: int | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Repeating small unfilled native rects. Colour is not finish authority.
+
+    Isolated boxes drop. Ticks are not unioned into a section polygon.
+    """
+    idx = _resolved_page_index(page, page_index)
+    min_pt = float(POCHE_MIN_PT)
+    max_pt = float(BAND_MAX_THICKNESS_PT)
+    getter = getattr(page, "get_drawings", None)
+    if not callable(getter):
+        return ()
+    try:
+        rows = getter()
+    except Exception:
+        return ()
+    candidates: list[tuple[tuple[float, float], tuple[float, float, float, float]]] = []
+    for drawing in rows or ():
+        if not isinstance(drawing, Mapping) or drawing.get("fill") is not None:
+            continue
+        box = _cursor_drawing_rect_pdf_pts(drawing)
+        if box is None:
+            continue
+        width, height = box[2] - box[0], box[3] - box[1]
+        if width < min_pt or height < min_pt or width > max_pt or height > max_pt:
+            continue
+        candidates.append(((round(width, 1), round(height, 1)), box))
+    counts: dict[tuple[float, float], int] = {}
+    for key, _box in candidates:
+        counts[key] = counts.get(key, 0) + 1
+    out: list[dict[str, Any]] = []
+    for key, box in candidates:
+        if counts.get(key, 0) < 3:
+            continue
+        out.append(
+            {
+                "bbox": list(box),
+                "page_index": idx,
+                "hatch_tick": True,
+                "section_transition": True,
+                "unique_section_finish": False,
+                "section_polygon_invented": False,
+                "colour_not_authority": True,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+            }
+        )
+        if len(out) >= MAX_PRIMITIVES:
+            break
+    return tuple(out)
+
+
+def cursor_hatch_ticks_inside_parent_polygon(
+    page: Any,
+    parent_polygon_pdf_pts: Sequence[Any] | None,
+    *,
+    page_index: int | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Hatch ticks whose midpoint sits in the parent wall polygon.
+
+    Does not union ticks into a section polygon. Colour is not authority.
+    """
+    ticks = cursor_extract_plan_sheet_hatch_tick_regions(page, page_index=page_index)
+    kept: list[dict[str, Any]] = []
+    for row in ticks:
+        box = _seg4(row.get("bbox"))
+        if box is None:
+            continue
+        cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
+        if not _cursor_ring_contains_xy(parent_polygon_pdf_pts, cx, cy):
+            continue
+        kept.append(dict(row))
+        if len(kept) >= MAX_PRIMITIVES:
+            break
+    return tuple(kept)
 
 
 def cursor_hatch_regions_inside_parent_box(

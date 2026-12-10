@@ -40,6 +40,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_section_vs_parent_room_receipt,
     cursor_false_internal_wall_assumption_faces,
     cursor_hatch_regions_inside_parent_box,
+    cursor_extract_plan_sheet_hatch_tick_regions,
+    cursor_white_background_fill_receipts,
+    cursor_hatch_ticks_inside_parent_polygon,
     cursor_section_registration_handoff,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
@@ -2046,6 +2049,59 @@ def test_hatch_regions_and_registration_handoff_are_not_section_authority():
     assert ok["registration"]["status"] == "CANDIDATE"
     assert ok["measurement_authorized"] is False
     assert ok["section_polygon_invented"] is False
+
+
+def test_hatch_ticks_require_repeating_unfilled_rects_and_white_fills_are_not_hatches():
+    doc = fitz.open()
+    page = doc.new_page(width=80, height=80)
+    for x, y in ((10.0, 10.0), (16.0, 10.0), (10.0, 16.0), (16.0, 16.0)):
+        page.draw_rect(
+            fitz.Rect(x, y, x + 4.0, y + 4.0),
+            color=(0.0, 0.0, 0.0),
+            fill=None,
+            width=0.4,
+        )
+    page.draw_rect(fitz.Rect(2.0, 2.0, 7.0, 4.0), color=(0.0, 0.0, 0.0), fill=None, width=0.4)
+    page.draw_rect(
+        fitz.Rect(50.0, 50.0, 70.0, 70.0),
+        color=(0.0, 0.0, 0.0),
+        fill=(1.0, 1.0, 1.0),
+    )
+    ticks = cursor_extract_plan_sheet_hatch_tick_regions(page, page_index=0)
+    assert len(ticks) == 4
+    assert all(row["hatch_tick"] is True for row in ticks)
+    assert all(row["unique_section_finish"] is False for row in ticks)
+    assert all(row["section_polygon_invented"] is False for row in ticks)
+    whites = cursor_white_background_fill_receipts(page, page_index=0)
+    assert len(whites) >= 1
+    assert all(row["white_background_fill"] is True for row in whites)
+    assert all(row["wall_authority"] is False for row in whites)
+    parent = ((8.0, 8.0), (22.0, 8.0), (22.0, 22.0), (8.0, 22.0))
+    inside_parent = cursor_hatch_ticks_inside_parent_polygon(
+        page, parent, page_index=0,
+    )
+    assert len(inside_parent) == 4
+    far = ((50.0, 50.0), (70.0, 50.0), (70.0, 70.0), (50.0, 70.0))
+    assert cursor_hatch_ticks_inside_parent_polygon(page, far, page_index=0) == ()
+    payload = doc.tobytes()
+    doc.close()
+    packet = cursor_finish_scope_packet_from_pdf_bytes(payload)
+    assert packet["unique_floor_mark_bind_allowed"] is False
+    assert packet["independent_section_quantity_allowed"] is False
+    assert any(row.get("hatch_tick") for row in packet.get("hatch_tick_regions") or ())
+    assert any(row.get("white_background_fill") for row in packet.get("white_background_fill_receipts") or ())
+    labels = (
+        {"text": "FOOD PREP", "bbox": (10.0, 8.0, 14.0, 12.0)},
+        {"text": "WASH UP", "bbox": (16.0, 8.0, 20.0, 12.0)},
+    )
+    boundary = cursor_open_plan_section_boundary_receipt(
+        section_labels=labels,
+        finish_marks=({"code": "FT3", "x": 12.0, "y": 12.0}, {"code": "FT3", "x": 18.0, "y": 12.0}),
+        hatch_regions=ticks,
+        parent_room_box=(8.0, 8.0, 22.0, 22.0),
+    )
+    assert boundary["exclusive_hatch_for_one_section"] is False
+    assert boundary["independent_section_quantity_allowed"] is False
 
 
 def test_section_label_is_not_exclusive_room_and_office_is_left_alone():
