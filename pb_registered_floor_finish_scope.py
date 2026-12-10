@@ -629,6 +629,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_primitive_provenance_receipts=row.get(
                     "raster_primitive_provenance_receipts"
                 ),
+                raster_endpoint_id_receipts=row.get(
+                    "raster_endpoint_id_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
