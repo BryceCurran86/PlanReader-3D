@@ -208,6 +208,93 @@ def _as_page_index(value: Any) -> int | None:
         return None
 
 
+def _canonical_page_tag(value: Any) -> int | None:
+    raw = value
+    if type(raw) is str:
+        token = raw.strip()
+        if token.lower().startswith("page:"):
+            token = token.split(":", 1)[-1]
+        raw = token
+    return _as_page_index(raw)
+
+
+def _word_belongs_to_page(row: Any, page_index: int) -> bool:
+    """Keep untagged words. Ignore explicitly foreign-page tags.
+
+    Extractor ``page_index`` is 0-based. Canonical ``page_id`` is 1-based.
+    A tagged ``page_index`` must match exactly; a tagged ``page_id`` may be
+    either the 0-based index or that index plus one.
+    """
+    src = _as_page_index(page_index)
+    if src is None:
+        return False
+    if not isinstance(row, Mapping):
+        return True
+    if row.get("page_index") is not None:
+        tagged = _as_page_index(row.get("page_index"))
+        return tagged == src
+    raw = row.get("page_id")
+    if raw is None:
+        raw = row.get("source_partition_id")
+    if raw is None or raw is False:
+        return True
+    tagged = _canonical_page_tag(raw)
+    if tagged is None:
+        return True
+    return tagged == src or tagged == src + 1
+
+
+def _source_material_or_opening_code(text: Any) -> str | None:
+    """Source finish/opening code token. Not a quantity or BOQ value."""
+    token = str(text or "").strip().upper()
+    if not token or any(ch.isspace() for ch in token):
+        return None
+    if token == "EPX":
+        return token
+    for prefix in ("FT", "WA", "CL"):
+        rest = token[len(prefix):]
+        if token.startswith(prefix) and rest.isdigit() and rest:
+            return token
+    if token.startswith("D") and token[1:].isdigit() and 2 <= len(token) <= 4:
+        return token
+    return None
+
+
+def _word_text_box_line(
+    row: Any,
+) -> tuple[str, tuple[float, float, float, float], tuple[Any, Any] | None] | None:
+    box = None
+    text = ""
+    line_key: tuple[Any, Any] | None = None
+    if isinstance(row, Mapping):
+        box = _row_aabb(row, "bbox") or _row_aabb(row, "bounds_pdf_pts")
+        text = str(row.get("text") or row.get("word") or row.get("code") or "")
+        if row.get("line_no") is not None or row.get("block_no") is not None:
+            line_key = (row.get("block_no"), row.get("line_no"))
+    elif isinstance(row, Sequence) and not isinstance(row, (str, bytes)):
+        try:
+            x0, y0, x1, y1 = (float(v) for v in row[:4])
+        except (TypeError, ValueError, IndexError):
+            return None
+        if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+            return None
+        if x1 < x0:
+            x0, x1 = x1, x0
+        if y1 < y0:
+            y0, y1 = y1, y0
+        box = (x0, y0, x1, y1)
+        if len(row) > 4:
+            text = str(row[4] or "")
+        if len(row) > 6:
+            line_key = (row[5], row[6])
+    if box is None:
+        return None
+    x0, y0, x1, y1 = box
+    if x1 - x0 <= 1e-9 and y1 - y0 <= 1e-9:
+        return None
+    return text, (x0, y0, x1, y1), line_key
+
+
 def _row_aabb(row: Mapping[str, Any], bounds_key: str) -> tuple[float, float, float, float] | None:
     """Recover an axis-aligned box from canonical bounds or polygon. No invented geometry."""
     bounds = row.get(bounds_key) if isinstance(row, Mapping) else None
@@ -412,7 +499,10 @@ def compile_cursor_raster_recognition(
     lines = _of_kind(primitives, RASTER_LINE_RUN)
     vector_segs = _native_vector_segments(native_vector_segments)[:MAX_PRIMITIVES]
     max_axis = _native_vector_segments(max_raster_axis_segments)[:MAX_PRIMITIVES]
-    word_boxes = _word_bboxes(source_words)
+    word_boxes = _word_bboxes(source_words, page_index=page_index)
+    finish_mark_typed_negatives = cursor_schedule_or_legend_code_typed_negatives(
+        source_words, page_index=page_index,
+    )
     native_vector_openings = tuple(
         row for row in native_vector_openings if isinstance(row, Mapping)
     )[:MAX_PRIMITIVES]
@@ -898,6 +988,7 @@ def compile_cursor_raster_recognition(
         thickness_spacings_pt=tuple(sorted({round(s, 1) for s in spacings})),
         max_inside_face_candidate=max_face,
         single_line_symbol_pdf_pts=tuple(singles_geoms[:12]),
+        finish_mark_typed_negatives=finish_mark_typed_negatives,
     )
     tasks["CU30"] = _task(
         "CU30",
@@ -946,6 +1037,7 @@ def compile_cursor_raster_recognition(
         ],
         "native_vector_segments": [list(seg) for seg in vector_segs],
         "source_word_bboxes_pdf_pts": [list(box) for box in word_boxes],
+        "finish_mark_typed_negatives": [dict(row) for row in finish_mark_typed_negatives],
     }
     payload["receipt_id"] = stable_contract_id(
         "cursor_raster_recognition",
@@ -963,34 +1055,107 @@ def compile_cursor_raster_recognition(
     return payload
 
 
-def _word_bboxes(rows: Sequence[Any] | None) -> tuple[tuple[float, float, float, float], ...]:
+def _word_bboxes(
+    rows: Sequence[Any] | None,
+    *,
+    page_index: int,
+) -> tuple[tuple[float, float, float, float], ...]:
     """Recover existing page-word boxes. Geometry only; text is not a quantity."""
     out: list[tuple[float, float, float, float]] = []
     for row in rows or ():
-        box = None
-        if isinstance(row, Mapping):
-            box = _row_aabb(row, "bbox") or _row_aabb(row, "bounds_pdf_pts")
-        elif isinstance(row, Sequence) and not isinstance(row, (str, bytes)):
-            try:
-                x0, y0, x1, y1 = (float(v) for v in row[:4])
-            except (TypeError, ValueError, IndexError):
-                continue
-            if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
-                continue
-            if x1 < x0:
-                x0, x1 = x1, x0
-            if y1 < y0:
-                y0, y1 = y1, y0
-            box = (x0, y0, x1, y1)
-        if box is None:
+        if not _word_belongs_to_page(row, page_index):
             continue
-        x0, y0, x1, y1 = box
-        if x1 - x0 <= 1e-9 and y1 - y0 <= 1e-9:
+        parsed = _word_text_box_line(row)
+        if parsed is None:
             continue
-        out.append((x0, y0, x1, y1))
+        _text, box, _line = parsed
+        out.append(box)
         if len(out) >= MAX_PRIMITIVES:
             break
     return tuple(out)
+
+
+def cursor_schedule_or_legend_code_typed_negatives(
+    source_words: Sequence[Any] | None,
+    *,
+    page_index: int,
+) -> tuple[dict[str, Any], ...]:
+    """CU06 extras: schedule/legend code rows are typed negatives, not unique marks.
+
+    Two or more finish/opening codes on one source line cannot uniquely own a
+    plan-room occurrence. A lone code on its line is retained for AG to bind.
+    Extra-page tagged words are ignored. This is not measurement authority.
+    """
+    by_line: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    for row in source_words or ():
+        if not _word_belongs_to_page(row, page_index):
+            continue
+        parsed = _word_text_box_line(row)
+        if parsed is None:
+            continue
+        text, box, line_key = parsed
+        code = _source_material_or_opening_code(text)
+        if code is None:
+            continue
+        if line_key is None:
+            y_mid = round((box[1] + box[3]) / 2.0 / _COLLINEAR_PT) * _COLLINEAR_PT
+            line_key = ("y", y_mid)
+        item = {
+            "code": code,
+            "bbox_pdf_pts": [float(v) for v in box],
+            "unique_plan_occurrence": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+            "reason": (
+                "schedule_or_legend_codes_held_as_typed_negatives_not_unique_plan_occurrences"
+            ),
+        }
+        by_line.setdefault(tuple(line_key), []).append(item)
+        if sum(len(v) for v in by_line.values()) >= MAX_PRIMITIVES:
+            break
+    out: list[dict[str, Any]] = []
+    for key in sorted(by_line, key=lambda item: (str(item[0]), str(item[1]) if len(item) > 1 else "")):
+        group = by_line[key]
+        if len(group) < 2:
+            continue
+        group.sort(key=lambda row: (row["code"], row["bbox_pdf_pts"]))
+        out.extend(group)
+    return tuple(out[:MAX_PRIMITIVES])
+
+
+def bbox_hits_cursor_schedule_or_legend_code_negative(
+    bbox: Sequence[float] | None,
+    negatives: Sequence[Mapping[str, Any]] | None,
+) -> bool:
+    """Read-only AG consumption seam. Containment only; never picks a winner."""
+    if bbox is None:
+        return False
+    try:
+        x0, y0, x1, y1 = (float(v) for v in bbox[:4])
+    except (TypeError, ValueError, IndexError):
+        return False
+    if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+        return False
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    for row in negatives or ():
+        if not isinstance(row, Mapping):
+            continue
+        box = row.get("bbox_pdf_pts")
+        try:
+            nx0, ny0, nx1, ny1 = (float(v) for v in (box or ())[:4])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if nx1 < nx0:
+            nx0, nx1 = nx1, nx0
+        if ny1 < ny0:
+            ny0, ny1 = ny1, ny0
+        if nx0 <= mx <= nx1 and ny0 <= my <= ny1:
+            return True
+    return False
 
 
 def _midpoint_in_bbox(
@@ -1395,6 +1560,7 @@ def _max_canonical_handoff(
     thickness_spacings_pt: Sequence[float] = (),
     max_inside_face_candidate: Mapping[str, Any] | None = None,
     single_line_symbol_pdf_pts: Sequence[tuple[float, float, float, float]] = (),
+    finish_mark_typed_negatives: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     def _kind_rows(tid: str) -> list[list[float]]:
         rec = tasks.get(tid)
@@ -1499,6 +1665,27 @@ def _max_canonical_handoff(
             (max_inside_face_candidate or {}).get("boundary_source_evidence"), Mapping
         ) if isinstance(max_inside_face_candidate, Mapping) else False,
         "physical_exterior_authenticated": False,
+        "finish_mark_typed_negatives": {
+            "schedule_or_legend_code_boxes_pdf_pts": [
+                list(row.get("bbox_pdf_pts") or [])
+                for row in finish_mark_typed_negatives
+                if isinstance(row, Mapping)
+            ],
+            "codes": [
+                str(row.get("code") or "")
+                for row in finish_mark_typed_negatives
+                if isinstance(row, Mapping) and row.get("code")
+            ],
+            "rows": [dict(row) for row in finish_mark_typed_negatives if isinstance(row, Mapping)],
+            "unique_plan_occurrence": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+            "reason": (
+                "schedule_or_legend_codes_held_as_typed_negatives_not_unique_plan_occurrences"
+                if finish_mark_typed_negatives
+                else "no_schedule_or_legend_code_row_on_page"
+            ),
+        },
     }
     if not isinstance(canonical_model, Mapping):
         return base
@@ -1938,6 +2125,11 @@ def attach_cursor_raster_evidence_to_canonical_trace(
         "coverage_evidence": handoff.get("coverage_evidence") or {
             "silent_merge": False,
             "wall_authority": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        },
+        "finish_mark_typed_negatives": handoff.get("finish_mark_typed_negatives") or {
+            "unique_plan_occurrence": False,
             "measurement_authorized": False,
             "commercial_publishable": False,
         },

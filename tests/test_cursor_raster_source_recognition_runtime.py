@@ -12,9 +12,11 @@ from pb_cursor_raster_source_recognition_runtime import (
     TASK_IDS,
     attach_cursor_raster_evidence_to_canonical_trace,
     authenticate_raster_vector_registration,
+    bbox_hits_cursor_schedule_or_legend_code_negative,
     compile_cursor_raster_recognition,
     corroborate_max_inside_face_on_receipt,
     cursor_raster_handoff_live_status,
+    cursor_schedule_or_legend_code_typed_negatives,
     max_inside_face_from_canonical_trace,
     max_raster_axis_segments_from_canonical_trace,
     native_vector_segments_from_page_drawings,
@@ -1117,4 +1119,117 @@ def test_cu26_shared_pier_adjacent_gaps_are_not_kind_authority():
     assert receipt["max_canonical_handoff"]["opening_kind_evidence"][
         "shared_pier_adjacent_openings_pdf_pts"
     ]
+
+
+def test_lone_plan_finish_code_is_not_a_schedule_typed_negative():
+    negatives = cursor_schedule_or_legend_code_typed_negatives(
+        ((40.0, 20.0, 52.0, 28.0, "FT3", 1, 4, 0),),
+        page_index=10,
+    )
+    assert negatives == ()
+    receipt = compile_cursor_raster_recognition(
+        _box_faces(),
+        source_sha256="f" * 64,
+        page_index=10,
+        source_words=((40.0, 20.0, 52.0, 28.0, "FT3", 1, 4, 0),),
+    )
+    assert receipt["finish_mark_typed_negatives"] == []
+    assert receipt["max_canonical_handoff"]["finish_mark_typed_negatives"][
+        "unique_plan_occurrence"
+    ] is False
+    assert receipt["max_canonical_handoff"]["finish_mark_typed_negatives"][
+        "measurement_authorized"
+    ] is False
+
+
+def test_same_line_finish_codes_are_schedule_typed_negatives_not_unique_marks():
+    words = (
+        (10.0, 20.0, 22.0, 28.0, "FT2", 3, 8, 0),
+        (30.0, 20.0, 42.0, 28.0, "FT3", 3, 8, 1),
+        (50.0, 20.0, 62.0, 28.0, "FT9", 3, 8, 2),
+        (200.0, 80.0, 212.0, 88.0, "FT3", 4, 1, 0),
+    )
+    negatives = cursor_schedule_or_legend_code_typed_negatives(words, page_index=10)
+    codes = tuple(row["code"] for row in negatives)
+    assert codes == ("FT2", "FT3", "FT9")
+    assert all(row["unique_plan_occurrence"] is False for row in negatives)
+    assert bbox_hits_cursor_schedule_or_legend_code_negative(
+        (30.0, 20.0, 42.0, 28.0), negatives,
+    ) is True
+    assert bbox_hits_cursor_schedule_or_legend_code_negative(
+        (200.0, 80.0, 212.0, 88.0), negatives,
+    ) is False
+    receipt = compile_cursor_raster_recognition(
+        _box_faces(),
+        source_sha256="f" * 64,
+        page_index=10,
+        source_words=words,
+        canonical_model={
+            "source_sha256": "f" * 64,
+            "page_index": 10,
+            "walls": [],
+            "openings": [],
+            "rooms": [],
+        },
+    )
+    assert "FT3" in receipt["max_canonical_handoff"]["finish_mark_typed_negatives"]["codes"]
+    sidecar = attach_cursor_raster_evidence_to_canonical_trace(
+        type("T", (), {
+            "model": {
+                "source_sha256": "f" * 64,
+                "page_index": 10,
+                "walls": [],
+                "openings": [],
+                "rooms": [],
+            },
+            "source_sha256": "f" * 64,
+            "page_index": 10,
+            "summary": None,
+        })(),
+        receipt,
+    )
+    assert sidecar["finish_mark_typed_negatives"]["unique_plan_occurrence"] is False
+    assert sidecar["mutates_canonical_walls_openings_rooms"] is False
+
+
+def test_extra_page_schedule_codes_do_not_change_this_page_receipts():
+    plan_words = ((200.0, 80.0, 212.0, 88.0, "FT3", 4, 1, 0),)
+    extra = (
+        {
+            "bbox": (10.0, 20.0, 22.0, 28.0),
+            "text": "FT2",
+            "page_id": "28",
+            "line_no": 8,
+            "block_no": 3,
+        },
+        {
+            "bbox": (30.0, 20.0, 42.0, 28.0),
+            "text": "FT3",
+            "page_index": 27,
+            "line_no": 8,
+            "block_no": 3,
+        },
+    )
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 40.0, 28.0))
+    thin = _prim(RASTER_THIN_INK_RUN, (40.0, 20.0, 48.0, 28.0))
+    base = compile_cursor_raster_recognition(
+        (left, right, partner, thin),
+        source_sha256="a" * 64,
+        page_index=10,
+        source_words=plan_words,
+    )
+    mixed = compile_cursor_raster_recognition(
+        (left, right, partner, thin),
+        source_sha256="a" * 64,
+        page_index=10,
+        source_words=plan_words + extra,
+    )
+    assert base["tasks"]["CU05"] == mixed["tasks"]["CU05"]
+    assert base["tasks"]["CU06"] == mixed["tasks"]["CU06"]
+    assert mixed["finish_mark_typed_negatives"] == []
+    assert cursor_schedule_or_legend_code_typed_negatives(
+        extra, page_index=10,
+    ) == ()
 
