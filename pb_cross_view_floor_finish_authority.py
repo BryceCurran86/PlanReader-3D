@@ -1683,6 +1683,7 @@ class CrossViewFloorFinishProducer:
                         box_area=box_total_area,
                         wall_bounded_polygon_pdf_pts=floor.polygon_pdf_pts,
                         target_box_pdf_pts=corr_target_box,
+                        label_rows=pkt.get("label_rows") or (),
                     )
                     if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                         unresolved.add(floor.canonical_floor_id)
