@@ -1996,14 +1996,17 @@ def cursor_merge_plan_sheet_finish_marks(
             if key in seen:
                 continue
             seen.add(key)
-            out.append(
-                {
-                    "code": code,
-                    "x": x,
-                    "y": y,
-                    "registered_region": False,
-                }
-            )
+            item = {
+                "code": code,
+                "x": x,
+                "y": y,
+                "registered_region": False,
+            }
+            if row.get("page_index") is not None:
+                item["page_index"] = row.get("page_index")
+            if row.get("page_id") is not None:
+                item["page_id"] = row.get("page_id")
+            out.append(item)
     return tuple(out)
 
 
@@ -3665,10 +3668,14 @@ def cursor_named_label_has_competing_sheet_finish(
     box: Sequence[float] | None = None,
     parent_page_id: Any = None,
     parent_page_index: Any = None,
+    parent_polygon_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """A 2–3 word in-room name cannot unique-own a competing sheet finish.
 
-    Does not need a parent wall ring. One-word exclusive rooms are not in
+    Competing means the same parent page has more of that code than the
+    exclusive parent polygon (or the figured box when no parent ring is
+    supplied). Schedule-page marks and extra copies inside the same exclusive
+    room are not competing. One-word exclusive rooms are not in
     ``label_rows`` and are left unchanged. Cursor never picks a winner.
     """
     proposed_id = _cursor_room_name_identity(proposed_room_label)
@@ -3688,26 +3695,43 @@ def cursor_named_label_has_competing_sheet_finish(
         if proposed_id and proposed_id == _cursor_room_name_identity(text):
             matched = True
             break
+    same_page = tuple(
+        row
+        for row in (marks or ())
+        if isinstance(row, Mapping)
+        and _row_matches_parent_page(
+            row,
+            parent_page_id=parent_page_id,
+            parent_page_index=parent_page_index,
+        )
+    )
     box4 = _seg4(box)
     in_box: list[Mapping[str, Any]] = []
-    if box4 is not None:
-        for row in marks or ():
-            if not isinstance(row, Mapping):
-                continue
-            try:
-                px, py = float(row.get("x")), float(row.get("y"))
-            except (TypeError, ValueError):
-                continue
-            if not (math.isfinite(px) and math.isfinite(py)):
-                continue
-            if box4[0] <= px <= box4[2] and box4[1] <= py <= box4[3]:
-                in_box.append(row)
-    sheet = cursor_plan_sheet_finish_code_counts(marks)
+    owned: list[Mapping[str, Any]] = []
+    has_parent = bool(parent_polygon_pdf_pts)
+    for row in same_page:
+        try:
+            px, py = float(row.get("x")), float(row.get("y"))
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(px) and math.isfinite(py)):
+            continue
+        if box4 is not None and box4[0] <= px <= box4[2] and box4[1] <= py <= box4[3]:
+            in_box.append(row)
+        if has_parent:
+            if _cursor_ring_contains_xy(parent_polygon_pdf_pts, px, py):
+                owned.append(row)
+        elif box4 is not None and box4[0] <= px <= box4[2] and box4[1] <= py <= box4[3]:
+            owned.append(row)
+    sheet = cursor_plan_sheet_finish_code_counts(same_page)
     box_counts = cursor_plan_sheet_finish_code_counts(in_box)
+    owned_counts = cursor_plan_sheet_finish_code_counts(owned)
+    sheet_counts = sheet.get("counts") or {}
+    owned_map = owned_counts.get("counts") or {}
     competing = [
         code
         for code, n in (box_counts.get("counts") or {}).items()
-        if (sheet.get("counts") or {}).get(code, 0) > 1
+        if sheet_counts.get(code, 0) > owned_map.get(code, 0)
     ]
     skip = bool(matched and competing)
     return {
@@ -3804,6 +3828,7 @@ def cursor_section_not_room_bind_gate(
         box=box,
         parent_page_id=parent_page_id,
         parent_page_index=parent_page_index,
+        parent_polygon_pdf_pts=wall_bounded_polygon_pdf_pts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")

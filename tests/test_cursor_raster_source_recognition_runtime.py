@@ -2721,6 +2721,22 @@ def test_named_label_skips_when_sheet_finish_code_competes():
         parent_page_id="11",
     )
     assert lone["skip_unique_bind"] is False
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        section_label_tokens=(),
+        candidate_count=1,
+        marks=(
+            {"code": "FT1", "x": 12.0, "y": 12.0, "page_index": 0},
+            {"code": "FT1", "x": 80.0, "y": 80.0, "page_index": 1},
+        ),
+        box=(0.0, 0.0, 30.0, 30.0),
+        wall_bounded_polygon_pdf_pts=leak,
+        label_rows=(
+            {"text": "TEST ROOM", "bbox": (10.0, 10.0, 20.0, 18.0), "page_index": 0},
+        ),
+        parent_page_id="1",
+    )
+    assert exclusive["skip_unique_bind"] is False
 
 
 def test_merge_plan_sheet_marks_retains_occurrence_codes_hidden_by_packet():
@@ -2737,6 +2753,11 @@ def test_merge_plan_sheet_marks_retains_occurrence_codes_hidden_by_packet():
     codes = [row["code"] for row in merged]
     assert codes.count("FT3") == 2
     assert codes.count("FPB") == 2
+    tagged = cursor_merge_plan_sheet_finish_marks(
+        ({"code": "FT1", "x": 1.0, "y": 1.0, "page_index": 0},),
+        ({"code": "FT1", "x": 2.0, "y": 2.0, "page_index": 1},),
+    )
+    assert [row.get("page_index") for row in tagged] == [0, 1]
     rows = (
         {"text": "FOOD PREP", "bbox": (10.0, 10.0, 20.0, 18.0), "page_index": 10},
     )
