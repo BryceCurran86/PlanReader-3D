@@ -3685,6 +3685,51 @@ def cursor_extra_codes_from_source(source: Any = None) -> dict[str, Any]:
     return cursor_union_caller_extra_codes(*groups)
 
 
+def cursor_extra_codes_from_claim(claim: Any = None) -> dict[str, Any]:
+    """Read stamped extra_codes after live copies the claim. Never FIRM.
+
+    Live may drop ``section_source_runtime``. Extra_codes survive when stamped
+    onto floor objects in ``canonical_floors``. Does not harvest legend.
+    """
+    groups: list[Any] = []
+    walked: set[int] = set()
+
+    def _walk(obj: Any, depth: int) -> None:
+        if obj is None or depth > 4:
+            return
+        marker = id(obj)
+        if marker in walked:
+            return
+        walked.add(marker)
+        groups.append(cursor_extra_codes_from_source(obj))
+        for attr in (
+            "section_source_runtime",
+            "section_geometry_source_runtime",
+            "canonical_floors",
+            "_source",
+            "_producer",
+        ):
+            child = getattr(obj, attr, None)
+            if child is not None and child is not obj:
+                _walk(child, depth + 1)
+        members = getattr(obj, "floors", None)
+        if members is None and isinstance(obj, Sequence) and not isinstance(
+            obj, (str, bytes, bytearray, Mapping)
+        ):
+            members = obj
+        for floor in members or ():
+            _walk(floor, depth + 1)
+
+    _walk(claim, 0)
+    packet = cursor_union_caller_extra_codes(*groups)
+    packet["legend_harvest"] = False
+    packet["named_plan_allowlist"] = False
+    packet["unique_floor_mark_bind_allowed"] = False
+    packet["measurement_authorized"] = False
+    packet["commercial_publishable"] = False
+    return packet
+
+
 def cursor_extra_codes_for_finish_scope_packet(
     source: Any = None,
     occurrence_marks: Sequence[Any] | None = None,

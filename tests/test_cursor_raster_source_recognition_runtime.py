@@ -58,6 +58,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_parent_floor_covered_by_support_box,
     cursor_extra_codes_from_schedule_definitions,
     cursor_extra_codes_from_source,
+    cursor_extra_codes_from_claim,
     cursor_extra_codes_for_finish_scope_packet,
     cursor_register_cross_sheet_floor_finish_with_section_handoffs,
     cursor_hatch_cannot_issue_section_quantity,
@@ -2681,6 +2682,39 @@ def test_schedule_definition_extra_codes_drop_incomplete_and_never_harvest_legen
     empty_marks = cursor_extra_codes_for_finish_scope_packet(stamped, ())
     assert "ZZQ" in empty_marks
     assert empty_marks  # same-sheet empty occurrence marks still keep source codes
+
+
+def test_extra_codes_from_claim_survive_live_copied_floor_tuple():
+    from pb_cursor_raster_source_recognition_runtime import (
+        cursor_stamp_source_extra_codes,
+    )
+
+    empty = cursor_extra_codes_from_claim(None)
+    assert empty["extra_codes"] == ()
+    assert empty["measurement_authorized"] is False
+    assert empty["legend_harvest"] is False
+    parent = type("Floor", (), {})()
+    other = type("Floor", (), {})()
+    cursor_stamp_source_extra_codes(parent, extra_codes=("ZZQ", "WFPB"))
+    claim = type("Claim", (), {})()
+    claim.canonical_floors = (parent, other)
+    from_floors = cursor_extra_codes_from_claim(claim)
+    assert "ZZQ" in from_floors["extra_codes"]
+    assert "WFPB" in from_floors["extra_codes"]
+    assert from_floors["measurement_authorized"] is False
+    assert from_floors["commercial_publishable"] is False
+    assert from_floors["unique_floor_mark_bind_allowed"] is False
+    runtime = type("Source", (), {})()
+    cursor_stamp_source_extra_codes(runtime, extra_codes=("FT9",))
+    runtime_claim = type("Claim", (), {})()
+    runtime_claim.section_source_runtime = runtime
+    runtime_claim.canonical_floors = ()
+    from_runtime = cursor_extra_codes_from_claim(runtime_claim)
+    assert "FT9" in from_runtime["extra_codes"]
+    assert from_runtime["legend_harvest"] is False
+    blocked = cursor_extra_codes_from_claim(object())
+    assert blocked["extra_codes"] == ()
+    assert blocked["measurement_authorized"] is False
 
 
 def test_shadow_dropin_collects_section_handoffs_without_editing_p1(monkeypatch):

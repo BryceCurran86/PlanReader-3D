@@ -236,6 +236,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     enrich_src = inspect.getsource(enrich_live_canonical_floor_finishes)
     assert "cursor_attach_open_plan_section_handoffs" in enrich_src
     assert "cursor_attach_cu30_canonical_handoff" in enrich_src
+    assert "cursor_stamp_source_extra_codes" in enrich_src
     assert "_with_section_handoffs" in enrich_src
     import pb_registered_floor_finish_scope as scope_mod
 

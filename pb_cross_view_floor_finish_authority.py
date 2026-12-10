@@ -2001,9 +2001,15 @@ class CrossViewFloorFinishProducer:
             from pb_cursor_raster_source_recognition_runtime import (
                 cursor_attach_cu30_canonical_handoff,
                 cursor_cu30_canonical_handoff_from_carrier,
+                cursor_extra_codes_from_source,
+                cursor_stamp_source_extra_codes,
             )
         except ImportError:
             return result
+        codes = cursor_extra_codes_from_source(self._source)
+        cursor_stamp_source_extra_codes(
+            result, extra_codes=codes.get("extra_codes"),
+        )
         return (
             cursor_attach_cu30_canonical_handoff(
                 result,
@@ -2033,6 +2039,8 @@ def enrich_live_canonical_floor_finishes(
                 cursor_attach_cu30_canonical_handoff,
                 cursor_attach_open_plan_section_handoffs,
                 cursor_cu30_canonical_handoff_from_carrier,
+                cursor_extra_codes_from_source,
+                cursor_stamp_source_extra_codes,
             )
         except ImportError:
             return composition
@@ -2047,8 +2055,14 @@ def enrich_live_canonical_floor_finishes(
         if not cu30.get("sidecars"):
             cu30 = cursor_cu30_canonical_handoff_from_carrier(floors)
         cursor_attach_cu30_canonical_handoff(attached, cu30)
+        codes = cursor_extra_codes_from_source(finishes)
+        if not codes.get("extra_codes"):
+            codes = cursor_extra_codes_from_source(floors)
+        extra = codes.get("extra_codes")
+        cursor_stamp_source_extra_codes(attached, extra_codes=extra)
         for floor in getattr(attached, "floors", ()) or ():
             cursor_attach_cu30_canonical_handoff(floor, cu30)
+            cursor_stamp_source_extra_codes(floor, extra_codes=extra)
         return attached
 
     # The public result may have been reconstructed from individually valid
