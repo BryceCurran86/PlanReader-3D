@@ -7758,6 +7758,58 @@ def cursor_open_plan_section_quantity_from_claim(
     )
 
 
+def cursor_open_plan_section_consume_from_claim(
+    claim: Any = None,
+    *,
+    canonical_floor_id: str | None = None,
+    proposed_room_label: str | None = None,
+    corroborated_figured_area_m2: Any = None,
+) -> dict[str, Any]:
+    """One-call GPT issuer consume after unique-bind skip.
+
+    Bundles recoveries, extra_codes, CU30 sidecar, and section quantity from
+    the live-copied claim. SECTION not unique-bind. Never FIRM. Does not
+    mutate canonical walls or read MAX tracer.
+    """
+    quantity = cursor_open_plan_section_quantity_from_claim(
+        claim,
+        canonical_floor_id=canonical_floor_id,
+        proposed_room_label=proposed_room_label,
+        corroborated_figured_area_m2=corroborated_figured_area_m2,
+    )
+    extra = cursor_extra_codes_from_claim(claim)
+    cu30 = cursor_cu30_canonical_handoff_from_carrier(claim)
+    recoveries = cursor_open_plan_section_recoveries_from_floors(claim)
+    issued = bool(quantity.get("issue_section_quantity_from_corroborated_figured_area"))
+    skip_unique_bind = bool(issued or quantity.get("skip_unique_bind"))
+    for row in recoveries:
+        if row.get("skip_unique_bind"):
+            skip_unique_bind = True
+            break
+    return {
+        "issue_section_quantity_from_corroborated_figured_area": issued,
+        "scope_kind": (
+            quantity.get("scope_kind") if issued else "abstain"
+        ),
+        "quantity": dict(quantity),
+        "recoveries": tuple(recoveries),
+        "extra_codes": tuple(extra.get("extra_codes") or ()),
+        "legend_harvest": False,
+        "cu30": dict(cu30),
+        "max_tracer_unread": True,
+        "mutates_canonical_walls_openings_rooms": False,
+        "mint_unique_mark_correspondence": False,
+        "use_figured_box_as_room_polygon": False,
+        "unique_floor_mark_bind_allowed": False,
+        "skip_unique_bind": skip_unique_bind,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": str(
+            quantity.get("reason") or "cursor_open_plan_section_consume_from_claim"
+        ),
+    }
+
+
 def cursor_merge_open_plan_section_handoffs(
     *carriers: Any,
 ) -> tuple[dict[str, Any], ...]:

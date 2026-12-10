@@ -59,6 +59,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_extra_codes_from_schedule_definitions,
     cursor_extra_codes_from_source,
     cursor_extra_codes_from_claim,
+    cursor_stamp_source_extra_codes,
     cursor_extra_codes_for_finish_scope_packet,
     cursor_register_cross_sheet_floor_finish_with_section_handoffs,
     cursor_hatch_cannot_issue_section_quantity,
@@ -100,6 +101,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_open_plan_section_quantity_from_handoffs,
     cursor_open_plan_section_quantity_from_floors,
     cursor_open_plan_section_quantity_from_claim,
+    cursor_open_plan_section_consume_from_claim,
     cursor_open_plan_section_handoffs_from_carrier,
     cursor_open_plan_section_recoveries_from_floors,
     cursor_attach_cu30_canonical_handoff,
@@ -3538,6 +3540,68 @@ def test_quantity_from_floors_reads_recoveries_on_live_copied_floor_tuple():
     )
     assert unlabeled["reason"] == "no_open_plan_section_handoff"
     assert unlabeled["measurement_authorized"] is False
+
+
+def test_open_plan_section_consume_from_claim_is_one_call():
+    recovery = {
+        "canonical_floor_id": "floor-parent",
+        "proposed_room_label": "WORK ZONE",
+        "issue_section_quantity_from_corroborated_figured_area": True,
+        "skip_unique_bind": True,
+        "area_record_normalized_m2": 12.5,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "mint_unique_mark_correspondence": False,
+    }
+    parent = type("Floor", (), {})()
+    parent.canonical_floor_id = "floor-parent"
+    cursor_stamp_source_extra_codes(parent, extra_codes=("FT3",))
+    cursor_attach_open_plan_section_recoveries(parent, (recovery,))
+    cursor_attach_cu30_canonical_handoff(
+        parent,
+        {"status": "CANDIDATE", "sidecars": ({"open_plan_section_evidence": {}},)},
+    )
+    claim = type("Claim", (), {})()
+    claim.canonical_floors = (parent,)
+    consumed = cursor_open_plan_section_consume_from_claim(
+        claim,
+        canonical_floor_id="floor-parent",
+        proposed_room_label="WORK ZONE",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert consumed["issue_section_quantity_from_corroborated_figured_area"] is True
+    assert consumed["scope_kind"] == "open_plan_section"
+    assert consumed["skip_unique_bind"] is True
+    assert consumed["unique_floor_mark_bind_allowed"] is False
+    assert consumed["measurement_authorized"] is False
+    assert consumed["commercial_publishable"] is False
+    assert consumed["mint_unique_mark_correspondence"] is False
+    assert consumed["max_tracer_unread"] is True
+    assert consumed["extra_codes"] == ("FT3",)
+    assert consumed["legend_harvest"] is False
+    assert len(consumed["recoveries"]) == 1
+    assert consumed["cu30"]["max_tracer_unread"] is True
+    sibling = dict(recovery)
+    sibling["proposed_room_label"] = "WASH ZONE"
+    sibling["area_record_normalized_m2"] = 8.0
+    cursor_attach_open_plan_section_recoveries(parent, (recovery, sibling))
+    competing = cursor_open_plan_section_consume_from_claim(
+        claim,
+        canonical_floor_id="floor-parent",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert competing["issue_section_quantity_from_corroborated_figured_area"] is False
+    assert competing["skip_unique_bind"] is True
+    exclusive = cursor_open_plan_section_consume_from_claim(
+        object(),
+        canonical_floor_id="floor-parent",
+        proposed_room_label="TEST ROOM",
+        corroborated_figured_area_m2=12.5,
+    )
+    assert exclusive["issue_section_quantity_from_corroborated_figured_area"] is False
+    assert exclusive["scope_kind"] == "abstain"
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["measurement_authorized"] is False
 
 
 def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():
