@@ -756,3 +756,59 @@ def test_native_rect_edges_and_memory_bounded_dpi_and_no_mutation():
     assert dpi <= 144
     assert dpi >= 60
     doc.close()
+
+
+def test_cu30_normalizes_unordered_bounds_and_polygon_aabb():
+    face = _prim(RASTER_WALL_BAND_FACE, (10.0, 10.0, 90.0, 10.0))
+    reversed_model = {
+        "source_sha256": "f" * 64,
+        "page_index": 0,
+        "walls": [{
+            "trace_wall_id": "w-rev",
+            "bounds_pdf_pts": (100.0, 20.0, 0.0, 0.0),
+        }],
+        "openings": [],
+        "rooms": [],
+    }
+    r1 = compile_cursor_raster_recognition(
+        (face,),
+        source_sha256="f" * 64,
+        page_index=0,
+        canonical_model=reversed_model,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert r1["max_canonical_handoff"]["bound_wall_count"] == 1
+    poly_model = {
+        "source_sha256": "f" * 64,
+        "page_index": 0,
+        "walls": [{
+            "trace_wall_id": "w-poly",
+            "polygon_pdf_pts": ((0.0, 0.0), (100.0, 0.0), (100.0, 20.0), (0.0, 20.0)),
+        }],
+        "openings": [],
+        "rooms": [],
+    }
+    r2 = compile_cursor_raster_recognition(
+        (face,),
+        source_sha256="f" * 64,
+        page_index=0,
+        canonical_model=poly_model,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert r2["max_canonical_handoff"]["bound_wall_count"] == 1
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 40.0, 28.0))
+    a = compile_cursor_raster_recognition(
+        (left, right, partner), source_sha256="0" * 64, page_index=0,
+    )
+    b = compile_cursor_raster_recognition(
+        (left, right, partner), source_sha256="0" * 64, page_index=0,
+    )
+    assert a["receipt_id"] == b["receipt_id"]
+    assert a["tasks"]["CU05"]["geometries_pdf_pts"] == b["tasks"]["CU05"]["geometries_pdf_pts"]
+    assert a["max_canonical_handoff"]["wall_binds"] == b["max_canonical_handoff"]["wall_binds"]

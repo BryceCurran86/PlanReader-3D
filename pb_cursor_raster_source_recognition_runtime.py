@@ -20,6 +20,7 @@ from typing import Any
 from pb_migration_contracts import stable_contract_id
 from pb_raster_opening_source_primitives import (
     BAND_MAX_THICKNESS_PT,
+    BAND_MIN_RUN_PT,
     MAX_PRIMITIVES,
     RASTER_LINE_RUN,
     RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION,
@@ -38,7 +39,7 @@ TASK_IDS = tuple(f"CU{i:02d}" for i in range(1, 31))
 
 # Paper-space geometry only. Not a project, scale or BOQ value.
 _COLLINEAR_PT = 1.5
-_GAP_MIN_PT = 4.0
+_GAP_MIN_PT = float(BAND_MIN_RUN_PT)
 _GAP_MAX_PT = 48.0
 _SHORT_RETURN_MAX_PT = 18.0
 _PIER_MAX_PT = 14.0
@@ -184,6 +185,34 @@ def _point_on_seg(
     return math.hypot(px - qx, py - qy) <= tol
 
 
+def _row_aabb(row: Mapping[str, Any], bounds_key: str) -> tuple[float, float, float, float] | None:
+    """Recover an axis-aligned box from canonical bounds or polygon. No invented geometry."""
+    bounds = row.get(bounds_key) if isinstance(row, Mapping) else None
+    try:
+        x0, y0, x1, y1 = (float(v) for v in (bounds or ())[:4])
+    except (TypeError, ValueError, IndexError):
+        x0 = y0 = x1 = y1 = None
+    if x0 is None:
+        xs: list[float] = []
+        ys: list[float] = []
+        for point in (row.get("polygon_pdf_pts") or ()) if isinstance(row, Mapping) else ():
+            try:
+                xs.append(float(point[0]))
+                ys.append(float(point[1]))
+            except (TypeError, ValueError, IndexError):
+                continue
+        if len(xs) < 2 or len(ys) < 2:
+            return None
+        return (min(xs), min(ys), max(xs), max(ys))
+    if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+        return None
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    return (x0, y0, x1, y1)
+
+
 def _unique_or_abstain_bind(
     geom: tuple[float, float, float, float],
     candidates: Sequence[Mapping[str, Any]],
@@ -196,14 +225,16 @@ def _unique_or_abstain_bind(
     my = (geom[1] + geom[3]) / 2.0
     hits: list[str] = []
     for row in candidates:
-        ident = str(row.get(id_key) or "")
-        bounds = row.get(bounds_key) or ()
-        try:
-            x0, y0, x1, y1 = (float(v) for v in bounds[:4])
-        except (TypeError, ValueError, IndexError):
+        if not isinstance(row, Mapping):
             continue
-        if x0 <= mx <= x1 and y0 <= my <= y1 and ident:
+        ident = str(row.get(id_key) or "")
+        box = _row_aabb(row, bounds_key)
+        if box is None or not ident:
+            continue
+        x0, y0, x1, y1 = box
+        if x0 <= mx <= x1 and y0 <= my <= y1:
             hits.append(ident)
+    hits = sorted(set(hits))
     if len(hits) == 1:
         return hits[0]
     return None
@@ -1291,11 +1322,12 @@ def _max_canonical_handoff(
             mx, my = (face[0] + face[2]) / 2.0, (face[1] + face[3]) / 2.0
             n = 0
             for row in walls:
-                bounds = row.get("bounds_pdf_pts") or ()
-                try:
-                    x0, y0, x1, y1 = (float(v) for v in bounds[:4])
-                except (TypeError, ValueError, IndexError):
+                if not isinstance(row, Mapping):
                     continue
+                box = _row_aabb(row, "bounds_pdf_pts")
+                if box is None:
+                    continue
+                x0, y0, x1, y1 = box
                 if x0 <= mx <= x1 and y0 <= my <= y1:
                     n += 1
             if n >= 2:
@@ -1313,15 +1345,18 @@ def _max_canonical_handoff(
             mx, my = (gap[0] + gap[2]) / 2.0, (gap[1] + gap[3]) / 2.0
             n = 0
             for row in openings:
-                bounds = row.get("bounds_pdf_pts") or ()
-                try:
-                    x0, y0, x1, y1 = (float(v) for v in bounds[:4])
-                except (TypeError, ValueError, IndexError):
+                if not isinstance(row, Mapping):
                     continue
+                box = _row_aabb(row, "bounds_pdf_pts")
+                if box is None:
+                    continue
+                x0, y0, x1, y1 = box
                 if x0 <= mx <= x1 and y0 <= my <= y1:
                     n += 1
             if n >= 2:
                 amb_o += 1
+    wall_binds.sort(key=lambda row: (str(row.get("trace_wall_id") or ""), list(row.get("raster_face_pdf_pts") or [])))
+    opening_binds.sort(key=lambda row: (str(row.get("trace_opening_id") or ""), list(row.get("raster_gap_pdf_pts") or [])))
     status = "CANDIDATE" if wall_binds or opening_binds or faces or gaps else "ABSTAINED"
     return {
         **base,
