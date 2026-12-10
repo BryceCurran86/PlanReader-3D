@@ -270,6 +270,18 @@ def _opening_quantity(
         width_mm = opening.figured_single_axis_mm
         height_mm = opening.document_joinery_head_height_mm
         label_record_id = opening.figured_area_record_id
+        if (
+            width_mm is None
+            and not label_record_id
+            and type(opening.local_aperture_width_m) in (int, float)
+            and math.isfinite(float(opening.local_aperture_width_m))
+            and float(opening.local_aperture_width_m) > 0.0
+            and str(opening.local_aperture_width_record_id or "").strip().startswith(
+                "source_swing_width_text_"
+            )
+        ):
+            width_mm = round(float(opening.local_aperture_width_m) * 1000.0, 3)
+            label_record_id = str(opening.local_aperture_width_record_id).strip()
         head_record_id = opening.document_joinery_head_height_record_id
         has_swing_leaf = any(
             str(eid).startswith((
