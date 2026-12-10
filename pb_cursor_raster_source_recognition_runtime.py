@@ -2133,6 +2133,20 @@ def compile_cursor_raster_recognition(
             "takeoff_eligible": False,
         }
     ]
+    section["raster_physical_existence_atom_receipts"] = [
+        {
+            "kind": "raster_physical_existence_atom",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -3110,6 +3124,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_invalid_centerline_receipts", [])
         live.setdefault("raster_identity_mismatch_receipts", [])
         live.setdefault("raster_measurement_input_abstain_receipts", [])
+        live.setdefault("raster_physical_existence_atom_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -4749,6 +4764,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(meas_abs_rows) >= 8:
             break
     meas_abs_packet = cursor_measurement_input_abstain_is_not_length(meas_abs_rows)
+    phys_ex_rows: list[Any] = list(
+        live.get("raster_physical_existence_atom_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_physical_existence_atom_receipts") or ():
+            phys_ex_rows.append(row)
+            if len(phys_ex_rows) >= 8:
+                break
+        if len(phys_ex_rows) >= 8:
+            break
+    phys_ex_packet = cursor_physical_existence_atom_is_required(phys_ex_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -5084,6 +5115,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_measurement_input_abstain_receipts": list(
             meas_abs_packet.get("raster_measurement_input_abstain_receipts") or ()
+        )[:8],
+        "raster_physical_existence_atom_receipts": list(
+            phys_ex_packet.get("raster_physical_existence_atom_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -9845,6 +9879,59 @@ def cursor_measurement_input_abstain_is_not_length(
     }
 
 
+def cursor_physical_existence_atom_is_required(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """A missing physical-wall existence atom is not a wall length.
+
+    Recovered physical-existence-atom receipts stay unpublished. That is
+    not unique-bind skip and never FIRM. Candidate status is not this
+    atom.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_physical_existence_atom"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_physical_existence_atom_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "reason": "physical_existence_atom_is_required",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -12168,6 +12255,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_invalid_centerline_receipts: Sequence[Any] | None = None,
     raster_identity_mismatch_receipts: Sequence[Any] | None = None,
     raster_measurement_input_abstain_receipts: Sequence[Any] | None = None,
+    raster_physical_existence_atom_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -12682,6 +12770,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_measurement_input_abstain_receipts is not None
         else payload.get("raster_measurement_input_abstain_receipts")
     )
+    phys_ex_src = (
+        raster_physical_existence_atom_receipts
+        if raster_physical_existence_atom_receipts is not None
+        else payload.get("raster_physical_existence_atom_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -12813,6 +12906,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     inv_cent = cursor_invalid_centerline_is_not_length(inv_cent_src)
     id_mis = cursor_identity_mismatch_is_not_length(id_mis_src)
     meas_abs = cursor_measurement_input_abstain_is_not_length(meas_abs_src)
+    phys_ex = cursor_physical_existence_atom_is_required(phys_ex_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -13117,6 +13211,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_measurement_input_abstain_receipts"] = list(
         meas_abs.get("raster_measurement_input_abstain_receipts") or ()
     )
+    payload["raster_physical_existence_atom_receipts"] = list(
+        phys_ex.get("raster_physical_existence_atom_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -13284,6 +13381,7 @@ def cursor_section_not_room_bind_gate(
     raster_invalid_centerline_receipts: Sequence[Any] | None = None,
     raster_identity_mismatch_receipts: Sequence[Any] | None = None,
     raster_measurement_input_abstain_receipts: Sequence[Any] | None = None,
+    raster_physical_existence_atom_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -13395,6 +13493,7 @@ def cursor_section_not_room_bind_gate(
     An invalid centerline is not a wall length.
     Mismatched identities are not a wall length.
     An abstained measurement input is not a wall length.
+    A missing physical-wall existence atom is not a wall length.
     """
     page_marks = tuple(
         row
@@ -13775,6 +13874,9 @@ def cursor_section_not_room_bind_gate(
     )
     meas_abs = cursor_measurement_input_abstain_is_not_length(
         raster_measurement_input_abstain_receipts,
+    )
+    phys_ex = cursor_physical_existence_atom_is_required(
+        raster_physical_existence_atom_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -14261,6 +14363,10 @@ def cursor_section_not_room_bind_gate(
             meas_abs.get("raster_measurement_input_abstain_receipts") or ()
         ),
         "measurement_input_abstain_is_not_length": True,
+        "raster_physical_existence_atom_receipts": list(
+            phys_ex.get("raster_physical_existence_atom_receipts") or ()
+        ),
+        "physical_existence_atom_is_required": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -14628,6 +14734,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_measurement_input_abstain_receipts": list(
             payload.get("raster_measurement_input_abstain_receipts") or ()
+        ),
+        "raster_physical_existence_atom_receipts": list(
+            payload.get("raster_physical_existence_atom_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
