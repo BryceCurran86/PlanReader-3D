@@ -570,6 +570,7 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                     "raster_max_handoff_receipts"
                 ),
                 raster_colour_receipts=row.get("raster_colour_receipts"),
+                raster_snap_receipts=row.get("raster_snap_receipts"),
             )
         )
         note("open_plan_section_consumed")

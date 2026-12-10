@@ -1941,6 +1941,7 @@ class CrossViewFloorFinishProducer:
                     or (),
                     raster_colour_receipts=pkt.get("raster_colour_receipts")
                     or (),
+                    raster_snap_receipts=pkt.get("raster_snap_receipts") or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
