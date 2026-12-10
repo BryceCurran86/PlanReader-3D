@@ -97,6 +97,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_table_roles_are_not_walls,
     cursor_grid_roles_are_not_walls,
     cursor_glazing_roles_are_not_walls,
+    cursor_geometric_gap_width_is_not_authority,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -8275,6 +8276,61 @@ def test_glazing_roles_are_not_walls_not_unique_bind():
             "skip_unique_bind": True,
         },
         raster_glazing_role_receipts=pkt.get("raster_glazing_role_receipts"),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["measurement_authorized"] is False
+    assert copied["wall_authority"] is False
+
+
+def test_geometric_gap_width_is_not_authority_not_unique_bind():
+    receipts = (
+        {"kind": "raster_geometric_gap_width"},
+    )
+    sanitised = cursor_geometric_gap_width_is_not_authority(receipts)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["scale_authority"] is False
+    assert sanitised["hosted_opening_authorized"] is False
+    assert sanitised["measurement_authorized"] is False
+    assert len(sanitised["raster_gap_width_receipts"]) == 1
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "raster_gap_width_receipts": list(receipts),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["raster_gap_width_receipts"]) == 1
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        raster_gap_width_receipts=pkt.get("raster_gap_width_receipts"),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["geometric_gap_width_is_not_authority"] is True
+    assert exclusive["measurement_authorized"] is False
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    assert exclusive["cu30_sidecar_is_not_unique_bind"] is True
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        raster_gap_width_receipts=pkt.get("raster_gap_width_receipts"),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        raster_gap_width_receipts=pkt.get("raster_gap_width_receipts"),
     )
     assert copied["skip_unique_bind"] is True
     assert copied["measurement_authorized"] is False
