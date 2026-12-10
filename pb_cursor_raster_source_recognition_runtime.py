@@ -1183,6 +1183,18 @@ def compile_cursor_raster_recognition(
         }
         for geom in corners[:512]
     ]
+    section["raster_thickness_steps_pt"] = [
+        {
+            "spacing_pt": round(float(spacing), 1),
+            "kind": "paired_face_thickness_step",
+            "wall_authority": False,
+            "height_authority": False,
+            "implies_partition_wall": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+        for spacing in sorted(distinct)[:64]
+    ]
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
     section["drop_occurrence_after_skip"] = False
@@ -1805,6 +1817,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("internal_raster_wall_segments_pdf_pts", [])
         live.setdefault("raster_t_junctions_pdf_pts", [])
         live.setdefault("raster_corner_junctions_pdf_pts", [])
+        live.setdefault("raster_thickness_steps_pt", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2039,6 +2052,22 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(corner_rows) >= 512:
             break
     corner_packet = cursor_raster_corner_junctions_are_not_walls(corner_rows)
+    thickness_rows: list[Any] = list(live.get("raster_thickness_steps_pt") or ())
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_thickness_steps_pt") or ():
+            thickness_rows.append(row)
+            if len(thickness_rows) >= 64:
+                break
+        if len(thickness_rows) >= 64:
+            break
+    thickness_packet = cursor_raster_thickness_steps_are_not_wall_authority(
+        thickness_rows,
+    )
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -2109,6 +2138,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "raster_corner_junctions_pdf_pts": list(
             corner_packet.get("raster_corner_junctions_pdf_pts") or ()
         )[:512],
+        "raster_thickness_steps_pt": list(
+            thickness_packet.get("raster_thickness_steps_pt") or ()
+        )[:64],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
             if isinstance(row, Mapping)
@@ -5063,6 +5095,48 @@ def cursor_raster_corner_junctions_are_not_walls(
     }
 
 
+def cursor_raster_thickness_steps_are_not_wall_authority(
+    steps: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU14 paired-face spacing steps are not wall thickness authority.
+
+    Competing spacings stay retained. Not unique-bind skip. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in steps or ():
+        payload: dict[str, Any] = dict(row) if isinstance(row, Mapping) else {}
+        spacing = payload.get("spacing_pt") if isinstance(row, Mapping) else row
+        try:
+            value = round(float(spacing), 1)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(value) or value <= 0.0:
+            continue
+        payload["spacing_pt"] = value
+        payload["kind"] = str(payload.get("kind") or "paired_face_thickness_step")
+        payload["wall_authority"] = False
+        payload["height_authority"] = False
+        payload["implies_partition_wall"] = False
+        payload["pick_winner"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 64:
+            break
+    return {
+        "raster_thickness_steps_pt": rows,
+        "wall_authority": False,
+        "height_authority": False,
+        "implies_partition_wall": False,
+        "pick_winner": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "raster_thickness_steps_are_not_wall_authority",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
@@ -5079,6 +5153,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     internal_raster_wall_segments_pdf_pts: Sequence[Any] | None = None,
     raster_t_junctions_pdf_pts: Sequence[Any] | None = None,
     raster_corner_junctions_pdf_pts: Sequence[Any] | None = None,
+    raster_thickness_steps_pt: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -5153,6 +5228,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_corner_junctions_pdf_pts is not None
         else payload.get("raster_corner_junctions_pdf_pts")
     )
+    thickness_src = (
+        raster_thickness_steps_pt
+        if raster_thickness_steps_pt is not None
+        else payload.get("raster_thickness_steps_pt")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -5168,6 +5248,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     internals = cursor_internal_raster_segments_are_not_walls(internal_src)
     t_junctions = cursor_raster_t_junctions_are_not_walls(t_src)
     corner_junctions = cursor_raster_corner_junctions_are_not_walls(corner_src)
+    thickness_steps = cursor_raster_thickness_steps_are_not_wall_authority(
+        thickness_src,
+    )
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -5207,6 +5290,10 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_corner_junctions_pdf_pts"] = list(
         corner_junctions.get("raster_corner_junctions_pdf_pts") or ()
     )
+    payload["raster_thickness_steps_pt"] = list(
+        thickness_steps.get("raster_thickness_steps_pt") or ()
+    )
+    payload["height_authority"] = False
     payload["raster_background_filled"] = False
     payload["kind_authorized"] = False
     payload["merged"] = False
@@ -5262,6 +5349,7 @@ def cursor_section_not_room_bind_gate(
     internal_raster_wall_segments_pdf_pts: Sequence[Any] | None = None,
     raster_t_junctions_pdf_pts: Sequence[Any] | None = None,
     raster_corner_junctions_pdf_pts: Sequence[Any] | None = None,
+    raster_thickness_steps_pt: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -5284,6 +5372,7 @@ def cursor_section_not_room_bind_gate(
     CU11 internal raster segments stay candidates, not partition walls.
     CU12 T-junctions from intersecting faces are not partition walls.
     CU13 corner junctions from intersecting faces are not partition walls.
+    CU14 paired-face thickness steps are not wall thickness authority.
     """
     page_marks = tuple(
         row
@@ -5415,6 +5504,9 @@ def cursor_section_not_room_bind_gate(
     corner_junctions = cursor_raster_corner_junctions_are_not_walls(
         raster_corner_junctions_pdf_pts,
     )
+    thickness_steps = cursor_raster_thickness_steps_are_not_wall_authority(
+        raster_thickness_steps_pt,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -5538,6 +5630,11 @@ def cursor_section_not_room_bind_gate(
             corner_junctions.get("raster_corner_junctions_pdf_pts") or ()
         ),
         "raster_corner_junctions_are_not_walls": True,
+        "raster_thickness_steps_pt": list(
+            thickness_steps.get("raster_thickness_steps_pt") or ()
+        ),
+        "raster_thickness_steps_are_not_wall_authority": True,
+        "height_authority": False,
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -5637,6 +5734,10 @@ def cursor_corroborated_figured_area_section_handoff(
         "raster_corner_junctions_pdf_pts": list(
             payload.get("raster_corner_junctions_pdf_pts") or ()
         ),
+        "raster_thickness_steps_pt": list(
+            payload.get("raster_thickness_steps_pt") or ()
+        ),
+        "height_authority": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": reason,

@@ -497,6 +497,7 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_corner_junctions_pdf_pts=row.get(
                     "raster_corner_junctions_pdf_pts"
                 ),
+                raster_thickness_steps_pt=row.get("raster_thickness_steps_pt"),
             )
         )
         note("open_plan_section_consumed")
