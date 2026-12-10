@@ -1054,6 +1054,8 @@ def compile_cursor_raster_recognition(
     )
     section["plan_sheet_mm_dimension_tokens"] = [dict(row) for row in mm_tokens]
     section["use_figured_box_as_room_polygon"] = False
+    section["use_corroborated_figured_area_as_section"] = False
+    section["drop_occurrence_after_skip"] = False
     handoff["open_plan_section_evidence"] = section
     tasks["CU30"] = _task(
         "CU30",
@@ -1500,6 +1502,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live["section_boundary_ambiguous"] = True
         live["exclusive_hatch_for_one_section"] = False
         live["independent_section_quantity_allowed"] = False
+        live["use_figured_box_as_room_polygon"] = False
+        live["use_corroborated_figured_area_as_section"] = False
+        live["drop_occurrence_after_skip"] = False
         strip_rows = [
             dict(row)
             for _page_index, words in sorted(words_by_page.items())
@@ -1611,6 +1616,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("section_boundary_ambiguous", True)
         live.setdefault("exclusive_hatch_for_one_section", False)
         live.setdefault("independent_section_quantity_allowed", False)
+        live.setdefault("use_figured_box_as_room_polygon", False)
+        live.setdefault("use_corroborated_figured_area_as_section", False)
+        live.setdefault("drop_occurrence_after_skip", False)
         live.setdefault("plan_sheet_mm_dimension_tokens", [])
         live.setdefault("plan_sheet_mm_dimension_tokens_exceed_safety_bound", False)
         live.setdefault("title_strip_room_name_receipts", [])
@@ -1713,6 +1721,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "section_boundary_ambiguous": True,
         "exclusive_hatch_for_one_section": False,
         "independent_section_quantity_allowed": False,
+        "use_figured_box_as_room_polygon": False,
+        "use_corroborated_figured_area_as_section": False,
+        "drop_occurrence_after_skip": False,
         "mutates_canonical_walls_openings_rooms": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -3926,6 +3937,49 @@ def cursor_section_not_room_bind_gate(
     }
 
 
+def cursor_corroborated_figured_area_section_handoff(
+    *,
+    gate: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """AG consume after skip_unique_bind: figured area is a section, not a room.
+
+    When the bind gate skipped unique-mark ownership AND the figured box
+    contains exactly one parent-page open-plan section matching the proposed
+    label, AntiGravity may issue an independently corroborated figured area
+    as an open-plan SECTION quantity. Cursor still does not mint unique-mark
+    correspondence, treat the box as a room polygon, or authorize FIRM.
+    """
+    payload = gate if isinstance(gate, Mapping) else {}
+    skip = bool(payload.get("skip_unique_bind"))
+    as_section = bool(
+        payload.get("use_corroborated_figured_area_as_section")
+        or payload.get("proposed_is_the_section_in_box")
+    )
+    reason = "unique_bind_not_skipped"
+    if skip and as_section:
+        reason = "figured_box_contains_exactly_one_parent_open_plan_section"
+    elif skip:
+        reason = "skip_unique_bind_without_single_section_extent"
+    return {
+        "skip_unique_bind": skip,
+        "use_corroborated_figured_area_as_section": bool(skip and as_section),
+        "proposed_is_the_section_in_box": bool(payload.get("proposed_is_the_section_in_box")),
+        "issue_section_quantity_from_corroborated_figured_area": bool(skip and as_section),
+        "scope_kind": (
+            "open_plan_section"
+            if skip and as_section
+            else ("abstain" if skip else "exclusive_room_candidate")
+        ),
+        "mint_unique_mark_correspondence": False,
+        "use_figured_box_as_room_polygon": False,
+        "unique_floor_mark_bind_allowed": False,
+        "drop_occurrence_after_skip": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": reason,
+    }
+
+
 def cursor_same_native_block_dimension_tokens(
     words: Sequence[Any] | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -5192,6 +5246,9 @@ def _max_canonical_handoff(
             "section_boundary_ambiguous": True,
             "exclusive_hatch_for_one_section": False,
             "independent_section_quantity_allowed": False,
+            "use_figured_box_as_room_polygon": False,
+            "use_corroborated_figured_area_as_section": False,
+            "drop_occurrence_after_skip": False,
             "title_strip_room_names": [],
             "title_strip_room_name_receipts": [],
             "label_rows": [],
@@ -5671,6 +5728,9 @@ def attach_cursor_raster_evidence_to_canonical_trace(
             "section_boundary_ambiguous": True,
             "exclusive_hatch_for_one_section": False,
             "independent_section_quantity_allowed": False,
+            "use_figured_box_as_room_polygon": False,
+            "use_corroborated_figured_area_as_section": False,
+            "drop_occurrence_after_skip": False,
             "title_strip_room_names": [],
             "title_strip_room_name_receipts": [],
             "label_rows": [],

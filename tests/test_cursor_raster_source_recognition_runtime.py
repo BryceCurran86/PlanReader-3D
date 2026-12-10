@@ -58,6 +58,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_extra_codes_from_schedule_definitions,
     cursor_target_box_is_not_room_polygon,
     cursor_section_not_room_bind_gate,
+    cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_names_inside_parent,
     cursor_open_plan_section_boundary_receipt,
     cursor_title_strip_room_name_receipts,
@@ -162,6 +163,8 @@ def test_thickness_vs_annotation_and_no_invented_connectors():
     assert section["section_boundary_ambiguous"] is True
     assert section["independent_section_quantity_allowed"] is False
     assert section["use_figured_box_as_room_polygon"] is False
+    assert section["use_corroborated_figured_area_as_section"] is False
+    assert section["drop_occurrence_after_skip"] is False
     assert "plan_sheet_mm_dimension_tokens" in section
     assert section["title_strip_room_names"] == []
     assert section["label_rows"] == []
@@ -276,6 +279,9 @@ def test_attach_consumes_max_inside_face_from_canonical_summary():
     assert section["skip_half_cover_unique_bind"] is True
     assert section["section_boundary_ambiguous"] is True
     assert section["independent_section_quantity_allowed"] is False
+    assert section["use_figured_box_as_room_polygon"] is False
+    assert section["use_corroborated_figured_area_as_section"] is False
+    assert section["drop_occurrence_after_skip"] is False
     assert section["mutates_canonical_walls_openings_rooms"] is False
     assert "not_selection" in receipt["tasks"]["CU01"]["reason"]
     assert sidecar["handoff"]["mutates_canonical_walls_openings_rooms"] is False
@@ -2943,6 +2949,25 @@ def test_figured_box_with_one_parent_section_is_extent_candidate_not_room():
     assert gate["use_figured_box_as_room_polygon"] is False
     assert gate["measurement_authorized"] is False
     assert gate["commercial_publishable"] is False
+    handoff = cursor_corroborated_figured_area_section_handoff(gate=gate)
+    assert handoff["skip_unique_bind"] is True
+    assert handoff["issue_section_quantity_from_corroborated_figured_area"] is True
+    assert handoff["scope_kind"] == "open_plan_section"
+    assert handoff["mint_unique_mark_correspondence"] is False
+    assert handoff["use_figured_box_as_room_polygon"] is False
+    assert handoff["drop_occurrence_after_skip"] is False
+    assert handoff["measurement_authorized"] is False
+    assert handoff["commercial_publishable"] is False
+    skipped_only = cursor_corroborated_figured_area_section_handoff(
+        gate={"skip_unique_bind": True, "proposed_is_the_section_in_box": False},
+    )
+    assert skipped_only["issue_section_quantity_from_corroborated_figured_area"] is False
+    assert skipped_only["scope_kind"] == "abstain"
+    exclusive = cursor_corroborated_figured_area_section_handoff(
+        gate={"skip_unique_bind": False},
+    )
+    assert exclusive["scope_kind"] == "exclusive_room_candidate"
+    assert exclusive["mint_unique_mark_correspondence"] is False
 
 
 def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():
