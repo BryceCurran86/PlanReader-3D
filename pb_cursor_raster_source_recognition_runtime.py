@@ -1172,6 +1172,17 @@ def compile_cursor_raster_recognition(
         }
         for geom in t_hits[:512]
     ]
+    section["raster_corner_junctions_pdf_pts"] = [
+        {
+            "bbox": list(geom),
+            "kind": "raster_corner_junction",
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+        for geom in corners[:512]
+    ]
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
     section["drop_occurrence_after_skip"] = False
@@ -1793,6 +1804,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_vector_registration_receipts", [])
         live.setdefault("internal_raster_wall_segments_pdf_pts", [])
         live.setdefault("raster_t_junctions_pdf_pts", [])
+        live.setdefault("raster_corner_junctions_pdf_pts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2013,6 +2025,20 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(t_rows) >= 512:
             break
     t_packet = cursor_raster_t_junctions_are_not_walls(t_rows)
+    corner_rows: list[Any] = list(live.get("raster_corner_junctions_pdf_pts") or ())
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_corner_junctions_pdf_pts") or ():
+            corner_rows.append(row)
+            if len(corner_rows) >= 512:
+                break
+        if len(corner_rows) >= 512:
+            break
+    corner_packet = cursor_raster_corner_junctions_are_not_walls(corner_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -2079,6 +2105,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:512],
         "raster_t_junctions_pdf_pts": list(
             t_packet.get("raster_t_junctions_pdf_pts") or ()
+        )[:512],
+        "raster_corner_junctions_pdf_pts": list(
+            corner_packet.get("raster_corner_junctions_pdf_pts") or ()
         )[:512],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -4993,6 +5022,47 @@ def cursor_raster_t_junctions_are_not_walls(
     }
 
 
+def cursor_raster_corner_junctions_are_not_walls(
+    junctions: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU13 corner junctions from intersecting faces are not partition walls.
+
+    Retained for MAX. Does not skip exclusive-room unique-bind. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in junctions or ():
+        payload: dict[str, Any] = dict(row) if isinstance(row, Mapping) else {}
+        if isinstance(row, Mapping):
+            seg = _seg4(row.get("bbox") or row.get("bbox_pdf_pts") or row)
+        else:
+            seg = _seg4(row)
+        if seg is None:
+            continue
+        payload["bbox"] = list(seg)
+        payload["kind"] = str(payload.get("kind") or "raster_corner_junction")
+        payload["wall_authority"] = False
+        payload["implies_partition_wall"] = False
+        payload["splits_parent_room"] = False
+        payload["section_polygon_invented"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 512:
+            break
+    return {
+        "raster_corner_junctions_pdf_pts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "section_polygon_invented": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "raster_corner_junctions_are_not_walls",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
@@ -5008,6 +5078,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_vector_registration_receipts: Sequence[Any] | None = None,
     internal_raster_wall_segments_pdf_pts: Sequence[Any] | None = None,
     raster_t_junctions_pdf_pts: Sequence[Any] | None = None,
+    raster_corner_junctions_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -5077,6 +5148,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_t_junctions_pdf_pts is not None
         else payload.get("raster_t_junctions_pdf_pts")
     )
+    corner_src = (
+        raster_corner_junctions_pdf_pts
+        if raster_corner_junctions_pdf_pts is not None
+        else payload.get("raster_corner_junctions_pdf_pts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -5091,6 +5167,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     )
     internals = cursor_internal_raster_segments_are_not_walls(internal_src)
     t_junctions = cursor_raster_t_junctions_are_not_walls(t_src)
+    corner_junctions = cursor_raster_corner_junctions_are_not_walls(corner_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -5126,6 +5203,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     )
     payload["raster_t_junctions_pdf_pts"] = list(
         t_junctions.get("raster_t_junctions_pdf_pts") or ()
+    )
+    payload["raster_corner_junctions_pdf_pts"] = list(
+        corner_junctions.get("raster_corner_junctions_pdf_pts") or ()
     )
     payload["raster_background_filled"] = False
     payload["kind_authorized"] = False
@@ -5181,6 +5261,7 @@ def cursor_section_not_room_bind_gate(
     raster_vector_registration_receipts: Sequence[Any] | None = None,
     internal_raster_wall_segments_pdf_pts: Sequence[Any] | None = None,
     raster_t_junctions_pdf_pts: Sequence[Any] | None = None,
+    raster_corner_junctions_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -5202,6 +5283,7 @@ def cursor_section_not_room_bind_gate(
     CU09/CU10 raster-to-vector registration is not a page scale or unique-bind.
     CU11 internal raster segments stay candidates, not partition walls.
     CU12 T-junctions from intersecting faces are not partition walls.
+    CU13 corner junctions from intersecting faces are not partition walls.
     """
     page_marks = tuple(
         row
@@ -5330,6 +5412,9 @@ def cursor_section_not_room_bind_gate(
     t_junctions = cursor_raster_t_junctions_are_not_walls(
         raster_t_junctions_pdf_pts,
     )
+    corner_junctions = cursor_raster_corner_junctions_are_not_walls(
+        raster_corner_junctions_pdf_pts,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -5449,6 +5534,10 @@ def cursor_section_not_room_bind_gate(
             t_junctions.get("raster_t_junctions_pdf_pts") or ()
         ),
         "raster_t_junctions_are_not_walls": True,
+        "raster_corner_junctions_pdf_pts": list(
+            corner_junctions.get("raster_corner_junctions_pdf_pts") or ()
+        ),
+        "raster_corner_junctions_are_not_walls": True,
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -5544,6 +5633,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_t_junctions_pdf_pts": list(
             payload.get("raster_t_junctions_pdf_pts") or ()
+        ),
+        "raster_corner_junctions_pdf_pts": list(
+            payload.get("raster_corner_junctions_pdf_pts") or ()
         ),
         "measurement_authorized": False,
         "commercial_publishable": False,

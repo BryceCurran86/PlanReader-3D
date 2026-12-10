@@ -716,6 +716,10 @@ def register_cross_sheet_floor_finish_correspondences(
                     "raster_t_junctions_pdf_pts"
                 )
                 or (),
+                raster_corner_junctions_pdf_pts=pkt.get(
+                    "raster_corner_junctions_pdf_pts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:
