@@ -47,6 +47,19 @@ def test_material_semantic_producer_consumes_cursor_scope_dropins(monkeypatch) -
     fake_mod.cursor_document_schedule_or_legend_code_typed_negatives = (
         lambda words_by_page: ({"page_index": 2, "code": "FT3", "bbox_pdf_pts": (0, 0, 10, 10)},)
     )
+    stamped: dict[str, object] = {"count": 0, "codes": ()}
+
+    def _stamp(source, *, extra_codes=None, definitions=None):
+        stamped["count"] = int(stamped["count"]) + 1
+        stamped["codes"] = tuple(extra_codes or ())
+        return {
+            "extra_codes": tuple(extra_codes or ()),
+            "stamped": True,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+
+    fake_mod.cursor_stamp_source_extra_codes = _stamp
     monkeypatch.setitem(sys.modules, "pb_cursor_raster_source_recognition_runtime", fake_mod)
 
     payload = _two_page_pdf()
@@ -66,6 +79,18 @@ def test_material_semantic_producer_consumes_cursor_scope_dropins(monkeypatch) -
     assert calls["decoded_pages"] == (1, 2)
     assert producer._cursor_foreign_page_ids == ("2",)
     assert len(producer._cursor_schedule_or_legend_negatives) == 1
+    assert int(stamped["count"]) >= 1
+
+
+def test_material_publish_stamps_corroborated_schedule_extra_codes() -> None:
+    import inspect
+
+    src = inspect.getsource(SourceMaterialSemanticProducer.publish)
+    assert "cursor_stamp_source_extra_codes" in src
+    assert src.find("confirmed_dictionary[code]") < src.find("cursor_stamp_source_extra_codes")
+    assert src.find("cursor_stamp_source_extra_codes") < src.find(
+        "for page_number, viewport, page_words in drawing_viewports"
+    )
 
 
 def test_floor_finish_producer_invokes_cursor_occurrence_filter(monkeypatch) -> None:
