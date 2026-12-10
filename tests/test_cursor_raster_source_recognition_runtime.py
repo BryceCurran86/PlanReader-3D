@@ -2996,7 +2996,19 @@ def test_parent_page_id_drops_foreign_sheet_label_rows():
         label_rows=rows,
         parent_polygon_pdf_pts=parent,
     )
-    assert "DESIGN CRITERIA" in polluted["names_inside_parent"]
+    assert "DESIGN CRITERIA" not in polluted["names_inside_parent"]
+    exclusive = cursor_open_plan_section_names_inside_parent(
+        proposed_room_label="TEST ROOM",
+        label_rows=(
+            {"text": "TEST ROOM", "bbox": (10.0, 10.0, 20.0, 18.0)},
+            {"text": "FLOOR FINISH TRANSITION", "bbox": (30.0, 10.0, 80.0, 18.0)},
+            {"text": "DESIGN CRITERIA", "bbox": (12.0, 40.0, 40.0, 48.0)},
+        ),
+        parent_polygon_pdf_pts=parent,
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["distinct_name_count"] == 1
+    assert "FLOOR FINISH TRANSITION" not in exclusive["names_inside_parent"]
     gate = cursor_section_not_room_bind_gate(
         proposed_room_label="FOOD PREP",
         section_label_tokens=(),
@@ -3096,6 +3108,17 @@ def test_figured_box_with_one_parent_section_is_extent_candidate_not_room():
         parent_page_id="11",
     )
     assert office["exactly_one_open_plan_section_in_figured_box"] is False
+    drafting = cursor_open_plan_section_identities_inside_box(
+        proposed_room_label="TEST ROOM",
+        label_rows=(
+            {"text": "TEST ROOM", "bbox": (10.0, 10.0, 20.0, 18.0)},
+            {"text": "FLOOR FINISH TRANSITION", "bbox": (12.0, 12.0, 40.0, 20.0)},
+        ),
+        box=(8.0, 8.0, 22.0, 22.0),
+        parent_polygon_pdf_pts=((0.0, 0.0), (80.0, 0.0), (80.0, 40.0), (0.0, 40.0)),
+    )
+    assert drafting["parent_section_count"] == 1
+    assert drafting["exactly_one_open_plan_section_in_figured_box"] is False
     gate = cursor_section_not_room_bind_gate(
         proposed_room_label="FOOD PREP",
         section_label_tokens=(),

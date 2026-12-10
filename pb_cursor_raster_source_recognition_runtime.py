@@ -3924,6 +3924,8 @@ def cursor_open_plan_section_names_inside_parent(
         ).upper()
         if not text:
             continue
+        if _cursor_phrase_is_drafting_not_room(text.split()):
+            continue
         box = _seg4(row.get("bbox") or row.get("label_bbox") or row.get("bbox_pdf_pts"))
         if box is None:
             continue
@@ -4799,6 +4801,8 @@ def cursor_open_plan_section_identities_inside_box(
         text = " ".join(
             str(row.get("text") or row.get("label") or row.get("room_label") or "").split()
         ).upper()
+        if _cursor_phrase_is_drafting_not_room(text.split()):
+            continue
         identity = _cursor_room_name_identity(text)
         if not identity:
             continue
