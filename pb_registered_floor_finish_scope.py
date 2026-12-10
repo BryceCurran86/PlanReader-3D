@@ -510,6 +510,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 competing_raster_perimeter_clusters=row.get(
                     "competing_raster_perimeter_clusters"
                 ),
+                raster_coverage_discontinuities_pdf_pts=row.get(
+                    "raster_coverage_discontinuities_pdf_pts"
+                ),
             )
         )
         note("open_plan_section_consumed")

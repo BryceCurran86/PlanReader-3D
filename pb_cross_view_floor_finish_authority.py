@@ -1860,6 +1860,10 @@ class CrossViewFloorFinishProducer:
                         "competing_raster_perimeter_clusters"
                     )
                     or (),
+                    raster_coverage_discontinuities_pdf_pts=pkt.get(
+                        "raster_coverage_discontinuities_pdf_pts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

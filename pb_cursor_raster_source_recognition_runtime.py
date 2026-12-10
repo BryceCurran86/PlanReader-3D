@@ -1256,6 +1256,23 @@ def compile_cursor_raster_recognition(
         if len(competing_rows) >= 256:
             break
     section["competing_raster_perimeter_clusters"] = competing_rows
+    section["raster_coverage_discontinuities_pdf_pts"] = [
+        {
+            "bbox": list(geom),
+            "kind": kind,
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "section_polygon_invented": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+        for kind, geoms in (
+            ("unresolved_short_face", unresolved),
+            ("coverage_gap", gaps),
+        )
+        for geom in geoms[:128]
+    ]
     section["use_figured_box_as_room_polygon"] = False
     section["use_corroborated_figured_area_as_section"] = False
     section["drop_occurrence_after_skip"] = False
@@ -1883,6 +1900,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("isolated_raster_piers_pdf_pts", [])
         live.setdefault("angled_raster_boundaries_pdf_pts", [])
         live.setdefault("competing_raster_perimeter_clusters", [])
+        live.setdefault("raster_coverage_discontinuities_pdf_pts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2195,6 +2213,24 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
     perimeter_packet = cursor_competing_raster_perimeters_are_not_a_selection(
         perimeter_rows,
     )
+    discontinuity_rows: list[Any] = list(
+        live.get("raster_coverage_discontinuities_pdf_pts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_coverage_discontinuities_pdf_pts") or ():
+            discontinuity_rows.append(row)
+            if len(discontinuity_rows) >= 256:
+                break
+        if len(discontinuity_rows) >= 256:
+            break
+    discontinuity_packet = cursor_raster_coverage_discontinuities_are_not_walls(
+        discontinuity_rows,
+    )
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -2279,6 +2315,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:256],
         "competing_raster_perimeter_clusters": list(
             perimeter_packet.get("competing_raster_perimeter_clusters") or ()
+        )[:256],
+        "raster_coverage_discontinuities_pdf_pts": list(
+            discontinuity_packet.get("raster_coverage_discontinuities_pdf_pts") or ()
         )[:256],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -5442,6 +5481,48 @@ def cursor_competing_raster_perimeters_are_not_a_selection(
     }
 
 
+def cursor_raster_coverage_discontinuities_are_not_walls(
+    gaps: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU19 coverage discontinuities stay open. Do not invent filling walls.
+
+    Unresolved short faces and coverage gaps are retained. Not unique-bind
+    skip. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in gaps or ():
+        payload: dict[str, Any] = dict(row) if isinstance(row, Mapping) else {}
+        if isinstance(row, Mapping):
+            seg = _seg4(row.get("bbox") or row.get("bbox_pdf_pts") or row)
+        else:
+            seg = _seg4(row)
+        if seg is None:
+            continue
+        payload["bbox"] = list(seg)
+        payload["kind"] = str(payload.get("kind") or "coverage_discontinuity")
+        payload["wall_authority"] = False
+        payload["implies_partition_wall"] = False
+        payload["splits_parent_room"] = False
+        payload["section_polygon_invented"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 256:
+            break
+    return {
+        "raster_coverage_discontinuities_pdf_pts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "section_polygon_invented": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "raster_coverage_discontinuities_are_not_walls",
+    }
+
+
 def cursor_copy_review_dimension_tokens_onto_section_row(
     row: Mapping[str, Any] | None = None,
     *,
@@ -5463,6 +5544,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     isolated_raster_piers_pdf_pts: Sequence[Any] | None = None,
     angled_raster_boundaries_pdf_pts: Sequence[Any] | None = None,
     competing_raster_perimeter_clusters: Sequence[Any] | None = None,
+    raster_coverage_discontinuities_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -5562,6 +5644,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if competing_raster_perimeter_clusters is not None
         else payload.get("competing_raster_perimeter_clusters")
     )
+    discontinuity_src = (
+        raster_coverage_discontinuities_pdf_pts
+        if raster_coverage_discontinuities_pdf_pts is not None
+        else payload.get("raster_coverage_discontinuities_pdf_pts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -5587,6 +5674,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     angled_faces = cursor_angled_raster_boundaries_are_not_walls(angled_src)
     competing_perimeters = cursor_competing_raster_perimeters_are_not_a_selection(
         perimeter_src,
+    )
+    discontinuities = cursor_raster_coverage_discontinuities_are_not_walls(
+        discontinuity_src,
     )
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
@@ -5641,6 +5731,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     )
     payload["competing_raster_perimeter_clusters"] = list(
         competing_perimeters.get("competing_raster_perimeter_clusters") or ()
+    )
+    payload["raster_coverage_discontinuities_pdf_pts"] = list(
+        discontinuities.get("raster_coverage_discontinuities_pdf_pts") or ()
     )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
@@ -5705,6 +5798,7 @@ def cursor_section_not_room_bind_gate(
     isolated_raster_piers_pdf_pts: Sequence[Any] | None = None,
     angled_raster_boundaries_pdf_pts: Sequence[Any] | None = None,
     competing_raster_perimeter_clusters: Sequence[Any] | None = None,
+    raster_coverage_discontinuities_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -5732,6 +5826,7 @@ def cursor_section_not_room_bind_gate(
     CU16 isolated band-end piers are not partition walls and invent no connectors.
     CU17 angled/irregular raster faces stay as drawn, not orthogonalised walls.
     CU18 competing raster perimeters stay retained; Cursor never picks a ring.
+    CU19 coverage discontinuities stay open; do not invent filling walls.
     """
     page_marks = tuple(
         row
@@ -5878,6 +5973,9 @@ def cursor_section_not_room_bind_gate(
     competing_perimeters = cursor_competing_raster_perimeters_are_not_a_selection(
         competing_raster_perimeter_clusters,
     )
+    discontinuities = cursor_raster_coverage_discontinuities_are_not_walls(
+        raster_coverage_discontinuities_pdf_pts,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -6022,6 +6120,10 @@ def cursor_section_not_room_bind_gate(
             competing_perimeters.get("competing_raster_perimeter_clusters") or ()
         ),
         "competing_raster_perimeters_are_not_a_selection": True,
+        "raster_coverage_discontinuities_pdf_pts": list(
+            discontinuities.get("raster_coverage_discontinuities_pdf_pts") or ()
+        ),
+        "raster_coverage_discontinuities_are_not_walls": True,
         "height_authority": False,
         "pick_winner": False,
         "measurement_authorized": False,
@@ -6136,6 +6238,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "competing_raster_perimeter_clusters": list(
             payload.get("competing_raster_perimeter_clusters") or ()
+        ),
+        "raster_coverage_discontinuities_pdf_pts": list(
+            payload.get("raster_coverage_discontinuities_pdf_pts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
