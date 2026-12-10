@@ -671,6 +671,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_gap_width_receipts=row.get(
                     "raster_gap_width_receipts"
                 ),
+                raster_dimension_role_receipts=row.get(
+                    "raster_dimension_role_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
