@@ -620,6 +620,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_second_graph_receipts=row.get(
                     "raster_second_graph_receipts"
                 ),
+                raster_source_identity_receipts=row.get(
+                    "raster_source_identity_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
