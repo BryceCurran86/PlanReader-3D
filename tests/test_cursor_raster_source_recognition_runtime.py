@@ -36,6 +36,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_open_plan_section_label_receipts,
     cursor_finish_marks_inside_box,
     cursor_section_vs_parent_room_receipt,
+    cursor_false_internal_wall_assumption_faces,
     stamp_cursor_extractor_finish_scope_live,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
@@ -1831,6 +1832,48 @@ def test_open_plan_section_receipts_do_not_invent_partition_walls():
     assert receipt["unique_section_finish"] is False
     assert receipt["distinct_finish_codes_in_parent"] == ["FT9"]
     assert receipt["section_transition_gaps_pdf_pts"] == [[40.0, 10.0, 40.0, 50.0]]
+    assert receipt["false_internal_wall_assumption_faces"] == []
+    assert receipt["registration_status"] is None
+
+
+def test_unpaired_face_between_section_labels_is_false_internal_wall_assumption():
+    labels = (
+        {"text": "ZONEA", "page_index": 2, "bbox": (10.0, 10.0, 20.0, 20.0)},
+        {"text": "ZONEB", "page_index": 2, "bbox": (80.0, 10.0, 90.0, 20.0)},
+    )
+    unpaired = ((40.0, 8.0, 42.0, 22.0),)
+    paired = ((40.0, 8.0, 42.0, 22.0),)
+    assumed = cursor_false_internal_wall_assumption_faces(unpaired, labels)
+    assert len(assumed) == 1
+    assert assumed[0]["false_internal_wall_assumption"] is True
+    assert assumed[0]["wall_authority"] is False
+    assert assumed[0]["implies_partition_wall"] is False
+    assert cursor_false_internal_wall_assumption_faces(
+        unpaired, labels, paired_faces=paired,
+    ) == ()
+    assert cursor_false_internal_wall_assumption_faces(
+        unpaired, labels[:1],
+    ) == ()
+
+
+def test_multiword_section_phrases_require_the_same_native_block():
+    words = (
+        {"text": "FOOD", "block_no": 106, "page_index": 11, "bbox": (40.0, 60.0, 50.0, 70.0)},
+        {"text": "PREP", "block_no": 106, "page_index": 11, "bbox": (40.0, 40.0, 50.0, 50.0)},
+        {"text": "FOOD", "block_no": 105, "page_index": 11, "bbox": (80.0, 60.0, 90.0, 70.0)},
+        {"text": "UP", "block_no": 22, "page_index": 7, "bbox": (10.0, 10.0, 15.0, 15.0)},
+        {"text": "WASH", "block_no": 168, "page_index": 7, "bbox": (20.0, 20.0, 30.0, 30.0)},
+        {"text": "UP", "block_no": 168, "page_index": 7, "bbox": (20.0, 32.0, 30.0, 42.0)},
+    )
+    labels = cursor_open_plan_section_label_receipts(
+        words, section_label_tokens=("FOOD PREP", "WASH UP"),
+    )
+    texts = {(row["text"], row["block_no"], row["page_index"]) for row in labels}
+    assert ("FOOD PREP", 106, 11) in texts
+    assert ("WASH UP", 168, 7) in texts
+    assert all(row[0] != "FOOD" for row in texts)
+    assert all(not (row[0] == "WASH UP" and row[1] == 22) for row in texts)
+    assert all(row["implies_partition_wall"] is False for row in labels)
 
 
 def test_extractor_class_source_does_not_embed_wall_topology_isolation_token():

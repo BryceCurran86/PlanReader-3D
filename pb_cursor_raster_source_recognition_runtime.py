@@ -1736,32 +1736,58 @@ def cursor_open_plan_section_label_receipts(
     Does not invent partition walls, split a parent room, or pick a unique
     section owner. Not measurement authority.
     """
-    tokens = {
-        str(token or "").strip().upper()
-        for token in (section_label_tokens or ())
-        if str(token or "").strip()
-    }
-    if not tokens:
+    phrases: list[tuple[str, ...]] = []
+    seen: set[tuple[str, ...]] = set()
+    for raw in section_label_tokens or ():
+        parts = tuple(
+            part for part in str(raw or "").strip().upper().split() if part
+        )
+        if not parts or parts in seen:
+            continue
+        seen.add(parts)
+        phrases.append(parts)
+    if not phrases:
         return ()
-    out: list[dict[str, Any]] = []
+    fields_by_block: dict[tuple[Any, Any], list[dict[str, Any]]] = {}
     for word in words or ():
         fields = _cursor_word_fields(word)
-        if fields is None or fields["text"].upper() not in tokens:
+        if fields is None:
             continue
-        mid = _midpoint_xy(fields["bbox"])
-        out.append(
-            {
-                "text": fields["text"],
-                "bbox": fields["bbox"],
-                "x": None if mid is None else mid[0],
-                "y": None if mid is None else mid[1],
-                "page_index": fields["page_index"],
-                "block_no": fields["block_no"],
-                "implies_partition_wall": False,
-                "splits_parent_room": False,
-                "unique_section_owner": False,
-            }
-        )
+        fields_by_block.setdefault(
+            (fields["page_index"], fields["block_no"]),
+            [],
+        ).append(fields)
+    out: list[dict[str, Any]] = []
+    for (page_index, block_no), members in fields_by_block.items():
+        present = {row["text"].upper() for row in members}
+        for parts in phrases:
+            if any(part not in present for part in parts):
+                continue
+            owned = [row for row in members if row["text"].upper() in set(parts)]
+            boxes = [_seg4(row["bbox"]) for row in owned]
+            boxes = [box for box in boxes if box is not None]
+            if not boxes:
+                continue
+            bbox = (
+                min(box[0] for box in boxes),
+                min(box[1] for box in boxes),
+                max(box[2] for box in boxes),
+                max(box[3] for box in boxes),
+            )
+            mid = _midpoint_xy(bbox)
+            out.append(
+                {
+                    "text": " ".join(parts),
+                    "bbox": list(bbox),
+                    "x": None if mid is None else mid[0],
+                    "y": None if mid is None else mid[1],
+                    "page_index": page_index,
+                    "block_no": block_no,
+                    "implies_partition_wall": False,
+                    "splits_parent_room": False,
+                    "unique_section_owner": False,
+                }
+            )
     return tuple(out)
 
 
@@ -1811,6 +1837,9 @@ def cursor_section_vs_parent_room_receipt(
     parent_room_box: Sequence[float] | None = None,
     finish_marks: Sequence[Mapping[str, Any]] | None = None,
     raster_gaps: Sequence[Sequence[float]] | None = None,
+    single_line_faces: Sequence[Any] | None = None,
+    paired_faces: Sequence[Any] | None = None,
+    registration: Any = None,
 ) -> dict[str, Any]:
     """Distinguish a parent room box from finish-section evidence.
 
@@ -1845,9 +1874,100 @@ def cursor_section_vs_parent_room_receipt(
         "splits_parent_room": False,
         "section_polygon_invented": False,
         "section_transition_gaps_pdf_pts": [list(g) for g in gaps[:MAX_PRIMITIVES]],
+        "false_internal_wall_assumption_faces": [
+            dict(row) for row in cursor_false_internal_wall_assumption_faces(
+                single_line_faces,
+                labels,
+                paired_faces=paired_faces,
+            )
+        ],
+        "registration_task_id": (
+            getattr(registration, "task_id", None)
+            if registration is not None else None
+        ),
+        "registration_status": (
+            getattr(registration, "status", None)
+            if registration is not None
+            else (registration.get("status") if isinstance(registration, Mapping) else None)
+        ),
         "measurement_authorized": False,
         "commercial_publishable": False,
     }
+
+
+def _seg4(geom: Any) -> tuple[float, float, float, float] | None:
+    try:
+        x0, y0, x1, y1 = (float(v) for v in geom[:4])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+        return None
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    return (x0, y0, x1, y1)
+
+
+def cursor_false_internal_wall_assumption_faces(
+    faces: Sequence[Any] | None,
+    section_labels: Sequence[Mapping[str, Any]] | None,
+    *,
+    paired_faces: Sequence[Any] | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Unpaired faces whose midpoint sits in the AABB of two or more section labels.
+
+    Review-only. Does not delete faces, close gaps, or invent partition walls.
+    Paired double-line bands are not listed. Not wall authority.
+    """
+    labels = [row for row in (section_labels or ()) if isinstance(row, Mapping)]
+    if len(labels) < 2:
+        return ()
+    paired = {
+        _seg4(row)
+        for row in (paired_faces or ())
+        if _seg4(row) is not None
+    }
+    by_page: dict[Any, list[tuple[float, float]]] = {}
+    for row in labels:
+        mid = _midpoint_xy(row.get("bbox") or row.get("label_bbox"))
+        if mid is None and row.get("x") is not None and row.get("y") is not None:
+            try:
+                mid = (float(row["x"]), float(row["y"]))
+            except (TypeError, ValueError):
+                mid = None
+        if mid is None:
+            continue
+        by_page.setdefault(row.get("page_index"), []).append(mid)
+    out: list[dict[str, Any]] = []
+    for face in faces or ():
+        seg = _seg4(face)
+        if seg is None or seg in paired:
+            continue
+        mx, my = (seg[0] + seg[2]) / 2.0, (seg[1] + seg[3]) / 2.0
+        hit = False
+        for mids in by_page.values():
+            if len(mids) < 2:
+                continue
+            xs = [p[0] for p in mids]
+            ys = [p[1] for p in mids]
+            if min(xs) <= mx <= max(xs) and min(ys) <= my <= max(ys):
+                hit = True
+                break
+        if not hit:
+            continue
+        out.append(
+            {
+                "bbox": list(seg),
+                "false_internal_wall_assumption": True,
+                "wall_authority": False,
+                "implies_partition_wall": False,
+                "measurement_authorized": False,
+            }
+        )
+        if len(out) >= MAX_PRIMITIVES:
+            break
+    return tuple(out)
 
 
 # Existing sheet-type labels from weighted_page_type. Not a second resolver.
