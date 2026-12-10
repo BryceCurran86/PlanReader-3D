@@ -504,6 +504,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 isolated_raster_piers_pdf_pts=row.get(
                     "isolated_raster_piers_pdf_pts"
                 ),
+                angled_raster_boundaries_pdf_pts=row.get(
+                    "angled_raster_boundaries_pdf_pts"
+                ),
             )
         )
         note("open_plan_section_consumed")

@@ -730,6 +730,10 @@ def register_cross_sheet_floor_finish_correspondences(
                     "isolated_raster_piers_pdf_pts"
                 )
                 or (),
+                angled_raster_boundaries_pdf_pts=pkt.get(
+                    "angled_raster_boundaries_pdf_pts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:
