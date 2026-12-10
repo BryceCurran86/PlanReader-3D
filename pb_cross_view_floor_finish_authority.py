@@ -2365,6 +2365,10 @@ class CrossViewFloorFinishProducer:
                         "raster_schedule_type_without_opening_receipts"
                     )
                     or (),
+                    raster_competing_cross_sheet_registration_receipts=pkt.get(
+                        "raster_competing_cross_sheet_registration_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

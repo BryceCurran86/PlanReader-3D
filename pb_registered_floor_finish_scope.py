@@ -875,6 +875,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_schedule_type_without_opening_receipts=row.get(
                     "raster_schedule_type_without_opening_receipts"
                 ),
+                raster_competing_cross_sheet_registration_receipts=row.get(
+                    "raster_competing_cross_sheet_registration_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
