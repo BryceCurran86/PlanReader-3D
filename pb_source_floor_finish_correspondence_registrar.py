@@ -520,6 +520,30 @@ def register_cross_sheet_floor_finish_correspondences(
         if mark_count != 1:
             continue
 
+        try:
+            from pb_cursor_raster_source_recognition_runtime import (
+                cursor_section_not_room_bind_gate,
+            )
+        except ImportError:
+            cursor_section_not_room_bind_gate = None
+        if cursor_section_not_room_bind_gate is not None:
+            gate = cursor_section_not_room_bind_gate(
+                proposed_room_label=room_label,
+                section_label_tokens=(),
+                title_strip_label_tokens=(),
+                marks=marks_in_box,
+                box=box_sup,
+                candidate_count=mark_count,
+                parent_intersection_area=inter_buf,
+                parent_area=floor_poly.area,
+                box_intersection_area=inter_raw,
+                box_area=tgt_poly.area,
+                wall_bounded_polygon_pdf_pts=floor.polygon_pdf_pts,
+                target_box_pdf_pts=box_tgt,
+            )
+            if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
+                continue
+
         corr = box_correspondence(
             box_sup,
             lines_support=bundle["lines_sup"],

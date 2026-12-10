@@ -143,3 +143,28 @@ def test_schedule_block_typography_delegates_to_cursor_runtime(monkeypatch) -> N
     words = [SimpleNamespace(text="FT3", trusted=True), SimpleNamespace(text="VINYL", trusted=False)]
     assert _schedule_block_untrusted_is_typography_only(words) is True
     assert seen == [2]
+
+
+def test_section_not_room_bind_gate_hook_present_and_fail_closed(monkeypatch) -> None:
+    calls: list[dict[str, object]] = []
+    fake_mod = types.ModuleType("pb_cursor_raster_source_recognition_runtime")
+
+    def _gate(**kwargs):
+        calls.append(kwargs)
+        return {"skip_unique_bind": True, "skip_register_rcp_with_target_box": True}
+
+    fake_mod.cursor_section_not_room_bind_gate = _gate
+    monkeypatch.setitem(sys.modules, "pb_cursor_raster_source_recognition_runtime", fake_mod)
+
+    from pb_cursor_raster_source_recognition_runtime import cursor_section_not_room_bind_gate
+    res = cursor_section_not_room_bind_gate(
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=("FOOD PREP", "WASH UP"),
+        title_strip_label_tokens=(),
+        marks=({"code": "FT3", "x": 580.1, "y": 634.9},),
+        box=(483.12, 578.48, 678.48, 811.04),
+        candidate_count=1,
+    )
+    assert res["skip_unique_bind"] is True
+    assert res["skip_register_rcp_with_target_box"] is True
+    assert len(calls) == 1

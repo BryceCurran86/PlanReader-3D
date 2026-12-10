@@ -1592,6 +1592,32 @@ class CrossViewFloorFinishProducer:
                 ):
                     unresolved.add(floor.canonical_floor_id)
                     continue
+                try:
+                    from pb_cursor_raster_source_recognition_runtime import (
+                        cursor_section_not_room_bind_gate,
+                    )
+                except ImportError:
+                    cursor_section_not_room_bind_gate = None
+                if cursor_section_not_room_bind_gate is not None:
+                    gate = cursor_section_not_room_bind_gate(
+                        proposed_room_label=_clean(area_record.room_label),
+                        section_label_tokens=(),
+                        title_strip_label_tokens=(),
+                        marks=(
+                            {
+                                "code": occurrence.code,
+                                "x": 0.5 * (occurrence.bbox_pdf_pts[0] + occurrence.bbox_pdf_pts[2]),
+                                "y": 0.5 * (occurrence.bbox_pdf_pts[1] + occurrence.bbox_pdf_pts[3]),
+                            },
+                        ),
+                        box=box,
+                        candidate_count=len(candidates),
+                        wall_bounded_polygon_pdf_pts=floor.polygon_pdf_pts,
+                        target_box_pdf_pts=None,
+                    )
+                    if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
+                        unresolved.add(floor.canonical_floor_id)
+                        continue
             else:
                 # A native text block can span several physical spaces. An
                 # identical room label on two pages and a code in its text
