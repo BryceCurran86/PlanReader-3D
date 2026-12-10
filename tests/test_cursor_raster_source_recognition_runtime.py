@@ -812,3 +812,75 @@ def test_cu30_normalizes_unordered_bounds_and_polygon_aabb():
     assert a["receipt_id"] == b["receipt_id"]
     assert a["tasks"]["CU05"]["geometries_pdf_pts"] == b["tasks"]["CU05"]["geometries_pdf_pts"]
     assert a["max_canonical_handoff"]["wall_binds"] == b["max_canonical_handoff"]["wall_binds"]
+
+
+class _SourceQuad:
+    def __init__(self, ul, ur, lr, ll):
+        self.ul, self.ur, self.lr, self.ll = ul, ur, lr, ll
+
+
+def test_cu08_unordered_opening_box_and_native_quad_polygon_overlay():
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 40.0, 28.0))
+    reversed_opening = compile_cursor_raster_recognition(
+        (left, right, partner),
+        source_sha256="a" * 64,
+        page_index=0,
+        native_vector_openings=(
+            {"trace_opening_id": "o-rev", "bounds_pdf_pts": (58.0, 24.0, 38.0, 16.0)},
+        ),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="a" * 64,
+        ),
+    )
+    assert reversed_opening["tasks"]["CU08"]["status"] == "CANDIDATE"
+    assert "preserved" in reversed_opening["tasks"]["CU08"]["reason"]
+    poly_opening = compile_cursor_raster_recognition(
+        (left, right, partner),
+        source_sha256="a" * 64,
+        page_index=0,
+        native_vector_openings=(
+            {
+                "trace_opening_id": "o-poly",
+                "polygon_pdf_pts": (
+                    (38.0, 16.0), (58.0, 16.0), (58.0, 24.0), (38.0, 24.0),
+                ),
+            },
+        ),
+    )
+    assert "preserved" in poly_opening["tasks"]["CU08"]["reason"]
+    segs = native_vector_segments_from_page_drawings(
+        [{
+            "items": [(
+                "qu",
+                _SourceQuad((40.0, 19.0), (56.0, 19.0), (56.0, 21.0), (40.0, 21.0)),
+            )],
+        }],
+    )
+    assert len(segs) == 4
+    quad_overlay = compile_cursor_raster_recognition(
+        (left, right, partner),
+        source_sha256="a" * 64,
+        page_index=0,
+        native_vector_segments=segs,
+    )
+    assert "preserved" in quad_overlay["tasks"]["CU08"]["reason"]
+    poly_segs = compile_cursor_raster_recognition(
+        (left, right, partner),
+        source_sha256="a" * 64,
+        page_index=0,
+        native_vector_segments=(
+            {
+                "polygon_pdf_pts": (
+                    (40.0, 20.0), (48.0, 20.0), (56.0, 20.0),
+                ),
+            },
+        ),
+    )
+    assert "preserved" in poly_segs["tasks"]["CU08"]["reason"]
+    assert poly_segs["invented_geometry"] is False
+    spacings = reversed_opening["max_canonical_handoff"]["thickness_evidence"][
+        "thickness_step_spacings_pt"
+    ]
+    assert spacings == [] or min(spacings) >= 2.0

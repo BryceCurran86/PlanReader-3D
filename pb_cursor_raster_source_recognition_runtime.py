@@ -22,12 +22,14 @@ from pb_raster_opening_source_primitives import (
     BAND_MAX_THICKNESS_PT,
     BAND_MIN_RUN_PT,
     MAX_PRIMITIVES,
+    POCHE_MIN_PT,
     RASTER_LINE_RUN,
     RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION,
     RASTER_OPENING_PRIMITIVE_SCHEMA_VERSION,
     RASTER_THIN_INK_RUN,
     RASTER_WALL_BAND_END,
     RASTER_WALL_BAND_FACE,
+    THIN_RUN_MAX_THICKNESS_PT,
     THIN_RUN_MIN_PT,
     RasterOpeningSourcePrimitive,
     detect_raster_opening_source_primitives,
@@ -38,12 +40,14 @@ CURSOR_RASTER_PRODUCER = "pb_cursor_raster_source_recognition_runtime"
 TASK_IDS = tuple(f"CU{i:02d}" for i in range(1, 31))
 
 # Paper-space geometry only. Not a project, scale or BOQ value.
-_COLLINEAR_PT = 1.5
+# Collinear / overlap floors recover existing detector constants; 2.5 pt snap
+# remains a W2 join cap and is never used here to close a gap.
+_COLLINEAR_PT = float(THIN_RUN_MAX_THICKNESS_PT)
 _GAP_MIN_PT = float(BAND_MIN_RUN_PT)
 _GAP_MAX_PT = 48.0
 _SHORT_RETURN_MAX_PT = 18.0
 _PIER_MAX_PT = 14.0
-_OVERLAP_PT = 2.0
+_OVERLAP_PT = float(POCHE_MIN_PT)
 _SKEW_RATIO = 0.35
 
 
@@ -439,15 +443,14 @@ def compile_cursor_raster_recognition(
     gaps = sorted(set(gaps))
     vector_opening_hits = 0
     for gap in gaps:
+        mx, my = (gap[0] + gap[2]) / 2.0, (gap[1] + gap[3]) / 2.0
         for opening in native_vector_openings:
-            bounds = opening.get("bounds_pdf_pts") if isinstance(opening, Mapping) else None
-            if not bounds:
+            if not isinstance(opening, Mapping):
                 continue
-            try:
-                x0, y0, x1, y1 = (float(v) for v in bounds[:4])
-            except (TypeError, ValueError, IndexError):
+            box = _row_aabb(opening, "bounds_pdf_pts")
+            if box is None:
                 continue
-            mx, my = (gap[0] + gap[2]) / 2.0, (gap[1] + gap[3]) / 2.0
+            x0, y0, x1, y1 = box
             if x0 <= mx <= x1 and y0 <= my <= y1:
                 vector_opening_hits += 1
                 break
@@ -968,6 +971,70 @@ def _xy(point: Any) -> tuple[float, float] | None:
     return None
 
 
+def _polygon_consecutive_edges(
+    points: Sequence[Any] | None,
+) -> tuple[tuple[float, float, float, float], ...]:
+    """Recover listed polygon edges only. Does not invent a missing closer."""
+    pts: list[tuple[float, float]] = []
+    for point in points or ():
+        xy = _xy(point)
+        if xy is None:
+            continue
+        pts.append(xy)
+    out: list[tuple[float, float, float, float]] = []
+    for i in range(len(pts) - 1):
+        seg = _finite_seg((pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]))
+        if seg is not None:
+            out.append(seg)
+    return tuple(out)
+
+
+def _quad_edges(quad: Any) -> tuple[tuple[float, float, float, float], ...]:
+    """Recover the four source edges of an existing PyMuPDF quad. No extra closer."""
+    corners: list[tuple[float, float]] = []
+    if hasattr(quad, "ul"):
+        for attr in ("ul", "ur", "lr", "ll"):
+            xy = _xy(getattr(quad, attr, None))
+            if xy is None:
+                return ()
+            corners.append(xy)
+    elif isinstance(quad, Sequence) and not isinstance(quad, (str, bytes)):
+        if len(quad) >= 4 and all(
+            isinstance(pt, Sequence) and not isinstance(pt, (str, bytes))
+            for pt in quad[:4]
+        ):
+            for point in quad[:4]:
+                xy = _xy(point)
+                if xy is None:
+                    return ()
+                corners.append(xy)
+        elif len(quad) >= 8:
+            try:
+                corners = [
+                    (float(quad[0]), float(quad[1])),
+                    (float(quad[2]), float(quad[3])),
+                    (float(quad[4]), float(quad[5])),
+                    (float(quad[6]), float(quad[7])),
+                ]
+            except (TypeError, ValueError, IndexError):
+                return ()
+        else:
+            return ()
+    else:
+        return ()
+    if len(corners) != 4:
+        return ()
+    ring = corners + corners[:1]
+    out: list[tuple[float, float, float, float]] = []
+    for i in range(4):
+        seg = _finite_seg(
+            (ring[i][0], ring[i][1], ring[i + 1][0], ring[i + 1][1])
+        )
+        if seg is not None:
+            out.append(seg)
+    return tuple(out)
+
+
 def _native_vector_segments(
     rows: Sequence[Any] | None,
 ) -> tuple[tuple[float, float, float, float], ...]:
@@ -980,10 +1047,17 @@ def _native_vector_segments(
                 or row.get("segment")
                 or ()
             )
+            if seg is not None:
+                out.append(seg)
+            else:
+                for edge in _polygon_consecutive_edges(row.get("polygon_pdf_pts")):
+                    out.append(edge)
+                    if len(out) >= MAX_PRIMITIVES:
+                        return tuple(out)
         else:
             seg = _finite_seg(row)
-        if seg is not None:
-            out.append(seg)
+            if seg is not None:
+                out.append(seg)
         if len(out) >= MAX_PRIMITIVES:
             break
     return tuple(out)
@@ -1014,6 +1088,12 @@ def native_vector_segments_from_page_drawings(
                 out.append(seg)
             elif kind == "re" and len(item) >= 2:
                 for seg in _rect_edges(item[1]):
+                    out.append(seg)
+                    if len(out) >= limit:
+                        return tuple(out)
+                continue
+            elif kind == "qu" and len(item) >= 2:
+                for seg in _quad_edges(item[1]):
                     out.append(seg)
                     if len(out) >= limit:
                         return tuple(out)
@@ -1125,12 +1205,12 @@ def _pair_spacings(
             if _axis(a) == "horizontal" and _axis(b) == "horizontal":
                 if _overlap_1d(a[0], a[2], b[0], b[2]):
                     gap = abs(a[1] - b[1])
-                    if 2.0 <= gap <= BAND_PAIR_PT():
+                    if POCHE_MIN_PT <= gap <= BAND_PAIR_PT():
                         out.append(gap)
             if _axis(a) == "vertical" and _axis(b) == "vertical":
                 if _overlap_1d(a[1], a[3], b[1], b[3]):
                     gap = abs(a[0] - b[0])
-                    if 2.0 <= gap <= BAND_PAIR_PT():
+                    if POCHE_MIN_PT <= gap <= BAND_PAIR_PT():
                         out.append(gap)
     return tuple(out)
 
