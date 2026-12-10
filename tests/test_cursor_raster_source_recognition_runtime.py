@@ -33,6 +33,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_plan_sheet_material_code_occurrences,
     cursor_same_native_block_room_label_and_code_pairs,
     cursor_extract_plan_sheet_finish_marks,
+    stamp_cursor_extractor_finish_scope_live,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
     max_inside_face_from_canonical_trace,
@@ -1776,6 +1777,26 @@ def test_plan_sheet_finish_marks_are_generic_and_drop_legend_glyphs():
         if row["y"] is not None and row["y"] >= 170
     ]
     assert legend_hits == []
+    doc.close()
+
+
+def test_extractor_live_stamps_plan_sheet_marks_without_unique_winner():
+    doc = fitz.open()
+    page = doc.new_page(width=200, height=200)
+    page.insert_text((20, 40), "FT9")
+    page.insert_text((20, 80), "WA12")
+
+    class _Extractor:
+        cursor_raster_recognition_live = {"status": "abstained", "pages": []}
+
+    extractor = _Extractor()
+    stamp_cursor_extractor_finish_scope_live(extractor, doc, {})
+    live = extractor.cursor_raster_recognition_live
+    codes = sorted({row["code"] for row in live.get("plan_sheet_finish_marks") or ()})
+    assert "FT9" in codes
+    assert "WA12" in codes
+    assert live.get("plan_sheet_finish_unique") is False
+    assert live.get("measurement_authorized") is False
     doc.close()
 
 

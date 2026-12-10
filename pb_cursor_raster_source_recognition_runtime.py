@@ -1051,6 +1051,13 @@ def compile_cursor_raster_recognition(
         "native_vector_segments": [list(seg) for seg in vector_segs],
         "source_word_bboxes_pdf_pts": [list(box) for box in word_boxes],
         "finish_mark_typed_negatives": [dict(row) for row in finish_mark_typed_negatives],
+        "plan_sheet_finish_marks": [
+            dict(row)
+            for row in cursor_plan_sheet_material_code_occurrences(
+                source_words, finish_mark_typed_negatives,
+            )
+        ],
+        "plan_sheet_finish_unique": False,
     }
     payload["receipt_id"] = stable_contract_id(
         "cursor_raster_recognition",
@@ -1346,6 +1353,7 @@ def cursor_extractor_finish_scope_placeholder() -> dict[str, Any]:
         "status": "abstained",
         "pages": [],
         "finish_mark_typed_negatives": [],
+        "plan_sheet_finish_marks": [],
         "page_roles": [],
         "foreign_decoded_page_ids": [],
         "measurement_authorized": False,
@@ -1379,6 +1387,14 @@ def stamp_cursor_extractor_finish_scope_live(
         ) or cursor_page_roles_from_native_words(words_by_page)
         live["finish_mark_typed_negatives"] = [dict(row) for row in document_negatives]
         live["finish_mark_unique_plan_occurrence"] = False
+        live["plan_sheet_finish_marks"] = [
+            dict(row)
+            for page_index, words in sorted(words_by_page.items())
+            for row in cursor_plan_sheet_material_code_occurrences(
+                words, document_negatives,
+            )
+        ]
+        live["plan_sheet_finish_unique"] = False
         live["page_roles"] = [dict(row) for row in roles]
         live["foreign_decoded_page_ids"] = list(cursor_foreign_decoded_page_ids(roles))
         live["measurement_authorized"] = False
@@ -1399,6 +1415,8 @@ def stamp_cursor_extractor_finish_scope_live(
         live["pages"] = stamped_pages
     except Exception:
         live.setdefault("finish_mark_typed_negatives", [])
+        live.setdefault("plan_sheet_finish_marks", [])
+        live.setdefault("plan_sheet_finish_unique", False)
         live.setdefault("page_roles", [])
         live.setdefault("foreign_decoded_page_ids", [])
         live["measurement_authorized"] = False
