@@ -422,6 +422,7 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
         from collections.abc import Mapping
         from pb_cursor_raster_source_recognition_runtime import (
             cursor_attach_open_plan_section_recoveries,
+            cursor_hatch_cannot_issue_section_quantity,
             cursor_merge_open_plan_section_handoffs,
             cursor_open_plan_section_quantity_from_carriers,
         )
@@ -453,6 +454,7 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
             or result.get("commercial_publishable")
             or result.get("mint_unique_mark_correspondence")
             or result.get("unique_floor_mark_bind_allowed")
+            or result.get("issue_section_quantity_from_hatch")
         ):
             note("open_plan_section_firm_or_unique_bind_blocked")
             continue
@@ -460,6 +462,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
         note("open_plan_section_consumed")
     if not issued:
         return
+    hatch = cursor_hatch_cannot_issue_section_quantity()
+    if not hatch.get("issue_section_quantity_from_hatch"):
+        note("open_plan_section_hatch_quantity_abstained")
     cursor_attach_open_plan_section_recoveries(floors, issued)
     for floor in getattr(floors, "floors", ()) or ():
         floor_id = str(getattr(floor, "canonical_floor_id", "") or "").strip()

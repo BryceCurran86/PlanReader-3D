@@ -183,6 +183,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "cursor_corroborated_figured_area_section_handoff" in source
     assert "open_plan_section_handoffs" in source
     assert "cursor_stamp_source_extra_codes" in source
+    assert "hatch_tick_regions" in source
     assert "_matching_parent_floor_for_section_gate" in source
     assert "allow_unique_bind" in source
     assert source.find("mark_page_ids") < source.find("if len(candidates) > 1")
@@ -219,6 +220,10 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "cursor_skip_rcp_unique_bind_for_open_plan_section" in inspect.getsource(
         scope_mod.recover_registered_room_ceilings
     )
+    consume_src = inspect.getsource(scope_mod._consume_open_plan_section_handoffs)
+    assert "cursor_hatch_cannot_issue_section_quantity" in consume_src
+    assert "issue_section_quantity_from_hatch" in consume_src
+    assert "hatch_tick_regions" in registrar_src
     empty = CrossViewFloorFinishResult(
         status=EvidenceResolutionStatus.ABSTAINED,
         reason_codes=("test",),

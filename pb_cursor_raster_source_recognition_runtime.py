@@ -1502,6 +1502,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live["section_boundary_ambiguous"] = True
         live["exclusive_hatch_for_one_section"] = False
         live["independent_section_quantity_allowed"] = False
+        live["issue_section_quantity_from_hatch"] = False
         live["use_figured_box_as_room_polygon"] = False
         live["use_corroborated_figured_area_as_section"] = False
         live["drop_occurrence_after_skip"] = False
@@ -1616,6 +1617,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("section_boundary_ambiguous", True)
         live.setdefault("exclusive_hatch_for_one_section", False)
         live.setdefault("independent_section_quantity_allowed", False)
+        live.setdefault("issue_section_quantity_from_hatch", False)
         live.setdefault("use_figured_box_as_room_polygon", False)
         live.setdefault("use_corroborated_figured_area_as_section", False)
         live.setdefault("drop_occurrence_after_skip", False)
@@ -1721,6 +1723,7 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         "section_boundary_ambiguous": True,
         "exclusive_hatch_for_one_section": False,
         "independent_section_quantity_allowed": False,
+        "issue_section_quantity_from_hatch": False,
         "use_figured_box_as_room_polygon": False,
         "use_corroborated_figured_area_as_section": False,
         "drop_occurrence_after_skip": False,
@@ -3165,6 +3168,7 @@ def cursor_open_plan_section_boundary_receipt(
         "exclusive_hatch_rows": exclusive_rows if exclusive else [],
         "section_boundary_ambiguous": not exclusive,
         "independent_section_quantity_allowed": False,
+        "issue_section_quantity_from_hatch": False,
         "unique_floor_mark_bind_allowed": False,
         "section_polygon_invented": False,
         "splits_parent_room": False,
@@ -3172,6 +3176,41 @@ def cursor_open_plan_section_boundary_receipt(
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
+    }
+
+
+def cursor_hatch_cannot_issue_section_quantity(
+    *,
+    exclusive_hatch_for_one_section: Any = None,
+    hatch_tick_regions: Sequence[Any] | None = None,
+    hatch_regions: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """Hatch ticks/fills are section-transition evidence, never an m².
+
+    Even an exclusive hatch classification cannot issue an independent
+    section quantity, unique-bind a finish, or invent a section polygon.
+    Colour is not authority. Never FIRM.
+    """
+    ticks = tuple(
+        dict(row) for row in (hatch_tick_regions or ()) if isinstance(row, Mapping)
+    )
+    regions = tuple(
+        dict(row) if isinstance(row, Mapping) else {"bbox": list(row)}
+        for row in (hatch_regions or ())
+        if isinstance(row, (Mapping, Sequence)) and not isinstance(row, (str, bytes))
+    )
+    return {
+        "exclusive_hatch_for_one_section": bool(exclusive_hatch_for_one_section),
+        "hatch_tick_count": len(ticks),
+        "hatch_region_count": len(regions),
+        "issue_section_quantity_from_hatch": False,
+        "independent_section_quantity_allowed": False,
+        "unique_floor_mark_bind_allowed": False,
+        "section_polygon_invented": False,
+        "pick_winner": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "hatch_ticks_cannot_issue_section_quantity",
     }
 
 
@@ -3989,12 +4028,15 @@ def cursor_section_not_room_bind_gate(
     label_rows: Sequence[Mapping[str, Any]] | None = None,
     parent_page_id: Any = None,
     parent_page_index: Any = None,
+    hatch_tick_regions: Sequence[Any] | None = None,
+    hatch_regions: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
     Composes registrar skip, CrossView skip, 0.95 parent-cover, target-box
     ring refusal, and labels inside the parent wall polygon. Cursor never
     sets unique_floor_mark_bind_allowed True and never authorizes measurement.
+    Hatch ticks remain ABSTAIN for independent section m².
     """
     page_marks = tuple(
         row
@@ -4074,6 +4116,10 @@ def cursor_section_not_room_bind_gate(
         parent_page_id=parent_page_id,
         parent_page_index=parent_page_index,
     )
+    hatch_qty = cursor_hatch_cannot_issue_section_quantity(
+        hatch_tick_regions=hatch_tick_regions,
+        hatch_regions=hatch_regions,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -4119,6 +4165,13 @@ def cursor_section_not_room_bind_gate(
         ),
         "parent_section_count": int(extent.get("parent_section_count") or 0),
         "use_figured_box_as_room_polygon": False,
+        "issue_section_quantity_from_hatch": bool(
+            hatch_qty.get("issue_section_quantity_from_hatch")
+        ),
+        "independent_section_quantity_allowed": bool(
+            hatch_qty.get("independent_section_quantity_allowed")
+        ),
+        "hatch_ticks_cannot_issue_section_quantity": True,
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -4160,6 +4213,7 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "mint_unique_mark_correspondence": False,
         "use_figured_box_as_room_polygon": False,
+        "issue_section_quantity_from_hatch": False,
         "unique_floor_mark_bind_allowed": False,
         "drop_occurrence_after_skip": False,
         "measurement_authorized": False,

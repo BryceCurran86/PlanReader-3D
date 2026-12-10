@@ -254,6 +254,7 @@ def test_recover_consumes_open_plan_section_without_unique_bind_or_firm(monkeypa
     )
     assert scopes == ()
     assert "open_plan_section_consumed" in diagnostics
+    assert "open_plan_section_hatch_quantity_abstained" in diagnostics
     recoveries = getattr(floors, "open_plan_section_recoveries", ())
     assert len(recoveries) == 1
     assert recoveries[0]["issue_section_quantity_from_corroborated_figured_area"] is True

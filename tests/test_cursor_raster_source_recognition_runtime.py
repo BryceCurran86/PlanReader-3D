@@ -59,6 +59,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_extra_codes_from_source,
     cursor_extra_codes_for_finish_scope_packet,
     cursor_register_cross_sheet_floor_finish_with_section_handoffs,
+    cursor_hatch_cannot_issue_section_quantity,
     cursor_skip_rcp_unique_bind_for_open_plan_section,
     cursor_union_caller_extra_codes,
     cursor_target_box_is_not_room_polygon,
@@ -2290,12 +2291,34 @@ def test_section_boundary_stays_ambiguous_without_exclusive_hatch():
     assert exclusive["exclusive_hatch_for_one_section"] is True
     assert exclusive["section_boundary_ambiguous"] is False
     assert exclusive["independent_section_quantity_allowed"] is False
+    assert exclusive["issue_section_quantity_from_hatch"] is False
+    hatch_qty = cursor_hatch_cannot_issue_section_quantity(
+        exclusive_hatch_for_one_section=True,
+        hatch_tick_regions=({"bbox": [5.0, 5.0, 6.0, 6.0], "hatch_tick": True},),
+        hatch_regions=((5.0, 5.0, 25.0, 25.0),),
+    )
+    assert hatch_qty["exclusive_hatch_for_one_section"] is True
+    assert hatch_qty["issue_section_quantity_from_hatch"] is False
+    assert hatch_qty["independent_section_quantity_allowed"] is False
+    assert hatch_qty["unique_floor_mark_bind_allowed"] is False
+    assert hatch_qty["measurement_authorized"] is False
+    assert hatch_qty["commercial_publishable"] is False
+    empty_hatch = cursor_hatch_cannot_issue_section_quantity()
+    assert empty_hatch["issue_section_quantity_from_hatch"] is False
+    gate = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        hatch_tick_regions=({"bbox": [1.0, 1.0, 2.0, 2.0]},),
+    )
+    assert gate["issue_section_quantity_from_hatch"] is False
+    assert gate["hatch_ticks_cannot_issue_section_quantity"] is True
+    assert gate["unique_floor_mark_bind_allowed"] is False
 
 
 def test_finish_scope_packet_from_pdf_bytes_recovers_stacked_section_names():
     empty = cursor_finish_scope_packet_from_extractor(None)
     assert empty["label_rows"] == []
     assert empty["unique_floor_mark_bind_allowed"] is False
+    assert empty["issue_section_quantity_from_hatch"] is False
     doc = fitz.open()
     page = doc.new_page(width=80, height=80)
     page.insert_text((12, 18), "FOOD")

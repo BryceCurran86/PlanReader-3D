@@ -655,6 +655,7 @@ def register_cross_sheet_floor_finish_correspondences(
                 target_box_pdf_pts=box_tgt,
                 label_rows=pkt.get("label_rows") or (),
                 parent_page_id=target_page_id,
+                hatch_tick_regions=pkt.get("hatch_tick_regions") or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:
