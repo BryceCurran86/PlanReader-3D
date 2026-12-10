@@ -448,6 +448,33 @@ def test_cu14_competing_thickness_and_cu07_overlaps_not_resolved():
     assert coverage["wall_authority"] is False
 
 
+def test_lookalike_annotation_is_not_window_swing_or_slider():
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 40.0, 28.0))
+    far_arc = _prim(RASTER_THIN_INK_RUN, (200.0, 5.0, 208.0, 13.0))
+    far_mullion = _prim(RASTER_LINE_RUN, (180.0, 80.0, 180.0, 88.0))
+    far_track = _prim(RASTER_THIN_INK_RUN, (200.0, 18.0, 220.0, 18.0))
+    receipt = compile_cursor_raster_recognition(
+        (left, right, partner, far_arc, far_mullion, far_track),
+        source_sha256="7" * 64,
+        page_index=0,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="7" * 64,
+        ),
+    )
+    assert receipt["tasks"]["CU21"]["status"] == "ABSTAINED"
+    assert receipt["tasks"]["CU25"]["status"] == "CANDIDATE"
+    assert receipt["tasks"]["CU22"]["status"] == "ABSTAINED"
+    assert receipt["tasks"]["CU23"]["status"] == "ABSTAINED"
+    assert receipt["tasks"]["CU24"]["status"] == "ABSTAINED"
+    kind = receipt["max_canonical_handoff"]["opening_kind_evidence"]
+    assert kind["kind_authorized"] is False
+    assert kind["window_frames_pdf_pts"] == []
+    assert kind["door_leaf_or_swing_pdf_pts"] == []
+    assert kind["slider_tracks_pdf_pts"] == []
+
+
 def test_cu08_recovers_native_vector_segment_overlay_without_inventing():
     left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
     right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))

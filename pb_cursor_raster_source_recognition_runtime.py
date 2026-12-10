@@ -662,12 +662,11 @@ def compile_cursor_raster_recognition(
         _task("CU22", "ABSTAINED", "no_window_frame_linework_in_raster_walls")
     )
 
-    # CU23 — door-leaf / swing-arc: thin runs not collinear with the host gap.
+    # CU23 — door-leaf / swing-arc: thin runs that actually meet a gap endpoint.
     swing = tuple(
         t for t in thin
-        if _axis(t) is None or any(
-            _near_gap_endpoint(t, g) for g in genuine
-        )
+        if any(_near_gap_endpoint(t, g) for g in genuine)
+        and not any(_overlap_gap(t, g) for g in genuine)
     )
     tasks["CU23"] = (
         _task(
