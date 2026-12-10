@@ -490,6 +490,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_vector_registration_receipts=row.get(
                     "raster_vector_registration_receipts"
                 ),
+                internal_raster_wall_segments_pdf_pts=row.get(
+                    "internal_raster_wall_segments_pdf_pts"
+                ),
             )
         )
         note("open_plan_section_consumed")
