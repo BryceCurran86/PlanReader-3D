@@ -857,6 +857,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_candidate_topology_receipts=row.get(
                     "raster_candidate_topology_receipts"
                 ),
+                raster_unpublished_finish_definition_receipts=row.get(
+                    "raster_unpublished_finish_definition_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")

@@ -1205,6 +1205,10 @@ def register_cross_sheet_floor_finish_correspondences(
                     "raster_candidate_topology_receipts"
                 )
                 or (),
+                raster_unpublished_finish_definition_receipts=pkt.get(
+                    "raster_unpublished_finish_definition_receipts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:
