@@ -66,6 +66,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_union_caller_extra_codes,
     cursor_target_box_is_not_room_polygon,
     cursor_section_not_room_bind_gate,
+    cursor_mm_tokens_are_not_scale_or_section_box,
     cursor_corroborated_figured_area_section_handoff,
     cursor_open_plan_section_quantity_from_finish_result,
     cursor_open_plan_section_quantity_from_handoffs,
@@ -3538,6 +3539,35 @@ def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():
     assert pkt["plan_sheet_mm_dimension_tokens_exceed_safety_bound"] is False
     assert any(row.get("text") == "4000" for row in pkt.get("plan_sheet_mm_dimension_tokens") or ())
     assert all(row.get("paired_section_box") is False for row in pkt.get("plan_sheet_mm_dimension_tokens") or ())
+    mm = cursor_mm_tokens_are_not_scale_or_section_box(
+        pkt.get("plan_sheet_mm_dimension_tokens"),
+    )
+    assert mm["scale_authority"] is False
+    assert mm["paired_section_box"] is False
+    assert mm["skip_unique_bind"] is False
+    assert mm["measurement_authorized"] is False
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        plan_sheet_mm_dimension_tokens=pkt.get("plan_sheet_mm_dimension_tokens"),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["scale_authority"] is False
+    assert exclusive["paired_section_box"] is False
+    assert exclusive["mm_tokens_are_not_scale_or_section_box"] is True
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    handoff = cursor_corroborated_figured_area_section_handoff(gate=exclusive)
+    assert handoff["scale_authority"] is False
+    assert handoff["paired_section_box"] is False
+    assert handoff["measurement_authorized"] is False
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        plan_sheet_mm_dimension_tokens=pkt.get("plan_sheet_mm_dimension_tokens"),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    assert section_skip["scale_authority"] is False
 
 
 def test_target_box_is_never_a_physical_room_polygon():

@@ -4153,6 +4153,37 @@ def cursor_named_label_has_competing_sheet_finish(
     }
 
 
+def cursor_mm_tokens_are_not_scale_or_section_box(
+    tokens: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """Native mm figures are review tokens only. Not a scale, not a box.
+
+    Does not skip exclusive-room unique-bind. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in tokens or ():
+        if not isinstance(row, Mapping):
+            continue
+        payload = dict(row)
+        payload["paired_section_box"] = False
+        payload["scale_authority"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 2048:
+            break
+    return {
+        "plan_sheet_mm_dimension_tokens": rows,
+        "paired_section_box": False,
+        "scale_authority": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "mm_tokens_are_not_scale_or_section_box",
+    }
+
+
 def cursor_section_not_room_bind_gate(
     *,
     proposed_room_label: str | None = None,
@@ -4173,6 +4204,7 @@ def cursor_section_not_room_bind_gate(
     hatch_tick_regions: Sequence[Any] | None = None,
     hatch_regions: Sequence[Any] | None = None,
     white_background_fill_receipts: Sequence[Any] | None = None,
+    plan_sheet_mm_dimension_tokens: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -4181,6 +4213,7 @@ def cursor_section_not_room_bind_gate(
     sets unique_floor_mark_bind_allowed True and never authorizes measurement.
     Hatch ticks remain ABSTAIN for independent section m². White fills are
     not walls, hatch, or room polygons and do not skip exclusive-room bind.
+    Native mm tokens are not a scale and are not a section box.
     """
     page_marks = tuple(
         row
@@ -4268,6 +4301,9 @@ def cursor_section_not_room_bind_gate(
         white_background_fill_receipts=white_background_fill_receipts,
         target_box_pdf_pts=target_box_pdf_pts,
     )
+    mm_tokens = cursor_mm_tokens_are_not_scale_or_section_box(
+        plan_sheet_mm_dimension_tokens,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -4325,6 +4361,12 @@ def cursor_section_not_room_bind_gate(
         "white_fill_used_as_room_polygon": bool(
             white_fill.get("white_fill_used_as_room_polygon")
         ),
+        "plan_sheet_mm_dimension_tokens": list(
+            mm_tokens.get("plan_sheet_mm_dimension_tokens") or ()
+        ),
+        "paired_section_box": False,
+        "scale_authority": False,
+        "mm_tokens_are_not_scale_or_section_box": True,
         "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -4369,6 +4411,11 @@ def cursor_corroborated_figured_area_section_handoff(
         "issue_section_quantity_from_hatch": False,
         "unique_floor_mark_bind_allowed": False,
         "drop_occurrence_after_skip": False,
+        "plan_sheet_mm_dimension_tokens": list(
+            payload.get("plan_sheet_mm_dimension_tokens") or ()
+        ),
+        "paired_section_box": False,
+        "scale_authority": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": reason,

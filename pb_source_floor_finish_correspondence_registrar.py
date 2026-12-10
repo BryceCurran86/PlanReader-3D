@@ -671,6 +671,10 @@ def register_cross_sheet_floor_finish_correspondences(
                     "white_background_fill_receipts"
                 )
                 or (),
+                plan_sheet_mm_dimension_tokens=pkt.get(
+                    "plan_sheet_mm_dimension_tokens"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:
