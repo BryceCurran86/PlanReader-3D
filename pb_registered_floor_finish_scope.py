@@ -809,6 +809,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_silent_identity_conflict_receipts=row.get(
                     "raster_silent_identity_conflict_receipts"
                 ),
+                raster_partial_opening_universe_receipts=row.get(
+                    "raster_partial_opening_universe_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
