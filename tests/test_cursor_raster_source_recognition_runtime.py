@@ -58,6 +58,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_extra_codes_from_schedule_definitions,
     cursor_extra_codes_from_source,
     cursor_extra_codes_for_finish_scope_packet,
+    cursor_register_cross_sheet_floor_finish_with_section_handoffs,
     cursor_union_caller_extra_codes,
     cursor_target_box_is_not_room_polygon,
     cursor_section_not_room_bind_gate,
@@ -2632,6 +2633,43 @@ def test_schedule_definition_extra_codes_drop_incomplete_and_never_harvest_legen
     empty_marks = cursor_extra_codes_for_finish_scope_packet(stamped, ())
     assert "ZZQ" in empty_marks
     assert empty_marks  # same-sheet empty occurrence marks still keep source codes
+
+
+def test_shadow_dropin_collects_section_handoffs_without_editing_p1(monkeypatch):
+    from pb_source_floor_finish_correspondence_registrar import (
+        SourceFloorFinishCorrespondenceRecords,
+    )
+
+    handoff = {
+        "canonical_floor_id": "floor-parent",
+        "proposed_room_label": "WORK ZONE",
+        "issue_section_quantity_from_corroborated_figured_area": True,
+        "area_record_normalized_m2": 12.5,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "mint_unique_mark_correspondence": False,
+    }
+    empty = SourceFloorFinishCorrespondenceRecords((), (handoff,))
+    captured = {}
+
+    def fake_register(**kwargs):
+        captured["section_handoffs_out"] = kwargs.get("section_handoffs_out")
+        return empty
+
+    monkeypatch.setattr(
+        "pb_source_floor_finish_correspondence_registrar.register_cross_sheet_floor_finish_correspondences",
+        fake_register,
+    )
+    records, rows = cursor_register_cross_sheet_floor_finish_with_section_handoffs(
+        source=object(),
+        cross_view_area=object(),
+        canonical_floors=object(),
+    )
+    assert captured["section_handoffs_out"] == []
+    assert len(records) == 0
+    assert rows[0]["proposed_room_label"] == "WORK ZONE"
+    assert rows[0]["mint_unique_mark_correspondence"] is False
+    assert rows[0]["commercial_publishable"] is False
 
 
 def test_tgt_in_floor_alone_is_not_exclusive_room_identity():

@@ -182,6 +182,7 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     source = inspect.getsource(CrossViewFloorFinishProducer.publish)
     assert "cursor_corroborated_figured_area_section_handoff" in source
     assert "open_plan_section_handoffs" in source
+    assert "cursor_stamp_source_extra_codes" in source
     assert "_matching_parent_floor_for_section_gate" in source
     assert "allow_unique_bind" in source
     assert source.find("mark_page_ids") < source.find("if len(candidates) > 1")

@@ -3678,6 +3678,30 @@ def cursor_stamp_source_extra_codes(
     }
 
 
+def cursor_register_cross_sheet_floor_finish_with_section_handoffs(
+    **kwargs: Any,
+) -> tuple[Any, tuple[dict[str, Any], ...]]:
+    """Shadow/GPT drop-in: collect section handoffs without editing P1 shadow.
+
+    Always passes ``section_handoffs_out`` into the registrar. Empty
+    correspondence tuples still expose ``.open_plan_section_handoffs``.
+    Never unique-bind, never FIRM.
+    """
+    from pb_source_floor_finish_correspondence_registrar import (
+        register_cross_sheet_floor_finish_correspondences,
+    )
+
+    handed = kwargs.get("section_handoffs_out")
+    if handed is None:
+        handed = []
+        kwargs["section_handoffs_out"] = handed
+    records = register_cross_sheet_floor_finish_correspondences(**kwargs)
+    rows = cursor_open_plan_section_handoffs_from_carrier(records)
+    if not rows:
+        rows = tuple(dict(row) for row in handed if isinstance(row, Mapping))
+    return records, rows
+
+
 def cursor_target_box_is_not_room_polygon(
     *,
     wall_bounded_polygon_pdf_pts: Sequence[Any] | None = None,
