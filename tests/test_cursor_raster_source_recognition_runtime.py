@@ -8,10 +8,13 @@ from pb_cursor_raster_source_recognition_runtime import (
     compile_cursor_raster_recognition,
     corroborate_max_inside_face_on_receipt,
     native_vector_segments_from_page_drawings,
+    registration_scale_from_authenticated_matrix,
     run_cursor_raster_recognition_stage,
 )
 from pb_raster_opening_source_primitives import (
     RASTER_LINE_RUN,
+    RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION,
+    RASTER_OPENING_PRIMITIVE_SCHEMA_VERSION,
     RASTER_THIN_INK_RUN,
     RASTER_WALL_BAND_END,
     RASTER_WALL_BAND_FACE,
@@ -510,3 +513,54 @@ def test_input_order_invariance():
     )
     assert r1["receipt_id"] == r2["receipt_id"]
     assert r1["tasks"]["CU05"]["geometries_pdf_pts"] == r2["tasks"]["CU05"]["geometries_pdf_pts"]
+
+
+def test_registration_scale_recovers_existing_detector_and_skips_skew():
+    assert registration_scale_from_authenticated_matrix(144, (2.0, 0.0, 0.0, 2.0)) == (1.0, 1.0)
+    assert registration_scale_from_authenticated_matrix(72, (2.0, 0.0, 0.0, 2.0)) == (2.0, 2.0)
+    assert registration_scale_from_authenticated_matrix(144, (2.0, 0.5, 0.0, 2.0)) is None
+    assert registration_scale_from_authenticated_matrix(144, (2.0, 0.0, 0.0, 3.0)) is None
+    anisotropic = authenticate_raster_vector_registration(
+        dpi=144, source_image_sha256="a" * 64, matrix_abcd=(2.0, 0.0, 0.0, 3.0),
+    )
+    assert anisotropic.task_id == "CU10"
+    assert anisotropic.reason == "anisotropic_raster_registration_not_uniform"
+    skipped = run_cursor_raster_recognition_stage(
+        png_bytes=b"not-a-png",
+        dpi=144,
+        source_sha256="a" * 64,
+        page_index=0,
+        source_image_sha256="a" * 64,
+        matrix_abcd=(2.0, 0.5, 0.0, 2.0),
+    )
+    assert skipped["tasks"]["CU10"]["status"] == "ABSTAINED"
+    assert "detection_exception" not in skipped.get("reason", "")
+    assert skipped["measurement_authorized"] is False
+
+
+def test_translation_invariance_and_recovered_detector_lineage():
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 40.0, 20.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (56.0, 20.0, 100.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 40.0, 28.0))
+    swing = _prim(RASTER_THIN_INK_RUN, (40.0, 20.0, 48.0, 28.0))
+
+    def _shift(prim, dx, dy):
+        x0, y0, x1, y1 = prim.geometry_pt
+        return _prim(prim.primitive_kind, (x0 + dx, y0 + dy, x1 + dx, y1 + dy))
+
+    base = (left, right, partner, swing)
+    moved = tuple(_shift(p, 40.0, -15.0) for p in base)
+    r1 = compile_cursor_raster_recognition(base, source_sha256="8" * 64, page_index=0)
+    r2 = compile_cursor_raster_recognition(moved, source_sha256="8" * 64, page_index=0)
+    assert r1["tasks"]["CU05"]["status"] == r2["tasks"]["CU05"]["status"] == "CANDIDATE"
+    g1 = tuple(r1["tasks"]["CU05"]["geometries_pdf_pts"][0])
+    g2 = tuple(r2["tasks"]["CU05"]["geometries_pdf_pts"][0])
+    assert abs((g1[2] - g1[0]) - (g2[2] - g2[0])) < 1e-9
+    assert r1["tasks"]["CU21"]["status"] == r2["tasks"]["CU21"]["status"] == "CANDIDATE"
+    assert r1["tasks"]["CU27"]["status"] == "CANDIDATE"
+    kind = r1["max_canonical_handoff"]["opening_kind_evidence"]
+    assert kind["topology_only_doorway_pdf_pts"]
+    assert kind["kind_authorized"] is False
+    assert r1["raster_primitive_schema_version"] == RASTER_OPENING_PRIMITIVE_SCHEMA_VERSION
+    assert r1["raster_primitive_detector_version"] == RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION
+    assert r1["official_frozen120_score_change"] == 0

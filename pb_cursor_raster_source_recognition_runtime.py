@@ -21,6 +21,8 @@ from pb_migration_contracts import stable_contract_id
 from pb_raster_opening_source_primitives import (
     MAX_PRIMITIVES,
     RASTER_LINE_RUN,
+    RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION,
+    RASTER_OPENING_PRIMITIVE_SCHEMA_VERSION,
     RASTER_THIN_INK_RUN,
     RASTER_WALL_BAND_END,
     RASTER_WALL_BAND_FACE,
@@ -225,12 +227,48 @@ def authenticate_raster_vector_registration(
             status="ABSTAINED",
             reason="rotated_or_skewed_raster_registration_not_axis_aligned",
         )
+    if abs(a - d) > 1e-5:
+        return RasterTaskReceipt(
+            task_id="CU10",
+            status="ABSTAINED",
+            reason="anisotropic_raster_registration_not_uniform",
+        )
     return RasterTaskReceipt(
         task_id="CU09",
         status="CANDIDATE",
         reason="authenticated_axis_aligned_raster_to_vector_registration",
         observation_count=1,
     )
+
+
+def registration_scale_from_authenticated_matrix(
+    dpi: int,
+    matrix_abcd: Sequence[float] | None,
+) -> tuple[float, float] | None:
+    """Map an authenticated pixmap matrix onto the existing primitive detector.
+
+    When ``dpi`` already encodes the pixmap scale (``a == dpi/72``), the extra
+    detector scale is identity. Skewed or anisotropic matrices return None.
+    """
+    if type(dpi) is not int or dpi <= 0:
+        return None
+    if matrix_abcd is None:
+        return (1.0, 1.0)
+    try:
+        a, b, c, d = (float(v) for v in matrix_abcd[:4])
+    except (TypeError, ValueError, IndexError):
+        return None
+    if not all(math.isfinite(v) for v in (a, b, c, d)):
+        return None
+    if abs(b) > 1e-5 or abs(c) > 1e-5 or a <= 0.0 or d <= 0.0 or abs(a - d) > 1e-5:
+        return None
+    px_per_pt = float(dpi) / 72.0
+    if px_per_pt <= 0.0:
+        return None
+    sx, sy = a / px_per_pt, d / px_per_pt
+    if not all(math.isfinite(v) and v > 0.0 for v in (sx, sy)):
+        return None
+    return (sx, sy)
 
 
 def _task(
@@ -750,6 +788,8 @@ def compile_cursor_raster_recognition(
         "measurement_authorized": False,
         "commercial_publishable": False,
         "official_frozen120_score_change": 0,
+        "raster_primitive_schema_version": RASTER_OPENING_PRIMITIVE_SCHEMA_VERSION,
+        "raster_primitive_detector_version": RASTER_OPENING_PRIMITIVE_DETECTOR_VERSION,
         "evidence_geometries": [
             {"kind": kind, "geometry_pt": [float(v) for v in geom]}
             for kind, group in (
@@ -1027,6 +1067,7 @@ def _max_canonical_handoff(
         "door_leaf_or_swing_pdf_pts": _kind_rows("CU23"),
         "slider_tracks_pdf_pts": _kind_rows("CU24"),
         "doorway_interruptions_pdf_pts": _kind_rows("CU21"),
+        "topology_only_doorway_pdf_pts": _kind_rows("CU27"),
         "kind_authorized": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
@@ -1207,19 +1248,29 @@ def run_cursor_raster_recognition_stage(
                 "commercial_publishable": False,
                 "official_frozen120_score_change": 0,
             }
-        try:
-            detected = detect_raster_opening_source_primitives(
-                png_bytes, dpi=dpi,
-            )
-        except Exception as exc:
-            return {
-                "status": "ABSTAINED",
-                "reason": f"raster_primitive_detection_exception:{type(exc).__name__}",
-                "tasks": {},
-                "measurement_authorized": False,
-                "commercial_publishable": False,
-                "official_frozen120_score_change": 0,
-            }
+        if registration.status == "ABSTAINED":
+            detected = ()
+        else:
+            scale = registration_scale_from_authenticated_matrix(dpi, matrix_abcd)
+            if scale is None:
+                detected = ()
+            else:
+                try:
+                    detected = detect_raster_opening_source_primitives(
+                        png_bytes, dpi=dpi, registration_scale=scale,
+                    )
+                except Exception as exc:
+                    return {
+                        "status": "ABSTAINED",
+                        "reason": (
+                            "raster_primitive_detection_exception:"
+                            f"{type(exc).__name__}"
+                        ),
+                        "tasks": {},
+                        "measurement_authorized": False,
+                        "commercial_publishable": False,
+                        "official_frozen120_score_change": 0,
+                    }
     else:
         detected = ()
     return compile_cursor_raster_recognition(
