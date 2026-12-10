@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import {RoundedBoxGeometry} from "three/addons/geometries/RoundedBoxGeometry.js";
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
-import {applyFixtureFabric} from "./fixtureFabric.ts";
+import {applyFixtureFabric,fabricUV} from "./fixtureFabric.ts";
+import {materialDetailMaps} from "./materialDetail.ts";
 import type { ItemTarget, ItemVisual } from "./itemCatalogue";
 
 import type {CabinetOptions} from "./itemPlacement.ts";
@@ -326,15 +327,35 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       break;
     }
     case "bed": {
-      softBox(w,h*.26,d,0,h*.19,0,detail).name="Bed base";
+      const linen=new THREE.MeshStandardMaterial({color:0xeee9df,roughness:.94});
+      const throwMaterial=new THREE.MeshStandardMaterial({color:spec.color,roughness:.96});
+      for(const x of [-1,1])for(const z of [-1,1])softBox(.055,h*.065,.055,x*w*.41,h*.0325,z*d*.40,detail).name="Recessed bed leg";
+      softBox(w,h*.26,d,0,h*.19,0,body).name="Upholstered bed base";
       mesh(new RoundedBoxGeometry(w*.98,h*.27,d*.98,4,.045),0,h*.45,0,white).name="Rounded mattress";
       const quilt=new RoundedBoxGeometry(w*.98,h*.10,d*.71,4,.035),positions=quilt.getAttribute("position");
       for(let i=0;i<positions.count;i++){
         const x=positions.getX(i),z=positions.getZ(i),y=positions.getY(i);
         if(y>0)positions.setY(i,y+.012*Math.cos(x*13+z*3)*Math.cos(z*9));
       }
-      quilt.computeVertexNormals();mesh(quilt,0,h*.62,d*.14).name="Soft draped quilt";
-      softBox(w*.96,h*.05,d*.23,0,h*.69,d*.34).name="Folded bed throw";
+      quilt.computeVertexNormals();mesh(quilt,0,h*.62,d*.14,linen).name="Soft draped quilt";
+      const drape=(length:number,across:boolean,sign:number)=>{
+        const geo=new THREE.PlaneGeometry(length,h*.19,24,8);
+        const pos=geo.getAttribute("position");
+        for(let i=0;i<pos.count;i++){
+          const u=pos.getX(i),v=pos.getY(i),t=(v+h*.095)/(h*.19);
+          const wave=.009*Math.sin(u*19)+.005*Math.sin(u*37);
+          const edge=(1-t)*wave;
+          pos.setXYZ(i,across?u:sign*(w*.49+edge),h*.545+v,across?d*.493+edge:u+d*.14);
+        }
+        geo.computeVertexNormals();
+        mesh(geo,0,0,0,linen).name="Draped quilt edge";
+      };
+      linen.side=THREE.DoubleSide;
+      for(const sign of [-1,1])drape(d*.71,false,sign);
+      drape(w*.98,true,1);
+      softBox(w*.96,h*.05,d*.23,0,h*.69,d*.34,throwMaterial).name="Folded woven bed throw";
+      for(const sign of [-1,1])softBox(w*.44,.085,d*.20,sign*w*.25,h*.64,-d*.20,linen).name="Layered accent cushion";
+      applyFixtureFabric(group,[linen,throwMaterial]);
       mesh(new RoundedBoxGeometry(w,h*.8,.07,4,.028),0,h*.60,-d*.48).name="Upholstered headboard";
       const seams:THREE.Mesh[]=[];
       const stitch=new THREE.MeshStandardMaterial({color:0xd9d8d3,roughness:.91});
@@ -382,9 +403,23 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
       }
       batchParts(group.children.slice(carcassStart).filter((node):node is THREE.Mesh=>node instanceof THREE.Mesh),"Cabinet carcass",body);
       const topMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.topColor,roughness:.48}):h<1.3?white:body;
-      const frontMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.frontColor,roughness:.55}):body;
+      const frontMaterial=cabinet?new THREE.MeshStandardMaterial({color:cabinet.frontColor,roughness:.55}):body.clone();
+      // Subtle finish detail on the front only; preserve configured colour and joinery operation.
+      const frontMaps=materialDetailMaps("plaster");
+      frontMaterial.normalMap=frontMaps.normalMap;frontMaterial.roughnessMap=frontMaps.roughnessMap;
+      frontMaterial.normalScale.setScalar(.065);frontMaterial.roughness=.55;
+      frontMaps.map.dispose();frontMaps.bumpMap.dispose();
       const hardware=cabinet?new THREE.MeshStandardMaterial({color:cabinet.handleColor,roughness:.34,metalness:.65}):detail;
       worktop=softBox(w*1.018,h*.047,d*1.02,0,h*.9765,0,topMaterial);worktop.name="Bevelled benchtop";
+      if(h<1.3){
+        // Finish only: keep the worktop dimensions and fitting host unchanged.
+        // A separately owned material avoids modifying ceramic or carcass surfaces.
+        const finish=topMaterial.clone(),maps=materialDetailMaps("stone");
+        finish.map=maps.map;finish.normalMap=maps.normalMap;finish.roughnessMap=maps.roughnessMap;
+        finish.roughness=.72;finish.normalScale.setScalar(.18);maps.bumpMap.dispose();
+        fabricUV(worktop.geometry,.85);worktop.material=finish;
+        if(cabinet)topMaterial.dispose();
+      }
       // Three-count cabinet is the catalogue drawer unit (not three skinny
       // doors); islands remain vertical panels. Reveals are actual gaps.
       const drawers=shape==="cabinet"&&count===3&&h<1.3;
@@ -394,6 +429,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         const x=drawers?0:((i+.5)/count-.5)*w,y=drawers?lo+(i+.5)*span/count:(lo+hi)/2;
         const panelStart=group.children.length;
         const front=softBox(panelWidth,panelHeight,.018,x,y,d*.5,frontMaterial);front.name=drawers?"Radiused drawer front":"Radiused cabinet front";
+        fabricUV(front.geometry,.55);
         if(cabinet?.front==="shaker"){const rail=Math.min(.06,panelWidth/5,panelHeight/5);for(const sign of [-1,1]){box(rail,panelHeight,.012,x+sign*(panelWidth-rail)/2,y,d*.5+.012,frontMaterial);box(panelWidth-2*rail,rail,.012,x,y+sign*(panelHeight-rail)/2,d*.5+.012,frontMaterial);}}
         if(cabinet?.front==="fluted"){const n=Math.min(32,Math.max(3,Math.floor(panelWidth/.025)));for(let j=0;j<n;j++)softBox(panelWidth/n*.55,panelHeight,.012,x+((j+.5)/n-.5)*panelWidth,y,d*.5+.012,frontMaterial);}
         const pull=Math.min(.16,panelWidth*.48),handleY=drawers?y+panelHeight*.25:hi-.10;

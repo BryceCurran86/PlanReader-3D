@@ -182,6 +182,9 @@ def project_to_viewer_payload(project: CanonicalProject) -> Dict[str, Any]:
                     if hasattr(item, "roof_type"):
                         item_data["roof_type"] = item.roof_type
                         item_data["pitch_deg"] = item.pitch_deg
+                        plane = (item.metadata or {}).get("authenticated_roof_plane")
+                        if isinstance(plane, dict) and plane.get("authenticated") is True:
+                            item_data["authenticated_roof_plane"] = plane
                     objects_payload.append(item_data)
 
             # Parapets
@@ -444,50 +447,29 @@ def generate_bim_viewer_html(payload: Dict[str, Any], height_px: int = 750) -> s
         let isWireframeActive = false;
 
         function getMaterialForObject(obj) {{
-            const rev = obj.review_state || 'REVIEW_REQUIRED';
             const type = obj.type || 'UNKNOWN';
-
-            let baseColor = 0xe2e8f0;
-            let opacity = 1.0;
-            let transparent = false;
-
-            if (type === 'WALL') baseColor = 0xe2e8f0;
-            else if (type === 'DOOR') baseColor = 0xb45309;
-            else if (type === 'WINDOW') {{ baseColor = 0x38bdf8; opacity = 0.55; transparent = true; }}
-            else if (type === 'FLOOR') baseColor = 0x64748b;
-            else if (type === 'CEILING') {{ baseColor = 0xf8fafc; opacity = 0.65; transparent = true; }}
-            else if (type === 'BALCONY') baseColor = 0x0ea5e9;
-            else if (type === 'SOFFIT') baseColor = 0x94a3b8;
-            else if (type === 'PARAPET') baseColor = 0x475569;
-            else if (type === 'ROOF') baseColor = 0x334155;
-            else if (type === 'COLUMN') baseColor = 0x94a3b8;
-            else if (type === 'BALUSTRADE') {{ baseColor = 0x0284c7; opacity = 0.7; transparent = true; }}
-            else if (type === 'SCREEN') {{ baseColor = 0xd97706; opacity = 0.75; transparent = true; }}
-
-            if (rev === 'REVIEW_REQUIRED') {{
-                baseColor = (type === 'WINDOW' || type === 'CEILING') ? 0xf87171 : 0xef4444;
-                opacity = 0.85;
-                transparent = true;
-            }} else if (rev === 'INFERRED') {{
-                baseColor = (type === 'WINDOW' || type === 'CEILING') ? 0x38bdf8 : 0x38bdf8;
-                opacity = 0.75;
-                transparent = true;
-            }}
-
-            return new THREE.MeshStandardMaterial({{
-                color: baseColor,
-                roughness: 0.5,
-                metalness: 0.1,
-                opacity: opacity,
-                transparent: transparent,
-                wireframe: isWireframeActive
-            }});
+            const substrate = String(obj.substrate || '').toLowerCase();
+            const finish = String(obj.finish || '').toLowerCase();
+            let color = ({{WALL:0xe5e0d5,DOOR:0xb19676,FLOOR:0xb7b2a8,CEILING:0xf6f4ee,ROOF:0x53575a,SOFFIT:0xe3e0d8}})[type] || 0xbcbab5;
+            let roughness = 0.82, metalness = 0;
+            if (/brick|masonry|block/.test(substrate)) {{ color=0xb18d79; roughness=.91; }}
+            if (/concrete|cement/.test(substrate)) {{ color=0xb6b3aa; roughness=.9; }}
+            if (/timber|wood|plywood/.test(substrate)) {{ color=0xb99c78; roughness=.62; }}
+            if (/steel|aluminium|metal/.test(substrate)) {{ color=0x8a9298; roughness=.42; metalness=.65; }}
+            if (/plaster|gypsum/.test(substrate)) {{ color=0xe9e6dd; roughness=.9; metalness=0; }}
+            if (/paint/.test(finish)) {{ color=0xece9e2; roughness=.82; metalness=0; }}
+            if (/vinyl|linoleum/.test(finish)) {{ color=0xd3cbbd; roughness=.58; metalness=0; }}
+            if (/tile|porcelain/.test(finish)) {{ color=0xe1ddd3; roughness=.38; metalness=0; }}
+            if (/carpet/.test(finish)) {{ color=0xa59c90; roughness=.97; metalness=0; }}
+            if (/semi.gloss|high.gloss/.test(finish)) roughness=.23;
+            else if (/satin/.test(finish)) roughness=.44;
+            else if (/low.sheen/.test(finish)) roughness=.72;
+            else if (/matte|matt|flat paint/.test(finish)) roughness=.95;
+            return new THREE.MeshStandardMaterial({{color,roughness,metalness,wireframe:isWireframeActive}});
         }}
 
-        const highlightMaterial = new THREE.MeshStandardMaterial({{
-            color: 0xf59e0b, roughness: 0.2, metalness: 0.5, emissive: 0x78350f
-        }});
-
+        let selectionOutline = null;
+        let modelGrid = null;
         function init() {{
             const titleElem = document.getElementById('proj-title');
             titleElem.textContent = modelData.project_name || "PlanReader 3D Model";
@@ -532,9 +514,7 @@ def generate_bim_viewer_html(payload: Dict[str, Any], height_px: int = 750) -> s
             fillLight.position.set(-20, 20, -20);
             scene.add(fillLight);
 
-            const grid = new THREE.GridHelper(40, 40, 0x334155, 0x1e293b);
-            grid.position.y = -0.01;
-            scene.add(grid);
+
 
             buildScene();
             setupFilters();
@@ -594,6 +574,12 @@ def generate_bim_viewer_html(payload: Dict[str, Any], height_px: int = 750) -> s
                     mesh.userData = {{ id: obj.id, level_id: obj.level_id, type: obj.type, originalMaterial: mat }};
                     scene.add(mesh);
                     meshMap.set(obj.id, mesh);
+                    if (obj.review_state === 'REVIEW_REQUIRED' || obj.review_state === 'INFERRED') {{
+                        const marker = new THREE.BoxHelper(mesh,obj.review_state === 'INFERRED'?0x38bdf8:0xef4444);
+                        marker.userData.reviewOverlay = true;
+                        mesh.userData.reviewOverlay = marker;
+                        scene.add(marker);
+                    }}
                 }}
             }});
         }}
@@ -622,14 +608,12 @@ def generate_bim_viewer_html(payload: Dict[str, Any], height_px: int = 750) -> s
             const hWall = wall.height_m;
 
             if (wall.thickness_m === null || wall.thickness_m === undefined || isNaN(wall.thickness_m) || wall.thickness_m <= 0) {{
-                const planeGeom = new THREE.PlaneGeometry(len, hWall);
-                const mesh = new THREE.Mesh(planeGeom, mat);
-                const angle = Math.atan2(dy, dx);
-                mesh.rotation.y = -angle;
-                const midX = (p1.x + p2.x) / 2;
-                const midY = (p1.y + p2.y) / 2;
-                mesh.position.set(midX, zElev + hWall / 2, -midY);
-                return mesh;
+                const lineGeom = new THREE.BufferGeometry().setFromPoints([
+                    new THREE.Vector3(p1.x,zElev,-p1.y),new THREE.Vector3(p2.x,zElev,-p2.y)
+                ]);
+                const line = new THREE.Line(lineGeom,new THREE.LineDashedMaterial({{color:0xef4444,dashSize:.2,gapSize:.1}}));
+                line.computeLineDistances();
+                return line;
             }}
 
             const th = wall.thickness_m;
@@ -696,11 +680,35 @@ def generate_bim_viewer_html(payload: Dict[str, Any], height_px: int = 750) -> s
             const sill = op.sill_height_m;
             const off = op.offset_along_wall_m;
 
-            const geom = new THREE.BoxGeometry(wWidth, wHeight, 0.06);
-            const mesh = new THREE.Mesh(geom, mat);
-            mesh.castShadow = true;
-
             const wall = objectDataMap.get(op.wall_id);
+            if (!wall || !wall.start_point || !wall.end_point) return null;
+            const span = Math.hypot(wall.end_point.x-wall.start_point.x,wall.end_point.y-wall.start_point.y);
+            if (![span,wWidth,wHeight,sill,off].every(Number.isFinite) || span <= .001 || off+wWidth>span+.000001 ||
+                (Number.isFinite(wall.height_m) && sill+wHeight>wall.height_m+.000001)) return null;
+            if (wall.level_id && op.level_id && wall.level_id!==op.level_id) return null;
+            let mesh;
+            if (op.type==='WINDOW') {{
+                if (!Number.isFinite(wall.thickness_m) || wall.thickness_m<=0) return null;
+                // Illustrative frame profiles within the authenticated aperture; not measured joinery.
+                const rail=Math.min(.045,wWidth/8,wHeight/8),depth=Math.min(.075,wall.thickness_m);
+                const frame=new THREE.MeshStandardMaterial({{color:mat.color,roughness:.4,metalness:.35}});
+                const glass=new THREE.MeshPhysicalMaterial({{color:0xe7f4fa,roughness:.06,metalness:0,transparent:true,opacity:.24,depthWrite:false,side:THREE.DoubleSide}});
+                mesh=new THREE.Group();
+                const add=(w,h,d,x,y,m)=>{{
+                    const part=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);
+                    part.position.set(x,y,0);part.castShadow=m===frame;part.receiveShadow=true;mesh.add(part);
+                }};
+                for(const sign of [-1,1]){{
+                    add(rail,wHeight,depth,sign*(wWidth-rail)/2,0,frame);
+                    add(wWidth-2*rail,rail,depth,0,sign*(wHeight-rail)/2,frame);
+                }}
+                const pane=new THREE.Mesh(new THREE.PlaneGeometry(wWidth-2*rail,wHeight-2*rail),glass);
+                mesh.add(pane);
+            }} else {{
+                const geom = new THREE.BoxGeometry(wWidth, wHeight, 0.06);
+                mesh = new THREE.Mesh(geom, mat);
+                mesh.castShadow = true;
+            }}
             if (wall && wall.start_point && wall.end_point) {{
                 const p1 = wall.start_point;
                 const p2 = wall.end_point;
@@ -743,6 +751,32 @@ def generate_bim_viewer_html(payload: Dict[str, Any], height_px: int = 750) -> s
                 return null;
             }}
 
+            const pitch=polyObj.pitch_deg;
+            if(polyObj.type==='ROOF' && (Number.isFinite(pitch) && Math.abs(pitch)>0.000001)) {{
+                // Pitch without a source-owned slope direction and elevation datum is not a roof plane.
+                const points=polyObj.polygon;
+                if(!points.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y))) return null;
+                const plane=polyObj.authenticated_roof_plane;
+                if(!plane || plane.authenticated!==true || !Array.isArray(plane.evidence_ids) || !plane.evidence_ids.length ||
+                    ![plane.origin_x,plane.origin_y,plane.origin_z,plane.uphill_x,plane.uphill_y].every(Number.isFinite) ||
+                    Math.abs(Math.hypot(plane.uphill_x,plane.uphill_y)-1)>1e-6 || pitch<=0 || pitch>=90) {{
+                    const vertices=[...points,points[0]].map(p=>new THREE.Vector3(p.x,renderZ,-p.y));
+                    const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints(vertices),new THREE.LineDashedMaterial({{color:0xef4444,dashSize:.2,gapSize:.1}}));
+                    line.computeLineDistances();return line;
+                }}
+                const shape=new THREE.Shape();
+                points.forEach((p,i)=>i===0?shape.moveTo(p.x,p.y):shape.lineTo(p.x,p.y));
+                shape.closePath();
+                const geometry=new THREE.ShapeGeometry(shape);
+                const pos=geometry.getAttribute('position'),gradient=Math.tan(pitch*Math.PI/180);
+                for(let i=0;i<pos.count;i++){{
+                    const x=pos.getX(i),y=pos.getY(i);
+                    const z=plane.origin_z+gradient*((x-plane.origin_x)*plane.uphill_x+(y-plane.origin_y)*plane.uphill_y);
+                    pos.setXYZ(i,x,z,-y);
+                }}
+                geometry.computeVertexNormals();
+                const mesh=new THREE.Mesh(geometry,mat);mesh.receiveShadow=true;mesh.castShadow=true;return mesh;
+            }}
             const shape = new THREE.Shape();
             polyObj.polygon.forEach((pt, idx) => {{
                 if (pt.x !== null && pt.y !== null) {{
@@ -829,26 +863,20 @@ def generate_bim_viewer_html(payload: Dict[str, Any], height_px: int = 750) -> s
         }}
 
         function resetCamera() {{
-            if (!modelData.bounds_available || !modelData.bounds) {{
-                controls.target.set(0, 0, 0);
-                camera.position.set(15, 15, 20);
-                controls.update();
-                return;
-            }}
-            const b = modelData.bounds;
-            if (!b.min_point || !b.max_point || b.min_point.x === null || b.max_point.x === null) {{
-                controls.target.set(0, 0, 0);
-                camera.position.set(15, 15, 20);
-                controls.update();
-                return;
-            }}
-
-            const cx = (b.min_point.x + b.max_point.x) / 2;
-            const cy = (b.min_point.z + b.max_point.z) / 2;
-            const cz = -(b.min_point.y + b.max_point.y) / 2;
-
-            controls.target.set(cx, cy, cz);
-            camera.position.set(cx + 18, cy + 16, cz + 24);
+            const box=new THREE.Box3();
+            meshMap.forEach(mesh=>{{if(mesh.visible)box.expandByObject(mesh);}});
+            if(box.isEmpty()) {{controls.target.set(0,0,0);camera.position.set(3,3,4);controls.update();return;}}
+            const size=box.getSize(new THREE.Vector3()),center=box.getCenter(new THREE.Vector3());
+            const radius=Math.max(.5,size.length()/2),halfFov=camera.fov*Math.PI/360;
+            const limiting=Math.min(halfFov,Math.atan(Math.tan(halfFov)*Math.max(.1,camera.aspect)));
+            const distance=radius/Math.sin(limiting)*1.15;
+            controls.target.copy(center);
+            camera.position.copy(center).add(new THREE.Vector3(1,.8,1.3).normalize().multiplyScalar(distance));
+            camera.near=Math.max(.001,distance/10000);camera.far=distance+radius*12;camera.updateProjectionMatrix();
+            if(modelGrid){{scene.remove(modelGrid);modelGrid.geometry.dispose();modelGrid.material.dispose();}}
+            const span=Math.max(size.x,size.z,1),gridSize=Math.ceil(span*1.4);
+            modelGrid=new THREE.GridHelper(gridSize,Math.min(100,Math.max(4,gridSize)),0x334155,0x1e293b);
+            modelGrid.position.set(center.x,box.min.y-.01,center.z);scene.add(modelGrid);
             controls.update();
         }}
 
@@ -893,22 +921,22 @@ def generate_bim_viewer_html(payload: Dict[str, Any], height_px: int = 750) -> s
 
         function toggleLevel(levelId, visible) {{
             meshMap.forEach((mesh) => {{
-                if (mesh.userData.level_id === levelId) mesh.visible = visible;
+                if (mesh.userData.level_id === levelId) {{mesh.visible = visible;if(mesh.userData.reviewOverlay)mesh.userData.reviewOverlay.visible=visible;}}
             }});
         }}
 
         function toggleCategory(catType, visible) {{
             meshMap.forEach((mesh) => {{
-                if (mesh.userData.type === catType) mesh.visible = visible;
+                if (mesh.userData.type === catType) {{mesh.visible = visible;if(mesh.userData.reviewOverlay)mesh.userData.reviewOverlay.visible=visible;}}
             }});
         }}
 
         function toggleWireframe() {{
             isWireframeActive = !isWireframeActive;
             meshMap.forEach(mesh => {{
-                if (mesh.material && mesh !== selectedMesh) {{
-                    mesh.material.wireframe = isWireframeActive;
-                }}
+                mesh.traverse(part=>{{
+                    if(part.isMesh && part.material) part.material.wireframe=isWireframeActive;
+                }});
             }});
         }}
 
@@ -936,16 +964,10 @@ def generate_bim_viewer_html(payload: Dict[str, Any], height_px: int = 750) -> s
         }}
 
         function selectObject(mesh) {{
-            if (selectedMesh && selectedMesh.userData.originalMaterial) {{
-                selectedMesh.material = selectedMesh.userData.originalMaterial;
-            }}
-
-            selectedMesh = mesh;
-            mesh.material = highlightMaterial;
-
-            const id = mesh.userData.id;
-            selectedObjectData = objectDataMap.get(id);
-
+            if(selectionOutline){{scene.remove(selectionOutline);selectionOutline.geometry.dispose();selectionOutline.material.dispose();}}
+            selectedMesh=mesh;
+            selectionOutline=new THREE.BoxHelper(mesh,0xf59e0b);scene.add(selectionOutline);
+            selectedObjectData=objectDataMap.get(mesh.userData.id);
             updateSidePanel();
         }}
 
