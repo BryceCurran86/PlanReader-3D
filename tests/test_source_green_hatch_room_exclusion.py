@@ -181,6 +181,19 @@ def test_localized_green_hatch_does_not_exclude_whole_room():
     assert collect_native_green_hatch_exclusions(data,(_floor(data),))==()
 
 
+def test_opposite_wall_fixture_hatch_does_not_exclude_whole_room():
+    doc = fitz.open()
+    page = doc.new_page(width=200, height=200)
+    # Two small hatched benches on opposite walls span >50% of the room's
+    # bounding box in both axes, while leaving the room interior unhatched.
+    for i in range(4):
+        page.draw_line((35, 130 + i * 6), (51, 146 + i * 6), color=(0, .5, 0), width=.5)
+        page.draw_line((145, 35 + i * 6), (161, 51 + i * 6), color=(0, .5, 0), width=.5)
+    data = doc.tobytes()
+    doc.close()
+    assert collect_native_green_hatch_exclusions(data, (_floor(data),)) == ()
+
+
 def test_original_room_wide_and_local_green_hatch_distinguished():
     path=os.environ.get("PLANREADER_ORIGINAL_MARYBOROUGH")
     if not path:

@@ -107,7 +107,7 @@ class TestOpeningOverlays:
         fig = build_workspace_3d_figure([wall])
         assert "OPENING-1" not in _mesh_names(fig)
 
-    def test_opening_with_unknown_position_is_dimmer_than_a_known_one(self):
+    def test_opening_with_unknown_position_is_unresolved_not_centered(self):
         known = OpeningModel(
             opening_id="OPENING-KNOWN", wall_id="MASS-1", opening_type="door",
             width_m=0.9, height_m=2.1, area_m2=1.89, offset_x_m=1.0, offset_z_m=0.0,
@@ -118,19 +118,20 @@ class TestOpeningOverlays:
         )
         fig = build_workspace_3d_figure([_wall(openings=[known, unknown])])
         by_name = {t.name: t for t in fig.data if isinstance(t, go.Mesh3d) and t.name.startswith("OPENING")}
-        assert by_name["OPENING-KNOWN"].opacity > by_name["OPENING-UNKNOWN"].opacity
+        assert "OPENING-KNOWN" in by_name
+        assert "OPENING-UNKNOWN" not in by_name
+        assert fig.layout.meta["unresolved_openings"][0]["opening_id"] == "OPENING-UNKNOWN"
 
     def test_opening_overlay_never_spills_off_the_wall(self):
-        # offset_x_m + width_m exceeds the wall's own length — must be clamped,
-        # never drawn hanging off the end of the wall.
+        # An out-of-host opening must remain unresolved, not shifted.
         opening = OpeningModel(
             opening_id="OPENING-1", wall_id="MASS-1", opening_type="door",
             width_m=1.0, height_m=2.1, area_m2=2.1, offset_x_m=5.9, offset_z_m=0.0,
         )
         wall = _wall(length_m=6.0, end_pt=(6.0, 0.0), openings=[opening])
         fig = build_workspace_3d_figure([wall])
-        overlay = next(t for t in fig.data if isinstance(t, go.Mesh3d) and t.name == "OPENING-1")
-        assert max(overlay.x) <= 6.0 + 1e-6
+        assert "OPENING-1" not in _mesh_names(fig)
+        assert fig.layout.meta["unresolved_openings"][0]["reason"] == "opening dimensions or position outside host"
 
 
 class TestAuthorityColorCoding:

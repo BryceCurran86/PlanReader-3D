@@ -2752,56 +2752,77 @@ def build_3d_figure(workspace_id: int) -> go.Figure:
         (workspace_id,),
     )
     fig = go.Figure()
+    unresolved = []
+    mass_by_id = {}
+
+    def number(value):
+        if isinstance(value, bool):
+            return None
+        try:
+            value = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return value if math.isfinite(value) else None
+
+    def hold(row, kind, reason):
+        unresolved.append({"kind": kind, "id": row.get("id"), "reason": reason})
+
     for mass in masses:
+        x, y, z, w, d, h = (number(mass.get(k)) for k in ("x","y","z","width","depth","height"))
+        if any(v is None for v in (x,y,z,w,d)) or min(w,d) <= 0:
+            hold(mass, "mass", "missing or invalid plan geometry")
+            continue
+        confidence = str(mass.get("confidence") or "").strip().lower()
+        if h is None or h <= 0 or confidence not in {"measured","verified"}:
+            hold(mass, "mass", "height missing or not measured/verified")
+            fig.add_trace(go.Scatter3d(
+                x=[x,x+w,x+w,x,x], y=[y,y,y+d,y+d,y], z=[z]*5,
+                mode="lines", line=dict(dash="dash",color="#808080"),
+                name=str(mass.get("label") or "Unresolved mass") + " (height unresolved)",
+            ))
+            continue
+        mass_by_id[to_int(mass.get("id"))] = (x,y,z,w,d,h)
         add_cuboid(
-            fig,
-            to_float(mass.get("x")),
-            to_float(mass.get("y")),
-            to_float(mass.get("z")),
-            max(0.05, to_float(mass.get("width"), 1)),
-            max(0.05, to_float(mass.get("depth"), 1)),
-            max(0.05, to_float(mass.get("height"), 2.7)),
-            str(mass.get("label") or "Building mass"),
-            0.72 if str(mass.get("confidence") or "").lower() in {"measured", "verified"} else 0.42,
-            f"{mass.get('label')}<br>{mass.get('width')} × {mass.get('depth')} × {mass.get('height')} m<br>{mass.get('confidence')}<br>{mass.get('source_reference')}",
+            fig, x, y, z, w, d, h,
+            str(mass.get("label") or "Building mass"), 0.72,
+            f"{mass.get('label')}<br>{w} x {d} x {h} m<br>{mass.get('confidence')}<br>{mass.get('source_reference')}",
             finish_to_colour(mass.get("finish")),
         )
     if not masses:
-        # Plan zones become conceptual room/building masses.
+        # A mapped zone proves a plan footprint, not a height.
         for idx, zone in enumerate(zones):
-            pxpm = to_float(zone.get("px_per_m"))
-            if pxpm <= 0 or str(zone.get("view_type") or "").lower() not in {"floor plan", "plan", "room footprint", "building footprint"}:
+            pxpm = number(zone.get("px_per_m"))
+            if pxpm is None or pxpm <= 0 or str(zone.get("view_type") or "").lower() not in {"floor plan", "plan", "room footprint", "building footprint"}:
                 continue
-            x = to_float(zone.get("x_px")) / pxpm
-            y = to_float(zone.get("y_px")) / pxpm
-            w = max(0.05, to_float(zone.get("w_px")) / pxpm)
-            d = max(0.05, to_float(zone.get("h_px")) / pxpm)
-            h = max(0.05, to_float(zone.get("wall_height_m"), 2.7))
-            add_cuboid(
-                fig,
-                x,
-                y,
-                0,
-                w,
-                d,
-                h,
-                str(zone.get("name") or f"Mapped zone {idx+1}"),
-                0.48,
-                f"Concept mass from {zone.get('page_label')}<br>{w:.2f} × {d:.2f} × {h:.2f} m",
-            )
+            values = [number(zone.get(k)) for k in ("x_px","y_px","w_px","h_px")]
+            if any(v is None for v in values) or min(values[2:]) <= 0:
+                hold(zone, "zone", "invalid plan geometry")
+                continue
+            x,y,w,d = (v/pxpm for v in values)
+            hold(zone, "zone", "height not authenticated")
+            fig.add_trace(go.Scatter3d(
+                x=[x,x+w,x+w,x,x], y=[y,y,y+d,y+d,y], z=[0]*5,
+                mode="lines", line=dict(dash="dash",color="#808080"),
+                name=str(zone.get("name") or f"Mapped zone {idx+1}") + " (plan only)",
+            ))
     openings = lquery("SELECT * FROM model_openings WHERE workspace_id=? ORDER BY id", (workspace_id,))
-    mass_by_id = {int(m["id"]): m for m in masses}
     for opening in openings:
         mass = mass_by_id.get(to_int(opening.get("mass_id")))
-        if not mass:
+        if mass is None:
+            hold(opening, "opening", "host mass unresolved")
             continue
-        face = str(opening.get("face") or "Front").lower()
-        ox = to_float(opening.get("offset_x"))
-        oz = to_float(opening.get("offset_z"))
-        ow = max(0.05, to_float(opening.get("width"), .9))
-        oh = max(0.05, to_float(opening.get("height"), 2.1))
-        x, y, z = to_float(mass.get("x")), to_float(mass.get("y")), to_float(mass.get("z"))
-        w, d, h = to_float(mass.get("width")), to_float(mass.get("depth")), to_float(mass.get("height"))
+        face = str(opening.get("face") or "").strip().lower()
+        ox, oz, ow, oh = (number(opening.get(k)) for k in ("offset_x","offset_z","width","height"))
+        x,y,z,w,d,h = mass
+        if face not in {"front","south","back","north","left","west","right","east"}:
+            hold(opening, "opening", "face not recorded")
+            continue
+        span = w if face in {"front","south","back","north"} else d
+        if (any(v is None for v in (ox,oz,ow,oh))
+                or min(ow,oh) <= 0 or min(ox,oz) < 0
+                or ox+ow > span+1e-6 or oz+oh > h+1e-6):
+            hold(opening, "opening", "dimensions or offsets missing or outside host")
+            continue
         if face in {"front", "south"}:
             xs, ys, zs = [x+ox, x+ox+ow, x+ox+ow, x+ox], [y-0.01]*4, [z+oz, z+oz, z+oz+oh, z+oz+oh]
         elif face in {"back", "north"}:
@@ -2824,6 +2845,7 @@ def build_3d_figure(workspace_id: int) -> go.Figure:
             )
         )
     fig.update_layout(
+        meta={"unresolved_geometry": unresolved},
         height=720,
         margin=dict(l=0, r=0, t=45, b=0),
         title="Interactive building model",
@@ -2836,6 +2858,9 @@ def build_3d_figure(workspace_id: int) -> go.Figure:
         ),
         legend=dict(orientation="h"),
     )
+    if unresolved:
+        fig.add_annotation(text=f"{len(unresolved)} unresolved geometry record(s) - not fabricated",
+                           xref="paper", yref="paper", x=0, y=1, showarrow=False)
     return fig
 
 

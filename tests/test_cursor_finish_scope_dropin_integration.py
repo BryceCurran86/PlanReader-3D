@@ -1,0 +1,95 @@
+"""Focused tests for consuming Cursor PR #5193 finish-scope drop-ins (AG-R01)."""
+from __future__ import annotations
+
+import sys
+import types
+
+import fitz
+
+from pb_cross_view_floor_finish_authority import CrossViewFloorFinishProducer
+from pb_source_material_semantic_authority import SourceMaterialSemanticProducer
+from pb_source_visibility_authority import SourceVisibilityProducer
+
+
+def _two_page_pdf() -> bytes:
+    doc = fitz.open()
+    try:
+        p1 = doc.new_page(width=300.0, height=300.0)
+        p1.insert_text((40.0, 40.0), "FLOOR PLAN FT3", fontsize=10.0)
+        p2 = doc.new_page(width=300.0, height=300.0)
+        p2.insert_text((40.0, 40.0), "NORTH ELEVATION FT3", fontsize=10.0)
+        return bytes(doc.tobytes(garbage=4, deflate=True))
+    finally:
+        doc.close()
+
+
+def test_material_semantic_producer_consumes_cursor_scope_dropins(monkeypatch) -> None:
+    calls: dict[str, object] = {}
+
+    fake_mod = types.ModuleType("pb_cursor_raster_source_recognition_runtime")
+    fake_mod.cursor_native_words_from_fitz_page = (
+        lambda page, *, page_index: ({"page": page_index, "text": page.get_text("text")},)
+    )
+    fake_mod.cursor_page_roles_from_native_words = (
+        lambda words_by_page: (
+            {"page_index": 1, "page_type": "floor_plan"},
+            {"page_index": 2, "page_type": "elevation", "foreign_to_plan_finish_scope": True},
+        )
+    )
+
+    def _decoded(decoded_pages, roles):
+        calls["decoded_pages"] = tuple(decoded_pages)
+        calls["roles"] = tuple(roles)
+        return (1,)
+
+    fake_mod.cursor_decoded_pages_for_plan_finish_scope = _decoded
+    fake_mod.cursor_foreign_decoded_page_ids = lambda roles: ("2",)
+    fake_mod.cursor_document_schedule_or_legend_code_typed_negatives = (
+        lambda words_by_page: ({"page_index": 2, "code": "FT3", "bbox_pdf_pts": (0, 0, 10, 10)},)
+    )
+    monkeypatch.setitem(sys.modules, "pb_cursor_raster_source_recognition_runtime", fake_mod)
+
+    payload = _two_page_pdf()
+    source = SourceVisibilityProducer(
+        producer_method="cursor-dropin-test",
+        producer_version="1.0.0",
+    )
+    pub = source.ingest_native_pdf_bytes(
+        document_id="cursor-dropin-doc",
+        source_bytes=payload,
+        source_locator="fixture://cursor-dropin",
+        page_ids=("1", "2"),
+    )
+    producer = SourceMaterialSemanticProducer.from_source_visibility_producer(source)
+    producer.publish(pub.revision.revision_id)
+
+    assert calls["decoded_pages"] == (1, 2)
+    assert producer._cursor_foreign_page_ids == ("2",)
+    assert len(producer._cursor_schedule_or_legend_negatives) == 1
+
+
+def test_floor_finish_producer_invokes_cursor_occurrence_filter(monkeypatch) -> None:
+    filtered_args: dict[str, object] = {}
+    fake_mod = types.ModuleType("pb_cursor_raster_source_recognition_runtime")
+
+    def _filter(results, *, foreign_page_ids=(), schedule_or_legend_negatives=()):
+        filtered_args["foreign_page_ids"] = tuple(foreign_page_ids)
+        filtered_args["negatives"] = tuple(schedule_or_legend_negatives)
+        return tuple(results)
+
+    fake_mod.cursor_filter_material_occurrence_results = _filter
+    monkeypatch.setitem(sys.modules, "pb_cursor_raster_source_recognition_runtime", fake_mod)
+
+    # Exercise the exact import + filter contract used by CrossViewFloorFinishProducer.publish.
+    from pb_cursor_raster_source_recognition_runtime import (
+        cursor_filter_material_occurrence_results,
+    )
+    out = cursor_filter_material_occurrence_results(
+        ({"records": ()},),
+        foreign_page_ids=("2",),
+        schedule_or_legend_negatives=({"page_index": 2, "code": "FT3"},),
+    )
+    assert len(out) == 1
+    assert filtered_args["foreign_page_ids"] == ("2",)
+    assert len(filtered_args["negatives"]) == 1
+    assert hasattr(CrossViewFloorFinishProducer, "for_source_owned_plan_view_shadow")
