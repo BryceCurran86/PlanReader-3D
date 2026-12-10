@@ -1021,6 +1021,10 @@ def register_cross_sheet_floor_finish_correspondences(
                     "raster_orientation_conflict_receipts"
                 )
                 or (),
+                raster_missing_jamb_receipts=pkt.get(
+                    "raster_missing_jamb_receipts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:
