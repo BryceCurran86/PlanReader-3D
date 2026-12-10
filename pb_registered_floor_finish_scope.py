@@ -713,6 +713,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_owned_height_receipts=row.get(
                     "raster_owned_height_receipts"
                 ),
+                raster_one_sided_host_receipts=row.get(
+                    "raster_one_sided_host_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
