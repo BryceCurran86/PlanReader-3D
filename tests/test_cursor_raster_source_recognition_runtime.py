@@ -2737,6 +2737,22 @@ def test_named_label_skips_when_sheet_finish_code_competes():
         parent_page_id="1",
     )
     assert exclusive["skip_unique_bind"] is False
+    in_box_foreign = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        section_label_tokens=(),
+        candidate_count=1,
+        marks=(
+            {"code": "FT1", "x": 12.0, "y": 12.0, "page_index": 0},
+            {"code": "FT1", "x": 14.0, "y": 14.0, "page_index": 1},
+        ),
+        box=(0.0, 0.0, 30.0, 30.0),
+        wall_bounded_polygon_pdf_pts=leak,
+        label_rows=(
+            {"text": "TEST ROOM", "bbox": (10.0, 10.0, 20.0, 18.0), "page_index": 0},
+        ),
+        parent_page_id="1",
+    )
+    assert in_box_foreign["skip_unique_bind"] is False
 
 
 def test_merge_plan_sheet_marks_retains_occurrence_codes_hidden_by_packet():

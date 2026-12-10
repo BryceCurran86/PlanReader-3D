@@ -3770,6 +3770,16 @@ def cursor_section_not_room_bind_gate(
     ring refusal, and labels inside the parent wall polygon. Cursor never
     sets unique_floor_mark_bind_allowed True and never authorizes measurement.
     """
+    page_marks = tuple(
+        row
+        for row in (marks or ())
+        if isinstance(row, Mapping)
+        and _row_matches_parent_page(
+            row,
+            parent_page_id=parent_page_id,
+            parent_page_index=parent_page_index,
+        )
+    )
     cover = cursor_parent_floor_covered_by_support_box(
         parent_intersection_area=parent_intersection_area,
         parent_area=parent_area,
@@ -3812,7 +3822,7 @@ def cursor_section_not_room_bind_gate(
         proposed_room_label=proposed_room_label,
         section_label_tokens=merged_section_tokens,
         title_strip_label_tokens=title_strip_label_tokens,
-        marks=marks,
+        marks=page_marks,
         box=box,
     )
     cross_view = cursor_open_plan_section_cross_view_bind(
@@ -3824,7 +3834,7 @@ def cursor_section_not_room_bind_gate(
     competing_named = cursor_named_label_has_competing_sheet_finish(
         proposed_room_label=proposed_room_label,
         label_rows=label_rows,
-        marks=marks,
+        marks=page_marks,
         box=box,
         parent_page_id=parent_page_id,
         parent_page_index=parent_page_index,
