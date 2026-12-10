@@ -44,6 +44,8 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
     cursor_open_plan_section_finish_handoff,
+    cursor_competing_same_code_plan_marks,
+    cursor_unique_floor_mark_bind_for_claimed_xy,
     stamp_cursor_extractor_finish_scope_live,
     cursor_raster_handoff_live_status,
     cursor_schedule_or_legend_code_typed_negatives,
@@ -1942,6 +1944,7 @@ def test_section_label_is_not_exclusive_room_and_office_is_left_alone():
     assert section["use_as_floor_polygon_target"] is False
     assert section["skip_wall_bounded_unique_mark_registrar"] is True
     assert section["require_unique_plan_mark"] is False
+    assert section["unique_floor_mark_bind_allowed"] is False
     assert section["retain_parent_room_identity"] is True
     assert section["section_polygon_invented"] is False
     office = cursor_section_label_is_not_exclusive_room("OFFICE", labels)
@@ -1992,6 +1995,44 @@ def test_open_plan_section_finish_handoff_skips_wall_bounded_unique_mark():
     assert by_label["OFFICE"]["skip_wall_bounded_unique_mark_registrar"] is None
     assert "FT9" in packet["section_vs_parent"]["distinct_finish_codes_in_parent"]
     assert "FT8" not in packet["section_vs_parent"]["distinct_finish_codes_in_parent"]
+
+
+def test_claimed_xy_does_not_unique_bind_competing_same_code_marks():
+    marks = (
+        {"code": "FT9", "x": 15.0, "y": 15.0, "bbox": (10.0, 10.0, 20.0, 20.0)},
+        {"code": "FT9", "x": 85.0, "y": 45.0, "bbox": (80.0, 40.0, 90.0, 50.0)},
+        {"code": "FT8", "x": 200.0, "y": 200.0, "bbox": (195.0, 195.0, 205.0, 205.0)},
+    )
+    labels = (
+        {"text": "ZONEA", "page_index": 2, "bbox": (30.0, 10.0, 40.0, 20.0)},
+        {"text": "ZONEB", "page_index": 2, "bbox": (50.0, 10.0, 60.0, 20.0)},
+    )
+    competing = cursor_competing_same_code_plan_marks(marks, claimed_x=12.0, claimed_y=12.0)
+    assert competing["same_code_count"] == 2
+    assert competing["codes"] == ["FT9"]
+    assert competing["unique_plan_occurrence"] is False
+    assert competing["pick_winner"] is False
+    section = cursor_unique_floor_mark_bind_for_claimed_xy(
+        proposed_room_label="ZONEA",
+        section_labels=labels,
+        marks=marks,
+        claimed_x=12.0,
+        claimed_y=12.0,
+    )
+    assert section["matched_open_plan_section"] is True
+    assert section["unique_floor_mark_bind_allowed"] is False
+    assert section["claimed_inside_section_label"] is False
+    assert section["same_code_count"] == 2
+    office = cursor_unique_floor_mark_bind_for_claimed_xy(
+        proposed_room_label="OFFICE",
+        section_labels=labels,
+        marks=marks,
+        claimed_x=12.0,
+        claimed_y=12.0,
+    )
+    assert office["matched_open_plan_section"] is False
+    assert office["unique_floor_mark_bind_allowed"] is False
+    assert office["same_code_count"] == 2
 
 
 def test_extractor_class_source_does_not_embed_wall_topology_isolation_token():

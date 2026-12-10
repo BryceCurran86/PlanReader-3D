@@ -2108,6 +2108,7 @@ def cursor_section_label_is_not_exclusive_room(
         "use_as_floor_polygon_target": False if is_section else None,
         "skip_wall_bounded_unique_mark_registrar": True if is_section else None,
         "require_unique_plan_mark": False if is_section else None,
+        "unique_floor_mark_bind_allowed": False if is_section else None,
         "retain_parent_room_identity": True if is_section else None,
         "splits_parent_room": False,
         "implies_partition_wall": False,
@@ -2156,6 +2157,124 @@ def cursor_parent_box_from_open_plan_section_labels(
         "pages": pages,
         "parent_box_is_wall": False,
         "section_polygon_invented": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
+def cursor_competing_same_code_plan_marks(
+    marks: Sequence[Mapping[str, Any]] | None,
+    *,
+    claimed_x: Any = None,
+    claimed_y: Any = None,
+) -> dict[str, Any]:
+    """Retain every mark that shares a code with a bbox containing ``(x, y)``.
+
+    Containing-bbox identity is not a nearest/first/smallest winner. Remaining
+    same-code marks stay competing. Not measurement authority.
+    """
+    try:
+        px, py = float(claimed_x), float(claimed_y)
+    except (TypeError, ValueError):
+        return {
+            "same_code_count": 0,
+            "codes": [],
+            "marks": [],
+            "unique_plan_occurrence": False,
+            "pick_winner": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+    containing: list[dict[str, Any]] = []
+    rows = [dict(row) for row in (marks or ()) if isinstance(row, Mapping)]
+    identity_pt = float(_COLLINEAR_PT)
+    for row in rows:
+        box = _seg4(row.get("bbox") or row.get("bbox_pdf_pts"))
+        hit = False
+        if box is not None:
+            if box[0] <= px <= box[2] and box[1] <= py <= box[3]:
+                hit = True
+            elif math.hypot(px - box[0], py - box[1]) <= identity_pt:
+                hit = True
+        if not hit:
+            try:
+                mx, my = float(row.get("x")), float(row.get("y"))
+            except (TypeError, ValueError):
+                mx = my = None
+            if mx is not None and math.hypot(px - mx, py - my) <= identity_pt:
+                hit = True
+        if hit:
+            containing.append(row)
+    codes = tuple(
+        dict.fromkeys(
+            str(row.get("code") or "").strip().upper()
+            for row in containing
+            if str(row.get("code") or "").strip()
+        )
+    )
+    if len(codes) == 1:
+        competitors = [
+            row for row in rows
+            if str(row.get("code") or "").strip().upper() == codes[0]
+        ]
+    else:
+        competitors = containing
+    return {
+        "same_code_count": len(competitors),
+        "codes": list(codes),
+        "marks": competitors,
+        "unique_plan_occurrence": False,
+        "pick_winner": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
+def cursor_unique_floor_mark_bind_for_claimed_xy(
+    *,
+    proposed_room_label: str | None = None,
+    section_labels: Sequence[Mapping[str, Any]] | None = None,
+    marks: Sequence[Mapping[str, Any]] | None = None,
+    claimed_x: Any = None,
+    claimed_y: Any = None,
+) -> dict[str, Any]:
+    """A claimed plan mark is not a unique section owner.
+
+    Open-plan section labels never unique-bind. Multiple same-code marks never
+    unique-bind. Cursor never picks a remaining winner.
+    """
+    section = cursor_section_label_is_not_exclusive_room(
+        proposed_room_label, section_labels,
+    )
+    competing = cursor_competing_same_code_plan_marks(
+        marks, claimed_x=claimed_x, claimed_y=claimed_y,
+    )
+    in_label = False
+    try:
+        px, py = float(claimed_x), float(claimed_y)
+    except (TypeError, ValueError):
+        px = py = None
+    if px is not None:
+        for row in section_labels or ():
+            if not isinstance(row, Mapping):
+                continue
+            box = _seg4(row.get("bbox") or row.get("label_bbox"))
+            if box is None:
+                continue
+            if box[0] <= px <= box[2] and box[1] <= py <= box[3]:
+                in_label = True
+                break
+    allowed = False if section["matched_open_plan_section"] else None
+    if allowed is None and competing["same_code_count"] > 1:
+        allowed = False
+    return {
+        **section,
+        "claimed_inside_section_label": in_label,
+        "same_code_count": competing["same_code_count"],
+        "competing_codes": list(competing["codes"]),
+        "unique_plan_occurrence": False,
+        "unique_floor_mark_bind_allowed": allowed,
+        "pick_winner": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
     }
