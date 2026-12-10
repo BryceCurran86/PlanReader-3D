@@ -956,6 +956,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_shadow_hosted_span_receipts=row.get(
                     "raster_shadow_hosted_span_receipts"
                 ),
+                raster_unsupported_opening_area_receipts=row.get(
+                    "raster_unsupported_opening_area_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")

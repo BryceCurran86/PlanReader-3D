@@ -2473,6 +2473,10 @@ class CrossViewFloorFinishProducer:
                         "raster_shadow_hosted_span_receipts"
                     )
                     or (),
+                    raster_unsupported_opening_area_receipts=pkt.get(
+                        "raster_unsupported_opening_area_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
