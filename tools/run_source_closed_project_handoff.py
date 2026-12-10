@@ -959,6 +959,38 @@ def _publish_source_measurement_artifacts(
     )
 
 
+def _run_opening_reconciliation(
+    summary: dict[str, Any], claim, pdf_path: Path, output_dir: Path, mode: str,
+    *, source_native_finish_text_shadow: bool,
+):
+    """Compare every opening's drawn gap with its printed size (see pb_opening_label_aperture_reconciliation).
+
+    ``report`` writes opening_reconciliation.json and changes nothing. ``apply`` also withdraws the areas that repeat
+    an opening already measured and adds the proven widths and heights. A failed comparison leaves the claim as it was."""
+    from pb_opening_label_aperture_reconciliation import (
+        apply_opening_reconciliation, collect_opening_gaps, reconcile_opening_gaps,
+    )
+
+    before = len(claim.opening_quantity_evidence)
+    try:
+        gaps, printed = collect_opening_gaps(
+            claim, pdf_path.read_bytes(), source_native_finish_text_shadow=source_native_finish_text_shadow)
+        reconciliation = reconcile_opening_gaps(gaps, printed)
+        applied = apply_opening_reconciliation(claim, reconciliation) if mode == "apply" else claim
+    except (TypeError, ValueError, RuntimeError) as exc:
+        summary["opening_reconciliation"] = {
+            "mode": mode, "applied": False, "error_type": type(exc).__name__, "openings_changed": False}
+        return claim
+    report = reconciliation.to_dict()
+    _write_json(output_dir / "opening_reconciliation.json", report)
+    summary["opening_reconciliation"] = {
+        "mode": mode, "applied": applied is not claim,
+        "opening_area_rows_before": before, "opening_area_rows_after": len(applied.opening_quantity_evidence),
+        **{key: report[key] for key in ("disposition_counts", "published_areas", "printed_labels")},
+    }
+    return applied
+
+
 def _generate_project_handoff_locked(
     *,
     pdf_path: Path,
@@ -972,6 +1004,7 @@ def _generate_project_handoff_locked(
     viewport_wall_identity_links: bool = True,
     owner_door_height_approvals: Optional[Any] = None,
     owner_door_approvals_template: bool = False,
+    opening_reconciliation: str = "off",
 ) -> dict[str, Any]:
     stage_started = perf_counter()
     clean_family_group = _validate_source_handoff_inputs(
@@ -1268,6 +1301,13 @@ def _generate_project_handoff_locked(
             claim = release_live_section_runtime(claim)
             _gc_stage_boundary()
         stage_started = _runtime_checkpoint(stage_started, "section_recovery_and_gc")
+
+    if opening_reconciliation != "off":
+        claim = _run_opening_reconciliation(
+            summary, claim, pdf_path, output_dir, opening_reconciliation,
+            source_native_finish_text_shadow=source_native_finish_text_shadow)
+        _gc_stage_boundary()
+        stage_started = _runtime_checkpoint(stage_started, "opening_reconciliation_and_gc")
 
     summary["claim_status"] = getattr(
         getattr(claim, "status", None),
@@ -2559,6 +2599,7 @@ def generate_project_handoff(
     viewport_wall_identity_links: bool = True,
     owner_door_height_approvals_file: Optional[Path] = None,
     owner_door_approvals_template: bool = False,
+    opening_reconciliation: str = "off",
 ) -> dict[str, Any]:
     """Serialize one source run per output directory without trusting stale seals.
 
@@ -2578,6 +2619,14 @@ def generate_project_handoff(
         raise ValueError("viewport_wall_identity_links must be an explicit boolean")
     if type(owner_door_approvals_template) is not bool:
         raise ValueError("owner_door_approvals_template must be an explicit boolean")
+    if opening_reconciliation not in {"off", "report", "apply"}:
+        raise ValueError("opening_reconciliation must be off, report or apply")
+    if opening_reconciliation != "off" and clean_family_group not in {"all", "core"}:
+        raise ValueError("opening reconciliation requires family_group all or core")
+    if opening_reconciliation == "apply" and (
+            owner_door_height_approvals_file is not None or owner_door_approvals_template):
+        # The owner door lanes compare against the unreconciled claim they replay.
+        raise ValueError("applied opening reconciliation and the owner door lanes are mutually exclusive")
     if owner_door_approvals_template:
         # Optional, default off: a blank approvals file for the owner to fill in.
         if clean_family_group not in {"all", "core"}:
@@ -2621,6 +2670,8 @@ def generate_project_handoff(
                    if owner_door_height_approvals is not None else {}),
                 **({"owner_door_approvals_template": True}
                    if owner_door_approvals_template else {}),
+                **({"opening_reconciliation": opening_reconciliation}
+                   if opening_reconciliation != "off" else {}),
             )
     finally:
         os.close(descriptor)
@@ -2681,6 +2732,14 @@ def _parser() -> argparse.ArgumentParser:
             "or core; default off; excludes --owner-door-height-approvals; produces no value and grants no authority)"
         ),
     )
+    parser.add_argument(
+        "--opening-reconciliation", choices=("off", "report", "apply"), default="off",
+        help=(
+            "Compare each opening's drawn gap with its printed size (family group all or core). report writes "
+            "opening_reconciliation.json only; apply also withdraws areas that repeat an opening already measured and "
+            "adds the proven widths and heights (default off: the published rows stay exactly as before)"
+        ),
+    )
     parser.add_argument("--output-dir", required=True, type=Path)
     return parser
 
@@ -2704,6 +2763,8 @@ def main() -> int:
            if args.owner_door_height_approvals is not None else {}),
         **({"owner_door_approvals_template": True}
            if args.write_owner_door_approvals_template else {}),
+        **({"opening_reconciliation": args.opening_reconciliation}
+           if args.opening_reconciliation != "off" else {}),
     )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
