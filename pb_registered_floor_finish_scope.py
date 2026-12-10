@@ -794,6 +794,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_default_ceiling_height_receipts=row.get(
                     "raster_default_ceiling_height_receipts"
                 ),
+                raster_jobhub_blocked_row_receipts=row.get(
+                    "raster_jobhub_blocked_row_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
