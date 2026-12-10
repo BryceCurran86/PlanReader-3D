@@ -245,11 +245,21 @@ def _word_belongs_to_page(row: Any, page_index: int) -> bool:
     return tagged == src or tagged == src + 1
 
 
-def _source_material_or_opening_code(text: Any) -> str | None:
+def _source_material_or_opening_code(
+    text: Any,
+    extra_codes: Sequence[str] | None = None,
+) -> str | None:
     """Source finish/opening code token. Not a quantity or BOQ value."""
     token = str(text or "").strip().upper()
     if not token or any(ch.isspace() for ch in token):
         return None
+    extra = {
+        str(code).strip().upper()
+        for code in (extra_codes or ())
+        if str(code or "").strip()
+    }
+    if token in extra:
+        return token
     if token == "EPX":
         return token
     for prefix in ("FT", "WA", "CL"):
@@ -1131,6 +1141,7 @@ def cursor_schedule_or_legend_code_typed_negatives(
     source_words: Sequence[Any] | None,
     *,
     page_index: int,
+    extra_codes: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """CU06 extras: schedule/legend code rows are typed negatives, not unique marks.
 
@@ -1153,7 +1164,7 @@ def cursor_schedule_or_legend_code_typed_negatives(
         if parsed is None:
             continue
         text, box, line_key = parsed
-        code = _source_material_or_opening_code(text)
+        code = _source_material_or_opening_code(text, extra_codes)
         if code is None:
             continue
         if line_key is None:
@@ -1654,6 +1665,8 @@ def _cursor_word_fields(word: Any) -> dict[str, Any] | None:
 def cursor_plan_sheet_material_code_occurrences(
     words: Sequence[Any] | None,
     negatives: Sequence[Mapping[str, Any]] | None,
+    *,
+    extra_codes: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Native material codes whose glyph is not a schedule or legend mark.
 
@@ -1665,7 +1678,7 @@ def cursor_plan_sheet_material_code_occurrences(
         fields = _cursor_word_fields(word)
         if fields is None:
             continue
-        code = _source_material_or_opening_code(fields["text"])
+        code = _source_material_or_opening_code(fields["text"], extra_codes)
         if code is None:
             continue
         if bbox_hits_cursor_schedule_or_legend_code_negative(
@@ -1729,18 +1742,22 @@ def cursor_extract_plan_sheet_finish_marks(
     *,
     page_index: int,
     negatives: Sequence[Mapping[str, Any]] | None = None,
+    extra_codes: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Generic plan-sheet finish marks from native words. No project literals.
 
-    Schedule/legend glyphs are dropped. Remaining marks are retained; never a
-    unique winner. Compatible with ``{code, x, y}`` registrar consume.
+    ``extra_codes`` are caller-supplied schedule-authenticated codes (not a
+    named-plan allowlist). Schedule/legend glyphs are dropped. Remaining
+    marks are retained; never a unique winner.
     """
     words = cursor_native_words_from_fitz_page(page, page_index=page_index)
     if negatives is None:
         negatives = cursor_schedule_or_legend_code_typed_negatives(
-            words, page_index=page_index,
+            words, page_index=page_index, extra_codes=extra_codes,
         )
-    return cursor_plan_sheet_material_code_occurrences(words, negatives)
+    return cursor_plan_sheet_material_code_occurrences(
+        words, negatives, extra_codes=extra_codes,
+    )
 
 
 def cursor_same_native_block_room_label_and_code_pairs(

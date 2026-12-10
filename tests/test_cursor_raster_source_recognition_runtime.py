@@ -1966,6 +1966,25 @@ def test_section_label_is_not_exclusive_room_and_office_is_left_alone():
     assert parent["section_polygon_invented"] is False
 
 
+def test_extra_schedule_codes_are_not_a_named_plan_allowlist():
+    words = (
+        {"text": "ZZQ", "block_no": 1, "page_index": 2, "bbox": (10.0, 10.0, 20.0, 20.0)},
+        {"text": "ZZQ", "block_no": 2, "page_index": 2, "bbox": (40.0, 40.0, 50.0, 50.0)},
+        {"text": "FT9", "block_no": 3, "page_index": 2, "bbox": (70.0, 70.0, 80.0, 80.0)},
+    )
+    none = cursor_plan_sheet_material_code_occurrences(words, ())
+    assert [row["code"] for row in none] == ["FT9"]
+    extra = cursor_plan_sheet_material_code_occurrences(
+        words, (), extra_codes=("ZZQ",),
+    )
+    counts = cursor_plan_sheet_finish_code_counts(extra)
+    assert counts["counts"]["ZZQ"] == 2
+    assert counts["counts"]["FT9"] == 1
+    assert "ZZQ" in counts["competing_codes"]
+    assert counts["unique_floor_mark_bind_allowed"] is False
+    assert all(row["unique_plan_occurrence"] is False for row in extra)
+
+
 def test_plan_sheet_finish_code_counts_flag_competing_same_code():
     marks = (
         {"code": "FT9", "x": 1.0, "y": 1.0},
