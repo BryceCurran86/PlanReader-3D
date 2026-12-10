@@ -854,6 +854,9 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_assumed_external_door_height_receipts=row.get(
                     "raster_assumed_external_door_height_receipts"
                 ),
+                raster_candidate_topology_receipts=row.get(
+                    "raster_candidate_topology_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
