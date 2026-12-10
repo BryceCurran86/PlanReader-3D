@@ -1238,12 +1238,11 @@ def cursor_exclude_packed_legend_material_candidates(
     candidates: Sequence[Any] | None,
     negatives: Sequence[Mapping[str, Any]] | None,
 ) -> tuple[Any, ...]:
-    """Drop cluster definition candidates whose code glyph is a packed legend.
+    """Drop cluster definition candidates that are packed-legend marks only.
 
-    Schedule-column and same-line dictionary rows stay. Never picks a remaining
-    winner. AG can apply this before ``incomplete_definition_codes`` so a
-    failed legend mark cannot block an FT schedule row. Not measurement
-    authority.
+    A CAD schedule column may share its bottom glyph with the packed legend.
+    Those mixed blocks stay. A one-glyph legend mark is dropped. Never picks a
+    remaining winner. Not measurement authority.
     """
     legend = tuple(
         row
@@ -1259,7 +1258,9 @@ def cursor_exclude_packed_legend_material_candidates(
             words = tuple(row.get("words") or row.get("block_words") or ())
         elif isinstance(row, Sequence) and not isinstance(row, (str, bytes)) and len(row) >= 3:
             words = tuple(row[2] or ())
-        hit = False
+        code_hits = 0
+        code_misses = 0
+        other = 0
         for word in words:
             if isinstance(word, Mapping):
                 bbox = word.get("bbox_pdf_pts") or word.get("bbox")
@@ -1274,13 +1275,17 @@ def cursor_exclude_packed_legend_material_candidates(
                     page = _canonical_page_tag(getattr(word, "page_id", None))
                 text = getattr(word, "text", None)
             if _source_material_or_opening_code(text) is None:
+                other += 1
                 continue
             if bbox_hits_cursor_schedule_or_legend_code_negative(
                 bbox, legend, page_index=_as_page_index(page),
             ):
-                hit = True
-                break
-        if hit:
+                code_hits += 1
+            else:
+                code_misses += 1
+        # CAD often stores a schedule column as one block whose bottom glyph
+        # sits in the packed legend. Drop only a code-only legend mark.
+        if code_hits and not code_misses and other == 0:
             continue
         kept.append(row)
     return tuple(kept)

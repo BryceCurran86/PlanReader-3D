@@ -1661,6 +1661,21 @@ def test_packed_legend_kind_does_not_drop_schedule_column_definition_candidates(
     assert len(kept) == 1
     assert kept[0][1] == 8
     assert kept[0][3] == "FT3"
+    column_with_legend_glyph = (
+        "part",
+        262,
+        (
+            {"text": "AMBER", "bbox": (1376.0, 1210.0, 1390.0, 1224.0), "page_index": 10},
+            {"text": "FT3", "bbox": (50.0, 20.8, 62.0, 28.8), "page_index": 10},
+        ),
+        "FT3",
+        {"description": "AMBER TILES"},
+    )
+    kept_column = cursor_exclude_packed_legend_material_candidates(
+        (legend_hit, column_with_legend_glyph), negatives,
+    )
+    assert len(kept_column) == 1
+    assert kept_column[0][1] == 262
 
 
 def test_fitz_document_drop_in_keeps_all_pages_when_roles_cannot_skip():
