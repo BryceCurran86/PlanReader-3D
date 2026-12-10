@@ -2301,6 +2301,39 @@ def cursor_section_vs_parent_room_receipt(
     }
 
 
+def _cursor_ring_contains_xy(
+    ring: Sequence[Any] | None,
+    x: float,
+    y: float,
+) -> bool:
+    """Even-odd point-in-ring. Fail-closed on degenerate input."""
+    pts: list[tuple[float, float]] = []
+    for pt in ring or ():
+        try:
+            px, py = float(pt[0]), float(pt[1])
+        except (TypeError, ValueError, IndexError):
+            return False
+        if not (math.isfinite(px) and math.isfinite(py)):
+            return False
+        pts.append((px, py))
+    if len(pts) < 3:
+        return False
+    if pts[0] != pts[-1]:
+        pts.append(pts[0])
+    inside = False
+    j = len(pts) - 1
+    for i, (xi, yi) in enumerate(pts):
+        xj, yj = pts[j]
+        if (yi > y) != (yj > y):
+            denom = yj - yi
+            if denom == 0.0:
+                continue
+            if x < (xj - xi) * (y - yi) / denom + xi:
+                inside = not inside
+        j = i
+    return inside
+
+
 def _seg4(geom: Any) -> tuple[float, float, float, float] | None:
     try:
         x0, y0, x1, y1 = (float(v) for v in geom[:4])
@@ -3027,6 +3060,53 @@ def cursor_target_box_is_not_room_polygon(
     }
 
 
+def cursor_open_plan_section_names_inside_parent(
+    *,
+    proposed_room_label: str | None = None,
+    label_rows: Sequence[Mapping[str, Any]] | None = None,
+    parent_polygon_pdf_pts: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """Section names whose label bbox sits inside the parent wall polygon.
+
+    Does not use physical_room_id. Shared parent IDs are circular: unique-bind
+    only happens when a section already has its own room id. Two or more
+    distinct names inside the same wall-bounded parent are sections. A lone
+    name (exclusive room) is not. Cursor never invents a section polygon.
+    """
+    label = " ".join(str(proposed_room_label or "").split()).upper()
+    names: list[str] = []
+    for row in label_rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        text = " ".join(
+            str(row.get("text") or row.get("label") or row.get("room_label") or "").split()
+        ).upper()
+        if not text:
+            continue
+        box = _seg4(row.get("bbox") or row.get("label_bbox") or row.get("bbox_pdf_pts"))
+        if box is None:
+            continue
+        cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
+        if not _cursor_ring_contains_xy(parent_polygon_pdf_pts, cx, cy):
+            continue
+        if text not in names:
+            names.append(text)
+    tokens = tuple(names) if len(names) >= 2 else ()
+    skip = bool(label and label in tokens)
+    return {
+        "proposed_room_label": label or None,
+        "names_inside_parent": tuple(names),
+        "section_label_tokens": tokens,
+        "physical_room_id_not_used": True,
+        "skip_unique_bind": skip,
+        "unique_floor_mark_bind_allowed": False,
+        "section_polygon_invented": False,
+        "pick_winner": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+
+
 def cursor_section_not_room_bind_gate(
     *,
     proposed_room_label: str | None = None,
@@ -3041,26 +3121,14 @@ def cursor_section_not_room_bind_gate(
     box_area: Any = None,
     wall_bounded_polygon_pdf_pts: Sequence[Any] | None = None,
     target_box_pdf_pts: Sequence[Any] | None = None,
+    label_rows: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
-    Composes registrar skip, CrossView skip, 0.95 parent-cover, and target-box
-    ring refusal. Cursor never sets unique_floor_mark_bind_allowed True and
-    never authorizes measurement.
+    Composes registrar skip, CrossView skip, 0.95 parent-cover, target-box
+    ring refusal, and labels inside the parent wall polygon. Cursor never
+    sets unique_floor_mark_bind_allowed True and never authorizes measurement.
     """
-    registrar = cursor_skip_unique_floor_mark_registrar_for_support_box(
-        proposed_room_label=proposed_room_label,
-        section_label_tokens=section_label_tokens,
-        title_strip_label_tokens=title_strip_label_tokens,
-        marks=marks,
-        box=box,
-    )
-    cross_view = cursor_open_plan_section_cross_view_bind(
-        proposed_room_label=proposed_room_label,
-        section_label_tokens=section_label_tokens,
-        title_strip_label_tokens=title_strip_label_tokens,
-        candidate_count=candidate_count,
-    )
     cover = cursor_parent_floor_covered_by_support_box(
         parent_intersection_area=parent_intersection_area,
         parent_area=parent_area,
@@ -3080,10 +3148,41 @@ def cursor_section_not_room_bind_gate(
             box_area,
         )
     )
+    geo_names = cursor_open_plan_section_names_inside_parent(
+        proposed_room_label=proposed_room_label,
+        label_rows=label_rows,
+        parent_polygon_pdf_pts=wall_bounded_polygon_pdf_pts,
+    )
+    merged_section_tokens = tuple(
+        dict.fromkeys(
+            [
+                *(
+                    " ".join(str(token or "").split()).upper()
+                    for token in (section_label_tokens or ())
+                    if str(token or "").strip()
+                ),
+                *geo_names.get("section_label_tokens", ()),
+            ]
+        )
+    )
+    registrar = cursor_skip_unique_floor_mark_registrar_for_support_box(
+        proposed_room_label=proposed_room_label,
+        section_label_tokens=merged_section_tokens,
+        title_strip_label_tokens=title_strip_label_tokens,
+        marks=marks,
+        box=box,
+    )
+    cross_view = cursor_open_plan_section_cross_view_bind(
+        proposed_room_label=proposed_room_label,
+        section_label_tokens=merged_section_tokens,
+        title_strip_label_tokens=title_strip_label_tokens,
+        candidate_count=candidate_count,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
         or cross_view.get("matched_title_strip")
+        or geo_names.get("skip_unique_bind")
         or (cover_numbers_supplied and cover.get("skip_half_cover_unique_bind"))
     )
     return {
@@ -3104,6 +3203,9 @@ def cursor_section_not_room_bind_gate(
         "room_polygon_pdf_pts": polygon.get("room_polygon_pdf_pts"),
         "matched_open_plan_section": bool(cross_view.get("matched_open_plan_section")),
         "matched_title_strip": bool(cross_view.get("matched_title_strip")),
+        "section_label_tokens": merged_section_tokens,
+        "names_inside_parent": list(geo_names.get("names_inside_parent") or ()),
+        "physical_room_id_not_used": True,
         "competing_codes": list(registrar.get("competing_codes") or ()),
         "pick_winner": False,
         "measurement_authorized": False,

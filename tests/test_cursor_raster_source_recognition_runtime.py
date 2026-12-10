@@ -54,6 +54,7 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_extra_codes_from_schedule_definitions,
     cursor_target_box_is_not_room_polygon,
     cursor_section_not_room_bind_gate,
+    cursor_open_plan_section_names_inside_parent,
     cursor_open_plan_section_boundary_receipt,
     cursor_title_strip_room_name_receipts,
     cursor_same_native_block_dimension_tokens,
@@ -2470,6 +2471,40 @@ def test_tgt_in_floor_alone_is_not_exclusive_room_identity():
     )
     assert both_section["skip_tgt_in_floor_unique_bind"] is True
     assert both_section["overlap_gate_allowed"] is False
+
+
+def test_section_names_inside_parent_ignore_physical_room_id_and_lone_labels():
+    parent = ((0.0, 0.0), (100.0, 0.0), (100.0, 80.0), (0.0, 80.0))
+    rows = (
+        {"text": "FOOD PREP", "bbox": (10.0, 10.0, 20.0, 18.0)},
+        {"text": "WASH UP", "bbox": (40.0, 10.0, 50.0, 18.0)},
+        {"text": "DRY STORE", "bbox": (70.0, 10.0, 85.0, 18.0)},
+        {"text": "OFFICE", "bbox": (200.0, 10.0, 220.0, 18.0)},
+    )
+    inside = cursor_open_plan_section_names_inside_parent(
+        proposed_room_label="FOOD PREP",
+        label_rows=rows,
+        parent_polygon_pdf_pts=parent,
+    )
+    assert inside["physical_room_id_not_used"] is True
+    assert inside["section_label_tokens"] == ("FOOD PREP", "WASH UP", "DRY STORE")
+    assert inside["skip_unique_bind"] is True
+    lone = cursor_open_plan_section_names_inside_parent(
+        proposed_room_label="OFFICE",
+        label_rows=({"text": "OFFICE", "bbox": (10.0, 10.0, 20.0, 18.0)},),
+        parent_polygon_pdf_pts=parent,
+    )
+    assert lone["section_label_tokens"] == ()
+    assert lone["skip_unique_bind"] is False
+    gate = cursor_section_not_room_bind_gate(
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=(),
+        candidate_count=1,
+        wall_bounded_polygon_pdf_pts=parent,
+        label_rows=rows,
+    )
+    assert gate["skip_unique_bind"] is True
+    assert gate["physical_room_id_not_used"] is True
 
 
 def test_section_not_room_bind_gate_skips_section_and_half_cover():
