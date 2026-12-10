@@ -1921,6 +1921,10 @@ class CrossViewFloorFinishProducer:
                         "raster_short_returns_pdf_pts"
                     )
                     or (),
+                    raster_interrupted_faces_pdf_pts=pkt.get(
+                        "raster_interrupted_faces_pdf_pts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

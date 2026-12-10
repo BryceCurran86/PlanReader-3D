@@ -1243,6 +1243,22 @@ def compile_cursor_raster_recognition(
         }
         for geom in short_returns[:256]
     ]
+    section["raster_interrupted_faces_pdf_pts"] = [
+        {
+            "bbox": list(geom),
+            "kind": "raster_interrupted_face",
+            "wall_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "section_polygon_invented": False,
+            "invented_connector": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        }
+        for geom in gaps[:256]
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -2153,6 +2169,7 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_wall_band_faces_pdf_pts", [])
         live.setdefault("wall_vs_annotation_receipts", [])
         live.setdefault("raster_short_returns_pdf_pts", [])
+        live.setdefault("raster_interrupted_faces_pdf_pts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -2744,6 +2761,24 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(short_return_rows) >= 256:
             break
     short_return_packet = cursor_short_returns_are_not_walls(short_return_rows)
+    interrupted_rows: list[Any] = list(
+        live.get("raster_interrupted_faces_pdf_pts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_interrupted_faces_pdf_pts") or ():
+            interrupted_rows.append(row)
+            if len(interrupted_rows) >= 256:
+                break
+        if len(interrupted_rows) >= 256:
+            break
+    interrupted_packet = cursor_interrupted_faces_are_not_connectors(
+        interrupted_rows,
+    )
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -2878,6 +2913,9 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_short_returns_pdf_pts": list(
             short_return_packet.get("raster_short_returns_pdf_pts") or ()
+        )[:256],
+        "raster_interrupted_faces_pdf_pts": list(
+            interrupted_packet.get("raster_interrupted_faces_pdf_pts") or ()
         )[:256],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -4521,6 +4559,52 @@ def cursor_short_returns_are_not_walls(
         "measurement_authorized": False,
         "commercial_publishable": False,
         "reason": "short_returns_are_not_walls",
+    }
+
+
+def cursor_interrupted_faces_are_not_connectors(
+    interruptions: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """CU-R05: interrupted raster faces stay open; invent no connectors.
+
+    Collinear face interruptions are reported, never filled. Not wall
+    authority and not unique-bind skip. Never FIRM.
+    """
+    rows: list[dict[str, Any]] = []
+    for row in interruptions or ():
+        payload: dict[str, Any] = dict(row) if isinstance(row, Mapping) else {}
+        if isinstance(row, Mapping):
+            seg = _seg4(row.get("bbox") or row.get("bbox_pdf_pts") or row)
+        else:
+            seg = _seg4(row)
+        if seg is None:
+            continue
+        payload["bbox"] = list(seg)
+        payload["kind"] = str(payload.get("kind") or "raster_interrupted_face")
+        payload["wall_authority"] = False
+        payload["implies_partition_wall"] = False
+        payload["splits_parent_room"] = False
+        payload["section_polygon_invented"] = False
+        payload["invented_connector"] = False
+        payload["skip_unique_bind"] = False
+        payload["unique_floor_mark_bind_allowed"] = False
+        payload["measurement_authorized"] = False
+        payload["commercial_publishable"] = False
+        rows.append(payload)
+        if len(rows) >= 256:
+            break
+    return {
+        "raster_interrupted_faces_pdf_pts": rows,
+        "wall_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "section_polygon_invented": False,
+        "invented_connector": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "reason": "interrupted_faces_are_not_connectors",
     }
 
 
@@ -6780,6 +6864,7 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_wall_band_faces_pdf_pts: Sequence[Any] | None = None,
     wall_vs_annotation_receipts: Sequence[Any] | None = None,
     raster_short_returns_pdf_pts: Sequence[Any] | None = None,
+    raster_interrupted_faces_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -6959,6 +7044,11 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_short_returns_pdf_pts is not None
         else payload.get("raster_short_returns_pdf_pts")
     )
+    interrupted_src = (
+        raster_interrupted_faces_pdf_pts
+        if raster_interrupted_faces_pdf_pts is not None
+        else payload.get("raster_interrupted_faces_pdf_pts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -7017,6 +7107,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         wall_vs_src,
     )
     short_returns = cursor_short_returns_are_not_walls(short_return_src)
+    interrupted_faces = cursor_interrupted_faces_are_not_connectors(
+        interrupted_src,
+    )
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -7120,6 +7213,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_short_returns_pdf_pts"] = list(
         short_returns.get("raster_short_returns_pdf_pts") or ()
     )
+    payload["raster_interrupted_faces_pdf_pts"] = list(
+        interrupted_faces.get("raster_interrupted_faces_pdf_pts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -7204,6 +7300,7 @@ def cursor_section_not_room_bind_gate(
     raster_wall_band_faces_pdf_pts: Sequence[Any] | None = None,
     wall_vs_annotation_receipts: Sequence[Any] | None = None,
     raster_short_returns_pdf_pts: Sequence[Any] | None = None,
+    raster_interrupted_faces_pdf_pts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -7248,6 +7345,7 @@ def cursor_section_not_room_bind_gate(
     CU-R02 raster wall-band faces / MAX axis segments are not wall authority.
     CU-R03 wall-band vs thin-annotation distinction is not thickness authority.
     CU-R04 short structural wall returns stay candidates; invent no connectors.
+    CU-R05 interrupted raster faces stay open; invent no connectors.
     """
     page_marks = tuple(
         row
@@ -7441,6 +7539,9 @@ def cursor_section_not_room_bind_gate(
     )
     short_returns = cursor_short_returns_are_not_walls(
         raster_short_returns_pdf_pts,
+    )
+    interrupted_faces = cursor_interrupted_faces_are_not_connectors(
+        raster_interrupted_faces_pdf_pts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -7652,6 +7753,10 @@ def cursor_section_not_room_bind_gate(
             short_returns.get("raster_short_returns_pdf_pts") or ()
         ),
         "short_returns_are_not_walls": True,
+        "raster_interrupted_faces_pdf_pts": list(
+            interrupted_faces.get("raster_interrupted_faces_pdf_pts") or ()
+        ),
+        "interrupted_faces_are_not_connectors": True,
         "cu30_sidecar_is_not_unique_bind": True,
         "mutates_canonical_walls_openings_rooms": False,
         "height_authority": False,
@@ -7816,6 +7921,9 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_short_returns_pdf_pts": list(
             payload.get("raster_short_returns_pdf_pts") or ()
+        ),
+        "raster_interrupted_faces_pdf_pts": list(
+            payload.get("raster_interrupted_faces_pdf_pts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
