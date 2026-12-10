@@ -48,8 +48,9 @@ TASK_IDS = tuple(f"CU{i:02d}" for i in range(1, 31))
 _COLLINEAR_PT = float(THIN_RUN_MAX_THICKNESS_PT)
 _GAP_MIN_PT = float(BAND_MIN_RUN_PT)
 _GAP_MAX_PT = 48.0
-_SHORT_RETURN_MAX_PT = 18.0
-_PIER_MAX_PT = 14.0
+_SHORT_RETURN_MAX_PT = float(BAND_MAX_THICKNESS_PT) * float(BAND_MIN_ASPECT)
+_PIER_MAX_PT = float(BAND_MAX_THICKNESS_PT) + float(POCHE_MIN_PT)
+_GAP_ENDPOINT_PT = float(BAND_MAX_THICKNESS_PT)
 _OVERLAP_PT = float(POCHE_MIN_PT)
 _SKEW_RATIO = 0.35
 # W2 join cap from the agent contract. Never used to close a raster gap.
@@ -1335,9 +1336,9 @@ def _near_gap_endpoint(
     gap: tuple[float, float, float, float],
 ) -> bool:
     for px, py in ((thin[0], thin[1]), (thin[2], thin[3])):
-        if math.hypot(px - gap[0], py - gap[1]) <= 8.0:
+        if math.hypot(px - gap[0], py - gap[1]) <= _GAP_ENDPOINT_PT:
             return True
-        if math.hypot(px - gap[2], py - gap[3]) <= 8.0:
+        if math.hypot(px - gap[2], py - gap[3]) <= _GAP_ENDPOINT_PT:
             return True
     return False
 
@@ -1352,10 +1353,10 @@ def _slider_tracks(
         for run in thin:
             if _axis(run) != axis:
                 continue
-            if axis == "horizontal" and abs(run[1] - gap[1]) <= 10.0:
+            if axis == "horizontal" and abs(run[1] - gap[1]) <= _GAP_ENDPOINT_PT:
                 if _overlap_1d(run[0], run[2], gap[0], gap[2]):
                     hits.append(run)
-            if axis == "vertical" and abs(run[0] - gap[0]) <= 10.0:
+            if axis == "vertical" and abs(run[0] - gap[0]) <= _GAP_ENDPOINT_PT:
                 if _overlap_1d(run[1], run[3], gap[1], gap[3]):
                     hits.append(run)
     return tuple(sorted(set(hits)))
@@ -1374,7 +1375,7 @@ def _gaps_sharing_pier(
                 math.hypot(g[2] - pier[2], g[3] - pier[3]),
                 math.hypot(g[0] - pier[2], g[1] - pier[3]),
                 math.hypot(g[2] - pier[0], g[3] - pier[1]),
-            ) <= 8.0
+            ) <= _GAP_ENDPOINT_PT
         ]
         if len(nearby) >= 2:
             shared.extend(nearby)

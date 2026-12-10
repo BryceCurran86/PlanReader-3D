@@ -1094,3 +1094,27 @@ def test_snap_sized_split_is_not_a_join_and_max_polygon_is_corroboration_only():
         (10.0, 10.0, 90.0, 10.0),
     )
 
+
+def test_cu26_shared_pier_adjacent_gaps_are_not_kind_authority():
+    left = _prim(RASTER_WALL_BAND_FACE, (0.0, 20.0, 30.0, 20.0))
+    mid = _prim(RASTER_WALL_BAND_FACE, (46.0, 20.0, 62.0, 20.0))
+    right = _prim(RASTER_WALL_BAND_FACE, (78.0, 20.0, 110.0, 20.0))
+    partner = _prim(RASTER_WALL_BAND_FACE, (0.0, 28.0, 30.0, 28.0))
+    pier = _prim(RASTER_WALL_BAND_END, (46.0, 20.0, 54.0, 20.0))
+    chord_a = _prim(RASTER_LINE_RUN, (30.0, 20.0, 46.0, 20.0))
+    chord_b = _prim(RASTER_LINE_RUN, (62.0, 20.0, 78.0, 20.0))
+    receipt = compile_cursor_raster_recognition(
+        (left, mid, right, partner, pier, chord_a, chord_b),
+        source_sha256="e" * 64,
+        page_index=0,
+    )
+    assert receipt["tasks"]["CU05"]["status"] == "CANDIDATE"
+    assert receipt["tasks"]["CU26"]["status"] == "CANDIDATE"
+    assert receipt["tasks"]["CU26"]["observation_count"] >= 2
+    assert receipt["max_canonical_handoff"]["opening_kind_evidence"][
+        "kind_authorized"
+    ] is False
+    assert receipt["max_canonical_handoff"]["opening_kind_evidence"][
+        "shared_pier_adjacent_openings_pdf_pts"
+    ]
+
