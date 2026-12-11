@@ -244,7 +244,14 @@ def collect(pdf: Path, customer_rows: Path) -> dict:
 
 
 def _write(name: str, value) -> None:
-    (HERE / name).write_text(json.dumps(value, indent=1) + "\n", encoding="utf-8", newline="\n")
+    if name == "location_evidence.json":                 # one item or object per line
+        body = ",\n".join(
+            f" {json.dumps(k)}: " + ("[\n" + ",\n".join("  " + json.dumps(row) for row in v) + "\n ]" if isinstance(v, list) else json.dumps(v))
+            for k, v in value.items())
+        text = "{\n" + body + "\n}"
+    else:
+        text = json.dumps(value, indent=1)
+    (HERE / name).write_text(text + "\n", encoding="utf-8", newline="\n")
 
 
 def main() -> None:
