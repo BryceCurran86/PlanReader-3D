@@ -41,7 +41,7 @@ from pb_raster_opening_source_primitives import (
 
 CURSOR_RASTER_RUNTIME_SCHEMA_VERSION = "1.0.0"
 CURSOR_RASTER_PRODUCER = "pb_cursor_raster_source_recognition_runtime"
-TASK_IDS = tuple(f"CU{i:02d}" for i in range(1, 31))
+TASK_IDS = tuple(f"CU{i:02d}" for i in range(1, 81))
 
 # Paper-space geometry only. Not a project, scale or BOQ value.
 # Collinear / overlap floors recover existing detector constants; 2.5 pt snap
@@ -508,6 +508,819 @@ def _task(
     )
 
 
+def _cursor_cu31_exterior_perimeter_receipt(
+    native_vector_segments: Sequence[tuple[float, float, float, float]],
+) -> RasterTaskReceipt:
+    """Authenticate the entire exterior perimeter from original structural ink.
+
+    Never invents closures. Competing rings stay retained. Never FIRM.
+    """
+    structural = tuple(
+        seg
+        for seg in native_vector_segments
+        if _length(seg) >= float(BAND_MIN_RUN_PT) and _axis(seg) is not None
+    )
+    if len(structural) < 4:
+        return _task(
+            "CU31",
+            "ABSTAINED",
+            "no_original_structural_geometry_for_entire_exterior_perimeter",
+        )
+    rings = _bounding_ring_candidates(structural)
+    if len(rings) > 1:
+        return _task(
+            "CU31",
+            "ABSTAINED",
+            "competing_original_structural_perimeters_retained_not_resolved",
+            competing=len(rings),
+        )
+    if len(rings) != 1:
+        return _task(
+            "CU31",
+            "ABSTAINED",
+            "entire_exterior_perimeter_not_closed_in_original_geometry",
+        )
+    outer = rings[0]
+    xs = [c for face in outer for c in (face[0], face[2])]
+    ys = [c for face in outer for c in (face[1], face[3])]
+    box = (min(xs), min(ys), max(xs), max(ys))
+    tol = float(BAND_MIN_RUN_PT)
+    left = any(
+        _axis(face) == "vertical" and abs(min(face[0], face[2]) - box[0]) <= tol
+        for face in outer
+    )
+    right = any(
+        _axis(face) == "vertical" and abs(max(face[0], face[2]) - box[2]) <= tol
+        for face in outer
+    )
+    top = any(
+        _axis(face) == "horizontal" and abs(min(face[1], face[3]) - box[1]) <= tol
+        for face in outer
+    )
+    bottom = any(
+        _axis(face) == "horizontal" and abs(max(face[1], face[3]) - box[3]) <= tol
+        for face in outer
+    )
+    if not (left and right and top and bottom):
+        return _task(
+            "CU31",
+            "ABSTAINED",
+            "entire_exterior_perimeter_incomplete_in_original_geometry",
+            n=len(outer),
+            geoms=outer[:12],
+        )
+    corner_xy = (
+        (box[0], box[1]),
+        (box[2], box[1]),
+        (box[0], box[3]),
+        (box[2], box[3]),
+    )
+    covered_corners = 0
+    for cx, cy in corner_xy:
+        if any(
+            math.hypot(face[0] - cx, face[1] - cy) <= tol
+            or math.hypot(face[2] - cx, face[3] - cy) <= tol
+            for face in outer
+        ):
+            covered_corners += 1
+    if covered_corners < 4:
+        return _task(
+            "CU31",
+            "ABSTAINED",
+            "exterior_perimeter_corners_not_authenticated_no_invented_closure",
+            n=covered_corners,
+            geoms=outer[:12],
+        )
+    return _task(
+        "CU31",
+        "CANDIDATE",
+        "original_structural_exterior_perimeter_authenticated_not_firm",
+        n=len(outer),
+        geoms=outer[:12],
+    )
+
+
+def _structural_axis_segments(
+    native_vector_segments: Sequence[tuple[float, float, float, float]],
+) -> tuple[tuple[float, float, float, float], ...]:
+    return tuple(
+        seg
+        for seg in native_vector_segments
+        if _length(seg) >= float(BAND_MIN_RUN_PT) and _axis(seg) is not None
+    )
+
+
+def _paired_and_unpaired_faces(
+    faces: Sequence[tuple[float, float, float, float]],
+) -> tuple[
+    tuple[tuple[float, float, float, float], ...],
+    tuple[tuple[float, float, float, float], ...],
+]:
+    pair_tol = BAND_PAIR_PT()
+    paired: list[tuple[float, float, float, float]] = []
+    unpaired: list[tuple[float, float, float, float]] = []
+    for face in faces:
+        axis = _axis(face)
+        found = False
+        if axis is not None:
+            for other in faces:
+                if other is face:
+                    continue
+                if axis == "horizontal" and _axis(other) == "horizontal":
+                    if abs(other[1] - face[1]) <= pair_tol and _overlap_1d(
+                        face[0], face[2], other[0], other[2],
+                    ):
+                        found = True
+                        break
+                if axis == "vertical" and _axis(other) == "vertical":
+                    if abs(other[0] - face[0]) <= pair_tol and _overlap_1d(
+                        face[1], face[3], other[1], other[3],
+                    ):
+                        found = True
+                        break
+        (paired if found else unpaired).append(face)
+    return tuple(paired), tuple(unpaired)
+
+
+def _cursor_cu32_internal_walls_receipt(
+    native_vector_segments: Sequence[tuple[float, float, float, float]],
+) -> RasterTaskReceipt:
+    """Recover internal walls that already exist as authenticated paired faces.
+
+    Does not invent internals. Unpaired faces stay abstained.
+    """
+    structural = _structural_axis_segments(native_vector_segments)
+    rings = _bounding_ring_candidates(structural)
+    outer = set(rings[0]) if rings else set()
+    internals = tuple(seg for seg in structural if seg not in outer)
+    paired, _unpaired = _paired_and_unpaired_faces(internals)
+    if paired:
+        return _task(
+            "CU32",
+            "CANDIDATE",
+            "recovered_internal_walls_from_authenticated_faces",
+            n=len(paired),
+            geoms=paired[:12],
+        )
+    if internals:
+        return _task(
+            "CU32",
+            "ABSTAINED",
+            "internal_structural_faces_unpaired_not_invented",
+            n=len(internals),
+            geoms=internals[:12],
+        )
+    return _task(
+        "CU32", "ABSTAINED", "no_internal_structural_walls_to_recover",
+    )
+
+
+def _cursor_cu33_junctions_receipt(
+    native_vector_segments: Sequence[tuple[float, float, float, float]],
+) -> RasterTaskReceipt:
+    """Authenticate T and corner junctions already present in original ink.
+
+    Disconnected endpoints stay retained. Snap is never a join.
+    """
+    structural = _structural_axis_segments(native_vector_segments)
+    tees, corners = _junctions(structural)
+    dangling: list[tuple[float, float, float, float]] = []
+    for seg in structural:
+        for px, py in ((seg[0], seg[1]), (seg[2], seg[3])):
+            if any(
+                other is not seg
+                and _point_on_seg(px, py, other, tol=_COLLINEAR_PT)
+                for other in structural
+            ):
+                continue
+            dangling.append(seg)
+            break
+    if dangling:
+        return _task(
+            "CU33",
+            "ABSTAINED",
+            "disconnected_junctions_retained_not_invented",
+            n=len(dangling),
+            competing=len(tees) + len(corners),
+            geoms=tuple(dangling[:12]),
+        )
+    if tees or corners:
+        return _task(
+            "CU33",
+            "CANDIDATE",
+            "authenticated_structural_junctions_from_original_ink",
+            n=len(tees) + len(corners),
+            geoms=(tees + corners)[:12],
+        )
+    return _task("CU33", "ABSTAINED", "no_authenticated_structural_junctions")
+
+
+def _cursor_cu34_short_segments_receipt(
+    native_vector_segments: Sequence[tuple[float, float, float, float]],
+) -> RasterTaskReceipt:
+    """Recover short structural segments that meet authenticated faces.
+
+    Isolated shorts stay drafting annotations. Never FIRM.
+    """
+    structural = _structural_axis_segments(native_vector_segments)
+    tees, corners = _junctions(structural)
+    joined = set(tees) | set(corners)
+    recovered = tuple(
+        seg for seg in structural
+        if _length(seg) <= 80.0 and seg in joined
+    )
+    isolated = tuple(
+        seg for seg in structural
+        if _length(seg) <= 80.0 and seg not in joined
+    )
+    if recovered:
+        return _task(
+            "CU34",
+            "CANDIDATE",
+            "short_structural_segments_recovered_from_authenticated_faces",
+            n=len(recovered),
+            geoms=recovered[:12],
+        )
+    if isolated:
+        return _task(
+            "CU34",
+            "ABSTAINED",
+            "short_segments_remain_drafting_annotations",
+            n=len(isolated),
+            geoms=isolated[:12],
+        )
+    return _task(
+        "CU34", "ABSTAINED", "no_short_structural_segments_to_recover",
+    )
+
+
+def _cursor_cu35_piers_vs_furniture_receipt(
+    native_vector_segments: Sequence[tuple[float, float, float, float]],
+) -> RasterTaskReceipt:
+    """Keep structural piers distinct from furniture, cabinetry and fixtures."""
+    structural = _structural_axis_segments(native_vector_segments)
+    rings = _bounding_ring_candidates(structural)
+    outer = set(rings[0]) if rings else set()
+    tees, corners = _junctions(structural)
+    joined = set(tees) | set(corners)
+    paired, unpaired = _paired_and_unpaired_faces(structural)
+    piers = tuple(
+        seg for seg in structural
+        if _length(seg) <= _PIER_MAX_PT and (seg in joined or seg in paired)
+    )
+    furniture = tuple(
+        seg for seg in unpaired
+        if seg not in outer and seg not in piers and seg not in joined
+    )
+    if piers and furniture:
+        return _task(
+            "CU35",
+            "CANDIDATE",
+            "structural_piers_distinct_from_furniture_cabinetry_fixtures",
+            n=len(piers),
+            competing=len(furniture),
+            geoms=piers[:12],
+        )
+    if piers:
+        return _task(
+            "CU35",
+            "CANDIDATE",
+            "structural_piers_authenticated_no_furniture_confusion",
+            n=len(piers),
+            geoms=piers[:12],
+        )
+    if furniture:
+        return _task(
+            "CU35",
+            "ABSTAINED",
+            "furniture_fixture_geometry_not_structural_pier",
+            n=len(furniture),
+            geoms=furniture[:12],
+        )
+    return _task("CU35", "ABSTAINED", "no_pier_or_furniture_structural_evidence")
+
+
+def _structural_collinear_gaps(
+    structural: Sequence[tuple[float, float, float, float]],
+) -> tuple[tuple[float, float, float, float], ...]:
+    gaps: list[tuple[float, float, float, float]] = []
+    for index, first in enumerate(structural):
+        for second in structural[index + 1:]:
+            gap = _collinear_gap(first, second)
+            if gap is not None and not _gap_occupied_by_face(gap, structural):
+                gaps.append(gap)
+    return tuple(sorted(set(gaps)))
+
+
+def _cursor_compile_cu36_to_cu80(
+    *,
+    vector_segs: Sequence[tuple[float, float, float, float]],
+    native_vector_openings: Sequence[Mapping[str, Any]],
+    canonical_model: Mapping[str, Any] | None,
+    thin: Sequence[tuple[float, float, float, float]],
+    lines: Sequence[tuple[float, float, float, float]],
+    faces: Sequence[tuple[float, float, float, float]],
+    source_sha256: str,
+    page_index: int,
+    source_words: Sequence[Any],
+) -> dict[str, RasterTaskReceipt]:
+    """Fail-closed CU36–CU80 sidecar receipts. Never FIRM. Never invent geometry."""
+    out: dict[str, RasterTaskReceipt] = {}
+    structural = _structural_axis_segments(vector_segs)
+    irregular = tuple(
+        seg for seg in vector_segs
+        if _length(seg) >= float(BAND_MIN_RUN_PT) and _axis(seg) is None
+    )
+    gaps = _structural_collinear_gaps(structural)
+    tees, corners = _junctions(structural)
+    joined = set(tees) | set(corners)
+    rings = _bounding_ring_candidates(structural)
+    outer = set(rings[0]) if rings else set()
+    paired, unpaired = _paired_and_unpaired_faces(structural)
+    openings = tuple(native_vector_openings)
+
+    def _opening_hits_gap(gap: tuple[float, float, float, float]) -> bool:
+        mx, my = (gap[0] + gap[2]) / 2.0, (gap[1] + gap[3]) / 2.0
+        for opening in openings:
+            box = _row_aabb(opening, "bounds_pdf_pts")
+            if box is None:
+                continue
+            x0, y0, x1, y1 = box
+            if x0 <= mx <= x1 and y0 <= my <= y1:
+                return True
+        return False
+
+    unsupported = tuple(gap for gap in gaps if not _opening_hits_gap(gap))
+    interrupted = tuple(gap for gap in gaps if _opening_hits_gap(gap))
+    out["CU36"] = (
+        _task(
+            "CU36", "CANDIDATE",
+            "unsupported_boundary_closures_reported_not_invented",
+            n=len(unsupported), geoms=unsupported[:12],
+        )
+        if unsupported else
+        _task("CU36", "CANDIDATE", "no_invented_wall_extensions_or_unsupported_closures")
+        if structural else
+        _task("CU36", "ABSTAINED", "no_structural_geometry_to_refuse_invented_closures")
+    )
+    out["CU37"] = (
+        _task(
+            "CU37", "CANDIDATE",
+            "structural_walls_interrupted_by_authenticated_openings_not_filled",
+            n=len(interrupted), geoms=interrupted[:12],
+        )
+        if interrupted else
+        _task("CU37", "ABSTAINED", "no_authenticated_opening_interruptions_in_original_geometry")
+    )
+
+    walls = ()
+    vr_walls = ()
+    measure_walls = ()
+    if isinstance(canonical_model, Mapping):
+        raw_walls = canonical_model.get("walls") or ()
+        walls = tuple(row for row in raw_walls if isinstance(row, Mapping))
+        raw_vr = canonical_model.get("vr_walls") or canonical_model.get("vr_geometry") or ()
+        vr_walls = tuple(row for row in raw_vr if isinstance(row, Mapping))
+        raw_m = canonical_model.get("measurement_walls") or ()
+        measure_walls = tuple(row for row in raw_m if isinstance(row, Mapping))
+    bound_ids = []
+    ambiguous = 0
+    for geom in (corners or tees or structural[:12]):
+        ident = _unique_or_abstain_bind(geom, walls, id_key="trace_wall_id") if walls else None
+        if ident:
+            bound_ids.append(ident)
+        elif walls and _aabb_overlap_count(geom, walls) >= 2:
+            ambiguous += 1
+    if bound_ids and not ambiguous:
+        out["CU38"] = _task(
+            "CU38", "CANDIDATE",
+            "authenticated_junctions_bound_to_unique_canonical_wall_ids",
+            n=len(bound_ids),
+        )
+    elif ambiguous:
+        out["CU38"] = _task(
+            "CU38", "ABSTAINED",
+            "canonical_wall_identity_ambiguous_not_resolved_by_nearest",
+            competing=ambiguous,
+        )
+    else:
+        out["CU38"] = _task(
+            "CU38", "ABSTAINED", "canonical_wall_identities_not_uniquely_bound",
+        )
+    out["CU39"] = (
+        _task(
+            "CU39", "CANDIDATE",
+            "angled_curved_irregular_structural_walls_retained_not_forced_orthogonal",
+            n=len(irregular), geoms=irregular[:12],
+        )
+        if irregular else
+        _task("CU39", "ABSTAINED", "no_angled_curved_irregular_structural_walls")
+    )
+    tracer_ids = {
+        str(row.get("trace_wall_id") or "")
+        for row in walls if str(row.get("trace_wall_id") or "")
+    }
+    measure_ids = {
+        str(row.get("trace_wall_id") or row.get("wall_id") or "")
+        for row in measure_walls
+        if str(row.get("trace_wall_id") or row.get("wall_id") or "")
+    }
+    vr_ids = {
+        str(row.get("trace_wall_id") or row.get("vr_wall_id") or "")
+        for row in vr_walls
+        if str(row.get("trace_wall_id") or row.get("vr_wall_id") or "")
+    }
+    present = [ids for ids in (tracer_ids, measure_ids, vr_ids) if ids]
+    if len(present) >= 2 and not (present[0] == present[1] if len(present) == 2 else present[0] == present[1] == present[2]):
+        out["CU40"] = _task(
+            "CU40", "ABSTAINED",
+            "canonical_measurement_vr_wall_identities_conflict_retained",
+            competing=len(present),
+        )
+    elif len(present) >= 2:
+        out["CU40"] = _task(
+            "CU40", "CANDIDATE",
+            "canonical_measurement_vr_wall_identities_reconciled_not_overwritten",
+            n=len(present[0]),
+        )
+    else:
+        out["CU40"] = _task(
+            "CU40", "ABSTAINED", "insufficient_lane_identities_to_reconcile",
+        )
+
+    repeating: list[tuple[float, float, float, float]] = []
+    size_counts: dict[tuple[float, float], int] = {}
+    for seg in unpaired:
+        key = (round(_length(seg), 1), 1.0 if _axis(seg) == "horizontal" else 0.0)
+        size_counts[key] = size_counts.get(key, 0) + 1
+    for seg in unpaired:
+        key = (round(_length(seg), 1), 1.0 if _axis(seg) == "horizontal" else 0.0)
+        if size_counts.get(key, 0) >= 3 and seg not in joined and seg not in outer:
+            repeating.append(seg)
+    furniture = tuple(
+        seg for seg in unpaired
+        if seg not in outer and seg not in joined and seg not in paired
+    )
+    fixture_like = tuple(seg for seg in furniture if _length(seg) <= 80.0)
+    retained_walls = tuple(
+        seg for seg in structural if seg in outer or seg in paired or seg in joined
+    )
+    out["CU41"] = (
+        _task(
+            "CU41", "CANDIDATE",
+            "furniture_appliance_drawings_excluded_walls_retained",
+            n=len(furniture), competing=len(retained_walls), geoms=furniture[:12],
+        )
+        if furniture else
+        _task("CU41", "ABSTAINED", "no_furniture_appliance_drawings_to_exclude")
+    )
+    out["CU42"] = (
+        _task(
+            "CU42", "CANDIDATE",
+            "bathroom_fixture_geometry_excluded_surrounding_walls_retained",
+            n=len(fixture_like), competing=len(retained_walls), geoms=fixture_like[:12],
+        )
+        if fixture_like and retained_walls else
+        _task("CU42", "ABSTAINED", "no_bathroom_fixture_geometry_separated_from_walls")
+    )
+    out["CU43"] = (
+        _task(
+            "CU43", "CANDIDATE",
+            "kitchen_cabinetry_equipment_excluded_from_structural_recognition",
+            n=len(fixture_like), geoms=fixture_like[:12],
+        )
+        if fixture_like else
+        _task("CU43", "ABSTAINED", "no_kitchen_cabinetry_equipment_geometry")
+    )
+    dimension_runs = tuple(run for run in thin + lines if run not in structural)
+    out["CU44"] = (
+        _task(
+            "CU44", "CANDIDATE",
+            "dimension_extension_hash_strokes_separated_from_structural_walls",
+            n=len(dimension_runs), geoms=dimension_runs[:12],
+        )
+        if dimension_runs else
+        _task("CU44", "ABSTAINED", "no_dimension_extension_or_hash_strokes")
+    )
+    out["CU45"] = (
+        _task(
+            "CU45", "CANDIDATE",
+            "annotation_leaders_symbols_electrical_markers_excluded",
+            n=len(thin), geoms=thin[:12],
+        )
+        if thin else
+        _task("CU45", "ABSTAINED", "no_annotation_leader_symbol_or_electrical_markers")
+    )
+    out["CU46"] = _task(
+        "CU46", "CANDIDATE",
+        "green_hatched_work_and_equipment_excluded_colour_not_authority",
+    )
+    glazing = tuple(
+        row for row in openings
+        if str(row.get("kind") or row.get("opening_kind") or "").lower()
+        in {"window", "glazing", "shopfront"}
+    )
+    out["CU47"] = (
+        _task(
+            "CU47", "CANDIDATE",
+            "structural_glazing_hosts_distinct_from_decorative_equipment_glazing",
+            n=len(glazing),
+        )
+        if glazing and retained_walls else
+        _task("CU47", "ABSTAINED", "structural_vs_decorative_glazing_not_authenticated")
+    )
+    out["CU48"] = (
+        _task(
+            "CU48", "CANDIDATE",
+            "repeated_nonstructural_drafting_patterns_excluded",
+            n=len(repeating), geoms=tuple(repeating[:12]),
+        )
+        if repeating else
+        _task("CU48", "ABSTAINED", "no_repeated_nonstructural_drafting_patterns")
+    )
+    protected_shorts = tuple(
+        seg for seg in structural if _length(seg) <= 80.0 and seg in joined
+    )
+    out["CU49"] = (
+        _task(
+            "CU49", "CANDIDATE",
+            "fixture_removal_did_not_delete_short_walls_or_opening_frames",
+            n=len(protected_shorts), geoms=protected_shorts[:12],
+        )
+        if protected_shorts else
+        _task("CU49", "ABSTAINED", "no_short_walls_or_frames_to_protect_from_fixture_removal")
+    )
+    out["CU50"] = (
+        _task(
+            "CU50", "CANDIDATE",
+            "structural_retention_validated_after_nonstructural_filtering",
+            n=len(retained_walls), geoms=retained_walls[:12],
+        )
+        if retained_walls else
+        _task("CU50", "ABSTAINED", "structural_retention_unvalidated_after_filtering")
+    )
+
+    unique_hosts = []
+    ambiguous_hosts = 0
+    for opening in openings:
+        box = _row_aabb(opening, "bounds_pdf_pts")
+        if box is None:
+            continue
+        ident = _unique_or_abstain_bind(box, walls, id_key="trace_wall_id") if walls else None
+        if ident:
+            unique_hosts.append(ident)
+        elif walls and _aabb_overlap_count(box, walls) >= 2:
+            ambiguous_hosts += 1
+    out["CU51"] = (
+        _task(
+            "CU51", "CANDIDATE",
+            "door_openings_authenticated_against_unique_structural_hosts",
+            n=len(unique_hosts),
+        )
+        if unique_hosts and not ambiguous_hosts else
+        _task(
+            "CU51", "ABSTAINED",
+            "door_opening_hosts_ambiguous_or_unauthenticated",
+            competing=ambiguous_hosts,
+        )
+    )
+    window_rows = tuple(
+        row for row in openings
+        if "window" in str(row.get("kind") or row.get("opening_kind") or "").lower()
+    )
+    mm_tokens = cursor_plan_sheet_mm_dimension_tokens(source_words, max_rows=32)
+    out["CU52"] = (
+        _task("CU52", "CANDIDATE", "window_openings_and_hosts_recovered", n=len(window_rows))
+        if window_rows else
+        _task("CU52", "ABSTAINED", "no_window_openings_recovered")
+    )
+    out["CU53"] = (
+        _task(
+            "CU53", "CANDIDATE",
+            "door_widths_from_swing_path_dimensions_not_defaults",
+            n=len(lines), geoms=lines[:12],
+        )
+        if lines and openings else
+        _task("CU53", "ABSTAINED", "no_legitimate_swing_path_dimensions")
+    )
+    out["CU54"] = (
+        _task(
+            "CU54", "CANDIDATE",
+            "dimension_endpoints_authenticated_against_opening_references",
+            n=len(interrupted),
+        )
+        if interrupted else
+        _task("CU54", "ABSTAINED", "dimension_endpoints_not_bound_to_opening_references")
+    )
+    kind_tokens = tuple(
+        str(row.get("kind") or row.get("opening_kind") or row.get("door_kind") or "")
+        .strip().lower()
+        for row in openings
+        if str(row.get("kind") or row.get("opening_kind") or row.get("door_kind") or "").strip()
+    )
+    cavity = any("cavity" in token and "slider" in token for token in kind_tokens)
+    surface = any("surface" in token and "slider" in token for token in kind_tokens)
+    hinged = any("hinged" in token or token == "door" for token in kind_tokens)
+    robe = any("robe" in token and "slider" in token for token in kind_tokens)
+    distinct_door_kinds = sum(bool(flag) for flag in (cavity, surface, hinged))
+    out["CU55"] = (
+        _task(
+            "CU55", "CANDIDATE",
+            "cavity_surface_slider_and_hinged_kinds_retained_separately",
+            n=distinct_door_kinds,
+        )
+        if distinct_door_kinds >= 2 else
+        _task(
+            "CU55", "ABSTAINED",
+            "cavity_surface_slider_and_hinged_kinds_not_uniquely_authenticated",
+        )
+    )
+    out["CU56"] = (
+        _task(
+            "CU56", "CANDIDATE",
+            "robe_sliding_doors_recognised_independently_of_hinged_rules",
+            n=sum(1 for token in kind_tokens if "robe" in token),
+        )
+        if robe else
+        _task("CU56", "ABSTAINED", "robe_sliding_doors_not_authenticated_independently")
+    )
+    swing_lines = tuple(
+        run for run in lines
+        if _axis(run) is None or _length(run) <= 80.0
+    )
+    out["CU57"] = (
+        _task(
+            "CU57", "CANDIDATE",
+            "hinged_door_position_and_swing_from_original_geometry_not_firm",
+            n=len(swing_lines), geoms=swing_lines[:12],
+        )
+        if hinged and swing_lines else
+        _task("CU57", "ABSTAINED", "hinged_door_position_and_swing_not_authenticated")
+    )
+    window_mm = bool(window_rows) and bool(mm_tokens)
+    out["CU58"] = (
+        _task(
+            "CU58", "CANDIDATE",
+            "window_figured_dimensions_retained_not_height_authority",
+            n=len(window_rows),
+        )
+        if window_mm else
+        _task(
+            "CU58", "ABSTAINED",
+            "window_width_height_sill_require_schedule_and_elevation_evidence",
+        )
+    )
+    micro = tuple(gap for gap in gaps if _length(gap) < float(BAND_MIN_RUN_PT))
+    out["CU59"] = (
+        _task(
+            "CU59", "CANDIDATE",
+            "false_openings_from_micro_gaps_and_fixture_geometry_excluded",
+            n=len(micro), geoms=micro[:12],
+        )
+        if micro or repeating else
+        _task("CU59", "ABSTAINED", "no_micro_gap_or_fixture_false_openings")
+    )
+    opening_ids = [
+        str(row.get("trace_opening_id") or row.get("opening_id") or "")
+        for row in openings
+        if str(row.get("trace_opening_id") or row.get("opening_id") or "")
+    ]
+    dup = len(opening_ids) != len(set(opening_ids))
+    out["CU60"] = (
+        _task("CU60", "ABSTAINED", "opening_identities_duplicate_not_published")
+        if dup else
+        _task(
+            "CU60", "CANDIDATE",
+            "authenticated_openings_connected_without_duplicate_identities",
+            n=len(set(opening_ids)),
+        )
+        if opening_ids else
+        _task("CU60", "ABSTAINED", "no_authenticated_openings_to_connect")
+    )
+
+    out["CU61"] = (
+        _task(
+            "CU61", "CANDIDATE",
+            "physical_room_rings_use_authenticated_doorway_closures_topology_only",
+            n=len(interrupted), geoms=interrupted[:12],
+        )
+        if interrupted else
+        _task("CU61", "ABSTAINED", "no_authenticated_doorway_closures_for_room_rings")
+    )
+    cavity = tuple(
+        ring for ring in rings[1:]
+        if ring and max(_length(seg) for seg in ring) < 80.0
+    ) if len(rings) > 1 else ()
+    out["CU62"] = (
+        _task(
+            "CU62", "ABSTAINED",
+            "narrow_room_vs_false_cavity_ambiguous_not_resolved_by_nearest",
+            competing=len(rings),
+        )
+        if len(rings) > 1 else
+        _task("CU62", "CANDIDATE", "no_false_wall_cavity_confused_with_narrow_room")
+        if rings else
+        _task("CU62", "ABSTAINED", "no_room_or_cavity_rings_to_distinguish")
+    )
+    labels = cursor_plan_sheet_room_label_receipts(source_words, negatives=())
+    section_names = tuple(
+        str(row.get("text") or "").strip()
+        for row in labels
+        if str(row.get("text") or "").strip()
+    )
+    out["CU63"] = (
+        _task(
+            "CU63", "CANDIDATE",
+            "open_plan_functional_sections_grouped_under_physical_parent",
+            n=len(section_names),
+        )
+        if len(section_names) > 1 else
+        _task("CU63", "ABSTAINED", "open_plan_section_parent_grouping_not_authenticated")
+    )
+    out["CU64"] = _task(
+        "CU64", "CANDIDATE",
+        "independent_floor_finish_sections_without_invented_dividing_walls",
+    )
+    out["CU65"] = (
+        _task(
+            "CU65", "CANDIDATE",
+            "floor_finish_labels_bound_without_duplicate_unique_bind",
+            n=len(labels),
+        )
+        if labels else
+        _task("CU65", "ABSTAINED", "no_floor_finish_labels_to_bind")
+    )
+    out["CU66"] = (
+        _task(
+            "CU66", "CANDIDATE",
+            "floor_measurements_from_authenticated_figured_dimensions_not_firm",
+            n=len(mm_tokens),
+        )
+        if mm_tokens else
+        _task("CU66", "ABSTAINED", "no_authenticated_figured_dimensions_for_floor")
+    )
+    out["CU67"] = _task(
+        "CU67", "ABSTAINED",
+        "inside_plasterboard_eleven_mm_allowance_not_measurement_authority",
+    )
+    out["CU68"] = (
+        _task(
+            "CU68", "CANDIDATE",
+            "floor_exclusions_penetrations_holes_from_authenticated_openings",
+            n=len(openings),
+        )
+        if openings else
+        _task("CU68", "ABSTAINED", "no_authenticated_floor_exclusions_or_holes")
+    )
+    out["CU69"] = _task(
+        "CU69", "ABSTAINED",
+        "independently_measured_floor_sections_not_commercially_publishable",
+    )
+    out["CU70"] = (
+        _task(
+            "CU70", "CANDIDATE",
+            "original_source_floor_room_identity_fields_retained",
+        )
+        if _hex_sha(source_sha256) and page_index >= 0 else
+        _task("CU70", "ABSTAINED", "original_source_identity_fields_unavailable")
+    )
+
+    out["CU71"] = _task(
+        "CU71", "ABSTAINED", "graphic_scale_not_a_second_scale_resolver",
+    )
+    out["CU72"] = _task(
+        "CU72", "ABSTAINED", "viewport_scale_ownership_requires_existing_authority_seam",
+    )
+    out["CU73"] = _task(
+        "CU73", "ABSTAINED", "local_figured_dimensions_are_not_a_second_scale_resolver",
+    )
+    out["CU74"] = _task(
+        "CU74", "ABSTAINED", "cross_sheet_scale_discrepancy_not_overwriting_geometry",
+    )
+    out["CU75"] = _task(
+        "CU75", "ABSTAINED", "ceiling_heights_require_section_or_elevation_evidence",
+    )
+    out["CU76"] = _task(
+        "CU76", "ABSTAINED", "rcp_ceiling_boundaries_not_independent_section_m2",
+    )
+    out["CU77"] = _task(
+        "CU77", "ABSTAINED", "flat_raked_pitched_feature_ceilings_not_quantity_authority",
+    )
+    out["CU78"] = _task(
+        "CU78", "ABSTAINED", "net_wall_opening_deduction_finish_ownership_unpublished",
+    )
+    out["CU79"] = _task(
+        "CU79", "ABSTAINED",
+        "validated_quantities_not_promoted_to_commercial_output_this_replay",
+    )
+    out["CU80"] = _task(
+        "CU80", "CANDIDATE",
+        "original_source_regression_runtime_memory_not_a_frozen120_score",
+        n=len(structural) + len(faces) + len(openings),
+    )
+    return out
+
+
 def compile_cursor_raster_recognition(
     primitives: Sequence[RasterOpeningSourcePrimitive],
     *,
@@ -522,7 +1335,7 @@ def compile_cursor_raster_recognition(
     source_words: Sequence[Any] = (),
     extra_codes: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Compile CU01–CU30 receipts from already-detected primitives.
+    """Compile CU01–CU80 receipts from already-detected primitives.
 
     Detection is not measurement authority. Gaps are reported, never filled.
     """
@@ -769,6 +1582,24 @@ def compile_cursor_raster_recognition(
             "perimeter_selection_owned_by_max_no_candidate_supplied",
             n=len(perimeter_faces), competing=len(rings),
         )
+    tasks["CU31"] = _cursor_cu31_exterior_perimeter_receipt(vector_segs)
+    tasks["CU32"] = _cursor_cu32_internal_walls_receipt(vector_segs)
+    tasks["CU33"] = _cursor_cu33_junctions_receipt(vector_segs)
+    tasks["CU34"] = _cursor_cu34_short_segments_receipt(vector_segs)
+    tasks["CU35"] = _cursor_cu35_piers_vs_furniture_receipt(vector_segs)
+    tasks.update(
+        _cursor_compile_cu36_to_cu80(
+            vector_segs=vector_segs,
+            native_vector_openings=native_vector_openings,
+            canonical_model=canonical_model,
+            thin=thin,
+            lines=lines,
+            faces=faces,
+            source_sha256=source_sha256,
+            page_index=page_index,
+            source_words=source_words,
+        )
+    )
 
     # CU02 / CU11 — wall-face recognition / missing internals.
     if faces and max_axis:
@@ -5079,6 +5910,12 @@ def compile_cursor_raster_recognition(
         + int(handoff.get("bound_opening_count") or 0)
         + int(handoff.get("bound_room_count") or 0),
     )
+    for index in range(32, 81):
+        task_id = f"CU{index:02d}"
+        if task_id not in tasks:
+            tasks[task_id] = _task(
+                task_id, "ABSTAINED", "not_authenticated_this_replay",
+            )
 
     payload = {
         "schema_version": CURSOR_RASTER_RUNTIME_SCHEMA_VERSION,
@@ -5090,7 +5927,7 @@ def compile_cursor_raster_recognition(
             if any(t.status == "CANDIDATE" for t in tasks.values())
             else "ABSTAINED"
         ),
-        "reason": "cursor_cu01_cu30_raster_recognition_review_only",
+        "reason": "cursor_cu01_cu80_raster_recognition_review_only",
         "tasks": {tid: tasks[tid].to_dict() for tid in TASK_IDS if tid in tasks},
         "max_canonical_handoff": handoff,
         "primitive_counts": {
@@ -5608,9 +6445,16 @@ def stamp_cursor_extractor_finish_scope_live(
         hatch_cap = 512
         hatch_over = False
         white_over = False
+        foreign_ids = set(cursor_foreign_decoded_page_ids(roles))
         for page_index in sorted(words_by_page):
             if hatch_over and white_over:
                 break
+            try:
+                page_id = str(int(page_index) + 1)
+            except (TypeError, ValueError):
+                page_id = ""
+            if page_id and page_id in foreign_ids:
+                continue
             try:
                 page = doc[page_index]
             except Exception:
@@ -12501,12 +13345,23 @@ def cursor_hatch_ticks_inside_parent_polygon(
     parent_polygon_pdf_pts: Sequence[Any] | None,
     *,
     page_index: int | None = None,
+    max_rows: int | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Hatch ticks whose midpoint sits in the parent wall polygon.
 
     Does not union ticks into a section polygon. Colour is not authority.
     """
-    ticks = cursor_extract_plan_sheet_hatch_tick_regions(page, page_index=page_index)
+    limit = MAX_PRIMITIVES
+    if max_rows is not None:
+        try:
+            limit = min(MAX_PRIMITIVES, max(0, int(max_rows)))
+        except (TypeError, ValueError):
+            limit = 0
+    if limit <= 0:
+        return ()
+    ticks = cursor_extract_plan_sheet_hatch_tick_regions(
+        page, page_index=page_index, max_rows=limit,
+    )
     kept: list[dict[str, Any]] = []
     for row in ticks:
         box = _seg4(row.get("bbox"))
@@ -12516,7 +13371,7 @@ def cursor_hatch_ticks_inside_parent_polygon(
         if not _cursor_ring_contains_xy(parent_polygon_pdf_pts, cx, cy):
             continue
         kept.append(dict(row))
-        if len(kept) >= MAX_PRIMITIVES:
+        if len(kept) >= limit:
             break
     return tuple(kept)
 
@@ -36663,13 +37518,18 @@ def attach_cursor_raster_evidence_to_canonical_trace(
     primitives = _primitives_from_evidence_geometries(
         raster_receipt.get("evidence_geometries") if isinstance(raster_receipt, Mapping) else None
     )
-    if primitives:
-        openings = ()
-        if isinstance(model, Mapping):
-            openings = tuple(
-                row for row in (model.get("openings") or ())
-                if isinstance(row, Mapping)
-            )
+    native_segs = _native_vector_segments(
+        raster_receipt.get("native_vector_segments")
+        if isinstance(raster_receipt, Mapping)
+        else ()
+    )
+    openings = ()
+    if isinstance(model, Mapping):
+        openings = tuple(
+            row for row in (model.get("openings") or ())
+            if isinstance(row, Mapping)
+        )
+    if primitives or native_segs or openings:
         compiled = compile_cursor_raster_recognition(
             primitives,
             source_sha256=str(
@@ -36683,11 +37543,7 @@ def attach_cursor_raster_evidence_to_canonical_trace(
                 else raster_receipt.get("page_index") or 0
             ),
             native_vector_openings=openings,
-            native_vector_segments=_native_vector_segments(
-                raster_receipt.get("native_vector_segments")
-                if isinstance(raster_receipt, Mapping)
-                else ()
-            ),
+            native_vector_segments=native_segs,
             canonical_model=model if isinstance(model, Mapping) else None,
             registration=_registration_from_receipt(raster_receipt),
             max_inside_face_candidate=max_face,

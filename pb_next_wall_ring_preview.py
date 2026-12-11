@@ -2993,6 +2993,11 @@ def _form_layered_rooms(
             for s in strips if part.buffer(NOISE_PT * 2).intersects(s.polygon)
             for index in s.native_path_indices()
         }))
+        if not bounding_closures and not part.interiors:
+            owned_strips = tuple(s for s in strips if set(wall_paths).intersection(s.native_path_indices())
+                                 and s.polygon.distance(part.boundary) <= NOISE_PT * 2)
+            if _opposing_face_wall_pocket(part, owned_strips):
+                reasons.append("preview_opposing_face_wall_pocket_unresolved")
         status = EvidenceResolutionStatus.ABSTAINED if reasons else EvidenceResolutionStatus.CANDIDATE
         if not reasons:
             reasons.append(REASON_RING_CLOSED)
@@ -3022,6 +3027,53 @@ def _form_layered_rooms(
         non_strip_wall_fill_count=pieces.unsupported, unplaced_swing_count=pieces.unplaced_swings,
         ambiguous_swing_count=pieces.ambiguous_swings, sliver_region_count=sliver_count,
     ), unchanged
+
+
+def _opposing_face_wall_pocket(polygon, strips):
+    """Recognize a long wall cavity only between continuous opposing native strips.
+
+    This is preview topology filtering, not a physical thickness measurement.
+    Require both sides to cover the full long extent and use the existing
+    dark-wall thickness envelope. A short or unsupported narrow room survives.
+    """
+    x0, y0, x1, y1 = polygon.bounds
+    dx, dy = x1 - x0, y1 - y0
+    horizontal = dx > dy
+    width, length = (dy, dx) if horizontal else (dx, dy)
+    if not (_DARK_FILL_THICK_MIN <= width <= _DARK_FILL_THICK_MAX):
+        return False
+    if length < 8 * width:
+        return False
+    # A nonrectangular room with a substantial wider portion is not a pocket.
+    if polygon.area < 0.98 * dx * dy:
+        return False
+    lo, hi = (x0, x1) if horizontal else (y0, y1)
+    lower, upper = (y0, y1) if horizontal else (x0, x1)
+    faces = ([], [])
+    for strip in strips:
+        if horizontal and not strip.horizontal:
+            continue
+        if not horizontal and not strip.vertical:
+            continue
+        b0, b1 = strip.band()
+        a0, a1 = strip.span()
+        if a1 <= lo or a0 >= hi:
+            continue
+        # Facing edges, not centre lines or individual stroke thickness.
+        if abs(b1 - lower) <= NOISE_PT * 2 and b0 < lower:
+            faces[0].append((max(lo, a0), min(hi, a1)))
+        if abs(b0 - upper) <= NOISE_PT * 2 and b1 > upper:
+            faces[1].append((max(lo, a0), min(hi, a1)))
+
+    def covers(intervals):
+        end = lo
+        for start, stop in sorted(intervals):
+            if start > end + NOISE_PT * 2:
+                return False
+            end = max(end, stop)
+        return end >= hi - NOISE_PT * 2
+
+    return all(covers(intervals) for intervals in faces)
 
 
 def _rooms_from_passes(

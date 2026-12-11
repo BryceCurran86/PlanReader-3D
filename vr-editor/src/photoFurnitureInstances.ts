@@ -28,7 +28,8 @@ export function createPhotoFurnitureInstances(scene:THREE.Scene){
    root.traverse(o=>{
     if(!(o instanceof THREE.Mesh)||!o.userData.sharedFurnitureAsset||!visible(o)||Array.isArray(o.material)||!(o.material instanceof THREE.MeshStandardMaterial)||!o.material.visible||o.material.transparent||o.material.opacity!==1||o.geometry.morphAttributes.position?.length||o instanceof THREE.SkinnedMesh) return;
     const geometry=low.get(o)?furnitureLOD(o.geometry)?.geometry??o.geometry:o.geometry;
-    const key=[geometry.uuid,o.material.uuid,o.castShadow,o.receiveShadow,o.layers.mask,o.renderOrder].join("|"),a=buckets.get(key)??[];a.push(o);buckets.set(key,a);
+    const pos=o.getWorldPosition(new THREE.Vector3());
+    const key=[geometry.uuid,o.material.uuid,o.castShadow,o.receiveShadow,o.layers.mask,o.renderOrder,Math.floor(pos.x/8),Math.floor(pos.y/4),Math.floor(pos.z/8)].join("|"),a=buckets.get(key)??[];a.push(o);buckets.set(key,a);
    });
   }
   const inverse=new THREE.Matrix4().copy(scene.matrixWorld).invert(),matrix=new THREE.Matrix4();

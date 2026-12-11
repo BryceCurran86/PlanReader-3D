@@ -514,6 +514,311 @@ def test_vector_openings_preserved_over_raster_and_competing_perimeters_abstain(
     assert receipt["tasks"]["CU08"]["commercial_publishable"] is False
 
 
+def test_cu31_authenticates_entire_exterior_perimeter_from_original_structural_geometry():
+    outer = (
+        (10.0, 10.0, 110.0, 10.0),
+        (110.0, 10.0, 110.0, 110.0),
+        (10.0, 110.0, 110.0, 110.0),
+        (10.0, 10.0, 10.0, 110.0),
+    )
+    receipt = compile_cursor_raster_recognition(
+        (),
+        source_sha256="e" * 64,
+        page_index=0,
+        native_vector_segments=outer,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="e" * 64,
+        ),
+    )
+    cu31 = receipt["tasks"]["CU31"]
+    assert cu31["status"] == "CANDIDATE"
+    assert cu31["reason"] == (
+        "original_structural_exterior_perimeter_authenticated_not_firm"
+    )
+    assert cu31["invented_geometry"] is False
+    assert cu31["measurement_authorized"] is False
+    assert cu31["commercial_publishable"] is False
+    assert receipt["tasks"]["CU32"]["status"] == "ABSTAINED"
+    assert receipt["tasks"]["CU80"]["measurement_authorized"] is False
+    assert receipt["tasks"]["CU80"]["commercial_publishable"] is False
+    assert set(TASK_IDS) >= set(receipt["tasks"])
+    assert all(tid in receipt["tasks"] for tid in TASK_IDS if int(tid[2:]) >= 31)
+    consume_params = inspect.signature(
+        cursor_open_plan_section_consume_from_claim
+    ).parameters
+    assert tuple(consume_params) == (
+        "claim",
+        "canonical_floor_id",
+        "proposed_room_label",
+        "corroborated_figured_area_m2",
+    )
+
+    missing_side = compile_cursor_raster_recognition(
+        (),
+        source_sha256="e" * 64,
+        page_index=0,
+        native_vector_segments=outer[:3],
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="e" * 64,
+        ),
+    )
+    assert missing_side["tasks"]["CU31"]["status"] == "ABSTAINED"
+    assert missing_side["tasks"]["CU31"]["measurement_authorized"] is False
+
+    gapped = compile_cursor_raster_recognition(
+        (),
+        source_sha256="e" * 64,
+        page_index=0,
+        native_vector_segments=(
+            (10.0, 10.0, 90.0, 10.0),
+            (110.0, 30.0, 110.0, 110.0),
+            (10.0, 110.0, 110.0, 110.0),
+            (10.0, 10.0, 10.0, 110.0),
+        ),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="e" * 64,
+        ),
+    )
+    assert gapped["tasks"]["CU31"]["status"] == "ABSTAINED"
+    assert "no_invented_closure" in gapped["tasks"]["CU31"]["reason"]
+
+    competing = compile_cursor_raster_recognition(
+        (),
+        source_sha256="e" * 64,
+        page_index=0,
+        native_vector_segments=outer + (
+            (40.0, 40.0, 80.0, 40.0),
+            (80.0, 40.0, 80.0, 80.0),
+            (40.0, 80.0, 80.0, 80.0),
+            (40.0, 40.0, 40.0, 80.0),
+        ),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="e" * 64,
+        ),
+    )
+    assert competing["tasks"]["CU31"]["status"] == "ABSTAINED"
+    assert competing["tasks"]["CU31"]["competing_candidate_count"] >= 2
+
+    raster_only = compile_cursor_raster_recognition(
+        _box_faces(),
+        source_sha256="e" * 64,
+        page_index=0,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="e" * 64,
+        ),
+    )
+    assert raster_only["tasks"]["CU31"]["status"] == "ABSTAINED"
+    assert raster_only["tasks"]["CU31"]["reason"] == (
+        "no_original_structural_geometry_for_entire_exterior_perimeter"
+    )
+
+
+def test_cu32_cu35_recover_internals_junctions_shorts_and_piers():
+    outer = (
+        (10.0, 10.0, 110.0, 10.0),
+        (110.0, 10.0, 110.0, 110.0),
+        (10.0, 110.0, 110.0, 110.0),
+        (10.0, 10.0, 10.0, 110.0),
+    )
+    closed = compile_cursor_raster_recognition(
+        (),
+        source_sha256="f" * 64,
+        page_index=0,
+        native_vector_segments=outer,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert closed["tasks"]["CU32"]["status"] == "ABSTAINED"
+    assert closed["tasks"]["CU33"]["status"] == "CANDIDATE"
+    assert closed["tasks"]["CU33"]["invented_geometry"] is False
+    assert closed["tasks"]["CU33"]["measurement_authorized"] is False
+
+    internals = compile_cursor_raster_recognition(
+        (),
+        source_sha256="f" * 64,
+        page_index=0,
+        native_vector_segments=outer + (
+            (40.0, 50.0, 80.0, 50.0),
+            (40.0, 58.0, 80.0, 58.0),
+        ),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert internals["tasks"]["CU32"]["status"] == "CANDIDATE"
+    assert internals["tasks"]["CU32"]["reason"] == (
+        "recovered_internal_walls_from_authenticated_faces"
+    )
+    assert internals["tasks"]["CU32"]["measurement_authorized"] is False
+    assert internals["tasks"]["CU32"]["commercial_publishable"] is False
+
+    unpaired = compile_cursor_raster_recognition(
+        (),
+        source_sha256="f" * 64,
+        page_index=0,
+        native_vector_segments=outer + ((40.0, 50.0, 80.0, 50.0),),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert unpaired["tasks"]["CU32"]["status"] == "ABSTAINED"
+    assert "not_invented" in unpaired["tasks"]["CU32"]["reason"]
+
+    stub = compile_cursor_raster_recognition(
+        (),
+        source_sha256="f" * 64,
+        page_index=0,
+        native_vector_segments=outer + ((50.0, 10.0, 50.0, 22.0),),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert stub["tasks"]["CU34"]["status"] == "CANDIDATE"
+    assert stub["tasks"]["CU34"]["invented_geometry"] is False
+    assert stub["tasks"]["CU35"]["status"] == "CANDIDATE"
+    assert stub["tasks"]["CU35"]["measurement_authorized"] is False
+
+    isolated_short = compile_cursor_raster_recognition(
+        (),
+        source_sha256="f" * 64,
+        page_index=0,
+        native_vector_segments=((20.0, 20.0, 40.0, 20.0),),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert isolated_short["tasks"]["CU34"]["status"] == "ABSTAINED"
+    assert isolated_short["tasks"]["CU35"]["status"] == "ABSTAINED"
+
+    pier_and_fixture = compile_cursor_raster_recognition(
+        (),
+        source_sha256="f" * 64,
+        page_index=0,
+        native_vector_segments=outer + (
+            (50.0, 10.0, 50.0, 22.0),
+            (60.0, 60.0, 72.0, 60.0),
+        ),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert pier_and_fixture["tasks"]["CU35"]["status"] == "CANDIDATE"
+    assert "furniture" in pier_and_fixture["tasks"]["CU35"]["reason"]
+    assert pier_and_fixture["tasks"]["CU35"]["commercial_publishable"] is False
+    assert pier_and_fixture["tasks"]["CU36"]["invented_geometry"] is False
+    assert pier_and_fixture["tasks"]["CU36"]["measurement_authorized"] is False
+    assert pier_and_fixture["tasks"]["CU39"]["status"] == "ABSTAINED"
+    assert pier_and_fixture["tasks"]["CU64"]["status"] == "CANDIDATE"
+    assert pier_and_fixture["tasks"]["CU67"]["status"] == "ABSTAINED"
+    assert pier_and_fixture["tasks"]["CU79"]["status"] == "ABSTAINED"
+    assert pier_and_fixture["tasks"]["CU79"]["commercial_publishable"] is False
+    diagonal = compile_cursor_raster_recognition(
+        (),
+        source_sha256="f" * 64,
+        page_index=0,
+        native_vector_segments=outer + ((20.0, 20.0, 90.0, 80.0),),
+        native_vector_openings=(
+            {"trace_opening_id": "d1", "kind": "window", "bounds_pdf_pts": (40.0, 8.0, 70.0, 12.0)},
+        ),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert diagonal["tasks"]["CU39"]["status"] == "CANDIDATE"
+    assert diagonal["tasks"]["CU39"]["measurement_authorized"] is False
+    assert diagonal["tasks"]["CU52"]["status"] == "CANDIDATE"
+    assert diagonal["tasks"]["CU60"]["status"] == "CANDIDATE"
+    consume_params = inspect.signature(
+        cursor_open_plan_section_consume_from_claim
+    ).parameters
+    assert tuple(consume_params) == (
+        "claim",
+        "canonical_floor_id",
+        "proposed_room_label",
+        "corroborated_figured_area_m2",
+    )
+
+
+def test_cu31_cu80_vector_only_stage_and_opening_kinds():
+    outer = (
+        (10.0, 10.0, 110.0, 10.0),
+        (110.0, 10.0, 110.0, 110.0),
+        (10.0, 110.0, 110.0, 110.0),
+        (10.0, 10.0, 10.0, 110.0),
+    )
+    stage = run_cursor_raster_recognition_stage(
+        png_bytes=None,
+        source_sha256="a" * 64,
+        page_index=0,
+        native_vector_segments=outer,
+        native_vector_openings=(
+            {"trace_opening_id": "h1", "kind": "hinged", "bounds_pdf_pts": (40.0, 8.0, 55.0, 12.0)},
+            {"trace_opening_id": "c1", "kind": "cavity slider", "bounds_pdf_pts": (70.0, 8.0, 90.0, 12.0)},
+            {"trace_opening_id": "r1", "kind": "robe slider", "bounds_pdf_pts": (20.0, 108.0, 40.0, 112.0)},
+            {"trace_opening_id": "w1", "kind": "window", "bounds_pdf_pts": (40.0, 108.0, 70.0, 112.0)},
+        ),
+        source_words=(
+            {"text": "2100", "bbox": (42.0, 100.0, 60.0, 108.0), "page_index": 0, "block_no": 1},
+        ),
+        max_raster_axis_segments=(),
+    )
+    assert stage["measurement_authorized"] is False
+    assert stage["commercial_publishable"] is False
+    assert stage["tasks"]["CU31"]["status"] == "CANDIDATE"
+    assert stage["tasks"]["CU55"]["status"] == "CANDIDATE"
+    assert stage["tasks"]["CU56"]["status"] == "CANDIDATE"
+    assert stage["tasks"]["CU58"]["status"] == "CANDIDATE"
+    assert stage["tasks"]["CU58"]["measurement_authorized"] is False
+    src = open("pb_planreader_pdf_extractor.py", encoding="utf-8").read()
+    assert "CU01–CU80" in src or "CU01-CU80" in src
+    assert "png_bytes=None" in src
+    assert "native_vector_openings=openings_by_page.get(plan_page, ())" in src
+
+
+def test_attach_recompiles_cu31_cu80_from_native_vectors_without_raster_primitives():
+    receipt = {
+        "source_sha256": "b" * 64,
+        "page_index": 0,
+        "evidence_geometries": [],
+        "native_vector_segments": [
+            [10.0, 10.0, 110.0, 10.0],
+            [110.0, 10.0, 110.0, 110.0],
+            [10.0, 110.0, 110.0, 110.0],
+            [10.0, 10.0, 10.0, 110.0],
+        ],
+        "tasks": {},
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+    model = {
+        "source_sha256": "b" * 64,
+        "page_index": 0,
+        "trace_model_id": "tm-vec",
+        "walls": [],
+        "openings": [
+            {"trace_opening_id": "h1", "kind": "hinged", "bounds_pdf_pts": (40.0, 8.0, 55.0, 12.0)},
+            {"trace_opening_id": "c1", "kind": "cavity_slider", "bounds_pdf_pts": (70.0, 8.0, 90.0, 12.0)},
+        ],
+        "rooms": [],
+    }
+    sidecar = attach_cursor_raster_evidence_to_canonical_trace(
+        type("T", (), {
+            "model": model,
+            "trace_model_id": "tm-vec",
+            "source_sha256": "b" * 64,
+            "page_index": 0,
+            "summary": {},
+        })(),
+        receipt,
+    )
+    assert sidecar["mutates_canonical_walls_openings_rooms"] is False
+    assert receipt["tasks"]["CU31"]["status"] == "CANDIDATE"
+    assert receipt["tasks"]["CU55"]["status"] == "CANDIDATE"
+    assert receipt["tasks"]["CU55"]["measurement_authorized"] is False
+    assert sidecar["handoff"].get("measurement_authorized") is not True
+
+
 def test_cu01_corroborates_max_inside_face_without_selecting():
     faces = _box_faces()
     receipt = compile_cursor_raster_recognition(
@@ -1735,6 +2040,63 @@ def test_unique_elevation_page_is_foreign_to_plan_finish_scope():
     assert cursor_foreign_decoded_page_ids((elevation, floor, finishes, tied)) == ("4",)
 
 
+def test_stamp_skips_hatch_white_drawing_scans_on_foreign_pages():
+    class _Page:
+        def __init__(self):
+            self.drawing_calls = 0
+
+        def get_text(self, kind="text"):
+            return ()
+
+        def get_drawings(self):
+            self.drawing_calls += 1
+            return ()
+
+    class _Doc:
+        def __init__(self, pages):
+            self._pages = pages
+            self.page_count = len(pages)
+
+        def __getitem__(self, index):
+            return self._pages[index]
+
+    elevation_page = _Page()
+    floor_page = _Page()
+    tied_page = _Page()
+    doc = _Doc((elevation_page, floor_page, tied_page))
+
+    class _Extractor:
+        cursor_raster_recognition_live = {"status": "abstained", "pages": []}
+
+    stamp_cursor_extractor_finish_scope_live(
+        _Extractor(),
+        doc,
+        {
+            0: cursor_page_role_receipt(
+                page_index=0, page_type="Elevation", confidence=80,
+            ),
+            1: cursor_page_role_receipt(
+                page_index=1, page_type="Floor Plan", confidence=80,
+            ),
+            2: cursor_page_role_receipt(
+                page_index=2, page_type="Other", confidence=0,
+            ),
+        },
+    )
+    assert elevation_page.drawing_calls == 0
+    assert floor_page.drawing_calls >= 1
+    assert tied_page.drawing_calls >= 1
+    consume_params = inspect.signature(
+        cursor_open_plan_section_consume_from_claim
+    ).parameters
+    assert tuple(consume_params) == (
+        "claim",
+        "canonical_floor_id",
+        "proposed_room_label",
+        "corroborated_figured_area_m2",
+    )
+
+
 def test_page_roles_from_native_words_use_existing_sheet_type_not_filename():
     roles = cursor_page_roles_from_native_words(
         {
@@ -2390,6 +2752,13 @@ def test_hatch_ticks_require_repeating_unfilled_rects_and_white_fills_are_not_ha
         page, parent, page_index=0,
     )
     assert len(inside_parent) == 4
+    capped_parent = cursor_hatch_ticks_inside_parent_polygon(
+        page, parent, page_index=0, max_rows=4,
+    )
+    assert 1 <= len(capped_parent) <= 4
+    assert cursor_hatch_ticks_inside_parent_polygon(
+        page, parent, page_index=0, max_rows=0,
+    ) == ()
     far = ((50.0, 50.0), (70.0, 50.0), (70.0, 70.0), (50.0, 70.0))
     assert cursor_hatch_ticks_inside_parent_polygon(page, far, page_index=0) == ()
     payload = doc.tobytes()

@@ -1,3 +1,5 @@
+import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
+import {fitArchitecturalShadow,equalRenderInputs} from "./architecturalRenderDetail";
 import {FLAG_KINDS,FLAG_REPAIRS,ISSUE_TYPES,ISSUE_LABELS,ISSUE_COLORS,ISSUE_REPAIR,validMarkShape,preferredMark,existingMark,removeFlag,type MarkShape,readReviewFlags,flagRadius,updateFlag,mergeFlags,syncReviewFlags,readRepairDiagnostics,acceptRepairDiagnostic,repairReplayStatus,readHistoricalFlags,type RepairDiagnostic,type IssueType,type FlagKind,type ReviewFlag,type FlagPoint} from "./reviewFlags";
 import {startArchitecturalCompression} from "./architecturalAssets.ts";
 import {createFinishedCorniceBatch} from "./finishedCorniceBatch";
@@ -627,13 +629,16 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let toolsOpen=false,wallProfilesOpen=false,dimensions=false,radial=false,layersOpen=false;
     let flagCategory=false,flagClassify=false,flagTargetKind:FlagKind|null=null,flagTargetId:string|null=null;
     let cabinetPage:import("./catalogueMenu").CabinetPage="home";
+    let workspace:import("./catalogueMenu").WorkspacePage="home";
+    let recentItems:string[]=[];
+    try{const stored=JSON.parse(localStorage.getItem("planreader-vr-recent-items-v1")??"[]");if(Array.isArray(stored))recentItems=stored.filter((v:unknown)=>typeof v==="string").slice(0,8);}catch{}
     let simpleHome=true,finishContext:FinishContext|null=null,finishGroup:CatalogueGroup|null=null,finishPage=0;
     const hoverDwell=new HoverToolDwell();let automaticContext=false,lastContextProbe=-Infinity,contextDragTarget:{kind:"wall"|"ceiling";id:string}|null=null;
     let lastMenuSignature="",lastMenuDraw=0,menuPose:"radial"|"panel"|null=null,lastMenuHover=-2;
     // Only a layout actually displayed can authorize a menu action.
     let displayedMenuLayout: ReturnType<typeof menuLayout> | null = null;
     let stickNeedsNeutral=false,menuFocus=-1,menuStickArmed=true,menuStickFocus=false;
-    const closeTools=()=>{flagCategory=false;flagClassify=false;flagTargetKind=null;flagTargetId=null;if(automaticContext)hoverDwell.dismiss(contextTargetKey(finishContext));automaticContext=false;toolsOpen=false;displayedMenuLayout=null;menuPose=null;stickNeedsNeutral=true;menuFocus=-1;menuStickArmed=false;menuStickFocus=false;radial=false;simpleHome=true;finishContext=null;finishGroup=null;finishPage=0;cabinetPage="home";layersOpen=false;wallProfilesOpen=false;helpOpen=false;budgetOpen=false;slabTools=false;fenceTools=false;stageMenuOpen=false;angleTools=false;openingTools=false;numberPad=null;deleteArmed=false;confirmStarterReset=false;itemBrowser=EMPTY_ITEM_BROWSER;buildOverlay.hideMenu();};
+    const closeTools=()=>{flagCategory=false;flagClassify=false;flagTargetKind=null;flagTargetId=null;if(automaticContext)hoverDwell.dismiss(contextTargetKey(finishContext));automaticContext=false;toolsOpen=false;displayedMenuLayout=null;menuPose=null;stickNeedsNeutral=true;menuFocus=-1;menuStickArmed=false;menuStickFocus=false;radial=false;simpleHome=true;workspace="home";finishContext=null;finishGroup=null;finishPage=0;cabinetPage="home";layersOpen=false;wallProfilesOpen=false;helpOpen=false;budgetOpen=false;slabTools=false;fenceTools=false;stageMenuOpen=false;angleTools=false;openingTools=false;numberPad=null;deleteArmed=false;confirmStarterReset=false;itemBrowser=EMPTY_ITEM_BROWSER;buildOverlay.hideMenu();};
     function openSelectedContext(context:FinishContext){
       // Overhead model manipulation never opens an unsolicited panel.
       if(topEditing())return;
@@ -648,7 +653,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       toolsOpen=!toolsOpen;
       if(toolsOpen){
         for(let i=0;i<xrPress.length;i++)if(xrPress[i]||xrGestures[i]||xrResize[i]){menuConsumed[i]=true;selectEnd(i);}
-        activeGrip=null;automaticContext=false;radial=false;simpleHome=true;finishContext=null;finishGroup=null;finishPage=0;cabinetPage="home";
+        activeGrip=null;automaticContext=false;radial=false;simpleHome=true;workspace="home";finishContext=null;finishGroup=null;finishPage=0;cabinetPage="home";
         const right=inputSources.findIndex(source=>source?.handedness==="right"&&source.targetRayMode==="tracked-pointer");
         if(!flagMode.current&&!floorPolygon&&contextual&&right>=0&&interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled){
           if(currentObject()?.kind==="slab"){slabTools=true;displayedMenuLayout=null;cachedMenu=null;menuPose=null;return;}
@@ -770,7 +775,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           flagRemoval:flagMode.current==="remove",flagDrawing:flagMode.current&&flagMode.current!=="existing"&&flagMode.current!=="remove"?{kind:flagMode.current,shape:markMode.current,count:markPoints.current.length,saved:batchCount.current,issueLabel:ISSUE_LABELS[issueType.current]}:undefined,flagCategory,flagClassify,flagTargetLabel:flagTargetKind??undefined,
           floorPolygon:floorPolygon?{count:floorPolygon.points.length,itemId:floorPolygon.itemId,materials:floorChoices}:undefined,
           canRestoreOriginalFixture:!!liveContext?.entry&&itemControls.current.canRestoreOriginal(liveContext.entry.id),
-          simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,finishGroup,finishPage,cabinetPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,selectedSlab:slabTools?visualSettings.current.independentSlabs.find(s=>objectSelection?.kind==="slab"&&objectSelection.slab.id===s.id):undefined,canAddSlab:!!buildLevel&&visualSettings.current.independentSlabs.length<100,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
+          workspace,recentItems,simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,finishGroup,finishPage,cabinetPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,selectedSlab:slabTools?visualSettings.current.independentSlabs.find(s=>objectSelection?.kind==="slab"&&objectSelection.slab.id===s.id):undefined,canAddSlab:!!buildLevel&&visualSettings.current.independentSlabs.length<100,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
           canResetStarter:starterReset.current.canResetStarter,confirmStarterReset,restoreStarterObjectId,
            selectedWall: selectedDraftWall(), selectedCeiling:selectedDraftCeiling(),gripMode,objectGripMode,objectGripModes:target?objectGripModes(target):undefined,objectTitle:target?target.kind.toUpperCase()+" WORKBENCH":undefined,selectedFeature:feature?{led:!!feature.led,finish:feature.finish}:undefined, rotationPivot, connectedRotation, angleTools, feedback:interaction.current.toolFeedback, gridM: snapGrid, axis: snapAxis,
           nudgeM: nudgeStep, pinned: panelPinned, help: helpOpen, deleteArmed,
@@ -788,6 +793,19 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     }
     function menuAction(choice: MenuAction) {
       reportTool("");
+      if(choice.area==="workspace"){
+        workspace=choice.page;simpleHome=choice.page!=="advanced";radial=false;compactMenu=false;
+        finishContext=null;finishGroup=null;itemBrowser=EMPTY_ITEM_BROWSER;
+        if(choice.page!=="advanced"){objectSelection=null;objectGripMode="all";updateDraftSelection(null);}
+        return;
+      }
+      if(choice.area==="workspace-recent"){
+        choice={area:"items",action:{kind:"choose",itemId:choice.itemId}};
+      }
+      if(choice.area==="items"&&choice.action.kind==="choose"){
+        const id=choice.action.itemId;recentItems=[id,...recentItems.filter(i=>i!==id)].slice(0,8);
+        try{localStorage.setItem("planreader-vr-recent-items-v1",JSON.stringify(recentItems));}catch{}
+      }
       if(choice.area==="floor-polygon"){
         if(choice.action==="start"){
           if(!build.current.buildLevel||!construction.current.shell||resize.current.projection||resize.current.enabled||!floorChoices.length){reportTool("Select a storey with a closed floor first.");return;}
@@ -1103,8 +1121,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(choice.action==="flag-remove"){closeTools();flagMode.current="remove";reportTool("Aim at an issue highlight and trigger to remove it. Left trigger to finish.");return;}
         if(choice.action==="flag-existing"){closeTools();flagMode.current="existing";reportTool("Aim at the circle of an existing flag and trigger.");return;}
         if(choice.action.startsWith("flag-")){const kind=choice.action.slice(5) as FlagKind;if(FLAG_KINDS.includes(kind)){flagTargetKind=kind;flagTargetId=null;flagCategory=false;flagClassify=true;cachedMenu=null;lastMenuLayoutTime=-Infinity;}return;}
-        if(choice.action==="more-tools"){radial=false;simpleHome=false;compactMenu=true;return;}
-        if(choice.action==="home"){simpleHome=true;radial=false;finishContext=null;finishGroup=null;objectSelection=null;objectGripMode="all";updateDraftSelection(null);return;}
+        if(choice.action==="more-tools"){workspace="advanced";radial=false;simpleHome=false;compactMenu=false;return;}
+        if(choice.action==="home"){workspace="home";simpleHome=true;radial=false;finishContext=null;finishGroup=null;objectSelection=null;objectGripMode="all";updateDraftSelection(null);return;}
         if(choice.action==="quality"){const modes:RenderQuality[]=["performance","balanced","high"];visualSettings.current.onQuality(modes[(modes.indexOf(visualSettings.current.quality)+1)%modes.length]);return;}
         if(choice.action==="environment"){visualSettings.current.onOutdoor(!visualSettings.current.outdoor);return;}
         if(choice.action==="layers"){layersOpen=!layersOpen;return;}
@@ -1201,7 +1219,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           buildOverlay.positionMenu(renderer.xr.getCamera(),panelPinned,true);
         if (choice.action === "help") { helpOpen = !helpOpen; numberPad=null; openingTools=false;
           selectedDraftId = null; deleteArmed=false; }
-        if (choice.action === "back") { updateDraftSelection(null); objectSelection=null; objectGripMode="all"; deleteArmed=false; openingTools=false; numberPad=null; angleTools=false;radial=false;simpleHome=true; }
+        if (choice.action === "back") { workspace="home";updateDraftSelection(null); objectSelection=null; objectGripMode="all"; deleteArmed=false; openingTools=false; numberPad=null; angleTools=false;radial=false;simpleHome=true; }
         reportTool(choice.action === "grid" ? "Draft grid: " + Math.round(snapGrid*1000) + " mm." :
           choice.action === "axis" ? "Wall alignment: " + snapAxis + "." : "");
       } else if (choice.area === "draft") {
@@ -1471,6 +1489,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let roomFinishInputs:readonly unknown[]=[];
     let roomContactLight:FloorLightmap|null=null;
     let roomDaylight:THREE.DataTexture|null=null;
+    let roomBakeKey:readonly unknown[]=[];
     let surfaceDaylightInputs:readonly unknown[]=[];let surfaceDaylightMood:LightingMood|null=null;
     let wallDaylight:THREE.DataTexture|null=null,ceilingDaylight:THREE.DataTexture|null=null;
     const litSurfaces=new Set<THREE.MeshStandardMaterial>();
@@ -1513,7 +1532,6 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const inputs=[state.ceilings,state.walls,state.floorFinishRegions,level,slabs,finishKey,currentShell];
       if(inputs.every((v,i)=>v===roomFinishInputs[i]))return;
       roomFinishInputs=inputs;
-      roomContactLight?.texture.dispose();roomContactLight=null;roomDaylight?.dispose();roomDaylight=null;
       for(const child of [...roomFinishLayer.children]){roomFinishLayer.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
       if(!level||level==="all"||!state.ceilings.some(c=>c.previewFloorFinish))return;
       // Explicit user finishes always win. Do not double-coat an edited room.
@@ -1524,11 +1542,16 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(top.length){
         const bounds={minX:Infinity,minZ:Infinity,maxX:-Infinity,maxZ:-Infinity};
         for(const v of top){bounds.minX=Math.min(bounds.minX,v[0]);bounds.maxX=Math.max(bounds.maxX,v[0]);bounds.minZ=Math.min(bounds.minZ,v[2]);bounds.maxZ=Math.max(bounds.maxZ,v[2]);}
-        roomContactLight=bakeFloorContactLight(state.walls,sceneScope,level,bounds);
-        if(roomContactLight)roomDaylight=bakeFloorDaylight(state.walls,sceneScope,level,bounds);
-      }
+        const bakeKey=[state.walls,sceneScope,level,bounds.minX,bounds.minZ,bounds.maxX,bounds.maxZ];
+        if(!equalRenderInputs(bakeKey,roomBakeKey)){
+          roomContactLight?.texture.dispose();roomDaylight?.dispose();
+          roomContactLight=bakeFloorContactLight(state.walls,sceneScope,level,bounds);
+          roomDaylight=roomContactLight?bakeFloorDaylight(state.walls,sceneScope,level,bounds):null;
+          roomBakeKey=bakeKey;
+        }
+      }else{roomContactLight?.texture.dispose();roomDaylight?.dispose();roomContactLight=null;roomDaylight=null;roomBakeKey=[];}
       const layer=renderSourceRoomFinishes(sourceRoomFinishBatches(state.ceilings,top,level,sceneScope,excluded,state.walls),details,roomContactLight);
-      if(roomDaylight)for(const mesh of layer.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial){mesh.material.lightMap=roomDaylight;mesh.material.lightMapIntensity=0.8;}
+      if(roomDaylight)for(const mesh of layer.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial){mesh.material.lightMap=roomDaylight;mesh.material.lightMapIntensity=visualSettings.current.mood==="daylight"?.8:visualSettings.current.mood==="dusk"?.16:0;}
       renderer.domElement.dataset.bakedDaylight=roomDaylight?"ready":"none";
       renderer.domElement.dataset.floorContactLight=roomContactLight?"baked":"none";
       renderer.domElement.dataset.draftWalls=String(state.walls.length);
@@ -1879,16 +1902,19 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     function drawMark(mark:MarkShape,color:number,id?:string,preview=false){
       const points=mark.points.map(p=>new THREE.Vector3(...p));
       if(mark.reference==="storey-plan")points.forEach(p=>p.y+=.055);
-      const mat=()=>new THREE.MeshBasicMaterial({color,transparent:true,opacity:.82,depthTest:false,depthWrite:false});
-      const add=(o:THREE.Object3D)=>{o.renderOrder=999;o.userData.flagId=id;issueLayer.add(o);};
-      const segment=(a:THREE.Vector3,b:THREE.Vector3)=>{const d=b.clone().sub(a);if(d.length()<.001)return;const m=new THREE.Mesh(new THREE.CylinderGeometry(.025,.025,d.length(),6),mat());m.position.copy(a).lerp(b,.5);m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize());add(m);};
+      const add=(o:THREE.Object3D)=>{o.renderOrder=999;o.userData.flagId=id;o.updateMatrix();o.matrixAutoUpdate=false;issueLayer.add(o);};
+      const parts:THREE.BufferGeometry[]=[];
+      const segment=(a:THREE.Vector3,b:THREE.Vector3)=>{const d=b.clone().sub(a);if(d.length()<.001)return;
+        const g=new THREE.CylinderGeometry(.025,.025,d.length(),6);
+        g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize()));g.translate(...a.clone().lerp(b,.5).toArray());parts.push(g);};
+      const flush=()=>{if(!parts.length)return;const g=mergeGeometries(parts,false);parts.forEach(g=>g.dispose());if(g)add(new THREE.Mesh(g,new THREE.MeshBasicMaterial({color,transparent:true,opacity:.82,depthTest:false,depthWrite:false})));};
       if(mark.kind==="object-box"&&points.length===2){
         const [a,b]=points,box=new THREE.Box3(a,b),size=box.getSize(new THREE.Vector3()).addScalar(.06),centre=box.getCenter(new THREE.Vector3());
         const corners=Array.from({length:8},(_,i)=>new THREE.Vector3(i&1?b.x+.03:a.x-.03,i&2?b.y+.03:a.y-.03,i&4?b.z+.03:a.z-.03));
         for(let i=0;i<8;i++)for(const bit of [1,2,4])if(!(i&bit))segment(corners[i],corners[i|bit]);
-        const fill=new THREE.Mesh(new THREE.BoxGeometry(size.x,size.y,size.z),new THREE.MeshBasicMaterial({color,transparent:true,opacity:.12,depthTest:false,depthWrite:false}));fill.position.copy(centre);add(fill);return;
+        const fill=new THREE.Mesh(new THREE.BoxGeometry(size.x,size.y,size.z),new THREE.MeshBasicMaterial({color,transparent:true,opacity:.12,depthTest:false,depthWrite:false}));fill.position.copy(centre);add(fill);flush();return;
       }
-      for(const p of points){const m=new THREE.Mesh(new THREE.SphereGeometry(.065,8,6),mat());m.position.copy(p);add(m);}
+      for(const p of points)parts.push(new THREE.SphereGeometry(.065,8,6).translate(...p.toArray()));
       for(let i=1;i<points.length;i++)segment(points[i-1],points[i]);
       if(mark.kind==="plan-area"&&points.length>=3&&!preview){
         segment(points[points.length-1],points[0]);
@@ -1897,6 +1923,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         add(new THREE.Mesh(geom,new THREE.MeshBasicMaterial({color,transparent:true,opacity:.28,side:THREE.DoubleSide,depthTest:false,depthWrite:false})));
       }
       if(mark.kind==="plan-point"&&points.length){const p=points[0];segment(p,p.clone().add(new THREE.Vector3(0,.5,0)));}
+      flush();
     }
     function cancelMark(){flagMode.current=null;markPoints.current=[];markLevel.current=null;setMarkCount(0);batchCount.current=0;setBatchSaved(0);flagRevision.current++;setFlagHint("Marking stopped. Saved issues retained.");}
     function endBatch(){const count=batchCount.current;cancelMark();const msg=count+" issues marked. Saved issues retained.";setFlagHint(msg);reportTool(msg);}
@@ -2595,7 +2622,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       buildOverlay.hideMenu();
       if(automaticContext&&choice.area!=="context-edit"&&!(choice.area==="finish"&&choice.action==="close"))automaticContext=false;
       menuAction(choice);
-      if(choice.area==="build"||choice.area==="done"||choice.area==="footprint"||(choice.area==="items"&&choice.action.kind==="choose")||(choice.area==="draft"&&(choice.action==="move"||choice.action==="stretch"))||(choice.area==="opening"&&choice.action==="drag"))closeTools();
+      if(choice.area==="workspace-recent"||choice.area==="build"||choice.area==="done"||choice.area==="footprint"||(choice.area==="items"&&choice.action.kind==="choose")||(choice.area==="draft"&&(choice.action==="move"||choice.action==="stretch"))||(choice.area==="opening"&&choice.action==="drag"))closeTools();
     }
     function activateDisplayedMenu(current: ReturnType<typeof menuLayout>) {
       const shown=displayedMenuLayout;
@@ -3123,6 +3150,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const lightEye=new THREE.Vector3();
     let lastQuality: RenderQuality | null = null;
     let shadowKey:readonly unknown[]=[];let lastShadowRefresh=-Infinity;
+    let fittedShadowKey:readonly unknown[]=[];
     let shadowHouseBounds:{minX:number;maxX:number;minZ:number;maxZ:number}|null=null;
     let materialBudgetKey:readonly unknown[]=[];
     let lastPresenting=false;
@@ -3346,7 +3374,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         // Cache the menu model and avoid large canvas uploads on every XR frame.
         if(toolsOpen&&finishContext&&finishContext.entry&&!refreshFinishContext(finishContext,itemControls.current.items)){closeTools();reportTool("Selected fitting is no longer available. Aim at a current object.");}
         if(toolsOpen){
-          const inputs=[buildState,buildLevel,itemControls.current.items,itemControls.current.active,itemControls.current.canUndo,itemControls.current.turn,construction.current.shellSettings,currentStage,construction.current.layers,interaction.current.toolFeedback,prompt,finishContext,finishGroup,finishPage,cabinetPage,itemBrowser,selectedDraftId,stageMenuOpen,numberPad,budgetOpen,budgetPage,liveBudget.current.summary,visualSettings.current.quality,visualSettings.current.outdoor,
+          const inputs=[workspace,recentItems,buildState,buildLevel,itemControls.current.items,itemControls.current.active,itemControls.current.canUndo,itemControls.current.turn,construction.current.shellSettings,currentStage,construction.current.layers,interaction.current.toolFeedback,prompt,finishContext,finishGroup,finishPage,cabinetPage,itemBrowser,selectedDraftId,stageMenuOpen,numberPad,budgetOpen,budgetPage,liveBudget.current.summary,visualSettings.current.quality,visualSettings.current.outdoor,
             interaction.current.mode,interaction.current.canUndo,interaction.current.canRedo,
             visualSettings.current.independentSlabs,construction.current.slabMm,gestures.current.settings,
             starterReset.current.canResetStarter,confirmStarterReset,visualSettings.current.fence,visualSettings.current.mood,visualSettings.current.previewLights,teleportSettings.current.teleportMode,resize.current.enabled,resize.current.projection];
@@ -3376,6 +3404,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           else if(menuStickArmed&&Math.hypot(...stick)>.6){menuFocus=adjacentMenuButton(displayedMenuLayout,menuFocus,stick[0],stick[1]);menuStickFocus=true;menuStickArmed=false;}
         }
         const hover=toolsOpen&&active>=0&&displayedMenuLayout?menuTarget(displayedMenuLayout):null;
+        if(displayedMenuLayout&&!displayedMenuLayout.radial&&(hover?.index??-1)!==lastMenuHover){
+          buildOverlay.drawMenu(displayedMenuLayout,hover?.index??-1);
+          lastMenuHover=hover?.index??-1;
+        }
         const hostTool=buildState.tool==="door"||buildState.tool==="window"||buildState.tool==="frame"||buildState.tool==="move"||buildState.tool==="stretch"||buildState.tool==="opening-move";
         const canLock=active>=0&&!hover&&(!buildState.tool||hostTool)&&!item&&!toolsOpen&&!resize.current.enabled&&!teleportSettings.current.teleportMode;
         const {magnetic,magnetDistance}=gestures.current.settings;
@@ -3527,7 +3559,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       // Show the packaged photographic environment only in outdoor daylight presentation; plan views remain neutral.
       if(activeQuality!=="performance"&&activeMood==="daylight"&&buildState.walls.length)ensureArchitecturalHDR();
       const photographicSky=outdoor&&activeMood==="daylight"&&activeQuality!=="performance"&&outdoorHdr!==null;
-      environment.update(outdoor,activeMood==="night",lightEye.x,lightEye.z,photographicSky,gardenBounds,activeQuality!=="performance");
+      environment.update(outdoor,activeMood==="night",lightEye.x,lightEye.z,photographicSky,gardenBounds,activeQuality!=="performance",VISUAL_PRESETS[activeMood].sunPosition);
       const budget=realismBudget(activeQuality,renderer.xr.isPresenting);
       const daylightActive=budget.detail&&!topEditing()&&!appliedProjection&&currentStage==="finished"&&layerVisible(construction.current.layers,"openings",true);
       const daylightKey=[buildState.walls,buildLevel,activeMood,activeQuality,daylightActive];
@@ -3575,6 +3607,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }
         for(const mesh of shellGroup.children)if(mesh instanceof THREE.Mesh&&mesh.userData.surfaceKind==="ceiling"&&mesh.material instanceof THREE.MeshStandardMaterial&&mesh.material.userData.whiteCeilingPaint)updateCeilingPaintLight(mesh.material,activeMood,false);
         for(const group of wallAdditionLayer.children)for(const child of group.children)if(child instanceof THREE.Mesh&&child.userData.nominalCornice&&child.material instanceof THREE.MeshStandardMaterial)updateCeilingPaintLight(child.material,activeMood,false);
+        roomFinishLayer.traverse(o=>{if(o instanceof THREE.Mesh&&o.material instanceof THREE.MeshStandardMaterial&&o.material.lightMap===roomDaylight&&roomDaylight)o.material.lightMapIntensity=activeMood==="daylight"?.8:activeMood==="dusk"?.16:0;});
         lastMood = activeMood;
       }
       if (lastDetail !== activeDetail) {
@@ -3608,6 +3641,28 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }
         lastQuality = activeQuality;
         lastPresenting=renderer.xr.isPresenting;
+      }
+      const fitKey=[gardenBounds,currentShell,buildState.walls,buildState.ceilings,itemControls.current.items,activeMood,activeQuality,presenting,outdoor,appliedProjection,currentStage,construction.current.layers,interaction.current.visibleIds,visualSettings.current.independentSlabs,useShadows];
+      if(!useShadows)fittedShadowKey=[];
+      if(useShadows&&!equalRenderInputs(fitKey,fittedShadowKey)){
+        fittedShadowKey=fitKey;
+        const fitEligible=currentShell&&gardenBounds&&!appliedProjection;
+        if(fitEligible&&gardenBounds){
+          const b=new THREE.Box3(new THREE.Vector3(gardenBounds.minX,-.2,gardenBounds.minZ),new THREE.Vector3(gardenBounds.maxX,0,gardenBounds.maxZ));
+          // Include actual visible structural and furniture shadow casters.
+          // The large background/ground and review-only guides are not casters.
+          scene.traverseVisible(o=>{if(o instanceof THREE.Mesh&&o.castShadow)b.union(new THREE.Box3().setFromObject(o));});
+          b.expandByScalar(outdoor?5:2);
+          // Maintain exact mood direction despite the previous fit moving the light.
+          sunlight.target.position.copy(lightCenter);
+          sunlight.position.set(...VISUAL_PRESETS[activeMood].sunPosition).add(lightCenter);
+          if(fitArchitecturalShadow(sunlight,b,sunlight.shadow.mapSize.x)){renderer.shadowMap.needsUpdate=true;renderer.domElement.dataset.fittedShadow="true";}
+        }else{
+          const extent=gardenBounds?architecturalShadowExtent(gardenBounds.maxX-gardenBounds.minX,gardenBounds.maxZ-gardenBounds.minZ):12;
+          const sc=sunlight.shadow.camera;sc.left=sc.bottom=-extent;sc.right=sc.top=extent;sc.near=.5;sc.far=80;sc.updateProjectionMatrix();
+          sunlight.target.position.copy(lightCenter);sunlight.position.set(...VISUAL_PRESETS[activeMood].sunPosition).add(lightCenter);
+          renderer.domElement.dataset.fittedShadow="false";renderer.shadowMap.needsUpdate=true;
+        }
       }
       applyRequestedCamera();
       // Render-only proposals; underlying source geometry and manifest are untouched.
