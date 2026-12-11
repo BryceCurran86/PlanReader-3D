@@ -1040,6 +1040,15 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_legacy_envelope_receipts=row.get(
                     "raster_legacy_envelope_receipts"
                 ),
+                raster_room_face_takeoff_receipts=row.get(
+                    "raster_room_face_takeoff_receipts"
+                ),
+                raster_analyse_pdf_page_receipts=row.get(
+                    "raster_analyse_pdf_page_receipts"
+                ),
+                raster_ghost_retention_receipts=row.get(
+                    "raster_ghost_retention_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")

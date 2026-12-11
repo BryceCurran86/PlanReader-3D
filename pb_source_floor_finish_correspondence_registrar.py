@@ -1449,6 +1449,18 @@ def register_cross_sheet_floor_finish_correspondences(
                     "raster_legacy_envelope_receipts"
                 )
                 or (),
+                raster_room_face_takeoff_receipts=pkt.get(
+                    "raster_room_face_takeoff_receipts"
+                )
+                or (),
+                raster_analyse_pdf_page_receipts=pkt.get(
+                    "raster_analyse_pdf_page_receipts"
+                )
+                or (),
+                raster_ghost_retention_receipts=pkt.get(
+                    "raster_ghost_retention_receipts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:
