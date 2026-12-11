@@ -84,5 +84,22 @@ and stop with it at a panel break on both sides and at least one of them lies st
 window code, wall hosts at both ends, shared mullions and the one-tag rule are unchanged; the bridge is topology only.
 
 Result: the traced edge is the whole outside wall, and source bands left outside it fall from 136 to 24 (legend and title tables, sheet
-border, kerb and section markers). The trace still abstains on those, as its contract requires; the ring is the dashed review outline.
+border, kerb and section markers).
 Rejected: joining cracks of 0.5 pt or less as a second reading. It was not needed here and only outlined a section sheet elsewhere.
+
+## Accepting a closed perimeter with stray ink outside it
+
+Owner decision, 2026-12-11: a closed footprint may be a CANDIDATE when only unnamed, detached ink is outside it.
+`pb_source_closed_perimeter_acceptance.py` runs only where the trace would otherwise abstain on outside ink, and never with a party wall.
+All of these must hold:
+
+- at least two different printed room names inside; no standalone room name in that lettering size or larger outside, except named outdoor
+  spaces; no section or elevation title in that lettering;
+- every outside piece is detached by more than a wall thickness, and is a speck if it is within a doorway of the building;
+- no outside piece has a room name or an authenticated wall layer;
+- no outside piece, alone or joined across doorway gaps, encloses a space or leaves one open on one side only.
+
+The result keeps the count and source paths of the accepted ink, and its own reason code. `outside_ink_acceptance_reason` says why a sheet was
+refused. No wall identity, length, area or quantity follows.
+
+Known limit: a separate building with no printed name and no enclosed or three-sided shape would not be noticed.
