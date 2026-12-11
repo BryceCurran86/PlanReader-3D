@@ -14,7 +14,7 @@ import {serviceRouteStudy} from "./serviceRouteStudy";
 import type {ServiceConnection} from "./serviceRouteStudy";
 import {chooseVisibleObject} from "./objectPickPriority";
 import {roomFloorHostId,roomFloorVertices,subdivideFloorRegions} from "./roomFloorRegions";
-import {DesktopRenderGovernor,DesktopFrameDemand} from "./visualRealism";
+import {DesktopRenderGovernor,DesktopFrameDemand,adaptiveRenderQuality} from "./visualRealism";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -2886,14 +2886,30 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let sourceAppearanceKey: readonly unknown[] = [];
     let surfaceVisibilityKey: readonly unknown[] = [];
     const desktopGovernor=new DesktopRenderGovernor(),desktopDemand=new DesktopFrameDemand();
+    // Software WebGL cannot sustain a hardware-sized render budget. Detect the
+    // actual renderer, not the browser or test environment; XR is unaffected.
+    const gl=renderer.getContext(),debugRenderer=gl.getExtension("WEBGL_debug_renderer_info");
+    const rendererName=String(gl.getParameter(debugRenderer?.UNMASKED_RENDERER_WEBGL??gl.RENDERER));
+    const softwareDesktop=/swiftshader|llvmpipe|softpipe|software rasterizer/i.test(rendererName);
+    const desktopPixelRatio=(quality:RenderQuality)=>Math.min(window.devicePixelRatio||1,maxRenderPixelRatio(quality,false),softwareDesktop?.5:Infinity);
+    if(softwareDesktop){renderer.setPixelRatio(desktopPixelRatio("performance"));onResize();}
+
+    renderer.domElement.dataset.softwareRenderer=String(softwareDesktop);
+    let desktopInputUntil=-Infinity;
+    const yieldDesktopInput=(event:Event)=>{
+      if(!renderer.xr.isPresenting&&event.target instanceof Node&&!renderer.domElement.contains(event.target))
+        desktopInputUntil=performance.now()+120;
+    };
+    for(const type of ["pointerdown","pointerup","keydown","input","change"])window.addEventListener(type,yieldDesktopInput,true);
+
     renderer.setAnimationLoop((now) => {
       const presenting=renderer.xr.isPresenting;
       if(!presenting){
         const paused=document.hidden||sceneLoading.current();
         if(paused){desktopDemand.reset();desktopGovernor.idle();return;}
-        if(!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
+        if(performance.now()<desktopInputUntil||!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
         controls.update();
-        const state=[itemView.motionRevision(),itemView.photoFurnitureCount(),interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
+        const state=[desktopGovernor.cap,itemView.motionRevision(),itemView.photoFurnitureCount(),interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
         const pendingLining=sourceLiningCursor<sourceLiningPending.length&&sourceLiningCache.size<120&&sourceLiningVertices<1_000_000;
         if(!desktopDemand.shouldDraw(now,state,!!startPointer||pendingLining)){desktopGovernor.idle();return;}
       }else{desktopGovernor.reset();desktopDemand.reset();}
@@ -2904,7 +2920,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(!presenting||presenting!==wasPresenting||qualityPreference!==requestedQuality){qualityPreference=requestedQuality;frameStart=previousFrame=frameCount=worstFrame=0;foveationState={slow:0,fast:0};}
       wasPresenting=presenting;
       // During an active desktop grab, defer resolution/shadow changes until release.
-      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:requestedQuality;
+      // Apply the governor's existing runtime cap to desktop work; preserve XR quality.
+      const desktopQuality=adaptiveRenderQuality(requestedQuality,softwareDesktop?0:desktopGovernor.cap);
+      const activeQuality=presenting?requestedQuality:startPointer&&lastQuality?lastQuality:desktopQuality;
+      renderer.domElement.dataset.activeRenderQuality=activeQuality;
       // Fallback xr-standard grips when SteamVR omits native squeeze events.
       // Native grip events always take precedence. Neither path changes source.
       const { buildState, buildLevel } = build.current;
@@ -2976,7 +2995,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       syncInputSelection();
       refreshDimensions();refreshShell();refreshImportedFinishes();refreshSurfaceDaylight(activeMood);roomFinishLayer.visible=construction.current.stage==="finished"&&!appliedProjection;for(const batch of roomFinishLayer.children)for(const mesh of batch.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial&&mesh.material.lightMap)mesh.material.lightMapIntensity=visualSettings.current.mood==="daylight"?.8:visualSettings.current.mood==="dusk"?.18:0;for(const m of stackedShells.children)m.visible=displaySurface(construction.current.stage,m.userData.surfaceKind);
       if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);renderer.domElement.dataset.photoFurniture=String(itemView.photoFurnitureCount());renderer.domElement.dataset.savedFixtureDraws=String(itemView.savedFixtureDraws());
-      itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);itemView.updateMicroDetail(lightEye,visualSettings.current.quality);lastPreviewLighting=now;}
+      itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);itemView.updateMicroDetail(lightEye,activeQuality);lastPreviewLighting=now;}
       const framing = currentStage === "framing" || currentStage === "rough-in" || currentStage==="insulation";
       const liningStage=isLiningStage(currentStage)?currentStage:null;
       // Preview only; keep original source surfaces, review openings and all quantity links intact.
@@ -3337,8 +3356,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           renderer.shadowMap.needsUpdate=true;
         }
         if(!renderer.xr.isPresenting){
-          renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1,
-            maxRenderPixelRatio(activeQuality,false)));
+          renderer.setPixelRatio(desktopPixelRatio(activeQuality));
           onResize();
         }
         lastQuality = activeQuality;
@@ -3495,6 +3513,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const closingSession=requestedSession??renderer.xr.getSession();
       if(closingSession)void closingSession.end().catch(()=>{});
       renderer.setAnimationLoop(null);
+      for(const type of ["pointerdown","pointerup","keydown","input","change"])window.removeEventListener(type,yieldDesktopInput,true);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener("dragover", dragOver);
       renderer.domElement.removeEventListener("drop", dropItem);
