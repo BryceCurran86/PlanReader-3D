@@ -39,6 +39,8 @@ def candidate(tmp_path):
             trace_room_id="test-room", source_sha256=trace.source_sha256,
             page_index=0, polygon_pdf_pts=[[0.,0.],[10.,0.],[10.,10.],[0.,10.]],
             interior_hole_rings_pdf_pts=[], bounding_closure_ids=[],
+            bounding_wall_path_indices=[1], status="candidate",
+            edge_owner_ids=[["layered_wall_strip:1"]] * 4,
             physical_room_authenticated=False, metric_area_issued=False,
             measurement_authorized=False, commercial_publishable=False))
     exterior = {k:model["exterior"][k] for k in (
@@ -69,7 +71,7 @@ def test_native_producer_emits_valid_receipts_and_json_transport_preserves_them(
     ("openings", "wall_path_indices", [999]),
     ("openings", "bounds_pdf_pts", [0.,0.,100.,100.]),
     ("rooms", "interior_hole_rings_pdf_pts", [[[1.,1.],[2.,1.],[2.,2.],[1.,2.]]]),
-    ("rooms", "polygon_pdf_pts", [[0.,0.],[100.,0.],[100.,100.]]),
+    ("rooms", "polygon_pdf_pts", [[0.,0.],[100.,0.],[100.,100.],[0.,100.]]),
     ("rooms", "area_pt2", 999999.),
 ])
 def test_unchanged_candidate_id_cannot_hide_changed_geometry(candidate, kind, field, value):
