@@ -266,6 +266,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_w10_unresolved_endpoints_stay_unmeasured,
     cursor_w10_never_emits_canonical_opening,
     cursor_w10_does_not_compose_a_building,
+    cursor_w10_level_elevation_stays_unmeasured,
+    cursor_w10_room_number_stays_unpublished,
+    cursor_w10_does_not_emit_quantity_evidence,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -19336,5 +19339,35 @@ def test_w10_does_not_compose_a_building_not_unique_bind():
         "raster_w10_building_receipts",
         "w10_does_not_compose_a_building",
         ("canonical_building_emitted", "canonical_project_emitted"),
+    )
+
+
+def test_w10_level_elevation_stays_unmeasured_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_level_elevation_stays_unmeasured,
+        "raster_w10_level_elevation",
+        "raster_w10_level_elevation_receipts",
+        "w10_level_elevation_stays_unmeasured",
+        ("elevation_published", "elevation_from_w10"),
+    )
+
+
+def test_w10_room_number_stays_unpublished_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_room_number_stays_unpublished,
+        "raster_w10_room_number",
+        "raster_w10_room_number_receipts",
+        "w10_room_number_stays_unpublished",
+        ("room_number_published", "room_number_from_w10"),
+    )
+
+
+def test_w10_does_not_emit_quantity_evidence_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_does_not_emit_quantity_evidence,
+        "raster_w10_quantity_evidence",
+        "raster_w10_quantity_evidence_receipts",
+        "w10_does_not_emit_quantity_evidence",
+        ("quantity_evidence_emitted", "persistence_from_w10"),
     )
 
