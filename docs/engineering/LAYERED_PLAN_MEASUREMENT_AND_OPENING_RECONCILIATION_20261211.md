@@ -92,10 +92,11 @@ and only when at least three printed lengths on the sheet agree with its stated 
 already published, 11 read the same this way. Three shower walls differ only by the niche and window that their rows
 deduct, and one is part of a larger face. Those 15 rows are unchanged; 22 more surfaces are added (8.28 m2), and they say
 `scaled_geometry`. Those rows still deduct the niche; a niche whose back is
-drawn with tile joints, at the deducted size, gets its own row (three of 0.24 m2). The niche sides are not counted,
-because no sheet prints the depth.
+drawn with tile joints, at the deducted size, gets its own row (three of 0.24 m2). Its four sides follow from
+the depth the sheet draws: at least two cuts through a recess of that size must agree (60 mm here, 0.12 m2 per niche).
 
-Anything missing is in `not_published.json`: here one kitchen splashback whose material the sheet does not name.
+A splashback the sheet marks is taken as tile when it is ruled with joints both ways; the owner confirmed the kitchen's is
+tiled. That adds 1.35 and 0.42 m2. Anything missing is in `not_published.json`, which is now empty for this set.
 The issuers and their registry are unchanged; a normal run now keeps their rows only in the superseded folder.
 
 ## Limits
