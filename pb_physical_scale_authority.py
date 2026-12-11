@@ -1129,6 +1129,50 @@ class PhysicalScaleProducer:
         self._attempt_cache[selector.key] = result
         return result
 
+    def block_style_scale_bar_shadow(self, selector: PhysicalScaleSelector):
+        """Source-owned diagnostic detector; no scale receipt is minted here."""
+        from pb_source_block_style_scale_bar_shadow import (
+            BlockStyleBarBlock, BlockStyleBarLabel,
+            detect_block_style_scale_bar_candidates,
+        )
+        inputs = self._revision_inputs(selector)
+        if inputs is None:
+            return None
+        published, source_bytes = inputs
+        bounds, _ = self._scope_bbox(selector, source_bytes)
+        if bounds is None:
+            return None
+        words = _scope_words(self._trusted_words(selector, published), bounds)
+        labels = tuple(BlockStyleBarLabel(w.observation_id, w.text, w.bbox) for w in words)
+        blocks = []
+        with fitz.open(stream=source_bytes, filetype="pdf") as pdf:
+            page = pdf[int(selector.page_id)-1]
+            for index, drawing in enumerate(page.get_drawings()):
+                items = drawing.get("items") or ()
+                if len(items) != 1 or items[0][0] != "re":
+                    continue
+                rect = items[0][1]
+                x0,y0,x1,y1 = map(float, (rect.x0,rect.y0,rect.x1,rect.y1))
+                if not (bounds[0] <= x0 < x1 <= bounds[2] and bounds[1] <= y0 < y1 <= bounds[3]):
+                    continue
+                if not all(math.isfinite(v) for v in (x0,y0,x1,y1)):
+                    continue
+                fill = drawing.get("fill")
+                stroke = drawing.get("color")
+                if fill is not None and drawing.get("fill_opacity") != 1:
+                    continue
+                if fill is None and (stroke is None or drawing.get("stroke_opacity") != 1):
+                    continue
+                if fill is not None and not (all(v <= 0.05 for v in fill) or all(v >= 0.95 for v in fill)):
+                    continue
+                filled = fill is not None and all(v <= 0.05 for v in fill)
+                if not filled and (stroke is None or drawing.get("stroke_opacity") != 1):
+                    continue
+                blocks.append(BlockStyleBarBlock(
+                    stable_contract_id("block_scale_native_path", {"selector": selector.key, "path_index": index}),
+                    (x0,y0,x1,y1), filled))
+        return detect_block_style_scale_bar_candidates(blocks, labels)
+
     def local_dimension_scale(self, selector: PhysicalScaleSelector):
         """Independent local-frame scale fallback; never changes whole-wall scale."""
         from pb_source_dimension_witness_scale_shadow import (

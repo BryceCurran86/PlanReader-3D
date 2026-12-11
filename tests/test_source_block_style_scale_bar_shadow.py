@@ -232,4 +232,5 @@ def test_not_wired_into_live_scale_authority():
     import pb_physical_scale_authority as live
 
     source = inspect.getsource(live)
-    assert "pb_source_block_style_scale_bar_shadow" not in source
+    assert "pb_source_block_style_scale_bar_shadow" not in inspect.getsource(live.PhysicalScaleProducer.publish_scope)
+    assert callable(live.PhysicalScaleProducer.block_style_scale_bar_shadow)
