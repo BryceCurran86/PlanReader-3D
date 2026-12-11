@@ -136,10 +136,20 @@ def test_workers_read_what_the_run_reads_and_only_from_the_same_bytes(tmp_path, 
         assert [half["images"] for half in read] == [False, False]
         active.start_apart("pb_source_run_workers:no_such_step")
         assert workers.read_apart("pb_source_run_workers:no_such_step", sha) is workers.MISSING
-        active.has_memory = lambda: False
-        active.start_apart(target, **asked)
-        active.start_apart(target, by_a_reader=True, **asked)
+        active.has_memory = lambda needs_kb: needs_kb < 10
+        active.start_apart(target, needs_kb=10, **asked)
+        active.start_apart(target, needs_kb=10, by_a_reader=True, **asked)
+        active.start_waiting()
         assert workers.read_apart(target, sha, **asked) is workers.MISSING
+        active.start_waiting()  # the run has taken that step itself: nothing is waiting any more
+        assert workers.read_apart(target, sha, **asked) is workers.MISSING
+        # A step that had to wait starts once there is memory, and its process ends with it.
+        active.start_apart(target, needs_kb=10, **asked)
+        active.has_memory = lambda _needs_kb: True
+        active.start_waiting()
+        assert [half["images"] for half in workers.read_apart(target, sha, **asked)] == [False, False]
+        active._ending[-1].join(30)
+        assert not active._ending[-1].is_alive()
     assert workers.active_workers() is None
 
 
@@ -156,15 +166,16 @@ def test_another_reading_leaves_a_guarded_run_the_memory_it_must_keep_free(monke
     import tools.four_job_windows_launcher as launcher
     import tools.run_source_closed_project_handoff as handoff
 
-    free_kb = handoff._ANOTHER_READING_FREE_KB + 1_000_000
-    monkeypatch.setattr(launcher, "sample_memory_kb", lambda _pid: (1, 1, free_kb))
+    monkeypatch.setattr(launcher, "sample_memory_kb", lambda _pid: (1, 1, 5_000_000))
     monkeypatch.delenv("PB_RUN_MIN_FREE_COMMIT_MB", raising=False)
-    assert handoff._memory_for_another_reading()
+    assert handoff._memory_for_another_reading(5_000_000)
+    assert not handoff._memory_for_another_reading(5_000_001)
     monkeypatch.setenv("PB_RUN_MIN_FREE_COMMIT_MB", "3072")
-    assert not handoff._memory_for_another_reading()
-    monkeypatch.delenv("PB_RUN_MIN_FREE_COMMIT_MB")
+    room = 5_000_000 - 3072 * 1024 - handoff._GROWTH_KB
+    assert handoff._memory_for_another_reading(room)
+    assert not handoff._memory_for_another_reading(room + 1)
     monkeypatch.setattr(launcher, "sample_memory_kb", lambda _pid: (0, 0, None))
-    assert not handoff._memory_for_another_reading()
+    assert not handoff._memory_for_another_reading(0)
 
 
 def test_an_opening_read_apart_can_never_add_an_area(monkeypatch):

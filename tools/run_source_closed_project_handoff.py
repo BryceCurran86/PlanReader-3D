@@ -1090,8 +1090,10 @@ def _run_layered_plan_measurement(summary: dict[str, Any], claim, pdf_path: Path
 
 
 _CEILINGS_APART = "pb_live_ceiling_lining_integration:collect_live_ceiling_lining_claims"
-# A second reading of the whole PDF needs its own memory; below this it waits for the first to end.
-_ANOTHER_READING_FREE_KB = 2_000_000
+# What a step measured beside the run needs for itself. With less than this free it waits, or is measured in the run.
+_CEILINGS_NEED_KB = 2_000_000
+# The run itself still grows while such a step is working, and so do the other programs on the machine.
+_GROWTH_KB = 1_000_000
 
 
 def _ceiling_arguments(room_area_quantities, semantic_execution_pages, topology_pages) -> dict[str, Any]:
@@ -1105,14 +1107,14 @@ def _ceiling_arguments(room_area_quantities, semantic_execution_pages, topology_
     )
 
 
-def _memory_for_another_reading() -> bool:
+def _memory_for_another_reading(needs_kb: int) -> bool:
     from tools.four_job_windows_launcher import sample_memory_kb
 
     free = sample_memory_kb(os.getpid())[2]
     # A guarded run is stopped once less than this is left, so what it keeps free is not there to be used.
     kept = os.environ.get("PB_RUN_MIN_FREE_COMMIT_MB", "")
-    reserve_kb = int(kept) * 1024 if kept.isdecimal() else 0
-    return type(free) is int and free >= _ANOTHER_READING_FREE_KB + reserve_kb
+    reserve_kb = int(kept) * 1024 + _GROWTH_KB if kept.isdecimal() else 0
+    return type(free) is int and free >= needs_kb + reserve_kb
 
 
 def _generate_project_handoff_locked(
@@ -1373,6 +1375,8 @@ def _generate_project_handoff_locked(
         _settle_heap()
         if name == "wall_opening_authority" and active_workers() is not None:
             active_workers().finish_reading()
+        if active_workers() is not None:
+            active_workers().start_waiting()
 
     run_workers = active_workers()
     if run_workers is not None:
@@ -1390,7 +1394,7 @@ def _generate_project_handoff_locked(
                 run_workers.start_apart(LAYERED_PAGES_APART, by_a_reader=True)
             # The ceilings need only the room areas and the PDF: they are measured beside the surfaces and openings.
             run_workers.when_rooms_measured = lambda areas: run_workers.start_apart(
-                _CEILINGS_APART, **_ceiling_arguments(areas, semantic_execution_pages, topology_pages))
+                _CEILINGS_APART, needs_kb=_CEILINGS_NEED_KB, **_ceiling_arguments(areas, semantic_execution_pages, topology_pages))
     try:
         claim = collect_live_physical_net_wall_claim(
             pdf_path,

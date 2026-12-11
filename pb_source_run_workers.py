@@ -124,8 +124,10 @@ class SourceRunWorkers:
         self._reading_processes: list = []
         # Called once with the room areas as soon as they are measured, while the surfaces are still being read.
         self.when_rooms_measured: Optional[Callable[[tuple], None]] = None
-        # Whether the machine can hold another whole reading of the source.
-        self.has_memory: Callable[[], bool] = lambda: True
+        # Whether the machine can hold a step that needs this much memory.
+        self.has_memory: Callable[[int], bool] = lambda _needs_kb: True
+        self._waiting: dict[str, tuple[int, dict[str, Any]]] = {}
+        self._ending: list = []
 
     @property
     def source_sha256(self) -> str:
@@ -184,26 +186,38 @@ class SourceRunWorkers:
         self._jobs.clear()
         self._values.clear()
 
-    def start_apart(self, target: str, *, by_a_reader: bool = False, **kwargs: Any) -> None:
+    def start_apart(self, target: str, *, by_a_reader: bool = False, needs_kb: int = 0, **kwargs: Any) -> None:
         """Run ``module:function(pdf_path, **kwargs)`` in a process of its own while this one carries on.
 
-        ``by_a_reader`` leaves it to a page reader that has no page left to read."""
+        ``by_a_reader`` leaves it to a page reader that has no page left to read. A step there is no memory for waits
+        for ``start_waiting``. The process ends with its step, so its memory is free again before the result is read."""
         if target in self._apart:
             return
         if by_a_reader:
-            if not self.has_memory():
+            if not self.has_memory(needs_kb):
                 return
             job = ("apart", target)
             self._submit(job, _run_apart, target, kwargs)
             future = self._jobs.pop(job, None)
             if future is not None:
                 self._apart[target] = (_packed(kwargs), None, future)
-        elif self.has_memory():
+        elif self.has_memory(needs_kb):
+            self._waiting.pop(target, None)
             pool = self._open_pool(1)
             self._apart[target] = (_packed(kwargs), pool, pool.submit(_run_apart, target, kwargs))
+            self._ending.extend((getattr(pool, "_processes", None) or {}).values())
+            pool.shutdown(wait=False)
+        else:
+            self._waiting[target] = (needs_kb, kwargs)
+
+    def start_waiting(self) -> None:
+        """Start what had to wait, as far as there is memory for it now."""
+        for target, (needs_kb, kwargs) in tuple(self._waiting.items()):
+            self.start_apart(target, needs_kb=needs_kb, **kwargs)
 
     def take_apart(self, target: str, **kwargs: Any) -> Any:
         """Its result, or MISSING unless it ran to its end with exactly these arguments."""
+        self._waiting.pop(target, None)
         started = self._apart.pop(target, None)
         if started is None:
             return MISSING
@@ -215,21 +229,14 @@ class SourceRunWorkers:
             return pickle.loads(future.result())
         except Exception:  # noqa: BLE001 - the run then takes the step itself, and meets the same error there
             return MISSING
-        finally:
-            if pool is not None:
-                pool.shutdown(wait=False, cancel_futures=True)
 
     def close(self) -> None:
         self.finish_reading()
-        for process in self._reading_processes:
+        for process in (*self._reading_processes, *self._ending):
             process.terminate()
         self._reading_processes.clear()
-        for _asked, pool, _future in self._apart.values():
-            if pool is None:
-                continue
-            for process in tuple((getattr(pool, "_processes", None) or {}).values()):
-                process.terminate()
-            pool.shutdown(wait=False, cancel_futures=True)
+        self._ending.clear()
+        self._waiting.clear()
         self._apart.clear()
 
 

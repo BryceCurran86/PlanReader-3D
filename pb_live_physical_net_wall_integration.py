@@ -2046,9 +2046,12 @@ def collect_live_physical_net_wall_claim(
             run_checkpoint(name)
             if name == "wall_opening_authority":
                 # The page readers are done. The replay needs only the PDF, so it is read beside the rest of the run.
-                from pb_live_append_only_opening_area_composition import OPENING_REPLAY_APART
+                from pb_live_append_only_opening_area_composition import (
+                    OPENING_REPLAY_APART, OPENING_REPLAY_NEEDS_KB,
+                )
 
-                active_workers().start_apart(OPENING_REPLAY_APART, **replay_arguments)
+                active_workers().start_apart(
+                    OPENING_REPLAY_APART, needs_kb=OPENING_REPLAY_NEEDS_KB, **replay_arguments)
     claim = _collect_live_physical_net_wall_claim(
         pdf_path, pages=pages, topology_pages=topology_pages,
         room_area_support_pages=room_area_support_pages,

@@ -735,6 +735,7 @@ def _opening_replay_read_apart(digest, **arguments):
 
 
 OPENING_REPLAY_APART = f"{__name__}:read_opening_replay"
+OPENING_REPLAY_NEEDS_KB = 1_300_000
 
 
 def read_opening_replay(pdf_path, *, page_id, producer_version, single_width_uniform_page_door_height_shadow=False):
