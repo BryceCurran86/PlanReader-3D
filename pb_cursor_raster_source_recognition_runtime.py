@@ -4086,6 +4086,57 @@ def compile_cursor_raster_recognition(
             "thickness_m_issued": False,
         }
     ]
+    section["raster_w4_representation_receipts"] = [
+        {
+            "kind": "raster_w4_representation",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "representation_is_double_line": False,
+            "double_line_pairing_attempted": False,
+        }
+    ]
+    section["raster_w4_interior_exterior_receipts"] = [
+        {
+            "kind": "raster_w4_interior_exterior",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "interior_classified": False,
+            "exterior_classified": False,
+        }
+    ]
+    section["raster_w7_hosted_unreachable_receipts"] = [
+        {
+            "kind": "raster_w7_hosted_unreachable",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "hosted_status_reachable": False,
+            "host_picked": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -5190,6 +5241,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_w5_empty_label_receipts", [])
         live.setdefault("raster_diagnostic_payload_receipts", [])
         live.setdefault("raster_w4_metres_null_receipts", [])
+        live.setdefault("raster_w4_representation_receipts", [])
+        live.setdefault("raster_w4_interior_exterior_receipts", [])
+        live.setdefault("raster_w7_hosted_unreachable_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -8861,6 +8915,54 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(w4_mt_rows) >= 8:
             break
     w4_mt_packet = cursor_w4_metres_stay_null_until_owned(w4_mt_rows)
+    w4_rp_rows: list[Any] = list(
+        live.get("raster_w4_representation_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w4_representation_receipts") or ():
+            w4_rp_rows.append(row)
+            if len(w4_rp_rows) >= 8:
+                break
+        if len(w4_rp_rows) >= 8:
+            break
+    w4_rp_packet = cursor_w4_representation_is_single_line(w4_rp_rows)
+    w4_ie_rows: list[Any] = list(
+        live.get("raster_w4_interior_exterior_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w4_interior_exterior_receipts") or ():
+            w4_ie_rows.append(row)
+            if len(w4_ie_rows) >= 8:
+                break
+        if len(w4_ie_rows) >= 8:
+            break
+    w4_ie_packet = cursor_w4_interior_exterior_stays_unresolved(w4_ie_rows)
+    w7_hs_rows: list[Any] = list(
+        live.get("raster_w7_hosted_unreachable_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w7_hosted_unreachable_receipts") or ():
+            w7_hs_rows.append(row)
+            if len(w7_hs_rows) >= 8:
+                break
+        if len(w7_hs_rows) >= 8:
+            break
+    w7_hs_packet = cursor_w7_hosted_status_is_not_reachable(w7_hs_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -9577,6 +9679,15 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_w4_metres_null_receipts": list(
             w4_mt_packet.get("raster_w4_metres_null_receipts") or ()
+        )[:8],
+        "raster_w4_representation_receipts": list(
+            w4_rp_packet.get("raster_w4_representation_receipts") or ()
+        )[:8],
+        "raster_w4_interior_exterior_receipts": list(
+            w4_ie_packet.get("raster_w4_interior_exterior_receipts") or ()
+        )[:8],
+        "raster_w7_hosted_unreachable_receipts": list(
+            w7_hs_packet.get("raster_w7_hosted_unreachable_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -21385,6 +21496,180 @@ def cursor_w4_metres_stay_null_until_owned(
     }
 
 
+def cursor_w4_representation_is_single_line(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W4 WallCandidate representation stays single_line.
+
+    Recovered W4 representation receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Distinct from raster double-line drafting.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w4_representation"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["representation_is_double_line"] = False
+        rec["double_line_pairing_attempted"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w4_representation_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "representation_is_double_line": False,
+        "double_line_pairing_attempted": False,
+        "reason": "w4_representation_is_single_line",
+    }
+
+
+def cursor_w4_interior_exterior_stays_unresolved(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W4 leaves interior_exterior unresolved at assembly.
+
+    Recovered W4 interior-exterior receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. W6 may later classify by room count.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w4_interior_exterior"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["interior_classified"] = False
+        rec["exterior_classified"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w4_interior_exterior_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "interior_classified": False,
+        "exterior_classified": False,
+        "reason": "w4_interior_exterior_stays_unresolved",
+    }
+
+
+def cursor_w7_hosted_status_is_not_reachable(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W7 host_status hosted is not reachable; gaps stay ambiguous_host.
+
+    Recovered W7 hosted-unreachable receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Distinct from unpaired dangling-end omit.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w7_hosted_unreachable"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["hosted_status_reachable"] = False
+        rec["host_picked"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w7_hosted_unreachable_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "hosted_status_reachable": False,
+        "host_picked": False,
+        "reason": "w7_hosted_status_is_not_reachable",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -23835,6 +24120,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_w5_empty_label_receipts: Sequence[Any] | None = None,
     raster_diagnostic_payload_receipts: Sequence[Any] | None = None,
     raster_w4_metres_null_receipts: Sequence[Any] | None = None,
+    raster_w4_representation_receipts: Sequence[Any] | None = None,
+    raster_w4_interior_exterior_receipts: Sequence[Any] | None = None,
+    raster_w7_hosted_unreachable_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -24984,6 +25272,21 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_w4_metres_null_receipts is not None
         else payload.get("raster_w4_metres_null_receipts")
     )
+    w4_rp_src = (
+        raster_w4_representation_receipts
+        if raster_w4_representation_receipts is not None
+        else payload.get("raster_w4_representation_receipts")
+    )
+    w4_ie_src = (
+        raster_w4_interior_exterior_receipts
+        if raster_w4_interior_exterior_receipts is not None
+        else payload.get("raster_w4_interior_exterior_receipts")
+    )
+    w7_hs_src = (
+        raster_w7_hosted_unreachable_receipts
+        if raster_w7_hosted_unreachable_receipts is not None
+        else payload.get("raster_w7_hosted_unreachable_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -25242,6 +25545,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     w5_lb = cursor_w5_label_stays_empty(w5_lb_src)
     dg_pl = cursor_diagnostic_payload_omits_machine_identity(dg_pl_src)
     w4_mt = cursor_w4_metres_stay_null_until_owned(w4_mt_src)
+    w4_rp = cursor_w4_representation_is_single_line(w4_rp_src)
+    w4_ie = cursor_w4_interior_exterior_stays_unresolved(w4_ie_src)
+    w7_hs = cursor_w7_hosted_status_is_not_reachable(w7_hs_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -25927,6 +26233,15 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_w4_metres_null_receipts"] = list(
         w4_mt.get("raster_w4_metres_null_receipts") or ()
     )
+    payload["raster_w4_representation_receipts"] = list(
+        w4_rp.get("raster_w4_representation_receipts") or ()
+    )
+    payload["raster_w4_interior_exterior_receipts"] = list(
+        w4_ie.get("raster_w4_interior_exterior_receipts") or ()
+    )
+    payload["raster_w7_hosted_unreachable_receipts"] = list(
+        w7_hs.get("raster_w7_hosted_unreachable_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -26221,6 +26536,9 @@ def cursor_section_not_room_bind_gate(
     raster_w5_empty_label_receipts: Sequence[Any] | None = None,
     raster_diagnostic_payload_receipts: Sequence[Any] | None = None,
     raster_w4_metres_null_receipts: Sequence[Any] | None = None,
+    raster_w4_representation_receipts: Sequence[Any] | None = None,
+    raster_w4_interior_exterior_receipts: Sequence[Any] | None = None,
+    raster_w7_hosted_unreachable_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -26459,6 +26777,9 @@ def cursor_section_not_room_bind_gate(
     W5 RoomCandidate is created with label empty and floor_area_m2 None.
     Diagnostic JSON omits timestamps, machine paths, and user names.
     W4 length_m and thickness_m stay null until owned evidence exists.
+    W4 representation stays single_line; double-line pairing is not attempted.
+    W4 interior_exterior stays unresolved at assembly.
+    W7 host_status hosted is not reachable; every gap stays ambiguous_host.
     """
     page_marks = tuple(
         row
@@ -27220,6 +27541,15 @@ def cursor_section_not_room_bind_gate(
     )
     w4_mt = cursor_w4_metres_stay_null_until_owned(
         raster_w4_metres_null_receipts,
+    )
+    w4_rp = cursor_w4_representation_is_single_line(
+        raster_w4_representation_receipts,
+    )
+    w4_ie = cursor_w4_interior_exterior_stays_unresolved(
+        raster_w4_interior_exterior_receipts,
+    )
+    w7_hs = cursor_w7_hosted_status_is_not_reachable(
+        raster_w7_hosted_unreachable_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -28214,6 +28544,18 @@ def cursor_section_not_room_bind_gate(
             w4_mt.get("raster_w4_metres_null_receipts") or ()
         ),
         "w4_metres_stay_null_until_owned": True,
+        "raster_w4_representation_receipts": list(
+            w4_rp.get("raster_w4_representation_receipts") or ()
+        ),
+        "w4_representation_is_single_line": True,
+        "raster_w4_interior_exterior_receipts": list(
+            w4_ie.get("raster_w4_interior_exterior_receipts") or ()
+        ),
+        "w4_interior_exterior_stays_unresolved": True,
+        "raster_w7_hosted_unreachable_receipts": list(
+            w7_hs.get("raster_w7_hosted_unreachable_receipts") or ()
+        ),
+        "w7_hosted_status_is_not_reachable": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -28962,6 +29304,15 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_w4_metres_null_receipts": list(
             payload.get("raster_w4_metres_null_receipts") or ()
+        ),
+        "raster_w4_representation_receipts": list(
+            payload.get("raster_w4_representation_receipts") or ()
+        ),
+        "raster_w4_interior_exterior_receipts": list(
+            payload.get("raster_w4_interior_exterior_receipts") or ()
+        ),
+        "raster_w7_hosted_unreachable_receipts": list(
+            payload.get("raster_w7_hosted_unreachable_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
