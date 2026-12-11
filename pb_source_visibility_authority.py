@@ -27,6 +27,7 @@ from copy import deepcopy
 import hashlib
 import json
 import math
+from operator import attrgetter, is_
 import os
 from typing import Any, Mapping, Optional, Sequence
 
@@ -70,11 +71,14 @@ from pb_pdf_text_integrity_authority import (
     _PDF_TEXT_AUTHORITY_SEAL,
     build_pdf_text_integrity_receipt,
     classify_native_word_integrity,
+    held_page_content,
 )
 from pb_source_observation_authority import (
     _REGISTERED_STORES_BY_SNAPSHOT,
     get_source_observation_store_for_snapshot,
     _bind_record_to_snapshot,
+    _clone_observation,
+    _clone_result,
     NativePageImagePlacement,
     OBSERVATION_UNAVAILABLE,
     PHYSICAL_OPENING_EXISTENCE_UNRESOLVED,
@@ -95,6 +99,7 @@ from pb_source_observation_authority import (
 from pb_vector_geometry_v130 import extract_native_page, native_word_primitive_ref, _extract_native_page_and_drawings
 
 
+_obs_set_payload_sha256 = _clone_observation._slot_setters["observation_payload_sha256"]
 SOURCE_VISIBILITY_SCHEMA_VERSION = "1.3.0"
 NATIVE_PDF_VISIBLE_SEGMENT = "native_pdf_visible_segment"
 RASTER_PDF_SEGMENT = "raster_pdf_segment"
@@ -286,24 +291,25 @@ def _derive_visibility_page(
     native = native_page if native_page is not None else extract_native_page(page)
     words: list[_CachedVisibilityWord] = []
     visible_segments: list[_CachedVisibleSegment] = []
-    for word in native.get("words") or ():
-        raw_text = str(word.get("text") or "")
-        geometry = tuple(float(value) for value in (word.get("bbox") or ()))
-        words.append(
-            _CachedVisibilityWord(
-                raw_text=raw_text,
-                geometry=geometry,
-                primitive_ref=native_word_primitive_ref(word),
-                decision=_native_word_integrity_for_receipt(
-                    page, word,
-                    source_native_finish_text_shadow=source_native_finish_text_shadow,
-                    source_raster_text_receipt_replay=source_raster_text_receipt_replay,
-                ),
-                block_no=word.get("block_no"),
-                line_no=word.get("line_no"),
-                word_no=word.get("word_no"),
+    with held_page_content(page):
+        for word in native.get("words") or ():
+            raw_text = str(word.get("text") or "")
+            geometry = tuple(float(value) for value in (word.get("bbox") or ()))
+            words.append(
+                _CachedVisibilityWord(
+                    raw_text=raw_text,
+                    geometry=geometry,
+                    primitive_ref=native_word_primitive_ref(word),
+                    decision=_native_word_integrity_for_receipt(
+                        page, word,
+                        source_native_finish_text_shadow=source_native_finish_text_shadow,
+                        source_raster_text_receipt_replay=source_raster_text_receipt_replay,
+                    ),
+                    block_no=word.get("block_no"),
+                    line_no=word.get("line_no"),
+                    word_no=word.get("word_no"),
+                )
             )
-        )
     for segment in native.get("segments") or ():
         decision = classify_native_segment_visibility(segment)
         if not decision.visible:
@@ -740,7 +746,7 @@ def _native_visible_alias(
         RECTANGULAR_CLIP_VISIBLE_SEGMENT_ORIGIN_KIND,
     ):
         raise RuntimeError(PRODUCER_INTEGRITY_FAILURE)
-    view = replace(
+    view = _clone_observation(
         parent,
         observation_id=str(visible_id),
         snapshot_id=snapshot.snapshot_id,
@@ -753,10 +759,50 @@ def _native_visible_alias(
         viewport_id=None,
         observation_payload_sha256="",
     )
-    return replace(
-        view,
-        observation_payload_sha256=_content_sha256(_record_payload(view)),
-    )
+    _obs_set_payload_sha256(view, _native_alias_hashes(parent, view.observation_id, origin_kind, view)[1])
+    return view
+
+
+# The two hashes of a visible reading are pure functions of these parent fields, the visible id and the origin kind.
+_NATIVE_ALIAS_PARENT_FIELDS = attrgetter(
+    "document_id", "revision_id", "source_sha256", "page_id", "source_partition_id", "source_primitive_ref",
+    "observation_id", "geometry", "producer_method", "producer_version",
+)
+_NATIVE_ALIAS_HASHES: dict[str, list] = {}
+_NATIVE_ALIAS_HASHES_MAX = 131072
+
+
+def _native_alias_hashes(
+    parent: SourceObservationRecord, visible_id: str, origin_kind: str, view: SourceObservationRecord | None = None,
+) -> tuple[bool, str]:
+    """Whether the visible id is the one issued for ``parent``, and the payload hash of ``view`` of it.
+
+    Each visible line is resolved several times per page. A hash is reused only while every parent field it was
+    computed from is still the very same object, so a replaced or edited record is hashed again."""
+
+    fields = _NATIVE_ALIAS_PARENT_FIELDS(parent)
+    known = _NATIVE_ALIAS_HASHES.get(visible_id)
+    if known is None or known[0] != origin_kind or not all(map(is_, known[1], fields)):
+        known = [origin_kind, fields, None, None]
+        if type(parent.geometry) is tuple:
+            if len(_NATIVE_ALIAS_HASHES) >= _NATIVE_ALIAS_HASHES_MAX:
+                _NATIVE_ALIAS_HASHES.clear()
+            _NATIVE_ALIAS_HASHES[visible_id] = known
+    if view is None:
+        if known[2] is None:
+            known[2] = visible_id == _visible_observation_id(
+                document_id=parent.document_id,
+                revision_id=parent.revision_id,
+                page_id=parent.page_id,
+                partition_id=parent.source_partition_id,
+                primitive_ref=f"visible:{parent.source_primitive_ref}",
+                parent_observation_id=parent.observation_id,
+                geometry=parent.geometry,
+                origin_kind=origin_kind,
+            )
+    elif known[3] is None:
+        known[3] = _content_sha256(_record_payload(view))
+    return known[2], known[3]
 
 
 def _native_visible_alias_identity_holds(
@@ -772,16 +818,7 @@ def _native_visible_alias_identity_holds(
     """
 
     try:
-        return str(visible_id) == _visible_observation_id(
-            document_id=parent.document_id,
-            revision_id=parent.revision_id,
-            page_id=parent.page_id,
-            partition_id=parent.source_partition_id,
-            primitive_ref=f"visible:{parent.source_primitive_ref}",
-            parent_observation_id=parent.observation_id,
-            geometry=parent.geometry,
-            origin_kind=origin_kind,
-        )
+        return _native_alias_hashes(parent, str(visible_id), origin_kind)[0]
     except (TypeError, ValueError):
         return False
 
@@ -4729,7 +4766,7 @@ class SourceVisibilityAuthority:
                 or observation.derivation_parent_ids != (expected_parent,)
             ):
                 return self._conflict(VISIBILITY_PARENT_MISMATCH)
-            return replace(
+            return _clone_result(
                 parent_result,
                 proposition=VISIBLE_SOURCE_OBSERVATION_EXISTS,
                 reason_codes=("producer_owned_visible_source_observation_resolved",),

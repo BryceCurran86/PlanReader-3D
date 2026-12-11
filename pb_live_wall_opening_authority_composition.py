@@ -14,6 +14,7 @@ propositions remain independently fail-closed.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import partial
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence
 
@@ -319,6 +320,13 @@ def compose_live_wall_opening_authority(
         # Default off (MAX 7240613240).
         wall_producer = PhysicalWallCandidateProducer.from_source_visibility_bounded_equivalence_shadow(
             source_visibility_producer, page_ids=_clean_page_ids((*selected_pages, *evidence_pages)))
+    elif evidence_pages:
+        # Cross-sheet consumers address an evidence page by its id; its walls are built when one does.
+        wall_producer = PhysicalWallCandidateProducer.from_source_visibility_producer_deferring_pages(
+            source_visibility_producer,
+            page_ids=_clean_page_ids((*selected_pages, *evidence_pages)),
+            deferred_page_ids=evidence_pages,
+        )
     else:
         wall_producer = PhysicalWallCandidateProducer.from_source_visibility_producer(
             source_visibility_producer,
@@ -332,6 +340,10 @@ def compose_live_wall_opening_authority(
     )
     if source_revision_scope_shadow:
         supplemental_factory = PhysicalWallCandidateProducer.from_opening_local_source_revision_shadow
+    elif evidence_pages and not include_unmeasured_ink_closed_flanks_shadow:
+        supplemental_factory = partial(
+            PhysicalWallCandidateProducer.from_source_visibility_producer_deferring_pages,
+            deferred_page_ids=evidence_pages, opening_local_supplemental=True)
     supplemental_wall_producer = supplemental_factory(
         source_visibility_producer,
         **({"revision_id":revision_id,

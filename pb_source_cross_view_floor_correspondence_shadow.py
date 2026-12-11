@@ -30,6 +30,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence, Tuple
 from weakref import WeakValueDictionary
 
 import fitz
+import numpy as np
 
 from pb_migration_contracts import (
     EvidenceResolutionStatus,
@@ -207,9 +208,42 @@ def min_axis_support(src: Lines, dst: LineIndex, dx: float, dy: float, tol: floa
     return min(h, v), h, v
 
 
+def _array_votes(src_axis: Mapping, dst: LineIndex, orient: str, limit: float) -> Optional[dict[float, float]]:
+    """The vote totals of one orientation, added up in the same order as the pair loop in ``_shift_votes``; None when
+    an input is not an ordinary finite coordinate, which that loop keeps handling."""
+    keys, sources = dst.keys[orient], list(src_axis)
+    if not (math.isfinite(limit) and 0 <= limit <= 1e5 and all(map(math.isfinite, keys))
+            and all(map(math.isfinite, sources))):
+        return None
+    if not keys or not sources:
+        return {}
+    coordinates = np.asarray(keys, dtype=float)
+    source_totals = [float(sum(hi - lo for lo, hi in src_axis[k])) for k in sources]
+    destination_totals = np.asarray(
+        [float(sum(hi - lo for lo, hi in dst.lines[orient][k])) for k in keys], dtype=float)
+    if not (all(map(math.isfinite, source_totals)) and np.isfinite(destination_totals).all()):
+        return None
+    reach = int(math.ceil(limit / 0.04)) + 2
+    totals = np.zeros(2 * reach + 1)
+    voted = np.zeros(2 * reach + 1, dtype=bool)
+    for k, t_src in zip(sources, source_totals):
+        displacement = coordinates - k
+        near = np.abs(displacement) <= limit
+        if not near.any():
+            continue
+        bins = np.rint(displacement[near] / 0.04).astype(np.int64) + reach
+        np.add.at(totals, bins, np.minimum(t_src, destination_totals[near]))
+        voted[bins] = True
+    return {(int(i) - reach) * 0.04: float(totals[i]) for i in np.flatnonzero(voted)}
+
+
 def _shift_votes(src: Lines, dst: LineIndex, topn: int, limit: float = 3000.0) -> tuple[list[float], list[float]]:
     votes = {"H": collections.Counter(), "V": collections.Counter()}
     for o in "HV":
+        counted = _array_votes(src[o], dst, o, limit)
+        if counted is not None:
+            votes[o].update(counted)
+            continue
         # A destination line's interval total is invariant across all source
         # coordinates in this invocation. Keep the original summation and key
         # order, but do not sum those same intervals for every coordinate pair.
@@ -240,6 +274,130 @@ def _shift_votes(src: Lines, dst: LineIndex, topn: int, limit: float = 3000.0) -
     xs = [x for x, _ in sorted(votes["V"].items(), key=lambda kv: (-kv[1], kv[0]))[:topn]]
     ys = [y for y, _ in sorted(votes["H"].items(), key=lambda kv: (-kv[1], kv[0]))[:topn]]
     return xs, ys
+
+
+class _SupportEstimate:
+    """Fast estimates of ``axis_support`` for a whole grid of translations.
+
+    An estimate only decides which translations are worth measuring: it is within ``MARGIN`` of the exact value, and
+    every number that is kept, compared or returned comes from ``min_axis_support`` itself."""
+
+    MARGIN = 0.05
+    _BAND = 65536.0  # room per target line on one shared axis; wider than any sheet plus any translation
+
+    def __init__(self, src: Lines, dst: LineIndex, tol: float):
+        self.tol, self.dst, self.usable = tol, dst, True
+        self.source, self.target = {}, {}
+        for o in "HV":
+            rows = [(k, lo, hi) for k, ivs in src[o].items() for lo, hi in ivs]
+            k, lo, hi = np.asarray(rows, dtype=float).reshape(len(rows), 3).T
+            keys = np.asarray(dst.keys[o], dtype=float)
+            xs, covered = [0.0], [0.0]
+            for line, key in enumerate(dst.keys[o]):
+                base = (line + 0.5) * self._BAND
+                for a, b in dst.lines[o][key]:
+                    xs += (base + a, base + b)
+                    covered += (covered[-1], covered[-1] + (b - a))
+            limits = [abs(v) for row in rows for v in row[1:]] + [
+                abs(v) for ivs in dst.lines[o].values() for pair in ivs for v in pair]
+            self.usable = self.usable and max(limits, default=0.0) < self._BAND / 8 and len(keys) < 20000
+            self.source[o] = (k, lo, hi)
+            self.target[o] = (keys, np.asarray(xs), np.asarray(covered))
+
+    def axis(self, orient: str, across: float, along: np.ndarray) -> np.ndarray:
+        """Support of one orientation for one shift across the lines and many shifts along them."""
+        k, lo, hi = self.source[orient]
+        keys, xs, covered = self.target[orient]
+        total = np.zeros(len(along))
+        if not len(k) or not len(keys):
+            return total
+        first = np.searchsorted(keys, (k + across) - self.tol, side="left")
+        count = np.searchsorted(keys, (k + across) + self.tol, side="right") - first
+        single = np.flatnonzero(count == 1)
+        if len(single):
+            base = (first[single] + 0.5) * self._BAND
+            shifts = along[:, None]
+            total += (np.interp(base + hi[single] + shifts, xs, covered)
+                      - np.interp(base + lo[single] + shifts, xs, covered)).sum(axis=1)
+        several = np.flatnonzero(count > 1)
+        if len(several):
+            lines = self.dst.lines[orient]
+            for start in sorted({int(v) for v in first[several]}):
+                for number in sorted({int(v) for v in count[several[first[several] == start]]}):
+                    rows = several[(first[several] == start) & (count[several] == number)]
+                    merged = merge_intervals(
+                        pair for key in self.dst.keys[orient][start:start + number] for pair in lines[key])
+                    edge = np.asarray([v for pair in merged for v in pair])
+                    length = np.cumsum([v for a, b in merged for v in (0.0, b - a)])
+                    shifts = along[:, None]
+                    total += (np.interp(hi[rows] + shifts, edge, length)
+                              - np.interp(lo[rows] + shifts, edge, length)).sum(axis=1)
+        return total
+
+    def grid(self, xs: Sequence[float], ys: Sequence[float]) -> np.ndarray:
+        """Estimated ``min_axis_support`` for every (dx, dy), indexed [dx][dy]."""
+        ax, ay = np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
+        horizontal = np.stack([self.axis("H", dy, ax) for dy in ys], axis=1)
+        vertical = np.stack([self.axis("V", dx, ay) for dx in xs], axis=0)
+        return np.minimum(horizontal, vertical)
+
+
+def _best_translation(
+    src: Lines, index: LineIndex, tol: float, topn: int,
+) -> Optional[tuple[tuple[float, ...], Optional[tuple[float, ...]], Optional[tuple[float, ...]]]]:
+    """(best, second, distant) translation of one pose, each (support, h, v, dx, dy), or None without candidates."""
+    xs, ys = _shift_votes(src, index, topn)
+    if not xs or not ys:
+        return None
+    order = lambda row: (-row[0], row[3], row[4])
+    exact: dict[tuple[float, float], tuple[float, ...]] = {}
+
+    def measured(dx: float, dy: float) -> tuple[float, ...]:
+        if (dx, dy) not in exact:
+            exact[dx, dy] = (*min_axis_support(src, index, dx, dy, tol), dx, dy)
+        return exact[dx, dy]
+
+    estimate = _SupportEstimate(src, index, tol)
+    if not estimate.usable:
+        pool = sorted((measured(dx, dy) for dx in xs for dy in ys), key=order)
+        leading = lambda keep, number: [row for row in pool if keep(row[3], row[4])][:number]
+        refine = None
+    else:
+        guesses = estimate.grid(xs, ys)
+        cells = sorted(((float(guesses[i, j]), dx, dy) for i, dx in enumerate(xs) for j, dy in enumerate(ys)),
+                       key=lambda cell: -cell[0])
+
+        def leading(keep, number):
+            """The first ``number`` rows of the exact ranking restricted to ``keep``: every translation whose estimate
+            could still reach them is measured exactly, then ranked by the exact values."""
+            rows: list[tuple[float, ...]] = []
+            for guess, dx, dy in cells:
+                if not keep(dx, dy):
+                    continue
+                if len(rows) >= number and guess + estimate.MARGIN < sorted(rows, key=order)[number - 1][0]:
+                    break
+                rows.append(measured(dx, dy))
+            return sorted(rows, key=order)[:number]
+
+        refine = estimate.grid
+
+    top = leading(lambda dx, dy: True, 3)
+    best = top[0]
+    steps = (-0.08, -0.04, 0.0, 0.04, 0.08)
+    for _s, _h, _v, dx, dy in top:
+        guesses = None if refine is None else refine([dx + d for d in steps], [dy + d for d in steps])
+        for i, ddx in enumerate(steps):
+            for j, ddy in enumerate(steps):
+                if guesses is not None and guesses[i, j] + estimate.MARGIN < best[0]:
+                    continue
+                s2, h2, v2 = min_axis_support(src, index, dx + ddx, dy + ddy, tol)
+                if s2 > best[0] + 1e-9:
+                    best = (s2, h2, v2, dx + ddx, dy + ddy)
+    second = leading(lambda dx, dy: abs(dx - best[3]) > 1.0 or abs(dy - best[4]) > 1.0, 1)
+    # A same-pose translation within one wall band only slides one face of a double-line wall onto the other;
+    # a competitor farther away is a second placement of the same drawing (repeated or periodic geometry).
+    distant = leading(lambda dx, dy: max(abs(dx - best[3]), abs(dy - best[4])) > REGISTRATION_ALIAS_RADIUS_PT, 1)
+    return best, (second[0] if second else None), (distant[0] if distant else None)
 
 
 def rank_registrations(
@@ -297,25 +455,10 @@ def rank_registrations(
                     continue
             except (ValueError, OverflowError, TypeError):
                 continue
-            xs, ys = _shift_votes(moved, index, topn)
-            pool = sorted(
-                ((*min_axis_support(moved, index, dx, dy, tol), dx, dy) for dx in xs for dy in ys),
-                key=lambda r: (-r[0], r[3], r[4]),
-            )
-            if not pool:
+            found = _best_translation(moved, index, tol, topn)
+            if found is None:
                 continue
-            best = pool[0]
-            for s, h, v, dx, dy in pool[:3]:
-                for ddx in (-0.08, -0.04, 0.0, 0.04, 0.08):
-                    for ddy in (-0.08, -0.04, 0.0, 0.04, 0.08):
-                        s2, h2, v2 = min_axis_support(moved, index, dx + ddx, dy + ddy, tol)
-                        if s2 > best[0] + 1e-9:
-                            best = (s2, h2, v2, dx + ddx, dy + ddy)
-            second = next((p for p in pool if abs(p[3] - best[3]) > 1.0 or abs(p[4] - best[4]) > 1.0), None)
-            # A same-pose translation within one wall band only slides one face of a double-line wall onto the other;
-            # a competitor farther away is a second placement of the same drawing (repeated or periodic geometry).
-            distant = next((p for p in pool if max(abs(p[3] - best[3]), abs(p[4] - best[4])) > REGISTRATION_ALIAS_RADIUS_PT),
-                           None)
+            best, second, distant = found
             rows.append({
                 "orientation": name,
                 "scale": numeric_scale,
