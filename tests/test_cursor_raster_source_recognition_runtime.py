@@ -239,6 +239,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_viewport_bbox_is_never_inferred,
     cursor_allow_derived_is_off_by_default,
     cursor_w9_does_not_decide_wall_truth,
+    cursor_w4_double_line_pairing_is_not_attempted,
+    cursor_unused_room_label_stays_unbound,
+    cursor_fill_hatch_evidence_is_unavailable,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -17468,6 +17471,204 @@ def test_w9_does_not_decide_wall_truth_not_unique_bind():
     assert copied["measurement_authorized"] is False
     assert copied["wall_authority"] is False
     assert len(copied["raster_w9_reconciliation_receipts"]) == 1
+
+
+def test_w4_double_line_pairing_is_not_attempted_not_unique_bind():
+    receipts = (
+        {"kind": "raster_w4_double_line"},
+    )
+    sanitised = cursor_w4_double_line_pairing_is_not_attempted(receipts)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["existence_authority"] is False
+    assert sanitised["opening_authority"] is False
+    assert sanitised["prediction_input"] is False
+    assert sanitised["takeoff_eligible"] is False
+    assert sanitised["pairing_attempted"] is False
+    assert sanitised["thickness_from_pair"] is False
+    assert sanitised["measurement_authorized"] is False
+    assert len(sanitised["raster_w4_double_line_receipts"]) == 1
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "raster_w4_double_line_receipts": list(receipts),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["raster_w4_double_line_receipts"]) == 1
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        raster_w4_double_line_receipts=pkt.get(
+            "raster_w4_double_line_receipts"
+        ),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["w4_double_line_pairing_is_not_attempted"] is True
+    assert exclusive["measurement_authorized"] is False
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    assert exclusive["cu30_sidecar_is_not_unique_bind"] is True
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        raster_w4_double_line_receipts=pkt.get(
+            "raster_w4_double_line_receipts"
+        ),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        raster_w4_double_line_receipts=pkt.get(
+            "raster_w4_double_line_receipts"
+        ),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["measurement_authorized"] is False
+    assert copied["wall_authority"] is False
+    assert len(copied["raster_w4_double_line_receipts"]) == 1
+
+
+def test_unused_room_label_stays_unbound_not_unique_bind():
+    receipts = (
+        {"kind": "raster_unused_room_label"},
+    )
+    sanitised = cursor_unused_room_label_stays_unbound(receipts)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["existence_authority"] is False
+    assert sanitised["opening_authority"] is False
+    assert sanitised["prediction_input"] is False
+    assert sanitised["takeoff_eligible"] is False
+    assert sanitised["label_bound"] is False
+    assert sanitised["nearest_room_selected"] is False
+    assert sanitised["measurement_authorized"] is False
+    assert len(sanitised["raster_unused_room_label_receipts"]) == 1
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "raster_unused_room_label_receipts": list(receipts),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["raster_unused_room_label_receipts"]) == 1
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        raster_unused_room_label_receipts=pkt.get(
+            "raster_unused_room_label_receipts"
+        ),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["unused_room_label_stays_unbound"] is True
+    assert exclusive["measurement_authorized"] is False
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    assert exclusive["cu30_sidecar_is_not_unique_bind"] is True
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        raster_unused_room_label_receipts=pkt.get(
+            "raster_unused_room_label_receipts"
+        ),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        raster_unused_room_label_receipts=pkt.get(
+            "raster_unused_room_label_receipts"
+        ),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["measurement_authorized"] is False
+    assert copied["wall_authority"] is False
+    assert len(copied["raster_unused_room_label_receipts"]) == 1
+
+
+def test_fill_hatch_evidence_is_unavailable_not_unique_bind():
+    receipts = (
+        {"kind": "raster_fill_hatch_unavailable"},
+    )
+    sanitised = cursor_fill_hatch_evidence_is_unavailable(receipts)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["existence_authority"] is False
+    assert sanitised["opening_authority"] is False
+    assert sanitised["prediction_input"] is False
+    assert sanitised["takeoff_eligible"] is False
+    assert sanitised["fill_hatch_attached"] is False
+    assert sanitised["hatch_is_wall"] is False
+    assert sanitised["measurement_authorized"] is False
+    assert len(sanitised["raster_fill_hatch_unavailable_receipts"]) == 1
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    "raster_fill_hatch_unavailable_receipts": list(receipts),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt["raster_fill_hatch_unavailable_receipts"]) == 1
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        raster_fill_hatch_unavailable_receipts=pkt.get(
+            "raster_fill_hatch_unavailable_receipts"
+        ),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["fill_hatch_evidence_is_unavailable"] is True
+    assert exclusive["measurement_authorized"] is False
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    assert exclusive["cu30_sidecar_is_not_unique_bind"] is True
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        raster_fill_hatch_unavailable_receipts=pkt.get(
+            "raster_fill_hatch_unavailable_receipts"
+        ),
+    )
+    assert section_skip["skip_unique_bind"] is True
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        raster_fill_hatch_unavailable_receipts=pkt.get(
+            "raster_fill_hatch_unavailable_receipts"
+        ),
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["measurement_authorized"] is False
+    assert copied["wall_authority"] is False
+    assert len(copied["raster_fill_hatch_unavailable_receipts"]) == 1
 
 
 def test_target_box_is_never_a_physical_room_polygon():

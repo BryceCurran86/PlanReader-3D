@@ -2657,6 +2657,18 @@ class CrossViewFloorFinishProducer:
                         "raster_w9_reconciliation_receipts"
                     )
                     or (),
+                    raster_w4_double_line_receipts=pkt.get(
+                        "raster_w4_double_line_receipts"
+                    )
+                    or (),
+                    raster_unused_room_label_receipts=pkt.get(
+                        "raster_unused_room_label_receipts"
+                    )
+                    or (),
+                    raster_fill_hatch_unavailable_receipts=pkt.get(
+                        "raster_fill_hatch_unavailable_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

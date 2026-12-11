@@ -3983,6 +3983,57 @@ def compile_cursor_raster_recognition(
             "inputs_mutated": False,
         }
     ]
+    section["raster_w4_double_line_receipts"] = [
+        {
+            "kind": "raster_w4_double_line",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "pairing_attempted": False,
+            "thickness_from_pair": False,
+        }
+    ]
+    section["raster_unused_room_label_receipts"] = [
+        {
+            "kind": "raster_unused_room_label",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "label_bound": False,
+            "nearest_room_selected": False,
+        }
+    ]
+    section["raster_fill_hatch_unavailable_receipts"] = [
+        {
+            "kind": "raster_fill_hatch_unavailable",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "fill_hatch_attached": False,
+            "hatch_is_wall": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -5081,6 +5132,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_viewport_bbox_receipts", [])
         live.setdefault("raster_allow_derived_receipts", [])
         live.setdefault("raster_w9_reconciliation_receipts", [])
+        live.setdefault("raster_w4_double_line_receipts", [])
+        live.setdefault("raster_unused_room_label_receipts", [])
+        live.setdefault("raster_fill_hatch_unavailable_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -8656,6 +8710,54 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(w9_rc_rows) >= 8:
             break
     w9_rc_packet = cursor_w9_does_not_decide_wall_truth(w9_rc_rows)
+    w4_dl_rows: list[Any] = list(
+        live.get("raster_w4_double_line_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w4_double_line_receipts") or ():
+            w4_dl_rows.append(row)
+            if len(w4_dl_rows) >= 8:
+                break
+        if len(w4_dl_rows) >= 8:
+            break
+    w4_dl_packet = cursor_w4_double_line_pairing_is_not_attempted(w4_dl_rows)
+    un_lb_rows: list[Any] = list(
+        live.get("raster_unused_room_label_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_unused_room_label_receipts") or ():
+            un_lb_rows.append(row)
+            if len(un_lb_rows) >= 8:
+                break
+        if len(un_lb_rows) >= 8:
+            break
+    un_lb_packet = cursor_unused_room_label_stays_unbound(un_lb_rows)
+    fh_un_rows: list[Any] = list(
+        live.get("raster_fill_hatch_unavailable_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_fill_hatch_unavailable_receipts") or ():
+            fh_un_rows.append(row)
+            if len(fh_un_rows) >= 8:
+                break
+        if len(fh_un_rows) >= 8:
+            break
+    fh_un_packet = cursor_fill_hatch_evidence_is_unavailable(fh_un_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -9354,6 +9456,15 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_w9_reconciliation_receipts": list(
             w9_rc_packet.get("raster_w9_reconciliation_receipts") or ()
+        )[:8],
+        "raster_w4_double_line_receipts": list(
+            w4_dl_packet.get("raster_w4_double_line_receipts") or ()
+        )[:8],
+        "raster_unused_room_label_receipts": list(
+            un_lb_packet.get("raster_unused_room_label_receipts") or ()
+        )[:8],
+        "raster_fill_hatch_unavailable_receipts": list(
+            fh_un_packet.get("raster_fill_hatch_unavailable_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -20812,6 +20923,180 @@ def cursor_w9_does_not_decide_wall_truth(
     }
 
 
+def cursor_w4_double_line_pairing_is_not_attempted(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W4 does not attempt double-line pairing; representation stays single_line.
+
+    Recovered W4 double-line receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Distinct from raster double-line drafting.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w4_double_line"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["pairing_attempted"] = False
+        rec["thickness_from_pair"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w4_double_line_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "pairing_attempted": False,
+        "thickness_from_pair": False,
+        "reason": "w4_double_line_pairing_is_not_attempted",
+    }
+
+
+def cursor_unused_room_label_stays_unbound(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """A label in zero rooms stays unused and unbound.
+
+    Recovered unused-room-label receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Nearest-room selection is refused.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_unused_room_label"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["label_bound"] = False
+        rec["nearest_room_selected"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_unused_room_label_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "label_bound": False,
+        "nearest_room_selected": False,
+        "reason": "unused_room_label_stays_unbound",
+    }
+
+
+def cursor_fill_hatch_evidence_is_unavailable(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """Per-candidate fill/hatch stays unavailable; W4 does not attach it.
+
+    Recovered fill-hatch-unavailable receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Hatch ticks are not wall identity.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_fill_hatch_unavailable"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["fill_hatch_attached"] = False
+        rec["hatch_is_wall"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_fill_hatch_unavailable_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "fill_hatch_attached": False,
+        "hatch_is_wall": False,
+        "reason": "fill_hatch_evidence_is_unavailable",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -23256,6 +23541,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_viewport_bbox_receipts: Sequence[Any] | None = None,
     raster_allow_derived_receipts: Sequence[Any] | None = None,
     raster_w9_reconciliation_receipts: Sequence[Any] | None = None,
+    raster_w4_double_line_receipts: Sequence[Any] | None = None,
+    raster_unused_room_label_receipts: Sequence[Any] | None = None,
+    raster_fill_hatch_unavailable_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -24375,6 +24663,21 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_w9_reconciliation_receipts is not None
         else payload.get("raster_w9_reconciliation_receipts")
     )
+    w4_dl_src = (
+        raster_w4_double_line_receipts
+        if raster_w4_double_line_receipts is not None
+        else payload.get("raster_w4_double_line_receipts")
+    )
+    un_lb_src = (
+        raster_unused_room_label_receipts
+        if raster_unused_room_label_receipts is not None
+        else payload.get("raster_unused_room_label_receipts")
+    )
+    fh_un_src = (
+        raster_fill_hatch_unavailable_receipts
+        if raster_fill_hatch_unavailable_receipts is not None
+        else payload.get("raster_fill_hatch_unavailable_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -24627,6 +24930,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     vp_bb = cursor_viewport_bbox_is_never_inferred(vp_bb_src)
     al_dv = cursor_allow_derived_is_off_by_default(al_dv_src)
     w9_rc = cursor_w9_does_not_decide_wall_truth(w9_rc_src)
+    w4_dl = cursor_w4_double_line_pairing_is_not_attempted(w4_dl_src)
+    un_lb = cursor_unused_room_label_stays_unbound(un_lb_src)
+    fh_un = cursor_fill_hatch_evidence_is_unavailable(fh_un_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -25294,6 +25600,15 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_w9_reconciliation_receipts"] = list(
         w9_rc.get("raster_w9_reconciliation_receipts") or ()
     )
+    payload["raster_w4_double_line_receipts"] = list(
+        w4_dl.get("raster_w4_double_line_receipts") or ()
+    )
+    payload["raster_unused_room_label_receipts"] = list(
+        un_lb.get("raster_unused_room_label_receipts") or ()
+    )
+    payload["raster_fill_hatch_unavailable_receipts"] = list(
+        fh_un.get("raster_fill_hatch_unavailable_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -25582,6 +25897,9 @@ def cursor_section_not_room_bind_gate(
     raster_viewport_bbox_receipts: Sequence[Any] | None = None,
     raster_allow_derived_receipts: Sequence[Any] | None = None,
     raster_w9_reconciliation_receipts: Sequence[Any] | None = None,
+    raster_w4_double_line_receipts: Sequence[Any] | None = None,
+    raster_unused_room_label_receipts: Sequence[Any] | None = None,
+    raster_fill_hatch_unavailable_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -25814,6 +26132,9 @@ def cursor_section_not_room_bind_gate(
     A caller viewport bbox is never inferred from drawing content.
     --allow-derived stays off; a DERIVED viewport is not FIRM.
     W9 reconciliation tallies only and does not decide wall truth.
+    W4 does not attempt double-line pairing; representation stays single_line.
+    A label in zero rooms stays unused and unbound.
+    Per-candidate fill/hatch stays unavailable; W4 does not attach it.
     """
     page_marks = tuple(
         row
@@ -26557,6 +26878,15 @@ def cursor_section_not_room_bind_gate(
     )
     w9_rc = cursor_w9_does_not_decide_wall_truth(
         raster_w9_reconciliation_receipts,
+    )
+    w4_dl = cursor_w4_double_line_pairing_is_not_attempted(
+        raster_w4_double_line_receipts,
+    )
+    un_lb = cursor_unused_room_label_stays_unbound(
+        raster_unused_room_label_receipts,
+    )
+    fh_un = cursor_fill_hatch_evidence_is_unavailable(
+        raster_fill_hatch_unavailable_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -27527,6 +27857,18 @@ def cursor_section_not_room_bind_gate(
             w9_rc.get("raster_w9_reconciliation_receipts") or ()
         ),
         "w9_does_not_decide_wall_truth": True,
+        "raster_w4_double_line_receipts": list(
+            w4_dl.get("raster_w4_double_line_receipts") or ()
+        ),
+        "w4_double_line_pairing_is_not_attempted": True,
+        "raster_unused_room_label_receipts": list(
+            un_lb.get("raster_unused_room_label_receipts") or ()
+        ),
+        "unused_room_label_stays_unbound": True,
+        "raster_fill_hatch_unavailable_receipts": list(
+            fh_un.get("raster_fill_hatch_unavailable_receipts") or ()
+        ),
+        "fill_hatch_evidence_is_unavailable": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -28257,6 +28599,15 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_w9_reconciliation_receipts": list(
             payload.get("raster_w9_reconciliation_receipts") or ()
+        ),
+        "raster_w4_double_line_receipts": list(
+            payload.get("raster_w4_double_line_receipts") or ()
+        ),
+        "raster_unused_room_label_receipts": list(
+            payload.get("raster_unused_room_label_receipts") or ()
+        ),
+        "raster_fill_hatch_unavailable_receipts": list(
+            payload.get("raster_fill_hatch_unavailable_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,

@@ -1094,6 +1094,15 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_w9_reconciliation_receipts=row.get(
                     "raster_w9_reconciliation_receipts"
                 ),
+                raster_w4_double_line_receipts=row.get(
+                    "raster_w4_double_line_receipts"
+                ),
+                raster_unused_room_label_receipts=row.get(
+                    "raster_unused_room_label_receipts"
+                ),
+                raster_fill_hatch_unavailable_receipts=row.get(
+                    "raster_fill_hatch_unavailable_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
