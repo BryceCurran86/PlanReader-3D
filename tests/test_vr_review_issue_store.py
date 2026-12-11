@@ -57,6 +57,12 @@ def test_authenticated_http_and_scope(tmp_path):
         code,result=request({"scope":SCOPE,"flags":[flag(issueType="missing")]})
         assert code==200 and result["flags"][0]["issueType"]=="missing"
         assert request({"scope":SCOPE,"flags":[]})[1]["flags"][0]["id"]=="flag1"
+        assert request({"scope":SCOPE,"action":"replay-status"})[1]["replayStatus"]=="not_configured"
+        assert request({"scope":SCOPE,"action":"run-replay"})[1]["replayStatus"]=="not_configured"
+        assert request({"scope":SCOPE,"action":"diagnostics"})[1]["records"]==[]
+        assert request({"scope":SCOPE,"action":"history","parentScope":SCOPE.replace("test","other")})[0]==400
+        assert request({"scope":SCOPE,"action":"accept","issueId":"flag1","diagnosticId":1})[0]==400
+
     finally:
         server.shutdown();server.server_close();th.join()
 
@@ -107,3 +113,37 @@ def test_removed_flags_stay_removed_and_legacy_clear_is_scoped(tmp_path):
     scope2=SCOPE.replace("test","different")
     store.sync(scope2,[{**old,"scope":scope2}])
     assert len(store.queue())==1
+
+def test_paginated_scope_exceeds_old_cap_and_retains_tombstones(tmp_path):
+    store=ReviewIssueStore(tmp_path/"large.sqlite")
+    for n in range(0,350,50):
+        store.sync(SCOPE,[flag(id=f"f{i:04}",issueType="missing") for i in range(n,n+50)],return_rows=False)
+    store.sync(SCOPE,[flag(id="f0001",removed=True,updatedAt="2026-12-11T00:01:00Z")],return_rows=False)
+    rows=[];cursor=""
+    while True:
+        page,cursor=store.page(SCOPE,cursor,100);rows.extend(page)
+        if cursor is None:break
+    assert len(rows)==350 and len({f["id"] for f in rows})==350
+    assert rows[1]["removed"] and len(store.queue())==349
+
+def test_source_diagnostic_acceptance_and_model_lineage(tmp_path):
+    store=ReviewIssueStore(tmp_path/"review.sqlite")
+    f=store.sync(SCOPE,[flag(issueType="extra")])[0]
+    report=dict(sourceSha256="a"*64,commercialAuthority=False,autoApplied=False,outcome="needs_source_review",candidateSha256="c"*64)
+    d=store.save_diagnostic(SCOPE,f["id"],f["updatedAt"],report)
+    assert store.save_diagnostic(SCOPE,f["id"],f["updatedAt"],report)==d
+    with pytest.raises(ValueError):store.accept_diagnostic(SCOPE,f["id"],d)
+    d2=store.save_diagnostic(SCOPE,f["id"],f["updatedAt"],{**report,"outcome":"tested_preview","registrationVerified":True,"traceOutcome":"applied","previewSha256":"d"*64})
+    with pytest.raises(ValueError):store.accept_diagnostic(SCOPE,f["id"],d)
+    assert store.accept_diagnostic(SCOPE,f["id"],d2)["ownerAccepted"]
+    rows,_=store.diagnostic_page(SCOPE);assert rows[0]["ownerAccepted"]
+    child=SCOPE.replace("snapshot","new-snapshot")
+    receipt=dict(sourceSha256="a"*64,registrationVerified=True,candidateSha256="c"*64)
+    store.link_scope(SCOPE,child,receipt)
+    assert store.history(child)==[dict(scope=SCOPE,count=1,registered=True)]
+    assert store.historical_page(child,SCOPE)[0][0]["id"]=="flag1"
+    with pytest.raises(ValueError):store.historical_page(child,SCOPE.replace("test","other"))
+    with pytest.raises(ValueError):store.link_scope(SCOPE,child.replace("test","other"),receipt)
+    store.sync(SCOPE,[flag(issueType="missing",updatedAt="2026-12-11T00:02:00Z")])
+    with pytest.raises(ValueError):store.accept_diagnostic(SCOPE,f["id"],d2)
+    assert store.diagnostic_page(SCOPE)[0]==[]
