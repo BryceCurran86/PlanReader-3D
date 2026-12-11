@@ -18,6 +18,7 @@ import multiprocessing
 import os
 from pathlib import Path
 import pickle
+import threading
 from typing import Any, Callable, Iterator, Optional
 
 MISSING = object()
@@ -30,10 +31,19 @@ _SOURCE: Optional[tuple[str, str, bytes]] = None
 
 # --- in the worker -----------------------------------------------------------------------------------------------
 
+def _end_with_the_run() -> None:
+    """A run that was stopped from outside cannot stop its workers, so each worker watches for that itself."""
+    run = multiprocessing.parent_process()
+    if run is not None:
+        run.join()
+        os._exit(1)
+
+
 def _open_source(pdf_path: str, source_sha256: str) -> None:
     global _DOCUMENT, _SOURCE
     import fitz
 
+    threading.Thread(target=_end_with_the_run, daemon=True).start()
     payload = Path(pdf_path).read_bytes()
     if hashlib.sha256(payload).hexdigest() != source_sha256:
         raise ValueError("source PDF changed before a worker opened it")

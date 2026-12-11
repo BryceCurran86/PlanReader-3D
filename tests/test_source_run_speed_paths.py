@@ -238,3 +238,40 @@ def test_a_kept_sheet_registration_is_a_private_copy():
     for row in first:
         row["forged"] = True
     assert registration.rank_registrations(sheet, sheet) == expected
+
+
+# --- rooms compared with one wall inventory ----------------------------------------------------------------------
+
+def _claim_of_one_square():
+    page = dict(document_id="d", revision_id="r", source_sha256="s", snapshot_id="n", page_id="1")
+    corners = ((0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0))
+    walls = tuple(SimpleNamespace(
+        canonical_wall_id=f"wall-{i}", member_wall_candidate_ids=(), role="internal_finished_wall_face",
+        physical_identity_resolved=True, **page,
+        plan_members=(SimpleNamespace(centerline_pts=(corners[i], corners[(i + 1) % 4])),)) for i in range(4))
+    room = SimpleNamespace(
+        canonical_room_id="room", canonical_bounding_wall_ids=(), bounding_wall_ids=(), bounding_wall_candidate_ids=(),
+        wall_relationships_complete=False, polygon_pdf_pts=corners, **page)
+    return SimpleNamespace(canonical_rooms=(room,), canonical_walls=walls, canonical_floors=(),
+                           unresolved_wall_candidate_ids=(), candidate_to_canonical_wall_id=None)
+
+
+def test_rooms_are_compared_with_the_walls_once_for_one_claim(monkeypatch):
+    import pb_cursor_raster_source_recognition_runtime as runtime
+
+    built = []
+    inventory = runtime._CursorParentWallInventory
+    monkeypatch.setattr(runtime, "_CursorParentWallInventory", lambda *a: built.append(a) or inventory(*a))
+    claim = _claim_of_one_square()
+    apply = runtime.cursor_apply_authenticated_parent_bounding_walls_to_claim
+    assert apply(claim) is claim and apply(claim) is claim
+    assert claim.canonical_rooms[0].canonical_bounding_wall_ids == ("wall-0", "wall-1", "wall-2", "wall-3")
+    assert len(built) == 1
+    # Another wall record on the same edge: the rooms are compared again, and the shared edge has no single owner.
+    claim.canonical_walls += (SimpleNamespace(**{**vars(claim.canonical_walls[0]), "canonical_wall_id": "rival"}),)
+    claim.canonical_rooms = (SimpleNamespace(**{
+        **vars(claim.canonical_rooms[0]), "canonical_bounding_wall_ids": (), "bounding_wall_ids": (),
+        "wall_relationships_complete": False}),)
+    apply(claim)
+    assert len(built) == 2
+    assert claim.canonical_rooms[0].canonical_bounding_wall_ids == ()
