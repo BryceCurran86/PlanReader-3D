@@ -1039,6 +1039,19 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "cursor_hatch_cannot_issue_section_quantity" in consume_src
     assert "cursor_open_plan_section_consume_from_claim" in consume_src
     assert "issue_section_quantity_from_hatch" in consume_src
+    from pb_cursor_raster_source_recognition_runtime import (
+        cursor_open_plan_section_consume_from_claim,
+    )
+
+    consume_params = inspect.signature(
+        cursor_open_plan_section_consume_from_claim
+    ).parameters
+    assert tuple(consume_params) == (
+        "claim",
+        "canonical_floor_id",
+        "proposed_room_label",
+        "corroborated_figured_area_m2",
+    )
     from pb_source_rcp_ceiling_correspondence_registrar import (
         register_rcp_ceiling_correspondence,
     )

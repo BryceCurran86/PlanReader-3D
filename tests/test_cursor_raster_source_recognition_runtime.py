@@ -2415,6 +2415,63 @@ def test_hatch_ticks_require_repeating_unfilled_rects_and_white_fills_are_not_ha
     assert exclusive["skip_unique_bind"] is False
     assert exclusive["white_fill_is_wall"] is False
     assert exclusive["white_fill_used_as_room_polygon"] is False
+
+
+def test_white_fill_and_hatch_extractors_honor_max_rows_and_stamp_safety_bound():
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=400)
+    for i in range(20):
+        x = 8.0 + (i % 10) * 8.0
+        y = 8.0 + (i // 10) * 8.0
+        page.draw_rect(
+            fitz.Rect(x, y, x + 4.0, y + 4.0),
+            color=(0.0, 0.0, 0.0),
+            fill=None,
+            width=0.4,
+        )
+        page.draw_rect(
+            fitz.Rect(200.0 + i, 200.0 + i, 210.0 + i, 210.0 + i),
+            color=(0.0, 0.0, 0.0),
+            fill=(1.0, 1.0, 1.0),
+        )
+    whites = cursor_white_background_fill_receipts(page, page_index=0, max_rows=3)
+    assert len(whites) == 3
+    ticks = cursor_extract_plan_sheet_hatch_tick_regions(
+        page, page_index=0, max_rows=3,
+    )
+    assert 1 <= len(ticks) <= 3
+    empty = cursor_white_background_fill_receipts(page, page_index=0, max_rows=0)
+    assert empty == ()
+    doc.close()
+
+    bound = fitz.open()
+    for _ in range(3):
+        sheet = bound.new_page(width=80, height=80)
+        for i in range(200):
+            sheet.draw_rect(
+                fitz.Rect(1.0 + (i % 20), 1.0 + (i // 20), 6.0 + (i % 20), 4.0 + (i // 20)),
+                color=(0.0, 0.0, 0.0),
+                fill=(1.0, 1.0, 1.0),
+            )
+
+    class _Extractor:
+        cursor_raster_recognition_live = {"status": "abstained", "pages": []}
+
+    extractor = _Extractor()
+    stamp_cursor_extractor_finish_scope_live(extractor, bound, {})
+    live = extractor.cursor_raster_recognition_live
+    assert live.get("white_background_fill_receipts") == []
+    assert live.get("white_background_fill_exceed_safety_bound") is True
+    assert live.get("unique_floor_mark_bind_allowed") is False
+    assert live.get("measurement_authorized") is False
+    assert live.get("commercial_publishable") is False
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        white_background_fill_receipts=live.get("white_background_fill_receipts"),
+    )
+    assert exclusive["skip_unique_bind"] is False
+    bound.close()
     labels = (
         {"text": "FOOD PREP", "bbox": (10.0, 8.0, 14.0, 12.0)},
         {"text": "WASH UP", "bbox": (16.0, 8.0, 20.0, 12.0)},
