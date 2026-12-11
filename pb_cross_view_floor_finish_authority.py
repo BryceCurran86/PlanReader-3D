@@ -2741,6 +2741,18 @@ class CrossViewFloorFinishProducer:
                         "raster_w4_thickness_provisional_receipts"
                     )
                     or (),
+                    raster_w10_floor_area_receipts=pkt.get(
+                        "raster_w10_floor_area_receipts"
+                    )
+                    or (),
+                    raster_w10_wall_height_receipts=pkt.get(
+                        "raster_w10_wall_height_receipts"
+                    )
+                    or (),
+                    raster_w10_room_height_receipts=pkt.get(
+                        "raster_w10_room_height_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

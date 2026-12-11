@@ -260,6 +260,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_w4_chain_extension_blocked_is_recorded,
     cursor_w10_ids_are_reused_verbatim,
     cursor_w4_thickness_authority_stays_provisional,
+    cursor_w10_does_not_publish_floor_area,
+    cursor_w10_wall_height_stays_unmeasured,
+    cursor_w10_room_height_stays_unmeasured,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -19205,4 +19208,98 @@ def test_parent_bounding_walls_apply_to_claim_and_commercial_exporter(monkeypatc
         candidate_count=1,
     )
     assert exclusive["skip_unique_bind"] is False
+
+
+def _assert_w10_unpublished_gate(
+    helper,
+    kind,
+    receipts_key,
+    flag_key,
+    extra_false,
+):
+    receipts = ({"kind": kind},)
+    sanitised = helper(receipts)
+    assert sanitised["skip_unique_bind"] is False
+    assert sanitised["wall_authority"] is False
+    assert sanitised["existence_authority"] is False
+    assert sanitised["opening_authority"] is False
+    assert sanitised["prediction_input"] is False
+    assert sanitised["takeoff_eligible"] is False
+    assert sanitised["measurement_authorized"] is False
+    for key in extra_false:
+        assert sanitised[key] is False
+    assert len(sanitised[receipts_key]) == 1
+    extractor = type("Extractor", (), {})()
+    extractor.cursor_raster_recognition_live = {}
+    extractor.cursor_raster_canonical_handoff_live = {
+        "sidecars": (
+            {
+                "open_plan_section_evidence": {
+                    receipts_key: list(receipts),
+                },
+            },
+        ),
+    }
+    pkt = cursor_finish_scope_packet_from_extractor(extractor)
+    assert len(pkt[receipts_key]) == 1
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+        **{receipts_key: pkt.get(receipts_key)},
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive[flag_key] is True
+    assert exclusive["measurement_authorized"] is False
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
+    assert exclusive["cu30_sidecar_is_not_unique_bind"] is True
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+        **{receipts_key: pkt.get(receipts_key)},
+    )
+    assert section_skip["skip_unique_bind"] is True
+    copied = cursor_copy_review_dimension_tokens_onto_section_row(
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "skip_unique_bind": True,
+        },
+        **{receipts_key: pkt.get(receipts_key)},
+    )
+    assert copied["skip_unique_bind"] is True
+    assert copied["measurement_authorized"] is False
+    assert copied["wall_authority"] is False
+    assert len(copied[receipts_key]) == 1
+
+
+def test_w10_does_not_publish_floor_area_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_does_not_publish_floor_area,
+        "raster_w10_floor_area",
+        "raster_w10_floor_area_receipts",
+        "w10_does_not_publish_floor_area",
+        ("specified_floor_area_published", "floor_area_from_w10"),
+    )
+
+
+def test_w10_wall_height_stays_unmeasured_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_wall_height_stays_unmeasured,
+        "raster_w10_wall_height",
+        "raster_w10_wall_height_receipts",
+        "w10_wall_height_stays_unmeasured",
+        ("wall_height_published", "height_from_w10"),
+    )
+
+
+def test_w10_room_height_stays_unmeasured_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_room_height_stays_unmeasured,
+        "raster_w10_room_height",
+        "raster_w10_room_height_receipts",
+        "w10_room_height_stays_unmeasured",
+        ("room_height_published", "room_height_from_w10"),
+    )
 
