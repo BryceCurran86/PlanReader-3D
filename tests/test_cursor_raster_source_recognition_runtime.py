@@ -740,6 +740,42 @@ def test_cu32_cu35_recover_internals_junctions_shorts_and_piers():
     )
 
 
+def test_cu31_cu80_vector_only_stage_and_opening_kinds():
+    outer = (
+        (10.0, 10.0, 110.0, 10.0),
+        (110.0, 10.0, 110.0, 110.0),
+        (10.0, 110.0, 110.0, 110.0),
+        (10.0, 10.0, 10.0, 110.0),
+    )
+    stage = run_cursor_raster_recognition_stage(
+        png_bytes=None,
+        source_sha256="a" * 64,
+        page_index=0,
+        native_vector_segments=outer,
+        native_vector_openings=(
+            {"trace_opening_id": "h1", "kind": "hinged", "bounds_pdf_pts": (40.0, 8.0, 55.0, 12.0)},
+            {"trace_opening_id": "c1", "kind": "cavity slider", "bounds_pdf_pts": (70.0, 8.0, 90.0, 12.0)},
+            {"trace_opening_id": "r1", "kind": "robe slider", "bounds_pdf_pts": (20.0, 108.0, 40.0, 112.0)},
+            {"trace_opening_id": "w1", "kind": "window", "bounds_pdf_pts": (40.0, 108.0, 70.0, 112.0)},
+        ),
+        source_words=(
+            {"text": "2100", "bbox": (42.0, 100.0, 60.0, 108.0), "page_index": 0, "block_no": 1},
+        ),
+        max_raster_axis_segments=(),
+    )
+    assert stage["measurement_authorized"] is False
+    assert stage["commercial_publishable"] is False
+    assert stage["tasks"]["CU31"]["status"] == "CANDIDATE"
+    assert stage["tasks"]["CU55"]["status"] == "CANDIDATE"
+    assert stage["tasks"]["CU56"]["status"] == "CANDIDATE"
+    assert stage["tasks"]["CU58"]["status"] == "CANDIDATE"
+    assert stage["tasks"]["CU58"]["measurement_authorized"] is False
+    src = open("pb_planreader_pdf_extractor.py", encoding="utf-8").read()
+    assert "CU01–CU80" in src or "CU01-CU80" in src
+    assert "png_bytes=None" in src
+    assert "native_vector_openings=openings_by_page.get(plan_page, ())" in src
+
+
 def test_cu01_corroborates_max_inside_face_without_selecting():
     faces = _box_faces()
     receipt = compile_cursor_raster_recognition(
