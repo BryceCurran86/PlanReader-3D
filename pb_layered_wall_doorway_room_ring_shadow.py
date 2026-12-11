@@ -3385,10 +3385,7 @@ def build_layered_wall_doorway_room_rings(
     free_space_enclosed_part_count = 0
     free_space_max_enclosed_area_pt2 = 0.0
     drafting_pocket_sliver_count = 0
-    enclosed_parts: list[Polygon] = []
     for part in _polygon_parts(free):
-        if wall_outline_continuity and not part.boundary.intersects(domain.boundary.buffer(NOISE_PT)):
-            enclosed_parts.append(part)
         if part.area <= NOISE_PT * NOISE_PT:
             continue
         free_space_part_count += 1
@@ -3485,6 +3482,8 @@ def build_layered_wall_doorway_room_rings(
     candidate = any(r.status is EvidenceResolutionStatus.CANDIDATE for r in rings)
     outlines: tuple[Mapping[str, Any], ...] = ()
     if wall_outline_continuity:
+        page_edge = domain.boundary.buffer(NOISE_PT)
+        enclosed_parts = [part for part in _polygon_parts(free) if not part.boundary.intersects(page_edge)]
         outlines = enclosed_wall_outlines(
             barrier, enclosed_parts,
             [(r.record_id, Polygon(r.polygon_pdf_pts, r.interior_hole_rings_pdf_pts)) for r in rings
