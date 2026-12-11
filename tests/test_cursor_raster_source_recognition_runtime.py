@@ -269,6 +269,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_w10_level_elevation_stays_unmeasured,
     cursor_w10_room_number_stays_unpublished,
     cursor_w10_does_not_emit_quantity_evidence,
+    cursor_w10_level_index_is_not_storey_identity,
+    cursor_w10_never_emits_canonical_floor,
+    cursor_w10_never_emits_canonical_ceiling,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -19369,5 +19372,35 @@ def test_w10_does_not_emit_quantity_evidence_not_unique_bind():
         "raster_w10_quantity_evidence_receipts",
         "w10_does_not_emit_quantity_evidence",
         ("quantity_evidence_emitted", "persistence_from_w10"),
+    )
+
+
+def test_w10_level_index_is_not_storey_identity_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_level_index_is_not_storey_identity,
+        "raster_w10_level_index",
+        "raster_w10_level_index_receipts",
+        "w10_level_index_is_not_storey_identity",
+        ("level_index_is_storey", "storey_from_w10"),
+    )
+
+
+def test_w10_never_emits_canonical_floor_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_never_emits_canonical_floor,
+        "raster_w10_canonical_floor",
+        "raster_w10_canonical_floor_receipts",
+        "w10_never_emits_canonical_floor",
+        ("canonical_floor_emitted", "floor_from_w10"),
+    )
+
+
+def test_w10_never_emits_canonical_ceiling_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_never_emits_canonical_ceiling,
+        "raster_w10_canonical_ceiling",
+        "raster_w10_canonical_ceiling_receipts",
+        "w10_never_emits_canonical_ceiling",
+        ("canonical_ceiling_emitted", "ceiling_from_w10"),
     )
 
