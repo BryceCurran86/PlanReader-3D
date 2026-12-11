@@ -1389,6 +1389,18 @@ def register_cross_sheet_floor_finish_correspondences(
                     "raster_pt_band_pair_receipts"
                 )
                 or (),
+                raster_gold_free_shadow_receipts=pkt.get(
+                    "raster_gold_free_shadow_receipts"
+                )
+                or (),
+                raster_canonical_wall_openings_receipts=pkt.get(
+                    "raster_canonical_wall_openings_receipts"
+                )
+                or (),
+                raster_canonical_opening_takeoff_receipts=pkt.get(
+                    "raster_canonical_opening_takeoff_receipts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:

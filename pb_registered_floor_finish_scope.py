@@ -995,6 +995,15 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_pt_band_pair_receipts=row.get(
                     "raster_pt_band_pair_receipts"
                 ),
+                raster_gold_free_shadow_receipts=row.get(
+                    "raster_gold_free_shadow_receipts"
+                ),
+                raster_canonical_wall_openings_receipts=row.get(
+                    "raster_canonical_wall_openings_receipts"
+                ),
+                raster_canonical_opening_takeoff_receipts=row.get(
+                    "raster_canonical_opening_takeoff_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
