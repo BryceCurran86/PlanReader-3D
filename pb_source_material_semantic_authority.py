@@ -3069,6 +3069,23 @@ class SourceMaterialSemanticProducer:
                     "record": record,
                 }
 
+            try:
+                from pb_cursor_raster_source_recognition_runtime import (
+                    cursor_stamp_source_extra_codes,
+                )
+            except ImportError:
+                cursor_stamp_source_extra_codes = None
+            if cursor_stamp_source_extra_codes is not None:
+                confirmed_codes = tuple(sorted(confirmed_dictionary))
+                cursor_stamp_source_extra_codes(
+                    self._source,
+                    extra_codes=confirmed_codes,
+                )
+                cursor_stamp_source_extra_codes(
+                    self,
+                    extra_codes=confirmed_codes,
+                )
+
             for page_number, viewport, page_words in drawing_viewports:
                 plan_key = (str(page_number), viewport.view_id)
                 plan_shadow = plan_key in self._plan_ownership_ids

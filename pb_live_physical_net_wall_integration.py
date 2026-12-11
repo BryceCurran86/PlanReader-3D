@@ -1437,6 +1437,32 @@ def _collect_live_physical_net_wall_claim(
                     floor_finish_quantity_evidence.extend(
                         q for scope in floor_finish_scope_recoveries
                         for q in scope.claim.floor_finish_quantity_evidence)
+                try:
+                    from collections.abc import Mapping
+                    from pb_cursor_raster_source_recognition_runtime import (
+                        cursor_open_plan_section_consume_from_claim,
+                        cursor_open_plan_section_handoffs_from_carrier,
+                    )
+                except ImportError:
+                    cursor_open_plan_section_consume_from_claim = None
+                if cursor_open_plan_section_consume_from_claim is not None:
+                    for row in cursor_open_plan_section_handoffs_from_carrier(
+                        canonical_floors
+                    ):
+                        if not isinstance(row, Mapping):
+                            continue
+                        consumed = cursor_open_plan_section_consume_from_claim(
+                            canonical_floors,
+                            canonical_floor_id=row.get("canonical_floor_id"),
+                            proposed_room_label=row.get("proposed_room_label"),
+                            corroborated_figured_area_m2=row.get(
+                                "area_record_normalized_m2"
+                            ),
+                        )
+                        if consumed.get("commercial_publishable") or consumed.get(
+                            "measurement_authorized"
+                        ):
+                            continue
 
     if include_surface_finishes and has_documented_surface_area:
         mark_stage("surface_floor_finishes")

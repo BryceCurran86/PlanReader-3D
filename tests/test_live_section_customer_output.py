@@ -117,3 +117,47 @@ def test_section_family_admission_preserves_sealed_identity_and_rejects_overlap(
     assert module.admitted_section_family(run,rows,(old,),family=family)==((),None,())
     disjoint=dict(old,source_bbox=[1000,1000,1100,1100],canonical_entity_ids=[],commercial_projection_provenance={})
     assert module.admitted_section_family(run,rows,(disjoint,),family=family)[2]==rows
+
+
+def test_commercial_exporter_recovers_parent_bounding_walls_before_seal(monkeypatch):
+    import inspect
+    from types import SimpleNamespace as NS
+    claim=setup(monkeypatch)
+    src=inspect.getsource(module.project_live_section_customer_output)
+    assert "cursor_apply_authenticated_parent_bounding_walls_to_claim" in src
+    room=NS(
+        canonical_room_id="floor",
+        bounding_wall_ids=("raw-a",),
+        canonical_bounding_wall_ids=(),
+        wall_relationships_complete=False,
+        document_id="doc",
+        revision_id="rev",
+        source_sha256="a"*64,
+        snapshot_id="snap",
+        page_id="1",
+    )
+    wall=NS(
+        canonical_wall_id="cw1",
+        member_wall_candidate_ids=("raw-a",),
+        role="internal_finished_wall_face",
+        physical_identity_resolved=True,
+        document_id="doc",
+        revision_id="rev",
+        source_sha256="a"*64,
+        snapshot_id="snap",
+        page_id="1",
+        plan_members=(),
+    )
+    claim.canonical_rooms=(room,)
+    claim.canonical_walls=(wall,)
+    claim.canonical_floors=(NS(canonical_floor_id="floor", room_entity_id="floor",
+                               bounding_wall_ids=(), canonical_bounding_wall_ids=()),)
+    seen=[]
+    original=module.seal_live_floor_sections
+    def exporter(**kw):
+        seen.append(kw["claim"].canonical_rooms[0].canonical_bounding_wall_ids)
+        return original(**kw)
+    monkeypatch.setattr(module,"seal_live_floor_sections",exporter)
+    module.project_live_section_customer_output(claim=claim,workspace_id=1,project_id="test")
+    assert seen and seen[0]==("cw1",)
+    assert room.wall_relationships_complete is True

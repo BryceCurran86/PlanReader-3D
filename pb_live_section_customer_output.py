@@ -25,6 +25,14 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
         source=getattr(claim,"section_source_runtime",None) or getattr(claim,"section_geometry_source_runtime",None)
     if source is None:
         return None,(),(("source","original section source unavailable"),)
+    try:
+        from pb_cursor_raster_source_recognition_runtime import (
+            cursor_apply_authenticated_parent_bounding_walls_to_claim,
+        )
+    except ImportError:
+        cursor_apply_authenticated_parent_bounding_walls_to_claim = None
+    if cursor_apply_authenticated_parent_bounding_walls_to_claim is not None:
+        claim = cursor_apply_authenticated_parent_bounding_walls_to_claim(claim)
     from pb_section_material_session import SectionMaterialSession
     with SectionMaterialSession() as material_session:
         runs=[]

@@ -377,6 +377,48 @@ def _matching_floor(
     return floor
 
 
+def _matching_parent_floor_for_section_gate(
+    floors: LiveCanonicalFloorSurfaceComposition,
+    area_record: CrossViewRoomAreaRecord | SameViewRoomAreaRecord,
+) -> Optional[LiveCanonicalFloorSurfaceObject]:
+    """Unique parent floor by source-room face for section-gate only.
+
+    A finish/functional section figured area is smaller than the parent room
+    metric area, so ``_matching_floor`` correctly refuses unique-bind. This
+    match must never unique-bind a floor finish.
+    """
+    face = getattr(area_record, "source_room_face_record_id", None)
+    if type(face) is not str or not face or face != face.strip():
+        return None
+    matches = [
+        floor
+        for floor in floors.floors
+        if floor.source_room_face_record_id == face
+    ]
+    if len(matches) != 1:
+        return None
+    floor = matches[0]
+    area_evidence = getattr(area_record, "area_evidence", None)
+    if (
+        area_evidence is None
+        or area_evidence.status is not EvidenceResolutionStatus.CORROBORATED
+        or _dimension_box(area_record) is None
+    ):
+        return None
+    if floor.document_id != area_evidence.document_id:
+        return None
+    metadata = (
+        area_evidence.metadata
+        if isinstance(area_evidence.metadata, Mapping)
+        else {}
+    )
+    if _clean(metadata.get("source_sha256")).lower() != floor.source_sha256.lower():
+        return None
+    if _clean(metadata.get("room_revision_id")) != floor.revision_id:
+        return None
+    return floor
+
+
 def _floor_finish_viewports(
     source: SourceVisibilityProducer,
     *,
@@ -730,6 +772,7 @@ class CrossViewFloorFinishResult:
     records: tuple[CrossViewFloorFinishRecord, ...]
     unresolved_canonical_floor_ids: tuple[str, ...]
     schema_version: str = CROSS_VIEW_FLOOR_FINISH_SCHEMA_VERSION
+    open_plan_section_handoffs: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def quantities(self) -> tuple[QuantityEvidence, ...]:
@@ -1197,23 +1240,28 @@ class CrossViewFloorFinishProducer:
             area_by_source_room[key]
             for key in sorted(area_by_source_room)
         )
+        disputed_area_records = tuple(
+            record
+            for record in (
+                *(self._room_areas.records if self._room_areas is not None else ()),
+                *(
+                    self._same_view_room_areas.records
+                    if self._same_view_room_areas is not None
+                    else ()
+                ),
+            )
+            if getattr(record, "source_room_face_record_id", None)
+            in disputed_area_source_ids
+        )
         unresolved_disputed_area_floors = {
             floor.canonical_floor_id
             for floor in self._floors.floors
             if floor.source_room_face_record_id in disputed_area_source_ids
         }
-        if not area_records:
+        if not area_records and not disputed_area_records:
             return CrossViewFloorFinishResult(
-                status=(
-                    EvidenceResolutionStatus.CONFLICT
-                    if disputed_area_source_ids
-                    else EvidenceResolutionStatus.ABSTAINED
-                ),
-                reason_codes=(
-                    (CROSS_VIEW_FLOOR_FINISH_CONFLICT,)
-                    if disputed_area_source_ids
-                    else (CROSS_VIEW_FLOOR_FINISH_UNAVAILABLE,)
-                ),
+                status=EvidenceResolutionStatus.ABSTAINED,
+                reason_codes=(CROSS_VIEW_FLOOR_FINISH_UNAVAILABLE,),
                 records=(),
                 unresolved_canonical_floor_ids=tuple(sorted(
                     unresolved_disputed_area_floors
@@ -1223,7 +1271,7 @@ class CrossViewFloorFinishProducer:
         document_ids: set[str] = set()
         revision_ids: set[str] = set()
         source_hashes: set[str] = set()
-        for record in area_records:
+        for record in area_records or disputed_area_records:
             metadata = (
                 record.area_evidence.metadata
                 if isinstance(record.area_evidence.metadata, Mapping)
@@ -1316,6 +1364,7 @@ class CrossViewFloorFinishProducer:
 
         records: list[CrossViewFloorFinishRecord] = []
         unresolved: set[str] = set(unresolved_disputed_area_floors)
+        open_plan_section_handoffs: list[dict[str, Any]] = []
         conflict = bool(disputed_area_source_ids)
 
         # Cross-view fallback: a floor-finish plan may carry the room label and
@@ -1522,15 +1571,29 @@ class CrossViewFloorFinishProducer:
 
             return candidates
 
-        for area_record in area_records:
+        bind_work: list[tuple[Any, bool]] = [
+            (record, True) for record in area_records
+        ]
+        seen_area_ids = {id(record) for record in area_records}
+        for record in disputed_area_records:
+            if id(record) not in seen_area_ids:
+                bind_work.append((record, False))
+                seen_area_ids.add(id(record))
+
+        for area_record, allow_unique_bind in bind_work:
             floor = _matching_floor(self._floors, area_record)
             if floor is None:
-                expected = _expected_floor_id(
-                    document_id=area_record.area_evidence.document_id,
-                    physical_room_id=area_record.physical_room_id,
+                floor = _matching_parent_floor_for_section_gate(
+                    self._floors, area_record,
                 )
-                unresolved.add(expected)
-                continue
+                allow_unique_bind = False
+                if floor is None:
+                    expected = _expected_floor_id(
+                        document_id=area_record.area_evidence.document_id,
+                        physical_room_id=area_record.physical_room_id,
+                    )
+                    unresolved.add(expected)
+                    continue
             box = _dimension_box(area_record)
             if box is None:
                 unresolved.add(floor.canonical_floor_id)
@@ -1563,103 +1626,123 @@ class CrossViewFloorFinishProducer:
             binding_mode = "dimension_box"
             support_source_partition_id = ""
             support_block_no = None
-            if len(candidates) > 1:
-                unresolved.add(floor.canonical_floor_id)
-                conflict = True
-                continue
-            if len(candidates) == 1:
-                occurrence, definition = candidates[0]
-                if native_floor is not None and (
-                    occurrence.page_id != dimension_page
-                    or not _bbox_fully_inside(occurrence.bbox_pdf_pts, box)
-                    or any(not _bbox_fully_inside(mark.bbox_pdf_pts, box)
-                           for mark, _ in repeated_parent_marks)
-                ):
-                    binding_mode = "finished_floor_polygon"
-                # The explicit source-owned F07 shadow authenticates the
-                # finish DRAWING, not cross-sheet PHYSICAL room equivalence.
-                # A p11 mark inside p11 figured dimensions cannot silently
-                # become a p7 physical-floor material without an independent
-                # source wall/room correspondence producer. Preserve the
-                # ordinary existing consumer unmodified.
-                if not _source_owned_mark_eligible_for_existing_physical_floor(
-                    floor=floor,
-                    occurrence=occurrence,
-                    source_owned_shadow=bool(self._physical_plan_page_ids),
-                    require_registered_receipt=self._require_registered_cross_sheet,
-                    correspondence_records=self._correspondence_records,
-                    dimension_box=box,
-                ):
-                    unresolved.add(floor.canonical_floor_id)
-                    continue
-                proposed_label = _clean(area_record.room_label)
-                parent_shared_labels = tuple(
-                    sorted(
-                        {
-                            _clean(other.room_label)
-                            for other in area_records
-                            if _clean(other.room_label)
-                            and (
-                                other.physical_room_id == area_record.physical_room_id
-                                or other.source_room_face_record_id == area_record.source_room_face_record_id
-                            )
-                        }
-                    )
-                )
-                matched_corr = next(
-                    (
-                        cr
-                        for cr in (self._correspondence_records or ())
-                        if getattr(cr, "canonical_floor_id", None) == floor.canonical_floor_id
-                    ),
-                    None,
-                )
-                corr_target_box = getattr(matched_corr, "target_box_pdf_pts", None)
-                parent_inter_area = None
-                parent_total_area = None
-                box_inter_area = None
-                box_total_area = None
-                if (
-                    not same_sheet
-                    and corr_target_box is not None
-                    and len(corr_target_box) == 4
-                    and native_floor is not None
-                    and native_floor.is_valid
-                    and native_floor.area > 0
-                ):
-                    tgt_poly = geometry_box(*corr_target_box)
-                    if tgt_poly.area > 0:
-                        parent_inter_area = native_floor.intersection(tgt_poly.buffer(4.0)).area
-                        parent_total_area = native_floor.area
-                        box_inter_area = native_floor.intersection(tgt_poly).area
-                        box_total_area = tgt_poly.area
-                open_plan_section_names = (
-                    parent_shared_labels
-                    if len(parent_shared_labels) > 1
-                    or (
-                        parent_inter_area is not None
-                        and parent_total_area
-                        and (parent_inter_area / parent_total_area) < 0.95
-                    )
-                    else ()
-                )
-                all_page_marks = tuple(
+            proposed_label = _clean(area_record.room_label)
+            parent_shared_labels = tuple(
+                sorted(
                     {
-                        "code": occ_item.code,
-                        "x": 0.5 * (occ_item.bbox_pdf_pts[0] + occ_item.bbox_pdf_pts[2]),
-                        "y": 0.5 * (occ_item.bbox_pdf_pts[1] + occ_item.bbox_pdf_pts[3]),
+                        _clean(other.room_label)
+                        for other in area_records
+                        if _clean(other.room_label)
+                        and (
+                            other.physical_room_id == area_record.physical_room_id
+                            or other.source_room_face_record_id == area_record.source_room_face_record_id
+                        )
                     }
-                    for occ_item in page_occurrences.for_page(occurrence.page_id)
                 )
-                try:
-                    from pb_cursor_raster_source_recognition_runtime import (
-                        cursor_finish_scope_packet_from_extractor,
-                        cursor_section_not_room_bind_gate,
+            )
+            matched_corr = next(
+                (
+                    cr
+                    for cr in (self._correspondence_records or ())
+                    if getattr(cr, "canonical_floor_id", None) == floor.canonical_floor_id
+                ),
+                None,
+            )
+            corr_target_box = getattr(matched_corr, "target_box_pdf_pts", None)
+            parent_inter_area = None
+            parent_total_area = None
+            box_inter_area = None
+            box_total_area = None
+            if (
+                not same_sheet
+                and corr_target_box is not None
+                and len(corr_target_box) == 4
+                and native_floor is not None
+                and native_floor.is_valid
+                and native_floor.area > 0
+            ):
+                tgt_poly = geometry_box(*corr_target_box)
+                if tgt_poly.area > 0:
+                    parent_inter_area = native_floor.intersection(tgt_poly.buffer(4.0)).area
+                    parent_total_area = native_floor.area
+                    box_inter_area = native_floor.intersection(tgt_poly).area
+                    box_total_area = tgt_poly.area
+            open_plan_section_names = (
+                parent_shared_labels
+                if len(parent_shared_labels) > 1
+                or (
+                    parent_inter_area is not None
+                    and parent_total_area
+                    and (parent_inter_area / parent_total_area) < 0.95
+                )
+                else ()
+            )
+            mark_page_ids: list[str] = []
+            for pid in (dimension_page, _clean(getattr(floor, "page_id", None))):
+                token = _clean(pid)
+                if token and token not in mark_page_ids:
+                    mark_page_ids.append(token)
+            all_page_marks = tuple(
+                {
+                    "code": occ_item.code,
+                    "x": 0.5 * (mark_box[0] + mark_box[2]),
+                    "y": 0.5 * (mark_box[1] + mark_box[3]),
+                    "page_id": occ_item.page_id,
+                }
+                for pid in mark_page_ids
+                for occ_item in page_occurrences.for_page(pid)
+                for mark_box in (_bbox(occ_item.bbox_pdf_pts),)
+                if mark_box is not None
+            )
+            try:
+                from pb_cursor_raster_source_recognition_runtime import (
+                    cursor_corroborated_figured_area_section_handoff,
+                    cursor_extra_codes_for_finish_scope_packet,
+                    cursor_finish_scope_packet_from_extractor,
+                    cursor_finish_scope_packet_from_pdf_bytes,
+                    cursor_finish_scope_packet_from_source,
+                    cursor_merge_plan_sheet_finish_marks,
+                    cursor_section_not_room_bind_gate,
+                    cursor_stamp_source_extra_codes,
+                )
+            except ImportError:
+                cursor_corroborated_figured_area_section_handoff = None
+                cursor_extra_codes_for_finish_scope_packet = None
+                cursor_finish_scope_packet_from_extractor = None
+                cursor_finish_scope_packet_from_pdf_bytes = None
+                cursor_finish_scope_packet_from_source = None
+                cursor_merge_plan_sheet_finish_marks = None
+                cursor_section_not_room_bind_gate = None
+                cursor_stamp_source_extra_codes = None
+            if cursor_section_not_room_bind_gate is not None:
+                occ_codes = (
+                    cursor_extra_codes_for_finish_scope_packet(
+                        self._source, all_page_marks
                     )
-                except ImportError:
-                    cursor_finish_scope_packet_from_extractor = None
-                    cursor_section_not_room_bind_gate = None
-                if cursor_section_not_room_bind_gate is not None:
+                    if cursor_extra_codes_for_finish_scope_packet is not None
+                    else tuple(
+                        sorted(
+                            {
+                                str(row.get("code") or "").strip().upper()
+                                for row in all_page_marks
+                                if str(row.get("code") or "").strip()
+                            }
+                        )
+                    )
+                )
+                if cursor_stamp_source_extra_codes is not None:
+                    cursor_stamp_source_extra_codes(
+                        self._source, extra_codes=occ_codes
+                    )
+                if cursor_finish_scope_packet_from_source is not None:
+                    pkt = cursor_finish_scope_packet_from_source(
+                        self._source,
+                        source_bytes=_cross_view_source_bytes(
+                            self._source, floor.revision_id,
+                        ),
+                        extra_codes=occ_codes or None,
+                    )
+                else:
                     extractor = getattr(self._source, "_extractor", None) or getattr(
                         getattr(self._source, "_producer", None), "_extractor", None
                     )
@@ -1668,41 +1751,1161 @@ class CrossViewFloorFinishProducer:
                         if extractor is not None and cursor_finish_scope_packet_from_extractor is not None
                         else {}
                     )
-                    if not isinstance(pkt, Mapping):
-                        pkt = {}
-                    gate = cursor_section_not_room_bind_gate(
-                        proposed_room_label=proposed_label,
-                        section_label_tokens=open_plan_section_names,
-                        title_strip_label_tokens=pkt.get("title_strip_room_names") or (),
-                        marks=pkt.get("plan_sheet_finish_marks") or all_page_marks,
-                        box=box,
-                        candidate_count=len(candidates),
-                        parent_intersection_area=parent_inter_area,
-                        parent_area=parent_total_area,
-                        box_intersection_area=box_inter_area,
-                        box_area=box_total_area,
-                        wall_bounded_polygon_pdf_pts=floor.polygon_pdf_pts,
-                        target_box_pdf_pts=corr_target_box,
+                    if (
+                        (not isinstance(pkt, Mapping) or not pkt.get("label_rows"))
+                        and cursor_finish_scope_packet_from_pdf_bytes is not None
+                    ):
+                        pkt = cursor_finish_scope_packet_from_pdf_bytes(
+                            _cross_view_source_bytes(
+                                self._source, floor.revision_id,
+                            ),
+                            extra_codes=occ_codes or None,
+                        )
+                if not isinstance(pkt, Mapping):
+                    pkt = {}
+                merged_marks = (
+                    cursor_merge_plan_sheet_finish_marks(
+                        pkt.get("plan_sheet_finish_marks"),
+                        all_page_marks,
                     )
-                    if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
-                        unresolved.add(floor.canonical_floor_id)
-                        continue
-                elif open_plan_section_names and proposed_label in open_plan_section_names:
+                    if cursor_merge_plan_sheet_finish_marks is not None
+                    else (pkt.get("plan_sheet_finish_marks") or all_page_marks)
+                )
+                gate = cursor_section_not_room_bind_gate(
+                    proposed_room_label=proposed_label,
+                    section_label_tokens=open_plan_section_names,
+                    title_strip_label_tokens=pkt.get("title_strip_room_names") or (),
+                    marks=merged_marks,
+                    box=box,
+                    candidate_count=len(candidates),
+                    parent_intersection_area=parent_inter_area,
+                    parent_area=parent_total_area,
+                    box_intersection_area=box_inter_area,
+                    box_area=box_total_area,
+                    wall_bounded_polygon_pdf_pts=floor.polygon_pdf_pts,
+                    target_box_pdf_pts=corr_target_box,
+                    label_rows=pkt.get("label_rows") or (),
+                    parent_page_id=getattr(floor, "page_id", None),
+                    hatch_tick_regions=pkt.get("hatch_tick_regions") or (),
+                    white_background_fill_receipts=pkt.get(
+                        "white_background_fill_receipts"
+                    )
+                    or (),
+                    plan_sheet_mm_dimension_tokens=pkt.get(
+                        "plan_sheet_mm_dimension_tokens"
+                    )
+                    or (),
+                    same_native_block_dimension_tokens=pkt.get(
+                        "same_native_block_dimension_tokens"
+                    )
+                    or (),
+                    false_internal_wall_assumption_faces=pkt.get(
+                        "false_internal_wall_assumption_faces"
+                    )
+                    or (),
+                    section_transition_gaps_pdf_pts=pkt.get(
+                        "section_transition_gaps_pdf_pts"
+                    )
+                    or (),
+                    label_parent_box_pages=pkt.get("label_parent_box_pages") or (),
+                    same_native_block_label_code_pairs=pkt.get(
+                        "same_native_block_label_code_pairs"
+                    )
+                    or (),
+                    annotation_thin_runs_pdf_pts=pkt.get(
+                        "annotation_thin_runs_pdf_pts"
+                    )
+                    or (),
+                    overlapping_raster_tile_faces_pdf_pts=pkt.get(
+                        "overlapping_raster_tile_faces_pdf_pts"
+                    )
+                    or (),
+                    native_vector_overlay_pdf_pts=pkt.get(
+                        "native_vector_overlay_pdf_pts"
+                    )
+                    or (),
+                    raster_vector_registration_receipts=pkt.get(
+                        "raster_vector_registration_receipts"
+                    )
+                    or (),
+                    internal_raster_wall_segments_pdf_pts=pkt.get(
+                        "internal_raster_wall_segments_pdf_pts"
+                    )
+                    or (),
+                    raster_t_junctions_pdf_pts=pkt.get(
+                        "raster_t_junctions_pdf_pts"
+                    )
+                    or (),
+                    raster_corner_junctions_pdf_pts=pkt.get(
+                        "raster_corner_junctions_pdf_pts"
+                    )
+                    or (),
+                    raster_thickness_steps_pt=pkt.get(
+                        "raster_thickness_steps_pt"
+                    )
+                    or (),
+                    double_line_vs_drafting_faces_pdf_pts=pkt.get(
+                        "double_line_vs_drafting_faces_pdf_pts"
+                    )
+                    or (),
+                    isolated_raster_piers_pdf_pts=pkt.get(
+                        "isolated_raster_piers_pdf_pts"
+                    )
+                    or (),
+                    angled_raster_boundaries_pdf_pts=pkt.get(
+                        "angled_raster_boundaries_pdf_pts"
+                    )
+                    or (),
+                    competing_raster_perimeter_clusters=pkt.get(
+                        "competing_raster_perimeter_clusters"
+                    )
+                    or (),
+                    raster_coverage_discontinuities_pdf_pts=pkt.get(
+                        "raster_coverage_discontinuities_pdf_pts"
+                    )
+                    or (),
+                    unresolved_raster_wall_segment_receipts=pkt.get(
+                        "unresolved_raster_wall_segment_receipts"
+                    )
+                    or (),
+                    raster_doorway_interruptions_pdf_pts=pkt.get(
+                        "raster_doorway_interruptions_pdf_pts"
+                    )
+                    or (),
+                    raster_window_frame_linework_pdf_pts=pkt.get(
+                        "raster_window_frame_linework_pdf_pts"
+                    )
+                    or (),
+                    raster_door_leaf_or_swing_pdf_pts=pkt.get(
+                        "raster_door_leaf_or_swing_pdf_pts"
+                    )
+                    or (),
+                    raster_slider_tracks_pdf_pts=pkt.get(
+                        "raster_slider_tracks_pdf_pts"
+                    )
+                    or (),
+                    raster_damaged_ink_pdf_pts=pkt.get(
+                        "raster_damaged_ink_pdf_pts"
+                    )
+                    or (),
+                    raster_shared_pier_adjacent_openings_pdf_pts=pkt.get(
+                        "raster_shared_pier_adjacent_openings_pdf_pts"
+                    )
+                    or (),
+                    raster_topology_only_doorway_closures_pdf_pts=pkt.get(
+                        "raster_topology_only_doorway_closures_pdf_pts"
+                    )
+                    or (),
+                    raster_room_perimeter_gaps_pdf_pts=pkt.get(
+                        "raster_room_perimeter_gaps_pdf_pts"
+                    )
+                    or (),
+                    raster_styles_retained=pkt.get("raster_styles_retained") or (),
+                    section_registration_handoffs=pkt.get(
+                        "section_registration_handoffs"
+                    )
+                    or (),
+                    max_inside_face_candidates=pkt.get(
+                        "max_inside_face_candidates"
+                    )
+                    or (),
+                    raster_wall_band_faces_pdf_pts=pkt.get(
+                        "raster_wall_band_faces_pdf_pts"
+                    )
+                    or (),
+                    wall_vs_annotation_receipts=pkt.get(
+                        "wall_vs_annotation_receipts"
+                    )
+                    or (),
+                    raster_short_returns_pdf_pts=pkt.get(
+                        "raster_short_returns_pdf_pts"
+                    )
+                    or (),
+                    raster_interrupted_faces_pdf_pts=pkt.get(
+                        "raster_interrupted_faces_pdf_pts"
+                    )
+                    or (),
+                    raster_genuine_wall_gaps_pdf_pts=pkt.get(
+                        "raster_genuine_wall_gaps_pdf_pts"
+                    )
+                    or (),
+                    raster_budget_receipts=pkt.get("raster_budget_receipts")
+                    or (),
+                    protected_quantity_retention_receipts=pkt.get(
+                        "protected_quantity_retention_receipts"
+                    )
+                    or (),
+                    raster_max_handoff_receipts=pkt.get(
+                        "raster_max_handoff_receipts"
+                    )
+                    or (),
+                    raster_colour_receipts=pkt.get("raster_colour_receipts")
+                    or (),
+                    raster_snap_receipts=pkt.get("raster_snap_receipts") or (),
+                    raster_non_wall_loop_receipts=pkt.get(
+                        "raster_non_wall_loop_receipts"
+                    )
+                    or (),
+                    raster_one_hop_receipts=pkt.get("raster_one_hop_receipts")
+                    or (),
+                    raster_ranking_receipts=pkt.get("raster_ranking_receipts")
+                    or (),
+                    raster_opening_host_receipts=pkt.get(
+                        "raster_opening_host_receipts"
+                    )
+                    or (),
+                    raster_assumed_receipts=pkt.get("raster_assumed_receipts")
+                    or (),
+                    raster_title_block_scale_receipts=pkt.get(
+                        "raster_title_block_scale_receipts"
+                    )
+                    or (),
+                    raster_competing_scale_receipts=pkt.get(
+                        "raster_competing_scale_receipts"
+                    )
+                    or (),
+                    raster_hosted_opening_receipts=pkt.get(
+                        "raster_hosted_opening_receipts"
+                    )
+                    or (),
+                    raster_canonical_translation_receipts=pkt.get(
+                        "raster_canonical_translation_receipts"
+                    )
+                    or (),
+                    raster_gold_receipts=pkt.get("raster_gold_receipts") or (),
+                    raster_tie_break_receipts=pkt.get(
+                        "raster_tie_break_receipts"
+                    )
+                    or (),
+                    raster_wall_candidate_status_receipts=pkt.get(
+                        "raster_wall_candidate_status_receipts"
+                    )
+                    or (),
+                    raster_filename_receipts=pkt.get(
+                        "raster_filename_receipts"
+                    )
+                    or (),
+                    raster_detection_receipts=pkt.get(
+                        "raster_detection_receipts"
+                    )
+                    or (),
+                    raster_ai_output_receipts=pkt.get(
+                        "raster_ai_output_receipts"
+                    )
+                    or (),
+                    raster_abstain_receipts=pkt.get(
+                        "raster_abstain_receipts"
+                    )
+                    or (),
+                    raster_room_face_receipts=pkt.get(
+                        "raster_room_face_receipts"
+                    )
+                    or (),
+                    raster_shadow_topology_receipts=pkt.get(
+                        "raster_shadow_topology_receipts"
+                    )
+                    or (),
+                    raster_second_vocabulary_receipts=pkt.get(
+                        "raster_second_vocabulary_receipts"
+                    )
+                    or (),
+                    raster_retained_candidate_receipts=pkt.get(
+                        "raster_retained_candidate_receipts"
+                    )
+                    or (),
+                    raster_second_schema_receipts=pkt.get(
+                        "raster_second_schema_receipts"
+                    )
+                    or (),
+                    raster_evidence_contract_receipts=pkt.get(
+                        "raster_evidence_contract_receipts"
+                    )
+                    or (),
+                    raster_second_graph_receipts=pkt.get(
+                        "raster_second_graph_receipts"
+                    )
+                    or (),
+                    raster_source_identity_receipts=pkt.get(
+                        "raster_source_identity_receipts"
+                    )
+                    or (),
+                    raster_wall_over_opening_receipts=pkt.get(
+                        "raster_wall_over_opening_receipts"
+                    )
+                    or (),
+                    raster_primitive_provenance_receipts=pkt.get(
+                        "raster_primitive_provenance_receipts"
+                    )
+                    or (),
+                    raster_endpoint_id_receipts=pkt.get(
+                        "raster_endpoint_id_receipts"
+                    )
+                    or (),
+                    raster_negative_retention_receipts=pkt.get(
+                        "raster_negative_retention_receipts"
+                    )
+                    or (),
+                    raster_proximity_bind_receipts=pkt.get(
+                        "raster_proximity_bind_receipts"
+                    )
+                    or (),
+                    raster_typical_default_receipts=pkt.get(
+                        "raster_typical_default_receipts"
+                    )
+                    or (),
+                    raster_gap_arc_tag_receipts=pkt.get(
+                        "raster_gap_arc_tag_receipts"
+                    )
+                    or (),
+                    raster_threshold_tune_receipts=pkt.get(
+                        "raster_threshold_tune_receipts"
+                    )
+                    or (),
+                    raster_commercial_row_receipts=pkt.get(
+                        "raster_commercial_row_receipts"
+                    )
+                    or (),
+                    raster_live_prediction_receipts=pkt.get(
+                        "raster_live_prediction_receipts"
+                    )
+                    or (),
+                    raster_furniture_loop_receipts=pkt.get(
+                        "raster_furniture_loop_receipts"
+                    )
+                    or (),
+                    raster_extract_pdf_receipts=pkt.get(
+                        "raster_extract_pdf_receipts"
+                    )
+                    or (),
+                    raster_table_role_receipts=pkt.get(
+                        "raster_table_role_receipts"
+                    )
+                    or (),
+                    raster_grid_role_receipts=pkt.get(
+                        "raster_grid_role_receipts"
+                    )
+                    or (),
+                    raster_glazing_role_receipts=pkt.get(
+                        "raster_glazing_role_receipts"
+                    )
+                    or (),
+                    raster_gap_width_receipts=pkt.get(
+                        "raster_gap_width_receipts"
+                    )
+                    or (),
+                    raster_dimension_role_receipts=pkt.get(
+                        "raster_dimension_role_receipts"
+                    )
+                    or (),
+                    raster_hatch_tick_receipts=pkt.get(
+                        "raster_hatch_tick_receipts"
+                    )
+                    or (),
+                    raster_count_area_default_receipts=pkt.get(
+                        "raster_count_area_default_receipts"
+                    )
+                    or (),
+                    raster_one_number_callout_receipts=pkt.get(
+                        "raster_one_number_callout_receipts"
+                    )
+                    or (),
+                    raster_user_approved_height_receipts=pkt.get(
+                        "raster_user_approved_height_receipts"
+                    )
+                    or (),
+                    raster_signed_output_receipts=pkt.get(
+                        "raster_signed_output_receipts"
+                    )
+                    or (),
+                    raster_truth_separation_receipts=pkt.get(
+                        "raster_truth_separation_receipts"
+                    )
+                    or (),
+                    raster_unnamed_default_height_receipts=pkt.get(
+                        "raster_unnamed_default_height_receipts"
+                    )
+                    or (),
+                    raster_scorer_tolerance_receipts=pkt.get(
+                        "raster_scorer_tolerance_receipts"
+                    )
+                    or (),
+                    raster_development_score_receipts=pkt.get(
+                        "raster_development_score_receipts"
+                    )
+                    or (),
+                    raster_benchmark_mapping_receipts=pkt.get(
+                        "raster_benchmark_mapping_receipts"
+                    )
+                    or (),
+                    raster_shared_segment_receipts=pkt.get(
+                        "raster_shared_segment_receipts"
+                    )
+                    or (),
+                    raster_length_discard_receipts=pkt.get(
+                        "raster_length_discard_receipts"
+                    )
+                    or (),
+                    raster_owned_height_receipts=pkt.get(
+                        "raster_owned_height_receipts"
+                    )
+                    or (),
+                    raster_one_sided_host_receipts=pkt.get(
+                        "raster_one_sided_host_receipts"
+                    )
+                    or (),
+                    raster_orientation_conflict_receipts=pkt.get(
+                        "raster_orientation_conflict_receipts"
+                    )
+                    or (),
+                    raster_missing_jamb_receipts=pkt.get(
+                        "raster_missing_jamb_receipts"
+                    )
+                    or (),
+                    raster_invalid_centerline_receipts=pkt.get(
+                        "raster_invalid_centerline_receipts"
+                    )
+                    or (),
+                    raster_identity_mismatch_receipts=pkt.get(
+                        "raster_identity_mismatch_receipts"
+                    )
+                    or (),
+                    raster_measurement_input_abstain_receipts=pkt.get(
+                        "raster_measurement_input_abstain_receipts"
+                    )
+                    or (),
+                    raster_physical_existence_atom_receipts=pkt.get(
+                        "raster_physical_existence_atom_receipts"
+                    )
+                    or (),
+                    raster_tiny_loop_receipts=pkt.get(
+                        "raster_tiny_loop_receipts"
+                    )
+                    or (),
+                    raster_unsafe_viewport_receipts=pkt.get(
+                        "raster_unsafe_viewport_receipts"
+                    )
+                    or (),
+                    raster_junction_review_receipts=pkt.get(
+                        "raster_junction_review_receipts"
+                    )
+                    or (),
+                    raster_dashed_layer_receipts=pkt.get(
+                        "raster_dashed_layer_receipts"
+                    )
+                    or (),
+                    raster_scale_binding_receipts=pkt.get(
+                        "raster_scale_binding_receipts"
+                    )
+                    or (),
+                    raster_dangling_end_receipts=pkt.get(
+                        "raster_dangling_end_receipts"
+                    )
+                    or (),
+                    raster_stale_conflict_receipts=pkt.get(
+                        "raster_stale_conflict_receipts"
+                    )
+                    or (),
+                    raster_typical_door_width_receipts=pkt.get(
+                        "raster_typical_door_width_receipts"
+                    )
+                    or (),
+                    raster_generic_figured_dimension_receipts=pkt.get(
+                        "raster_generic_figured_dimension_receipts"
+                    )
+                    or (),
+                    raster_l_corner_endpoint_receipts=pkt.get(
+                        "raster_l_corner_endpoint_receipts"
+                    )
+                    or (),
+                    raster_two_wall_host_receipts=pkt.get(
+                        "raster_two_wall_host_receipts"
+                    )
+                    or (),
+                    raster_graphic_scale_bar_receipts=pkt.get(
+                        "raster_graphic_scale_bar_receipts"
+                    )
+                    or (),
+                    raster_cid_decoded_label_receipts=pkt.get(
+                        "raster_cid_decoded_label_receipts"
+                    )
+                    or (),
+                    raster_derived_viewport_receipts=pkt.get(
+                        "raster_derived_viewport_receipts"
+                    )
+                    or (),
+                    raster_non_representative_wall_receipts=pkt.get(
+                        "raster_non_representative_wall_receipts"
+                    )
+                    or (),
+                    raster_entity_status_disagreement_receipts=pkt.get(
+                        "raster_entity_status_disagreement_receipts"
+                    )
+                    or (),
+                    raster_shadow_graph_receipts=pkt.get(
+                        "raster_shadow_graph_receipts"
+                    )
+                    or (),
+                    raster_rejected_crossing_receipts=pkt.get(
+                        "raster_rejected_crossing_receipts"
+                    )
+                    or (),
+                    raster_unresolved_junction_receipts=pkt.get(
+                        "raster_unresolved_junction_receipts"
+                    )
+                    or (),
+                    raster_default_ceiling_height_receipts=pkt.get(
+                        "raster_default_ceiling_height_receipts"
+                    )
+                    or (),
+                    raster_jobhub_blocked_row_receipts=pkt.get(
+                        "raster_jobhub_blocked_row_receipts"
+                    )
+                    or (),
+                    raster_text_frame_receipts=pkt.get(
+                        "raster_text_frame_receipts"
+                    )
+                    or (),
+                    raster_cross_project_authority_receipts=pkt.get(
+                        "raster_cross_project_authority_receipts"
+                    )
+                    or (),
+                    raster_stale_signed_receipts=pkt.get(
+                        "raster_stale_signed_receipts"
+                    )
+                    or (),
+                    raster_silent_identity_conflict_receipts=pkt.get(
+                        "raster_silent_identity_conflict_receipts"
+                    )
+                    or (),
+                    raster_partial_opening_universe_receipts=pkt.get(
+                        "raster_partial_opening_universe_receipts"
+                    )
+                    or (),
+                    raster_commit_receipt_bypass_receipts=pkt.get(
+                        "raster_commit_receipt_bypass_receipts"
+                    )
+                    or (),
+                    raster_duplicated_nested_json_receipts=pkt.get(
+                        "raster_duplicated_nested_json_receipts"
+                    )
+                    or (),
+                    raster_hosted_opening_wall_binding_receipts=pkt.get(
+                        "raster_hosted_opening_wall_binding_receipts"
+                    )
+                    or (),
+                    raster_ranking_corroborated_receipts=pkt.get(
+                        "raster_ranking_corroborated_receipts"
+                    )
+                    or (),
+                    raster_default_two_point_eight_receipts=pkt.get(
+                        "raster_default_two_point_eight_receipts"
+                    )
+                    or (),
+                    raster_w10_takeoff_eligible_receipts=pkt.get(
+                        "raster_w10_takeoff_eligible_receipts"
+                    )
+                    or (),
+                    raster_unproven_opening_kind_receipts=pkt.get(
+                        "raster_unproven_opening_kind_receipts"
+                    )
+                    or (),
+                    raster_unpublished_source_room_face_receipts=pkt.get(
+                        "raster_unpublished_source_room_face_receipts"
+                    )
+                    or (),
+                    raster_missing_host_receipts=pkt.get(
+                        "raster_missing_host_receipts"
+                    )
+                    or (),
+                    raster_unproven_frame_receipts=pkt.get(
+                        "raster_unproven_frame_receipts"
+                    )
+                    or (),
+                    raster_elevation_frame_area_receipts=pkt.get(
+                        "raster_elevation_frame_area_receipts"
+                    )
+                    or (),
+                    raster_diagnostic_substage_receipts=pkt.get(
+                        "raster_diagnostic_substage_receipts"
+                    )
+                    or (),
+                    raster_unpublished_room_outline_receipts=pkt.get(
+                        "raster_unpublished_room_outline_receipts"
+                    )
+                    or (),
+                    raster_assumed_external_door_height_receipts=pkt.get(
+                        "raster_assumed_external_door_height_receipts"
+                    )
+                    or (),
+                    raster_candidate_topology_receipts=pkt.get(
+                        "raster_candidate_topology_receipts"
+                    )
+                    or (),
+                    raster_unpublished_finish_definition_receipts=pkt.get(
+                        "raster_unpublished_finish_definition_receipts"
+                    )
+                    or (),
+                    raster_incomplete_schedule_receipts=pkt.get(
+                        "raster_incomplete_schedule_receipts"
+                    )
+                    or (),
+                    raster_undocumented_raked_pitch_receipts=pkt.get(
+                        "raster_undocumented_raked_pitch_receipts"
+                    )
+                    or (),
+                    raster_ceiling_without_independent_frame_receipts=pkt.get(
+                        "raster_ceiling_without_independent_frame_receipts"
+                    )
+                    or (),
+                    raster_fill_without_void_receipts=pkt.get(
+                        "raster_fill_without_void_receipts"
+                    )
+                    or (),
+                    raster_schedule_type_without_opening_receipts=pkt.get(
+                        "raster_schedule_type_without_opening_receipts"
+                    )
+                    or (),
+                    raster_competing_cross_sheet_registration_receipts=pkt.get(
+                        "raster_competing_cross_sheet_registration_receipts"
+                    )
+                    or (),
+                    raster_unordered_width_height_receipts=pkt.get(
+                        "raster_unordered_width_height_receipts"
+                    )
+                    or (),
+                    raster_plain_floor_area_receipts=pkt.get(
+                        "raster_plain_floor_area_receipts"
+                    )
+                    or (),
+                    raster_w5_floor_area_receipts=pkt.get(
+                        "raster_w5_floor_area_receipts"
+                    )
+                    or (),
+                    raster_figured_area_receipts=pkt.get(
+                        "raster_figured_area_receipts"
+                    )
+                    or (),
+                    raster_w10_deduction_authority_receipts=pkt.get(
+                        "raster_w10_deduction_authority_receipts"
+                    )
+                    or (),
+                    raster_w9_topology_receipts=pkt.get(
+                        "raster_w9_topology_receipts"
+                    )
+                    or (),
+                    raster_w4_length_receipts=pkt.get(
+                        "raster_w4_length_receipts"
+                    )
+                    or (),
+                    raster_w4_thickness_receipts=pkt.get(
+                        "raster_w4_thickness_receipts"
+                    )
+                    or (),
+                    raster_finish_under_wall_receipts=pkt.get(
+                        "raster_finish_under_wall_receipts"
+                    )
+                    or (),
+                    raster_w10_height_receipts=pkt.get(
+                        "raster_w10_height_receipts"
+                    )
+                    or (),
+                    raster_w10_openings_receipts=pkt.get(
+                        "raster_w10_openings_receipts"
+                    )
+                    or (),
+                    raster_multiple_snapshot_receipts=pkt.get(
+                        "raster_multiple_snapshot_receipts"
+                    )
+                    or (),
+                    raster_w7_host_receipts=pkt.get(
+                        "raster_w7_host_receipts"
+                    )
+                    or (),
+                    raster_duplicate_wall_id_receipts=pkt.get(
+                        "raster_duplicate_wall_id_receipts"
+                    )
+                    or (),
+                    raster_overlapping_source_segment_receipts=pkt.get(
+                        "raster_overlapping_source_segment_receipts"
+                    )
+                    or (),
+                    raster_bare_viewport_level_receipts=pkt.get(
+                        "raster_bare_viewport_level_receipts"
+                    )
+                    or (),
+                    raster_physical_identities_receipts=pkt.get(
+                        "raster_physical_identities_receipts"
+                    )
+                    or (),
+                    raster_legacy_default_receipts=pkt.get(
+                        "raster_legacy_default_receipts"
+                    )
+                    or (),
+                    raster_scale_binding_universe_receipts=pkt.get(
+                        "raster_scale_binding_universe_receipts"
+                    )
+                    or (),
+                    raster_default_collector_receipts=pkt.get(
+                        "raster_default_collector_receipts"
+                    )
+                    or (),
+                    raster_historical_body_receipts=pkt.get(
+                        "raster_historical_body_receipts"
+                    )
+                    or (),
+                    raster_published_count_receipts=pkt.get(
+                        "raster_published_count_receipts"
+                    )
+                    or (),
+                    raster_append_only_area_receipts=pkt.get(
+                        "raster_append_only_area_receipts"
+                    )
+                    or (),
+                    raster_non_floor_plan_page_receipts=pkt.get(
+                        "raster_non_floor_plan_page_receipts"
+                    )
+                    or (),
+                    raster_published_net_wall_receipts=pkt.get(
+                        "raster_published_net_wall_receipts"
+                    )
+                    or (),
+                    raster_shadow_hosted_span_receipts=pkt.get(
+                        "raster_shadow_hosted_span_receipts"
+                    )
+                    or (),
+                    raster_unsupported_opening_area_receipts=pkt.get(
+                        "raster_unsupported_opening_area_receipts"
+                    )
+                    or (),
+                    raster_hosted_evidence_found_receipts=pkt.get(
+                        "raster_hosted_evidence_found_receipts"
+                    )
+                    or (),
+                    raster_hosted_evidence_abstained_receipts=pkt.get(
+                        "raster_hosted_evidence_abstained_receipts"
+                    )
+                    or (),
+                    raster_opening_provenance_shadow_receipts=pkt.get(
+                        "raster_opening_provenance_shadow_receipts"
+                    )
+                    or (),
+                    raster_opening_deduction_readiness_receipts=pkt.get(
+                        "raster_opening_deduction_readiness_receipts"
+                    )
+                    or (),
+                    raster_unwired_wall_net_area_receipts=pkt.get(
+                        "raster_unwired_wall_net_area_receipts"
+                    )
+                    or (),
+                    raster_schedule_tag_deduction_receipts=pkt.get(
+                        "raster_schedule_tag_deduction_receipts"
+                    )
+                    or (),
+                    raster_w7_hatch_span_unreconciled_receipts=pkt.get(
+                        "raster_w7_hatch_span_unreconciled_receipts"
+                    )
+                    or (),
+                    raster_width_without_scale_receipts=pkt.get(
+                        "raster_width_without_scale_receipts"
+                    )
+                    or (),
+                    raster_fill_hits_zero_receipts=pkt.get(
+                        "raster_fill_hits_zero_receipts"
+                    )
+                    or (),
+                    raster_new_shadow_opening_count_receipts=pkt.get(
+                        "raster_new_shadow_opening_count_receipts"
+                    )
+                    or (),
+                    raster_candidate_multi_receipts=pkt.get(
+                        "raster_candidate_multi_receipts"
+                    )
+                    or (),
+                    raster_pt_band_pair_receipts=pkt.get(
+                        "raster_pt_band_pair_receipts"
+                    )
+                    or (),
+                    raster_gold_free_shadow_receipts=pkt.get(
+                        "raster_gold_free_shadow_receipts"
+                    )
+                    or (),
+                    raster_canonical_wall_openings_receipts=pkt.get(
+                        "raster_canonical_wall_openings_receipts"
+                    )
+                    or (),
+                    raster_canonical_opening_takeoff_receipts=pkt.get(
+                        "raster_canonical_opening_takeoff_receipts"
+                    )
+                    or (),
+                    raster_gold_join_evaluator_receipts=pkt.get(
+                        "raster_gold_join_evaluator_receipts"
+                    )
+                    or (),
+                    raster_unsealed_shadow_bundle_receipts=pkt.get(
+                        "raster_unsealed_shadow_bundle_receipts"
+                    )
+                    or (),
+                    raster_abstained_takeoff_row_receipts=pkt.get(
+                        "raster_abstained_takeoff_row_receipts"
+                    )
+                    or (),
+                    raster_compare_shadow_quantities_receipts=pkt.get(
+                        "raster_compare_shadow_quantities_receipts"
+                    )
+                    or (),
+                    raster_migration_extract_pipeline_receipts=pkt.get(
+                        "raster_migration_extract_pipeline_receipts"
+                    )
+                    or (),
+                    raster_opening_count_migration_gate_receipts=pkt.get(
+                        "raster_opening_count_migration_gate_receipts"
+                    )
+                    or (),
+                    raster_later_boundary_receipts=pkt.get(
+                        "raster_later_boundary_receipts"
+                    )
+                    or (),
+                    raster_unreviewed_ai_row_receipts=pkt.get(
+                        "raster_unreviewed_ai_row_receipts"
+                    )
+                    or (),
+                    raster_frozen_provider_output_receipts=pkt.get(
+                        "raster_frozen_provider_output_receipts"
+                    )
+                    or (),
+                    raster_eligibility_decision_receipts=pkt.get(
+                        "raster_eligibility_decision_receipts"
+                    )
+                    or (),
+                    raster_extract_after_seal_receipts=pkt.get(
+                        "raster_extract_after_seal_receipts"
+                    )
+                    or (),
+                    raster_legacy_envelope_receipts=pkt.get(
+                        "raster_legacy_envelope_receipts"
+                    )
+                    or (),
+                    raster_room_face_takeoff_receipts=pkt.get(
+                        "raster_room_face_takeoff_receipts"
+                    )
+                    or (),
+                    raster_analyse_pdf_page_receipts=pkt.get(
+                        "raster_analyse_pdf_page_receipts"
+                    )
+                    or (),
+                    raster_ghost_retention_receipts=pkt.get(
+                        "raster_ghost_retention_receipts"
+                    )
+                    or (),
+                    raster_page_unit_receipts=pkt.get(
+                        "raster_page_unit_receipts"
+                    )
+                    or (),
+                    raster_provisional_authority_receipts=pkt.get(
+                        "raster_provisional_authority_receipts"
+                    )
+                    or (),
+                    raster_dropped_graphic_state_receipts=pkt.get(
+                        "raster_dropped_graphic_state_receipts"
+                    )
+                    or (),
+                    raster_ambiguous_room_label_receipts=pkt.get(
+                        "raster_ambiguous_room_label_receipts"
+                    )
+                    or (),
+                    raster_two_texts_in_room_receipts=pkt.get(
+                        "raster_two_texts_in_room_receipts"
+                    )
+                    or (),
+                    raster_w10_review_state_receipts=pkt.get(
+                        "raster_w10_review_state_receipts"
+                    )
+                    or (),
+                    raster_three_room_wall_receipts=pkt.get(
+                        "raster_three_room_wall_receipts"
+                    )
+                    or (),
+                    raster_diagnostic_harness_receipts=pkt.get(
+                        "raster_diagnostic_harness_receipts"
+                    )
+                    or (),
+                    raster_entity_evidence_receipts=pkt.get(
+                        "raster_entity_evidence_receipts"
+                    )
+                    or (),
+                    raster_w2_page_point_receipts=pkt.get(
+                        "raster_w2_page_point_receipts"
+                    )
+                    or (),
+                    raster_empty_id_receipts=pkt.get(
+                        "raster_empty_id_receipts"
+                    )
+                    or (),
+                    raster_stable_contract_receipts=pkt.get(
+                        "raster_stable_contract_receipts"
+                    )
+                    or (),
+                    raster_viewport_bbox_receipts=pkt.get(
+                        "raster_viewport_bbox_receipts"
+                    )
+                    or (),
+                    raster_allow_derived_receipts=pkt.get(
+                        "raster_allow_derived_receipts"
+                    )
+                    or (),
+                    raster_w9_reconciliation_receipts=pkt.get(
+                        "raster_w9_reconciliation_receipts"
+                    )
+                    or (),
+                    raster_w4_double_line_receipts=pkt.get(
+                        "raster_w4_double_line_receipts"
+                    )
+                    or (),
+                    raster_unused_room_label_receipts=pkt.get(
+                        "raster_unused_room_label_receipts"
+                    )
+                    or (),
+                    raster_fill_hatch_unavailable_receipts=pkt.get(
+                        "raster_fill_hatch_unavailable_receipts"
+                    )
+                    or (),
+                    raster_w5_empty_label_receipts=pkt.get(
+                        "raster_w5_empty_label_receipts"
+                    )
+                    or (),
+                    raster_diagnostic_payload_receipts=pkt.get(
+                        "raster_diagnostic_payload_receipts"
+                    )
+                    or (),
+                    raster_w4_metres_null_receipts=pkt.get(
+                        "raster_w4_metres_null_receipts"
+                    )
+                    or (),
+                    raster_w4_representation_receipts=pkt.get(
+                        "raster_w4_representation_receipts"
+                    )
+                    or (),
+                    raster_w4_interior_exterior_receipts=pkt.get(
+                        "raster_w4_interior_exterior_receipts"
+                    )
+                    or (),
+                    raster_w7_hosted_unreachable_receipts=pkt.get(
+                        "raster_w7_hosted_unreachable_receipts"
+                    )
+                    or (),
+                    raster_w5_duplicate_polygon_receipts=pkt.get(
+                        "raster_w5_duplicate_polygon_receipts"
+                    )
+                    or (),
+                    raster_w4_continues_as_receipts=pkt.get(
+                        "raster_w4_continues_as_receipts"
+                    )
+                    or (),
+                    raster_w6_interior_exterior_receipts=pkt.get(
+                        "raster_w6_interior_exterior_receipts"
+                    )
+                    or (),
+                    raster_w4_status_candidate_receipts=pkt.get(
+                        "raster_w4_status_candidate_receipts"
+                    )
+                    or (),
+                    raster_w5_page_pts2_receipts=pkt.get(
+                        "raster_w5_page_pts2_receipts"
+                    )
+                    or (),
+                    raster_diagnostic_canonical_json_receipts=pkt.get(
+                        "raster_diagnostic_canonical_json_receipts"
+                    )
+                    or (),
+                    raster_w8_attach_labels_receipts=pkt.get(
+                        "raster_w8_attach_labels_receipts"
+                    )
+                    or (),
+                    raster_w4_non_simple_chain_receipts=pkt.get(
+                        "raster_w4_non_simple_chain_receipts"
+                    )
+                    or (),
+                    raster_w5_unbounded_exterior_receipts=pkt.get(
+                        "raster_w5_unbounded_exterior_receipts"
+                    )
+                    or (),
+                    raster_w4_chain_blocked_receipts=pkt.get(
+                        "raster_w4_chain_blocked_receipts"
+                    )
+                    or (),
+                    raster_w10_id_reuse_receipts=pkt.get(
+                        "raster_w10_id_reuse_receipts"
+                    )
+                    or (),
+                    raster_w4_thickness_provisional_receipts=pkt.get(
+                        "raster_w4_thickness_provisional_receipts"
+                    )
+                    or (),
+                    raster_w10_floor_area_receipts=pkt.get(
+                        "raster_w10_floor_area_receipts"
+                    )
+                    or (),
+                    raster_w10_wall_height_receipts=pkt.get(
+                        "raster_w10_wall_height_receipts"
+                    )
+                    or (),
+                    raster_w10_room_height_receipts=pkt.get(
+                        "raster_w10_room_height_receipts"
+                    )
+                    or (),
+                    raster_w10_unresolved_endpoints_receipts=pkt.get(
+                        "raster_w10_unresolved_endpoints_receipts"
+                    )
+                    or (),
+                    raster_w10_canonical_opening_receipts=pkt.get(
+                        "raster_w10_canonical_opening_receipts"
+                    )
+                    or (),
+                    raster_w10_building_receipts=pkt.get(
+                        "raster_w10_building_receipts"
+                    )
+                    or (),
+                    raster_w10_level_elevation_receipts=pkt.get(
+                        "raster_w10_level_elevation_receipts"
+                    )
+                    or (),
+                    raster_w10_room_number_receipts=pkt.get(
+                        "raster_w10_room_number_receipts"
+                    )
+                    or (),
+                    raster_w10_quantity_evidence_receipts=pkt.get(
+                        "raster_w10_quantity_evidence_receipts"
+                    )
+                    or (),
+                    raster_w10_level_index_receipts=pkt.get(
+                        "raster_w10_level_index_receipts"
+                    )
+                    or (),
+                    raster_w10_canonical_floor_receipts=pkt.get(
+                        "raster_w10_canonical_floor_receipts"
+                    )
+                    or (),
+                    raster_w10_canonical_ceiling_receipts=pkt.get(
+                        "raster_w10_canonical_ceiling_receipts"
+                    )
+                    or (),
+                    raster_w10_canonical_roof_receipts=pkt.get(
+                        "raster_w10_canonical_roof_receipts"
+                    )
+                    or (),
+                    raster_w10_finish_surfaces_receipts=pkt.get(
+                        "raster_w10_finish_surfaces_receipts"
+                    )
+                    or (),
+                    raster_w10_space_name_receipts=pkt.get(
+                        "raster_w10_space_name_receipts"
+                    )
+                    or (),
+                    raster_w10_canonical_soffit_receipts=pkt.get(
+                        "raster_w10_canonical_soffit_receipts"
+                    )
+                    or (),
+                    raster_w10_canonical_column_receipts=pkt.get(
+                        "raster_w10_canonical_column_receipts"
+                    )
+                    or (),
+                    raster_w10_live_extraction_receipts=pkt.get(
+                        "raster_w10_live_extraction_receipts"
+                    )
+                    or (),
+                    raster_w10_canonical_balcony_receipts=pkt.get(
+                        "raster_w10_canonical_balcony_receipts"
+                    )
+                    or (),
+                    raster_w10_canonical_parapet_receipts=pkt.get(
+                        "raster_w10_canonical_parapet_receipts"
+                    )
+                    or (),
+                    raster_w10_interior_exterior_receipts=pkt.get(
+                        "raster_w10_interior_exterior_receipts"
+                    )
+                    or (),
+                    raster_w10_canonical_balustrade_receipts=pkt.get(
+                        "raster_w10_canonical_balustrade_receipts"
+                    )
+                    or (),
+                    raster_w10_canonical_screen_receipts=pkt.get(
+                        "raster_w10_canonical_screen_receipts"
+                    )
+                    or (),
+                    raster_w10_ambiguous_host_receipts=pkt.get(
+                        "raster_w10_ambiguous_host_receipts"
+                    )
+                    or (),
+                    raster_w10_level_review_receipts=pkt.get(
+                        "raster_w10_level_review_receipts"
+                    )
+                    or (),
+                    raster_w10_host_ids_receipts=pkt.get(
+                        "raster_w10_host_ids_receipts"
+                    )
+                    or (),
+                    raster_w10_w8_receipts=pkt.get(
+                        "raster_w10_w8_receipts"
+                    )
+                    or (),
+                )
+                if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
+                    if cursor_corroborated_figured_area_section_handoff is not None:
+                        section = cursor_corroborated_figured_area_section_handoff(
+                            gate=gate,
+                        )
+                        if (
+                            isinstance(section, Mapping)
+                            and section.get(
+                                "issue_section_quantity_from_corroborated_figured_area"
+                            )
+                        ):
+                            open_plan_section_handoffs.append(
+                                {
+                                    "canonical_floor_id": floor.canonical_floor_id,
+                                    "proposed_room_label": proposed_label,
+                                    **dict(section),
+                                    "area_record_normalized_m2": _area_value(area_record),
+                                    "measurement_authorized": False,
+                                    "commercial_publishable": False,
+                                }
+                            )
                     unresolved.add(floor.canonical_floor_id)
                     continue
-            else:
-                # A native text block can span several physical spaces. An
-                # identical room label on two pages and a code in its text
-                # block do not establish physical wall, source-room-face or
-                # canonical-floor equivalence. Keep all exact-block candidate
-                # observations for diagnosis, but do not turn them into
-                # commercial floor-finish area without a separately proven
-                # cross-page *physical* owner. The dimension-box path above
-                # is unchanged and retains authenticated same-view output.
+            elif open_plan_section_names and proposed_label in open_plan_section_names:
+                unresolved.add(floor.canonical_floor_id)
+                continue
+            if not allow_unique_bind:
+                unresolved.add(floor.canonical_floor_id)
+                continue
+            if len(candidates) > 1:
+                unresolved.add(floor.canonical_floor_id)
+                conflict = True
+                continue
+            if len(candidates) != 1:
                 owned = cross_view_candidates.get(area_record.physical_room_id, ())
                 unresolved.add(floor.canonical_floor_id)
                 if len(owned) > 1:
                     conflict = True
+                continue
+            occurrence, definition = candidates[0]
+            if native_floor is not None and (
+                occurrence.page_id != dimension_page
+                or not _bbox_fully_inside(occurrence.bbox_pdf_pts, box)
+                or any(not _bbox_fully_inside(mark.bbox_pdf_pts, box)
+                       for mark, _ in repeated_parent_marks)
+            ):
+                binding_mode = "finished_floor_polygon"
+            if not _source_owned_mark_eligible_for_existing_physical_floor(
+                floor=floor,
+                occurrence=occurrence,
+                source_owned_shadow=bool(self._physical_plan_page_ids),
+                require_registered_receipt=self._require_registered_cross_sheet,
+                correspondence_records=self._correspondence_records,
+                dimension_box=box,
+            ):
+                unresolved.add(floor.canonical_floor_id)
                 continue
             area_value = _area_value(area_record)
             if area_value is None:
@@ -1858,11 +3061,32 @@ class CrossViewFloorFinishProducer:
                 CROSS_VIEW_FLOOR_FINISH_OCCURRENCE_UNAVAILABLE,
                 CROSS_VIEW_FLOOR_FINISH_DEFINITION_UNAVAILABLE,
             )
-        return CrossViewFloorFinishResult(
+        result = CrossViewFloorFinishResult(
             status=status,
             reason_codes=reasons,
             records=tuple(records),
             unresolved_canonical_floor_ids=unresolved_ids,
+            open_plan_section_handoffs=tuple(open_plan_section_handoffs),
+        )
+        try:
+            from pb_cursor_raster_source_recognition_runtime import (
+                cursor_attach_cu30_canonical_handoff,
+                cursor_cu30_canonical_handoff_from_carrier,
+                cursor_extra_codes_from_source,
+                cursor_stamp_source_extra_codes,
+            )
+        except ImportError:
+            return result
+        codes = cursor_extra_codes_from_source(self._source)
+        cursor_stamp_source_extra_codes(
+            result, extra_codes=codes.get("extra_codes"),
+        )
+        return (
+            cursor_attach_cu30_canonical_handoff(
+                result,
+                cursor_cu30_canonical_handoff_from_carrier(self._source),
+            )
+            or result
         )
 
 
@@ -1876,6 +3100,41 @@ def enrich_live_canonical_floor_finishes(
         raise TypeError("floors must be LiveCanonicalFloorSurfaceComposition")
     if type(finishes) is not CrossViewFloorFinishResult:
         raise TypeError("finishes must be CrossViewFloorFinishResult")
+
+    def _with_section_handoffs(composition):
+        # Live copies ``finishes.quantities`` and drops result-level handoffs.
+        # The enriched floors object is still forwarded to recover; sidecar
+        # them here without minting QuantityEvidence or FIRM.
+        try:
+            from pb_cursor_raster_source_recognition_runtime import (
+                cursor_attach_cu30_canonical_handoff,
+                cursor_attach_open_plan_section_handoffs,
+                cursor_cu30_canonical_handoff_from_carrier,
+                cursor_extra_codes_from_source,
+                cursor_stamp_source_extra_codes,
+            )
+        except ImportError:
+            return composition
+        attached = (
+            cursor_attach_open_plan_section_handoffs(
+                composition,
+                getattr(finishes, "open_plan_section_handoffs", ()),
+            )
+            or composition
+        )
+        cu30 = cursor_cu30_canonical_handoff_from_carrier(finishes)
+        if not cu30.get("sidecars"):
+            cu30 = cursor_cu30_canonical_handoff_from_carrier(floors)
+        cursor_attach_cu30_canonical_handoff(attached, cu30)
+        codes = cursor_extra_codes_from_source(finishes)
+        if not codes.get("extra_codes"):
+            codes = cursor_extra_codes_from_source(floors)
+        extra = codes.get("extra_codes")
+        cursor_stamp_source_extra_codes(attached, extra_codes=extra)
+        for floor in getattr(attached, "floors", ()) or ():
+            cursor_attach_cu30_canonical_handoff(floor, cu30)
+            cursor_stamp_source_extra_codes(floor, extra_codes=extra)
+        return attached
 
     # The public result may have been reconstructed from individually valid
     # producer records with rekeyed physical owners. Enrichment must consume
@@ -1944,33 +3203,39 @@ def enrich_live_canonical_floor_finishes(
         resolved += 1
 
     if conflict:
-        return LiveCanonicalFloorSurfaceComposition(
-            status=EvidenceResolutionStatus.CONFLICT,
-            reason_codes=(CROSS_VIEW_FLOOR_FINISH_CONFLICT,),
-            floors=tuple(enriched),
-            source_pages=floors.source_pages,
+        return _with_section_handoffs(
+            LiveCanonicalFloorSurfaceComposition(
+                status=EvidenceResolutionStatus.CONFLICT,
+                reason_codes=(CROSS_VIEW_FLOOR_FINISH_CONFLICT,),
+                floors=tuple(enriched),
+                source_pages=floors.source_pages,
+            )
         )
     if resolved == len(floors.floors) and resolved:
-        return LiveCanonicalFloorSurfaceComposition(
-            status=floors.status,
-            reason_codes=(
-                *floors.reason_codes,
-                CROSS_VIEW_FLOOR_FINISH_RESOLVED,
-            ),
-            floors=tuple(enriched),
-            source_pages=floors.source_pages,
+        return _with_section_handoffs(
+            LiveCanonicalFloorSurfaceComposition(
+                status=floors.status,
+                reason_codes=(
+                    *floors.reason_codes,
+                    CROSS_VIEW_FLOOR_FINISH_RESOLVED,
+                ),
+                floors=tuple(enriched),
+                source_pages=floors.source_pages,
+            )
         )
     if resolved:
-        return LiveCanonicalFloorSurfaceComposition(
-            status=EvidenceResolutionStatus.CANDIDATE,
-            reason_codes=(
-                *floors.reason_codes,
-                CROSS_VIEW_FLOOR_FINISH_PARTIAL,
-            ),
-            floors=tuple(enriched),
-            source_pages=floors.source_pages,
+        return _with_section_handoffs(
+            LiveCanonicalFloorSurfaceComposition(
+                status=EvidenceResolutionStatus.CANDIDATE,
+                reason_codes=(
+                    *floors.reason_codes,
+                    CROSS_VIEW_FLOOR_FINISH_PARTIAL,
+                ),
+                floors=tuple(enriched),
+                source_pages=floors.source_pages,
+            )
         )
-    return floors
+    return _with_section_handoffs(floors)
 
 
 def build_green_exclusion_epoxy_linkage_consumer_shadow(

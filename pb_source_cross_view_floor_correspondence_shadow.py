@@ -867,6 +867,7 @@ class SourceCrossViewFloorCorrespondenceResult:
     records: tuple[SourceCrossViewFloorCorrespondenceRecord, ...]
     winning_registration: Optional[dict[str, Any]] = None
     all_competing_registrations: tuple[dict[str, Any], ...] = ()
+    section_handoffs_out: tuple[dict[str, Any], ...] = ()
 
 
 class SourceCrossViewFloorCorrespondenceProducer:
@@ -1258,6 +1259,7 @@ class SourceCrossViewFloorCorrespondenceProducer:
             records=tuple(records),
             winning_registration=top,
             all_competing_registrations=tuple(ranked),
+            section_handoffs_out=(),
         )
 
 
@@ -1301,24 +1303,22 @@ def _extract_segments_from_drawings(
 
 
 def _extract_marks_from_page(page: Any) -> list[dict[str, Any]]:
-    marks: list[dict[str, Any]] = []
+    """Plan-sheet finish marks from caller/schedule evidence, not job literals.
+
+    Delegates to the Cursor generic extractor. Empty extra_codes fail closed
+    with no harvested marks. ``registered_region`` stays false: these marks
+    are not uniqueness or correspondence authority.
+    """
     try:
-        words = page.get_text("words")
-        for w in words:
-            if len(w) >= 5:
-                text = str(w[4]).strip().upper()
-                if text in ("FT1", "FT2", "FT3", "EPX", "WA02", "WA03", "WA04", "WA05", "WA09"):
-                    cx = (float(w[0]) + float(w[2])) / 2.0
-                    cy = (float(w[1]) + float(w[3])) / 2.0
-                    marks.append({
-                        "code": text,
-                        "x": cx,
-                        "y": cy,
-                        "registered_region": True,
-                    })
+        from pb_cursor_raster_source_recognition_runtime import (
+            cursor_plan_sheet_finish_marks_for_registrar,
+        )
+    except ImportError:
+        return []
+    try:
+        return list(cursor_plan_sheet_finish_marks_for_registrar(page))
     except Exception:
-        pass
-    return marks
+        return []
 
 
 def _box_at_sheet_scale(box, height_mm, *, denominator):
