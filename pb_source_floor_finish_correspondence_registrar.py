@@ -1473,6 +1473,18 @@ def register_cross_sheet_floor_finish_correspondences(
                     "raster_dropped_graphic_state_receipts"
                 )
                 or (),
+                raster_ambiguous_room_label_receipts=pkt.get(
+                    "raster_ambiguous_room_label_receipts"
+                )
+                or (),
+                raster_two_texts_in_room_receipts=pkt.get(
+                    "raster_two_texts_in_room_receipts"
+                )
+                or (),
+                raster_w10_review_state_receipts=pkt.get(
+                    "raster_w10_review_state_receipts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:
