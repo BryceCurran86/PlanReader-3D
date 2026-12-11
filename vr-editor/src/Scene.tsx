@@ -1,3 +1,5 @@
+import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
+import {fitArchitecturalShadow,equalRenderInputs} from "./architecturalRenderDetail";
 import {FLAG_KINDS,FLAG_REPAIRS,ISSUE_TYPES,ISSUE_LABELS,ISSUE_COLORS,ISSUE_REPAIR,validMarkShape,preferredMark,existingMark,removeFlag,type MarkShape,readReviewFlags,flagRadius,updateFlag,mergeFlags,syncReviewFlags,readRepairDiagnostics,acceptRepairDiagnostic,repairReplayStatus,readHistoricalFlags,type RepairDiagnostic,type IssueType,type FlagKind,type ReviewFlag,type FlagPoint} from "./reviewFlags";
 import {startArchitecturalCompression} from "./architecturalAssets.ts";
 import {createFinishedCorniceBatch} from "./finishedCorniceBatch";
@@ -1471,6 +1473,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let roomFinishInputs:readonly unknown[]=[];
     let roomContactLight:FloorLightmap|null=null;
     let roomDaylight:THREE.DataTexture|null=null;
+    let roomBakeKey:readonly unknown[]=[];
     let surfaceDaylightInputs:readonly unknown[]=[];let surfaceDaylightMood:LightingMood|null=null;
     let wallDaylight:THREE.DataTexture|null=null,ceilingDaylight:THREE.DataTexture|null=null;
     const litSurfaces=new Set<THREE.MeshStandardMaterial>();
@@ -1513,7 +1516,6 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const inputs=[state.ceilings,state.walls,state.floorFinishRegions,level,slabs,finishKey,currentShell];
       if(inputs.every((v,i)=>v===roomFinishInputs[i]))return;
       roomFinishInputs=inputs;
-      roomContactLight?.texture.dispose();roomContactLight=null;roomDaylight?.dispose();roomDaylight=null;
       for(const child of [...roomFinishLayer.children]){roomFinishLayer.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
       if(!level||level==="all"||!state.ceilings.some(c=>c.previewFloorFinish))return;
       // Explicit user finishes always win. Do not double-coat an edited room.
@@ -1524,11 +1526,16 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(top.length){
         const bounds={minX:Infinity,minZ:Infinity,maxX:-Infinity,maxZ:-Infinity};
         for(const v of top){bounds.minX=Math.min(bounds.minX,v[0]);bounds.maxX=Math.max(bounds.maxX,v[0]);bounds.minZ=Math.min(bounds.minZ,v[2]);bounds.maxZ=Math.max(bounds.maxZ,v[2]);}
-        roomContactLight=bakeFloorContactLight(state.walls,sceneScope,level,bounds);
-        if(roomContactLight)roomDaylight=bakeFloorDaylight(state.walls,sceneScope,level,bounds);
-      }
+        const bakeKey=[state.walls,sceneScope,level,bounds.minX,bounds.minZ,bounds.maxX,bounds.maxZ];
+        if(!equalRenderInputs(bakeKey,roomBakeKey)){
+          roomContactLight?.texture.dispose();roomDaylight?.dispose();
+          roomContactLight=bakeFloorContactLight(state.walls,sceneScope,level,bounds);
+          roomDaylight=roomContactLight?bakeFloorDaylight(state.walls,sceneScope,level,bounds):null;
+          roomBakeKey=bakeKey;
+        }
+      }else{roomContactLight?.texture.dispose();roomDaylight?.dispose();roomContactLight=null;roomDaylight=null;roomBakeKey=[];}
       const layer=renderSourceRoomFinishes(sourceRoomFinishBatches(state.ceilings,top,level,sceneScope,excluded,state.walls),details,roomContactLight);
-      if(roomDaylight)for(const mesh of layer.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial){mesh.material.lightMap=roomDaylight;mesh.material.lightMapIntensity=0.8;}
+      if(roomDaylight)for(const mesh of layer.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial){mesh.material.lightMap=roomDaylight;mesh.material.lightMapIntensity=visualSettings.current.mood==="daylight"?.8:visualSettings.current.mood==="dusk"?.16:0;}
       renderer.domElement.dataset.bakedDaylight=roomDaylight?"ready":"none";
       renderer.domElement.dataset.floorContactLight=roomContactLight?"baked":"none";
       renderer.domElement.dataset.draftWalls=String(state.walls.length);
@@ -1879,16 +1886,19 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     function drawMark(mark:MarkShape,color:number,id?:string,preview=false){
       const points=mark.points.map(p=>new THREE.Vector3(...p));
       if(mark.reference==="storey-plan")points.forEach(p=>p.y+=.055);
-      const mat=()=>new THREE.MeshBasicMaterial({color,transparent:true,opacity:.82,depthTest:false,depthWrite:false});
-      const add=(o:THREE.Object3D)=>{o.renderOrder=999;o.userData.flagId=id;issueLayer.add(o);};
-      const segment=(a:THREE.Vector3,b:THREE.Vector3)=>{const d=b.clone().sub(a);if(d.length()<.001)return;const m=new THREE.Mesh(new THREE.CylinderGeometry(.025,.025,d.length(),6),mat());m.position.copy(a).lerp(b,.5);m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize());add(m);};
+      const add=(o:THREE.Object3D)=>{o.renderOrder=999;o.userData.flagId=id;o.updateMatrix();o.matrixAutoUpdate=false;issueLayer.add(o);};
+      const parts:THREE.BufferGeometry[]=[];
+      const segment=(a:THREE.Vector3,b:THREE.Vector3)=>{const d=b.clone().sub(a);if(d.length()<.001)return;
+        const g=new THREE.CylinderGeometry(.025,.025,d.length(),6);
+        g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize()));g.translate(...a.clone().lerp(b,.5).toArray());parts.push(g);};
+      const flush=()=>{if(!parts.length)return;const g=mergeGeometries(parts,false);parts.forEach(g=>g.dispose());if(g)add(new THREE.Mesh(g,new THREE.MeshBasicMaterial({color,transparent:true,opacity:.82,depthTest:false,depthWrite:false})));};
       if(mark.kind==="object-box"&&points.length===2){
         const [a,b]=points,box=new THREE.Box3(a,b),size=box.getSize(new THREE.Vector3()).addScalar(.06),centre=box.getCenter(new THREE.Vector3());
         const corners=Array.from({length:8},(_,i)=>new THREE.Vector3(i&1?b.x+.03:a.x-.03,i&2?b.y+.03:a.y-.03,i&4?b.z+.03:a.z-.03));
         for(let i=0;i<8;i++)for(const bit of [1,2,4])if(!(i&bit))segment(corners[i],corners[i|bit]);
-        const fill=new THREE.Mesh(new THREE.BoxGeometry(size.x,size.y,size.z),new THREE.MeshBasicMaterial({color,transparent:true,opacity:.12,depthTest:false,depthWrite:false}));fill.position.copy(centre);add(fill);return;
+        const fill=new THREE.Mesh(new THREE.BoxGeometry(size.x,size.y,size.z),new THREE.MeshBasicMaterial({color,transparent:true,opacity:.12,depthTest:false,depthWrite:false}));fill.position.copy(centre);add(fill);flush();return;
       }
-      for(const p of points){const m=new THREE.Mesh(new THREE.SphereGeometry(.065,8,6),mat());m.position.copy(p);add(m);}
+      for(const p of points)parts.push(new THREE.SphereGeometry(.065,8,6).translate(...p.toArray()));
       for(let i=1;i<points.length;i++)segment(points[i-1],points[i]);
       if(mark.kind==="plan-area"&&points.length>=3&&!preview){
         segment(points[points.length-1],points[0]);
@@ -1897,6 +1907,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         add(new THREE.Mesh(geom,new THREE.MeshBasicMaterial({color,transparent:true,opacity:.28,side:THREE.DoubleSide,depthTest:false,depthWrite:false})));
       }
       if(mark.kind==="plan-point"&&points.length){const p=points[0];segment(p,p.clone().add(new THREE.Vector3(0,.5,0)));}
+      flush();
     }
     function cancelMark(){flagMode.current=null;markPoints.current=[];markLevel.current=null;setMarkCount(0);batchCount.current=0;setBatchSaved(0);flagRevision.current++;setFlagHint("Marking stopped. Saved issues retained.");}
     function endBatch(){const count=batchCount.current;cancelMark();const msg=count+" issues marked. Saved issues retained.";setFlagHint(msg);reportTool(msg);}
@@ -3123,6 +3134,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const lightEye=new THREE.Vector3();
     let lastQuality: RenderQuality | null = null;
     let shadowKey:readonly unknown[]=[];let lastShadowRefresh=-Infinity;
+    let fittedShadowKey:readonly unknown[]=[];
     let shadowHouseBounds:{minX:number;maxX:number;minZ:number;maxZ:number}|null=null;
     let materialBudgetKey:readonly unknown[]=[];
     let lastPresenting=false;
@@ -3527,7 +3539,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       // Show the packaged photographic environment only in outdoor daylight presentation; plan views remain neutral.
       if(activeQuality!=="performance"&&activeMood==="daylight"&&buildState.walls.length)ensureArchitecturalHDR();
       const photographicSky=outdoor&&activeMood==="daylight"&&activeQuality!=="performance"&&outdoorHdr!==null;
-      environment.update(outdoor,activeMood==="night",lightEye.x,lightEye.z,photographicSky,gardenBounds,activeQuality!=="performance");
+      environment.update(outdoor,activeMood==="night",lightEye.x,lightEye.z,photographicSky,gardenBounds,activeQuality!=="performance",VISUAL_PRESETS[activeMood].sunPosition);
       const budget=realismBudget(activeQuality,renderer.xr.isPresenting);
       const daylightActive=budget.detail&&!topEditing()&&!appliedProjection&&currentStage==="finished"&&layerVisible(construction.current.layers,"openings",true);
       const daylightKey=[buildState.walls,buildLevel,activeMood,activeQuality,daylightActive];
@@ -3575,6 +3587,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }
         for(const mesh of shellGroup.children)if(mesh instanceof THREE.Mesh&&mesh.userData.surfaceKind==="ceiling"&&mesh.material instanceof THREE.MeshStandardMaterial&&mesh.material.userData.whiteCeilingPaint)updateCeilingPaintLight(mesh.material,activeMood,false);
         for(const group of wallAdditionLayer.children)for(const child of group.children)if(child instanceof THREE.Mesh&&child.userData.nominalCornice&&child.material instanceof THREE.MeshStandardMaterial)updateCeilingPaintLight(child.material,activeMood,false);
+        roomFinishLayer.traverse(o=>{if(o instanceof THREE.Mesh&&o.material instanceof THREE.MeshStandardMaterial&&o.material.lightMap===roomDaylight&&roomDaylight)o.material.lightMapIntensity=activeMood==="daylight"?.8:activeMood==="dusk"?.16:0;});
         lastMood = activeMood;
       }
       if (lastDetail !== activeDetail) {
@@ -3608,6 +3621,28 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }
         lastQuality = activeQuality;
         lastPresenting=renderer.xr.isPresenting;
+      }
+      const fitKey=[gardenBounds,currentShell,buildState.walls,buildState.ceilings,itemControls.current.items,activeMood,activeQuality,presenting,outdoor,appliedProjection,currentStage,construction.current.layers,interaction.current.visibleIds,visualSettings.current.independentSlabs,useShadows];
+      if(!useShadows)fittedShadowKey=[];
+      if(useShadows&&!equalRenderInputs(fitKey,fittedShadowKey)){
+        fittedShadowKey=fitKey;
+        const fitEligible=currentShell&&gardenBounds&&!appliedProjection;
+        if(fitEligible&&gardenBounds){
+          const b=new THREE.Box3(new THREE.Vector3(gardenBounds.minX,-.2,gardenBounds.minZ),new THREE.Vector3(gardenBounds.maxX,0,gardenBounds.maxZ));
+          // Include actual visible structural and furniture shadow casters.
+          // The large background/ground and review-only guides are not casters.
+          scene.traverseVisible(o=>{if(o instanceof THREE.Mesh&&o.castShadow)b.union(new THREE.Box3().setFromObject(o));});
+          b.expandByScalar(outdoor?5:2);
+          // Maintain exact mood direction despite the previous fit moving the light.
+          sunlight.target.position.copy(lightCenter);
+          sunlight.position.set(...VISUAL_PRESETS[activeMood].sunPosition).add(lightCenter);
+          if(fitArchitecturalShadow(sunlight,b,sunlight.shadow.mapSize.x)){renderer.shadowMap.needsUpdate=true;renderer.domElement.dataset.fittedShadow="true";}
+        }else{
+          const extent=gardenBounds?architecturalShadowExtent(gardenBounds.maxX-gardenBounds.minX,gardenBounds.maxZ-gardenBounds.minZ):12;
+          const sc=sunlight.shadow.camera;sc.left=sc.bottom=-extent;sc.right=sc.top=extent;sc.near=.5;sc.far=80;sc.updateProjectionMatrix();
+          sunlight.target.position.copy(lightCenter);sunlight.position.set(...VISUAL_PRESETS[activeMood].sunPosition).add(lightCenter);
+          renderer.domElement.dataset.fittedShadow="false";renderer.shadowMap.needsUpdate=true;
+        }
       }
       applyRequestedCamera();
       // Render-only proposals; underlying source geometry and manifest are untouched.

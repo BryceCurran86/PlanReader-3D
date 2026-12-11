@@ -27,9 +27,22 @@ export function createOutdoorEnvironment(scene:THREE.Scene){
  grass.rotation.x=-Math.PI/2;grass.position.y=-.04;grass.receiveShadow=true;grass.name="PresentationGrass";scene.add(grass);
  const sky=new THREE.Mesh(new THREE.SphereGeometry(110,24,12),new THREE.ShaderMaterial({
   side:THREE.BackSide,depthWrite:false,toneMapped:false,
-  uniforms:{night:{value:0}},
+  uniforms:{night:{value:0},sunDirection:{value:new THREE.Vector3(10,9,7).normalize()}},
   vertexShader:"varying vec3 vDirection; void main(){vDirection=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}",
-  fragmentShader:"varying vec3 vDirection; uniform float night; void main(){float y=normalize(vDirection).y;float t=smoothstep(-0.06,0.75,y);vec3 day=mix(vec3(.84,.90,.94),vec3(.30,.59,.86),t);vec3 dark=mix(vec3(.12,.18,.24),vec3(.015,.035,.09),t);vec3 d=normalize(vDirection);float haze=smoothstep(.08,.45,y)*(1.0-smoothstep(.52,.9,y));float cloud=smoothstep(.48,.75,sin(d.x*19.0+d.z*8.0)*.30+sin(d.z*23.0-d.x*7.0)*.22+.45)*haze;day=mix(day,vec3(.94,.95,.96),cloud*.55);gl_FragColor=vec4(mix(day,dark,night),1.0);}"
+  fragmentShader:`varying vec3 vDirection; uniform float night; uniform vec3 sunDirection;
+  void main(){
+   vec3 d=normalize(vDirection); float t=smoothstep(-0.035,0.85,d.y);
+   vec3 day=mix(vec3(.84,.89,.94),vec3(.19,.43,.76),pow(t,.65));
+   float sunFacing=max(0.0,dot(d,sunDirection));
+   float haze=exp(-max(0.0,d.y)*7.0);
+   day=mix(day,vec3(.97,.91,.82),haze*.32);
+   day+=vec3(.30,.23,.14)*pow(sunFacing,24.0)*.48;
+   float cloudField=sin(d.x*18.0+d.z*11.0)*.35+sin(d.z*31.0-d.x*9.0)*.18+sin(d.x*57.0+d.z*41.0)*.09;
+   float cloud=smoothstep(.16,.43,cloudField)*smoothstep(.03,.28,d.y)*(1.0-smoothstep(.72,.95,d.y));
+   day=mix(day,vec3(.94,.95,.96),cloud*.64);
+   vec3 dark=mix(vec3(.12,.18,.24),vec3(.015,.035,.09),t);
+   gl_FragColor=vec4(clamp(mix(day,dark,night),0.0,1.0),1.0);
+  }`
  }));
  sky.name="PresentationSky";sky.renderOrder=-10;sky.frustumCulled=false;scene.add(sky);
  const garden=new THREE.Group();garden.name="Illustrative landscaping";
@@ -78,13 +91,14 @@ export function createOutdoorEnvironment(scene:THREE.Scene){
   }
  }
  let previous:string|null=null;
- return {update(enabled:boolean,night:boolean,x:number,z:number,photographicSky=false,bounds:Bounds|null=null,detail=true){
-  if(bounds===null?lastBounds!==null:!lastBounds||bounds.minX!==lastBounds.minX||bounds.maxX!==lastBounds.maxX||bounds.minZ!==lastBounds.minZ||bounds.maxZ!==lastBounds.maxZ)populate(bounds);
+ return {update(enabled:boolean,night:boolean,x:number,z:number,photographicSky=false,bounds:Bounds|null=null,detail=true,sunDirection?:readonly [number,number,number]){
+  if(enabled&&detail&&(bounds===null?lastBounds!==null:!lastBounds||bounds.minX!==lastBounds.minX||bounds.maxX!==lastBounds.maxX||bounds.minZ!==lastBounds.minZ||bounds.maxZ!==lastBounds.maxZ))populate(bounds);
   garden.visible=enabled&&detail&&!!bounds;
   grass.visible=enabled;sky.visible=enabled&&!photographicSky;
   if(!enabled)return;
   grass.position.x=Math.round(x/20)*20;grass.position.z=Math.round(z/20)*20;
   sky.position.set(x,0,z);
+  if(sunDirection)sky.material.uniforms.sunDirection.value.set(...sunDirection).normalize();
   const key=String(night);
   if(previous!==key){sky.material.uniforms.night.value=night?1:0;grass.material.color.setHex(night?0x64727c:0xffffff);previous=key;}
  },dispose(){for(const child of garden.children)if(child instanceof THREE.InstancedMesh)child.dispose();scene.remove(grass,sky,garden);for(const g of [trunkGeometry,leafGeometry,bedGeometry,pathGeometry])g.dispose();for(const m of [trunkMaterial,leafMaterial,mulchMaterial,pavingMaterial])m.dispose();grass.geometry.dispose();grass.material.dispose();sky.geometry.dispose();sky.material.dispose();texture.dispose();photo?.dispose();pavingPhoto?.dispose();}};
