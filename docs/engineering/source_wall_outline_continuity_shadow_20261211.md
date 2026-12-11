@@ -75,3 +75,14 @@ Outside edge: candidate on the service station floor plan (the canonical exterio
 - The block-style scale bar on the duplex sheet is already read by `pb_scale_block_bar_shadow` (two staggered rows of blocks).
   `pb_source_block_style_scale_bar_shadow` needs one row and finds nothing there; it should not be wired. That sheet also prints a
   do-not-scale note, so a scaled measurement needs a policy decision first.
+
+## Canonical exterior trace: framed windows
+
+Observed: on the service station floor plan the exterior trace ran through the rooms, because one framed window stayed open. The collectors
+read its middle pane as a wall band, and a wall band cuts a glazing run. Rule: a band is a pane, not a wall, when two lines of the run start
+and stop with it at a panel break on both sides and at least one of them lies strictly inside it. It then no longer cuts the run. Printed
+window code, wall hosts at both ends, shared mullions and the one-tag rule are unchanged; the bridge is topology only.
+
+Result: the traced edge is the whole outside wall, and source bands left outside it fall from 136 to 24 (legend and title tables, sheet
+border, kerb and section markers). The trace still abstains on those, as its contract requires; the ring is the dashed review outline.
+Rejected: joining cracks of 0.5 pt or less as a second reading. It was not needed here and only outlined a section sheet elsewhere.
