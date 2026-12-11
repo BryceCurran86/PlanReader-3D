@@ -3336,7 +3336,6 @@ def build_layered_wall_doorway_room_rings(
         ):
             if not wall_and_doors.covers(piece):
                 outline_strips.append(_Strip(index, *piece.bounds, piece))
-    owner_strips = [*strips, *outline_strips]
 
     barrier = _closed_union([*polygons, *(s.polygon for s in outline_strips), *(rect for _cid, rect in closure_rects)])
     free = domain.difference(barrier)
@@ -3376,6 +3375,8 @@ def build_layered_wall_doorway_room_rings(
     rings: list[LayeredRoomRingRecord] = []
     thicknesses = sorted(min(s.x1 - s.x0, s.y1 - s.y0) for s in strips)
     median_thickness = thicknesses[len(thicknesses) // 2]
+    wall_strip_count = len(strips)
+    strips = [*strips, *outline_strips]  # an outline piece owns the room edges it draws; it is not a counted wall strip
     sliver_count = 0
     free_space_part_count = 0
     free_space_exterior_touching_count = 0
@@ -3436,7 +3437,7 @@ def build_layered_wall_doorway_room_rings(
         for a, b in zip(coords, coords[1:] + coords[:1]):
             mid = Point((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
             owners = tuple(sorted(
-                [f"layered_wall_strip:{index}" for s in owner_strips if s.polygon.distance(mid) <= NOISE_PT * 2 for index in s.native_path_indices()]
+                [f"layered_wall_strip:{index}" for s in strips if s.polygon.distance(mid) <= NOISE_PT * 2 for index in s.native_path_indices()]
                 + [f"layered_wall_fill:{index}" for index, polygon in other_fills if polygon.distance(mid) <= NOISE_PT * 2]
             ))
             if owners:
@@ -3453,7 +3454,7 @@ def build_layered_wall_doorway_room_rings(
             edge_owners.append(())
         if unowned_edges:
             reasons.append(REASON_UNOWNED_EDGE)
-        wall_paths = tuple(sorted({index for s in owner_strips if part.buffer(NOISE_PT * 2).intersects(s.polygon) for index in s.native_path_indices()}))
+        wall_paths = tuple(sorted({index for s in strips if part.buffer(NOISE_PT * 2).intersects(s.polygon) for index in s.native_path_indices()}))
         status = EvidenceResolutionStatus.ABSTAINED if reasons else EvidenceResolutionStatus.CANDIDATE
         if not reasons:
             reasons.append(REASON_RING_CLOSED)
@@ -3485,7 +3486,7 @@ def build_layered_wall_doorway_room_rings(
     return LayeredRoomRingResult(
         status=EvidenceResolutionStatus.CANDIDATE if candidate else EvidenceResolutionStatus.ABSTAINED,
         reason_codes=(REASON_RING_CLOSED,) if candidate else (REASON_OPEN_EXTERIOR,),
-        rings=tuple(rings), closures=tuple(closures), wall_strip_count=len(strips),
+        rings=tuple(rings), closures=tuple(closures), wall_strip_count=wall_strip_count,
         wall_gap_count=len(gaps), unresolved_gap_count=len([g for g in unresolved if g.collinear]),
         non_strip_wall_fill_count=unsupported, unplaced_swing_count=unplaced, ambiguous_swing_count=ambiguous,
         sliver_region_count=sliver_count,
