@@ -381,7 +381,8 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
             where = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
             entity = ident("tiled_face", n, where)
             issue("wall_finish_area", entity, area, "m2", page=n, where=where, element="Wall tile area",
-                  location=f"{title or f'page {n}'} ({what + ', ' if what else ''}{height_mm:.0f} high)",
+                  location=f"{title or f'page {n}'} ({what})" if what == "rest of the wall" else
+                  f"{title or f'page {n}'} ({what + ', ' if what else ''}{height_mm:.0f} high)",
                   section="Wall finishes", semantic=f"wall_finish_area:{entity}:TILES:TILED",
                   scale=ident("tile_sheet_scale", n, (next(f for m, f in faces if m == n).scale,)),
                   basis="the tiled face as drawn, at the sheet scale its printed lengths prove; doors, cabinets and windows left out",
