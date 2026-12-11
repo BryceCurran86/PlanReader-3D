@@ -15,7 +15,11 @@ from shapely.geometry import Point, Polygon, box
 from shapely.ops import unary_union
 
 import pb_layered_wall_doorway_room_ring_shadow as ring
+import pb_source_room_trace_acceptance_runtime as runtime
 import pb_source_wall_outline_continuity_shadow as outline
+# loaded before any test replaces the builder: these bind it by name at import
+import pb_source_interior_face_open_plan_runtime  # noqa: F401
+import pb_source_open_plan_room_ring_shadow  # noqa: F401
 
 SHA = "ab" * 32
 BLACK, GREY = (0.0, 0.0, 0.0), (0.5, 0.5, 0.5)
@@ -335,7 +339,6 @@ def test_rooms_joined_only_by_a_crack_beside_a_closed_door_are_reported_as_a_lea
 # --- the review path: last resort only -------------------------------------------------------------------------------------------
 
 def _review(monkeypatch, *, label_in_ordinary_build, outlined_rooms=1, **kw):
-    import pb_source_room_trace_acceptance_runtime as runtime
     from pb_migration_contracts import EvidenceResolutionStatus as S
     words = ((10, 10, 20, 15, "PREP", 0, 0, 0), (70, 60, 80, 65, "STORE", 1, 0, 0))
     page = SimpleNamespace(get_text=lambda mode: words, get_drawings=lambda: ())
