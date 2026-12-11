@@ -1439,7 +1439,19 @@ class GenericPlanReaderExtractor:
                 "classification_is_not_physical_opening_authority": True,
             }
 
-            # CU01–CU30: raster source recognition. Review/topology only.
+            # CU01–CU80: raster/vector source recognition. Review/topology only.
+            # Door-legend classified marks stay CANDIDATE/ABSTAIN here; never FIRM.
+            openings_by_page: dict[int, tuple] = {}
+            for legend_stage in door_legend_stages:
+                if not isinstance(legend_stage, dict):
+                    continue
+                legend_page = legend_stage.get("page_index")
+                if type(legend_page) is not int:
+                    continue
+                openings_by_page[legend_page] = tuple(
+                    mark for mark in (legend_stage.get("classified_marks") or ())
+                    if isinstance(mark, dict) and str(mark.get("kind") or "").strip()
+                )
             raster_stages: list[dict] = []
             try:
                 from pb_cursor_raster_source_recognition_runtime import (
@@ -1459,14 +1471,21 @@ class GenericPlanReaderExtractor:
                         })
                         continue
                     page = doc[plan_page]
+                    native_segs = native_vector_segments_from_page_drawings(
+                        page.get_drawings(),
+                    )
+                    native_words = tuple(page.get_text("words"))
                     if not self._page_has_large_raster(page):
-                        raster_stages.append({
-                            "status": "ABSTAINED",
-                            "reason": "no_page_raster_images",
-                            "page_index": plan_page,
-                            "measurement_authorized": False,
-                            "commercial_publishable": False,
-                        })
+                        raster_stages.append(
+                            run_cursor_raster_recognition_stage(
+                                png_bytes=None,
+                                source_sha256=_source_sha256(),
+                                page_index=plan_page,
+                                native_vector_segments=native_segs,
+                                native_vector_openings=openings_by_page.get(plan_page, ()),
+                                source_words=native_words,
+                            )
+                        )
                         continue
                     try:
                         dpi = int(self._memory_bounded_ocr_dpi(page, preferred_dpi=144))
@@ -1492,12 +1511,9 @@ class GenericPlanReaderExtractor:
                             page_index=plan_page,
                             source_image_sha256=hashlib.sha256(png).hexdigest(),
                             matrix_abcd=(scale, 0.0, 0.0, scale),
-                            native_vector_segments=(
-                                native_vector_segments_from_page_drawings(
-                                    page.get_drawings(),
-                                )
-                            ),
-                            source_words=tuple(page.get_text("words")),
+                            native_vector_segments=native_segs,
+                            native_vector_openings=openings_by_page.get(plan_page, ()),
+                            source_words=native_words,
                         )
                     )
             except Exception as raster_exc:

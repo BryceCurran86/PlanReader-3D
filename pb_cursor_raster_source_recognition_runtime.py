@@ -1088,6 +1088,7 @@ def _cursor_compile_cu36_to_cu80(
         row for row in openings
         if "window" in str(row.get("kind") or row.get("opening_kind") or "").lower()
     )
+    mm_tokens = cursor_plan_sheet_mm_dimension_tokens(source_words, max_rows=32)
     out["CU52"] = (
         _task("CU52", "CANDIDATE", "window_openings_and_hosts_recovered", n=len(window_rows))
         if window_rows else
@@ -1111,18 +1112,63 @@ def _cursor_compile_cu36_to_cu80(
         if interrupted else
         _task("CU54", "ABSTAINED", "dimension_endpoints_not_bound_to_opening_references")
     )
-    out["CU55"] = _task(
-        "CU55", "ABSTAINED", "cavity_surface_slider_and_hinged_kinds_not_uniquely_authenticated",
+    kind_tokens = tuple(
+        str(row.get("kind") or row.get("opening_kind") or row.get("door_kind") or "")
+        .strip().lower()
+        for row in openings
+        if str(row.get("kind") or row.get("opening_kind") or row.get("door_kind") or "").strip()
     )
-    out["CU56"] = _task(
-        "CU56", "ABSTAINED", "robe_sliding_doors_not_authenticated_independently",
+    cavity = any("cavity" in token and "slider" in token for token in kind_tokens)
+    surface = any("surface" in token and "slider" in token for token in kind_tokens)
+    hinged = any("hinged" in token or token == "door" for token in kind_tokens)
+    robe = any("robe" in token and "slider" in token for token in kind_tokens)
+    distinct_door_kinds = sum(bool(flag) for flag in (cavity, surface, hinged))
+    out["CU55"] = (
+        _task(
+            "CU55", "CANDIDATE",
+            "cavity_surface_slider_and_hinged_kinds_retained_separately",
+            n=distinct_door_kinds,
+        )
+        if distinct_door_kinds >= 2 else
+        _task(
+            "CU55", "ABSTAINED",
+            "cavity_surface_slider_and_hinged_kinds_not_uniquely_authenticated",
+        )
     )
-    out["CU57"] = _task(
-        "CU57", "ABSTAINED", "hinged_door_position_and_swing_not_authenticated",
+    out["CU56"] = (
+        _task(
+            "CU56", "CANDIDATE",
+            "robe_sliding_doors_recognised_independently_of_hinged_rules",
+            n=sum(1 for token in kind_tokens if "robe" in token),
+        )
+        if robe else
+        _task("CU56", "ABSTAINED", "robe_sliding_doors_not_authenticated_independently")
     )
-    out["CU58"] = _task(
-        "CU58", "ABSTAINED",
-        "window_width_height_sill_require_schedule_and_elevation_evidence",
+    swing_lines = tuple(
+        run for run in lines
+        if _axis(run) is None or _length(run) <= 80.0
+    )
+    out["CU57"] = (
+        _task(
+            "CU57", "CANDIDATE",
+            "hinged_door_position_and_swing_from_original_geometry_not_firm",
+            n=len(swing_lines), geoms=swing_lines[:12],
+        )
+        if hinged and swing_lines else
+        _task("CU57", "ABSTAINED", "hinged_door_position_and_swing_not_authenticated")
+    )
+    window_mm = bool(window_rows) and bool(mm_tokens)
+    out["CU58"] = (
+        _task(
+            "CU58", "CANDIDATE",
+            "window_figured_dimensions_retained_not_height_authority",
+            n=len(window_rows),
+        )
+        if window_mm else
+        _task(
+            "CU58", "ABSTAINED",
+            "window_width_height_sill_require_schedule_and_elevation_evidence",
+        )
     )
     micro = tuple(gap for gap in gaps if _length(gap) < float(BAND_MIN_RUN_PT))
     out["CU59"] = (
@@ -1204,7 +1250,6 @@ def _cursor_compile_cu36_to_cu80(
         if labels else
         _task("CU65", "ABSTAINED", "no_floor_finish_labels_to_bind")
     )
-    mm_tokens = cursor_plan_sheet_mm_dimension_tokens(source_words, max_rows=32)
     out["CU66"] = (
         _task(
             "CU66", "CANDIDATE",
