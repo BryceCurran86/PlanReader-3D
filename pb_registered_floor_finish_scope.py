@@ -1130,6 +1130,15 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_w6_interior_exterior_receipts=row.get(
                     "raster_w6_interior_exterior_receipts"
                 ),
+                raster_w4_status_candidate_receipts=row.get(
+                    "raster_w4_status_candidate_receipts"
+                ),
+                raster_w5_page_pts2_receipts=row.get(
+                    "raster_w5_page_pts2_receipts"
+                ),
+                raster_diagnostic_canonical_json_receipts=row.get(
+                    "raster_diagnostic_canonical_json_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
