@@ -40,6 +40,7 @@ from pb_live_ceiling_lining_source_closed_export import (
     seal_live_ceiling_lining_run,
 )
 from pb_source_floor_plan_page_scope import source_floor_plan_topology_scope
+from pb_source_run_workers import MISSING, active_workers, source_run_workers, survivors_set_aside
 from pb_live_opening_count_source_closed_export import (
     seal_live_opening_count_run,
 )
@@ -180,6 +181,8 @@ def _source_page_scopes(
     selected = tuple(range(page_count))
     if not selected:
         return (), (), page_count
+    if active_workers() is not None:
+        active_workers().read_views(index + 1 for index in selected)
 
     scope = source_floor_plan_topology_scope(path, selected)
     if scope is None:
@@ -1086,6 +1089,33 @@ def _run_layered_plan_measurement(summary: dict[str, Any], claim, pdf_path: Path
         "unresolved_wall_candidates": page["unresolved_wall_candidates"].get("counts", {})} for page in pages]}
 
 
+_CEILINGS_APART = "pb_live_ceiling_lining_integration:collect_live_ceiling_lining_claims"
+# A second reading of the whole PDF needs its own memory; below this it waits for the first to end.
+_CEILINGS_APART_FREE_KB = 2_000_000
+
+
+def _ceiling_arguments(claim, semantic_execution_pages, topology_pages) -> dict[str, Any]:
+    return dict(
+        # Ceiling semantics may live on schedules, legends and RCP support
+        # sheets. Keep the full surface execution evidence universe visible;
+        # the collector still owns topology independently.
+        pages=semantic_execution_pages,
+        topology_pages=(topology_pages if topology_pages else semantic_execution_pages),
+        authoritative_room_area_quantities=tuple(
+            getattr(claim, "room_area_quantity_evidence", ()) or ()
+        ),
+    )
+
+
+def _start_ceilings_apart(run_workers, **arguments) -> None:
+    """Measure the ceilings in a second process while this one goes back over the openings."""
+    from tools.four_job_windows_launcher import sample_memory_kb
+
+    _working, _private, free = sample_memory_kb(os.getpid())
+    if type(free) is int and free >= _CEILINGS_APART_FREE_KB:
+        run_workers.start_apart(_CEILINGS_APART, **arguments)
+
+
 def _generate_project_handoff_locked(
     *,
     pdf_path: Path,
@@ -1341,7 +1371,19 @@ def _generate_project_handoff_locked(
     def physical_stage_checkpoint(name):
         nonlocal stage_started
         stage_started = _runtime_checkpoint(stage_started, "physical_" + name)
+        _settle_heap()
+        if name == "wall_opening_authority" and active_workers() is not None:
+            active_workers().finish_reading()
 
+    run_workers = active_workers()
+    if run_workers is not None:
+        run_workers.read_pages(
+            (index + 1 for index in sorted({*claim_execution_pages, *(execution_room_support_pages or ())})),
+            finish_text=source_native_finish_text_shadow,
+        )
+        if clean_family_group == "all":
+            run_workers.when_measured = lambda measured: _start_ceilings_apart(
+                run_workers, **_ceiling_arguments(measured, semantic_execution_pages, topology_pages))
     try:
         claim = collect_live_physical_net_wall_claim(
             pdf_path,
@@ -1806,20 +1848,12 @@ def _generate_project_handoff_locked(
         # Preserve the existing scale-aware/same-scope ceiling path for rooms
         # not already owned by the new RCP authority. One valid new ceiling
         # must never suppress unrelated valid existing output.
-        ceiling_result = collect_live_ceiling_lining_claims(
-            pdf_path,
-            # Ceiling semantics may live on schedules, legends and RCP support
-            # sheets. Keep the full surface execution evidence universe visible;
-            # the collector still owns topology independently.
-            pages=semantic_execution_pages,
-            topology_pages=(
-                topology_pages if topology_pages else semantic_execution_pages
-            ),
-            authoritative_room_area_quantities=tuple(
-                getattr(claim, "room_area_quantity_evidence", ()) or ()
-            ),
-        )
-        _gc_stage_boundary()
+        ceiling_arguments = _ceiling_arguments(claim, semantic_execution_pages, topology_pages)
+        ceiling_result = MISSING if active_workers() is None else active_workers().take_apart(
+            _CEILINGS_APART, **ceiling_arguments)
+        if ceiling_result is MISSING:
+            ceiling_result = collect_live_ceiling_lining_claims(pdf_path, **ceiling_arguments)
+            _gc_stage_boundary()
         published_new_ids = {
             _clean(quantity.quantity_id)
             for quantity in new_ceiling_quantities
@@ -2663,6 +2697,7 @@ def _run_owner_door_approvals_template_lane(
 
 _CYCLIC_GC_MODES = ("default", "disabled", "staged")
 _ACTIVE_CYCLIC_GC_MODE = "default"
+_SETTLED_HEAP_ACTIVE = False
 
 
 def _cyclic_gc_mode() -> str:
@@ -2676,10 +2711,20 @@ def _cyclic_gc_mode() -> str:
     return mode if mode in _CYCLIC_GC_MODES else "default"
 
 
+def _settle_heap() -> None:
+    """Reclaim what the last step left behind, then set what is alive aside (default regime only)."""
+    if _SETTLED_HEAP_ACTIVE:
+        gc.collect()
+        gc.freeze()
+
+
 def _gc_stage_boundary() -> None:
-    """Under the staged regime, reclaim the cyclic garbage of the stage that just finished."""
+    """After a major stage, reclaim its cyclic garbage (in the disabled regime nothing is reclaimed)."""
     if _ACTIVE_CYCLIC_GC_MODE == "staged":
         gc.collect()
+    elif _SETTLED_HEAP_ACTIVE:
+        gc.unfreeze()
+        _settle_heap()
 
 
 @contextlib.contextmanager
@@ -2694,13 +2739,26 @@ def _bulk_source_gc_regime():
     immediately. Modes (PB_CYCLIC_GC_MODE): staged (opt-in) pauses the collector for the
     run and collects once after each major stage so cyclic garbage cannot pile up across
     stages; disabled pauses it for the whole run (same CPU saving, but ~1 GB more peak
-    memory in the complete 3Laurel handoff); default leaves the collector alone
-    (PB_KEEP_CYCLIC_GC=1 is the same). The collector is re-enabled on exit, also on error.
+    memory in the complete 3Laurel handoff); default leaves the collector running with its
+    own thresholds and sets aside what it found alive (see survivors_set_aside), so it
+    walks new objects only (PB_KEEP_CYCLIC_GC=1 turns that off too). The collector is
+    re-enabled, and the records handed back to it, on exit, also on error.
     """
-    global _ACTIVE_CYCLIC_GC_MODE
+    global _ACTIVE_CYCLIC_GC_MODE, _SETTLED_HEAP_ACTIVE
     mode = _cyclic_gc_mode()
-    if mode == "default" or not gc.isenabled():
+    if os.environ.get("PB_KEEP_CYCLIC_GC") == "1" or not gc.isenabled():
         yield
+        return
+    if mode == "default":
+        if _SETTLED_HEAP_ACTIVE:
+            yield
+            return
+        _SETTLED_HEAP_ACTIVE = True
+        try:
+            with survivors_set_aside():
+                yield
+        finally:
+            _SETTLED_HEAP_ACTIVE = False
         return
     previous_mode = _ACTIVE_CYCLIC_GC_MODE
     _ACTIVE_CYCLIC_GC_MODE = mode
@@ -2889,27 +2947,28 @@ def _parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = _parser().parse_args()
     os.environ.setdefault("PB_SOURCE_HANDOFF_PROFILE", "resources")
-    summary = generate_project_handoff(
-        pdf_path=args.pdf,
-        project_id=args.project_id,
-        workspace_id=args.workspace_id,
-        output_dir=args.output_dir,
-        family_group=args.family_group,
-        source_plan_page_index=args.source_plan_page_index,
-        **({"source_native_finish_text_shadow": True}
-           if args.source_native_finish_text_shadow else {}),
-        **({"source_glyph_ledger_text_trust": True}
-           if args.source_glyph_ledger_text_trust else {}),
-        viewport_wall_identity_links=args.viewport_wall_identity_links,
-        **({"owner_door_height_approvals_file": args.owner_door_height_approvals}
-           if args.owner_door_height_approvals is not None else {}),
-        **({"owner_door_approvals_template": True}
-           if args.write_owner_door_approvals_template else {}),
-        **({"opening_reconciliation": args.opening_reconciliation}
-           if args.opening_reconciliation != "off" else {}),
-        **({"layered_plan_measurement": True} if args.layered_plan_measurement else {}),
-        **({} if args.layered_plan_publication else {"layered_plan_publication": False}),
-    )
+    with source_run_workers(args.pdf) if args.pdf.is_file() else contextlib.nullcontext():
+        summary = generate_project_handoff(
+            pdf_path=args.pdf,
+            project_id=args.project_id,
+            workspace_id=args.workspace_id,
+            output_dir=args.output_dir,
+            family_group=args.family_group,
+            source_plan_page_index=args.source_plan_page_index,
+            **({"source_native_finish_text_shadow": True}
+               if args.source_native_finish_text_shadow else {}),
+            **({"source_glyph_ledger_text_trust": True}
+               if args.source_glyph_ledger_text_trust else {}),
+            viewport_wall_identity_links=args.viewport_wall_identity_links,
+            **({"owner_door_height_approvals_file": args.owner_door_height_approvals}
+               if args.owner_door_height_approvals is not None else {}),
+            **({"owner_door_approvals_template": True}
+               if args.write_owner_door_approvals_template else {}),
+            **({"opening_reconciliation": args.opening_reconciliation}
+               if args.opening_reconciliation != "off" else {}),
+            **({"layered_plan_measurement": True} if args.layered_plan_measurement else {}),
+            **({} if args.layered_plan_publication else {"layered_plan_publication": False}),
+        )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0
 

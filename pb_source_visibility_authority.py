@@ -96,6 +96,7 @@ from pb_source_observation_authority import (
     _record_payload,
     committed_record_is_trusted,
 )
+from pb_source_run_workers import MISSING, ready_value
 from pb_vector_geometry_v130 import extract_native_page, native_word_primitive_ref, _extract_native_page_and_drawings
 
 
@@ -446,13 +447,17 @@ class RasterOpeningPrimitiveVisibilityReceipt:
 
 
 class _ChangeCountedReceipts(dict):
-    """The raster opening-primitive receipt table, counting every write made through it.
+    """A receipt table that counts every write made through it.
 
     A reader that saw the same table and the same count knows no receipt was added, replaced or removed since,
     without comparing them all. Reads are unchanged.
     """
 
     changes = 0
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.page_filters: dict = {}
 
     def __setitem__(self, key, value) -> None:
         self.changes += 1
@@ -1384,7 +1389,7 @@ class SourceVisibilityProducer:
         ] = set()
         self._text_integrity_receipts: dict[
             tuple[str, str], PdfTextIntegrityReceipt
-        ] = {}
+        ] = _ChangeCountedReceipts()
         self._native_paint_page_cache: OrderedDict = OrderedDict()
         self._native_paint_facts_page_cache: OrderedDict = OrderedDict()
         self._native_dimension_component_page_cache: OrderedDict = OrderedDict()
@@ -2761,7 +2766,13 @@ class SourceVisibilityProducer:
                     native_cached = self._producer._cached_native_page(
                         base.revision.source_sha256, int(page_number)
                     )
-                    if (self._producer._producer_method == "live-physical-net-wall"
+                    ready = ready_value(("page", int(page_number)), (
+                        "visible", base.revision.source_sha256, int(page_number),
+                        self._source_native_finish_text_shadow, self._source_raster_text_receipt_replay,
+                    ))
+                    if ready is not MISSING:
+                        derived = ready
+                    elif (self._producer._producer_method == "live-physical-net-wall"
                             and os.environ.get("PB_OWNER_NATIVE_PAGE_CACHE")
                             and native_cached is not None and not native_cached.failed
                             and native_cached.native_page is not None):
@@ -3184,11 +3195,15 @@ class SourceVisibilityProducer:
                     dpi=float(RASTER_RENDER_DPI),
                 )[0]
                 threshold_from = {"threshold_reference_png": full_png}
-            segments = detect_axis_aligned_raster_segments(
-                png_bytes,
-                dpi=RASTER_RENDER_DPI,
-                **threshold_from,
+            segments = MISSING if picture_only else ready_value(
+                ("page", page_number), ("raster_lines", image_sha256, RASTER_RENDER_DPI)
             )
+            if segments is MISSING:
+                segments = detect_axis_aligned_raster_segments(
+                    png_bytes,
+                    dpi=RASTER_RENDER_DPI,
+                    **threshold_from,
+                )
             # Once render + detection complete successfully, repeating the same
             # immutable revision/page cannot produce new source evidence.
 

@@ -2464,12 +2464,22 @@ class PdfTextIntegrityAuthority:
         snapshot_id = str(snapshot_id)
         page = str(page_id)
         receipts = self._receipts
+        # A table that counts its own writes is filtered once per page and id list until the next write.
+        changes = getattr(receipts, "changes", None)
+        filed = None if changes is None or type(observation_ids) is not tuple else receipts.page_filters
+        if filed is not None:
+            held = filed.get((snapshot_id, page))
+            if held is not None and held[0] == changes and held[1] == observation_ids:
+                return held[2]
         kept = []
         for observation_id in observation_ids:
             receipt = receipts.get((snapshot_id, observation_id))
             if receipt is not None and str(receipt.page_id) == page:
                 kept.append(observation_id)
-        return tuple(kept)
+        result = tuple(kept)
+        if filed is not None:
+            filed[(snapshot_id, page)] = (changes, observation_ids, result)
+        return result
 
     def receipt_objects(self, snapshot_id: str, observation_ids: Sequence[str]) -> tuple:
         """The receipt object (or None) filed for each id, in order.

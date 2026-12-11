@@ -2066,6 +2066,9 @@ def collect_live_physical_net_wall_claim(
         if tuple(getattr(scope, "floor_plan_page_indices", ())) != tuple(topology):
             return claim
     from pb_live_append_only_opening_area_composition import recover_source_opening_areas
+    from pb_source_run_workers import active_workers
+    if active_workers() is not None and active_workers().when_measured is not None:
+        active_workers().when_measured(claim)
     return recover_source_opening_areas(
         claim, Path(pdf_path).read_bytes(), page_id=recovery_page_id,
         producer_version=LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
