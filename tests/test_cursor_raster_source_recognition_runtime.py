@@ -514,6 +514,103 @@ def test_vector_openings_preserved_over_raster_and_competing_perimeters_abstain(
     assert receipt["tasks"]["CU08"]["commercial_publishable"] is False
 
 
+def test_cu31_authenticates_entire_exterior_perimeter_from_original_structural_geometry():
+    outer = (
+        (10.0, 10.0, 110.0, 10.0),
+        (110.0, 10.0, 110.0, 110.0),
+        (10.0, 110.0, 110.0, 110.0),
+        (10.0, 10.0, 10.0, 110.0),
+    )
+    receipt = compile_cursor_raster_recognition(
+        (),
+        source_sha256="e" * 64,
+        page_index=0,
+        native_vector_segments=outer,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="e" * 64,
+        ),
+    )
+    cu31 = receipt["tasks"]["CU31"]
+    assert cu31["status"] == "CANDIDATE"
+    assert cu31["reason"] == (
+        "original_structural_exterior_perimeter_authenticated_not_firm"
+    )
+    assert cu31["invented_geometry"] is False
+    assert cu31["measurement_authorized"] is False
+    assert cu31["commercial_publishable"] is False
+    assert receipt["tasks"]["CU32"]["status"] == "ABSTAINED"
+    assert receipt["tasks"]["CU80"]["status"] == "ABSTAINED"
+    assert set(TASK_IDS) >= set(receipt["tasks"])
+    consume_params = inspect.signature(
+        cursor_open_plan_section_consume_from_claim
+    ).parameters
+    assert tuple(consume_params) == (
+        "claim",
+        "canonical_floor_id",
+        "proposed_room_label",
+        "corroborated_figured_area_m2",
+    )
+
+    missing_side = compile_cursor_raster_recognition(
+        (),
+        source_sha256="e" * 64,
+        page_index=0,
+        native_vector_segments=outer[:3],
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="e" * 64,
+        ),
+    )
+    assert missing_side["tasks"]["CU31"]["status"] == "ABSTAINED"
+    assert missing_side["tasks"]["CU31"]["measurement_authorized"] is False
+
+    gapped = compile_cursor_raster_recognition(
+        (),
+        source_sha256="e" * 64,
+        page_index=0,
+        native_vector_segments=(
+            (10.0, 10.0, 90.0, 10.0),
+            (110.0, 30.0, 110.0, 110.0),
+            (10.0, 110.0, 110.0, 110.0),
+            (10.0, 10.0, 10.0, 110.0),
+        ),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="e" * 64,
+        ),
+    )
+    assert gapped["tasks"]["CU31"]["status"] == "ABSTAINED"
+    assert "no_invented_closure" in gapped["tasks"]["CU31"]["reason"]
+
+    competing = compile_cursor_raster_recognition(
+        (),
+        source_sha256="e" * 64,
+        page_index=0,
+        native_vector_segments=outer + (
+            (40.0, 40.0, 80.0, 40.0),
+            (80.0, 40.0, 80.0, 80.0),
+            (40.0, 80.0, 80.0, 80.0),
+            (40.0, 40.0, 40.0, 80.0),
+        ),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="e" * 64,
+        ),
+    )
+    assert competing["tasks"]["CU31"]["status"] == "ABSTAINED"
+    assert competing["tasks"]["CU31"]["competing_candidate_count"] >= 2
+
+    raster_only = compile_cursor_raster_recognition(
+        _box_faces(),
+        source_sha256="e" * 64,
+        page_index=0,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="e" * 64,
+        ),
+    )
+    assert raster_only["tasks"]["CU31"]["status"] == "ABSTAINED"
+    assert raster_only["tasks"]["CU31"]["reason"] == (
+        "no_original_structural_geometry_for_entire_exterior_perimeter"
+    )
+
+
 def test_cu01_corroborates_max_inside_face_without_selecting():
     faces = _box_faces()
     receipt = compile_cursor_raster_recognition(

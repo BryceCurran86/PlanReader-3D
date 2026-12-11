@@ -41,7 +41,7 @@ from pb_raster_opening_source_primitives import (
 
 CURSOR_RASTER_RUNTIME_SCHEMA_VERSION = "1.0.0"
 CURSOR_RASTER_PRODUCER = "pb_cursor_raster_source_recognition_runtime"
-TASK_IDS = tuple(f"CU{i:02d}" for i in range(1, 31))
+TASK_IDS = tuple(f"CU{i:02d}" for i in range(1, 81))
 
 # Paper-space geometry only. Not a project, scale or BOQ value.
 # Collinear / overlap floors recover existing detector constants; 2.5 pt snap
@@ -508,6 +508,98 @@ def _task(
     )
 
 
+def _cursor_cu31_exterior_perimeter_receipt(
+    native_vector_segments: Sequence[tuple[float, float, float, float]],
+) -> RasterTaskReceipt:
+    """Authenticate the entire exterior perimeter from original structural ink.
+
+    Never invents closures. Competing rings stay retained. Never FIRM.
+    """
+    structural = tuple(
+        seg
+        for seg in native_vector_segments
+        if _length(seg) >= float(BAND_MIN_RUN_PT) and _axis(seg) is not None
+    )
+    if len(structural) < 4:
+        return _task(
+            "CU31",
+            "ABSTAINED",
+            "no_original_structural_geometry_for_entire_exterior_perimeter",
+        )
+    rings = _bounding_ring_candidates(structural)
+    if len(rings) > 1:
+        return _task(
+            "CU31",
+            "ABSTAINED",
+            "competing_original_structural_perimeters_retained_not_resolved",
+            competing=len(rings),
+        )
+    if len(rings) != 1:
+        return _task(
+            "CU31",
+            "ABSTAINED",
+            "entire_exterior_perimeter_not_closed_in_original_geometry",
+        )
+    outer = rings[0]
+    xs = [c for face in outer for c in (face[0], face[2])]
+    ys = [c for face in outer for c in (face[1], face[3])]
+    box = (min(xs), min(ys), max(xs), max(ys))
+    tol = float(BAND_MIN_RUN_PT)
+    left = any(
+        _axis(face) == "vertical" and abs(min(face[0], face[2]) - box[0]) <= tol
+        for face in outer
+    )
+    right = any(
+        _axis(face) == "vertical" and abs(max(face[0], face[2]) - box[2]) <= tol
+        for face in outer
+    )
+    top = any(
+        _axis(face) == "horizontal" and abs(min(face[1], face[3]) - box[1]) <= tol
+        for face in outer
+    )
+    bottom = any(
+        _axis(face) == "horizontal" and abs(max(face[1], face[3]) - box[3]) <= tol
+        for face in outer
+    )
+    if not (left and right and top and bottom):
+        return _task(
+            "CU31",
+            "ABSTAINED",
+            "entire_exterior_perimeter_incomplete_in_original_geometry",
+            n=len(outer),
+            geoms=outer[:12],
+        )
+    corner_xy = (
+        (box[0], box[1]),
+        (box[2], box[1]),
+        (box[0], box[3]),
+        (box[2], box[3]),
+    )
+    covered_corners = 0
+    for cx, cy in corner_xy:
+        if any(
+            math.hypot(face[0] - cx, face[1] - cy) <= tol
+            or math.hypot(face[2] - cx, face[3] - cy) <= tol
+            for face in outer
+        ):
+            covered_corners += 1
+    if covered_corners < 4:
+        return _task(
+            "CU31",
+            "ABSTAINED",
+            "exterior_perimeter_corners_not_authenticated_no_invented_closure",
+            n=covered_corners,
+            geoms=outer[:12],
+        )
+    return _task(
+        "CU31",
+        "CANDIDATE",
+        "original_structural_exterior_perimeter_authenticated_not_firm",
+        n=len(outer),
+        geoms=outer[:12],
+    )
+
+
 def compile_cursor_raster_recognition(
     primitives: Sequence[RasterOpeningSourcePrimitive],
     *,
@@ -522,7 +614,7 @@ def compile_cursor_raster_recognition(
     source_words: Sequence[Any] = (),
     extra_codes: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Compile CU01–CU30 receipts from already-detected primitives.
+    """Compile CU01–CU80 receipts from already-detected primitives.
 
     Detection is not measurement authority. Gaps are reported, never filled.
     """
@@ -769,6 +861,7 @@ def compile_cursor_raster_recognition(
             "perimeter_selection_owned_by_max_no_candidate_supplied",
             n=len(perimeter_faces), competing=len(rings),
         )
+    tasks["CU31"] = _cursor_cu31_exterior_perimeter_receipt(vector_segs)
 
     # CU02 / CU11 — wall-face recognition / missing internals.
     if faces and max_axis:
@@ -5079,6 +5172,12 @@ def compile_cursor_raster_recognition(
         + int(handoff.get("bound_opening_count") or 0)
         + int(handoff.get("bound_room_count") or 0),
     )
+    for index in range(32, 81):
+        task_id = f"CU{index:02d}"
+        if task_id not in tasks:
+            tasks[task_id] = _task(
+                task_id, "ABSTAINED", "not_authenticated_this_replay",
+            )
 
     payload = {
         "schema_version": CURSOR_RASTER_RUNTIME_SCHEMA_VERSION,
@@ -5090,7 +5189,7 @@ def compile_cursor_raster_recognition(
             if any(t.status == "CANDIDATE" for t in tasks.values())
             else "ABSTAINED"
         ),
-        "reason": "cursor_cu01_cu30_raster_recognition_review_only",
+        "reason": "cursor_cu01_cu80_raster_recognition_review_only",
         "tasks": {tid: tasks[tid].to_dict() for tid in TASK_IDS if tid in tasks},
         "max_canonical_handoff": handoff,
         "primitive_counts": {
