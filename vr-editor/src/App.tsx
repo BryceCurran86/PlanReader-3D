@@ -155,6 +155,7 @@ export function App() {
   const [cameraRequest, setCameraRequest] = useState<{mode: CameraView; focus: FocusTarget; serial: number}>({mode:"isometric",focus:"scene",serial:0});
   const [clipboardMessage, setClipboardMessage] = useState<string | null>(null);
   const [captureSerial,setCaptureSerial]=useState(0);
+  const [capture8k,setCapture8k]=useState(false);
   const [captureStatus,setCaptureStatus]=useState<string|null>(null);
   const [pcVrSession, setPcVrSession] = useState<PcVrSessionReport>({presenting:false,controllers:[]});
   const [teleportMode,setTeleportMode] = useState(false);
@@ -1303,7 +1304,7 @@ export function App() {
                 selectedId={selected?.objectId ?? null} draftPickKind={draftPickKind} draftSelection={draftSelection} deselectSerial={deselectSerial} onDraftSelection={setDraftSelection}
                 onSelect={handleSelect} draftState={activeDraftState} onCycleStudy={handleCycleStudy}
                 outdoor={outdoor} onOutdoor={setOutdoor} siteBounds={displayedSite.bounds} independentSlabs={independentSlabs} onIndependentSlabAdd={createLocalSlab} onIndependentSlabRemove={deleteLocalSlab} onIndependentSlabEdit={editLocalSlab} fence={displayedSite.fence} onFence={editDisplayedFence} onFenceGateEdit={(bounds,next)=>{if(bounds!==displayedSite.bounds||!validFence(next))return;if(displayedSite.source==="fallback")editSite(bounds,next);else editDisplayedFence(next);}} mood={lightingMood} onMood={setLightingMood} previewLights={previewLights} onPreviewLights={setPreviewLights} quality={renderQuality} onQuality={setRenderQuality} detail={surfaceDetail} inspection={inspection}
-                cameraRequest={cameraRequest} captureSerial={captureSerial} onCapture={setCaptureStatus}
+                cameraRequest={cameraRequest} captureSerial={captureSerial} capture8k={capture8k} onCapture={setCaptureStatus}
                 mode={mode} canUndo={canUndo} canRedo={canRedo} onHistory={stepHistory}
                 canResetStarter={canResetStarter} onResetStarter={resetStarterHouse}
                 canRestoreStarterObject={id=>!!starterRestoreAction(id)} onRestoreStarterObject={restoreSelectedStarterObject}
@@ -1535,7 +1536,8 @@ export function App() {
           </details>}
           <div className="section-block">
             <button type="button" disabled={!!projection || pcVrSession.presenting}
-              onClick={() => { setCaptureStatus(null); setCaptureSerial(value => value + 1); }}>Export review image</button>
+              onClick={() => { setCapture8k(false); setCaptureStatus(null); setCaptureSerial(value => value + 1); }}>Export review image</button>
+            <button type="button" disabled={!!projection || pcVrSession.presenting} onClick={()=>{setCapture8k(true);setCaptureStatus("Rendering 8K review image?");setCaptureSerial(v=>v+1);}}>Export 8K review image (7680 x 4320)</button>
             {captureStatus && <p role="status" className="muted">{captureStatus}</p>}
           </div>
         </section>}

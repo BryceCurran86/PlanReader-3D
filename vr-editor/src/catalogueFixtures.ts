@@ -21,7 +21,7 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
   }
   const detail = new THREE.MeshStandardMaterial({ color: 0x2d3337, roughness: 0.67 });
   const white = new THREE.MeshStandardMaterial({ color: 0xf7f7f5, roughness: 0.24 });
-  const lens = new THREE.MeshStandardMaterial({ color: 0xfff3db, emissive: 0xffedc9, emissiveIntensity: 0.18 });
+  const lens = new THREE.MeshStandardMaterial({ color: 0xfff3db, emissive: 0xffedc9, emissiveIntensity: 0.65 });
   let worktop: THREE.Mesh | undefined;
 
   function mesh(geometry: THREE.BufferGeometry, x: number, y: number, z: number, material = body) {
@@ -247,7 +247,13 @@ export function createCatalogueFixture(spec: FixtureSpec, target: ItemTarget, ca
         disk(w*.055,.005,w*.25,0,d*.95,lens).name="Alarm indicator";
         for(let i=0;i<6;i++){const angle=i*Math.PI/3;const vent=box(w*.13,w*.025,.003,Math.cos(angle)*w*.36,Math.sin(angle)*w*.36,d*.91,detail);vent.rotation.z=angle+Math.PI/2;vent.name="Alarm ventilation slot";}
       }
-      if(shape==="downlight")disk(w*.43,Math.min(.003,d*.12),0,0,d*.93).name="Downlight bezel";
+      if(shape==="downlight"){
+        // Annular bezel must not cover the luminous lens with a solid opaque disk.
+        const bezel=mesh(new THREE.RingGeometry(w*.365,w*.47,24),0,0,d*.935,white);
+        bezel.name="Downlight bezel";bezel.castShadow=false;
+        const diffuser=mesh(new THREE.CircleGeometry(w*.365,24),0,0,d*.94,lens);
+        diffuser.name="Downlight luminous diffuser";diffuser.castShadow=false;
+      }
       if (shape === "fan") for (let index = -2; index <= 2; index++) {
         box(w * 0.62, w * 0.035, d * 0.18, 0, w * index * 0.105, d * 0.88);
       }

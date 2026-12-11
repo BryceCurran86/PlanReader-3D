@@ -560,7 +560,7 @@ export function createCatalogueScene(scene: THREE.Scene,ktx2?:import("three/addo
     for(const target of targets){let outline=groupOutlines.get(target);if(!outline){outline=new THREE.BoxHelper(target,0x39e6b0);outline.raycast=()=>{};groupOutlines.set(target,outline);scene.add(outline);}else outline.update();}
   }
   function setDetailEnabled(enabled:boolean){furnitureDetail=enabled;for(const root of mounts)applyMaterialDetailBudget(root,enabled);applyMaterialDetailBudget(photoInstances.layer,enabled);}
-  return { motionRevision:()=>motionRevision,updateMicroDetail:(eye:THREE.Vector3,quality:import("./visualRealism.ts").RenderQuality)=>{updateFixtureMicroDetail(mounts,eye,quality);photoInstances.updateLOD(mounts,eye,quality);},lodTriangleSavings:photoInstances.trianglesSaved,refreshPhotoInstances:()=>photoInstances.refresh(mounts,visibleInScene),
+  return { mountedLightCount:()=>previewFixtures.filter(f=>visibleInScene(f.node)).length, motionRevision:()=>motionRevision,updateMicroDetail:(eye:THREE.Vector3,quality:import("./visualRealism.ts").RenderQuality)=>{updateFixtureMicroDetail(mounts,eye,quality);photoInstances.updateLOD(mounts,eye,quality);},lodTriangleSavings:photoInstances.trianglesSaved,refreshPhotoInstances:()=>photoInstances.refresh(mounts,visibleInScene),
     photoInstanceSavings:photoInstances.saved,
     refreshRoomReflections:(rooms:readonly import("./buildPlacement.ts").CeilingDraft[],walls:readonly import("./buildPlacement.ts").WallVisual[],scope:string,level:string|null,enabled:boolean)=>roomReflections.update(rooms,walls,mounts,scope,level,enabled,fixtureRevision),
     reflectionCounts:roomReflections.counts,
