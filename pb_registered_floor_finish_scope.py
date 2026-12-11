@@ -1233,6 +1233,15 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note, rooms=
                 raster_w10_ambiguous_host_receipts=row.get(
                     "raster_w10_ambiguous_host_receipts"
                 ),
+                raster_w10_level_review_receipts=row.get(
+                    "raster_w10_level_review_receipts"
+                ),
+                raster_w10_host_ids_receipts=row.get(
+                    "raster_w10_host_ids_receipts"
+                ),
+                raster_w10_w8_receipts=row.get(
+                    "raster_w10_w8_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")

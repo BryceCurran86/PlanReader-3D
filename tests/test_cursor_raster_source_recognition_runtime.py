@@ -284,6 +284,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_w10_never_emits_canonical_balustrade,
     cursor_w10_never_emits_canonical_screen,
     cursor_w10_does_not_resolve_ambiguous_host,
+    cursor_w10_level_review_stays_required,
+    cursor_w10_opening_host_ids_are_informational,
+    cursor_w10_does_not_redecide_w8,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -19534,5 +19537,35 @@ def test_w10_does_not_resolve_ambiguous_host_not_unique_bind():
         "raster_w10_ambiguous_host_receipts",
         "w10_does_not_resolve_ambiguous_host",
         ("host_wall_picked", "ambiguous_host_resolved"),
+    )
+
+
+def test_w10_level_review_stays_required_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_level_review_stays_required,
+        "raster_w10_level_review",
+        "raster_w10_level_review_receipts",
+        "w10_level_review_stays_required",
+        ("level_review_confirmed", "review_from_w10"),
+    )
+
+
+def test_w10_opening_host_ids_are_informational_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_opening_host_ids_are_informational,
+        "raster_w10_host_ids",
+        "raster_w10_host_ids_receipts",
+        "w10_opening_host_ids_are_informational",
+        ("host_ids_are_authority", "host_from_metadata"),
+    )
+
+
+def test_w10_does_not_redecide_w8_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_does_not_redecide_w8,
+        "raster_w10_w8",
+        "raster_w10_w8_receipts",
+        "w10_does_not_redecide_w8",
+        ("w8_redecided", "labels_from_w10"),
     )
 
