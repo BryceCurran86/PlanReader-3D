@@ -83,6 +83,15 @@ def _source_digest(path: Path) -> str:
 
 
 def _require_candidate_only(rows: Sequence[Mapping[str, Any]], kind: str) -> None:
+    authority_key_markers = (
+        "authoriz",
+        "authorit",
+        "authenticat",
+        "publishab",
+        "eligib",
+        "issued",
+        "issuance",
+    )
     ids = []
     id_key = {
         "walls": "trace_wall_id",
@@ -99,6 +108,11 @@ def _require_candidate_only(rows: Sequence[Mapping[str, Any]], kind: str) -> Non
         if (
             row.get("measurement_authorized") is not False
             or row.get("commercial_publishable") is not False
+            or any(
+                value is not False and value is not None
+                for key, value in row.items()
+                if any(marker in str(key).lower() for marker in authority_key_markers)
+            )
         ):
             raise CanonicalSourceTraceRouteError(
                 f"canonical_trace_{kind}_authority_leak"

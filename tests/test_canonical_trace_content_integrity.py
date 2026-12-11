@@ -135,3 +135,21 @@ def test_forged_room_id_fails_even_with_recomputed_model_and_content_receipts(ca
     model["content_receipts"] = canonical_trace_content_receipts(model)
     with pytest.raises(CanonicalSourceTraceRouteError, match="room_identity_mismatch"):
         validate(model)
+
+
+@pytest.mark.parametrize("kind,field,value", [
+    ("openings", "physical_wall_authenticated", True),
+    ("openings", "metric_area_issued", True),
+    ("openings", "deduction_authorized", True),
+    ("walls", "takeoff_eligible", True),
+    ("rooms", "customer_release_authorized", True),
+    ("rooms", "quantity_authority", "FIRM"),
+])
+def test_candidate_cannot_claim_added_authority_with_recomputed_receipts(
+    candidate, kind, field, value,
+):
+    model = deepcopy(candidate)
+    model[kind][0][field] = value
+    model["content_receipts"] = canonical_trace_content_receipts(model)
+    with pytest.raises(CanonicalSourceTraceRouteError, match=f"{kind}_authority_leak"):
+        validate(model)
