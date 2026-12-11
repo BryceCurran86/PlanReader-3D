@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pb_migration_contracts import stable_contract_id
@@ -31297,6 +31297,473 @@ def cursor_open_plan_section_quantity_from_carriers(
         canonical_floor_id=canonical_floor_id,
         proposed_room_label=proposed_room_label,
         corroborated_figured_area_m2=corroborated_figured_area_m2,
+    )
+
+
+_CURSOR_PARENT_WALL_LINEAGE = (
+    "document_id",
+    "revision_id",
+    "source_sha256",
+    "snapshot_id",
+    "page_id",
+)
+
+
+def _cursor_parent_wall_never_authority(**extra: Any) -> dict[str, Any]:
+    payload = {
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "mint_unique_mark_correspondence": False,
+        "use_figured_box_as_room_polygon": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "wall_authority": False,
+        "mutates_canonical_walls_openings_rooms": False,
+    }
+    payload.update(extra)
+    return payload
+
+
+def _cursor_valid_parent_wall_id(value: Any) -> bool:
+    return type(value) is str and bool(value) and value == value.strip()
+
+
+def _cursor_parent_wall_lineage(obj: Any) -> tuple[Any, ...]:
+    return tuple(getattr(obj, field, None) for field in _CURSOR_PARENT_WALL_LINEAGE)
+
+
+def _cursor_walls_by_canonical_id(walls: Sequence[Any] | None) -> dict[str, Any] | None:
+    mapping: dict[str, Any] = {}
+    for wall in walls or ():
+        wall_id = getattr(wall, "canonical_wall_id", None)
+        if not _cursor_valid_parent_wall_id(wall_id) or wall_id in mapping:
+            return None
+        mapping[wall_id] = wall
+    keys = [key.strip() for key in mapping]
+    if len(keys) != len(mapping) or len(set(keys)) != len(keys) or any(not key for key in keys):
+        return None
+    return mapping
+
+
+def _cursor_candidate_to_canonical_wall_ids(
+    walls: Sequence[Any] | None,
+    unresolved: Sequence[Any] | None = None,
+    supplied: Mapping[str, Any] | None = None,
+) -> dict[str, str]:
+    blocked = {
+        value for value in (unresolved or ())
+        if _cursor_valid_parent_wall_id(value)
+    }
+    mapping: dict[str, str] = {}
+    competing: set[str] = set()
+
+    def _record(candidate_id: Any, canonical_id: Any) -> None:
+        if (
+            not _cursor_valid_parent_wall_id(candidate_id)
+            or not _cursor_valid_parent_wall_id(canonical_id)
+            or candidate_id in blocked
+        ):
+            if _cursor_valid_parent_wall_id(candidate_id):
+                competing.add(candidate_id)
+            return
+        prior = mapping.get(candidate_id)
+        if prior is not None and prior != canonical_id:
+            competing.add(candidate_id)
+            return
+        mapping[candidate_id] = canonical_id
+
+    if isinstance(supplied, Mapping):
+        for candidate_id, canonical_id in supplied.items():
+            _record(candidate_id, canonical_id)
+    for wall in walls or ():
+        canonical_id = getattr(wall, "canonical_wall_id", None)
+        for member_id in getattr(wall, "member_wall_candidate_ids", ()) or ():
+            _record(member_id, canonical_id)
+    for candidate_id in competing:
+        mapping.pop(candidate_id, None)
+    return mapping
+
+
+def _cursor_map_parent_bounding_wall_ids(
+    raw_ids: Sequence[Any] | None,
+    walls_by_id: Mapping[str, Any],
+    candidate_map: Mapping[str, str],
+    unresolved: Sequence[Any] | None,
+) -> tuple[str, ...] | None:
+    blocked = {
+        value for value in (unresolved or ())
+        if _cursor_valid_parent_wall_id(value)
+    }
+    mapped: list[str] = []
+    for wall_id in raw_ids or ():
+        if not _cursor_valid_parent_wall_id(wall_id) or wall_id in blocked:
+            return None
+        if wall_id in walls_by_id:
+            mapped.append(wall_id)
+            continue
+        canonical_id = candidate_map.get(wall_id)
+        if canonical_id and canonical_id in walls_by_id:
+            mapped.append(canonical_id)
+            continue
+        return None
+    unique = tuple(dict.fromkeys(mapped))
+    if not unique or len(unique) != len(mapped):
+        return None
+    return unique
+
+
+def _cursor_point_pair(value: Any) -> tuple[float, float] | None:
+    try:
+        if value is None or len(value) < 2:
+            return None
+        x = float(value[0])
+        y = float(value[1])
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(x) or not math.isfinite(y):
+        return None
+    return (x, y)
+
+
+def _cursor_undirected_edge(
+    start: Any,
+    end: Any,
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    a = _cursor_point_pair(start)
+    b = _cursor_point_pair(end)
+    if a is None or b is None or a == b:
+        return None
+    return (a, b) if a <= b else (b, a)
+
+
+def _cursor_polygon_edges(
+    points: Sequence[Any] | None,
+) -> tuple[tuple[tuple[float, float], tuple[float, float]], ...]:
+    coords = [_cursor_point_pair(point) for point in (points or ())]
+    if any(point is None for point in coords):
+        return ()
+    ring = [point for point in coords if point is not None]
+    if len(ring) >= 2 and ring[0] == ring[-1]:
+        ring = ring[:-1]
+    if len(ring) < 3:
+        return ()
+    edges = []
+    for index, point in enumerate(ring):
+        edge = _cursor_undirected_edge(point, ring[(index + 1) % len(ring)])
+        if edge is None:
+            return ()
+        edges.append(edge)
+    return tuple(edges)
+
+
+def _cursor_wall_member_edges(
+    wall: Any,
+) -> set[tuple[tuple[float, float], tuple[float, float]]]:
+    edges: set[tuple[tuple[float, float], tuple[float, float]]] = set()
+    for member in getattr(wall, "plan_members", ()) or ():
+        points = tuple(getattr(member, "centerline_pts", ()) or ())
+        if len(points) < 2:
+            continue
+        for index in range(len(points) - 1):
+            edge = _cursor_undirected_edge(points[index], points[index + 1])
+            if edge is not None:
+                edges.add(edge)
+    return edges
+
+
+def _cursor_parent_walls_from_polygon_edges(
+    room: Any,
+    walls_by_id: Mapping[str, Any],
+) -> tuple[str, ...] | None:
+    edges = _cursor_polygon_edges(getattr(room, "polygon_pdf_pts", ()))
+    if not edges:
+        return None
+    room_lineage = _cursor_parent_wall_lineage(room)
+    eligible = []
+    for wall in walls_by_id.values():
+        if _cursor_parent_wall_lineage(wall) != room_lineage:
+            continue
+        if getattr(wall, "role", None) != "internal_finished_wall_face":
+            continue
+        if getattr(wall, "physical_identity_resolved", None) is not True:
+            continue
+        eligible.append(wall)
+    owners: list[str] = []
+    for edge in edges:
+        hits: list[str] = []
+        for wall in eligible:
+            wall_id = getattr(wall, "canonical_wall_id", None)
+            if wall_id in hits:
+                continue
+            if edge in _cursor_wall_member_edges(wall):
+                hits.append(wall_id)
+        if len(hits) != 1:
+            return None
+        owners.append(hits[0])
+    unique = tuple(dict.fromkeys(owners))
+    if not unique:
+        return None
+    return unique
+
+
+def _cursor_parent_finished_face_failure(
+    room: Any,
+    wall_ids: Sequence[str],
+    walls_by_id: Mapping[str, Any],
+) -> tuple[str, str] | None:
+    from types import SimpleNamespace
+
+    from pb_live_canonical_floor_surface import floor_finish_boundary_wall_failure
+
+    probe = SimpleNamespace(
+        canonical_bounding_wall_ids=tuple(wall_ids),
+        bounding_wall_ids=tuple(getattr(room, "bounding_wall_ids", ()) or wall_ids),
+        wall_relationships_complete=True,
+        **{
+            field: getattr(room, field, None)
+            for field in _CURSOR_PARENT_WALL_LINEAGE
+        },
+    )
+    return floor_finish_boundary_wall_failure(
+        probe,
+        walls_by_id,
+        quantity_id="parent-bounding-wall-recovery",
+    )
+
+
+def _cursor_parent_bounding_wall_abstain(reason: str) -> dict[str, Any]:
+    return _cursor_parent_wall_never_authority(
+        canonical_bounding_wall_ids=(),
+        wall_relationships_complete=False,
+        floor_finish_boundary_wall_failure=reason,
+        recovered=False,
+        reason=reason,
+    )
+
+
+def cursor_recover_authenticated_parent_bounding_walls(
+    room: Any = None,
+    walls: Sequence[Any] | None = None,
+    *,
+    candidate_to_canonical: Mapping[str, Any] | None = None,
+    unresolved_wall_candidate_ids: Sequence[Any] | None = None,
+) -> dict[str, Any]:
+    """Recover authenticated bounding-wall identities for one room polygon.
+
+    Maps source-owned bounding-wall IDs through the canonical wall inventory,
+    or exact polygon-edge ownership when IDs are absent. Abstains on partial,
+    competing, unresolved, or unfinished-face evidence. Never nearest/first,
+    never unique-bind, never FIRM.
+    """
+    if room is None:
+        return _cursor_parent_bounding_wall_abstain("parent_room_unavailable")
+    walls_by_id = _cursor_walls_by_canonical_id(walls)
+    if walls_by_id is None:
+        return _cursor_parent_bounding_wall_abstain(
+            "parent_bounding_wall_inventory_ambiguous"
+        )
+    candidate_map = _cursor_candidate_to_canonical_wall_ids(
+        walls,
+        unresolved_wall_candidate_ids,
+        candidate_to_canonical,
+    )
+    existing = tuple(getattr(room, "canonical_bounding_wall_ids", ()) or ())
+    if (
+        existing
+        and getattr(room, "wall_relationships_complete", None) is True
+        and _cursor_parent_finished_face_failure(room, existing, walls_by_id) is None
+    ):
+        return _cursor_parent_wall_never_authority(
+            canonical_bounding_wall_ids=existing,
+            wall_relationships_complete=True,
+            floor_finish_boundary_wall_failure=None,
+            recovered=True,
+            reason="parent_bounding_walls_already_authenticated",
+        )
+    mapped = _cursor_map_parent_bounding_wall_ids(
+        getattr(room, "bounding_wall_ids", ()) or (),
+        walls_by_id,
+        candidate_map,
+        unresolved_wall_candidate_ids,
+    )
+    if mapped is None:
+        mapped = _cursor_map_parent_bounding_wall_ids(
+            getattr(room, "bounding_wall_candidate_ids", ()) or (),
+            walls_by_id,
+            candidate_map,
+            unresolved_wall_candidate_ids,
+        )
+    if mapped is None:
+        mapped = _cursor_parent_walls_from_polygon_edges(room, walls_by_id)
+    if not mapped:
+        return _cursor_parent_bounding_wall_abstain(
+            "parent_bounding_wall_identities_unproven"
+        )
+    failure = _cursor_parent_finished_face_failure(room, mapped, walls_by_id)
+    if failure is not None:
+        return _cursor_parent_bounding_wall_abstain(str(failure[0]))
+    return _cursor_parent_wall_never_authority(
+        canonical_bounding_wall_ids=mapped,
+        wall_relationships_complete=True,
+        floor_finish_boundary_wall_failure=None,
+        recovered=True,
+        reason="parent_bounding_walls_recovered",
+    )
+
+
+def _cursor_stamp_parent_bounding_walls(obj: Any, packet: Mapping[str, Any]) -> Any:
+    wall_ids = tuple(packet.get("canonical_bounding_wall_ids") or ())
+    if (
+        obj is None
+        or not wall_ids
+        or packet.get("wall_relationships_complete") is not True
+        or packet.get("floor_finish_boundary_wall_failure") is not None
+    ):
+        return obj
+    fields: dict[str, Any] = {}
+    if hasattr(obj, "canonical_bounding_wall_ids"):
+        fields["canonical_bounding_wall_ids"] = wall_ids
+    if hasattr(obj, "bounding_wall_ids"):
+        existing = tuple(getattr(obj, "bounding_wall_ids", ()) or ())
+        fields["bounding_wall_ids"] = existing or wall_ids
+    if hasattr(obj, "wall_relationships_complete"):
+        fields["wall_relationships_complete"] = True
+    if not fields:
+        return obj
+    if all(getattr(obj, key, None) == value for key, value in fields.items()):
+        return obj
+    for key, value in fields.items():
+        try:
+            object.__setattr__(obj, key, value)
+        except (AttributeError, TypeError):
+            try:
+                setattr(obj, key, value)
+            except (AttributeError, TypeError):
+                try:
+                    return replace(obj, **fields)
+                except (TypeError, ValueError):
+                    return obj
+    return obj
+
+
+def cursor_apply_authenticated_parent_bounding_walls_to_claim(
+    claim: Any = None,
+) -> Any:
+    """Stamp recovered parent bounding walls onto live rooms and floors.
+
+    Uses the claim's canonical wall inventory. Incomplete rooms stay unchanged.
+    Never unique-bind and never FIRM.
+    """
+    if claim is None:
+        return claim
+    rooms = tuple(getattr(claim, "canonical_rooms", ()) or ())
+    floors = tuple(getattr(claim, "canonical_floors", ()) or ())
+    walls = tuple(getattr(claim, "canonical_walls", ()) or ())
+    unresolved = tuple(getattr(claim, "unresolved_wall_candidate_ids", ()) or ())
+    supplied = getattr(claim, "candidate_to_canonical_wall_id", None)
+    if not rooms or not walls:
+        return claim
+    recovered: dict[str, dict[str, Any]] = {}
+    new_rooms = []
+    changed = False
+    for room in rooms:
+        packet = cursor_recover_authenticated_parent_bounding_walls(
+            room,
+            walls,
+            candidate_to_canonical=supplied if isinstance(supplied, Mapping) else None,
+            unresolved_wall_candidate_ids=unresolved,
+        )
+        stamped = _cursor_stamp_parent_bounding_walls(room, packet)
+        room_id = str(getattr(stamped, "canonical_room_id", "") or "").strip()
+        if packet.get("recovered") and room_id:
+            recovered[room_id] = packet
+        if stamped is not room:
+            changed = True
+        new_rooms.append(stamped)
+    new_floors = []
+    for floor in floors:
+        room_id = str(getattr(floor, "room_entity_id", "") or "").strip()
+        packet = recovered.get(room_id)
+        if packet is None:
+            new_floors.append(floor)
+            continue
+        stamped = _cursor_stamp_parent_bounding_walls(floor, packet)
+        if stamped is not floor:
+            changed = True
+        new_floors.append(stamped)
+    if not changed:
+        try:
+            object.__setattr__(claim, "parent_bounding_wall_recoveries", tuple(recovered.values()))
+        except (AttributeError, TypeError):
+            pass
+        return claim
+    try:
+        updated = replace(
+            claim,
+            canonical_rooms=tuple(new_rooms),
+            canonical_floors=tuple(new_floors),
+        )
+    except (TypeError, ValueError):
+        try:
+            object.__setattr__(claim, "canonical_rooms", tuple(new_rooms))
+            object.__setattr__(claim, "canonical_floors", tuple(new_floors))
+        except (AttributeError, TypeError):
+            return claim
+        updated = claim
+    try:
+        object.__setattr__(updated, "parent_bounding_wall_recoveries", tuple(recovered.values()))
+    except (AttributeError, TypeError):
+        pass
+    return updated
+
+
+def cursor_issue_authenticated_section_through_commercial_exporter(
+    claim: Any = None,
+    *,
+    workspace_id: Any = None,
+    project_id: Any = None,
+    families: Sequence[str] = ("floor_finish_area", "ceiling_lining"),
+    source: Any = None,
+) -> dict[str, Any]:
+    """Recover parent bounding walls, then issue through the live exporter.
+
+    Cursor never unique-binds or sets FIRM. Independently authenticated
+    section rows still have to pass ``project_live_section_customer_output``.
+    """
+    prepared = cursor_apply_authenticated_parent_bounding_walls_to_claim(claim)
+    recoveries = tuple(getattr(prepared, "parent_bounding_wall_recoveries", ()) or ())
+    try:
+        from pb_live_section_customer_output import project_live_section_customer_output
+    except ImportError:
+        return _cursor_parent_wall_never_authority(
+            issued=False,
+            sealed=None,
+            rows=(),
+            diagnostics=(("exporter", "commercial section exporter unavailable"),),
+            parent_bounding_walls_recovered=any(row.get("recovered") for row in recoveries),
+            reason="commercial_section_exporter_unavailable",
+        )
+    kwargs: dict[str, Any] = {
+        "claim": prepared,
+        "workspace_id": workspace_id,
+        "project_id": project_id,
+        "families": tuple(families),
+    }
+    if source is not None:
+        kwargs["source"] = source
+    sealed, rows, diagnostics = project_live_section_customer_output(**kwargs)
+    issued_rows = tuple(rows or ())
+    return _cursor_parent_wall_never_authority(
+        issued=bool(issued_rows),
+        sealed=sealed,
+        rows=issued_rows,
+        diagnostics=diagnostics,
+        parent_bounding_walls_recovered=any(row.get("recovered") for row in recoveries),
+        reason=(
+            "authenticated_section_issued_through_commercial_exporter"
+            if issued_rows
+            else "commercial_section_exporter_abstained"
+        ),
     )
 
 

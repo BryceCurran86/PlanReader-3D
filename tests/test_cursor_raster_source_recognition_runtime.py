@@ -316,6 +316,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_open_plan_section_quantity_from_floors,
     cursor_open_plan_section_quantity_from_claim,
     cursor_open_plan_section_consume_from_claim,
+    cursor_recover_authenticated_parent_bounding_walls,
+    cursor_apply_authenticated_parent_bounding_walls_to_claim,
+    cursor_issue_authenticated_section_through_commercial_exporter,
     cursor_open_plan_section_handoffs_from_carrier,
     cursor_open_plan_section_recoveries_from_floors,
     cursor_attach_cu30_canonical_handoff,
@@ -18951,4 +18954,255 @@ def test_cu30_sidecar_consume_helper_does_not_need_max_tracer():
     claim.canonical_floors = floors
     from_claim = cursor_cu30_canonical_handoff_from_carrier(claim)
     assert len(from_claim["sidecars"]) == 1
+
+
+def _parent_wall(
+    wall_id,
+    *,
+    members=(),
+    centerline=(),
+    role="internal_finished_wall_face",
+    resolved=True,
+    page_id="1",
+):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        canonical_wall_id=wall_id,
+        member_wall_candidate_ids=members,
+        plan_members=(SimpleNamespace(centerline_pts=centerline),) if centerline else (),
+        role=role,
+        physical_identity_resolved=resolved,
+        document_id="doc",
+        revision_id="rev",
+        source_sha256="a" * 64,
+        snapshot_id="snap",
+        page_id=page_id,
+    )
+
+
+def _parent_room(*, bounding=(), canonical=(), complete=False, polygon=(), page_id="1"):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        canonical_room_id="room-1",
+        physical_room_id="room-1",
+        bounding_wall_ids=bounding,
+        bounding_wall_candidate_ids=(),
+        canonical_bounding_wall_ids=canonical,
+        wall_relationships_complete=complete,
+        polygon_pdf_pts=polygon,
+        document_id="doc",
+        revision_id="rev",
+        source_sha256="a" * 64,
+        snapshot_id="snap",
+        page_id=page_id,
+    )
+
+
+def test_parent_bounding_walls_recover_from_candidate_map_and_polygon_edges():
+    from pb_live_canonical_floor_surface import floor_finish_boundary_wall_failure
+
+    rectangle = (
+        (0.0, 0.0),
+        (10.0, 0.0),
+        (10.0, 8.0),
+        (0.0, 8.0),
+    )
+    mapped_walls = (
+        _parent_wall("cw1", members=("raw-a",)),
+        _parent_wall("cw2", members=("raw-b",)),
+        _parent_wall("cw3", members=("raw-c",)),
+        _parent_wall("cw4", members=("raw-d",)),
+    )
+    mapped_room = _parent_room(bounding=("raw-a", "raw-b", "raw-c", "raw-d"), polygon=rectangle)
+    mapped = cursor_recover_authenticated_parent_bounding_walls(mapped_room, mapped_walls)
+    assert mapped["recovered"] is True
+    assert mapped["canonical_bounding_wall_ids"] == ("cw1", "cw2", "cw3", "cw4")
+    assert mapped["wall_relationships_complete"] is True
+    assert mapped["floor_finish_boundary_wall_failure"] is None
+    assert mapped["skip_unique_bind"] is False
+    assert mapped["measurement_authorized"] is False
+    assert mapped["commercial_publishable"] is False
+    assert mapped["unique_floor_mark_bind_allowed"] is False
+    from types import SimpleNamespace
+    cursor_apply_authenticated_parent_bounding_walls_to_claim(
+        SimpleNamespace(
+            canonical_rooms=(mapped_room,),
+            canonical_floors=(),
+            canonical_walls=mapped_walls,
+        )
+    )
+    assert (
+        floor_finish_boundary_wall_failure(
+            mapped_room,
+            {wall.canonical_wall_id: wall for wall in mapped_walls},
+            quantity_id="parent",
+        )
+        is None
+    )
+
+    l_shape = (
+        (0.0, 0.0),
+        (12.0, 0.0),
+        (12.0, 4.0),
+        (6.0, 4.0),
+        (6.0, 9.0),
+        (0.0, 9.0),
+    )
+    edge_walls = (
+        _parent_wall("lw1", centerline=((0.0, 0.0), (12.0, 0.0))),
+        _parent_wall("lw2", centerline=((12.0, 0.0), (12.0, 4.0))),
+        _parent_wall("lw3", centerline=((12.0, 4.0), (6.0, 4.0))),
+        _parent_wall("lw4", centerline=((6.0, 4.0), (6.0, 9.0))),
+        _parent_wall("lw5", centerline=((6.0, 9.0), (0.0, 9.0))),
+        _parent_wall("lw6", centerline=((0.0, 9.0), (0.0, 0.0))),
+    )
+    edge_room = _parent_room(polygon=l_shape)
+    edged = cursor_recover_authenticated_parent_bounding_walls(edge_room, edge_walls)
+    assert edged["recovered"] is True
+    assert edged["canonical_bounding_wall_ids"] == (
+        "lw1",
+        "lw2",
+        "lw3",
+        "lw4",
+        "lw5",
+        "lw6",
+    )
+    assert edged["skip_unique_bind"] is False
+    assert edged["commercial_publishable"] is False
+
+
+def test_parent_bounding_walls_abstain_on_partial_competing_and_unfinished_faces():
+    rectangle = (
+        (0.0, 0.0),
+        (10.0, 0.0),
+        (10.0, 8.0),
+        (0.0, 8.0),
+    )
+    walls = (
+        _parent_wall("cw1", members=("raw-a",)),
+        _parent_wall("cw2", members=("raw-b",)),
+        _parent_wall("cw3", members=("raw-c",)),
+        _parent_wall("cw4", members=("raw-d",)),
+    )
+    partial = cursor_recover_authenticated_parent_bounding_walls(
+        _parent_room(
+            bounding=("raw-a", "raw-b", "raw-c", "missing"),
+            polygon=rectangle,
+        ),
+        walls,
+    )
+    assert partial["recovered"] is False
+    assert partial["wall_relationships_complete"] is False
+    assert partial["canonical_bounding_wall_ids"] == ()
+    assert partial["skip_unique_bind"] is False
+
+    competing_walls = (
+        _parent_wall("cw1", members=("raw-a",)),
+        _parent_wall("cw2", members=("raw-a",)),
+        _parent_wall("cw3", members=("raw-c",)),
+        _parent_wall("cw4", members=("raw-d",)),
+    )
+    competing = cursor_recover_authenticated_parent_bounding_walls(
+        _parent_room(bounding=("raw-a", "raw-b", "raw-c", "raw-d"), polygon=rectangle),
+        competing_walls,
+    )
+    assert competing["recovered"] is False
+    assert competing["skip_unique_bind"] is False
+
+    unfinished = cursor_recover_authenticated_parent_bounding_walls(
+        _parent_room(bounding=("cw1",), polygon=rectangle),
+        (_parent_wall("cw1", role="external_wall"),),
+    )
+    assert unfinished["recovered"] is False
+    assert unfinished["floor_finish_boundary_wall_failure"] == (
+        "floor_finish_bounding_wall_not_finished_face"
+    )
+
+    unresolved = cursor_recover_authenticated_parent_bounding_walls(
+        _parent_room(bounding=("raw-a",), polygon=rectangle),
+        (_parent_wall("cw1", members=("raw-a",)),),
+        unresolved_wall_candidate_ids=("raw-a",),
+    )
+    assert unresolved["recovered"] is False
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+    )
+    assert exclusive["skip_unique_bind"] is False
+    section_skip = cursor_section_not_room_bind_gate(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+        candidate_count=1,
+    )
+    assert section_skip["skip_unique_bind"] is True
+
+
+def test_parent_bounding_walls_apply_to_claim_and_commercial_exporter(monkeypatch):
+    from types import SimpleNamespace
+
+    rectangle = (
+        (0.0, 0.0),
+        (10.0, 0.0),
+        (10.0, 8.0),
+        (0.0, 8.0),
+    )
+    walls = (
+        _parent_wall("cw1", members=("raw-a",)),
+        _parent_wall("cw2", members=("raw-b",)),
+        _parent_wall("cw3", members=("raw-c",)),
+        _parent_wall("cw4", members=("raw-d",)),
+    )
+    room = _parent_room(bounding=("raw-a", "raw-b", "raw-c", "raw-d"), polygon=rectangle)
+    floor = SimpleNamespace(
+        canonical_floor_id="floor-1",
+        room_entity_id="room-1",
+        bounding_wall_ids=(),
+        canonical_bounding_wall_ids=(),
+    )
+    claim = SimpleNamespace(
+        canonical_rooms=(room,),
+        canonical_floors=(floor,),
+        canonical_walls=walls,
+        unresolved_wall_candidate_ids=(),
+        section_source_runtime=object(),
+    )
+    applied = cursor_apply_authenticated_parent_bounding_walls_to_claim(claim)
+    assert room.canonical_bounding_wall_ids == ("cw1", "cw2", "cw3", "cw4")
+    assert room.wall_relationships_complete is True
+    assert floor.canonical_bounding_wall_ids == ("cw1", "cw2", "cw3", "cw4")
+    assert applied is claim
+
+    captured = {}
+
+    def _export(**kwargs):
+        captured.update(kwargs)
+        parent = kwargs["claim"].canonical_rooms[0]
+        assert parent.wall_relationships_complete is True
+        assert parent.canonical_bounding_wall_ids == ("cw1", "cw2", "cw3", "cw4")
+        return object(), ({"quantity": 8, "quantity_family": "floor_finish_area"},), ()
+
+    monkeypatch.setattr(
+        "pb_live_section_customer_output.project_live_section_customer_output",
+        _export,
+    )
+    issued = cursor_issue_authenticated_section_through_commercial_exporter(
+        claim,
+        workspace_id=1,
+        project_id="test",
+        families=("floor_finish_area",),
+    )
+    assert issued["issued"] is True
+    assert issued["skip_unique_bind"] is False
+    assert issued["measurement_authorized"] is False
+    assert issued["commercial_publishable"] is False
+    assert issued["unique_floor_mark_bind_allowed"] is False
+    assert issued["parent_bounding_walls_recovered"] is True
+    assert captured["families"] == ("floor_finish_area",)
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+    )
+    assert exclusive["skip_unique_bind"] is False
 

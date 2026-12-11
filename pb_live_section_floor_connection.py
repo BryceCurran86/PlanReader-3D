@@ -43,6 +43,13 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
     """
     if type(claim) is not LivePhysicalNetWallClaim:
         raise TypeError("live physical claim required")
+    try:
+        from pb_cursor_raster_source_recognition_runtime import (
+            cursor_apply_authenticated_parent_bounding_walls_to_claim,
+        )
+        claim = cursor_apply_authenticated_parent_bounding_walls_to_claim(claim)
+    except ImportError:
+        pass
     if getattr(claim, "floor_finish_scope_recoveries", ()):
         from pb_registered_floor_finish_scope import plain_floor_recovery_scope_view
         claim = plain_floor_recovery_scope_view(claim)

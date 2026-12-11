@@ -738,6 +738,8 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
         scope_mod.recover_registered_room_ceilings
     )
     consume_src = inspect.getsource(scope_mod._consume_open_plan_section_handoffs)
+    assert "cursor_recover_authenticated_parent_bounding_walls" in consume_src
+    assert "cursor_apply_authenticated_parent_bounding_walls_to_claim" in consume_src
     assert "cursor_copy_review_dimension_tokens_onto_section_row" in consume_src
     assert "section_registration_handoffs" in consume_src
     assert "max_inside_face_candidates" in consume_src
@@ -1043,3 +1045,25 @@ def test_parent_floor_section_gate_match_does_not_unique_bind() -> None:
         ),
     )
     assert _matching_parent_floor_for_section_gate(competing, area) is None
+
+
+def test_parent_bounding_wall_recovery_is_wired_into_commercial_exporter() -> None:
+    import inspect
+
+    import pb_live_section_customer_output as exporter
+    import pb_live_section_floor_connection as floor_conn
+    from pb_cursor_raster_source_recognition_runtime import (
+        cursor_section_not_room_bind_gate,
+    )
+
+    export_src = inspect.getsource(exporter.project_live_section_customer_output)
+    seal_src = inspect.getsource(floor_conn.seal_live_floor_sections)
+    assert "cursor_apply_authenticated_parent_bounding_walls_to_claim" in export_src
+    assert "cursor_apply_authenticated_parent_bounding_walls_to_claim" in seal_src
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["measurement_authorized"] is False
+    assert exclusive["commercial_publishable"] is False

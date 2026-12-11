@@ -403,6 +403,7 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
     _consume_open_plan_section_handoffs(
         floors=floors,
         correspondences=correspondences,
+        rooms=getattr(rooms, "rooms", None),
         note=note,
     )
     counts=Counter(s.old_floor_id for s in recovered)
@@ -411,7 +412,7 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
                  and new_counts[s.correspondence.canonical_floor_id]==1)
 
 
-def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
+def _consume_open_plan_section_handoffs(*, floors, correspondences, note, rooms=None, walls=None):
     """Consume skipped section handoffs without unique-mark accepted rows.
 
     Each sibling on one parent must carry its own proposed_room_label.
@@ -421,11 +422,13 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
     try:
         from collections.abc import Mapping
         from pb_cursor_raster_source_recognition_runtime import (
+            cursor_apply_authenticated_parent_bounding_walls_to_claim,
             cursor_attach_open_plan_section_recoveries,
             cursor_copy_review_dimension_tokens_onto_section_row,
             cursor_hatch_cannot_issue_section_quantity,
             cursor_merge_open_plan_section_handoffs,
             cursor_open_plan_section_quantity_from_carriers,
+            cursor_recover_authenticated_parent_bounding_walls,
         )
     except ImportError:
         note("open_plan_section_helpers_unavailable")
@@ -1175,6 +1178,33 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
         ]
         if owned:
             cursor_attach_open_plan_section_recoveries(floor, owned)
+    wall_inventory = tuple(
+        walls
+        or getattr(floors, "canonical_walls", None)
+        or getattr(floors, "walls", ())
+        or ()
+    )
+    try:
+        room_inventory = tuple(rooms or ())
+    except TypeError:
+        room_inventory = ()
+    if wall_inventory and room_inventory:
+        packets = [
+            cursor_recover_authenticated_parent_bounding_walls(room, wall_inventory)
+            for room in room_inventory
+        ]
+        applied = cursor_apply_authenticated_parent_bounding_walls_to_claim(
+            SimpleNamespace(
+                canonical_rooms=room_inventory,
+                canonical_floors=tuple(getattr(floors, "floors", ()) or ()),
+                canonical_walls=wall_inventory,
+            )
+        )
+        if any(packet.get("recovered") for packet in packets) or any(
+            row.get("recovered")
+            for row in getattr(applied, "parent_bounding_wall_recoveries", ()) or ()
+        ):
+            note("parent_bounding_walls_recovered")
 
 
 def _require_issued_recovery_scopes(scopes):
