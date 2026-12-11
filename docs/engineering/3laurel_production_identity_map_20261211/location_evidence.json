@@ -1,0 +1,2833 @@
+{
+ "source_sha256": "014e9f68b377bef4fb556de61b83a94388792dfa4bfb8ea981644f9c323e9e2e",
+ "units": "PDF points, origin top left",
+ "items": [
+  {
+   "benchmark_item_id": "3laurel-0870-garage-personnel-hinged-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "outside_wall_of_room",
+   "place": {
+    "boxes": [
+     [
+      839.7,
+      421.9,
+      881.3,
+      432.7
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-0870-gf-entry-hinged-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "faces_label",
+   "place": {
+    "boxes": [
+     [
+      248.9,
+      460.7,
+      284.0,
+      471.6
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-1200-main-entry-hinged-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "faces_label",
+   "place": {
+    "boxes": [
+     [
+      968.1,
+      309.7,
+      1003.2,
+      320.6
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-1200x1810-asw-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      663.3,
+      463.1,
+      718.8,
+      470.9
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-1200x1810-asw-02-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      576.3,
+      463.1,
+      631.7,
+      470.9
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-1200x1810-asw-03-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      383.3,
+      463.1,
+      438.7,
+      470.9
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-1200x1810-asw-04-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      168.3,
+      259.3,
+      223.7,
+      267.1
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x2410-asw-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      275.6,
+      180.5,
+      331,
+      188.3
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x2410-asw-02-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      391.8,
+      270.1,
+      447.2,
+      277.9
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x2410-asw-03-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      522.3,
+      180.5,
+      577.7,
+      188.3
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x2410-asw-04-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      624.6,
+      180.5,
+      680.1,
+      188.3
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x610-asw-obs-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      501.3,
+      463.3,
+      536.6,
+      471.2
+     ],
+     [
+      506.2,
+      471.4,
+      531.7,
+      479.2
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x900-adh-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      994.8,
+      200.7,
+      1002.6,
+      236
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x900-adh-02-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      994.8,
+      252.3,
+      1002.6,
+      287.6
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x910-asw-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      309.7,
+      463.1,
+      331.4,
+      470.9
+     ],
+     [
+      307.6,
+      471.1,
+      333.5,
+      478.9
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-2100x1500-asd-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      740,
+      460.5,
+      779.2,
+      468.3
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-2100x2100-asd-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      236.7,
+      211.5,
+      244.5,
+      250.7
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-2100x2700-assd-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      466.1,
+      217.1,
+      473.9,
+      259.9
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-2100x4800-panel-lift-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      957.9,
+      381.9,
+      965.8,
+      471.2
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-600x1210-asw-obs-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      792.1,
+      172.6,
+      827.5,
+      180.4
+     ],
+     [
+      797.1,
+      180.6,
+      822.5,
+      188.4
+     ],
+     [
+      201.8,
+      462.9,
+      237.2,
+      470.7
+     ],
+     [
+      206.7,
+      470.9,
+      232.2,
+      478.7
+     ]
+    ],
+    "from": "original_sheet"
+   },
+   "if_unbound": "two_identical_callouts_and_the_item_does_not_say_which"
+  },
+  {
+   "benchmark_item_id": "3laurel-600x1210-asw-obs-02-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      792.1,
+      172.6,
+      827.5,
+      180.4
+     ],
+     [
+      797.1,
+      180.6,
+      822.5,
+      188.4
+     ],
+     [
+      201.8,
+      462.9,
+      237.2,
+      470.7
+     ],
+     [
+      206.7,
+      470.9,
+      232.2,
+      478.7
+     ]
+    ],
+    "from": "original_sheet"
+   },
+   "if_unbound": "two_identical_callouts_and_the_item_does_not_say_which"
+  },
+  {
+   "benchmark_item_id": "3laurel-600x1510-asw-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      132.5,
+      374.8,
+      140.3,
+      424.4
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-600x1510-asw-02-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      132.5,
+      288.9,
+      140.3,
+      338.5
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-ceiling-garage-area",
+   "family": "ceiling_lining",
+   "page": 3,
+   "rule": "room_label",
+   "place": {
+    "boxes": [
+     [
+      839.7,
+      421.9,
+      881.3,
+      432.7
+     ]
+    ],
+    "from": "original_sheet"
+   },
+   "if_unbound": "place_not_unique"
+  },
+  {
+   "benchmark_item_id": "3laurel-ceiling-gf-alfresco-area",
+   "family": "ceiling_lining",
+   "page": 3,
+   "rule": "room_label",
+   "place": {
+    "boxes": [
+     [
+      172.2,
+      222.6,
+      224.5,
+      233.5
+     ]
+    ],
+    "from": "original_sheet"
+   },
+   "if_unbound": "production_has_no_row_for_this_open_area"
+  },
+  {
+   "benchmark_item_id": "3laurel-ceiling-gf-living-area",
+   "family": "ceiling_lining",
+   "page": 3,
+   "rule": "room_label",
+   "place": {
+    "boxes": [
+     [
+      182.3,
+      301.3,
+      210.4,
+      312.2
+     ],
+     [
+      215.9,
+      379.0,
+      241.4,
+      389.9
+     ]
+    ],
+    "from": "original_sheet"
+   },
+   "if_unbound": "one_benchmark_surface_is_many_production_rooms"
+  },
+  {
+   "benchmark_item_id": "3laurel-ceiling-gf-porch-area",
+   "family": "ceiling_lining",
+   "page": 3,
+   "rule": "room_label",
+   "place": {
+    "boxes": [
+     [
+      248.9,
+      460.7,
+      284.0,
+      471.6
+     ]
+    ],
+    "from": "original_sheet"
+   },
+   "if_unbound": "production_has_no_row_for_this_open_area"
+  },
+  {
+   "benchmark_item_id": "3laurel-ceiling-main-alfresco-area",
+   "family": "ceiling_lining",
+   "page": 3,
+   "rule": "room_label",
+   "place": {
+    "boxes": [
+     [
+      390.1,
+      227.4,
+      442.4,
+      238.3
+     ]
+    ],
+    "from": "original_sheet"
+   },
+   "if_unbound": "production_has_no_row_for_this_open_area"
+  },
+  {
+   "benchmark_item_id": "3laurel-ceiling-main-living-area",
+   "family": "ceiling_lining",
+   "page": 3,
+   "rule": "room_label",
+   "place": {
+    "boxes": [
+     [
+      404.1,
+      319.2,
+      434.9,
+      330.1
+     ],
+     [
+      396.9,
+      409.8,
+      425.0,
+      420.7
+     ],
+     [
+      506.6,
+      344.9,
+      522.9,
+      355.8
+     ],
+     [
+      677.0,
+      398.6,
+      705.1,
+      409.5
+     ],
+     [
+      590.0,
+      398.6,
+      618.1,
+      409.5
+     ],
+     [
+      737.9,
+      409.1,
+      756.8,
+      420.0
+     ],
+     [
+      806.0,
+      238.2,
+      826.0,
+      249.0
+     ],
+     [
+      905.4,
+      236.8,
+      968.7,
+      247.8
+     ]
+    ],
+    "from": "original_sheet"
+   },
+   "if_unbound": "one_benchmark_surface_is_many_production_rooms"
+  },
+  {
+   "benchmark_item_id": "3laurel-ceiling-main-porch-area",
+   "family": "ceiling_lining",
+   "page": 3,
+   "rule": "room_label",
+   "place": {
+    "boxes": [
+     [
+      968.1,
+      309.7,
+      1003.2,
+      320.6
+     ]
+    ],
+    "from": "original_sheet"
+   },
+   "if_unbound": "production_has_no_row_for_this_open_area"
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0720-cs-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      739.1,
+      219.6,
+      750.8,
+      227.4
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0720-cs-02-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      222.7,
+      347.9,
+      243.2,
+      355.7
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0720-cs-03-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      506.1,
+      372.9,
+      526.7,
+      380.7
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0720-swing-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      514,
+      401.8,
+      525.6,
+      409.6
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-cs-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      814.2,
+      276.3,
+      825.9,
+      284.1
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-cs-02-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      249,
+      330.5,
+      256.8,
+      351.1
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-swing-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      894.3,
+      285.2,
+      905.9,
+      293
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-swing-02-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      559.4,
+      347.5,
+      567.2,
+      359.1
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-swing-03-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      722.8,
+      347.5,
+      730.6,
+      359.1
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-swing-04-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      783.6,
+      347.5,
+      791.4,
+      359.1
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-swing-05-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      155.3,
+      356.7,
+      166.9,
+      364.5
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-swing-06-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      744.2,
+      367.8,
+      755.8,
+      375.6
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-swing-07-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      468.3,
+      381.5,
+      476.1,
+      393.1
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-1200-cs-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      470.6,
+      302.8,
+      478.4,
+      329.2
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-joinery-1200-vsd-laundry-linen-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      757.8,
+      386.9,
+      765.6,
+      397.8
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-joinery-1800-vsd-bed2-robe-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      691.6,
+      355.4,
+      702.5,
+      363.2
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-joinery-1800-vsd-bed3-robe-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      609,
+      355.4,
+      619.9,
+      363.2
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-joinery-1800-vsd-bed4-robe-01-area",
+   "family": "opening_area",
+   "page": 3,
+   "rule": "callout",
+   "place": {
+    "boxes": [
+     [
+      453,
+      404.8,
+      460.9,
+      415.7
+     ]
+    ],
+    "from": "benchmark_object_universe"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-vinyl-floor-bed2-area",
+   "family": "floor_finish_area",
+   "page": 3,
+   "rule": "room_label",
+   "place": {
+    "boxes": [
+     [
+      677.0,
+      398.6,
+      705.1,
+      409.5
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-vinyl-floor-bed3-area",
+   "family": "floor_finish_area",
+   "page": 3,
+   "rule": "room_label",
+   "place": {
+    "boxes": [
+     [
+      590.0,
+      398.6,
+      618.1,
+      409.5
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-vinyl-floor-media-area",
+   "family": "floor_finish_area",
+   "page": 3,
+   "rule": "room_label",
+   "place": {
+    "boxes": [
+     [
+      404.1,
+      319.2,
+      434.9,
+      330.1
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-bathroom-C-shower-net-area",
+   "family": "wall_finish_area",
+   "page": 11,
+   "rule": "elevation_view",
+   "place": {
+    "title": [
+     885.5,
+     349.4,
+     974.5,
+     366.7
+    ],
+    "titles": [
+     [
+      79.3,
+      553.1,
+      233.1,
+      570.4
+     ],
+     [
+      417.6,
+      349.4,
+      505.9,
+      366.7
+     ],
+     [
+      683.8,
+      349.4,
+      772.8,
+      366.7
+     ],
+     [
+      885.5,
+      349.4,
+      974.5,
+      366.7
+     ],
+     [
+      480.2,
+      666.1,
+      569.2,
+      683.5
+     ],
+     [
+      750.5,
+      666.1,
+      788.5,
+      683.5
+     ],
+     [
+      937.2,
+      666.1,
+      974.4,
+      683.5
+     ]
+    ],
+    "title_indent": 40.0,
+    "tags": [
+     [
+      80.8,
+      381.1,
+      89.4,
+      399.3
+     ],
+     [
+      171.5,
+      454.5,
+      189.6,
+      463.2
+     ],
+     [
+      1037.3,
+      296.2,
+      1055.4,
+      304.9
+     ],
+     [
+      527.7,
+      629.2,
+      545.8,
+      637.9
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-ensuite-B-shower-return-net-area",
+   "family": "wall_finish_area",
+   "page": 12,
+   "rule": "elevation_view",
+   "place": {
+    "title": [
+     603.5,
+     361.3,
+     675.2,
+     378.7
+    ],
+    "titles": [
+     [
+      132.2,
+      571.5,
+      225.6,
+      588.9
+     ],
+     [
+      420.9,
+      361.3,
+      492.1,
+      378.7
+     ],
+     [
+      603.5,
+      361.3,
+      675.2,
+      378.7
+     ],
+     [
+      962.6,
+      361.3,
+      1034.4,
+      378.7
+     ],
+     [
+      451.8,
+      693.9,
+      523.6,
+      711.2
+     ],
+     [
+      885.7,
+      693.9,
+      956.6,
+      711.2
+     ]
+    ],
+    "title_indent": 40.0,
+    "tags": [
+     [
+      132.9,
+      222.6,
+      141.5,
+      240.8
+     ],
+     [
+      655.7,
+      316.8,
+      673.9,
+      325.5
+     ],
+     [
+      673.1,
+      655.3,
+      691.3,
+      664.0
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-ensuite-D-shower-return-net-area",
+   "family": "wall_finish_area",
+   "page": 12,
+   "rule": "elevation_view",
+   "place": {
+    "title": [
+     451.8,
+     693.9,
+     523.6,
+     711.2
+    ],
+    "titles": [
+     [
+      132.2,
+      571.5,
+      225.6,
+      588.9
+     ],
+     [
+      420.9,
+      361.3,
+      492.1,
+      378.7
+     ],
+     [
+      603.5,
+      361.3,
+      675.2,
+      378.7
+     ],
+     [
+      962.6,
+      361.3,
+      1034.4,
+      378.7
+     ],
+     [
+      451.8,
+      693.9,
+      523.6,
+      711.2
+     ],
+     [
+      885.7,
+      693.9,
+      956.6,
+      711.2
+     ]
+    ],
+    "title_indent": 40.0,
+    "tags": [
+     [
+      132.9,
+      222.6,
+      141.5,
+      240.8
+     ],
+     [
+      655.7,
+      316.8,
+      673.9,
+      325.5
+     ],
+     [
+      673.1,
+      655.3,
+      691.3,
+      664.0
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-ensuite-rear-flat-after-niche-area",
+   "family": "wall_finish_area",
+   "page": 12,
+   "rule": "elevation_view",
+   "place": {
+    "title": [
+     420.9,
+     361.3,
+     492.1,
+     378.7
+    ],
+    "titles": [
+     [
+      132.2,
+      571.5,
+      225.6,
+      588.9
+     ],
+     [
+      420.9,
+      361.3,
+      492.1,
+      378.7
+     ],
+     [
+      603.5,
+      361.3,
+      675.2,
+      378.7
+     ],
+     [
+      962.6,
+      361.3,
+      1034.4,
+      378.7
+     ],
+     [
+      451.8,
+      693.9,
+      523.6,
+      711.2
+     ],
+     [
+      885.7,
+      693.9,
+      956.6,
+      711.2
+     ]
+    ],
+    "title_indent": 40.0,
+    "tags": [
+     [
+      459.6,
+      219.1,
+      478.9,
+      227.8
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-gf-ensuite-B-shower-return-net-area",
+   "family": "wall_finish_area",
+   "page": 15,
+   "rule": "elevation_view",
+   "place": {
+    "title": [
+     769.0,
+     346.4,
+     877.0,
+     363.7
+    ],
+    "titles": [
+     [
+      134.8,
+      534.9,
+      324.2,
+      552.3
+     ],
+     [
+      534.0,
+      346.4,
+      641.4,
+      363.7
+     ],
+     [
+      769.0,
+      346.4,
+      877.0,
+      363.7
+     ],
+     [
+      526.9,
+      697.1,
+      635.0,
+      714.5
+     ],
+     [
+      760.5,
+      697.1,
+      868.6,
+      714.5
+     ]
+    ],
+    "title_indent": 40.0,
+    "tags": [
+     [
+      137.6,
+      370.9,
+      146.3,
+      389.1
+     ],
+     [
+      962.0,
+      309.5,
+      980.1,
+      318.2
+     ],
+     [
+      808.2,
+      665.2,
+      826.3,
+      673.9
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-gf-ensuite-D-shower-return-net-area",
+   "family": "wall_finish_area",
+   "page": 15,
+   "rule": "elevation_view",
+   "place": {
+    "title": [
+     760.5,
+     697.1,
+     868.6,
+     714.5
+    ],
+    "titles": [
+     [
+      134.8,
+      534.9,
+      324.2,
+      552.3
+     ],
+     [
+      534.0,
+      346.4,
+      641.4,
+      363.7
+     ],
+     [
+      769.0,
+      346.4,
+      877.0,
+      363.7
+     ],
+     [
+      526.9,
+      697.1,
+      635.0,
+      714.5
+     ],
+     [
+      760.5,
+      697.1,
+      868.6,
+      714.5
+     ]
+    ],
+    "title_indent": 40.0,
+    "tags": [
+     [
+      137.6,
+      370.9,
+      146.3,
+      389.1
+     ],
+     [
+      962.0,
+      309.5,
+      980.1,
+      318.2
+     ],
+     [
+      808.2,
+      665.2,
+      826.3,
+      673.9
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-gf-ensuite-rear-flat-after-niche-area",
+   "family": "wall_finish_area",
+   "page": 15,
+   "rule": "elevation_view",
+   "place": {
+    "title": [
+     526.9,
+     697.1,
+     635.0,
+     714.5
+    ],
+    "titles": [
+     [
+      134.8,
+      534.9,
+      324.2,
+      552.3
+     ],
+     [
+      534.0,
+      346.4,
+      641.4,
+      363.7
+     ],
+     [
+      769.0,
+      346.4,
+      877.0,
+      363.7
+     ],
+     [
+      526.9,
+      697.1,
+      635.0,
+      714.5
+     ],
+     [
+      760.5,
+      697.1,
+      868.6,
+      714.5
+     ]
+    ],
+    "title_indent": 40.0,
+    "tags": [
+     [
+      568.5,
+      533.1,
+      587.8,
+      541.8
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-laundry-D-skirting-area",
+   "family": "wall_finish_area",
+   "page": 13,
+   "rule": "elevation_view",
+   "place": {
+    "title": [
+     797.1,
+     695.5,
+     874.0,
+     712.8
+    ],
+    "titles": [
+     [
+      172.9,
+      490.7,
+      271.3,
+      508.1
+     ],
+     [
+      534.5,
+      387.6,
+      610.7,
+      405.0
+     ],
+     [
+      752.3,
+      387.6,
+      829.1,
+      405.0
+     ],
+     [
+      536.9,
+      695.5,
+      613.7,
+      712.8
+     ],
+     [
+      797.1,
+      695.5,
+      874.0,
+      712.8
+     ]
+    ],
+    "title_indent": 40.0,
+    "tags": [],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-wet-floor-bathroom-area",
+   "family": "floor_finish_area",
+   "page": 11,
+   "rule": "plan_markers",
+   "place": {
+    "boxes": [
+     [
+      216.2,
+      324.5,
+      222.7,
+      337.8
+     ],
+     [
+      227.5,
+      339.2,
+      233.2,
+      352.5
+     ],
+     [
+      216.3,
+      353.9,
+      222.7,
+      367.2
+     ],
+     [
+      204.5,
+      339.2,
+      211.5,
+      352.5
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-wet-floor-gf-ensuite-laundry-area",
+   "family": "floor_finish_area",
+   "page": 15,
+   "rule": "plan_markers",
+   "place": {
+    "boxes": [
+     [
+      251.2,
+      269.7,
+      257.7,
+      283.0
+     ],
+     [
+      262.5,
+      284.4,
+      268.2,
+      297.7
+     ],
+     [
+      251.3,
+      299.1,
+      257.7,
+      312.4
+     ],
+     [
+      239.5,
+      284.4,
+      246.5,
+      297.7
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-wet-floor-laundry-area",
+   "family": "floor_finish_area",
+   "page": 13,
+   "rule": "plan_markers",
+   "place": {
+    "boxes": [
+     [
+      225.7,
+      309.8,
+      232.2,
+      323.1
+     ],
+     [
+      237.0,
+      324.5,
+      242.7,
+      337.8
+     ],
+     [
+      225.8,
+      339.2,
+      232.2,
+      352.5
+     ],
+     [
+      214.0,
+      324.5,
+      221.0,
+      337.8
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  },
+  {
+   "benchmark_item_id": "3laurel-wet-floor-main-wc-area",
+   "family": "floor_finish_area",
+   "page": 11,
+   "rule": "plan_markers",
+   "place": {
+    "boxes": [
+     [
+      203.0,
+      199.2,
+      208.2,
+      212.5
+     ],
+     [
+      213.7,
+      184.5,
+      218.6,
+      197.8
+     ]
+    ],
+    "from": "original_sheet"
+   }
+  }
+ ],
+ "production_objects": [
+  {
+   "id": "layered_plan_room_23ed198e616bfc9bf438723c17389d9d",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    145.63,
+    271.23,
+    246.26,
+    356.27
+   ]
+  },
+  {
+   "id": "layered_plan_room_3a4516f7f472952dea26edc11cc19a5a",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    145.63,
+    358.82,
+    190.71,
+    457.75
+   ]
+  },
+  {
+   "id": "layered_plan_room_b8f2e98dac1b79a7fa8c57424f831ebe",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    192.69,
+    358.82,
+    246.26,
+    457.75
+   ]
+  },
+  {
+   "id": "layered_plan_room_ac1aa79d30dbaa5ced09493523d38b41",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    248.82,
+    192.43,
+    353.7,
+    457.75
+   ]
+  },
+  {
+   "id": "layered_plan_room_e994633c86b9649c44f7b22ab658329d",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    359.94,
+    282.01,
+    478.99,
+    370.73
+   ]
+  },
+  {
+   "id": "layered_plan_room_9169b228ca0ca879b5e6e7b661dc4c62",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    359.94,
+    372.71,
+    478.99,
+    457.75
+   ]
+  },
+  {
+   "id": "layered_plan_room_372ca677cca05e05f6e3018555bf09bc",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    463.97,
+    403.9,
+    478.99,
+    457.75
+   ]
+  },
+  {
+   "id": "layered_plan_room_f3257b7464837442026d1cdda96ea630",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    479.56,
+    403.9,
+    559.49,
+    457.75
+   ]
+  },
+  {
+   "id": "layered_plan_room_bc6c7b558cffc4f5a975feb0a4580582",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    480.97,
+    339.83,
+    559.49,
+    401.91
+   ]
+  },
+  {
+   "id": "layered_plan_room_ef848c002664022154c7c858c935064e",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    481.54,
+    192.43,
+    947.27,
+    336.71
+   ]
+  },
+  {
+   "id": "layered_plan_room_1f8314d4d65179445afedb3e8e1f109d",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    483.53,
+    338.7,
+    528.31,
+    370.73
+   ]
+  },
+  {
+   "id": "layered_plan_room_b2cec842b77a983531883543760a9b51",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    561.48,
+    338.7,
+    646.52,
+    457.75
+   ]
+  },
+  {
+   "id": "layered_plan_room_f0ccd731b44834462ef1c9564d1f9750",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    592.66,
+    338.7,
+    646.52,
+    353.72
+   ]
+  },
+  {
+   "id": "layered_plan_room_37bd5bd90275d2a057250779e2138025",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    648.5,
+    338.7,
+    702.36,
+    353.72
+   ]
+  },
+  {
+   "id": "layered_plan_room_cdfa416a4c4f5c3dd9d8c8a43667aded",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    648.5,
+    338.7,
+    733.54,
+    457.75
+   ]
+  },
+  {
+   "id": "layered_plan_room_6f5da51206420c0d096984df879d06da",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    708.88,
+    179.67,
+    783.72,
+    216.81
+   ]
+  },
+  {
+   "id": "layered_plan_room_182555f78b98d1da0704695423572787",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    735.53,
+    338.7,
+    783.72,
+    367.9
+   ]
+  },
+  {
+   "id": "layered_plan_room_0fd2fc60e116a6f3c9949961537ac096",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    735.53,
+    369.88,
+    783.72,
+    457.75
+   ]
+  },
+  {
+   "id": "layered_plan_room_b23b24661cea5a93265f85d8c605a91d",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    768.69,
+    369.88,
+    783.72,
+    404.46
+   ]
+  },
+  {
+   "id": "layered_plan_room_0faf2afe09d704bb171726d23b29c0e5",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    785.7,
+    192.43,
+    838.99,
+    273.5
+   ]
+  },
+  {
+   "id": "layered_plan_room_8c99eb37e4ed7aa17e31d7550502b1c7",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    785.7,
+    276.05,
+    838.99,
+    303.83
+   ]
+  },
+  {
+   "id": "layered_plan_room_190811cdae7d08c974533963df868d79",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    785.7,
+    338.7,
+    955.78,
+    504.81
+   ]
+  },
+  {
+   "id": "layered_plan_room_21cfc4a886c3ebd834706f88fadd8c42",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    835.87,
+    192.43,
+    882.64,
+    235.8
+   ]
+  },
+  {
+   "id": "layered_plan_room_71ee0371f6ad4119c4cad5b6ed77746b",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    840.98,
+    268.97,
+    882.64,
+    303.83
+   ]
+  },
+  {
+   "id": "layered_plan_room_4d011145b5fc1fd9d7a3c27cacb0df23",
+   "family": "ceiling_lining",
+   "page": 3,
+   "box": [
+    841.26,
+    192.43,
+    989.51,
+    295.89
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_23ed198e616bfc9bf438723c17389d9d",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    145.63,
+    271.23,
+    246.26,
+    356.27
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_3a4516f7f472952dea26edc11cc19a5a",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    145.63,
+    358.82,
+    190.71,
+    457.75
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_ac1aa79d30dbaa5ced09493523d38b41",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    248.82,
+    192.43,
+    353.7,
+    457.75
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_e994633c86b9649c44f7b22ab658329d",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    359.94,
+    282.01,
+    478.99,
+    370.73
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_9169b228ca0ca879b5e6e7b661dc4c62",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    359.94,
+    372.71,
+    478.99,
+    457.75
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_372ca677cca05e05f6e3018555bf09bc",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    463.97,
+    403.9,
+    478.99,
+    457.75
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_bc6c7b558cffc4f5a975feb0a4580582",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    480.97,
+    339.83,
+    559.49,
+    401.91
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_ef848c002664022154c7c858c935064e",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    481.54,
+    192.43,
+    947.27,
+    336.71
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_b2cec842b77a983531883543760a9b51",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    561.48,
+    338.7,
+    646.52,
+    457.47
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_cdfa416a4c4f5c3dd9d8c8a43667aded",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    648.5,
+    338.7,
+    733.54,
+    457.47
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_6f5da51206420c0d096984df879d06da",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    708.88,
+    179.67,
+    783.72,
+    216.81
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_182555f78b98d1da0704695423572787",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    735.53,
+    338.7,
+    783.72,
+    367.9
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_8c99eb37e4ed7aa17e31d7550502b1c7",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    785.7,
+    276.05,
+    838.99,
+    303.83
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_190811cdae7d08c974533963df868d79",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    785.7,
+    338.7,
+    955.78,
+    504.81
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_21cfc4a886c3ebd834706f88fadd8c42",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    835.87,
+    192.43,
+    882.64,
+    235.8
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_71ee0371f6ad4119c4cad5b6ed77746b",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    840.98,
+    268.97,
+    882.64,
+    303.83
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_4d011145b5fc1fd9d7a3c27cacb0df23",
+   "family": "floor_finish_area",
+   "page": 3,
+   "box": [
+    841.26,
+    192.43,
+    989.51,
+    295.89
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_3d50c908ea70a6edf6beb579d85c986f",
+   "family": "floor_finish_area",
+   "page": 11,
+   "box": [
+    154.45,
+    302.13,
+    310.92,
+    409.28
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_14618e008ec27e88c50baa3fc8c17f8f",
+   "family": "floor_finish_area",
+   "page": 11,
+   "box": [
+    159.55,
+    171.73,
+    249.12,
+    235.79
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_6967fbda8ac9056436ae3daf3ac2d92d",
+   "family": "floor_finish_area",
+   "page": 12,
+   "box": [
+    169.08,
+    205.63,
+    275.1,
+    367.78
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_1e8ed36138f36fe03c27e9a48b7290aa",
+   "family": "floor_finish_area",
+   "page": 13,
+   "box": [
+    198.6,
+    225.42,
+    294.42,
+    401.17
+   ]
+  },
+  {
+   "id": "layered_plan_floor_finish_f2111359ba8e71f53e8bfc47fa981220",
+   "family": "floor_finish_area",
+   "page": 15,
+   "box": [
+    188.65,
+    208.22,
+    295.23,
+    406.08
+   ]
+  },
+  {
+   "id": "layered_plan_opening_aab5095076ef12db33b1840fc365acdc",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    143.08,
+    292.35,
+    145.63,
+    335.15
+   ]
+  },
+  {
+   "id": "layered_plan_opening_aedbc167c64cf59d6590c0cdb9b5a07d",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    143.08,
+    378.24,
+    145.63,
+    421.04
+   ]
+  },
+  {
+   "id": "layered_plan_opening_1b6e6c2a7c72ce922b2e98bb633ade57",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    147.62,
+    356.27,
+    174.55,
+    358.82
+   ]
+  },
+  {
+   "id": "layered_plan_opening_39c8eaa47f24be43b2c1d89aff5d6ae6",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    170.3,
+    268.68,
+    221.6,
+    271.23
+   ]
+  },
+  {
+   "id": "layered_plan_opening_d798998e5bbb8edc8fa311ab3c6f755a",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    202.33,
+    457.75,
+    236.63,
+    460.3
+   ]
+  },
+  {
+   "id": "layered_plan_opening_70f615e0cf075fe83fcd8f469ecdde03",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    221.6,
+    356.27,
+    244.28,
+    358.82
+   ]
+  },
+  {
+   "id": "layered_plan_opening_2da1c4d91350b94773d21ca5c1f44479",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    246.26,
+    327.36,
+    248.82,
+    354.29
+   ]
+  },
+  {
+   "id": "layered_plan_opening_2a274234427c7b8e3fa9bbcc8282e92c",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    249.81,
+    426.4,
+    276.17,
+    428.95
+   ]
+  },
+  {
+   "id": "layered_plan_opening_403625f73d81fbd265aadd962240c7a8",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    250.23,
+    201.22,
+    252.78,
+    261.03
+   ]
+  },
+  {
+   "id": "layered_plan_opening_818f6043f11e397efdd5112bf932554d",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    269.08,
+    189.88,
+    337.4,
+    192.43
+   ]
+  },
+  {
+   "id": "layered_plan_opening_17cb6c1b00a3c9fec2553db610bf8f08",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    307.64,
+    457.75,
+    333.43,
+    460.3
+   ]
+  },
+  {
+   "id": "layered_plan_opening_63b80dfae65d77f4218d4d09d25ebb8c",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    385.31,
+    279.45,
+    453.62,
+    282.01
+   ]
+  },
+  {
+   "id": "layered_plan_opening_1409154c75c22f4f1a688bcef1b901a2",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    385.31,
+    457.75,
+    436.61,
+    460.3
+   ]
+  },
+  {
+   "id": "layered_plan_opening_d462121bc0e87ab65bd8b5f48d0cac34",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    461.98,
+    405.31,
+    463.97,
+    456.34
+   ]
+  },
+  {
+   "id": "layered_plan_opening_91a1aeed6d7b06cf6bd4297534989e8c",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    478.99,
+    200.08,
+    481.54,
+    276.9
+   ]
+  },
+  {
+   "id": "layered_plan_opening_261532b6da74bcb734a33d442e69d335",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    478.99,
+    297.88,
+    481.54,
+    334.16
+   ]
+  },
+  {
+   "id": "layered_plan_opening_cb52215e2fb5a53f584480b7db6e7fc8",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    478.99,
+    373.85,
+    480.97,
+    400.78
+   ]
+  },
+  {
+   "id": "layered_plan_opening_8e86e9d256a0598bc1e2e53d2dc1ef3e",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    505.07,
+    370.73,
+    527.75,
+    372.71
+   ]
+  },
+  {
+   "id": "layered_plan_opening_3dd65b3de6c64dde5e55a2956f6aeec9",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    508.47,
+    401.91,
+    531.15,
+    403.9
+   ]
+  },
+  {
+   "id": "layered_plan_opening_b568950f6d1e6654d238f9f1d6f1d792",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    510.31,
+    457.75,
+    527.6,
+    460.3
+   ]
+  },
+  {
+   "id": "layered_plan_opening_2f743f47c897e6627daa19e7d46207d6",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    515.84,
+    189.88,
+    584.16,
+    192.43
+   ]
+  },
+  {
+   "id": "layered_plan_opening_905334293427b9a4783ef1749811e7b4",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    530.3,
+    336.71,
+    559.49,
+    339.83
+   ]
+  },
+  {
+   "id": "layered_plan_opening_02c83ecac7472071885397a82bda522d",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    559.49,
+    339.83,
+    561.48,
+    366.76
+   ]
+  },
+  {
+   "id": "layered_plan_opening_766d357a9ea512d7031eeb7b3ba6e66d",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    578.35,
+    457.75,
+    629.65,
+    460.3
+   ]
+  },
+  {
+   "id": "layered_plan_opening_7708b38937bbc009e0e447489bcda8e7",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    594.08,
+    353.72,
+    645.1,
+    355.71
+   ]
+  },
+  {
+   "id": "layered_plan_opening_3186d5bca8c4c1be75f1c6fab01890e5",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    618.17,
+    189.88,
+    686.49,
+    192.43
+   ]
+  },
+  {
+   "id": "layered_plan_opening_6c3ea3941d3d46be951dc20acc289547",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    649.92,
+    353.72,
+    700.94,
+    355.71
+   ]
+  },
+  {
+   "id": "layered_plan_opening_8fe50534e6e0c5f3dc993ec0298eb37c",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    665.37,
+    457.75,
+    716.68,
+    460.3
+   ]
+  },
+  {
+   "id": "layered_plan_opening_f2c4d5ad00903fe14ff6c0859e57f533",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    733.54,
+    339.83,
+    735.53,
+    366.76
+   ]
+  },
+  {
+   "id": "layered_plan_opening_2a1aaeda3dfd96cf6b99ddc8c92add85",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    736.52,
+    367.9,
+    763.45,
+    369.88
+   ]
+  },
+  {
+   "id": "layered_plan_opening_cb3595fcf124c62e5dcf66c1af10df82",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    738.07,
+    216.81,
+    760.75,
+    219.36
+   ]
+  },
+  {
+   "id": "layered_plan_opening_75b9b4f664238bde0f5f249279817e44",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    738.22,
+    457.75,
+    781.02,
+    460.3
+   ]
+  },
+  {
+   "id": "layered_plan_opening_aa183c8b4d72a2ad92b2c954e70c38b7",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    755.37,
+    336.71,
+    783.72,
+    338.7
+   ]
+  },
+  {
+   "id": "layered_plan_opening_8fac1650a9f12c608e2f16c346c19587",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    766.71,
+    370.16,
+    768.69,
+    404.18
+   ]
+  },
+  {
+   "id": "layered_plan_opening_2d2dfb84fa02853148aafa490928315d",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    783.15,
+    469.66,
+    785.7,
+    496.02
+   ]
+  },
+  {
+   "id": "layered_plan_opening_8909808ceed82194693f6b4dea21e739",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    783.72,
+    339.83,
+    785.7,
+    366.76
+   ]
+  },
+  {
+   "id": "layered_plan_opening_24ca131ac246bf3891c33d3789f12e06",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    792.64,
+    189.88,
+    826.94,
+    192.43
+   ]
+  },
+  {
+   "id": "layered_plan_opening_7e3d84d71e9aa5a71757967f22dfedd9",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    811.07,
+    273.5,
+    838.0,
+    276.05
+   ]
+  },
+  {
+   "id": "layered_plan_opening_bd17b6e6b2d9f4ecd25368711f016788",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    838.99,
+    237.78,
+    841.26,
+    266.98
+   ]
+  },
+  {
+   "id": "layered_plan_opening_b93c324a0667daf3585181ab52cb021e",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    841.26,
+    235.8,
+    866.49,
+    237.78
+   ]
+  },
+  {
+   "id": "layered_plan_opening_5af1b8f0cecee52165c3288462652b2d",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    841.26,
+    266.98,
+    866.49,
+    268.97
+   ]
+  },
+  {
+   "id": "layered_plan_opening_1a69e36c0f2e777a871949d0f051b678",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    886.61,
+    295.89,
+    913.54,
+    297.88
+   ]
+  },
+  {
+   "id": "layered_plan_opening_3bb0ee57fd4b06b25578316bab495676",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    947.27,
+    299.44,
+    949.83,
+    335.15
+   ]
+  },
+  {
+   "id": "layered_plan_opening_abe23a1d99643b5092b4e3dbc70d365e",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    955.78,
+    358.54,
+    958.33,
+    494.6
+   ]
+  },
+  {
+   "id": "layered_plan_opening_eea4c3f644ba7575fac619de160af21b",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    989.51,
+    205.47,
+    992.06,
+    231.27
+   ]
+  },
+  {
+   "id": "layered_plan_opening_29f3f49d74e674013d60b1f2d6b96c25",
+   "family": "opening_area",
+   "page": 3,
+   "box": [
+    989.51,
+    257.06,
+    992.06,
+    282.86
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_72cad76873b10ab1e7cd3e69adf89a4d",
+   "family": "wall_finish_area",
+   "page": 11,
+   "box": [
+    511.23,
+    467.84,
+    562.25,
+    586.32
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_36d49460c08ed31ab62274b55f8cf8a3",
+   "family": "wall_finish_area",
+   "page": 11,
+   "box": [
+    685.01,
+    211.37,
+    791.6,
+    270.33
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_d8da3759ac28c787648fc41729b1af6f",
+   "family": "wall_finish_area",
+   "page": 11,
+   "box": [
+    768.28,
+    527.36,
+    831.21,
+    586.32
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_208ae556c5f16138f583391b7ebf92c6",
+   "family": "wall_finish_area",
+   "page": 11,
+   "box": [
+    963.7,
+    576.12,
+    1052.14,
+    586.89
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_b77009b02e14870d2103d1ba4d8e0922",
+   "family": "wall_finish_area",
+   "page": 11,
+   "box": [
+    1015.63,
+    151.84,
+    1072.28,
+    270.33
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_c74ceff8c1933a9bb1b27883766b63f2",
+   "family": "wall_finish_area",
+   "page": 12,
+   "box": [
+    421.62,
+    138.48,
+    516.86,
+    290.98
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_84fa148d0c9fcffab890d8ef89288094",
+   "family": "wall_finish_area",
+   "page": 12,
+   "box": [
+    486.03,
+    553.48,
+    540.46,
+    612.44
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_fda461e657067e560c68795c88df831c",
+   "family": "wall_finish_area",
+   "page": 12,
+   "box": [
+    638.75,
+    138.48,
+    690.33,
+    290.98
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_10d791ba0af999d9b01f9d5ffc859d6b",
+   "family": "wall_finish_area",
+   "page": 12,
+   "box": [
+    656.68,
+    459.93,
+    708.27,
+    612.44
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_1cd48a9dfc00f235096559ec0c7ee726",
+   "family": "wall_finish_area",
+   "page": 12,
+   "box": [
+    806.55,
+    280.78,
+    860.98,
+    291.55
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_4766a2d44733e774e054ee6f8b164621",
+   "family": "wall_finish_area",
+   "page": 12,
+   "box": [
+    899.63,
+    602.23,
+    1005.08,
+    613.0
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_c16d152dd6b68e66e84190f53a94c90c",
+   "family": "wall_finish_area",
+   "page": 13,
+   "box": [
+    789.78,
+    598.51,
+    964.39,
+    609.28
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_545ac8a767165b0808a844dcea58e12b",
+   "family": "wall_finish_area",
+   "page": 15,
+   "box": [
+    524.85,
+    452.83,
+    631.16,
+    605.34
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_784b86dcbce1d67bb82013857b5f3865",
+   "family": "wall_finish_area",
+   "page": 15,
+   "box": [
+    791.72,
+    452.83,
+    893.77,
+    605.34
+   ]
+  },
+  {
+   "id": "layered_plan_wall_tile_ec7a23d61bd29316a9cf6b243e7833c0",
+   "family": "wall_finish_area",
+   "page": 15,
+   "box": [
+    945.56,
+    131.13,
+    996.58,
+    283.63
+   ]
+  }
+ ]
+}

@@ -28,8 +28,8 @@ who holds the coordinates, without the drawing.
 
 | Rule | Used for | An item is bound when |
 | --- | --- | --- |
-| callout | openings with a printed size | the label's middle lies along exactly one opening's gap, no further from it than the label's own text height |
-| faces_label | two porch entry doors | exactly one opening is the first one met going straight out from the porch label |
+| callout | openings with a printed size | the text runs along exactly one opening's gap, with its middle inside the gap and no further off than its own text height |
+| faces_label | two porch entry doors | exactly one opening is the first one met going straight out from the porch label without passing right through a room |
 | outside_wall_of_room | garage side door | exactly one opening on the garage boundary leads outside and belongs to no other item |
 | room_label | plan rooms | exactly one object of that family contains every printed label of the item |
 | plan_markers | wet rooms on detail sheets | exactly one floor contains that room's elevation markers |
