@@ -4212,8 +4212,15 @@ def _project_openings_onto_walls(
     """Attach traced openings cleanly onto their nearest host wall without overlap."""
     hosted: dict[str, list[dict[str, Any]]] = {w.wall_id: [] for w in walls}
     for op in openings:
+        if (not math.isfinite(op.width_m) or op.width_m <= 0
+                or not all(math.isfinite(v) for v in op.center_m)):
+            if unhosted_out is not None:
+                unhosted_out.append({"openingId": op.opening_id, "family": op.family,
+                                     "widthM": op.width_m if math.isfinite(op.width_m) else None,
+                                     "reasonCode": "invalid_source_opening_geometry"})
+            continue
+        candidates: list[tuple[float, SourceWallSegment, float]] = []
         best_wall: SourceWallSegment | None = None
-        best_dist = max_perp_dist_m
         best_offset = 0.0
         saw_short_aligned = False
         lineage_hosts = []
@@ -4241,26 +4248,41 @@ def _project_openings_onto_walls(
                 saw_short_aligned = True
                 continue
             offset = along - .5 * op.width_m
+            candidates.append((perp, w, offset))
             # Source wall witnesses can disambiguate two nearby parallel walls,
             # but only if the whole original aperture fits inside that host and
             # its centre lies within the physical wall band. No forced shifts.
             if (witnesses and witnesses.intersection(w.native_path_ids)
                     and perp <= w.thickness_m/2 + .015
                     and offset >= .05-1e-6 and offset+op.width_m <= length-.05+1e-6):
-                lineage_hosts.append((w,offset))
-            if perp <= best_dist:
-                best_dist = perp
-                best_wall = w
-                best_offset = offset
+                lineage_hosts.append((perp, w, offset))
+        tied_wall_ids: set[str] = set()
+        if candidates:
+            candidates.sort(key=lambda row: row[0])
+            best_dist, best_wall, best_offset = candidates[0]
+            tied_wall_ids = {
+                row[1].wall_id for row in candidates
+                if row[0] <= best_dist + 1e-6
+            }
         # Multiple source-owned candidates are not resolved by an arbitrary
-        # nearest-path tie; preserve the old provisional preview placement and
-        # explicitly distinguish it from a unique source-backed host.
+        # nearest-path tie. A unique canonical wall witness may disambiguate
+        # the preview host; otherwise equal-distance walls remain unresolved.
         lineage_status = "provisional_geometry_only"
-        if len(lineage_hosts)==1:
-            best_wall,best_offset=lineage_hosts[0]
-            lineage_status="unique_canonical_wall_witness"
+        lineage_by_wall = {row[1].wall_id: row for row in lineage_hosts}
+        if len(lineage_by_wall) == 1:
+            _lineage_dist, best_wall, best_offset = next(iter(lineage_by_wall.values()))
+            lineage_status = "unique_canonical_wall_witness"
         elif witnesses:
-            lineage_status="ambiguous_canonical_wall_witness" if lineage_hosts else "canonical_wall_witness_unresolved"
+            lineage_status = (
+                "ambiguous_canonical_wall_witness"
+                if lineage_by_wall else "canonical_wall_witness_unresolved"
+            )
+        if len(tied_wall_ids) > 1 and lineage_status != "unique_canonical_wall_witness":
+            if unhosted_out is not None:
+                unhosted_out.append({"openingId": op.opening_id, "family": op.family,
+                                     "widthM": op.width_m,
+                                     "reasonCode": "ambiguous_host_wall"})
+            continue
         if best_wall is None:
             if unhosted_out is not None:
                 unhosted_out.append(
@@ -4274,7 +4296,16 @@ def _project_openings_onto_walls(
             continue
 
         length = best_wall.length_m
-        width_m = min(op.width_m, length - 0.10)
+        if op.physical_opening_authenticated and (
+            best_offset < 0.05 - 1e-6
+            or best_offset + op.width_m > length - 0.05 + 1e-6
+        ):
+            if unhosted_out is not None:
+                unhosted_out.append({"openingId": op.opening_id, "family": op.family,
+                                     "widthM": op.width_m,
+                                     "reasonCode": "authenticated_opening_outside_host"})
+            continue
+        width_m = op.width_m if op.physical_opening_authenticated else min(op.width_m, length - 0.10)
         if width_m < 0.40:
             if unhosted_out is not None:
                 unhosted_out.append(
@@ -4302,7 +4333,7 @@ def _project_openings_onto_walls(
             ov = min(hi_m, e_hi) - max(lo_m, e_lo)
             if ov <= -0.005:
                 continue
-            if ov > 0.06:
+            if op.physical_opening_authenticated or ov > 0.06:
                 hard_overlap = True
                 break
             if lo_m < e_lo and hi_m > e_lo - 0.005:
