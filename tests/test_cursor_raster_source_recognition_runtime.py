@@ -1735,6 +1735,63 @@ def test_unique_elevation_page_is_foreign_to_plan_finish_scope():
     assert cursor_foreign_decoded_page_ids((elevation, floor, finishes, tied)) == ("4",)
 
 
+def test_stamp_skips_hatch_white_drawing_scans_on_foreign_pages():
+    class _Page:
+        def __init__(self):
+            self.drawing_calls = 0
+
+        def get_text(self, kind="text"):
+            return ()
+
+        def get_drawings(self):
+            self.drawing_calls += 1
+            return ()
+
+    class _Doc:
+        def __init__(self, pages):
+            self._pages = pages
+            self.page_count = len(pages)
+
+        def __getitem__(self, index):
+            return self._pages[index]
+
+    elevation_page = _Page()
+    floor_page = _Page()
+    tied_page = _Page()
+    doc = _Doc((elevation_page, floor_page, tied_page))
+
+    class _Extractor:
+        cursor_raster_recognition_live = {"status": "abstained", "pages": []}
+
+    stamp_cursor_extractor_finish_scope_live(
+        _Extractor(),
+        doc,
+        {
+            0: cursor_page_role_receipt(
+                page_index=0, page_type="Elevation", confidence=80,
+            ),
+            1: cursor_page_role_receipt(
+                page_index=1, page_type="Floor Plan", confidence=80,
+            ),
+            2: cursor_page_role_receipt(
+                page_index=2, page_type="Other", confidence=0,
+            ),
+        },
+    )
+    assert elevation_page.drawing_calls == 0
+    assert floor_page.drawing_calls >= 1
+    assert tied_page.drawing_calls >= 1
+    consume_params = inspect.signature(
+        cursor_open_plan_section_consume_from_claim
+    ).parameters
+    assert tuple(consume_params) == (
+        "claim",
+        "canonical_floor_id",
+        "proposed_room_label",
+        "corroborated_figured_area_m2",
+    )
+
+
 def test_page_roles_from_native_words_use_existing_sheet_type_not_filename():
     roles = cursor_page_roles_from_native_words(
         {
@@ -2390,6 +2447,13 @@ def test_hatch_ticks_require_repeating_unfilled_rects_and_white_fills_are_not_ha
         page, parent, page_index=0,
     )
     assert len(inside_parent) == 4
+    capped_parent = cursor_hatch_ticks_inside_parent_polygon(
+        page, parent, page_index=0, max_rows=4,
+    )
+    assert 1 <= len(capped_parent) <= 4
+    assert cursor_hatch_ticks_inside_parent_polygon(
+        page, parent, page_index=0, max_rows=0,
+    ) == ()
     far = ((50.0, 50.0), (70.0, 50.0), (70.0, 70.0), (50.0, 70.0))
     assert cursor_hatch_ticks_inside_parent_polygon(page, far, page_index=0) == ()
     payload = doc.tobytes()

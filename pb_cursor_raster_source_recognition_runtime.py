@@ -5608,9 +5608,16 @@ def stamp_cursor_extractor_finish_scope_live(
         hatch_cap = 512
         hatch_over = False
         white_over = False
+        foreign_ids = set(cursor_foreign_decoded_page_ids(roles))
         for page_index in sorted(words_by_page):
             if hatch_over and white_over:
                 break
+            try:
+                page_id = str(int(page_index) + 1)
+            except (TypeError, ValueError):
+                page_id = ""
+            if page_id and page_id in foreign_ids:
+                continue
             try:
                 page = doc[page_index]
             except Exception:
@@ -12501,12 +12508,23 @@ def cursor_hatch_ticks_inside_parent_polygon(
     parent_polygon_pdf_pts: Sequence[Any] | None,
     *,
     page_index: int | None = None,
+    max_rows: int | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Hatch ticks whose midpoint sits in the parent wall polygon.
 
     Does not union ticks into a section polygon. Colour is not authority.
     """
-    ticks = cursor_extract_plan_sheet_hatch_tick_regions(page, page_index=page_index)
+    limit = MAX_PRIMITIVES
+    if max_rows is not None:
+        try:
+            limit = min(MAX_PRIMITIVES, max(0, int(max_rows)))
+        except (TypeError, ValueError):
+            limit = 0
+    if limit <= 0:
+        return ()
+    ticks = cursor_extract_plan_sheet_hatch_tick_regions(
+        page, page_index=page_index, max_rows=limit,
+    )
     kept: list[dict[str, Any]] = []
     for row in ticks:
         box = _seg4(row.get("bbox"))
@@ -12516,7 +12534,7 @@ def cursor_hatch_ticks_inside_parent_polygon(
         if not _cursor_ring_contains_xy(parent_polygon_pdf_pts, cx, cy):
             continue
         kept.append(dict(row))
-        if len(kept) >= MAX_PRIMITIVES:
+        if len(kept) >= limit:
             break
     return tuple(kept)
 
