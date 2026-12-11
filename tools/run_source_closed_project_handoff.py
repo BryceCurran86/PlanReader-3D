@@ -999,7 +999,7 @@ def _run_opening_reconciliation(
 
 def _adopt_layered_plan_publication(
     summary: dict[str, Any], *, pdf_path: Path, output_dir: Path, project_id: str, workspace_id: int,
-    source_sha256: str, family_runs, combined, customer_rows,
+    source_sha256: str, family_runs, combined, customer_rows, building_ceiling_totals: bool = False,
 ):
     """The normal customer list of a drawing whose named wall layers measure (owner decision, 11 December 2026).
 
@@ -1008,13 +1008,14 @@ def _adopt_layered_plan_publication(
     that does not measure, or whose printed areas do not confirm the measurement, never gets here."""
     from pb_layered_plan_publication import publish_whole_project
 
-    report: dict[str, Any] = {"adopted": False}
+    report: dict[str, Any] = {"adopted": False, **({"building_ceiling_totals": True} if building_ceiling_totals else {})}
     summary["layered_plan_publication"] = report
     try:
         payload = pdf_path.read_bytes()
         if hashlib.sha256(payload).hexdigest() != source_sha256:
             raise RuntimeError("source PDF SHA changed during production handoff")
-        result = publish_whole_project(payload, project_id=project_id, workspace_id=workspace_id)
+        result = publish_whole_project(payload, project_id=project_id, workspace_id=workspace_id,
+                                       **({"building_ceiling_totals": True} if building_ceiling_totals else {}))
         if result.status != "published":
             report["reason"] = result.reason
             return None
@@ -1133,6 +1134,7 @@ def _generate_project_handoff_locked(
     opening_reconciliation: str = "off",
     layered_plan_measurement: bool = False,
     layered_plan_publication: bool = True,
+    layered_building_ceiling_totals: bool = False,
 ) -> dict[str, Any]:
     stage_started = perf_counter()
     clean_family_group = _validate_source_handoff_inputs(
@@ -1349,7 +1351,8 @@ def _generate_project_handoff_locked(
             adopted = _adopt_layered_plan_publication(
                 restored["summary"], pdf_path=pdf_path, output_dir=output_dir, project_id=project_id,
                 workspace_id=workspace_id, source_sha256=source_sha256, family_runs=restored["family_runs"],
-                combined=restored["combined"], customer_rows=restored["verified_partial_customer_rows"])
+                combined=restored["combined"], customer_rows=restored["verified_partial_customer_rows"],
+                building_ceiling_totals=layered_building_ceiling_totals)
             if adopted is not None:
                 restored.update(
                     family_runs=adopted[0], combined=adopted[1], verified_partial_customer_rows=adopted[2],
@@ -2500,7 +2503,7 @@ def _generate_project_handoff_locked(
         adopted = _adopt_layered_plan_publication(
             summary, pdf_path=pdf_path, output_dir=output_dir, project_id=project_id, workspace_id=workspace_id,
             source_sha256=source_sha256, family_runs=family_runs, combined=combined,
-            customer_rows=verified_partial_customer_rows)
+            customer_rows=verified_partial_customer_rows, building_ceiling_totals=layered_building_ceiling_totals)
         if adopted is not None:
             family_runs, combined, verified_partial_customer_rows, by_family = adopted
             verified_floor_finish_customer_rows = by_family["floor_finish_area"]
@@ -2798,6 +2801,7 @@ def generate_project_handoff(
     opening_reconciliation: str = "off",
     layered_plan_measurement: bool = False,
     layered_plan_publication: bool = True,
+    layered_building_ceiling_totals: bool = False,
 ) -> dict[str, Any]:
     """Serialize one source run per output directory without trusting stale seals.
 
@@ -2874,6 +2878,7 @@ def generate_project_handoff(
                    if opening_reconciliation != "off" else {}),
                 **({"layered_plan_measurement": True} if layered_plan_measurement else {}),
                 **({} if layered_plan_publication else {"layered_plan_publication": False}),
+                **({"layered_building_ceiling_totals": True} if layered_building_ceiling_totals else {}),
             )
     finally:
         os.close(descriptor)
@@ -2944,6 +2949,11 @@ def _parser() -> argparse.ArgumentParser:
              "printed areas confirm it, that measurement is the customer list; the result it replaces is kept below "
              "superseded_by_layered_plan/. Every other drawing keeps its existing result.")
     parser.add_argument(
+        "--layered-building-ceiling-totals", action="store_true",
+        help="Default off. In that customer list, the flat ceilings of the rooms of one closed building outline become one "
+             "row for that building (a room named GARAGE keeps its own row). Every room keeps its own row when any room "
+             "is not inside exactly one building outline.")
+    parser.add_argument(
         "--opening-reconciliation", choices=("off", "report", "apply", "apply-with-dimensions"), default="off",
         help=(
             "Compare each opening's drawn gap with its printed size (family group all or core). report writes "
@@ -2980,6 +2990,7 @@ def main() -> int:
                if args.opening_reconciliation != "off" else {}),
             **({"layered_plan_measurement": True} if args.layered_plan_measurement else {}),
             **({} if args.layered_plan_publication else {"layered_plan_publication": False}),
+            **({"layered_building_ceiling_totals": True} if args.layered_building_ceiling_totals else {}),
         )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0

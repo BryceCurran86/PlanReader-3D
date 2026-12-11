@@ -18,10 +18,11 @@ EXTERNAL = [
 ]
 INTERNAL = [(4100, T, 4200, 1000), (4100, 1950, 4200, 3100)]
 LABELS = [("1,200 - 1,810 asw", 1905, 0, -4), ("600 - 1,210 asw", 5605, 0, -4), ("1,200 - 1,510 asw", 1755, 3200, 4)]
+NAMES = (("LIVING", 1500, 1500), ("BED", 5500, 1500))
 
 
 def plan(*, scale=1.0, shift=(100, 100), flip=False, walls=EXTERNAL, partition=INTERNAL, labels=LABELS, door=True, swing=870,
-         layers=("A-WALL-EXTR", "A-WALL-INTR"), heights=((2700, 2700),), extra=(), reverse=False, floors=None):
+         layers=("A-WALL-EXTR", "A-WALL-INTR"), heights=((2700, 2700),), extra=(), reverse=False, floors=None, names=NAMES):
     k = MM * scale
 
     def at(x, y):
@@ -40,7 +41,7 @@ def plan(*, scale=1.0, shift=(100, 100), flip=False, walls=EXTERNAL, partition=I
         px, py = (px + off, py) if flip else (px, py + off)
         width = fitz.get_text_length(text, fontsize=5)
         page.insert_text((px + 2, py - width / 2) if flip else (px - width / 2, py + 1.5), text, fontsize=5, rotate=270 if flip else 0)
-    for text, x, y in (("LIVING", 1500, 1500), ("BED", 5500, 1500)):
+    for text, x, y in names:
         page.insert_text(at(x, y), text, fontsize=8)
     if door:
         px, py = at(4100, 1475)
