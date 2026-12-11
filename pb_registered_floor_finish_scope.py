@@ -1139,6 +1139,15 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_diagnostic_canonical_json_receipts=row.get(
                     "raster_diagnostic_canonical_json_receipts"
                 ),
+                raster_w8_attach_labels_receipts=row.get(
+                    "raster_w8_attach_labels_receipts"
+                ),
+                raster_w4_non_simple_chain_receipts=row.get(
+                    "raster_w4_non_simple_chain_receipts"
+                ),
+                raster_w5_unbounded_exterior_receipts=row.get(
+                    "raster_w5_unbounded_exterior_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
