@@ -5548,14 +5548,22 @@ def stamp_cursor_extractor_finish_scope_live(
             if isinstance(row, Mapping)
         ]
         live["parent_box_is_wall"] = False
-        mm_tokens = [
-            dict(row)
-            for _page_index, words in sorted(words_by_page.items())
-            for row in cursor_plan_sheet_mm_dimension_tokens(
-                words, negatives=document_negatives,
+        mm_cap = 2048
+        mm_tokens: list[dict[str, Any]] = []
+        mm_over = False
+        for page_index in sorted(words_by_page):
+            if mm_over:
+                break
+            mm_tokens.extend(
+                dict(row)
+                for row in cursor_plan_sheet_mm_dimension_tokens(
+                    words_by_page[page_index],
+                    negatives=document_negatives,
+                    max_rows=mm_cap + 1 - len(mm_tokens),
+                )
             )
-        ]
-        if len(mm_tokens) > 2048:
+            mm_over = len(mm_tokens) > mm_cap
+        if mm_over:
             live["plan_sheet_mm_dimension_tokens"] = []
             live["plan_sheet_mm_dimension_tokens_exceed_safety_bound"] = True
         else:
@@ -5566,15 +5574,17 @@ def stamp_cursor_extractor_finish_scope_live(
             for _page_index, words in sorted(words_by_page.items())
             for word in words
         ]
+        same_cap = 2048
         same_block = [
             dict(row)
             for row in cursor_same_native_block_dimension_tokens(
                 all_words,
                 label_rows,
                 negatives=document_negatives,
+                max_rows=same_cap + 1,
             )
         ]
-        if len(same_block) > 2048:
+        if len(same_block) > same_cap:
             live["same_native_block_dimension_tokens"] = []
             live["same_native_block_dimension_tokens_exceed_safety_bound"] = True
         else:
@@ -5595,24 +5605,36 @@ def stamp_cursor_extractor_finish_scope_live(
         ][:512]
         hatch_ticks: list[dict[str, Any]] = []
         white_fills: list[dict[str, Any]] = []
+        hatch_cap = 512
+        hatch_over = False
+        white_over = False
         for page_index in sorted(words_by_page):
+            if hatch_over and white_over:
+                break
             try:
                 page = doc[page_index]
             except Exception:
                 continue
-            hatch_ticks.extend(
-                dict(row)
-                for row in cursor_extract_plan_sheet_hatch_tick_regions(
-                    page, page_index=page_index,
+            if not hatch_over:
+                hatch_ticks.extend(
+                    dict(row)
+                    for row in cursor_extract_plan_sheet_hatch_tick_regions(
+                        page,
+                        page_index=page_index,
+                        max_rows=hatch_cap + 1 - len(hatch_ticks),
+                    )
                 )
-            )
-            white_fills.extend(
-                dict(row)
-                for row in cursor_white_background_fill_receipts(
-                    page, page_index=page_index,
+                hatch_over = len(hatch_ticks) > hatch_cap
+            if not white_over:
+                white_fills.extend(
+                    dict(row)
+                    for row in cursor_white_background_fill_receipts(
+                        page,
+                        page_index=page_index,
+                        max_rows=hatch_cap + 1 - len(white_fills),
+                    )
                 )
-            )
-        hatch_cap = 512
+                white_over = len(white_fills) > hatch_cap
         if len(hatch_ticks) > hatch_cap:
             live["hatch_tick_regions"] = []
             live["hatch_tick_regions_exceed_safety_bound"] = True
@@ -12332,6 +12354,8 @@ def _cursor_fill_rgb(drawing: Any) -> tuple[float, float, float] | None:
 def cursor_white_background_fill_receipts(
     page: Any,
     page_index: int | None = None,
+    *,
+    max_rows: int | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Near-white filled native rects. Not walls and not hatch."""
     idx = _resolved_page_index(page, page_index)
@@ -12341,6 +12365,14 @@ def cursor_white_background_fill_receipts(
     try:
         rows = getter()
     except Exception:
+        return ()
+    limit = MAX_PRIMITIVES
+    if max_rows is not None:
+        try:
+            limit = min(MAX_PRIMITIVES, max(0, int(max_rows)))
+        except (TypeError, ValueError):
+            limit = 0
+    if limit <= 0:
         return ()
     out: list[dict[str, Any]] = []
     for drawing in rows or ():
@@ -12363,7 +12395,7 @@ def cursor_white_background_fill_receipts(
                 "commercial_publishable": False,
             }
         )
-        if len(out) >= MAX_PRIMITIVES:
+        if len(out) >= limit:
             break
     return tuple(out)
 
@@ -12401,6 +12433,8 @@ def cursor_white_fill_is_not_wall_or_room(
 def cursor_extract_plan_sheet_hatch_tick_regions(
     page: Any,
     page_index: int | None = None,
+    *,
+    max_rows: int | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Repeating small unfilled native rects. Colour is not finish authority.
 
@@ -12416,6 +12450,14 @@ def cursor_extract_plan_sheet_hatch_tick_regions(
         rows = getter()
     except Exception:
         return ()
+    limit = MAX_PRIMITIVES
+    if max_rows is not None:
+        try:
+            limit = min(MAX_PRIMITIVES, max(0, int(max_rows)))
+        except (TypeError, ValueError):
+            limit = 0
+    if limit <= 0:
+        return ()
     candidates: list[tuple[tuple[float, float], tuple[float, float, float, float]]] = []
     for drawing in rows or ():
         if not isinstance(drawing, Mapping) or drawing.get("fill") is not None:
@@ -12427,6 +12469,8 @@ def cursor_extract_plan_sheet_hatch_tick_regions(
         if width < min_pt or height < min_pt or width > max_pt or height > max_pt:
             continue
         candidates.append(((round(width, 1), round(height, 1)), box))
+        if len(candidates) >= limit:
+            break
     counts: dict[tuple[float, float], int] = {}
     for key, _box in candidates:
         counts[key] = counts.get(key, 0) + 1
@@ -12447,7 +12491,7 @@ def cursor_extract_plan_sheet_hatch_tick_regions(
                 "commercial_publishable": False,
             }
         )
-        if len(out) >= MAX_PRIMITIVES:
+        if len(out) >= limit:
             break
     return tuple(out)
 
@@ -34961,12 +35005,21 @@ def cursor_same_native_block_dimension_tokens(
     section_labels: Sequence[Mapping[str, Any]] | None,
     *,
     negatives: Sequence[Mapping[str, Any]] | None = None,
+    max_rows: int | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Native mm or WxH tokens that share a block with a section label.
 
     Not an m2, not a unique section owner, and not a second scale resolver.
     Schedule/legend hits are dropped. Empty when CAD splits the label and figure.
     """
+    limit = None
+    if max_rows is not None:
+        try:
+            limit = max(0, int(max_rows))
+        except (TypeError, ValueError):
+            limit = 0
+        if limit <= 0:
+            return ()
     label_keys = {
         (row.get("page_index"), row.get("block_no"), str(row.get("text") or "").strip().upper())
         for row in (section_labels or ())
@@ -35005,6 +35058,8 @@ def cursor_same_native_block_dimension_tokens(
                 "commercial_publishable": False,
             }
         )
+        if limit is not None and len(out) >= limit:
+            break
     return tuple(out)
 
 
@@ -35012,12 +35067,21 @@ def cursor_plan_sheet_mm_dimension_tokens(
     words: Sequence[Any] | None,
     *,
     negatives: Sequence[Mapping[str, Any]] | None = None,
+    max_rows: int | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Native 3-5 digit mm tokens. Not a scale resolver and not an m2.
 
     Schedule/legend hits are dropped. Tokens are retained; Cursor never
     pairs them into a unique section box.
     """
+    limit = None
+    if max_rows is not None:
+        try:
+            limit = max(0, int(max_rows))
+        except (TypeError, ValueError):
+            limit = 0
+        if limit <= 0:
+            return ()
     out: list[dict[str, Any]] = []
     for word in words or ():
         fields = _cursor_word_fields(word)
@@ -35043,6 +35107,8 @@ def cursor_plan_sheet_mm_dimension_tokens(
                 "commercial_publishable": False,
             }
         )
+        if limit is not None and len(out) >= limit:
+            break
     return tuple(out)
 
 

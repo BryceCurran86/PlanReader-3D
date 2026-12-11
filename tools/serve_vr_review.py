@@ -7,6 +7,9 @@ import http.server
 import json
 import os
 import sys
+import subprocess
+import threading
+import uuid
 import urllib.parse
 from pathlib import Path
 
@@ -15,7 +18,30 @@ from pb_vr_review_issue_store import ReviewIssueStore, scope_for_manifest
 
 MAX_BODY=1024*1024
 
-def handler_for(root, source, manifests, store, username, password, realm="Private PlanReader review"):
+class RepairReplayJob:
+    """Only an explicitly configured private original can be replayed.
+    No browser-supplied filenames, shell commands or source authority."""
+    def __init__(self,pdf,manifest,design,database,output):
+        self.scope=scope_for_manifest(json.loads(manifest.read_text(encoding="utf-8")))
+        self.paths=(pdf,manifest,design,database);self.output=output
+        self.lock=threading.Lock();self.process=None
+    def status(self):
+        if self.process is None:return "ready"
+        code=self.process.poll()
+        return "running" if code is None else "completed" if code==0 else "blocked"
+    def start(self):
+        with self.lock:
+            if self.status()=="running":return "running"
+            self.output.mkdir(parents=True,exist_ok=True)
+            job=self.output/("replay-"+uuid.uuid4().hex)
+            pdf,manifest,design,database=self.paths
+            cmd=[sys.executable,"-u",str(Path(__file__).with_name("replay_vr_review_issues.py")),
+                 "--pdf",str(pdf),"--manifest",str(manifest),"--design",str(design),"--database",str(database),"--output",str(job)]
+            with job.with_suffix(".log").open("wb") as log:
+                self.process=subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT,cwd=str(Path(__file__).resolve().parents[1]))
+            return "running"
+
+def handler_for(root, source, manifests, store, username, password, realm="Private PlanReader review", replay_job=None):
     allowed_scopes={scope_for_manifest(json.loads(Path(p).read_text(encoding="utf-8"))) for p in manifests}
     expected="Basic "+base64.b64encode(f"{username}:{password}".encode()).decode("ascii")
     class Handler(http.server.SimpleHTTPRequestHandler):
@@ -62,10 +88,28 @@ def handler_for(root, source, manifests, store, username, password, realm="Priva
                 data=json.loads(self.rfile.read(size))
                 if not isinstance(data,dict) or not isinstance(data.get("scope"),str) or data["scope"] not in allowed_scopes:
                     self.json_reply(403,{"error":"unknown_source_scope"});return
-                flags=store.sync(data["scope"],data.get("flags"))
-            except (ValueError,TypeError,KeyError,OverflowError) as exc:
+                scope=data["scope"]
+                action=data.get("action","sync")
+                if action=="history":
+                    flags,cursor=store.historical_page(scope,data.get("parentScope"),data.get("after",""),data.get("limit",100))
+                    self.json_reply(200,{"flags":flags,"nextCursor":cursor,"historical":True});return
+                if action in ("replay-status","run-replay"):
+                    if replay_job is None or replay_job.scope!=scope:
+                        self.json_reply(200,{"replayStatus":"not_configured"});return
+                    state=replay_job.start() if action=="run-replay" else replay_job.status()
+                    self.json_reply(200,{"replayStatus":state});return
+                if action=="diagnostics":
+                    records,cursor=store.diagnostic_page(scope,data.get("after",""),data.get("limit",25))
+                    self.json_reply(200,{"scope":scope,"records":records,"nextCursor":cursor,"history":store.history(scope),"reviewOnly":True});return
+                if action=="accept":
+                    result=store.accept_diagnostic(scope,data.get("issueId"),data.get("diagnosticId"))
+                    self.json_reply(200,result);return
+                if action!="sync":raise ValueError("action")
+                store.sync(scope,data.get("flags"),return_rows=False)
+                flags,cursor=store.page(scope,data.get("after",""),data.get("limit",100))
+            except (ValueError,TypeError,KeyError,OverflowError,OSError) as exc:
                 self.json_reply(400,{"error":"invalid_issue_batch"});return
-            self.json_reply(200,{"scope":data["scope"],"flags":flags,"reviewOnly":True})
+            self.json_reply(200,{"scope":data["scope"],"flags":flags,"nextCursor":cursor,"reviewOnly":True})
         def list_directory(self,path):
             self.send_error(403);return None
         def log_message(self,fmt,*args):pass
@@ -81,6 +125,10 @@ def main():
     p.add_argument("--password-file",type=Path)
     p.add_argument("--port",type=int,default=4183)
     p.add_argument("--realm",default="Private PlanReader review")
+    p.add_argument("--repair-pdf",type=Path)
+    p.add_argument("--repair-manifest",type=Path)
+    p.add_argument("--repair-design",type=Path)
+    p.add_argument("--repair-output",type=Path)
     args=p.parse_args()
     password=args.password_file.read_text(encoding="utf-8").strip() if args.password_file else os.environ.get("PLANREADER_VR_PASSWORD","")
     if not password:raise SystemExit("Existing private server credential must be configured")
@@ -88,7 +136,16 @@ def main():
     if args.database.resolve().is_relative_to(root):raise SystemExit("Database must stay outside web root")
     store=ReviewIssueStore(args.database)
     manifests=[source/"review_scene.json",*args.manifest]
-    handler=handler_for(root,source,manifests,store,args.username,password,args.realm)
+    job=None
+    repair=(args.repair_pdf,args.repair_manifest,args.repair_design,args.repair_output)
+    if any(repair):
+        if not all(repair):raise SystemExit("Configure all four private repair paths")
+        pdf,manifest,design,output=(v.resolve() for v in repair)
+        if pdf.is_relative_to(root) or output.is_relative_to(root):raise SystemExit("Original PDF and replay output must stay outside web root")
+        if not all(v.is_file() for v in (pdf,manifest,design)):raise SystemExit("Repair source files unavailable")
+        if scope_for_manifest(json.loads(manifest.read_text(encoding="utf-8"))) not in {scope_for_manifest(json.loads(Path(v).read_text(encoding="utf-8"))) for v in manifests}:raise SystemExit("Repair scope not authorized")
+        job=RepairReplayJob(pdf,manifest,design,args.database.resolve(),output)
+    handler=handler_for(root,source,manifests,store,args.username,password,args.realm,job)
     with http.server.ThreadingHTTPServer(("127.0.0.1",args.port),handler) as server:
         print("VR_REVIEW_SERVER_READY port="+str(args.port),flush=True)
         server.serve_forever()

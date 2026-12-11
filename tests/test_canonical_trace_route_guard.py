@@ -13,6 +13,8 @@ import pytest
 
 from scripts.check_canonical_trace_route import (
     PRODUCTION_TRACE_ROUTES,
+    VR_CANONICAL_ENTRYPOINT_ROUTES,
+    VR_FORBIDDEN_GEOMETRY_PRODUCERS,
     verify_route_contract,
 )
 from tools import run_canonical_source_native_preview as preview
@@ -64,7 +66,10 @@ def test_native_tiled_room_face_uses_canonical_runtime_not_footprint_diagnostic(
     assert "trace_external_footprint_first" not in calls
 
 
-@pytest.mark.parametrize("path,function,required", PRODUCTION_TRACE_ROUTES)
+@pytest.mark.parametrize(
+    "path,function,required",
+    PRODUCTION_TRACE_ROUTES + VR_CANONICAL_ENTRYPOINT_ROUTES,
+)
 def test_production_trace_route_guard_rejects_removed_call(
     monkeypatch,
     path,
@@ -103,6 +108,42 @@ def test_production_trace_route_guard_rejects_removed_call(
 
     monkeypatch.setattr(guard, "_parse", mutate)
     with pytest.raises(AssertionError, match=f"missing {required}"):
+        guard.verify_route_contract(Path(__file__).resolve().parents[1])
+
+
+@pytest.mark.parametrize(
+    "path,function",
+    sorted({
+        (path, function)
+        for path, function, _required in VR_CANONICAL_ENTRYPOINT_ROUTES
+    }),
+)
+@pytest.mark.parametrize("forbidden", sorted(VR_FORBIDDEN_GEOMETRY_PRODUCERS))
+def test_vr_public_entrypoint_guard_rejects_independent_geometry_producer(
+    monkeypatch,
+    path,
+    function,
+    forbidden,
+):
+    from scripts import check_canonical_trace_route as guard
+
+    original_parse = guard._parse
+
+    def mutate(root, relative_path):
+        module = original_parse(root, relative_path)
+        if relative_path == path:
+            target = next(
+                node for node in ast.walk(module)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name == function
+            )
+            target.body.append(ast.Expr(value=ast.Call(
+                func=ast.Name(id=forbidden), args=[], keywords=[],
+            )))
+        return module
+
+    monkeypatch.setattr(guard, "_parse", mutate)
+    with pytest.raises(AssertionError, match="independently calls"):
         guard.verify_route_contract(Path(__file__).resolve().parents[1])
 
 

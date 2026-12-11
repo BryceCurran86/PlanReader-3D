@@ -1,4 +1,4 @@
-import {FLAG_KINDS,FLAG_REPAIRS,ISSUE_TYPES,ISSUE_LABELS,ISSUE_COLORS,ISSUE_REPAIR,validMarkShape,preferredMark,existingMark,removeFlag,type MarkShape,readReviewFlags,flagRadius,updateFlag,mergeFlags,syncReviewFlags,type IssueType,type FlagKind,type ReviewFlag,type FlagPoint} from "./reviewFlags";
+import {FLAG_KINDS,FLAG_REPAIRS,ISSUE_TYPES,ISSUE_LABELS,ISSUE_COLORS,ISSUE_REPAIR,validMarkShape,preferredMark,existingMark,removeFlag,type MarkShape,readReviewFlags,flagRadius,updateFlag,mergeFlags,syncReviewFlags,readRepairDiagnostics,acceptRepairDiagnostic,repairReplayStatus,readHistoricalFlags,type RepairDiagnostic,type IssueType,type FlagKind,type ReviewFlag,type FlagPoint} from "./reviewFlags";
 import {startArchitecturalCompression} from "./architecturalAssets.ts";
 import {createFinishedCorniceBatch} from "./finishedCorniceBatch";
 import {xrQualityWindow,xrQualityLimit,adaptiveRenderQuality,type XrQualityState} from "./visualRealism";
@@ -336,6 +336,40 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
   const [renderError, setRenderError] = useState<string | null>(null);
   const flagScope=scopeKey(manifest),flagStorage="planreader-review-flags:"+flagScope;
   const [flagPanel,setFlagPanel]=useState(false);
+  const [repairRecords,setRepairRecords]=useState<RepairDiagnostic[]>([]);
+  const [repairHistory,setRepairHistory]=useState<{scope:string;count:number;registered:boolean}[]>([]);
+  const [repairError,setRepairError]=useState("");
+  const [replayStatus,setReplayStatus]=useState("checking");
+  const [historicalFlags,setHistoricalFlags]=useState<ReviewFlag[]>([]);
+  async function startRepairReplay(){
+    try{setReplayStatus(await repairReplayStatus(flagScope,true));}
+    catch{setRepairError("Could not start original-source replay.");}
+  }
+  async function showRepairHistory(parent:string){
+    try{setHistoricalFlags(await readHistoricalFlags(flagScope,parent));}
+    catch{setRepairError("Historical issue list unavailable.");}
+  }
+  const [repairLimit,setRepairLimit]=useState(50);
+  const [repairSelection,setRepairSelection]=useState<string|null>(null);
+  const repairData=useRef({records:repairRecords,selected:repairSelection});
+  repairData.current={records:repairRecords,selected:repairSelection};
+  const refreshRepairRef=useRef<()=>void>(()=>{});
+  useEffect(()=>{
+    let cancelled=false;
+    setRepairRecords([]);setRepairHistory([]);setRepairSelection(null);setHistoricalFlags([]);
+    const refresh=async()=>{try{
+      const [result,status]=await Promise.all([readRepairDiagnostics(flagScope),repairReplayStatus(flagScope)]);
+      if(!cancelled){setRepairRecords(result.records);setRepairHistory(result.history);setReplayStatus(status);setRepairError("");}
+    }catch{if(!cancelled)setRepairError("Source review results unavailable on this server");}};
+    refreshRepairRef.current=()=>{void refresh();};void refresh();
+    const timer=window.setInterval(refresh,30000);
+    return()=>{cancelled=true;clearInterval(timer);refreshRepairRef.current=()=>{};};
+  },[flagScope]);
+  async function acceptRepair(row:RepairDiagnostic){
+    try{await acceptRepairDiagnostic(flagScope,row.issueId,row.diagnosticId);refreshRepairRef.current();}
+    catch{setRepairError("Acceptance not recorded; refresh the issue and retry.");}
+  }
+
   const [flags,setFlags]=useState<ReviewFlag[]>(()=>{try{return readReviewFlags(localStorage.getItem(flagStorage),flagScope);}catch{return [];}});
   const flagState=useRef<ReviewFlag[]>(flags);flagState.current=flags;
   const flagMode=useRef<FlagKind|"existing"|"remove"|null>(null);
@@ -353,6 +387,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
   const [databaseStatus,setDatabaseStatus]=useState("Local flags; database not yet synced");
   const [flagHint,setFlagHint]=useState("");
   const flagRevision=useRef(0);
+  useEffect(()=>{flagRevision.current++;},[repairSelection,repairRecords]);
   const syncGeneration=useRef(0);
   const saveFlags=(next:ReviewFlag[])=>{setDatabaseStatus("Saved locally ? syncing");flagState.current=next;setFlags(next);flagRevision.current++;try{localStorage.setItem(flagStorage,JSON.stringify(next));}catch{setFlagHint("Storage unavailable; export flags before leaving.");}};
   useEffect(()=>{try{const next=readReviewFlags(localStorage.getItem(flagStorage),flagScope);flagState.current=next;setFlags(next);}catch{flagState.current=[];setFlags([]);}flagMode.current=null;flagRevision.current++;},[flagStorage]);
@@ -1875,7 +1910,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     }
     function saveMark(mark:MarkShape,targetId:string|null){
       const kind=flagMode.current;if(!kind||(kind==="existing"||kind==="remove")||!validMarkShape(mark))return false;
-      if(flagState.current.length>=200){reportTool("Review list full.");return false;}
+
       const pts=mark.points,center=pts.reduce((v,p)=>[v[0]+p[0]/pts.length,v[1]+p[1]/pts.length,v[2]+p[2]/pts.length] as FlagPoint,[0,0,0] as FlagPoint);
       const stamp=new Date().toISOString();
       const f:ReviewFlag={id:crypto.randomUUID(),kind,issueType:issueType.current,center,normal:[0,1,0],radiusM:Math.min(10,Math.max(.1,...pts.map(p=>Math.hypot(p[0]-center[0],p[1]-center[1],p[2]-center[2])))),levelId:markLevel.current,scope:flagScope,createdAt:stamp,updatedAt:stamp,targetId,note:"",resolved:false,mark};
@@ -1899,6 +1934,21 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const color=ISSUE_COLORS[f.issueType??"unclassified"];
         if(f.mark)drawMark(f.mark,color,f.id);else drawFlag(new THREE.Vector3(...f.center),new THREE.Vector3(...f.normal),f.radiusM,color,f.id);
       }
+      const selected=flagState.current.find(f=>f.id===repairData.current.selected&&!f.removed);
+      const report=repairData.current.records.find(r=>r.issueId===selected?.id)?.diagnostic;
+      if(selected&&report&&selected.levelId===build.current.buildLevel){
+        // Show registered before/after linework in the same storey plan frame.
+        // Blue and amber are comparison guides, not new source geometry.
+        const level=selected.levelId,baseY=level?(stackedElevation(level)??0):0;
+        for(const [lines,color,lift] of [[report.before,0xeaa435,.10],[report.after,0x32d1f1,.15],[report.guided,0xc084fc,.20]] as const){
+          const points:THREE.Vector3[]=[];
+          if(Array.isArray(lines))for(const line of lines.slice(0,100)){
+            if(!Array.isArray(line)||line.length!==2||!line.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)))continue;
+            points.push(...line.map(p=>new THREE.Vector3(p[0],baseY+lift,p[1])));
+          }
+          if(points.length){const guide=new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points),new THREE.LineBasicMaterial({color,depthTest:false,depthWrite:false,transparent:true,opacity:.95}));guide.renderOrder=998;issueLayer.add(guide);}
+        }
+      }
       if(flagMode.current&&markPoints.current.length)drawMark({kind:markMode.current,reference:"storey-plan",points:markPoints.current},ISSUE_COLORS[issueType.current],undefined,true);
     }
     function captureFlag(){
@@ -1908,6 +1958,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const flag=flagState.current.find(f=>f.id===hit?.object.userData.flagId);
         if(!flag||flag.removed){reportTool("Aim at a visible review marker.");return true;}
         if(kind==="remove"){saveFlags(flagState.current.map(f=>f.id===flag.id?removeFlag(f):f));refreshFlags();reportTool("Issue removed. Select another marker or left trigger to finish.");return true;}
+        const review=repairData.current.records.find(r=>r.issueId===flag.id);
+        if(review){setRepairSelection(flag.id);reportTool("Source comparison: amber original, blue regenerated candidate. "+review.diagnostic.reason);}
         flagMode.current=null;flagTargetId=flag.id;flagTargetKind=flag.kind;flagClassify=true;toolsOpen=true;cachedMenu=null;lastMenuLayoutTime=-Infinity;menuPose=null;return true;
       }
       if(build.current.buildLevel!==markLevel.current){cancelMark();reportTool("Marking cancelled: storey changed.");return true;}
@@ -3781,7 +3833,15 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       <label>Issue type <select value={desktopIssueType} onChange={e=>setDesktopIssueType(e.target.value as IssueType)}>{ISSUE_TYPES.map(t=><option key={t} value={t}>{ISSUE_LABELS[t]}</option>)}</select></label>{FLAG_KINDS.map(k=><button key={k} type="button" onClick={()=>{beginMarkRef.current(k,desktopIssueType);}}>{k}</button>)}
       {flagMode.current&&flagMode.current!=="existing"&&flagMode.current!=="remove"&&<div>{(["plan-area","plan-line","plan-point"] as const).map(shape=><button type="button" key={shape} onClick={()=>{const k=flagMode.current;if(k&&k!=="existing"&&k!=="remove")beginMarkRef.current(k,issueType.current,shape);}}>{shape==="plan-area"?"Outline area":shape==="plan-line"?"Draw line":"Mark point"}</button>)}</div>}<button type="button" disabled={markCount<3} onClick={()=>finishMarkRef.current()}>Finish area ({markCount})</button><button type="button" onClick={()=>endBatchRef.current()}>Stop marking</button><button type="button" onClick={()=>endBatchRef.current()}>Finish batch ({batchSaved})</button>
       <p role="status">{flagHint}</p><p role="status">{databaseStatus}</p>
-      {flags.filter(f=>!f.removed).map(f=><details key={f.id}><summary>{f.resolved?"Owner marked resolved: ":""}{ISSUE_LABELS[f.issueType??"unclassified"]} ? {f.kind} - {f.center.map(n=>n.toFixed(2)).join(", ")} m</summary><label>Component <select value={f.kind} onChange={e=>saveFlags(flagState.current.map(x=>x.id===f.id?updateFlag(x,{kind:e.target.value as FlagKind}):x))}>{FLAG_KINDS.map(k=><option key={k}>{k}</option>)}</select></label><label>Issue type <select value={f.issueType??"unclassified"} onChange={e=>saveFlags(flagState.current.map(x=>x.id===f.id?updateFlag(x,{issueType:e.target.value as IssueType}):x))}>{ISSUE_TYPES.map(t=><option key={t} value={t}>{ISSUE_LABELS[t]}</option>)}</select></label><textarea aria-label="Issue note" maxLength={2000} value={f.note} onChange={e=>saveFlags(flagState.current.map(x=>x.id===f.id?updateFlag(x,{note:e.target.value}):x))}/><p><strong>Repair proposal:</strong> {ISSUE_REPAIR[f.issueType??"unclassified"]}</p><ol>{FLAG_REPAIRS[f.kind].map(t=><li key={t}>{t}</li>)}</ol><button type="button" onClick={()=>saveFlags(flagState.current.map(x=>x.id===f.id?updateFlag(x,{resolved:!x.resolved}):x))}>{f.resolved?"Reopen":"Mark resolved"}</button><button type="button" onClick={()=>saveFlags(flagState.current.map(x=>x.id===f.id?removeFlag(x):x))}>Remove issue</button></details>)}
+      <button type="button" onClick={()=>refreshRepairRef.current()}>Refresh source repair results</button>
+      <button type="button" disabled={replayStatus==="running"||replayStatus==="not_configured"||replayStatus==="checking"} onClick={()=>void startRepairReplay()}>Run original-source repair review</button><p>Replay: {replayStatus}</p>
+      {repairError&&<p role="status">{repairError}</p>}
+      <p>{repairRecords.length} source diagnostic records. Amber = before; blue = regenerated candidate; purple = guided room topology. Comparison is not a measured correction.</p>
+      {repairHistory.length>0&&<details><summary>Previous model issue history</summary>{repairHistory.map(h=><p key={h.scope}>{h.count} retained issues ? {h.registered?"registered predecessor":"same original source; coordinates not registered"} <button type="button" onClick={()=>void showRepairHistory(h.scope)}>Read history</button></p>)}{historicalFlags.slice(0,200).map(f=><p key={f.id}>{f.kind}: {ISSUE_LABELS[f.issueType??"unclassified"]} {f.removed?"(archived)":""} {f.note}</p>)}{historicalFlags.length>200&&<p>{historicalFlags.length} records loaded; first 200 displayed.</p>}</details>}
+      {repairSelection&&<button type="button" onClick={()=>setRepairSelection(null)}>Hide comparison guides</button>}
+
+      {flags.filter(f=>!f.removed).slice(0,repairLimit).map(f=><details key={f.id}><summary>{f.resolved?"Owner marked resolved: ":""}{ISSUE_LABELS[f.issueType??"unclassified"]} ? {f.kind} - {f.center.map(n=>n.toFixed(2)).join(", ")} m</summary><label>Component <select value={f.kind} onChange={e=>saveFlags(flagState.current.map(x=>x.id===f.id?updateFlag(x,{kind:e.target.value as FlagKind}):x))}>{FLAG_KINDS.map(k=><option key={k}>{k}</option>)}</select></label><label>Issue type <select value={f.issueType??"unclassified"} onChange={e=>saveFlags(flagState.current.map(x=>x.id===f.id?updateFlag(x,{issueType:e.target.value as IssueType}):x))}>{ISSUE_TYPES.map(t=><option key={t} value={t}>{ISSUE_LABELS[t]}</option>)}</select></label><textarea aria-label="Issue note" maxLength={2000} value={f.note} onChange={e=>saveFlags(flagState.current.map(x=>x.id===f.id?updateFlag(x,{note:e.target.value}):x))}/><p><strong>Repair proposal:</strong> {ISSUE_REPAIR[f.issueType??"unclassified"]}</p>{repairRecords.filter(r=>r.issueId===f.id).map(r=><div key={r.diagnosticId}><strong>Source replay: {r.diagnostic.outcome}</strong><p>{r.diagnostic.reason}</p><p>Tracer: {r.diagnostic.traceOutcome??"not run"}</p>{r.diagnostic.evidence?.slice(0,8).map((e,i)=><p key={i}>{e}</p>)}<button type="button" onClick={()=>setRepairSelection(repairSelection===f.id?null:f.id)}>{repairSelection===f.id?"Hide":"Show"} before/after guides</button>{r.ownerAccepted?<p>Owner accepted this tested preview; measurement authority unchanged.</p>:r.diagnostic.outcome==="tested_preview"&&<button type="button" onClick={()=>void acceptRepair(r)}>Accept tested preview</button>}</div>)}<ol>{FLAG_REPAIRS[f.kind].map(t=><li key={t}>{t}</li>)}</ol><button type="button" onClick={()=>saveFlags(flagState.current.map(x=>x.id===f.id?updateFlag(x,{resolved:!x.resolved}):x))}>{f.resolved?"Reopen":"Mark resolved"}</button><button type="button" onClick={()=>saveFlags(flagState.current.map(x=>x.id===f.id?removeFlag(x):x))}>Remove issue</button></details>)}
+      {flags.filter(f=>!f.removed).length>repairLimit&&<button type="button" onClick={()=>setRepairLimit(n=>n+50)}>Show 50 more issues</button>}
       <button type="button" disabled={!flags.length} onClick={()=>{const blob=new Blob([JSON.stringify({scope:flagScope,flags:flags.filter(f=>!f.removed)},null,2)],{type:"application/json"}),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download="planreader-review-flags.json";a.click();URL.revokeObjectURL(url);}}>Export issue list</button></div>}
     </div>
   </div>;

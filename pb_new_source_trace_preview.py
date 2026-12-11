@@ -610,6 +610,9 @@ def source_native_trace_preview(
         from pb_source_structural_cleanup import blank_named_nonstructural_paths
         strict_wall_drawings, _ = blank_named_nonstructural_paths(drawings, strict_wall_drawings)
         wall_drawings, named_nonstructural_count = blank_named_nonstructural_paths(drawings, wall_drawings)
+        from pb_source_grouped_trace_filter import blank_grouped_nonstructural_paths
+        strict_wall_drawings, wall_drawings, grouped_paths_blanked = blank_grouped_nonstructural_paths(
+            drawings, strict_wall_drawings, wall_drawings, frame_words)
         if progress_callback is not None and source_modality.route != "tiled_raster_underlay":
             # Actual path-index difference, not an invented fixture animation.
             removed = tuple(row for row, kept in zip(drawings, wall_drawings)
@@ -1290,6 +1293,7 @@ def source_native_trace_preview(
                 list(p) for p in outer_wall.polygon_pdf_pts
             ],
             "named_nonstructural_paths_blanked": named_nonstructural_count,
+            "source_grouped_nonstructural_paths_blanked": grouped_paths_blanked,
             "vector_ink_filter_applied": vector_scope.applied,
             "vector_ink_filter_reason": vector_scope.reason,
             "vector_ink_original_path_count": vector_scope.original_paths,
