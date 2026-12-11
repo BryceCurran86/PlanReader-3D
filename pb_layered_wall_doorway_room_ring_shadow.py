@@ -82,6 +82,7 @@ REASON_OPEN_EXTERIOR = "open_to_exterior"
 REASON_NO_WALL_INK = "no_wall_layer_strips"
 REASON_UNOWNED_EDGE = "ring_edge_without_source_owner"
 REASON_SOURCE_HASH = "source_sha256_mismatch"
+REASON_DOOR_FRAME_LEAK = "closed_doorway_leaks_beside_its_frame"
 REASON_UNLABELLED_SOURCE_PRIMITIVE_CAP = (
     "unlabelled_dark_wall_page_exceeds_20000_primitive_cap_needs_bounded_viewport"
 )
@@ -1458,7 +1459,9 @@ def _swing_arcs(drawings: Sequence[Mapping[str, Any]], *, unlabelled_source_ink:
     return arcs, rejected
 
 
-def _gaps_containing_swing(arc: Mapping[str, Any], gaps: Sequence[_Gap]) -> list[int]:
+def _gaps_containing_swing(
+    arc: Mapping[str, Any], gaps: Sequence[_Gap], thick_min: float = _STROKE_PAIR_THICK_MIN,
+) -> list[int]:
     """Run-gap indices whose band contains this closed leaf. Empty when the swing is off the wall."""
     centre, tip = arc["centre"], arc["closed_tip"]
     candidates: list[int] = []
@@ -1485,7 +1488,7 @@ def _gaps_containing_swing(arc: Mapping[str, Any], gaps: Sequence[_Gap]) -> list
     opening = [
         index for index in candidates
         if 10.0 <= (gaps[index].hi - gaps[index].lo) <= 140.0
-        and (gaps[index].band[1] - gaps[index].band[0]) >= _STROKE_PAIR_THICK_MIN
+        and (gaps[index].band[1] - gaps[index].band[0]) >= thick_min
     ]
     return opening if opening else []
 
@@ -1515,13 +1518,15 @@ def _append_source_owned_chord_gaps(gaps: list[_Gap], chords: Sequence[Mapping[s
             gaps.append(proposed)
 
 
-def _place_swings(arcs: Sequence[dict], gaps: Sequence[_Gap]) -> tuple[dict[int, dict], int, int]:
+def _place_swings(
+    arcs: Sequence[dict], gaps: Sequence[_Gap], thick_min: float = _STROKE_PAIR_THICK_MIN,
+) -> tuple[dict[int, dict], int, int]:
     """Map gap index -> swing; count swings with no gap and swings with several."""
     placed: dict[int, list[dict]] = {}
     unplaced = 0
     ambiguous = 0
     for arc in arcs:
-        candidates = _gaps_containing_swing(arc, gaps)
+        candidates = _gaps_containing_swing(arc, gaps, thick_min)
         if len(candidates) == 1:
             placed.setdefault(candidates[0], []).append(arc)
         elif not candidates:
@@ -2652,7 +2657,7 @@ def _gap_carries_opening_ink(
 
 
 def _unresolved_collinear_gap_breaches_outer_ring(
-    part: Polygon, gap: _Gap, opening_ink: bool = False, source_opening: bool = False,
+    part: Polygon, gap: _Gap, opening_ink: bool = False, source_opening: bool = False, face_inset: float = 0.0,
 ) -> bool:
     """Only veto THIS room when both source wall-gap ends meet its exterior.
 
@@ -2692,7 +2697,8 @@ def _unresolved_collinear_gap_breaches_outer_ring(
     if gap.hi - gap.lo < MIN_PASSAGE_SPAN_IN_BANDS * (gap.band[1] - gap.band[0]):
         return True
     if gap.hi - gap.lo > 4 * NOISE_PT:
-        lo, hi = gap.lo + 2 * NOISE_PT, gap.hi - 2 * NOISE_PT
+        # ``face_inset``: a wall running on beside the passage may be drawn a stroke proud of the gap's own end.
+        lo, hi = gap.lo + 2 * NOISE_PT + face_inset, gap.hi - 2 * NOISE_PT - face_inset
         if gap.horizontal:
             passage = box(lo, gap.band[0] - 2 * NOISE_PT,
                           hi, gap.band[1] + 2 * NOISE_PT)
@@ -2972,6 +2978,7 @@ def build_layered_wall_doorway_room_rings(
     aperture_complete_closures: bool = False,
     source_opening_words: Sequence[SourceOpeningWord] = (),
     complete_gap_inventory: bool = False,
+    wall_outline_continuity: bool = False,
 ) -> LayeredRoomRingResult:
     """Rings enclosed by wall ink plus source-attested doorway closures. Never mutates ``drawings``.
 
@@ -2990,7 +2997,17 @@ def build_layered_wall_doorway_room_rings(
     black axis-aligned stroke as a topology-only wall band, and also a long
     (≥80 pt) medium-width (0.45–1.2) black face. It is not a pair, not a raster
     hull, and not a billed wall.
+    ``wall_outline_continuity`` (default False, dark-painted only) reads the short drawn wall pieces the long-wall
+    collectors leave out (door frames, end caps, stubs, wall steps; ``pb_source_wall_outline_continuity_shadow``), accepts
+    a wall line drawn at exactly the minimum thickness as a door's host, and abstains a region that leaks beside the frame
+    of its own closed door. Topology-only barrier ink: no wall, opening or quantity.
     """
+    if type(wall_outline_continuity) is not bool:
+        raise ValueError("wall_outline_continuity must be an explicit boolean")
+    if wall_outline_continuity and not dark_painted_wall_source:
+        raise ValueError("wall_outline_continuity requires dark_painted_wall_source")
+    # A face strip is minted exactly _STROKE_PAIR_THICK_MIN wide; subtracting its two stored faces can land a float ulp below.
+    thick_min = _STROKE_PAIR_THICK_MIN - (1e-6 if wall_outline_continuity else 0.0)
     if type(aperture_complete_closures) is not bool:
         raise ValueError("aperture_complete_closures must be an explicit boolean")
     if type(wall_mounted_symbol_exclusion) is not bool:
@@ -3123,14 +3140,14 @@ def build_layered_wall_doorway_room_rings(
             "radius": witness["radius_pdf_pts"],
             "source_segmented_polyline": True,
         } for witness in segmented_witnesses)
-    swing_by_gap, unplaced, ambiguous = _place_swings(arcs, gaps)
+    swing_by_gap, unplaced, ambiguous = _place_swings(arcs, gaps, thick_min)
     run_gaps = list(gaps)
     placed_arc_ids = {id(arc) for arc in swing_by_gap.values()}
     unplaced = 0
     for arc in arcs:
         if id(arc) in placed_arc_ids:
             continue
-        if _gaps_containing_swing(arc, run_gaps):
+        if _gaps_containing_swing(arc, run_gaps, thick_min):
             continue
         leaf_gap = _gap_from_swing_leaf(arc, union, gaps)
         if leaf_gap is None:
@@ -3203,7 +3220,7 @@ def build_layered_wall_doorway_room_rings(
 
     for gap_index, gap in enumerate(gaps):
         swing = swing_by_gap.get(gap_index)
-        host_wall = (gap.band[1] - gap.band[0]) >= _STROKE_PAIR_THICK_MIN
+        host_wall = (gap.band[1] - gap.band[0]) >= thick_min
         stroke = None
         if swing is None and host_wall:
             stroke = _stroke_closed(
@@ -3282,7 +3299,46 @@ def build_layered_wall_doorway_room_rings(
         _append_closure(gap, sibling_kind, sibling_native)
     unresolved = still_unresolved
 
-    barrier = _closed_union([*polygons, *(rect for _cid, rect in closure_rects)])
+    outline_strips: list[_Strip] = []
+    closed_door_spans: list[tuple[bool, tuple[float, float], float, float]] = []
+    if wall_outline_continuity:
+        from pb_source_wall_outline_continuity_shadow import (
+            doorway_frame_leaks, floor_pattern_runs_through, framed_leaf_doorways, same_framed_doorway,
+            wall_outline_continuity_pieces,
+        )
+        door_symbols: set[int] = set()
+        for arc in arcs:
+            door_symbols.update((*arc.get("arc_source_ids", (arc["arc"],)), arc["leaf"]))
+        for gap_index in sorted(swing_by_gap):
+            span = None if id(gaps[gap_index]) in competing_gap_ids else _swing_leaf_span(swing_by_gap[gap_index])
+            if span is not None:
+                closed_door_spans.append((span[0], (span[3], span[3]), span[1], span[2]))
+        # A door no wall gap hosts closes on its own leaf line when its drawn frame reaches wall ink at both ends.
+        loose_leaves = [(arc, _swing_leaf_span(arc)) for arc in arcs
+                        if id(arc) not in placed_arc_ids and not _gaps_containing_swing(arc, run_gaps, thick_min)]
+        loose_leaves = [(arc, span) for arc, span in loose_leaves if span is not None]
+        framed = framed_leaf_doorways(
+            drawings, _closed_union(polygons), tuple((span[0], span[3], span[1], span[2]) for _arc, span in loose_leaves), door_symbols)
+        for (arc, span), frame in zip(loose_leaves, framed):
+            if frame is None:
+                continue
+            half = thick_min / 2.0
+            unplaced -= 1
+            closed_door_spans.append((span[0], (span[3], span[3]), span[1], span[2]))
+            _append_closure(_Gap(span[0], (span[3] - half, span[3] + half), span[1], span[2], (), (), True), KIND_SWING,
+                            tuple(sorted({*arc.get("arc_source_ids", (arc["arc"],)), arc["leaf"]})))
+            unresolved = [gap for gap in unresolved if id(gap) in competing_gap_ids or not same_framed_doorway(
+                (gap.horizontal, gap.band, gap.lo, gap.hi), (span[0], span[3], span[1], span[2]), frame)]
+        wall_and_doors = _closed_union([*polygons, *(rect for _cid, rect in closure_rects)])
+        for index, piece in wall_outline_continuity_pieces(
+            drawings, strips, _closed_union(polygons),
+            tuple((door[0], door[1][0], door[2], door[3]) for door in closed_door_spans), door_symbols,
+        ):
+            if not wall_and_doors.covers(piece):
+                outline_strips.append(_Strip(index, *piece.bounds, piece))
+    owner_strips = [*strips, *outline_strips]
+
+    barrier = _closed_union([*polygons, *(s.polygon for s in outline_strips), *(rect for _cid, rect in closure_rects)])
     free = domain.difference(barrier)
     wall_paths = frozenset(index for s in strips for index in s.native_path_indices())
     for word in source_opening_words:
@@ -3312,6 +3368,11 @@ def build_layered_wall_doorway_room_rings(
         id(gap) for gap in unresolved
         if gap.collinear and _gap_carries_opening_ink(drawings, wall_paths, gap)
     }
+    pattern_gap_ids: set[int] = set()
+    if wall_outline_continuity:
+        pattern_gap_ids = {
+            id(gap) for gap in collinear_unresolved
+            if id(gap) not in inked_gap_ids and floor_pattern_runs_through(drawings, (gap.horizontal, gap.band, gap.lo, gap.hi))}
     rings: list[LayeredRoomRingRecord] = []
     thicknesses = sorted(min(s.x1 - s.x0, s.y1 - s.y0) for s in strips)
     median_thickness = thicknesses[len(thicknesses) // 2]
@@ -3356,12 +3417,15 @@ def build_layered_wall_doorway_room_rings(
         adjacent_open = any(
             _unresolved_collinear_gap_breaches_outer_ring(
                 part, gap, opening_ink=id(gap) in inked_gap_ids,
-                source_opening=id(gap) in evidenced_gap_ids,
+                source_opening=id(gap) in evidenced_gap_ids or id(gap) in pattern_gap_ids,
+                face_inset=_STROKE_PAIR_THICK_MIN if id(gap) in pattern_gap_ids else 0.0,
             )
             for gap in unresolved
         )
         if adjacent_open:
             reasons.append(REASON_OPEN_GAP)
+        if any(doorway_frame_leaks(part, door, median_thickness) for door in closed_door_spans):
+            reasons.append(REASON_DOOR_FRAME_LEAK)
         base = _dedupe_ring(tuple((round(x, 4), round(y, 4)) for x, y in list(part.exterior.coords)[:-1]))
         coords = _dedupe_ring(_split_at_closures(base, [(c.horizontal, c.band, c.gap_interval[0], c.gap_interval[1]) for c in closures]))
         closure_edges = 0
@@ -3372,7 +3436,7 @@ def build_layered_wall_doorway_room_rings(
         for a, b in zip(coords, coords[1:] + coords[:1]):
             mid = Point((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
             owners = tuple(sorted(
-                [f"layered_wall_strip:{index}" for s in strips if s.polygon.distance(mid) <= NOISE_PT * 2 for index in s.native_path_indices()]
+                [f"layered_wall_strip:{index}" for s in owner_strips if s.polygon.distance(mid) <= NOISE_PT * 2 for index in s.native_path_indices()]
                 + [f"layered_wall_fill:{index}" for index, polygon in other_fills if polygon.distance(mid) <= NOISE_PT * 2]
             ))
             if owners:
@@ -3389,7 +3453,7 @@ def build_layered_wall_doorway_room_rings(
             edge_owners.append(())
         if unowned_edges:
             reasons.append(REASON_UNOWNED_EDGE)
-        wall_paths = tuple(sorted({index for s in strips if part.buffer(NOISE_PT * 2).intersects(s.polygon) for index in s.native_path_indices()}))
+        wall_paths = tuple(sorted({index for s in owner_strips if part.buffer(NOISE_PT * 2).intersects(s.polygon) for index in s.native_path_indices()}))
         status = EvidenceResolutionStatus.ABSTAINED if reasons else EvidenceResolutionStatus.CANDIDATE
         if not reasons:
             reasons.append(REASON_RING_CLOSED)
