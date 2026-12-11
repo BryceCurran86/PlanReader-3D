@@ -1413,6 +1413,18 @@ def register_cross_sheet_floor_finish_correspondences(
                     "raster_abstained_takeoff_row_receipts"
                 )
                 or (),
+                raster_compare_shadow_quantities_receipts=pkt.get(
+                    "raster_compare_shadow_quantities_receipts"
+                )
+                or (),
+                raster_migration_extract_pipeline_receipts=pkt.get(
+                    "raster_migration_extract_pipeline_receipts"
+                )
+                or (),
+                raster_opening_count_migration_gate_receipts=pkt.get(
+                    "raster_opening_count_migration_gate_receipts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:

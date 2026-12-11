@@ -1013,6 +1013,15 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_abstained_takeoff_row_receipts=row.get(
                     "raster_abstained_takeoff_row_receipts"
                 ),
+                raster_compare_shadow_quantities_receipts=row.get(
+                    "raster_compare_shadow_quantities_receipts"
+                ),
+                raster_migration_extract_pipeline_receipts=row.get(
+                    "raster_migration_extract_pipeline_receipts"
+                ),
+                raster_opening_count_migration_gate_receipts=row.get(
+                    "raster_opening_count_migration_gate_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
