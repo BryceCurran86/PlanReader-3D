@@ -3354,18 +3354,17 @@ def _assemble_scope_result(
     if type(filter_typed_negative_non_wall_ink_shadow) is not bool:
         raise TypeError("filter_typed_negative_non_wall_ink_shadow requires an explicit boolean")
     scope_id = selector.decision_scope_id
-    # Keep promotion diagnostic by default until original-source host identity
-    # retention is established. The explicit opening-local shadow route may
-    # consume the same freshly authenticated page proof for both operations.
+    # Preserve only authenticated opening-owned faces in every topology scope.
+    # Exact endpoint topology remains independently restricted to the shadow route.
     scope_page_openings = None
     preserved_face_ids = frozenset()
-    if opening_local_exact_source_endpoints_shadow and physical_opening_authority is not None:
+    if physical_opening_authority is not None:
         try:
             scope_page_openings = _producer_proven_page_opening_records(
                 source_producer=source_producer, published=published, page_id=page_id,
                 physical_opening_authority=physical_opening_authority,
                 resolved_visible_observations=resolved_visible_observations,
-                proof_scope_fingerprint="w4-face-shadow:" + hashlib.sha256(repr((
+                proof_scope_fingerprint="w4-face-preservation:" + hashlib.sha256(repr((
                     selector.document_id, selector.revision_id, selector.source_sha256,
                     selector.snapshot_id, str(selector.page_id), selector.decision_scope_id,
                 )).encode("utf-8")).hexdigest())
