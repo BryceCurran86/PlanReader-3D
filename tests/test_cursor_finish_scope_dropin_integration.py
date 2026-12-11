@@ -472,6 +472,9 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "raster_w10_canonical_soffit_receipts" in source
     assert "raster_w10_canonical_column_receipts" in source
     assert "raster_w10_live_extraction_receipts" in source
+    assert "raster_w10_canonical_balcony_receipts" in source
+    assert "raster_w10_canonical_parapet_receipts" in source
+    assert "raster_w10_interior_exterior_receipts" in source
     assert "cursor_finish_scope_packet_from_source" in source
     assert "_matching_parent_floor_for_section_gate" in source
     assert "allow_unique_bind" in source
@@ -751,6 +754,9 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "raster_w10_canonical_soffit_receipts" in registrar_src
     assert "raster_w10_canonical_column_receipts" in registrar_src
     assert "raster_w10_live_extraction_receipts" in registrar_src
+    assert "raster_w10_canonical_balcony_receipts" in registrar_src
+    assert "raster_w10_canonical_parapet_receipts" in registrar_src
+    assert "raster_w10_interior_exterior_receipts" in registrar_src
     assert "same_sheet" in registrar_src
     assert "support_page_id == target_page_id or not room_label" not in registrar_src
     assert registrar_src.find("cursor_section_not_room_bind_gate") < registrar_src.find(
@@ -1009,6 +1015,9 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "raster_w10_canonical_soffit_receipts" in consume_src
     assert "raster_w10_canonical_column_receipts" in consume_src
     assert "raster_w10_live_extraction_receipts" in consume_src
+    assert "raster_w10_canonical_balcony_receipts" in consume_src
+    assert "raster_w10_canonical_parapet_receipts" in consume_src
+    assert "raster_w10_interior_exterior_receipts" in consume_src
     assert "cursor_hatch_cannot_issue_section_quantity" in consume_src
     assert "cursor_open_plan_section_consume_from_claim" in consume_src
     assert "issue_section_quantity_from_hatch" in consume_src

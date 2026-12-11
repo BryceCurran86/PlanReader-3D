@@ -278,6 +278,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_w10_never_emits_canonical_soffit,
     cursor_w10_never_emits_canonical_column,
     cursor_w10_does_not_wire_live_extraction,
+    cursor_w10_never_emits_canonical_balcony,
+    cursor_w10_never_emits_canonical_parapet,
+    cursor_w10_does_not_redecide_interior_exterior,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -19468,5 +19471,35 @@ def test_w10_does_not_wire_live_extraction_not_unique_bind():
         "raster_w10_live_extraction_receipts",
         "w10_does_not_wire_live_extraction",
         ("live_extraction_wired", "publishing_from_w10"),
+    )
+
+
+def test_w10_never_emits_canonical_balcony_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_never_emits_canonical_balcony,
+        "raster_w10_canonical_balcony",
+        "raster_w10_canonical_balcony_receipts",
+        "w10_never_emits_canonical_balcony",
+        ("canonical_balcony_emitted", "balcony_from_w10"),
+    )
+
+
+def test_w10_never_emits_canonical_parapet_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_never_emits_canonical_parapet,
+        "raster_w10_canonical_parapet",
+        "raster_w10_canonical_parapet_receipts",
+        "w10_never_emits_canonical_parapet",
+        ("canonical_parapet_emitted", "parapet_from_w10"),
+    )
+
+
+def test_w10_does_not_redecide_interior_exterior_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_does_not_redecide_interior_exterior,
+        "raster_w10_interior_exterior",
+        "raster_w10_interior_exterior_receipts",
+        "w10_does_not_redecide_interior_exterior",
+        ("interior_exterior_redecided", "exterior_from_w10"),
     )
 
