@@ -3487,6 +3487,55 @@ def compile_cursor_raster_recognition(
             "takeoff_eligible": False,
         }
     ]
+    section["raster_gold_join_evaluator_receipts"] = [
+        {
+            "kind": "raster_gold_join_evaluator",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "gold_join_authority": False,
+        }
+    ]
+    section["raster_unsealed_shadow_bundle_receipts"] = [
+        {
+            "kind": "raster_unsealed_shadow_bundle",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "gold_join_permitted": False,
+        }
+    ]
+    section["raster_abstained_takeoff_row_receipts"] = [
+        {
+            "kind": "raster_abstained_takeoff_row",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "commercial_row_dropped": True,
+            "commercial_publishable": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -4555,6 +4604,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_gold_free_shadow_receipts", [])
         live.setdefault("raster_canonical_wall_openings_receipts", [])
         live.setdefault("raster_canonical_opening_takeoff_receipts", [])
+        live.setdefault("raster_gold_join_evaluator_receipts", [])
+        live.setdefault("raster_unsealed_shadow_bundle_receipts", [])
+        live.setdefault("raster_abstained_takeoff_row_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -7650,6 +7702,54 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(co_tof_rows) >= 8:
             break
     co_tof_packet = cursor_canonical_opening_takeoff_stays_false(co_tof_rows)
+    gj_evl_rows: list[Any] = list(
+        live.get("raster_gold_join_evaluator_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_gold_join_evaluator_receipts") or ():
+            gj_evl_rows.append(row)
+            if len(gj_evl_rows) >= 8:
+                break
+        if len(gj_evl_rows) >= 8:
+            break
+    gj_evl_packet = cursor_gold_join_evaluator_is_not_firm(gj_evl_rows)
+    us_bnd_rows: list[Any] = list(
+        live.get("raster_unsealed_shadow_bundle_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_unsealed_shadow_bundle_receipts") or ():
+            us_bnd_rows.append(row)
+            if len(us_bnd_rows) >= 8:
+                break
+        if len(us_bnd_rows) >= 8:
+            break
+    us_bnd_packet = cursor_unsealed_shadow_bundle_is_not_gold_join(us_bnd_rows)
+    ab_row_rows: list[Any] = list(
+        live.get("raster_abstained_takeoff_row_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_abstained_takeoff_row_receipts") or ():
+            ab_row_rows.append(row)
+            if len(ab_row_rows) >= 8:
+                break
+        if len(ab_row_rows) >= 8:
+            break
+    ab_row_packet = cursor_abstained_quantity_drops_commercial_row(ab_row_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -8258,6 +8358,15 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_canonical_opening_takeoff_receipts": list(
             co_tof_packet.get("raster_canonical_opening_takeoff_receipts") or ()
+        )[:8],
+        "raster_gold_join_evaluator_receipts": list(
+            gj_evl_packet.get("raster_gold_join_evaluator_receipts") or ()
+        )[:8],
+        "raster_unsealed_shadow_bundle_receipts": list(
+            us_bnd_packet.get("raster_unsealed_shadow_bundle_receipts") or ()
+        )[:8],
+        "raster_abstained_takeoff_row_receipts": list(
+            ab_row_packet.get("raster_abstained_takeoff_row_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -17988,6 +18097,179 @@ def cursor_canonical_opening_takeoff_stays_false(
     }
 
 
+def cursor_gold_join_evaluator_is_not_firm(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """GoldJoinEvaluator is not measurement authority.
+
+    Recovered gold-join evaluator receipts stay unpublished. That is
+    not unique-bind skip and never FIRM. Gold join after seal is not
+    a prediction input and not unique-bind.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_gold_join_evaluator"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["gold_join_authority"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_gold_join_evaluator_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "gold_join_authority": False,
+        "reason": "gold_join_evaluator_is_not_firm",
+    }
+
+
+def cursor_unsealed_shadow_bundle_is_not_gold_join(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """Unsealed shadow is not gold join.
+
+    Recovered unsealed-shadow-bundle receipts stay unpublished. That
+    is not unique-bind skip and never FIRM. Gold join is permitted
+    only after SealedShadowBundle seal.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_unsealed_shadow_bundle"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["gold_join_permitted"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_unsealed_shadow_bundle_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "gold_join_permitted": False,
+        "reason": "unsealed_shadow_bundle_is_not_gold_join",
+    }
+
+
+def cursor_abstained_quantity_drops_commercial_row(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """Abstained QuantityEvidence drops the commercial takeoff row.
+
+    Recovered abstained-takeoff-row receipts stay unpublished. That
+    is not unique-bind skip and never FIRM. The commercial adapter
+    returns None for an abstention.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_abstained_takeoff_row"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["commercial_row_dropped"] = True
+        rec["commercial_publishable"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_abstained_takeoff_row_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "commercial_row_dropped": True,
+        "commercial_publishable": False,
+        "reason": "abstained_quantity_drops_commercial_row",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -20402,6 +20684,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_gold_free_shadow_receipts: Sequence[Any] | None = None,
     raster_canonical_wall_openings_receipts: Sequence[Any] | None = None,
     raster_canonical_opening_takeoff_receipts: Sequence[Any] | None = None,
+    raster_gold_join_evaluator_receipts: Sequence[Any] | None = None,
+    raster_unsealed_shadow_bundle_receipts: Sequence[Any] | None = None,
+    raster_abstained_takeoff_row_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -21371,6 +21656,21 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_canonical_opening_takeoff_receipts is not None
         else payload.get("raster_canonical_opening_takeoff_receipts")
     )
+    gj_evl_src = (
+        raster_gold_join_evaluator_receipts
+        if raster_gold_join_evaluator_receipts is not None
+        else payload.get("raster_gold_join_evaluator_receipts")
+    )
+    us_bnd_src = (
+        raster_unsealed_shadow_bundle_receipts
+        if raster_unsealed_shadow_bundle_receipts is not None
+        else payload.get("raster_unsealed_shadow_bundle_receipts")
+    )
+    ab_row_src = (
+        raster_abstained_takeoff_row_receipts
+        if raster_abstained_takeoff_row_receipts is not None
+        else payload.get("raster_abstained_takeoff_row_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -21593,6 +21893,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     gf_shd = cursor_gold_free_shadow_runner_is_not_firm(gf_shd_src)
     cw_opn = cursor_canonical_wall_openings_stay_empty(cw_opn_src)
     co_tof = cursor_canonical_opening_takeoff_stays_false(co_tof_src)
+    gj_evl = cursor_gold_join_evaluator_is_not_firm(gj_evl_src)
+    us_bnd = cursor_unsealed_shadow_bundle_is_not_gold_join(us_bnd_src)
+    ab_row = cursor_abstained_quantity_drops_commercial_row(ab_row_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -22170,6 +22473,15 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_canonical_opening_takeoff_receipts"] = list(
         co_tof.get("raster_canonical_opening_takeoff_receipts") or ()
     )
+    payload["raster_gold_join_evaluator_receipts"] = list(
+        gj_evl.get("raster_gold_join_evaluator_receipts") or ()
+    )
+    payload["raster_unsealed_shadow_bundle_receipts"] = list(
+        us_bnd.get("raster_unsealed_shadow_bundle_receipts") or ()
+    )
+    payload["raster_abstained_takeoff_row_receipts"] = list(
+        ab_row.get("raster_abstained_takeoff_row_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -22428,6 +22740,9 @@ def cursor_section_not_room_bind_gate(
     raster_gold_free_shadow_receipts: Sequence[Any] | None = None,
     raster_canonical_wall_openings_receipts: Sequence[Any] | None = None,
     raster_canonical_opening_takeoff_receipts: Sequence[Any] | None = None,
+    raster_gold_join_evaluator_receipts: Sequence[Any] | None = None,
+    raster_unsealed_shadow_bundle_receipts: Sequence[Any] | None = None,
+    raster_abstained_takeoff_row_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -22630,6 +22945,9 @@ def cursor_section_not_room_bind_gate(
     GoldFreeShadowRunner is shadow compare, not FIRM.
     W10 CanonicalWall openings stay empty.
     CanonicalOpening.takeoff_eligible stays False.
+    GoldJoinEvaluator is not measurement authority.
+    Unsealed shadow is not gold join.
+    Abstained QuantityEvidence drops the commercial takeoff row.
     """
     page_marks = tuple(
         row
@@ -23283,6 +23601,15 @@ def cursor_section_not_room_bind_gate(
     )
     co_tof = cursor_canonical_opening_takeoff_stays_false(
         raster_canonical_opening_takeoff_receipts,
+    )
+    gj_evl = cursor_gold_join_evaluator_is_not_firm(
+        raster_gold_join_evaluator_receipts,
+    )
+    us_bnd = cursor_unsealed_shadow_bundle_is_not_gold_join(
+        raster_unsealed_shadow_bundle_receipts,
+    )
+    ab_row = cursor_abstained_quantity_drops_commercial_row(
+        raster_abstained_takeoff_row_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -24133,6 +24460,18 @@ def cursor_section_not_room_bind_gate(
             co_tof.get("raster_canonical_opening_takeoff_receipts") or ()
         ),
         "canonical_opening_takeoff_stays_false": True,
+        "raster_gold_join_evaluator_receipts": list(
+            gj_evl.get("raster_gold_join_evaluator_receipts") or ()
+        ),
+        "gold_join_evaluator_is_not_firm": True,
+        "raster_unsealed_shadow_bundle_receipts": list(
+            us_bnd.get("raster_unsealed_shadow_bundle_receipts") or ()
+        ),
+        "unsealed_shadow_bundle_is_not_gold_join": True,
+        "raster_abstained_takeoff_row_receipts": list(
+            ab_row.get("raster_abstained_takeoff_row_receipts") or ()
+        ),
+        "abstained_quantity_drops_commercial_row": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -24773,6 +25112,15 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_canonical_opening_takeoff_receipts": list(
             payload.get("raster_canonical_opening_takeoff_receipts") or ()
+        ),
+        "raster_gold_join_evaluator_receipts": list(
+            payload.get("raster_gold_join_evaluator_receipts") or ()
+        ),
+        "raster_unsealed_shadow_bundle_receipts": list(
+            payload.get("raster_unsealed_shadow_bundle_receipts") or ()
+        ),
+        "raster_abstained_takeoff_row_receipts": list(
+            payload.get("raster_abstained_takeoff_row_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,

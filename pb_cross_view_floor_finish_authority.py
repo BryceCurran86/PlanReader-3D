@@ -2537,6 +2537,18 @@ class CrossViewFloorFinishProducer:
                         "raster_canonical_opening_takeoff_receipts"
                     )
                     or (),
+                    raster_gold_join_evaluator_receipts=pkt.get(
+                        "raster_gold_join_evaluator_receipts"
+                    )
+                    or (),
+                    raster_unsealed_shadow_bundle_receipts=pkt.get(
+                        "raster_unsealed_shadow_bundle_receipts"
+                    )
+                    or (),
+                    raster_abstained_takeoff_row_receipts=pkt.get(
+                        "raster_abstained_takeoff_row_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

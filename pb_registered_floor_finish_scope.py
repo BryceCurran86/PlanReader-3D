@@ -1004,6 +1004,15 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_canonical_opening_takeoff_receipts=row.get(
                     "raster_canonical_opening_takeoff_receipts"
                 ),
+                raster_gold_join_evaluator_receipts=row.get(
+                    "raster_gold_join_evaluator_receipts"
+                ),
+                raster_unsealed_shadow_bundle_receipts=row.get(
+                    "raster_unsealed_shadow_bundle_receipts"
+                ),
+                raster_abstained_takeoff_row_receipts=row.get(
+                    "raster_abstained_takeoff_row_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
