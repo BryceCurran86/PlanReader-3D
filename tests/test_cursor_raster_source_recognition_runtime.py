@@ -2019,6 +2019,35 @@ def test_native_fitz_words_carry_page_index_and_extractor_live_field(tmp_path):
     assert live["commercial_publishable"] is False
 
 
+def test_extractor_vector_only_floor_plan_compiles_cu31_without_firm(tmp_path):
+    from pb_planreader_pdf_extractor import GenericPlanReaderExtractor
+
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=400)
+    page.insert_text((20.0, 24.0), "FLOOR PLAN")
+    page.draw_rect(fitz.Rect(40.0, 40.0, 360.0, 360.0), color=(0, 0, 0), width=1.5)
+    pdf_path = tmp_path / "floor_plan.pdf"
+    doc.save(str(pdf_path))
+    doc.close()
+    extractor = GenericPlanReaderExtractor()
+    extractor.extract_from_pdf(pdf_path, pages=[0])
+    live = extractor.cursor_raster_recognition_live
+    assert live["measurement_authorized"] is False
+    assert live["commercial_publishable"] is False
+    pages = tuple(row for row in (live.get("pages") or ()) if isinstance(row, dict))
+    assert pages
+    assert all(row.get("reason") != "no_page_raster_images" for row in pages)
+    tasks = (pages[0].get("tasks") or {})
+    assert "CU31" in tasks
+    assert tasks["CU31"]["status"] in {"CANDIDATE", "ABSTAINED"}
+    assert tasks["CU31"]["measurement_authorized"] is False
+    assert all(
+        (row.get("tasks") or {}).get(task_id, {}).get("status") != "FIRM"
+        for row in pages
+        for task_id in (row.get("tasks") or {})
+    )
+
+
 def test_unique_elevation_page_is_foreign_to_plan_finish_scope():
     elevation = cursor_page_role_receipt(
         page_index=3, page_type="Elevation", confidence=80, evidence="title block: north elevation",
