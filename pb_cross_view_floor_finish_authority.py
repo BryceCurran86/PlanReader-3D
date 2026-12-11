@@ -2561,6 +2561,18 @@ class CrossViewFloorFinishProducer:
                         "raster_opening_count_migration_gate_receipts"
                     )
                     or (),
+                    raster_later_boundary_receipts=pkt.get(
+                        "raster_later_boundary_receipts"
+                    )
+                    or (),
+                    raster_unreviewed_ai_row_receipts=pkt.get(
+                        "raster_unreviewed_ai_row_receipts"
+                    )
+                    or (),
+                    raster_frozen_provider_output_receipts=pkt.get(
+                        "raster_frozen_provider_output_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

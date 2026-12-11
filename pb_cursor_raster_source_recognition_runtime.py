@@ -3583,6 +3583,55 @@ def compile_cursor_raster_recognition(
             "authority_state": "new_shadow",
         }
     ]
+    section["raster_later_boundary_receipts"] = [
+        {
+            "kind": "raster_later_boundary",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "earlier_boundary_promoted": False,
+        }
+    ]
+    section["raster_unreviewed_ai_row_receipts"] = [
+        {
+            "kind": "raster_unreviewed_ai_row",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "estimator_reviewed": False,
+            "commercial_publishable": False,
+        }
+    ]
+    section["raster_frozen_provider_output_receipts"] = [
+        {
+            "kind": "raster_frozen_provider_output",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "fingerprint_is_not_firm": True,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -4657,6 +4706,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_compare_shadow_quantities_receipts", [])
         live.setdefault("raster_migration_extract_pipeline_receipts", [])
         live.setdefault("raster_opening_count_migration_gate_receipts", [])
+        live.setdefault("raster_later_boundary_receipts", [])
+        live.setdefault("raster_unreviewed_ai_row_receipts", [])
+        live.setdefault("raster_frozen_provider_output_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -7848,6 +7900,54 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(oc_mig_rows) >= 8:
             break
     oc_mig_packet = cursor_opening_count_migration_gate_stays_new_shadow(oc_mig_rows)
+    lt_bnd_rows: list[Any] = list(
+        live.get("raster_later_boundary_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_later_boundary_receipts") or ():
+            lt_bnd_rows.append(row)
+            if len(lt_bnd_rows) >= 8:
+                break
+        if len(lt_bnd_rows) >= 8:
+            break
+    lt_bnd_packet = cursor_later_boundary_does_not_promote(lt_bnd_rows)
+    ur_ai_rows: list[Any] = list(
+        live.get("raster_unreviewed_ai_row_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_unreviewed_ai_row_receipts") or ():
+            ur_ai_rows.append(row)
+            if len(ur_ai_rows) >= 8:
+                break
+        if len(ur_ai_rows) >= 8:
+            break
+    ur_ai_packet = cursor_unreviewed_ai_row_is_not_estimator_review(ur_ai_rows)
+    fz_prv_rows: list[Any] = list(
+        live.get("raster_frozen_provider_output_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_frozen_provider_output_receipts") or ():
+            fz_prv_rows.append(row)
+            if len(fz_prv_rows) >= 8:
+                break
+        if len(fz_prv_rows) >= 8:
+            break
+    fz_prv_packet = cursor_frozen_provider_output_is_not_firm(fz_prv_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -8474,6 +8574,15 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_opening_count_migration_gate_receipts": list(
             oc_mig_packet.get("raster_opening_count_migration_gate_receipts") or ()
+        )[:8],
+        "raster_later_boundary_receipts": list(
+            lt_bnd_packet.get("raster_later_boundary_receipts") or ()
+        )[:8],
+        "raster_unreviewed_ai_row_receipts": list(
+            ur_ai_packet.get("raster_unreviewed_ai_row_receipts") or ()
+        )[:8],
+        "raster_frozen_provider_output_receipts": list(
+            fz_prv_packet.get("raster_frozen_provider_output_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -18547,6 +18656,179 @@ def cursor_opening_count_migration_gate_stays_new_shadow(
     }
 
 
+def cursor_later_boundary_does_not_promote(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """A later authority boundary does not promote an earlier one.
+
+    Recovered later-boundary receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Crossing JobHub or commercial
+    projection does not raise earlier detection to measurement.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_later_boundary"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["earlier_boundary_promoted"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_later_boundary_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "earlier_boundary_promoted": False,
+        "reason": "later_boundary_does_not_promote",
+    }
+
+
+def cursor_unreviewed_ai_row_is_not_estimator_review(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """An unreviewed AI takeoff row is not estimator review.
+
+    Recovered unreviewed-AI-row receipts stay unpublished. That is
+    not unique-bind skip and never FIRM. Commercial gates must reject
+    the row until an estimator performs the established review.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_unreviewed_ai_row"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["estimator_reviewed"] = False
+        rec["commercial_publishable"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_unreviewed_ai_row_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "estimator_reviewed": False,
+        "commercial_publishable": False,
+        "reason": "unreviewed_ai_row_is_not_estimator_review",
+    }
+
+
+def cursor_frozen_provider_output_is_not_firm(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """FrozenProviderOutput fingerprint is not FIRM.
+
+    Recovered frozen-provider-output receipts stay unpublished. That
+    is not unique-bind skip and never FIRM. A fingerprint after
+    extract is not measurement authority.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_frozen_provider_output"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["fingerprint_is_not_firm"] = True
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_frozen_provider_output_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "fingerprint_is_not_firm": True,
+        "reason": "frozen_provider_output_is_not_firm",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -20967,6 +21249,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_compare_shadow_quantities_receipts: Sequence[Any] | None = None,
     raster_migration_extract_pipeline_receipts: Sequence[Any] | None = None,
     raster_opening_count_migration_gate_receipts: Sequence[Any] | None = None,
+    raster_later_boundary_receipts: Sequence[Any] | None = None,
+    raster_unreviewed_ai_row_receipts: Sequence[Any] | None = None,
+    raster_frozen_provider_output_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -21966,6 +22251,21 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_opening_count_migration_gate_receipts is not None
         else payload.get("raster_opening_count_migration_gate_receipts")
     )
+    lt_bnd_src = (
+        raster_later_boundary_receipts
+        if raster_later_boundary_receipts is not None
+        else payload.get("raster_later_boundary_receipts")
+    )
+    ur_ai_src = (
+        raster_unreviewed_ai_row_receipts
+        if raster_unreviewed_ai_row_receipts is not None
+        else payload.get("raster_unreviewed_ai_row_receipts")
+    )
+    fz_prv_src = (
+        raster_frozen_provider_output_receipts
+        if raster_frozen_provider_output_receipts is not None
+        else payload.get("raster_frozen_provider_output_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -22194,6 +22494,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     cs_qty = cursor_compare_shadow_quantities_is_not_gold(cs_qty_src)
     mx_pln = cursor_migration_extract_pipeline_is_not_firm(mx_pln_src)
     oc_mig = cursor_opening_count_migration_gate_stays_new_shadow(oc_mig_src)
+    lt_bnd = cursor_later_boundary_does_not_promote(lt_bnd_src)
+    ur_ai = cursor_unreviewed_ai_row_is_not_estimator_review(ur_ai_src)
+    fz_prv = cursor_frozen_provider_output_is_not_firm(fz_prv_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -22789,6 +23092,15 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_opening_count_migration_gate_receipts"] = list(
         oc_mig.get("raster_opening_count_migration_gate_receipts") or ()
     )
+    payload["raster_later_boundary_receipts"] = list(
+        lt_bnd.get("raster_later_boundary_receipts") or ()
+    )
+    payload["raster_unreviewed_ai_row_receipts"] = list(
+        ur_ai.get("raster_unreviewed_ai_row_receipts") or ()
+    )
+    payload["raster_frozen_provider_output_receipts"] = list(
+        fz_prv.get("raster_frozen_provider_output_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -23053,6 +23365,9 @@ def cursor_section_not_room_bind_gate(
     raster_compare_shadow_quantities_receipts: Sequence[Any] | None = None,
     raster_migration_extract_pipeline_receipts: Sequence[Any] | None = None,
     raster_opening_count_migration_gate_receipts: Sequence[Any] | None = None,
+    raster_later_boundary_receipts: Sequence[Any] | None = None,
+    raster_unreviewed_ai_row_receipts: Sequence[Any] | None = None,
+    raster_frozen_provider_output_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -23261,6 +23576,9 @@ def cursor_section_not_room_bind_gate(
     compare_shadow_quantities is semantic-key join, not gold.
     MigrationExtractPipeline is extract-freeze-compare-seal, not FIRM.
     Opening-count migration gate stays new_shadow.
+    A later authority boundary does not promote an earlier one.
+    An unreviewed AI takeoff row is not estimator review.
+    FrozenProviderOutput fingerprint is not FIRM.
     """
     page_marks = tuple(
         row
@@ -23932,6 +24250,15 @@ def cursor_section_not_room_bind_gate(
     )
     oc_mig = cursor_opening_count_migration_gate_stays_new_shadow(
         raster_opening_count_migration_gate_receipts,
+    )
+    lt_bnd = cursor_later_boundary_does_not_promote(
+        raster_later_boundary_receipts,
+    )
+    ur_ai = cursor_unreviewed_ai_row_is_not_estimator_review(
+        raster_unreviewed_ai_row_receipts,
+    )
+    fz_prv = cursor_frozen_provider_output_is_not_firm(
+        raster_frozen_provider_output_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -24806,6 +25133,18 @@ def cursor_section_not_room_bind_gate(
             oc_mig.get("raster_opening_count_migration_gate_receipts") or ()
         ),
         "opening_count_migration_gate_stays_new_shadow": True,
+        "raster_later_boundary_receipts": list(
+            lt_bnd.get("raster_later_boundary_receipts") or ()
+        ),
+        "later_boundary_does_not_promote": True,
+        "raster_unreviewed_ai_row_receipts": list(
+            ur_ai.get("raster_unreviewed_ai_row_receipts") or ()
+        ),
+        "unreviewed_ai_row_is_not_estimator_review": True,
+        "raster_frozen_provider_output_receipts": list(
+            fz_prv.get("raster_frozen_provider_output_receipts") or ()
+        ),
+        "frozen_provider_output_is_not_firm": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -25464,6 +25803,15 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_opening_count_migration_gate_receipts": list(
             payload.get("raster_opening_count_migration_gate_receipts") or ()
+        ),
+        "raster_later_boundary_receipts": list(
+            payload.get("raster_later_boundary_receipts") or ()
+        ),
+        "raster_unreviewed_ai_row_receipts": list(
+            payload.get("raster_unreviewed_ai_row_receipts") or ()
+        ),
+        "raster_frozen_provider_output_receipts": list(
+            payload.get("raster_frozen_provider_output_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,

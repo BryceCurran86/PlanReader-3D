@@ -1022,6 +1022,15 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_opening_count_migration_gate_receipts=row.get(
                     "raster_opening_count_migration_gate_receipts"
                 ),
+                raster_later_boundary_receipts=row.get(
+                    "raster_later_boundary_receipts"
+                ),
+                raster_unreviewed_ai_row_receipts=row.get(
+                    "raster_unreviewed_ai_row_receipts"
+                ),
+                raster_frozen_provider_output_receipts=row.get(
+                    "raster_frozen_provider_output_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
