@@ -81,9 +81,19 @@ A region with no printed finish takes one from its drawn floor pattern (strokes 
 when every labelled room with the same pattern, lines or grid at the same spacing, has that one finish. On 3Laurel that is
 150 mm lines for vinyl and a 300 mm grid for tiles. It gives both hallways, the robes, the ensuite toilet and the linen
 cupboard their finish. Printed finished sizes replace a plan room only when both sides match that one room, 0 to 100 mm
-smaller. Porch and alfresco tiles are outside the enclosed rooms and are listed as not published.
+smaller. Porches and alfrescos have no enclosing walls. Their tiles take the area printed in the plan's
+own balanced area table, and only when the plan names as many tiled porches as the table has porch rows.
 
-A skirting is issued only when its top edge is drawn along the whole wall. Anything missing is in `not_published.json`.
+A skirting gets the full printed wall length only when its top edge is drawn along the whole wall. Every other tiled
+surface (skirtings broken by a door, splashbacks, tiles beside a window) is measured from the tile face as drawn
+(`pb_source_tiled_face`): the CAD paints each tiled surface as its own face, already cut round doors, cabinets and
+windows. A face counts only when a printed TILES height, a tile note, or the same joints in the same elevation prove it,
+and only when at least three printed lengths on the sheet agree with its stated scale. Of the 15 areas
+already published, 11 read the same this way. Three shower walls differ only by the niche and window that their rows
+deduct, and one is part of a larger face. Those 15 rows are unchanged; 22 more surfaces are added (8.28 m2), and they say
+`scaled_geometry`. The three tiled niche backs (0.24 m2 each) stay deducted, as before.
+
+Anything missing is in `not_published.json`: here one kitchen splashback whose material the sheet does not name.
 The issuers and their registry are unchanged; a normal run now keeps their rows only in the superseded folder.
 
 ## Limits

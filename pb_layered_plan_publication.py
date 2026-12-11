@@ -6,6 +6,9 @@ The owner approved these rows as the normal customer list of a whole-project run
 * ``pb_layered_plan_measurement_shadow``: openings, regions, ceilings and wall faces of one floor plan page;
 * ``pb_source_wall_bounded_room_dimension_shadow``: rooms whose two printed sizes span facing walls;
 * ``pb_source_elevation_wall_tile_shadow``: tiled zones of the interior elevations (niches and windows deducted);
+* ``pb_source_tiled_face``: the tiled faces those zones leave out, as they are drawn (skirtings broken by a door,
+  splashbacks, tiles beside a window);
+* ``pb_native_balanced_area_table``: the plan's own areas for open spaces such as porches, which no walls enclose;
 
 and issues them as sealed quantities with commercial rows through the existing sealer, adapter and verifier. Every row
 is "To review". Values read from printed figures say ``figured_dimension``; values measured on the drawing at the scale
@@ -68,28 +71,110 @@ def band_is_drawn(zone, drawings) -> bool:
 
 
 def _detail_readings(doc, ceiling_height_mm):
-    """(detail rooms, tile zones) as (page number, reading) over the whole set."""
+    """(detail rooms, tile zones, tiled faces, splashback pages without a tile) over the whole set, by page number."""
     from pb_figured_dimension_evidence import extract_dimension_evidence_bundle
     from pb_source_elevation_wall_tile_shadow import (
         KIND_BAND, niche_width_from_set, resolve_elevation_wall_tiles, window_sizes_from_set,
     )
+    from pb_source_tiled_face import read_tiled_faces
     from pb_source_wall_bounded_room_dimension_shadow import resolve_wall_bounded_rooms
 
     words = [page.get_text("words") for page in doc]
     niche = niche_width_from_set(words)
     windows = window_sizes_from_set([[b[4] for b in page.get_text("blocks")] for page in doc])
-    rooms, zones = [], []
+    rooms, zones, faces, unnamed = [], [], [], []
     for number, page in enumerate(doc, 1):
         drawings = page.get_drawings()
         rooms += [(number, r) for r in resolve_wall_bounded_rooms(words[number - 1], drawings)]
         # dimension lines are only needed for tile bands, which a sheet names in its own words
-        tiled = any(str(w[4]).upper().strip(".:") == "TILES" for w in words[number - 1])
+        said = [str(w[4]).upper().strip(".:") for w in words[number - 1]]
+        tiled = "TILES" in said
+        observations = extract_dimension_evidence_bundle(page, page_num=number).observations if tiled else ()
         found = resolve_elevation_wall_tiles(
             words[number - 1], drawings, ceiling_height_mm=ceiling_height_mm, niche_width_mm=niche, window_sizes_mm=windows,
-            dimension_observations=extract_dimension_evidence_bundle(page, page_num=number).observations if tiled else ())
+            dimension_observations=observations)
         zones += [(number, z if z.kind != KIND_BAND or z.status != "RESOLVED" or band_is_drawn(z.zone_pdf_pts, drawings)
                    else replace(z, status="ABSTAINED", reason="skirting_not_drawn_along_the_whole_wall")) for z in found]
-    return rooms, zones
+        faces += [(number, f) for f in read_tiled_faces(words[number - 1], drawings, observations).faces] if tiled else []
+        if not tiled and any(w == "SPLASHBACK" and (i == 0 or said[i - 1] != "NO") for i, w in enumerate(said)):
+            unnamed.append(number)
+    return rooms, zones, faces, unnamed
+
+
+def _overlap(a, b) -> float:
+    """The share of ``a`` that ``b`` covers."""
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    size = (a[2] - a[0]) * (a[3] - a[1])
+    return w * h / size if w > 0 and h > 0 and size > 0 else 0.0
+
+
+def faces_left_out(zones, faces):
+    """(faces to add, zones they answer) on one page: every drawn tile area that no measured zone carries already.
+
+    A measured zone carries the face of its own printed size, and whatever is drawn inside that face (a niche). When no one
+    face has that size it carries everything in its outline. A face that holds a zone and runs past it keeps the rest of
+    its area. Pieces of one strip in one elevation come back as one entry: (title, boxes, area, height, what it is)."""
+    done = [z for z in zones if z.status == "RESOLVED"]
+    carried, loose = [], []
+    for z in done:
+        inside = [f for f in faces if _overlap(f.box, z.zone_pdf_pts) >= 0.9]
+        own = [f for f in inside if abs(f.width_mm - z.width_mm) <= 0.02 * z.width_mm
+               and abs(f.height_mm - z.height_mm) <= 0.02 * z.height_mm]
+        carried += own if len(own) == 1 else inside
+        loose += [] if len(own) == 1 else [z]
+    left, unsure = [], []
+    for face in sorted(faces, key=lambda f: (-f.area_m2, f.box)):
+        if any(_overlap(face.box, f.box) >= 0.9 for f in carried + [f for f, _a, _p in left]):
+            continue
+        within = [z for z in done if _overlap(z.zone_pdf_pts, face.box) >= 0.9]
+        if any(z.deduction_mm for z in within) or any(
+                z not in within and _overlap(face.box, z.zone_pdf_pts) > 0.02 for z in loose):
+            unsure.append(face)                          # the zone's openings may lie in either part, or they share an area
+            continue
+        area = face.area_m2 - sum(float(z.area_m2) for z in within)
+        if area > 0:
+            left.append((face, area, bool(within)))
+    strips: dict = {}
+    for face, area, part in sorted(left, key=lambda p: p[0].box):
+        strips.setdefault((face.floor, round(face.box[1], 1), round(face.box[3], 1)), []).append((face, area, part))
+    entries = [(own[0][0].title, tuple(f.box for f, _a, _p in own), round(sum(a for _f, a, _p in own), 4), own[0][0].height_mm,
+                "rest of the wall" if own[0][2] else "" if own[0][0].on_floor else "above bench") for _key, own in sorted(strips.items())]
+    used = [f for f, _a, _p in left] + carried
+    answered = [z for z in zones if z.status != "RESOLVED" and any(
+        max(_overlap(f.box, z.zone_pdf_pts), _overlap(z.zone_pdf_pts, f.box)) >= 0.5
+        or any(_overlap(z.zone_pdf_pts, t) >= 0.5 for t in f.tag_boxes) for f in used)]
+    return entries, answered, unsure
+
+
+def _alone(word, words) -> bool:
+    """The word is its whole line, so it labels a space; it is not part of a note."""
+    return sum(1 for w in words if w[5] == word[5] and w[6] == word[6]) == 1
+
+
+def open_spaces(table_rows, words, rooms):
+    """[(table row, finish word)] of open spaces, such as porches, whose floor area only the plan's own table gives.
+
+    The plan names the space with its finish straight under the name, outside every enclosed room. There must be as many
+    such spaces as the table has rows of that name, all with one finish; then it does not matter which is which."""
+    outside = [(str(w[4]).upper(), w) for w in words
+               if not any(q[0] <= (w[0] + w[2]) / 2 <= q[2] and q[1] <= (w[1] + w[3]) / 2 <= q[3] for q in rooms)]
+    finishes = [(text, w) for text, w in outside if text in _PLAN_FINISH and _alone(w, words)]
+    by_name: dict[str, list] = {}
+    for row in table_rows:
+        name = [part for part in row.label.upper().split() if part != "AREA"][-1:]
+        if name:
+            by_name.setdefault(name[0], []).append(row)
+    out = []
+    for name, rows in sorted(by_name.items()):
+        found = []
+        for text, w in outside:
+            if text == name:
+                under = {f for f, u in finishes if -2.0 <= u[1] - w[3] <= w[3] - w[1] and w[0] <= (u[0] + u[2]) / 2 <= w[2]}
+                if under:
+                    found.append(under)
+        if found and len(found) == len(rows) and len(set.union(*found)) == 1:
+            out += [(row, next(iter(found[0]))) for row in rows]
+    return out
 
 
 def pair_detail_rooms(plan_sides, detail_sides) -> dict[int, int]:
@@ -132,6 +217,7 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
 
     from pb_customer_output_verification import verify_sealed_customer_output
     from pb_layered_plan_measurement_shadow import measure_layered_plan
+    from pb_native_balanced_area_table import BALANCED, read_balanced_area_table
     from pb_quantity_takeoff_adapter import (
         CommercialMeasurementAuthority, CommercialTakeoffSourceTrace, quantities_to_takeoff_output_rows,
     )
@@ -141,9 +227,11 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
     if plan.status != "measured":
         return LayeredPlanPublication("abstained", plan.reason, measurement=plan)
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-        detail_rooms, zones = _detail_readings(doc, plan.ceiling_height_mm)
-        finish_words = [(str(w[4]).upper(), (w[0] + w[2]) / 2, (w[1] + w[3]) / 2) for w in doc[page_no - 1].get_text("words")
-                        if str(w[4]).upper() in _PLAN_FINISH]
+        detail_rooms, zones, faces, unnamed_splashbacks = _detail_readings(doc, plan.ceiling_height_mm)
+        plan_words = doc[page_no - 1].get_text("words")
+        finish_words = [(str(w[4]).upper(), (w[0] + w[2]) / 2, (w[1] + w[3]) / 2) for w in plan_words
+                        if str(w[4]).upper() in _PLAN_FINISH and _alone(w, plan_words)]
+        table = read_balanced_area_table(doc[page_no - 1], page_no)
 
     digest = sha256(pdf_bytes).hexdigest()
     document_id = f"live-source:{digest[:32]}"
@@ -157,8 +245,9 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
         return stable_contract_id(f"layered_plan_{kind}", {"source": digest, "page": page, "box": [round(v, 2) for v in where]},
                                   digest_chars=32)
 
-    def issue(family, entity, value, unit, *, page, where, element, location, section, semantic, figured=(), basis="", **meta):
-        evidence = tuple(sorted(set(figured) or {scale_id}))
+    def issue(family, entity, value, unit, *, page, where, element, location, section, semantic, figured=(), basis="",
+              scale=scale_id, **meta):
+        evidence = tuple(sorted(set(figured) or {scale}))
         qid = stable_contract_id(f"layered_plan_{family}", {"entity": entity, "semantic": semantic, "value": value}, digest_chars=32)
         quantities.append(QuantityEvidence(
             quantity_id=qid, family=family, semantic_key=semantic, value=value, unit=unit, input_entity_ids=(entity,),
@@ -172,7 +261,7 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
             source_page=str(page), viewport_id=f"page-{page}", revision_id=revision_id, current_revision_id=revision_id,
             canonical_entity_ids=(entity,), evidence_ids=evidence, source_bbox=tuple(float(v) for v in where))
         authorities[qid] = (CommercialMeasurementAuthority(method="figured_dimension", figured_dimension_ids=evidence) if figured
-                            else CommercialMeasurementAuthority(method="scaled_geometry", resolved_scale_id=scale_id,
+                            else CommercialMeasurementAuthority(method="scaled_geometry", resolved_scale_id=scale,
                                                                 scale_status="resolved"))
 
     def note(item, why):
@@ -269,14 +358,42 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
                basis=("both sides are printed on the plan" if printed else FRAME_BASIS)
                + ("" if r.floor_finishes else f"; finish read from the floor pattern shared by every {code[0]} room"))
 
+    spaces = open_spaces(table.rows if table.status == BALANCED else (), plan_words, [q.box for q in plan.rooms])
+    placed = {f"p{page_no}:b{int(w[5])}:l{int(w[6])}:w{int(w[7])}": w for w in plan_words}
+    for row, word in spaces:
+        own = [placed[i] for i in row.word_ids]
+        where = (min(w[0] for w in own), min(w[1] for w in own), max(w[2] for w in own), max(w[3] for w in own))
+        finish(ident("open_floor", page_no, where), float(row.amount_m2), _PLAN_FINISH[word], page=page_no, where=where,
+               location=row.label.removesuffix(" AREA").capitalize(), figured=(ident("area_table_row", page_no, where),),
+               basis="area printed in the plan's own area table; finish printed under the space's name")
     outside = sorted(word for word, x, y in finish_words
                      if not any(q.box[0] <= x <= q.box[2] and q.box[1] <= y <= q.box[3] for q in plan.rooms))
-    if outside:
-        note(f"{len(outside)} floor finish words outside every enclosed room ({', '.join(sorted(set(outside))).lower()})",
-             "open areas such as porches have no enclosing walls to measure to")
-
+    if len(outside) > len(spaces):
+        note(f"{len(outside)} floor finish words outside every enclosed room ({', '.join(sorted(set(outside))).lower()}), "
+             f"{len(spaces)} of them measured",
+             "open areas such as porches have no enclosing walls to measure to, and the plan's area table does not settle them")
     # ---- wall tiles
+    answered_by_face = set()
+    for n in sorted({n for n, _f in faces}):
+        entries, answered, unsure = faces_left_out([z for m, z in zones if m == n], [f for m, f in faces if m == n])
+        answered_by_face.update((n, z) for z in answered)
+        for title, boxes, area, height_mm, what in entries:
+            where = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+            entity = ident("tiled_face", n, where)
+            issue("wall_finish_area", entity, area, "m2", page=n, where=where, element="Wall tile area",
+                  location=f"{title or f'page {n}'} ({what})" if what == "rest of the wall" else
+                  f"{title or f'page {n}'} ({what + ', ' if what else ''}{height_mm:.0f} high)",
+                  section="Wall finishes", semantic=f"wall_finish_area:{entity}:TILES:TILED",
+                  scale=ident("tile_sheet_scale", n, (next(f for m, f in faces if m == n).scale,)),
+                  basis="the tiled face as drawn, at the sheet scale its printed lengths prove; doors, cabinets and windows left out",
+                  finish_code="TILES", semantic_finish="TILED", finish_system="TILED")
+        for face in unsure:
+            note(f"wall tiles, {face.title or 'sheet'} (page {n})", "drawn tiles share their area with a measured zone and cannot be told apart")
+    for n in unnamed_splashbacks:
+        note(f"splashback (page {n})", "a splashback is marked but the sheet does not say what it is made of")
     for n, z in zones:
+        if (n, z) in answered_by_face:
+            continue
         if z.status != "RESOLVED":
             note(f"wall tiles, {z.title or 'sheet'} (page {n})", z.reason)
             continue
