@@ -34716,6 +34716,14 @@ def cursor_recover_authenticated_parent_bounding_walls(
         unresolved_wall_candidate_ids,
         candidate_to_canonical,
     )
+    return _cursor_recover_parent_walls_indexed(room, walls_by_id, candidate_map, unresolved_wall_candidate_ids)
+
+
+def _cursor_recover_parent_walls_indexed(room, walls_by_id, candidate_map, unresolved_wall_candidate_ids):
+    if room is None:
+        return _cursor_parent_bounding_wall_abstain("parent_room_unavailable")
+    if walls_by_id is None:
+        return _cursor_parent_bounding_wall_abstain("parent_bounding_wall_inventory_ambiguous")
     existing = tuple(getattr(room, "canonical_bounding_wall_ids", ()) or ())
     if (
         existing
@@ -34815,13 +34823,11 @@ def cursor_apply_authenticated_parent_bounding_walls_to_claim(
     recovered: dict[str, dict[str, Any]] = {}
     new_rooms = []
     changed = False
+    walls_by_id = _cursor_walls_by_canonical_id(walls)
+    candidate_map = _cursor_candidate_to_canonical_wall_ids(
+        walls, unresolved, supplied if isinstance(supplied, Mapping) else None)
     for room in rooms:
-        packet = cursor_recover_authenticated_parent_bounding_walls(
-            room,
-            walls,
-            candidate_to_canonical=supplied if isinstance(supplied, Mapping) else None,
-            unresolved_wall_candidate_ids=unresolved,
-        )
+        packet = _cursor_recover_parent_walls_indexed(room, walls_by_id, candidate_map, unresolved)
         stamped = _cursor_stamp_parent_bounding_walls(room, packet)
         room_id = str(getattr(stamped, "canonical_room_id", "") or "").strip()
         if packet.get("recovered") and room_id:
