@@ -3,7 +3,7 @@
     python -m tools.publish_layered_plan --pdf plan.pdf --page 3 --project-id my_project --output-dir out --owner-approved
 
 The list stands on its own: it already holds every opening once, so it must not be added to another opening, floor,
-ceiling or finish list of the same project. Nothing in the live handoff calls this.
+ceiling or finish list of the same project. A normal whole-project handoff publishes the same list by itself when the drawing's printed areas confirm it.
 """
 from __future__ import annotations
 

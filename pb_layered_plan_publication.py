@@ -1,6 +1,7 @@
 """Opt-in customer rows from a measured layered plan and the drawing set's own detail sheets.
 
-Publication is an explicit owner decision: nothing calls this by default. It adds no new measurement. It takes
+The owner approved these rows as the normal customer list of a whole-project run on 11 December 2026
+(``publish_whole_project``). It adds no new measurement. It takes
 
 * ``pb_layered_plan_measurement_shadow``: openings, regions, ceilings and wall faces of one floor plan page;
 * ``pb_source_wall_bounded_room_dimension_shadow``: rooms whose two printed sizes span facing walls;
@@ -24,6 +25,8 @@ FRAME_BASIS = "measured to the wall bodies drawn on the plan; wall linings not d
 _PLAN_FINISH = {"VINYL": ("VINYL", "VINYL", "Vinyl"), "TILES": ("TILES", "TILED", "Tiles"), "TILE": ("TILES", "TILED", "Tiles"),
                 "CONCRETE": ("CONCRETE", "CONCRETE", "CONCRETE")}
 _LINING_MM = 100.0
+# quantity family -> the handoff family run that carries it, where the names differ
+_RUN_NAMES = {"ceiling_lining": "ceiling_area", "opening_width": "opening_metric_axes", "opening_height": "opening_metric_axes"}
 
 
 @dataclass(frozen=True)
@@ -35,6 +38,7 @@ class LayeredPlanPublication:
     customer_rows: tuple[dict, ...] = ()
     not_published: tuple[dict, ...] = ()
     measurement: Optional[object] = None
+    family_runs: tuple[tuple[str, object], ...] = ()  # the same quantities, sealed per handoff family run
 
     def totals(self) -> dict:
         out: dict[str, dict] = {}
@@ -95,6 +99,30 @@ def pair_detail_rooms(plan_sides, detail_sides) -> dict[int, int]:
     fits = [(d, p) for d, finished in enumerate(detail_sides) for p, framed in enumerate(plan_sides)
             if all(-1.0 <= f - s <= _LINING_MM for s, f in zip(finished, framed))]
     return {d: p for d, p in fits if sum(d == e for e, _q in fits) == 1 and sum(p == q for _e, q in fits) == 1}
+
+
+def publish_whole_project(pdf_bytes: bytes, *, project_id: str, workspace_id: int) -> LayeredPlanPublication:
+    """The customer list of the one page that measures, when the drawing itself confirms the measurement.
+
+    Anything less keeps the caller's own result: no page or several pages that measure, a printed opening size without
+    its gap, or no outline that agrees with the sheet's printed area table."""
+    import fitz
+
+    from pb_document_door_head import document_door_head_mm
+    from pb_layered_plan_measurement_shadow import measure_layered_plan
+
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        pages = range(1, doc.page_count + 1)
+    measured = [m for m in (measure_layered_plan(pdf_bytes, n) for n in pages) if m.status == "measured"]
+    if len(measured) != 1:
+        return LayeredPlanPublication("abstained", "several_pages_measure" if measured else "no_page_measures")
+    plan = measured[0]
+    if plan.unmatched_labels:
+        return LayeredPlanPublication("abstained", "printed_opening_sizes_not_all_placed", measurement=plan)
+    if not any(check["agrees"] for check in plan.printed_area_checks):
+        return LayeredPlanPublication("abstained", "no_printed_area_agrees", measurement=plan)
+    return publish_layered_plan(pdf_bytes, plan.page_no, project_id=project_id, workspace_id=workspace_id,
+                                door_head_mm=document_door_head_mm(pdf_bytes))
 
 
 def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, workspace_id: int,
@@ -261,13 +289,18 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
               deductions_mm=[list(d) for d in z.deduction_mm])
 
     sealed = seal_source_closed_run(tuple(quantities), project_id=project_id, traces_by_quantity_id=traces)
+    by_run: dict[str, list[QuantityEvidence]] = {}
+    for quantity in quantities:
+        by_run.setdefault(_RUN_NAMES.get(quantity.family, quantity.family), []).append(quantity)
+    family_runs = tuple((name, seal_source_closed_run(tuple(own), project_id=project_id, traces_by_quantity_id=traces))
+                        for name, own in sorted(by_run.items()))
     rows = tuple(quantities_to_takeoff_output_rows(
         tuple(quantities), traces_by_quantity_id=traces, authorities_by_quantity_id=authorities))
     checked = verify_sealed_customer_output(sealed, rows)
     if set(checked.verified_quantity_ids) != {q.quantity_id for q in quantities} or len(rows) != len(quantities):
         raise RuntimeError("sealed quantities and customer rows do not match one to one")
     return LayeredPlanPublication("published", "owner_requested_publication", tuple(quantities), sealed, rows,
-                                  tuple(missing), plan)
+                                  tuple(missing), plan, family_runs)
 
 
-__all__ = ["FRAME_BASIS", "LayeredPlanPublication", "pair_tiled_floors", "publish_layered_plan"]
+__all__ = ["FRAME_BASIS", "LayeredPlanPublication", "pair_tiled_floors", "publish_layered_plan", "publish_whole_project"]

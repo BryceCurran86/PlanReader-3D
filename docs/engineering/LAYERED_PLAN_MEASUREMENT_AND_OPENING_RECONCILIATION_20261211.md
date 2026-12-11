@@ -53,7 +53,7 @@ title-block scale is used. Anything the sheet does not settle is left open and c
 On 11 December 2026 the owner approved publishing 3Laurel's opening counts and widths and its floor, ceiling and net wall
 areas (as frame sizes), and removing the 16 duplicate windows. `python -m tools.publish_layered_plan ... --owner-approved`
 issues one standalone list through the existing sealer, commercial adapter and verifier. Rows are `corroborated` and
-"To review"; nothing is marked firm and the live handoff does not call it.
+"To review"; nothing is marked firm.
 
 `pb_layered_plan_publication` also uses two readers that were merged but unused: printed finished room sizes on detail
 sheets and tiled zones on interior elevations. So this list needs none of the file-specific issuers:
@@ -64,6 +64,19 @@ sheets and tiled zones on interior elevations. So this list needs none of the fi
   4.809, because the window in each wall is deducted (owner ruling of 4 December 2026, see #4981);
 - ceiling: 25 measured flat ceilings replace the seven rows that were the printed floor-area table.
 
+### Normal whole-project result
+
+The owner then asked for this list to be the normal result. A whole-project handoff (`--family-group all`) now adopts it when
+the drawing confirms itself: exactly one page measures, every printed opening size has its gap, at least one outline agrees
+with the sheet's printed area table, and no family of the existing result would be lost. Otherwise the run keeps its existing
+result and says why under `layered_plan_publication` in the summary. Of the ten local benchmark documents only 3Laurel page 3
+qualifies. `--no-layered-plan-publication` turns it off; runs that use an owner door lane keep the live rows.
+
+The replaced result stays whole and sealed under `superseded_by_layered_plan/`. The frozen V2 identity map for 3Laurel names
+those older identities, so scoring must read that folder until a separate benchmark change maps the new ones.
+
+The scale is still the corroborated dimension-witness scale described above. Rows remain `corroborated` and "To review".
+
 A region with no printed finish takes one from its drawn floor pattern (strokes on a layer named for the floor finish) only
 when every labelled room with the same pattern, lines or grid at the same spacing, has that one finish. On 3Laurel that is
 150 mm lines for vinyl and a 300 mm grid for tiles. It gives both hallways, the robes, the ensuite toilet and the linen
@@ -71,7 +84,7 @@ cupboard their finish. Printed finished sizes replace a plan room only when both
 smaller. Porch and alfresco tiles are outside the enclosed rooms and are listed as not published.
 
 A skirting is issued only when its top edge is drawn along the whole wall. Anything missing is in `not_published.json`.
-The issuers and their registry are unchanged, so the existing signed handoff and its benchmark rows are too.
+The issuers and their registry are unchanged; a normal run now keeps their rows only in the superseded folder.
 
 ## Limits
 
@@ -79,5 +92,5 @@ The issuers and their registry are unchanged, so the existing signed handoff and
 - Axis-aligned walls only; a raked or bulkhead ceiling is not detected beyond disagreeing printed heights.
 - A region open to its neighbour through an unproven interruption is reported as one region naming both.
 - Net wall face uses the printed opening size, not the frame size.
-- No identity is granted to any wall candidate and no existing authority changed. Making this the live
-  handoff's default, or retiring the file-specific issuers, is a separate change.
+- No identity is granted to any wall candidate and no existing authority changed. Retiring the
+  file-specific issuers, which still produce the superseded result, is a separate change.
