@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import hashlib
+import time
 from types import SimpleNamespace
 
 import fitz
@@ -148,7 +149,9 @@ def test_workers_read_what_the_run_reads_and_only_from_the_same_bytes(tmp_path, 
         active.has_memory = lambda _needs_kb: True
         active.start_waiting()
         assert [half["images"] for half in workers.read_apart(target, sha, **asked)] == [False, False]
-        active._ending[-1].join(30)
+        ends_by = time.monotonic() + 60
+        while active._ending[-1].is_alive() and time.monotonic() < ends_by:  # its pool is collecting it as well
+            time.sleep(0.05)
         assert not active._ending[-1].is_alive()
     assert workers.active_workers() is None
 
