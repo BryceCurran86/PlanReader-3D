@@ -8,6 +8,7 @@ still authenticate every object they publish.
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,8 @@ from typing import Any
 
 import pb_new_source_trace_preview as canonical_preview
 from pb_migration_contracts import stable_contract_id
+from shapely.errors import GEOSException
+from shapely.geometry import Polygon
 
 
 CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION = (
@@ -229,6 +232,95 @@ def _require_room_identity(room: Mapping[str, Any]) -> None:
         )
 
 
+def _require_room_geometry_integrity(
+    rooms: Sequence[Mapping[str, Any]],
+) -> None:
+    """Reject invalid room rings and overlapping candidate interiors."""
+
+    def _ring_points(value: Any, reason: str) -> list[tuple[float, float]]:
+        if not isinstance(value, list) or len(value) < 3:
+            raise CanonicalSourceTraceRouteError(reason)
+        points: list[tuple[float, float]] = []
+        for point in value:
+            if (
+                not isinstance(point, (list, tuple))
+                or len(point) != 2
+                or any(type(coordinate) not in (int, float) for coordinate in point)
+            ):
+                raise CanonicalSourceTraceRouteError(reason)
+            x, y = (float(coordinate) for coordinate in point)
+            if not math.isfinite(x) or not math.isfinite(y):
+                raise CanonicalSourceTraceRouteError(reason)
+            points.append((x, y))
+        if len(set(points)) < 3:
+            raise CanonicalSourceTraceRouteError(reason)
+        return points
+
+    candidates: list[tuple[str, Polygon]] = []
+    for room in rooms:
+        shell = _ring_points(
+            room.get("polygon_pdf_pts"),
+            "canonical_trace_room_polygon_invalid",
+        )
+        raw_holes = room.get("interior_hole_rings_pdf_pts")
+        if not isinstance(raw_holes, list):
+            raise CanonicalSourceTraceRouteError(
+                "canonical_trace_room_hole_invalid"
+            )
+        holes = [
+            _ring_points(hole, "canonical_trace_room_hole_invalid")
+            for hole in raw_holes
+        ]
+        try:
+            shell_polygon = Polygon(shell)
+            if (
+                shell_polygon.is_empty
+                or not shell_polygon.is_valid
+                or shell_polygon.area <= 0.0
+            ):
+                raise CanonicalSourceTraceRouteError(
+                    "canonical_trace_room_polygon_invalid"
+                )
+            for hole in holes:
+                hole_polygon = Polygon(hole)
+                if (
+                    hole_polygon.is_empty
+                    or not hole_polygon.is_valid
+                    or hole_polygon.area <= 0.0
+                    or not shell_polygon.contains(hole_polygon)
+                ):
+                    raise CanonicalSourceTraceRouteError(
+                        "canonical_trace_room_hole_invalid"
+                    )
+            polygon = Polygon(shell, holes)
+            if polygon.is_empty or not polygon.is_valid or polygon.area <= 0.0:
+                raise CanonicalSourceTraceRouteError(
+                    "canonical_trace_room_hole_invalid"
+                    if holes
+                    else "canonical_trace_room_polygon_invalid"
+                )
+        except GEOSException as exc:
+            raise CanonicalSourceTraceRouteError(
+                "canonical_trace_room_hole_invalid"
+                if holes
+                else "canonical_trace_room_polygon_invalid"
+            ) from exc
+        if room.get("status") == "candidate":
+            candidates.append((str(room.get("trace_room_id") or ""), polygon))
+
+    for index, (_left_id, left) in enumerate(candidates):
+        for _right_id, right in candidates[index + 1 :]:
+            try:
+                if left.intersection(right).area > 0.0:
+                    raise CanonicalSourceTraceRouteError(
+                        "canonical_trace_room_candidate_overlap"
+                    )
+            except GEOSException as exc:
+                raise CanonicalSourceTraceRouteError(
+                    "canonical_trace_room_candidate_overlap"
+                ) from exc
+
+
 def validate_canonical_source_trace_model(
     model: Mapping[str, Any],
     *,
@@ -375,6 +467,7 @@ def validate_canonical_source_trace_model(
             raise CanonicalSourceTraceRouteError(
                 f"canonical_trace_{kind}_content_mismatch"
             )
+    _require_room_geometry_integrity(rows_by_kind["rooms"])
     for room in rows_by_kind["rooms"]:
         _require_room_identity(room)
     return model
