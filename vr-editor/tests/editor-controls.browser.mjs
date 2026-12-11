@@ -46,8 +46,11 @@ try {
     for(const [name,info] of files){if(name.endsWith(".jpg")){const image=new Image();image.src="/architectural-assets/"+name;await image.decode();decoded.push({name,width:image.naturalWidth,height:image.naturalHeight});}}
     return {count:files.length,decoded};
   });
-  assert.equal(photoFiles.count,13);assert.equal(photoFiles.decoded.length,12);
-  assert.deepEqual(photoFiles.decoded.map(f=>f.name).sort(),["wood-colour.jpg","wood-normal.jpg","wood-rough.jpg","plaster-normal.jpg","plaster-rough.jpg","grass-colour.jpg","tile-colour.jpg","tile-normal.jpg","fabric-colour.jpg","fabric-normal.jpg","concrete-colour.jpg","brick-colour.jpg"].sort(),"Every packaged photographic map must be present and decodable");
+  // Check the exact published asset contract rather than the obsolete 13-file inventory.
+  const expectedPhotos=["wood-colour","wood-normal","wood-rough","plaster-normal","plaster-rough","grass-colour","tile-colour","tile-normal","fabric-colour","fabric-normal","concrete-colour","brick-colour","brick-normal","brick-rough","concrete-normal","concrete-rough","block-colour","block-normal","block-rough","cladding-colour","cladding-normal","cladding-rough","plywood-colour","plywood-normal","plywood-rough","plaster-colour","vinyl-colour","vinyl-normal","vinyl-rough"].map(name=>name+".jpg").sort();
+  assert.equal(photoFiles.count,expectedPhotos.length+1,"All photographic maps plus HDR must be packaged");
+  assert.equal(photoFiles.decoded.length,expectedPhotos.length);
+  assert.deepEqual(photoFiles.decoded.map(f=>f.name).sort(),expectedPhotos,"Every packaged photographic map must be present and decodable");
   // Verify the real renderer's material loader consumed the photos, not merely that URLs decode.
   await page.waitForFunction(()=>["wood-colour","wood-normal","wood-rough","plaster-normal","plaster-rough","grass-colour","concrete-colour"].every(name=>document.documentElement.getAttribute("data-photo-"+name)==="loaded"),undefined,{timeout:30000});
   assert.ok(photoFiles.decoded.every(f=>f.width>=512&&f.height>=512),"Photographic maps must decode at useful resolution");

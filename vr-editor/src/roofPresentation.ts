@@ -72,7 +72,15 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
   quad("soffit",down(a,.08),down(A,.14),down(B,.14),down(b,.08));
   const trim=!flat&&(!near(a[1],low)||!near(b[1],low))?"bargeboard":"fascia";
   const trimHeight=roofDimension(options,trim+"@"+side,trim==="bargeboard"?"bargeHeightM":"fasciaM");
-  quad(trim,A,B,down(B,trimHeight),down(A,trimHeight));
+  const trimBottom=(p:V):V=>{
+   const cornerX=near(p[0],minX-overhang)||near(p[0],maxX+overhang);
+   const cornerZ=near(p[2],minZ-overhang)||near(p[2],maxZ+overhang);
+   if(!cornerX||!cornerZ)return down(p,trimHeight);
+   const other=side==="west"||side==="east"?(near(p[2],minZ-overhang)?"north":"south"):(near(p[0],minX-overhang)?"west":"east");
+   const otherKind=flat?"fascia":trim==="fascia"?"bargeboard":"fascia";
+   return down(p,Math.max(trimHeight,roofDimension(options,otherKind+"@"+other,otherKind==="fascia"?"fasciaM":"bargeHeightM")));
+  };
+  quad(trim,A,B,trimBottom(B),trimBottom(A));
   // Perimeter drip-edge flashing follows the actual sloping trim, with
   // a narrow return onto the roof skin and a folded vertical lip.
   const inset=(p:V,q:V):V=>[p[0]+(q[0]-p[0])*.20,p[1]+(q[1]-p[1])*.20+.008,p[2]+(q[2]-p[2])*.20];
@@ -81,7 +89,20 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
   quad("flashing",raised(A),raised(B),down(B,.045),down(A,.045));
   if(!flat&&(!near(a[1],low)||!near(b[1],low)))continue;
   const nx=near(a[0],b[0])?(near(a[0],minX)?-1:1):0,nz=near(a[2],b[2])?(near(a[2],minZ)?-1:1):0;
-  const offset=(p:V,t:number,y:number):V=>[p[0]+nx*t,p[1]-y,p[2]+nz*t];
+  const offset=(p:V,t:number,y:number):V=>{
+   // At a flat roof corner both runs share the intersection of their offset lines.
+   const x=flat&&(near(p[0],minX-overhang)||near(p[0],maxX+overhang))?(near(p[0],minX-overhang)?-1:1):nx;
+   const z=flat&&(near(p[2],minZ-overhang)||near(p[2],maxZ+overhang))?(near(p[2],minZ-overhang)?-1:1):nz;
+   const other=nx!==0?(z<0?"north":"south"):(x<0?"west":"east");
+   const ownWidth=roofDimension(options,"gutter@"+side,"gutterWidthM");
+   const otherWidth=roofDimension(options,"gutter@"+other,"gutterWidthM");
+   const otherT=t===.015?t:otherWidth+(t-ownWidth);
+   const ownDepth=roofDimension(options,"gutter@"+side,"gutterDepthM");
+   const otherDepth=roofDimension(options,"gutter@"+other,"gutterDepthM");
+   const corner=flat&&x!==0&&z!==0;
+   const sharedY=corner?y/ownDepth*Math.max(ownDepth,otherDepth):y;
+   return [p[0]+x*(corner&&nx===0?otherT:t),p[1]-sharedY,p[2]+z*(corner&&nz===0?otherT:t)];
+  };
   // Recessed open gutter trough with a folded outer lip, not a solid box.
   const width=roofDimension(options,"gutter@"+side,"gutterWidthM"),depth=roofDimension(options,"gutter@"+side,"gutterDepthM"),lip=.025,top=depth*.30;
   const i=offset(A,.015,depth),j=offset(B,.015,depth),k=offset(B,width,depth),l=offset(A,width,depth);
@@ -173,12 +194,28 @@ function irregularRoofTrim(shell:DraftShell,options:RoofOptions,skin:V[]):Part[]
    const drains=shell.roofKind==="flat"||slope>.001;
    const trim=drains?"fascia":"bargeboard";
    const h=roofDimension(options,trim+"@"+side,drains?"fasciaM":"bargeHeightM");
-   quad(trim,side,A,B,down(B,h),down(A,h));
+   const sideFor=(k:number)=>{const [x,z]=normals[(k+n)%n];return Math.abs(x)>Math.abs(z)?(x<0?"west":"east"):(z<0?"north":"south");};
+   const bottom=(v:V,parameter:number,adjacent:number):V=>down(v,shell.roofKind==="flat"&&(parameter<EPS||parameter>1-EPS)?Math.max(h,roofDimension(options,"fascia@"+sideFor(adjacent),"fasciaM")):h);
+   quad(trim,side,A,B,bottom(B,u,i+1),bottom(A,t,i-1));
    if(!drains)continue;
    const width=roofDimension(options,"gutter@"+side,"gutterWidthM"),depth=roofDimension(options,"gutter@"+side,"gutterDepthM");
-   const offset=(v:V,w:number,h:number):V=>[v[0]+nx*w,v[1]-h,v[2]+nz*w];
+   const offset=(v:V,w:number,h:number):V=>{
+    const adjacent=shell.roofKind==="flat"?(v===A&&t<EPS?(i+n-1)%n:v===B&&u>1-EPS?(i+1)%n:-1):-1;
+    if(adjacent>=0){
+     const [ax,az]=normals[adjacent],dot=nx*ax+nz*az,det=1-dot*dot;
+     const other=sideFor(adjacent),otherWidth=roofDimension(options,"gutter@"+other,"gutterWidthM");
+     const otherW=w===.015?w:otherWidth+(w-width);
+     const otherDepth=roofDimension(options,"gutter@"+other,"gutterDepthM");
+     if(det>EPS){
+      const a=(w-dot*otherW)/det,b=(otherW-dot*w)/det;
+      if(Math.hypot(a*nx+b*ax,a*nz+b*az)<=4*Math.max(w,otherW))
+       return [v[0]+a*nx+b*ax,v[1]-h/depth*Math.max(depth,otherDepth),v[2]+a*nz+b*az];
+     }
+    }
+    return [v[0]+nx*w,v[1]-h,v[2]+nz*w];
+   };
    const C=offset(A,width,depth),D=offset(B,width,depth),E=offset(A,.015,depth),F=offset(B,.015,depth);
-   quad("gutter",side,E,F,D,C);quad("gutter",side,C,D,offset(B,width,depth*.3),offset(A,width,depth*.3));quad("gutter",side,offset(A,.015,depth*.3),offset(B,.015,depth*.3),F,E);
+   quad("gutter",side,E,F,D,C);quad("gutter",side,C,D,offset(B,width,depth*.3),offset(A,width,depth*.3));quad("gutter",side,offset(A,.015,depth*.3),offset(B,.015,depth*.3),F,E);quad("gutter",side,offset(A,width,depth*.3),offset(B,width,depth*.3),offset(B,width-.025,depth*.3),offset(A,width-.025,depth*.3));
   }
  }
  return [...result.values()];

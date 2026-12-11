@@ -1,5 +1,7 @@
+import {whiteCeilingPaint} from "./ceilingPaint.ts";
+import {roomFloorContains} from "./roomFloorRegions.ts";
 import * as THREE from "three";
-import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
+import {mergeGeometries,mergeVertices} from "three/addons/utils/BufferGeometryUtils.js";
 import {nominalTrimLayout} from "./constructionTrimVisual.ts";
 import {trimRun} from "./catalogueGeometry.ts";
 import {architraveMitres} from "./architraveMitres.ts";
@@ -13,7 +15,7 @@ function basis(wall:WallVisual){
  const l=planLength(wall.start,wall.end),a=wallAssembly(wall.assembly);
  if(!Number.isFinite(l)||l<.05)return null;
  const along=new THREE.Vector3((wall.end[0]-wall.start[0])/l,0,(wall.end[1]-wall.start[1])/l),up=new THREE.Vector3(0,1,0),left=new THREE.Vector3(-along.z,0,along.x);
- const sides=profileDetails(a).role==="internal"?[1,-1]:[a.exteriorSide==="left"?-1:1];
+ const sides=profileDetails(a).role==="internal"||a.sourceRole==="party_wall"?[1,-1]:[a.exteriorSide==="left"?-1:1];
  const point=(x:number,y:number,side:number)=>new THREE.Vector3(wall.start[0],y,wall.start[1]).addScaledVector(along,x).addScaledVector(left,side*(a.thicknessMm/2000+.001));
  return {l,a,along,up,left,sides,point};
 }
@@ -26,7 +28,7 @@ function collect(mesh:THREE.Mesh,parts:THREE.BufferGeometry[]){
 }
 function batch(parts:THREE.BufferGeometry[],name:string){
  if(!parts.length)return null;
- const g=mergeGeometries(parts,false);parts.forEach(p=>p.dispose());if(!g)return null;
+ const merged=mergeGeometries(parts,false);parts.forEach(p=>p.dispose());if(!merged)return null;const g=mergeVertices(merged,1e-7);merged.dispose();
  const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:0xf4f1e8,roughness:.61,side:THREE.DoubleSide}));m.name=name;m.receiveShadow=true;m.userData.illustrativeTrim=true;m.visible=false;return m;
 }
 /** Replace box trim with moulded profiles. Complete door architraves use
@@ -61,17 +63,26 @@ export type CorniceRun={side:number;start:number;end:number};
 export function corniceContactRuns(wall:WallVisual,ceilings:readonly CeilingDraft[]):CorniceRun[]{
  const b=basis(wall);if(!b)return [];
  const result:CorniceRun[]=[];
- for(const side of b.sides){
+ for(const side of (wall.assembly?.sourceRole?[1,-1]:b.sides)){
   const p=b.point(0,wall.heightM,side).addScaledVector(b.left,side*.025),dir=b.along;
   const intervals:{start:number;end:number}[]=[];
   for(const c of ceilings){
    if(c.scopeKey!==wall.scopeKey||c.levelId!==wall.levelId||Math.abs(c.heightM-wall.heightM)>.005)continue;
-   let lo=0,hi=b.l;
-   for(const [v,d,min,max] of [[p.x,dir.x,Math.min(c.start[0],c.end[0]),Math.max(c.start[0],c.end[0])],[p.z,dir.z,Math.min(c.start[1],c.end[1]),Math.max(c.start[1],c.end[1])]]){
-    if(Math.abs(d)<EPS){if(v<min-EPS||v>max+EPS){hi=-1;break;}}
-    else{const a=(min-v)/d,z=(max-v)/d;lo=Math.max(lo,Math.min(a,z));hi=Math.min(hi,Math.max(a,z));}
+   // Intersect the actual ceiling polygon, not its axis-aligned box.
+   // Several nearby face samples tolerate small imported finish-face
+   // offsets, bounded by the depth of the nominal 55 mm cove.
+   const poly=c.polygon??[[Math.min(c.start[0],c.end[0]),Math.min(c.start[1],c.end[1])],[Math.max(c.start[0],c.end[0]),Math.min(c.start[1],c.end[1])],[Math.max(c.start[0],c.end[0]),Math.max(c.start[1],c.end[1])],[Math.min(c.start[0],c.end[0]),Math.max(c.start[1],c.end[1])]];
+   for(const shift of (wall.assembly?.sourceRole?[-.023,0,.027]:[0])){
+    const q=p.clone().addScaledVector(b.left,side*shift),ts=[0,b.l];
+    for(let j=0;j<poly.length;j++){
+     const a=poly[j],z=poly[(j+1)%poly.length],dx=z[0]-a[0],dz=z[1]-a[1],den=dir.x*dz-dir.z*dx;
+     if(Math.abs(den)<EPS)continue;
+     const x=a[0]-q.x,y=a[1]-q.z,t=(x*dz-y*dx)/den,u=(x*dir.z-y*dir.x)/den;
+     if(u>=-EPS&&u<=1+EPS&&t>EPS&&t<b.l-EPS)ts.push(t);
+    }
+    ts.sort((a,b)=>a-b);
+    for(let j=1;j<ts.length;j++){const lo=ts[j-1],hi=ts[j],mid=(lo+hi)/2;if(hi-lo>.025&&roomFloorContains(c,q.x+dir.x*mid,q.z+dir.z*mid))intervals.push({start:lo,end:hi});}
    }
-   if(hi-lo>.025)intervals.push({start:lo,end:hi});
   }
   intervals.sort((a,b)=>a.start-b.start);const merged:{start:number;end:number}[]=[];
   for(const i of intervals){const last=merged.at(-1);if(last&&i.start<=last.end+EPS)last.end=Math.max(last.end,i.end);else merged.push({...i});}
@@ -89,7 +100,7 @@ export function corniceMesh(wall:WallVisual,runs:readonly CorniceRun[],joins?:Wa
   if(len<=.025)continue;
   // Concave cove profile with a small lip at the ceiling and wall edges.
   const s=new THREE.Shape();s.moveTo(0,0);s.lineTo(.055,0);s.lineTo(.055,.004);
-  for(let j=1;j<=8;j++){const t=j*Math.PI/16;s.lineTo(.004+.051*Math.cos(t),.004+.051*Math.sin(t));}
+  for(let j=1;j<=8;j++){const t=j*Math.PI/16;s.lineTo(.055-.051*Math.sin(t),.055-.051*Math.cos(t));}
   s.lineTo(0,.055);s.closePath();
   const g=new THREE.ExtrudeGeometry(s,{depth:len,bevelEnabled:false});
   g.applyMatrix4(new THREE.Matrix4().makeBasis(normal,b.up.clone().negate(),b.along).setPosition(start));
@@ -98,5 +109,5 @@ export function corniceMesh(wall:WallVisual,runs:readonly CorniceRun[],joins?:Wa
   applySkirtingCuts(m,start,end,normal,.055,cuts,r.start<EPS,r.end>=b.l-EPS);
   collect(m,parts);
  }
- const m=batch(parts,"Coved wall-to-ceiling cornice");if(m)m.userData.nominalCornice=true;return m;
+ const m=batch(parts,"Coved wall-to-ceiling cornice");if(m){m.material.dispose();m.material=whiteCeilingPaint();m.userData.nominalCornice=true;}return m;
 }

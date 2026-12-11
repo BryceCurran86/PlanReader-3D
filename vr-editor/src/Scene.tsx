@@ -1,3 +1,10 @@
+import {startArchitecturalCompression} from "./architecturalAssets.ts";
+import {createFinishedCorniceBatch} from "./finishedCorniceBatch";
+import {xrFoveationWindow,type XrFoveationState} from "./visualRealism";
+import {bakeFloorDaylight} from "./floorDaylightBake";
+import {whiteCeilingPaint,updateCeilingPaintLight} from "./ceilingPaint";
+import {sourceRoomFinishBatches,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
+import {bakeFloorContactLight,type FloorLightmap} from "./floorContactLightmap";
 import {validFloorFinishRegions,finishVertices} from "./floorFinishRegions";
 import {localDesignElevations} from "./designStoreys";
 import {localBuildingShell} from "./connectedDraftShell";
@@ -7,7 +14,7 @@ import {serviceRouteStudy} from "./serviceRouteStudy";
 import type {ServiceConnection} from "./serviceRouteStudy";
 import {chooseVisibleObject} from "./objectPickPriority";
 import {roomFloorHostId,roomFloorVertices,subdivideFloorRegions} from "./roomFloorRegions";
-import {DesktopRenderGovernor,DesktopFrameDemand} from "./visualRealism";
+import {DesktopRenderGovernor,DesktopFrameDemand,adaptiveRenderQuality} from "./visualRealism";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -367,6 +374,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     if (!parent) return;
 
     const scene = new THREE.Scene();
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    } catch {
+      setRenderError("WebGL is unavailable. The source evidence inspector remains usable without 3D.");
+      return;
+    }
+    const compressedAssets=startArchitecturalCompression(renderer);
     const wallTextures=createWallTextureLibrary();
     const details=createMaterialDetailLibrary();
     const initialPreset = VISUAL_PRESETS[visualSettings.current.mood];
@@ -399,13 +414,6 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     scene.add(grid);
 
     const camera = new THREE.PerspectiveCamera(65, 1, 0.01, 2500);
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
-    } catch {
-      setRenderError("WebGL is unavailable. The source evidence inspector remains usable without 3D.");
-      return;
-    }
     setRenderError(null);
     renderer.domElement.tabIndex = 0;
     renderer.domElement.setAttribute(
@@ -415,7 +423,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1,
       maxRenderPixelRatio(visualSettings.current.quality, false)));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.toneMappingExposure = initialPreset.exposure;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -432,10 +440,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     // A source/example inspection scene uses the inexpensive neutral studio map.
     // The photographic exterior is illustrative only for the editable starter house.
     const architecturalStarter=manifest.scope.workspaceId==="starter-house-local";
-    if(architecturalStarter)void new RGBELoader().loadAsync(architecturalAssetUrl("outdoor.hdr")).then(hdr=>{
+    let hdrRequested=false;
+    function ensureArchitecturalHDR(){if(hdrRequested)return;hdrRequested=true;void new RGBELoader().loadAsync(architecturalAssetUrl("outdoor.hdr")).then(hdr=>{
       if(disposedScene){hdr.dispose();return;}
       hdr.mapping=THREE.EquirectangularReflectionMapping;outdoorHdr=hdr;renderer.domElement.dataset.architecturalEnvironment="loaded";
-    }).catch(error=>{if(!disposedScene)renderer.domElement.dataset.architecturalEnvironment="failed";console.error("Local architectural HDR unavailable",error);});
+    }).catch(error=>{if(!disposedScene)renderer.domElement.dataset.architecturalEnvironment="failed";console.error("Local architectural HDR unavailable",error);});}
+    if(architecturalStarter)ensureArchitecturalHDR();
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType("local-floor");
     parent.append(renderer.domElement);
@@ -455,7 +465,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     roughTile.colorSpace = THREE.NoColorSpace;
     roughTile.needsUpdate = true;
 
-    const itemView = createCatalogueScene(scene);
+    const itemView = createCatalogueScene(scene,compressedAssets.loader);
     const sourceItemHosts = itemControls.current.demo ? demoCatalogueHosts(scene) : [];
     sourceItemHosts.push(draftSiteHost(scene));
     let renderHosts = sourceItemHosts;
@@ -1239,6 +1249,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     // Source-independent wall proposals stay in a clearly tinted review layer.
     // Never insert them into pickables, original source witness, or quantity DTO.
     const wallAdditionLayer = new THREE.Group();
+    const finishedCornices=createFinishedCorniceBatch(scene);
     wallAdditionLayer.name = "UnapprovedNewWallStudy";
     scene.add(wallAdditionLayer);
     const serviceLayer=new THREE.Group();serviceLayer.name="Provisional service routes";scene.add(serviceLayer);
@@ -1354,6 +1365,76 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     const shellGroup=new THREE.Group();shellGroup.name="LocalDraftConnectedShell";scene.add(shellGroup);
     let currentShell:DraftShell|null=null;
     let shellGeometryKey="";
+    const roomFinishLayer=new THREE.Group();roomFinishLayer.name="Imported room finishes";scene.add(roomFinishLayer);
+    let roomFinishInputs:readonly unknown[]=[];
+    let roomContactLight:FloorLightmap|null=null;
+    let roomDaylight:THREE.DataTexture|null=null;
+    let surfaceDaylightInputs:readonly unknown[]=[];let surfaceDaylightMood:LightingMood|null=null;
+    let wallDaylight:THREE.DataTexture|null=null,ceilingDaylight:THREE.DataTexture|null=null;
+    const litSurfaces=new Set<THREE.MeshStandardMaterial>();
+    function clearSurfaceDaylight(){
+      for(const m of litSurfaces){m.lightMap=null;m.needsUpdate=true;}
+      litSurfaces.clear();wallDaylight?.dispose();ceilingDaylight?.dispose();wallDaylight=ceilingDaylight=null;
+    }
+    function refreshSurfaceDaylight(mood:LightingMood){
+      const state=build.current.buildState,level=build.current.buildLevel,bounds=gardenBounds;
+      const key=[state.walls,state.ceilings,level,currentShell,lastAddedWall,bounds,appliedProjection];
+      if(!key.every((v,i)=>v===surfaceDaylightInputs[i])){
+        surfaceDaylightInputs=key;clearSurfaceDaylight();surfaceDaylightMood=null;
+        if(bounds&&level&&level!=="all"&&!appliedProjection&&currentShell){
+          const heights=state.ceilings.filter(c=>c.levelId===level&&c.scopeKey===sceneScope).map(c=>c.heightM).sort((a,b)=>a-b);
+          const h=heights[Math.floor(heights.length/2)]??2.4;
+          wallDaylight=bakeFloorDaylight(state.walls,sceneScope,level,bounds,64,Math.min(1.3,h*.5),true);
+          ceilingDaylight=bakeFloorDaylight(state.walls,sceneScope,level,bounds,64,Math.max(.1,h-.03));
+          for(const root of [wallAdditionLayer,shellGroup])root.traverse(o=>{
+            if(!(o instanceof THREE.Mesh)||!(o.material instanceof THREE.MeshStandardMaterial)||o.material.transparent||!o.material.visible)return;
+            const map=o.userData.catalogueWallFace?wallDaylight:o.userData.surfaceKind==="ceiling"&&o.material.userData.whiteCeilingPaint?ceilingDaylight:null;
+            if(!map||o.material.lightMap) return;
+            const p=o.geometry.getAttribute("position");if(!p)return;
+            const uv=new Float32Array(p.count*2);
+            for(let i=0;i<p.count;i++){uv[i*2]=(p.getX(i)-bounds.minX)/(bounds.maxX-bounds.minX);uv[i*2+1]=(p.getZ(i)-bounds.minZ)/(bounds.maxZ-bounds.minZ);}
+            o.geometry.setAttribute("uv1",new THREE.BufferAttribute(uv,2));
+            o.material.lightMap=map;o.material.needsUpdate=true;litSurfaces.add(o.material);
+          });
+        }
+        renderer.domElement.dataset.surfaceDaylight=String(litSurfaces.size);
+      }
+      if(surfaceDaylightMood===mood)return;surfaceDaylightMood=mood;
+      const intensity=mood==="daylight"?.65:mood==="dusk"?.12:0;
+      for(const m of litSurfaces)m.lightMapIntensity=intensity;
+    }
+
+    function refreshImportedFinishes(){
+      const state=build.current.buildState,level=build.current.buildLevel;
+      const slabs=visualSettings.current.independentSlabs,items=itemControls.current.items;
+      const finishKey=items.filter(i=>i.target==="floor"&&getCatalogueItem(i.itemId)?.visual.kind==="surface").map(i=>i.hostId+"|"+i.itemId).sort().join(";");
+      const inputs=[state.ceilings,state.walls,state.floorFinishRegions,level,slabs,finishKey,currentShell];
+      if(inputs.every((v,i)=>v===roomFinishInputs[i]))return;
+      roomFinishInputs=inputs;
+      roomContactLight?.texture.dispose();roomContactLight=null;roomDaylight?.dispose();roomDaylight=null;
+      for(const child of [...roomFinishLayer.children]){roomFinishLayer.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
+      if(!level||level==="all"||!state.ceilings.some(c=>c.previewFloorFinish))return;
+      // Explicit user finishes always win. Do not double-coat an edited room.
+      if(state.floorFinishRegions?.some(r=>r.levelId===level)||items.some(i=>i.target==="floor"&&i.hostId===localFloorHostId(level)&&getCatalogueItem(i.itemId)?.visual.kind==="surface"))return;
+      const excluded=new Set(state.ceilings.filter(c=>items.some(i=>i.target==="floor"&&i.hostId===roomFloorHostId(c.proposalId))).map(c=>c.proposalId));
+      let top=(currentShell?.levelId===level?currentShell.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices.flatMap((_,i)=>i%3===0&&s.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?s.vertices.slice(i,i+3):[])):[]);
+      if(!top.length){const base=slabs.filter(s=>s.levelId===level&&s.kind==="house"&&Math.abs(s.topM)<.005);if(base.length===1){const s=base[0];top=previewSlabTop(s.x,s.z,s.widthM,s.depthM);}}
+      if(top.length){
+        const bounds={minX:Infinity,minZ:Infinity,maxX:-Infinity,maxZ:-Infinity};
+        for(const v of top){bounds.minX=Math.min(bounds.minX,v[0]);bounds.maxX=Math.max(bounds.maxX,v[0]);bounds.minZ=Math.min(bounds.minZ,v[2]);bounds.maxZ=Math.max(bounds.maxZ,v[2]);}
+        roomContactLight=bakeFloorContactLight(state.walls,sceneScope,level,bounds);
+        if(roomContactLight)roomDaylight=bakeFloorDaylight(state.walls,sceneScope,level,bounds);
+      }
+      const layer=renderSourceRoomFinishes(sourceRoomFinishBatches(state.ceilings,top,level,sceneScope,excluded,state.walls),details,roomContactLight);
+      if(roomDaylight)for(const mesh of layer.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial){mesh.material.lightMap=roomDaylight;mesh.material.lightMapIntensity=0.8;}
+      renderer.domElement.dataset.bakedDaylight=roomDaylight?"ready":"none";
+      renderer.domElement.dataset.floorContactLight=roomContactLight?"baked":"none";
+      renderer.domElement.dataset.draftWalls=String(state.walls.length);
+      renderer.domElement.dataset.connectedShell=currentShell?"closed":"open";
+      roomFinishLayer.add(layer);
+      renderer.domElement.dataset.importedFinishBatches=String(layer.children.length);
+    }
+
     let gardenBounds:{minX:number;maxX:number;minZ:number;maxZ:number}|null=null;
     let shellFloorHosts:CatalogueHost[]=[];
     let lastShellHosts:CatalogueHost[]|null=null;
@@ -1374,10 +1455,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const item=getCatalogueItem(r.itemId);if(!item||item.visual.kind!=="surface")continue;
         const vertices=finishVertices(top,r);if(!vertices.length)continue;
         const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();
-        const pattern=item.visual.pattern,repeat=item.visual.repeatM??[.5,.5];physicalUV(g,repeat[0],repeat[1]);
+        const pattern=item.visual.pattern,repeat=item.visual.repeatM??[.5,.5];physicalUV(g,repeat[0]*(pattern==="plank"?4:1),repeat[1]*(pattern==="plank"?2:1));
         const material=new THREE.MeshStandardMaterial({color:item.visual.color,roughness:item.visual.roughness,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
-        const maps=details.get(pattern==="plank"?"plank":pattern==="woven"?"woven":pattern==="tile"?"tile":"concrete");
-        material.map=maps.map;material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;
+        const maps=details.get(pattern==="plank"?"plank":pattern==="woven"?"woven":pattern==="tile"?"tile":pattern==="fleck"?"fleck":"concrete");
+        material.map=maps.map;material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;material.normalScale.setScalar(pattern==="plank"?.65:pattern==="tile"?.55:.25);
         const mesh=new THREE.Mesh(g,material);mesh.position.y=y+.008;mesh.receiveShadow=true;mesh.userData.surfaceKind="floor";mesh.userData.floorFinishRegion=r.id;mesh.name="Floor finish "+item.label;parent.add(mesh);
       }
     }
@@ -1386,14 +1467,19 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const {walls,ceilings}=build.current.buildState;
       if(regionWalls!==walls||regionCeilings!==ceilings){regions=subdivideFloorRegions(ceilings,walls);regionWalls=walls;regionCeilings=ceilings;}
       const roofOptions=construction.current.shellSettings.roofOptions??DEFAULT_ROOF_OPTIONS;
-      const inputs=[next,roofOptions,regions,build.current.buildState.floorFinishRegions];
+      const inputs=[next,roofOptions,regions,build.current.buildState.floorFinishRegions,walls,build.current.buildLevel];
       const changed=inputs.some((v,i)=>v!==shellInputs[i]);
       if(changed)shellInputs=inputs;
-      const key=changed?JSON.stringify([next,roofOptions,regions.map(c=>[c.proposalId,c.levelId,c.start,c.end,c.polygon]),build.current.buildState.floorFinishRegions]):shellGeometryKey;
+      const key=changed?JSON.stringify([next,roofOptions,regions.map(c=>[c.proposalId,c.levelId,c.start,c.end,c.polygon]),build.current.buildState.floorFinishRegions,next?null:walls.map(w=>[w.proposalId,w.start,w.end]),build.current.buildLevel]):shellGeometryKey;
       if(key!==shellGeometryKey){
         shellGeometryKey=key;currentShell=next;shellVisibilityInputs=[];
         itemView.clear();shellFloorHosts=[];gardenBounds=null;
-        if(manifest.scope.workspaceId==="starter-house-local"&&next){const vertices=next.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices);if(vertices.length)gardenBounds={minX:Math.min(...vertices.map(v=>v[0])),maxX:Math.max(...vertices.map(v=>v[0])),minZ:Math.min(...vertices.map(v=>v[2])),maxZ:Math.max(...vertices.map(v=>v[2]))};}
+        if(next){const vertices=next.surfaces.filter(s=>s.kind==="floor").flatMap(s=>s.vertices);if(vertices.length)gardenBounds={minX:Math.min(...vertices.map(v=>v[0])),maxX:Math.max(...vertices.map(v=>v[0])),minZ:Math.min(...vertices.map(v=>v[2])),maxZ:Math.max(...vertices.map(v=>v[2]))};}
+        if(!gardenBounds&&walls.length){
+          const scoped=walls.filter(w=>w.scopeKey===sceneScope&&w.levelId===build.current.buildLevel);
+          const pts=scoped.flatMap(w=>[w.start,w.end]);
+          if(pts.length)gardenBounds={minX:Math.min(...pts.map(p=>p[0])),maxX:Math.max(...pts.map(p=>p[0])),minZ:Math.min(...pts.map(p=>p[1])),maxZ:Math.max(...pts.map(p=>p[1]))};
+        }
         for(const child of [...shellGroup.children]){shellGroup.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
         for(const surface of next?.surfaces??[]){
           const split=surface.kind==="roof"?roofSkinAndGables(next?.skylights?.roofVertices??surface.vertices):null;
@@ -1413,10 +1499,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           }
           const surfaceVertices=surface.kind==="ceiling"?next?.skylights?.ceilingVertices??surface.vertices:surface.vertices;
           const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(surfaceVertices.flat(),3));geometry.computeVertexNormals();
-          const material=new THREE.MeshStandardMaterial({color:surface.kind==="floor"?0xb4b1a8:0xf4f0e6,roughness:.85,side:THREE.DoubleSide});
+          const material=surface.kind==="ceiling"?whiteCeilingPaint():new THREE.MeshStandardMaterial({color:surface.kind==="floor"?0xb4b1a8:0xf4f0e6,roughness:.85,side:THREE.DoubleSide});
           physicalUV(geometry,.5,.5);
           if(surface.kind==="floor"){const maps=details.get("concrete");material.color.setHex(0xc8c5bc);material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=.0015;material.roughness=.87;material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;}
-          if(surface.kind==="ceiling"){const maps=details.get("plaster");material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;material.normalScale.set(.15,.15);material.roughness=.86;}
+          if(surface.kind==="ceiling"){updateCeilingPaintLight(material,visualSettings.current.mood,false);const maps=details.get("plaster");material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;material.normalScale.set(.15,.15);material.roughness=.86;}
           const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind=surface.kind;mesh.receiveShadow=true;mesh.castShadow=surface.kind!=="floor";shellGroup.add(mesh);
           if(next&&surface.kind==="ceiling")registerShellComponent(mesh,next.levelId+":ceiling","Ceiling","ceiling");
           if(surface.kind==="floor"&&next){const vertices=surface.vertices.flatMap((_,i)=>i%3===0&&surface.vertices.slice(i,i+3).every(v=>Math.abs(v[1]-.002)<1e-6)?surface.vertices.slice(i,i+3):[]);if(vertices.length){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(vertices.flat(),3));g.computeVertexNormals();const host=new THREE.Mesh(g,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));host.userData.surfaceKind="floor";shellGroup.add(host);shellFloorHosts.push({id:localFloorHostId(next.levelId),target:"floor",mesh:host});for(const c of regions.filter(c=>c.levelId===next.levelId)){const room=roomFloorVertices(vertices,c);if(!room.length)continue;const geometry=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(room.flat(),3));geometry.computeVertexNormals();const region=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide,visible:false}));region.userData.surfaceKind="floor";shellGroup.add(region);shellFloorHosts.push({id:roomFloorHostId(c.proposalId),target:"floor",mesh:region});}}}
@@ -1467,16 +1553,21 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let lastBuildWalls = build.current.buildState.walls;
     let lastBuildCeilings = build.current.buildState.ceilings;
     let lastBuildLevel = build.current.buildLevel;
+    let lastBuildStoreys=build.current.buildState.designStoreys;
     let lastCeilingCutouts:DraftShell["skylights"]|undefined;
     let lastDraftProjection: FootprintProjection | null = null;
     let lastReviewSketch: WallVisual | null | undefined;
     let lastReviewWalls: WallVisual[] | undefined;
     const stackedShells=new THREE.Group();stackedShells.name="Design storey shell overview";scene.add(stackedShells);
-    let stackedShellKey="",stackedRoofTop=0;
+    let stackedShellKey="",stackedRoofTop=0;let stackedShellInputs:readonly unknown[]=[];
     function refreshStackedShells(){
       const state=build.current.buildState,all=interaction.current.level==="all"&&!!state.designStoreys?.length;
+      const settings=construction.current.shellSettings;
+      const inputs=[all,state.walls,state.ceilings,state.designStoreys,settings,state.floorFinishRegions];
+      if(inputs.every((v,i)=>v===stackedShellInputs[i]))return;
+      stackedShellInputs=inputs;
       const sources=[...new Set(manifest.objects.map(o=>o.levelId).filter((v):v is string=>!!v))];
-      const elevations=localDesignElevations(sources,state),settings=construction.current.shellSettings;
+      const elevations=localDesignElevations(sources,state);
       const key=all?JSON.stringify([state.walls,state.ceilings,state.designStoreys,settings,state.floorFinishRegions]):"";
       if(key===stackedShellKey)return;stackedShellKey=key;stackedRoofTop=0;
       for(const o of [...stackedShells.children]){stackedShells.remove(o);if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}}
@@ -1497,17 +1588,18 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const { buildState, buildLevel } = build.current;
       const ceilingCutouts=appliedProjection?undefined:construction.current.shell?.skylights;
       const stacked=!buildLevel&&!!buildState.designStoreys?.length;
-      const elevations=stacked?localDesignElevations([...new Set(manifest.objects.map(o=>o.levelId).filter((v):v is string=>!!v))],buildState):{};
-      const offset=(id:string)=>stacked?(elevations[id]??0):0;
+
       refreshStackedShells();
       if (lastCeilingCutouts===ceilingCutouts&&lastBuildWalls === buildState.walls && lastBuildCeilings === buildState.ceilings &&
-          lastBuildLevel === buildLevel && lastDraftProjection === appliedProjection &&
+          lastBuildLevel === buildLevel &&lastBuildStoreys===buildState.designStoreys&& lastDraftProjection === appliedProjection &&
           lastReviewSketch === addedWallRef.current && lastReviewWalls === addedWallsRef.current) return;
       lastCeilingCutouts=ceilingCutouts;
+      const elevations=stacked?localDesignElevations([...new Set(manifest.objects.map(o=>o.levelId).filter((v):v is string=>!!v))],buildState):{};
+      const offset=(id:string)=>stacked?(elevations[id]??0):0;
       lastDraftProjection = appliedProjection;
       lastBuildWalls = buildState.walls;
       lastBuildCeilings = buildState.ceilings;
-      lastBuildLevel = buildLevel;
+      lastBuildLevel = buildLevel;lastBuildStoreys=buildState.designStoreys;
       lastReviewSketch = addedWallRef.current;
       lastReviewWalls = addedWallsRef.current;
       const requested = [...lastReviewWalls, ...buildState.walls.filter(
@@ -1526,6 +1618,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         .map(ceiling => appliedProjection ? projectCeiling(ceiling, appliedProjection) : ceiling);
       const signature = JSON.stringify([active, ceilings,ceilingCutouts?.cutDrafts,ceilingCutouts?.cutRanges,elevations,stacked]);
       if (lastAddedWall === signature) return;
+      finishedCornices.clear();
       lastAddedWall = signature;
       // Separate adjacency mesh: rebuilding junctions must not reset unchanged door poses.
       for(const child of [...junctionLayer.children]){junctionLayer.remove(child);if(child instanceof THREE.Mesh){child.geometry.dispose();(Array.isArray(child.material)?child.material:[child.material]).forEach(m=>m.dispose());}}
@@ -1557,7 +1650,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(group.userData.corniceKey!==corniceKey){
           const old=group.children.find(c=>c.userData.nominalCornice);
           if(old instanceof THREE.Mesh){group.remove(old);old.geometry.dispose();(Array.isArray(old.material)?old.material:[old.material]).forEach(m=>m.dispose());}
-          const cornice=corniceMesh(wall,runs,corner);if(cornice)group.add(cornice);group.userData.corniceKey=corniceKey;
+          const cornice=corniceMesh(wall,runs,corner);if(cornice){updateCeilingPaintLight(cornice.material,visualSettings.current.mood,false);group.add(cornice);}group.userData.corniceKey=corniceKey;
         }
         nextMeshes.set(key,{signature,object:group});
         let hosts=wallHostCache.get(group);
@@ -2141,7 +2234,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         else reportTool(target.hint);
         return;
       }
-      if (!resize.current.enabled){syncItems();if(!multiSelect&&interaction.current.mode==="inspect"&&itemView.operateCabinet(raycaster,60)){reportTool("Cabinet front operated.");return;}const context=itemView.contextAt(raycaster,60);finishContext=context;finishGroup=context?initialFinishGroup(context):null;finishPage=0;cabinetPage="home";updateDraftSelection(null);selectAtRay();if(context?.component)reportTool("Selected "+context.component.label); }
+      if (!resize.current.enabled){syncItems();if(!multiSelect&&interaction.current.mode==="inspect"&&itemView.operateCabinet(raycaster,60)){reportTool("Fitting operated.");return;}const context=itemView.contextAt(raycaster,60);finishContext=context;finishGroup=context?initialFinishGroup(context):null;finishPage=0;cabinetPage="home";updateDraftSelection(null);selectAtRay();if(context?.component)reportTool("Selected "+context.component.label); }
     }
     function dragOver(event: DragEvent) {
       if (event.dataTransfer?.types.some(type => type === CATALOGUE_DRAG_TYPE || type === OPENING_DRAG_TYPE) &&
@@ -2384,7 +2477,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(fixture){
         const to=fixtureDestination(fixture,index);
         if(Math.hypot(to[0]-fixture.entry.point[0],to[1]-fixture.entry.point[2])>=.025)itemControls.current.onAction({kind:"edit-fixture",id:fixture.entry.id,edit:"move-to",move:{from:fixture.entry.point,to}});
-        else if(itemView.operateCabinet(raycaster,topEditing()?60:4))reportTool("Cabinet front operated.");
+        else if(itemView.operateCabinet(raycaster,topEditing()?60:4))reportTool("Fitting operated.");
         else reportTool("Fitting selected · hold trigger and move it, or right grip for finishes.");
         return;
       }
@@ -2789,18 +2882,34 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let appliedMovementKey:readonly unknown[]=[];
     let planExtra:WallVisual[]=[];let planExtraBatch:WallVisual[]|undefined;let planExtraSingle:WallVisual|null|undefined;
     let frameStart=0,previousFrame=0,frameCount=0,worstFrame=0;
-    let qualityPreference:RenderQuality|null=null,wasPresenting=false;
+    let qualityPreference:RenderQuality|null=null,wasPresenting=false;let foveationState:XrFoveationState={slow:0,fast:0};
     let sourceAppearanceKey: readonly unknown[] = [];
     let surfaceVisibilityKey: readonly unknown[] = [];
     const desktopGovernor=new DesktopRenderGovernor(),desktopDemand=new DesktopFrameDemand();
+    // Software WebGL cannot sustain a hardware-sized render budget. Detect the
+    // actual renderer, not the browser or test environment; XR is unaffected.
+    const gl=renderer.getContext(),debugRenderer=gl.getExtension("WEBGL_debug_renderer_info");
+    const rendererName=String(gl.getParameter(debugRenderer?.UNMASKED_RENDERER_WEBGL??gl.RENDERER));
+    const softwareDesktop=/swiftshader|llvmpipe|softpipe|software rasterizer/i.test(rendererName);
+    const desktopPixelRatio=(quality:RenderQuality)=>Math.min(window.devicePixelRatio||1,maxRenderPixelRatio(quality,false),softwareDesktop?.5:Infinity);
+    if(softwareDesktop){renderer.setPixelRatio(desktopPixelRatio("performance"));onResize();}
+
+    renderer.domElement.dataset.softwareRenderer=String(softwareDesktop);
+    let desktopInputUntil=-Infinity;
+    const yieldDesktopInput=(event:Event)=>{
+      if(!renderer.xr.isPresenting&&event.target instanceof Node&&!renderer.domElement.contains(event.target))
+        desktopInputUntil=performance.now()+120;
+    };
+    for(const type of ["pointerdown","pointerup","keydown","input","change"])window.addEventListener(type,yieldDesktopInput,true);
+
     renderer.setAnimationLoop((now) => {
       const presenting=renderer.xr.isPresenting;
       if(!presenting){
         const paused=document.hidden||sceneLoading.current();
         if(paused){desktopDemand.reset();desktopGovernor.idle();return;}
-        if(!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
+        if(performance.now()<desktopInputUntil||!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
         controls.update();
-        const state=[interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
+        const state=[desktopGovernor.cap,itemView.motionRevision(),itemView.photoFurnitureCount(),interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
         const pendingLining=sourceLiningCursor<sourceLiningPending.length&&sourceLiningCache.size<120&&sourceLiningVertices<1_000_000;
         if(!desktopDemand.shouldDraw(now,state,!!startPointer||pendingLining)){desktopGovernor.idle();return;}
       }else{desktopGovernor.reset();desktopDemand.reset();}
@@ -2808,10 +2917,13 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       stationaryNavigation(now);
       const { mood: activeMood, quality: requestedQuality, detail: activeDetail,
         inspection: activeInspection } = visualSettings.current;
-      if(!presenting||presenting!==wasPresenting||qualityPreference!==requestedQuality){qualityPreference=requestedQuality;frameStart=previousFrame=frameCount=worstFrame=0;}
+      if(!presenting||presenting!==wasPresenting||qualityPreference!==requestedQuality){qualityPreference=requestedQuality;frameStart=previousFrame=frameCount=worstFrame=0;foveationState={slow:0,fast:0};}
       wasPresenting=presenting;
       // During an active desktop grab, defer resolution/shadow changes until release.
-      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:requestedQuality;
+      // Apply the governor's existing runtime cap to desktop work; preserve XR quality.
+      const desktopQuality=adaptiveRenderQuality(requestedQuality,softwareDesktop?0:desktopGovernor.cap);
+      const activeQuality=presenting?requestedQuality:startPointer&&lastQuality?lastQuality:desktopQuality;
+      renderer.domElement.dataset.activeRenderQuality=activeQuality;
       // Fallback xr-standard grips when SteamVR omits native squeeze events.
       // Native grip events always take precedence. Neither path changes source.
       const { buildState, buildLevel } = build.current;
@@ -2881,8 +2993,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       const currentStage = construction.current.stage;
       syncInputSelection();
-      refreshDimensions();refreshShell();for(const m of stackedShells.children)m.visible=displaySurface(construction.current.stage,m.userData.surfaceKind);
-      if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);lastPreviewLighting=now;}
+      refreshDimensions();refreshShell();refreshImportedFinishes();refreshSurfaceDaylight(activeMood);roomFinishLayer.visible=construction.current.stage==="finished"&&!appliedProjection;for(const batch of roomFinishLayer.children)for(const mesh of batch.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial&&mesh.material.lightMap)mesh.material.lightMapIntensity=visualSettings.current.mood==="daylight"?.8:visualSettings.current.mood==="dusk"?.18:0;for(const m of stackedShells.children)m.visible=displaySurface(construction.current.stage,m.userData.surfaceKind);
+      if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);renderer.domElement.dataset.photoFurniture=String(itemView.photoFurnitureCount());renderer.domElement.dataset.savedFixtureDraws=String(itemView.savedFixtureDraws());
+      itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);itemView.updateMicroDetail(lightEye,activeQuality);lastPreviewLighting=now;}
       const framing = currentStage === "framing" || currentStage === "rough-in" || currentStage==="insulation";
       const liningStage=isLiningStage(currentStage)?currentStage:null;
       // Preview only; keep original source surfaces, review openings and all quantity links intact.
@@ -2914,13 +3027,15 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       junctionLayer.visible=layerVisible(construction.current.layers,"framing",currentStage==="framing"||currentStage==="insulation");
       for(const child of junctionLayer.children)child.visible=junctionLayer.visible;
-      const visibilityKey=[currentStage,construction.current.layers,interaction.current.visibleIds,
+      const visibilityKey=[currentStage,build.current.buildState.walls,construction.current.layers,interaction.current.visibleIds,
         resize.current.projection,draftMap.current,topEditing(),directSelection.current.kind,gripMode,selectedDraftId,lastAddedWall,construction.current.liningBoard,inspectedWall];
       if(!visibilityKey.every((v,i)=>v===surfaceVisibilityKey[i])){
       surfaceVisibilityKey=visibilityKey;
+      const importedDraft=build.current.buildState.walls.some(w=>w.scopeKey===sceneScope&&/^design-/.test(w.proposalId));
       for (const obj of pickables) {
         const kind = obj.userData.surfaceKind;
-        const displayed = sourceVisible(obj);
+        const row=sourceById.get(obj.userData.objectId);
+        const displayed = sourceVisible(obj)&&!(currentStage==="finished"&&importedDraft&&row?.geometry?.kind==="wallLine");
         const visible = displaySurface(currentStage, kind);
         if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
           obj.visible = displayed;
@@ -3083,7 +3198,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       // Local draft-only selection/hover highlight. No source mesh or priced
       // quantity is modified; original colours are restored when deselected.
       for (const group of wallAdditionLayer.children) {
-        if(group instanceof THREE.Mesh&&group.userData.surfaceKind==="ceiling"&&group.material instanceof THREE.MeshStandardMaterial){group.material.emissive.setHex(group.userData.proposalId===selectedDraftId?0x16ad83:0);group.material.emissiveIntensity=group.userData.proposalId===selectedDraftId?.65:0;continue;}
+        if(group instanceof THREE.Mesh&&group.userData.surfaceKind==="ceiling"){for(const m of Array.isArray(group.material)?group.material:[group.material])if(m instanceof THREE.MeshStandardMaterial)updateCeilingPaintLight(m,activeMood,group.userData.proposalId===selectedDraftId);continue;}
         if (!group.userData.reviewOnlyWallProposal) continue;
         const id = group.userData.proposalId as string;
         const selected = id === selectedDraftId || (multiSelect&&selectedGroup.has(id))||finishContext?.hit.hostId==="draft-wall:"+id;
@@ -3099,6 +3214,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if (part.userData.originalDraftColor === undefined)
             part.userData.originalDraftColor=material.color.getHex();
           const base = part.userData.originalDraftColor as number;
+          if(part.userData.nominalCornice||part.userData.illustrativeTrim)continue;
           if(part.userData.selectionEdge){part.visible=selected||hovered;material.color.setHex(0x85dce8);continue;}
           if (material instanceof THREE.MeshStandardMaterial) {
             material.emissive.setHex(selected ? 0x208b9e : 0);
@@ -3163,6 +3279,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       const outdoor=visualSettings.current.outdoor&&!topEditing();
       // Show the packaged photographic environment only in outdoor daylight presentation; plan views remain neutral.
+      if(activeQuality!=="performance"&&activeMood==="daylight"&&buildState.walls.length)ensureArchitecturalHDR();
       const photographicSky=outdoor&&activeMood==="daylight"&&activeQuality!=="performance"&&outdoorHdr!==null;
       environment.update(outdoor,activeMood==="night",lightEye.x,lightEye.z,photographicSky,gardenBounds,activeQuality!=="performance");
       const budget=realismBudget(activeQuality,renderer.xr.isPresenting);
@@ -3176,10 +3293,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       siteFence.update(visualSettings.current.siteBounds,visualSettings.current.fence,outdoor);
       slabsView.update(visualSettings.current.independentSlabs,interaction.current.level);
       if(gardenBounds&&shadowHouseBounds!==gardenBounds){shadowHouseBounds=gardenBounds;lightCenter.set((gardenBounds.minX+gardenBounds.maxX)/2,1.2,(gardenBounds.minZ+gardenBounds.maxZ)/2);const extent=architecturalShadowExtent(gardenBounds.maxX-gardenBounds.minX,gardenBounds.maxZ-gardenBounds.minZ);const sc=sunlight.shadow.camera;sc.left=sc.bottom=-extent;sc.right=sc.top=extent;sc.near=.5;sc.far=80;sc.updateProjectionMatrix();sunlight.target.position.copy(lightCenter);scene.add(sunlight.target);sunlight.position.set(...VISUAL_PRESETS[activeMood].sunPosition).add(lightCenter);shadowKey=[];}
-      const nextMaterialKey=[activeQuality,lastAddedWall,currentShell,itemControls.current.items,currentStage,construction.current.layers,renderer.xr.isPresenting];
+      const nextMaterialKey=[activeQuality,lastAddedWall,currentShell,roomFinishInputs,itemControls.current.items,currentStage,construction.current.layers,renderer.xr.isPresenting];
       if(!nextMaterialKey.every((v,i)=>v===materialBudgetKey[i])){
         materialBudgetKey=nextMaterialKey;
-        for(const layer of [wallAdditionLayer,shellGroup])applyMaterialDetailBudget(layer,budget.detail);
+        for(const layer of [wallAdditionLayer,shellGroup,roomFinishLayer])applyMaterialDetailBudget(layer,budget.detail);
         itemView.setDetailEnabled(budget.detail);
       }
       grid.visible = activeInspection.showGrid&&!outdoor;
@@ -3187,7 +3304,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       sunlight.castShadow=useShadows;renderer.shadowMap.enabled=useShadows;
       presentationFloor.visible=useShadows&&!outdoor;
       itemView.setContactShadows(useShadows);
-      const nextShadowKey=[activeMood,activeQuality,useShadows,renderer.xr.isPresenting,openDoors,lastAddedWall,currentShell,buildState.walls,buildState.ceilings,visualSettings.current.independentSlabs,itemControls.current.items,currentStage,construction.current.layers,interaction.current.visibleIds,resize.current.projection,draftMap.current,moveSettings.current.wallMoveState];
+      const nextShadowKey=[itemView.lodTriangleSavings(),itemView.motionRevision(),itemView.photoFurnitureCount(),activeMood,activeQuality,useShadows,renderer.xr.isPresenting,openDoors,lastAddedWall,currentShell,buildState.walls,buildState.ceilings,visualSettings.current.independentSlabs,itemControls.current.items,currentStage,construction.current.layers,interaction.current.visibleIds,resize.current.projection,draftMap.current,moveSettings.current.wallMoveState];
       if(useShadows&&now-lastShadowRefresh>=budget.shadowRefreshMs&&(!nextShadowKey.every((v,i)=>v===shadowKey[i])||renderer.xr.isPresenting!==lastPresenting)){
         shadowKey=nextShadowKey;lastShadowRefresh=now;renderer.shadowMap.needsUpdate=true;
       }
@@ -3209,6 +3326,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
             // Preserve authored PBR roughness across changes in illumination.
           }
         }
+        for(const mesh of shellGroup.children)if(mesh instanceof THREE.Mesh&&mesh.userData.surfaceKind==="ceiling"&&mesh.material instanceof THREE.MeshStandardMaterial&&mesh.material.userData.whiteCeilingPaint)updateCeilingPaintLight(mesh.material,activeMood,false);
+        for(const group of wallAdditionLayer.children)for(const child of group.children)if(child instanceof THREE.Mesh&&child.userData.nominalCornice&&child.material instanceof THREE.MeshStandardMaterial)updateCeilingPaintLight(child.material,activeMood,false);
         lastMood = activeMood;
       }
       if (lastDetail !== activeDetail) {
@@ -3237,8 +3356,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           renderer.shadowMap.needsUpdate=true;
         }
         if(!renderer.xr.isPresenting){
-          renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1,
-            maxRenderPixelRatio(activeQuality,false)));
+          renderer.setPixelRatio(desktopPixelRatio(activeQuality));
           onResize();
         }
         lastQuality = activeQuality;
@@ -3317,6 +3435,16 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           }
         }
       }
+      itemView.refreshPhotoInstances();
+      // Build room reflections only in finished, unprojected local review.
+      // Do not create new HDR/PMREM maps while the headset is presenting.
+      if(!presenting||activeMood!=="daylight"||!budget.detail||currentStage!=="finished"||appliedProjection) itemView.refreshRoomReflections(buildState.ceilings,buildState.walls,sceneScope,build.current.buildLevel,currentStage==="finished"&&activeMood==="daylight"&&budget.detail&&!appliedProjection);
+      const reflections=itemView.reflectionCounts();
+      renderer.domElement.dataset.roomReflectionMaps=String(reflections.rooms);
+      renderer.domElement.dataset.roomReflectiveMaterials=String(reflections.materials);
+      renderer.domElement.dataset.photoInstanceSavings=String(itemView.photoInstanceSavings());renderer.domElement.dataset.lodTriangleSavings=String(itemView.lodTriangleSavings());
+      finishedCornices.refresh(wallAdditionLayer.children,[surfaceVisibilityKey,lastAddedWall],currentStage==="finished"&&!topEditing()&&!appliedProjection,activeMood);
+      renderer.domElement.dataset.corniceDrawSavings=String(finishedCornices.saved());
       renderer.render(scene, camera);
       if(!presenting)desktopGovernor.complete(now,performance.now()-renderStarted);
       // Frame callback cadence is diagnostic, not a compositor/GPU time measurement.
@@ -3328,6 +3456,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           const elapsed=now-frameStart;
           if(elapsed>=2000&&frameCount>0){
             const fps=frameCount*1000/elapsed;
+            const target=(renderer.xr.getSession() as (XRSession&{frameRate?:number})|null)?.frameRate??72;
+            const adaptation=xrFoveationWindow(requestedQuality,foveationState,fps,target,renderer.xr.getFoveation());
+            foveationState=adaptation;
+            if(adaptation.next!==undefined)renderer.xr.setFoveation(adaptation.next);
+
             report(true,{fps:Math.round(fps),frameMs:elapsed/frameCount,worstMs:worstFrame,
               drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,
               geometries:renderer.info.memory.geometries,textures:renderer.info.memory.textures,
@@ -3380,6 +3513,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const closingSession=requestedSession??renderer.xr.getSession();
       if(closingSession)void closingSession.end().catch(()=>{});
       renderer.setAnimationLoop(null);
+      for(const type of ["pointerdown","pointerup","keydown","input","change"])window.removeEventListener(type,yieldDesktopInput,true);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener("dragover", dragOver);
       renderer.domElement.removeEventListener("drop", dropItem);
@@ -3418,7 +3552,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       if(draftDimension){scene.remove(draftDimension);draftDimension.material.map?.dispose();draftDimension.material.dispose();}
       clearDimensions();scene.remove(dimensionGroup);
-      windowDaylight.dispose();itemView.dispose();
+      windowDaylight.dispose();itemView.dispose();finishedCornices.dispose();compressedAssets.dispose();
       editHandles.dispose();scene.remove(editHandles.group);objectHandles.dispose();objectOutline.dispose();clearObjectDimension();gizmo.dispose();
       scene.traverse((o) => {
         if (o instanceof THREE.Mesh || o instanceof THREE.Line) {
@@ -3428,7 +3562,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }
       });
       disposedScene=true;outdoorHdr?.dispose();
-      roughTile.dispose();wallTextures.dispose();details.dispose();environment.dispose();siteFence.dispose();slabsView.dispose();environmentMap.dispose();
+      roughTile.dispose();wallTextures.dispose();clearSurfaceDaylight();roomContactLight?.texture.dispose();roomDaylight?.dispose();details.dispose();environment.dispose();siteFence.dispose();slabsView.dispose();environmentMap.dispose();
       buildOverlay.dispose();
       planOverview.dispose();
       presentationFloor.geometry.dispose();

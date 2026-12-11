@@ -29,6 +29,12 @@ export interface WallAdditionOpening {
   openingKind:"door"|"window"|"passage";
   /** Local walkthrough visual only; omitted from server quantity commands. */
   doorMechanism?:DoorMechanism;
+  /** Source/review local handing; relative to the directed host wall. */
+  doorHingeEnd?:"start"|"end";
+  doorSwingSide?:"left"|"right";
+  /** No source-confirmed swing: never animate or draw an invented arc. */
+  doorSwingUnverified?:boolean;
+  doorLeafWidthM?:number;
   doorHardware?:DoorHardwareFinish;
   frameColor?:number;
   coverings?:Partial<Record<OpeningFinishPart,OpeningCovering>>;
@@ -133,7 +139,7 @@ export function makeWallAdditionCommand(
     sourceSha256:s.sourceSha256,baseModelRevision:s.modelRevision,
     proposalId:sketch.proposalId,levelId:sketch.levelId,
     startPt:[...sketch.start],endPt:[...sketch.end],heightM:sketch.heightM,
-    openings:openings.map(({doorMechanism: _local,doorHardware: _hardware,frameColor:_frame,glassFinish:_glass,trimColors:_trim,coverings:_coverings,...o})=>o),assemblyProfileId,
+    openings:openings.map(({doorMechanism: _local,doorHardware: _hardware,frameColor:_frame,glassFinish:_glass,trimColors:_trim,coverings:_coverings,doorHingeEnd:_hinge,doorSwingSide:_swingSide,doorSwingUnverified:_unverified,doorLeafWidthM:_leafWidth,...o})=>o),assemblyProfileId,
   };
 }
 function obj(raw:unknown):Record<string,unknown>{

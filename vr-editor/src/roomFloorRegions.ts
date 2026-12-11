@@ -1,3 +1,5 @@
+import {wallAssembly} from "./wallProfiles.ts";
+import {openingFits,planLength} from "./buildPlacement.ts";
 import {ShapeUtils,Vector2} from "three";
 import type {CeilingDraft,WallVisual,PlanPoint} from "./buildPlacement.ts";
 type Vertex=[number,number,number];
@@ -75,4 +77,48 @@ export function subdivideFloorRegions(ceilings:readonly CeilingDraft[],walls:rea
   if(regions.length>256)return [...ceilings];
  }
  return regions.flatMap(c=>connectedFaces(c,walls));
+}
+
+/** Remove portions of illustrative finish polygons covered by actual wall
+ * bodies. Keep every floor-height opening clear. Work only on triangles and
+ * only in the room scope; bounded local subtraction leaves source untouched. */
+export function clipImportedFinishAtWalls(vertices:readonly Vertex[],room:FloorRegion,walls:readonly WallVisual[]):Vertex[]{
+ if(!vertices.length||!room.polygon)return [...vertices];
+ const xs=room.polygon.map(p=>p[0]),zs=room.polygon.map(p=>p[1]);
+ const bounds=[Math.min(...xs),Math.min(...zs),Math.max(...xs),Math.max(...zs)];
+ const strips:PlanPoint[][]=[];
+ for(const w of walls){
+  if(w.scopeKey!==room.scopeKey||w.levelId!==room.levelId||!w.assembly?.sourceRole)continue;
+  const len=planLength(w.start,w.end);if(!Number.isFinite(len)||len<.05)continue;
+  const half=wallAssembly(w.assembly).thicknessMm/2000-.001;
+  if(Math.max(w.start[0],w.end[0])+half<bounds[0]||Math.min(w.start[0],w.end[0])-half>bounds[2]||Math.max(w.start[1],w.end[1])+half<bounds[1]||Math.min(w.start[1],w.end[1])-half>bounds[3])continue;
+  const dx=(w.end[0]-w.start[0])/len,dz=(w.end[1]-w.start[1])/len;
+  const at=(t:number,side:number):PlanPoint=>[w.start[0]+dx*t-dz*half*side,w.start[1]+dz*t+dx*half*side];
+  const holes=(w.openings??[]).filter(o=>openingFits(w,o)&&o.sillHeightM<.05).sort((a,b)=>a.offsetM-b.offsetM);
+  let cursor=0;
+  const add=(a:number,b:number)=>{if(b-a>EPS)strips.push([at(a,-1),at(b,-1),at(b,1),at(a,1)]);};
+  for(const o of holes){add(cursor,o.offsetM);cursor=Math.max(cursor,o.offsetM+o.widthM);}add(cursor,len);
+ }
+ if(!strips.length)return [...vertices];
+ let pieces:PlanPoint[][]=[];
+ for(let i=0;i+2<vertices.length;i+=3)pieces.push(vertices.slice(i,i+3).map(v=>[v[0],v[2]]));
+ for(const strip of strips){
+  const side=Math.sign(signedArea(strip));
+  const next:PlanPoint[][]=[];
+  for(const poly of pieces){
+   let remainder=poly;const outside:PlanPoint[][]=[];
+   for(let i=0;i<strip.length&&remainder.length>=3;i++){
+    const a=strip[i],b=strip[(i+1)%strip.length],out=clip(remainder,a,b,-side);
+    if(Math.abs(signedArea(out))>EPS)outside.push(out);
+    remainder=clip(remainder,a,b,side);
+   }
+   // No intersection: retain the original rather than fragmenting it.
+   if(Math.abs(signedArea(remainder))<=EPS)next.push(poly);else next.push(...outside);
+  }
+  if(next.length>4096)return [...vertices];
+  pieces=next;
+ }
+ const out:Vertex[]=[];
+ for(const p of pieces)for(let j=1;j+1<p.length;j++)if(Math.abs(cross(p[0],p[j],p[j+1]))>EPS)out.push(...[p[0],p[j],p[j+1]].map(v=>[v[0],.006,v[1]] as Vertex));
+ return out;
 }

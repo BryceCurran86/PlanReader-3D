@@ -28,7 +28,7 @@ export type FixtureShape =
   | "socket" | "switch" | "port" | "isolator" | "alarm"
   | "downlight" | "batten" | "pendant" | "sconce" | "fan"
   | "basin" | "toilet" | "bath" | "vanity" | "cabinet" | "bench" | "rail" | "service-box"
-  | "sofa" | "bed" | "coffee-table" | "shower-screen" | "oven" | "fridge" | "cooktop" | "dishwasher" | "splashback";
+  | "sofa" | "bed" | "coffee-table" | "dining-table" | "dining-chair" | "shower-screen" | "shower-recess" | "shower-corner" | "oven" | "fridge" | "cooktop" | "dishwasher" | "splashback";
 
 type SurfaceVisual = { kind: "surface"; slot: "finish" | "lining"; pattern: Pattern;
   color: number; roughness: number; repeatM?: readonly [number, number] };
@@ -238,6 +238,10 @@ const bathrooms: FixtureFamily[] = [
   ["Double towel rail", "wall", "rail", [0.75, 0.12, 0.11], 2],
   ["Walk-in shower screen 900 mm", "floor", "shower-screen", [.9,2,.045]],
   ["Walk-in shower screen 1200 mm", "floor", "shower-screen", [1.2,2,.045]],
+  ["Recess shower 1870 mm right hinge", "floor", "shower-recess", [1.85,2,.05], 2],
+  ["Recess shower 1680 mm left hinge", "floor", "shower-recess", [1.66,2,.05], 3],
+  ["Corner shower 900 mm right return", "floor", "shower-corner", [.88,2,.88]],
+
 ];
 const cabinets: FixtureFamily[] = [
   ["Vanity 600 mm", "floor", "vanity", [0.6, 0.84, 0.46]],
@@ -266,7 +270,7 @@ export const ITEM_CATALOGUE: readonly CatalogueItem[] = [
   ...fixtureItems("electrical", electrical, plates, "electrical outlet gpo power point socket switch"),
   ...fixtureItems("lights", lights, plates, "light ceiling lamp electrical lighting"),
   ...fixtureItems("bathroom", bathrooms, [["White", 0xe9e7e0], ["Soft grey", 0xaaa9a6]], "bathroom basin sink bath toilet laundry"),
-  ...fixtureItems("furniture", [["Three-seat sofa","floor","sofa",[2.1,.82,.86]],["Queen bed","floor","bed",[1.6,.85,2.1]],["Single bed","floor","bed",[.96,.82,1.98]],["Round coffee table","floor","coffee-table",[.8,.42,.8]]], [["Linen",0xc5bba9],["Oak",0xad8965],["Charcoal",0x606365]],"editable furniture sofa bed coffee table"),
+  ...fixtureItems("furniture", [["Three-seat sofa","floor","sofa",[2.1,.82,.86]],["Queen bed","floor","bed",[1.6,.85,2.1]],["Single bed","floor","bed",[.96,.82,1.98]],["Round coffee table","floor","coffee-table",[.8,.42,.8]],["Dining table 1800 mm","floor","dining-table",[1.8,.76,.90]],["Dining chair","floor","dining-chair",[.46,.87,.50]],["Lounge armchair","floor","sofa",[.82,1.02,.99]],["Bedside table","floor","coffee-table",[.51,.62,.50]]], [["Linen",0xc5bba9],["Oak",0xad8965],["Charcoal",0x606365]],"editable furniture sofa bed coffee table"),
   ...fixtureItems("cabinets", cabinets, [["Polar white", 0xe3dfd4], ["Pale oak", 0xad8965],
     ["Walnut", 0x705240], ["Graphite", 0x4e5154]], "cabinet kitchen vanity joinery benchtop worktop"),
   ...fixtureItems("cabinets", [["Freestanding oven 600 mm","floor","oven",[.6,.9,.6]],["Freestanding fridge 700 mm","floor","fridge",[.7,1.75,.68]],["Dishwasher 600 mm","floor","dishwasher",[.6,.85,.59]],["Induction cooktop 600 mm","worktop","cooktop",[.6,.045,.52]]], [["Stainless steel",0xa7a9a7,.65],["Matte black",0x333638,.12]], "kitchen appliance oven refrigerator fridge cooktop dishwasher"),

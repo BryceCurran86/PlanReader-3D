@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type {WallVisual} from "./buildPlacement.ts";
 import {openingFits,planLength} from "./buildPlacement.ts";
 import {wallAssembly,isExteriorBoundaryWall} from "./wallProfiles.ts";
+import {isGlazedSlider} from "./openingFinishVisual.ts";
 import type {LightingMood,RenderQuality} from "./visualRealism.ts";
 export const MAX_DAYLIGHT_BOUNCES=2;
 type Bounce={key:string;position:THREE.Vector3;direction:THREE.Vector3;area:number;score:number;finish:"clear"|"tinted"|"frosted"};
@@ -17,7 +18,7 @@ function windowGeometry(walls:readonly WallVisual[],scope:string,level:string|nu
   const outside=assembly.exteriorSide==="left"?1:-1;
   const inward=new THREE.Vector3(dz*outside,-.30,-dx*outside).normalize();
   for(const o of w.openings??[]){
-   if(o.openingKind!=="window"||!openingFits(w,o)||o.widthM<.3||o.heightM<.3)continue;
+   if((o.openingKind!=="window"&&!isGlazedSlider(w,o))||!openingFits(w,o)||o.widthM<.3||o.heightM<.3)continue;
    const middle=o.offsetM+o.widthM/2,area=o.widthM*o.heightM;
    const position=new THREE.Vector3(w.start[0]+middle*dx,o.sillHeightM+o.heightM*.68,w.start[1]+middle*dz).addScaledVector(inward,assembly.thicknessMm/2000+.035);
    result.push({key:JSON.stringify([w.proposalId,o.openingId]),position,direction:inward.clone(),area,score:0,finish:o.glassFinish==="frosted"?"frosted":o.glassFinish==="tinted"?"tinted":"clear"});
