@@ -3825,6 +3825,8 @@ def test_open_plan_section_consume_from_claim_is_one_call():
     assert exclusive["scope_kind"] == "abstain"
     assert exclusive["skip_unique_bind"] is False
     assert exclusive["measurement_authorized"] is False
+    assert exclusive["commercial_publishable"] is False
+    assert exclusive["unique_floor_mark_bind_allowed"] is False
 
 
 def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():

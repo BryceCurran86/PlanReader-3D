@@ -974,7 +974,30 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "raster_w10_canonical_opening_receipts" in consume_src
     assert "raster_w10_building_receipts" in consume_src
     assert "cursor_hatch_cannot_issue_section_quantity" in consume_src
+    assert "cursor_open_plan_section_consume_from_claim" in consume_src
     assert "issue_section_quantity_from_hatch" in consume_src
+    from pb_source_rcp_ceiling_correspondence_registrar import (
+        register_rcp_ceiling_correspondence,
+    )
+    rcp_src = inspect.getsource(register_rcp_ceiling_correspondence)
+    assert "_cursor_rcp_skip_unique_bind" in rcp_src
+    assert "proposed_room_label" in rcp_src
+    from pb_source_cross_view_floor_correspondence_shadow import (
+        SourceCrossViewFloorCorrespondenceResult,
+        _extract_marks_from_page,
+    )
+    p1_marks = inspect.getsource(_extract_marks_from_page)
+    assert "FT1" not in p1_marks
+    assert "WA02" not in p1_marks
+    assert "cursor_plan_sheet_finish_marks_for_registrar" in p1_marks
+    assert "section_handoffs_out" in inspect.getsource(
+        SourceCrossViewFloorCorrespondenceResult
+    )
+    from pb_live_physical_net_wall_integration import (
+        _collect_live_physical_net_wall_claim,
+    )
+    live_src = inspect.getsource(_collect_live_physical_net_wall_claim)
+    assert "cursor_open_plan_section_consume_from_claim" in live_src
     assert "hatch_tick_regions" in registrar_src
     assert "white_background_fill_receipts" in registrar_src
     empty = CrossViewFloorFinishResult(

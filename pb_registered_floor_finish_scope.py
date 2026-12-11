@@ -423,17 +423,19 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note, rooms=
         from collections.abc import Mapping
         from pb_cursor_raster_source_recognition_runtime import (
             cursor_apply_authenticated_parent_bounding_walls_to_claim,
+            cursor_attach_open_plan_section_handoffs,
             cursor_attach_open_plan_section_recoveries,
             cursor_copy_review_dimension_tokens_onto_section_row,
             cursor_hatch_cannot_issue_section_quantity,
             cursor_merge_open_plan_section_handoffs,
-            cursor_open_plan_section_quantity_from_carriers,
+            cursor_open_plan_section_consume_from_claim,
             cursor_recover_authenticated_parent_bounding_walls,
         )
     except ImportError:
         note("open_plan_section_helpers_unavailable")
         return
     merged = cursor_merge_open_plan_section_handoffs(floors, correspondences)
+    cursor_attach_open_plan_section_handoffs(floors, merged)
     issued = []
     for row in merged:
         if not isinstance(row, Mapping):
@@ -443,9 +445,8 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note, rooms=
         if not label or not floor_id:
             note("open_plan_section_label_or_floor_unproven")
             continue
-        result = cursor_open_plan_section_quantity_from_carriers(
+        result = cursor_open_plan_section_consume_from_claim(
             floors,
-            correspondences,
             canonical_floor_id=floor_id,
             proposed_room_label=label,
             corroborated_figured_area_m2=row.get("area_record_normalized_m2"),
@@ -1460,7 +1461,8 @@ def recover_registered_scope_ceilings(*, scopes, source, existing_ceilings,
                     source_room_face_record_id=room.source_room_face_record_id,
                     target_page_id=str(room.page_id),target_viewport_id=room.viewport_id,
                     room_polygon_pdf_pts=room.polygon_pdf_pts,source_bytes=payload,
-                    footprint_area_m2=scope.area_record.area_evidence.normalized_value)
+                    footprint_area_m2=scope.area_record.area_evidence.normalized_value,
+                    proposed_room_label=getattr(room, "room_label", None))
                 if keep is not None:
                     receipt=resolve_registered_ceiling_for_room(
                         room=room,area_record=scope.area_record,source=source)
@@ -1590,7 +1592,8 @@ def recover_registered_room_ceilings(*, rooms, floors, room_areas, source,
                     source_room_face_record_id=room.source_room_face_record_id,
                     target_page_id=str(room.page_id), target_viewport_id=room.viewport_id,
                     room_polygon_pdf_pts=room.polygon_pdf_pts, source_bytes=payload,
-                    footprint_area_m2=ev.normalized_value)
+                    footprint_area_m2=ev.normalized_value,
+                    proposed_room_label=getattr(room, "room_label", None))
                 if keep is not None:
                     receipt = resolve_registered_ceiling_for_room(
                         room=room, area_record=area_record, source=source)

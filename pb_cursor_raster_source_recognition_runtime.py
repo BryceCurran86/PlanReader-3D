@@ -31914,12 +31914,13 @@ def cursor_open_plan_section_consume_from_claim(
     proposed_room_label: str | None = None,
     corroborated_figured_area_m2: Any = None,
 ) -> dict[str, Any]:
-    """One-call GPT issuer consume after unique-bind skip.
+    """One-call issuer consume after unique-bind skip.
 
-    Bundles recoveries, extra_codes, CU30 sidecar, and section quantity from
-    the live-copied claim. SECTION not unique-bind. Never FIRM. Does not
-    mutate canonical walls or read MAX tracer.
+    Bundles recoveries, extra_codes, CU30 sidecar, parent bounding walls,
+    and section quantity from the live-copied claim. SECTION not unique-bind.
+    Never FIRM. Does not mutate canonical walls or read MAX tracer.
     """
+    cursor_apply_authenticated_parent_bounding_walls_to_claim(claim)
     quantity = cursor_open_plan_section_quantity_from_claim(
         claim,
         canonical_floor_id=canonical_floor_id,
@@ -31940,6 +31941,9 @@ def cursor_open_plan_section_consume_from_claim(
         "scope_kind": (
             quantity.get("scope_kind") if issued else "abstain"
         ),
+        "canonical_floor_id": quantity.get("canonical_floor_id") or canonical_floor_id,
+        "proposed_room_label": quantity.get("proposed_room_label") or proposed_room_label,
+        "area_record_normalized_m2": quantity.get("area_record_normalized_m2"),
         "quantity": dict(quantity),
         "recoveries": tuple(recoveries),
         "extra_codes": tuple(extra.get("extra_codes") or ()),

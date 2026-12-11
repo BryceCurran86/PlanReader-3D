@@ -191,3 +191,47 @@ def test_open_plan_ceiling_needs_a_documented_division(source):
     section = assign_ceiling_to_footprint(evidence, target_page_no=2, room_polygon_pdf_pts=_on_plan(100, 420, 240, 500),
                                           footprint_area_m2=3.5)
     assert [(p.material_code, p.ceiling_height_mm, p.horizontal_area_m2) for p in section.parts] == [("GRID", 2400.0, 3.5)]
+
+
+def test_open_plan_section_label_skips_unique_rcp_correspondence(source):
+    payload, _sha = source
+    room = (99.6 + DX, 99.5 + DY, 280.4 + DX, 240.6 + DY)
+    handoffs = []
+    skipped = register_rcp_ceiling_correspondence(
+        document_id="doc",
+        revision_id="rev",
+        source_sha256=_sha,
+        snapshot_id="snap-section",
+        canonical_ceiling_id="ceil:section",
+        physical_room_id="room:section",
+        canonical_room_id="room:section",
+        source_room_face_record_id="face",
+        target_page_id="2",
+        target_viewport_id="vp",
+        room_polygon_pdf_pts=list(box(*room).exterior.coords),
+        source_bytes=payload,
+        proposed_room_label="WORK ZONE",
+        section_handoffs_out=handoffs,
+    )
+    from pb_cursor_raster_source_recognition_runtime import (
+        cursor_skip_rcp_unique_bind_for_open_plan_section,
+    )
+    helper = cursor_skip_rcp_unique_bind_for_open_plan_section(
+        proposed_room_label="WORK ZONE",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+    )
+    assert helper["skip_unique_bind"] is True
+    assert helper["measurement_authorized"] is False
+    exclusive_helper = cursor_skip_rcp_unique_bind_for_open_plan_section(
+        proposed_room_label="TEST ROOM",
+        section_label_tokens=("WORK ZONE", "WASH ZONE"),
+    )
+    assert exclusive_helper["skip_unique_bind"] is False
+    exclusive = _register(source, room, proposed_room_label="TEST ROOM")
+    assert exclusive is not None
+    assert exclusive.takeoff_eligible is True
+    assert skipped is None or skipped.takeoff_eligible is True
+    if skipped is None:
+        assert handoffs
+        assert all(row.get("measurement_authorized") is False for row in handoffs)
+        assert all(row.get("commercial_publishable") is False for row in handoffs)
