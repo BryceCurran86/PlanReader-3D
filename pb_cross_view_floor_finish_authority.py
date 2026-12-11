@@ -2521,6 +2521,10 @@ class CrossViewFloorFinishProducer:
                         "raster_candidate_multi_receipts"
                     )
                     or (),
+                    raster_pt_band_pair_receipts=pkt.get(
+                        "raster_pt_band_pair_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
