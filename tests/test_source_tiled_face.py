@@ -124,6 +124,21 @@ def test_what_a_measured_zone_carries_is_not_counted_again():
     assert [(e[1], e[2]) for e in entries] == [((bay.box,), 0.99)] and not unsure
 
 
+@pytest.mark.parametrize("backs,less,count", [
+    ([(600, 400)], ((600, 400),), 1),
+    ([(600, 400)], ((600, 400), (1210, 600)), 1),                     # the window beside it stays deducted
+    ([], ((600, 400),), 0),                                           # no tiles drawn on its back
+    ([(500, 400)], ((600, 400),), 0),                                 # not the opening that was deducted
+    ([(600, 400), (600, 400)], ((600, 400),), 0),                     # which of the two was deducted?
+    ([(600, 400)], (), 0),                                            # nothing deducted, so already counted
+])
+def test_a_tiled_niche_back_is_counted_once(backs, less, count):
+    wall = drawn((0, 0, 100, 150), 1800, 2700)
+    faces = [wall, *(drawn((10 + 40 * i, 40, 40 + 40 * i, 60), w, h) for i, (w, h) in enumerate(backs))]
+    entries, _a, unsure = faces_left_out([zone((0, 0, 100, 150), 1800, 2700, less=less)], faces)
+    assert [(e[2], e[4]) for e in entries] == [(0.24, "niche back")] * count and not unsure
+
+
 def test_a_face_that_runs_past_a_zone_keeps_only_the_rest():
     wall = drawn((0, 0, 150, 100), 2700, 1800)
     entries, answered, unsure = faces_left_out([zone((100, 0, 150, 100), 900, 1800), zone((0, 50, 90, 100), status="ABSTAINED")], [wall])

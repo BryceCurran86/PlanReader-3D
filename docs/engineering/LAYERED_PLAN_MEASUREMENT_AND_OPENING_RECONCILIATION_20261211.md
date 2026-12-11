@@ -91,7 +91,9 @@ windows. A face counts only when a printed TILES height, a tile note, or the sam
 and only when at least three printed lengths on the sheet agree with its stated scale. Of the 15 areas
 already published, 11 read the same this way. Three shower walls differ only by the niche and window that their rows
 deduct, and one is part of a larger face. Those 15 rows are unchanged; 22 more surfaces are added (8.28 m2), and they say
-`scaled_geometry`. The three tiled niche backs (0.24 m2 each) stay deducted, as before.
+`scaled_geometry`. Those rows still deduct the niche; a niche whose back is
+drawn with tile joints, at the deducted size, gets its own row (three of 0.24 m2). The niche sides are not counted,
+because no sheet prints the depth.
 
 Anything missing is in `not_published.json`: here one kitchen splashback whose material the sheet does not name.
 The issuers and their registry are unchanged; a normal run now keeps their rows only in the superseded folder.
