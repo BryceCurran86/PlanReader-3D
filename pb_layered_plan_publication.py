@@ -88,7 +88,8 @@ def _detail_readings(doc, ceiling_height_mm):
         rooms += [(number, r) for r in resolve_wall_bounded_rooms(words[number - 1], drawings)]
         # dimension lines are only needed for tile bands, which a sheet names in its own words
         said = [str(w[4]).upper().strip(".:") for w in words[number - 1]]
-        tiled = "TILES" in said
+        splash = any(w == "SPLASHBACK" and (i == 0 or said[i - 1] != "NO") for i, w in enumerate(said))
+        tiled = "TILES" in said or splash
         observations = extract_dimension_evidence_bundle(page, page_num=number).observations if tiled else ()
         found = resolve_elevation_wall_tiles(
             words[number - 1], drawings, ceiling_height_mm=ceiling_height_mm, niche_width_mm=niche, window_sizes_mm=windows,
@@ -96,7 +97,7 @@ def _detail_readings(doc, ceiling_height_mm):
         zones += [(number, z if z.kind != KIND_BAND or z.status != "RESOLVED" or band_is_drawn(z.zone_pdf_pts, drawings)
                    else replace(z, status="ABSTAINED", reason="skirting_not_drawn_along_the_whole_wall")) for z in found]
         faces += [(number, f) for f in read_tiled_faces(words[number - 1], drawings, observations).faces] if tiled else []
-        if not tiled and any(w == "SPLASHBACK" and (i == 0 or said[i - 1] != "NO") for i, w in enumerate(said)):
+        if splash and "TILES" not in said and not any(n == number for n, _f in faces):
             unnamed.append(number)
     return rooms, zones, faces, unnamed
 
@@ -116,7 +117,7 @@ def faces_left_out(zones, faces):
     its area. Pieces of one strip in one elevation come back as one entry: (title, boxes, area, height, what it is).
 
     A zone's row deducts its niche. When the niche's back is itself drawn with tile joints, at the size that was deducted,
-    it is tiled and comes back as an entry of its own."""
+    it is tiled and comes back as an entry of its own. Its four sides follow when the sheet draws how deep it is."""
     done = [z for z in zones if z.status == "RESOLVED"]
     carried, loose, niches = [], [], []
     for z in done:
@@ -148,6 +149,8 @@ def faces_left_out(zones, faces):
     entries = [(own[0][0].title, tuple(f.box for f, _a, _p in own), round(sum(a for _f, a, _p in own), 4), own[0][0].height_mm,
                 "rest of the wall" if own[0][2] else "" if own[0][0].on_floor else "above bench") for _key, own in sorted(strips.items())]
     entries += [(f.title, (f.box,), f.area_m2, f.height_mm, "niche back") for f in sorted(niches, key=lambda f: f.box)]
+    entries += [(f.title, (f.box,), round(2 * (f.width_mm + f.height_mm) * f.recess_mm / 1e6, 4), f.height_mm, "niche sides")
+                for f in sorted(niches, key=lambda f: f.box) if f.recess_mm]
     used = [f for f, _a, _p in left] + carried
     answered = [z for z in zones if z.status != "RESOLVED" and any(
         max(_overlap(f.box, z.zone_pdf_pts), _overlap(z.zone_pdf_pts, f.box)) >= 0.5
@@ -388,13 +391,15 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
         answered_by_face.update((n, z) for z in answered)
         for title, boxes, area, height_mm, what in entries:
             where = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
-            entity = ident("tiled_face", n, where)
+            sides = what == "niche sides"
+            entity = ident("niche_sides" if sides else "tiled_face", n, where)
             issue("wall_finish_area", entity, area, "m2", page=n, where=where, element="Wall tile area",
-                  location=f"{title or f'page {n}'} ({what})" if what in ("rest of the wall", "niche back") else
+                  location=f"{title or f'page {n}'} ({what})" if what in ("rest of the wall", "niche back", "niche sides") else
                   f"{title or f'page {n}'} ({what + ', ' if what else ''}{height_mm:.0f} high)",
                   section="Wall finishes", semantic=f"wall_finish_area:{entity}:TILES:TILED",
                   scale=ident("tile_sheet_scale", n, (next(f for m, f in faces if m == n).scale,)),
-                  basis="the tiled face as drawn, at the sheet scale its printed lengths prove; doors, cabinets and windows left out",
+                  basis="distance round the niche x its depth as drawn in section and on plan" if sides else
+                  "the tiled face as drawn, at the sheet scale its printed lengths prove; doors, cabinets and windows left out",
                   finish_code="TILES", semantic_finish="TILED", finish_system="TILED")
         for face in unsure:
             note(f"wall tiles, {face.title or 'sheet'} (page {n})", "drawn tiles share their area with a measured zone and cannot be told apart")

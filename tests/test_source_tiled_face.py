@@ -108,9 +108,64 @@ def test_an_unproven_sheet_gives_nothing(change, reason):
     assert r.reason == reason and r.faces == ()
 
 
-def drawn(box, w, h, area=None, floor=(0, 0, 0, 0), tags=()):
+def recess(page, x0, y0, x1, y1, open_side):
+    """A cut through a recess: light, with heavy lines round the back and both ends."""
+    face(page, x0, y0, x1, y1, joints=False)
+    edges = {"left": ((x0, y0), (x0, y1)), "right": ((x1, y0), (x1, y1)), "low": ((x0, y0), (x1, y0)), "high": ((x0, y1), (x1, y1))}
+    for name, (a, b) in edges.items():
+        if name != open_side:
+            page.draw_line(at(*a), at(*b), color=BLACK, width=0.71)
+
+
+def niche(*cuts):
+    def draw(page):
+        skirting(page)
+        face(page, 800, 1100, 1400, 1500)
+        for cut in cuts:
+            recess(page, *cut)
+    return {(round(f.width_mm), round(f.height_mm)): f.recess_mm for f in sheet(draw).faces}[(600, 400)]
+
+
+SECTION, PLAN = (2760, 1100, 2820, 1500, "left"), (3500, 3000, 4100, 3060, "low")
+
+
+def test_a_niche_depth_needs_two_views_that_agree():
+    assert niche(SECTION, PLAN) == pytest.approx(60.0, abs=0.3)
+    assert niche(SECTION, (3500, 2400, 3560, 3000, "right")) == pytest.approx(60.0, abs=0.3)     # the plan stands upright
+    assert niche(SECTION) is None and niche() is None
+    assert niche(SECTION, (3500, 3000, 4100, 3090, "low")) is None                               # 60 and 90
+    assert niche(SECTION, (3500, 3000, 4000, 3060, "low")) is None                               # another size
+
+
+def kitchen(joints="both", note="SPLASHBACK", bench=True):
+    def draw(page):
+        face(page, 600, 900, 2100, 1600, joints=joints is not None)
+        if joints == "both":
+            page.draw_line(at(1300, 900), at(1300, 1600), color=GREY, width=0.43)
+        if bench:
+            page.draw_line(at(600, 900), at(2100, 900), color=BLACK, width=0.71)
+        page.insert_text(at(700, 2500), note, fontsize=6)
+        start = fitz.Point(at(700, 2500).x - 2, at(700, 2500).y - 2)
+        page.draw_line(start, fitz.Point(at(650, 0).x, start.y), color=BLACK, width=0.3)
+        page.draw_line(fitz.Point(at(650, 0).x, start.y), at(650, 1400), color=BLACK, width=0.3)
+    return sheet(draw, tag=None)
+
+
+def test_a_splashback_ruled_like_tiles_is_tiles():
+    found = kitchen().faces
+    assert [(round(f.width_mm), round(f.height_mm), f.proof, f.on_floor, f.title) for f in found] == [
+        (1500, 700, "splashback_note", False, "Bath A")]
+    assert found[0].area_m2 == pytest.approx(1.05, abs=2e-3)
+
+
+@pytest.mark.parametrize("change", [dict(joints=None), dict(joints="one way"), dict(note="NO SPLASHBACK"), dict(note="MIRROR")])
+def test_a_splashback_of_something_else_is_not_tiles(change):
+    assert kitchen(**change).faces == ()
+
+
+def drawn(box, w, h, area=None, floor=(0, 0, 0, 0), tags=(), recess=None):
     return SimpleNamespace(box=box, width_mm=w, height_mm=h, area_m2=w * h / 1e6 if area is None else area, floor=floor,
-                           on_floor=True, title="T", tag_boxes=tags)
+                           on_floor=True, title="T", tag_boxes=tags, recess_mm=recess)
 
 
 def zone(box, w=None, h=None, status="RESOLVED", less=()):
@@ -137,6 +192,12 @@ def test_a_tiled_niche_back_is_counted_once(backs, less, count):
     faces = [wall, *(drawn((10 + 40 * i, 40, 40 + 40 * i, 60), w, h) for i, (w, h) in enumerate(backs))]
     entries, _a, unsure = faces_left_out([zone((0, 0, 100, 150), 1800, 2700, less=less)], faces)
     assert [(e[2], e[4]) for e in entries] == [(0.24, "niche back")] * count and not unsure
+
+
+def test_the_sides_of_a_niche_follow_from_its_drawn_depth():
+    faces = [drawn((0, 0, 100, 150), 1800, 2700), drawn((10, 40, 40, 60), 600, 400, recess=60.0)]
+    entries, _a, _u = faces_left_out([zone((0, 0, 100, 150), 1800, 2700, less=((600, 400),))], faces)
+    assert [(e[2], e[4]) for e in entries] == [(0.24, "niche back"), (0.12, "niche sides")]
 
 
 def test_a_face_that_runs_past_a_zone_keeps_only_the_rest():
