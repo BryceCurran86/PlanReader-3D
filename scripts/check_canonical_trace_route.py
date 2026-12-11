@@ -41,6 +41,51 @@ PRODUCTION_TRACE_ROUTES = (
 )
 
 
+# Public browser/XR launch routes must remain a transparent chain into the
+# canonical VR extractor.  Guarding only the extractor's private implementation
+# leaves the inspector, CLI exporter or multi-storey wrapper free to introduce
+# an independent geometry producer before that implementation is reached.
+VR_CANONICAL_ENTRYPOINT_ROUTES = (
+    (
+        "pb_vr_source_plan_scene_builder.py",
+        "extract_source_plan_geometry",
+        "_extract_source_plan_geometry_with_doc",
+    ),
+    (
+        "pb_vr_source_plan_scene_builder.py",
+        "extract_building_source_plan",
+        "extract_source_plan_geometry",
+    ),
+    (
+        "pb_editable_3d_inspector_panel.py",
+        "_prepare_source_pdf_vr_export_bundle",
+        "extract_source_plan_geometry",
+    ),
+    (
+        "pb_editable_3d_inspector_panel.py",
+        "_prepare_source_pdf_vr_export_bundle",
+        "extract_building_source_plan",
+    ),
+    (
+        "tools/export_pdf_to_vr_house.py",
+        "main",
+        "extract_source_plan_geometry",
+    ),
+    (
+        "tools/export_pdf_to_vr_house.py",
+        "main",
+        "extract_building_source_plan",
+    ),
+)
+
+VR_FORBIDDEN_GEOMETRY_PRODUCERS = frozenset({
+    "source_native_trace_preview",
+    "build_layered_wall_doorway_room_rings",
+    "trace_external_footprint_first",
+    "run_inside_face_footprint_runtime_stage",
+})
+
+
 def _verify_production_call(
     root: Path,
     path: str,
@@ -55,6 +100,20 @@ def _verify_production_call(
     if len(nodes) != 1 or required not in _calls(nodes[0]):
         raise AssertionError(
             f"CANONICAL_TRACE_ROUTE_BLOCKED: {path}:{function} missing {required}"
+        )
+
+
+def _verify_vr_entrypoint_has_no_independent_geometry_producer(
+    root: Path,
+    path: str,
+    function: str,
+) -> None:
+    node = _function(_parse(root, path), function)
+    forbidden = sorted(_calls(node) & VR_FORBIDDEN_GEOMETRY_PRODUCERS)
+    if forbidden:
+        raise AssertionError(
+            "CANONICAL_TRACE_ROUTE_BLOCKED: "
+            f"{path}:{function} independently calls {','.join(forbidden)}"
         )
 
 
@@ -79,6 +138,16 @@ def verify_route_contract(root: Path = ROOT) -> None:
 
     for path, function, required in PRODUCTION_TRACE_ROUTES:
         _verify_production_call(root, path, function, required)
+
+    for path, function, required in VR_CANONICAL_ENTRYPOINT_ROUTES:
+        _verify_production_call(root, path, function, required)
+    for path, function in {
+        (path, function)
+        for path, function, _required in VR_CANONICAL_ENTRYPOINT_ROUTES
+    }:
+        _verify_vr_entrypoint_has_no_independent_geometry_producer(
+            root, path, function,
+        )
 
     runtime = _parse(root, "pb_canonical_source_trace_runtime.py")
     runtime_page = _function(runtime, "trace_canonical_source_page")

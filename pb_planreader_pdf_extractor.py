@@ -1529,9 +1529,6 @@ class GenericPlanReaderExtractor:
                 stamp_cursor_extractor_finish_scope_live,
             )
 
-            if 0 < len(doc) <= 64:
-                for page_index in range(len(doc)):
-                    _is_physical_floor_plan_page(page_index)
             stamp_cursor_extractor_finish_scope_live(self, doc, page_role_rows)
         except Exception:
             pass

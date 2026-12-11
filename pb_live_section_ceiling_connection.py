@@ -97,7 +97,11 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
         from pb_cursor_raster_source_recognition_runtime import (
             cursor_apply_authenticated_parent_bounding_walls_to_claim,
         )
-        claim = cursor_apply_authenticated_parent_bounding_walls_to_claim(claim)
+        from pb_section_material_session import SectionMaterialSession
+        if type(material_session) is SectionMaterialSession:
+            claim = material_session.prepare_parent_walls(claim, cursor_apply_authenticated_parent_bounding_walls_to_claim)
+        else:
+            claim = cursor_apply_authenticated_parent_bounding_walls_to_claim(claim)
     except ImportError:
         pass
     ceilings=[c for c in claim.canonical_ceilings if c.canonical_ceiling_id==ceiling_id]

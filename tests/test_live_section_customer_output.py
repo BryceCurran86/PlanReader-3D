@@ -161,3 +161,36 @@ def test_commercial_exporter_recovers_parent_bounding_walls_before_seal(monkeypa
     module.project_live_section_customer_output(claim=claim,workspace_id=1,project_id="test")
     assert seen and seen[0]==("cw1",)
     assert room.wall_relationships_complete is True
+
+
+def test_parent_wall_recovery_is_reused_once_per_export_session(monkeypatch):
+    import pb_cursor_raster_source_recognition_runtime as runtime
+    from pb_section_material_session import SectionMaterialSession
+    original = runtime.cursor_apply_authenticated_parent_bounding_walls_to_claim
+    calls = []
+    def recover(claim):
+        calls.append(claim)
+        return original(claim)
+    claim = NS()
+    other = NS()
+    with SectionMaterialSession() as session:
+        assert session.prepare_parent_walls(claim, recover) is claim
+        assert session.prepare_parent_walls(claim, recover) is claim
+        assert session.prepare_parent_walls(other, recover) is other
+    with SectionMaterialSession() as session:
+        assert session.prepare_parent_walls(claim, recover) is claim
+    assert len(calls) == 3
+
+
+def test_parent_wall_inventory_index_built_once_for_multiple_rooms(monkeypatch):
+    import pb_cursor_raster_source_recognition_runtime as runtime
+    original = runtime._cursor_walls_by_canonical_id
+    calls = []
+    def index(walls):
+        calls.append(walls)
+        return original(walls)
+    monkeypatch.setattr(runtime, "_cursor_walls_by_canonical_id", index)
+    claim = NS(canonical_rooms=tuple(NS(canonical_room_id=str(i)) for i in range(30)),
+               canonical_walls=(NS(canonical_wall_id="w"),), canonical_floors=())
+    runtime.cursor_apply_authenticated_parent_bounding_walls_to_claim(claim)
+    assert len(calls) == 1
