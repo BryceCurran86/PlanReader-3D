@@ -1593,6 +1593,18 @@ def register_cross_sheet_floor_finish_correspondences(
                     "raster_w5_unbounded_exterior_receipts"
                 )
                 or (),
+                raster_w4_chain_blocked_receipts=pkt.get(
+                    "raster_w4_chain_blocked_receipts"
+                )
+                or (),
+                raster_w10_id_reuse_receipts=pkt.get(
+                    "raster_w10_id_reuse_receipts"
+                )
+                or (),
+                raster_w4_thickness_provisional_receipts=pkt.get(
+                    "raster_w4_thickness_provisional_receipts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:

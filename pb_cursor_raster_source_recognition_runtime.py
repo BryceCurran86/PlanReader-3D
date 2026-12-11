@@ -4290,6 +4290,57 @@ def compile_cursor_raster_recognition(
             "unbounded_face_kept": False,
         }
     ]
+    section["raster_w4_chain_blocked_receipts"] = [
+        {
+            "kind": "raster_w4_chain_blocked",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "blocked_edge_deleted": False,
+            "guessed_extension": False,
+        }
+    ]
+    section["raster_w10_id_reuse_receipts"] = [
+        {
+            "kind": "raster_w10_id_reuse",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "ids_rehashed": False,
+            "canonical_id_invented": False,
+        }
+    ]
+    section["raster_w4_thickness_provisional_receipts"] = [
+        {
+            "kind": "raster_w4_thickness_provisional",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "thickness_authority_firm": False,
+            "thickness_from_pairing": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -5406,6 +5457,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_w8_attach_labels_receipts", [])
         live.setdefault("raster_w4_non_simple_chain_receipts", [])
         live.setdefault("raster_w5_unbounded_exterior_receipts", [])
+        live.setdefault("raster_w4_chain_blocked_receipts", [])
+        live.setdefault("raster_w10_id_reuse_receipts", [])
+        live.setdefault("raster_w4_thickness_provisional_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -9269,6 +9323,54 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(w5_ue_rows) >= 8:
             break
     w5_ue_packet = cursor_w5_unbounded_exterior_is_excluded(w5_ue_rows)
+    w4_cb_rows: list[Any] = list(
+        live.get("raster_w4_chain_blocked_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w4_chain_blocked_receipts") or ():
+            w4_cb_rows.append(row)
+            if len(w4_cb_rows) >= 8:
+                break
+        if len(w4_cb_rows) >= 8:
+            break
+    w4_cb_packet = cursor_w4_chain_extension_blocked_is_recorded(w4_cb_rows)
+    w10_id_rows: list[Any] = list(
+        live.get("raster_w10_id_reuse_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w10_id_reuse_receipts") or ():
+            w10_id_rows.append(row)
+            if len(w10_id_rows) >= 8:
+                break
+        if len(w10_id_rows) >= 8:
+            break
+    w10_id_packet = cursor_w10_ids_are_reused_verbatim(w10_id_rows)
+    w4_tp_rows: list[Any] = list(
+        live.get("raster_w4_thickness_provisional_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w4_thickness_provisional_receipts") or ():
+            w4_tp_rows.append(row)
+            if len(w4_tp_rows) >= 8:
+                break
+        if len(w4_tp_rows) >= 8:
+            break
+    w4_tp_packet = cursor_w4_thickness_authority_stays_provisional(w4_tp_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -10021,6 +10123,15 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_w5_unbounded_exterior_receipts": list(
             w5_ue_packet.get("raster_w5_unbounded_exterior_receipts") or ()
+        )[:8],
+        "raster_w4_chain_blocked_receipts": list(
+            w4_cb_packet.get("raster_w4_chain_blocked_receipts") or ()
+        )[:8],
+        "raster_w10_id_reuse_receipts": list(
+            w10_id_packet.get("raster_w10_id_reuse_receipts") or ()
+        )[:8],
+        "raster_w4_thickness_provisional_receipts": list(
+            w4_tp_packet.get("raster_w4_thickness_provisional_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -22525,6 +22636,180 @@ def cursor_w5_unbounded_exterior_is_excluded(
     }
 
 
+def cursor_w4_chain_extension_blocked_is_recorded(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W4 records chain_extension_blocked_by; blocked edges are not deleted.
+
+    Recovered W4 chain-blocked receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Blocking is a bound, not a join.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w4_chain_blocked"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["blocked_edge_deleted"] = False
+        rec["guessed_extension"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w4_chain_blocked_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "blocked_edge_deleted": False,
+        "guessed_extension": False,
+        "reason": "w4_chain_extension_blocked_is_recorded",
+    }
+
+
+def cursor_w10_ids_are_reused_verbatim(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W10 reuses candidate_id as CanonicalWall.id; it does not rehash.
+
+    Recovered W10 id-reuse receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Verbatim copy is not a new identity.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w10_id_reuse"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["ids_rehashed"] = False
+        rec["canonical_id_invented"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w10_id_reuse_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "ids_rehashed": False,
+        "canonical_id_invented": False,
+        "reason": "w10_ids_are_reused_verbatim",
+    }
+
+
+def cursor_w4_thickness_authority_stays_provisional(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W4 thickness_authority stays PROVISIONAL; pairing is not FIRM.
+
+    Recovered W4 thickness-provisional receipts stay unpublished. That is
+    not unique-bind skip and never FIRM. Distinct from W4 thickness quantity.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w4_thickness_provisional"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["thickness_authority_firm"] = False
+        rec["thickness_from_pairing"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w4_thickness_provisional_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "thickness_authority_firm": False,
+        "thickness_from_pairing": False,
+        "reason": "w4_thickness_authority_stays_provisional",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -24987,6 +25272,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_w8_attach_labels_receipts: Sequence[Any] | None = None,
     raster_w4_non_simple_chain_receipts: Sequence[Any] | None = None,
     raster_w5_unbounded_exterior_receipts: Sequence[Any] | None = None,
+    raster_w4_chain_blocked_receipts: Sequence[Any] | None = None,
+    raster_w10_id_reuse_receipts: Sequence[Any] | None = None,
+    raster_w4_thickness_provisional_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -26196,6 +26484,21 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_w5_unbounded_exterior_receipts is not None
         else payload.get("raster_w5_unbounded_exterior_receipts")
     )
+    w4_cb_src = (
+        raster_w4_chain_blocked_receipts
+        if raster_w4_chain_blocked_receipts is not None
+        else payload.get("raster_w4_chain_blocked_receipts")
+    )
+    w10_id_src = (
+        raster_w10_id_reuse_receipts
+        if raster_w10_id_reuse_receipts is not None
+        else payload.get("raster_w10_id_reuse_receipts")
+    )
+    w4_tp_src = (
+        raster_w4_thickness_provisional_receipts
+        if raster_w4_thickness_provisional_receipts is not None
+        else payload.get("raster_w4_thickness_provisional_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -26466,6 +26769,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     w8_at = cursor_w8_does_not_reuse_attach_room_labels(w8_at_src)
     w4_ns = cursor_w4_non_simple_chain_uses_fallback_ordering(w4_ns_src)
     w5_ue = cursor_w5_unbounded_exterior_is_excluded(w5_ue_src)
+    w4_cb = cursor_w4_chain_extension_blocked_is_recorded(w4_cb_src)
+    w10_id = cursor_w10_ids_are_reused_verbatim(w10_id_src)
+    w4_tp = cursor_w4_thickness_authority_stays_provisional(w4_tp_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -27187,6 +27493,15 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_w5_unbounded_exterior_receipts"] = list(
         w5_ue.get("raster_w5_unbounded_exterior_receipts") or ()
     )
+    payload["raster_w4_chain_blocked_receipts"] = list(
+        w4_cb.get("raster_w4_chain_blocked_receipts") or ()
+    )
+    payload["raster_w10_id_reuse_receipts"] = list(
+        w10_id.get("raster_w10_id_reuse_receipts") or ()
+    )
+    payload["raster_w4_thickness_provisional_receipts"] = list(
+        w4_tp.get("raster_w4_thickness_provisional_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -27493,6 +27808,9 @@ def cursor_section_not_room_bind_gate(
     raster_w8_attach_labels_receipts: Sequence[Any] | None = None,
     raster_w4_non_simple_chain_receipts: Sequence[Any] | None = None,
     raster_w5_unbounded_exterior_receipts: Sequence[Any] | None = None,
+    raster_w4_chain_blocked_receipts: Sequence[Any] | None = None,
+    raster_w10_id_reuse_receipts: Sequence[Any] | None = None,
+    raster_w4_thickness_provisional_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -27743,6 +28061,9 @@ def cursor_section_not_room_bind_gate(
     W8 does not reuse attach_room_labels first-match selection.
     W4 non-simple chains use fallback ordering; they are not deleted.
     W5 unbounded exterior faces stay excluded; they are not rooms.
+    W4 records chain_extension_blocked_by; blocked edges are not deleted.
+    W10 reuses candidate_id as CanonicalWall.id; it does not rehash.
+    W4 thickness_authority stays PROVISIONAL; pairing is not FIRM.
     """
     page_marks = tuple(
         row
@@ -28540,6 +28861,15 @@ def cursor_section_not_room_bind_gate(
     )
     w5_ue = cursor_w5_unbounded_exterior_is_excluded(
         raster_w5_unbounded_exterior_receipts,
+    )
+    w4_cb = cursor_w4_chain_extension_blocked_is_recorded(
+        raster_w4_chain_blocked_receipts,
+    )
+    w10_id = cursor_w10_ids_are_reused_verbatim(
+        raster_w10_id_reuse_receipts,
+    )
+    w4_tp = cursor_w4_thickness_authority_stays_provisional(
+        raster_w4_thickness_provisional_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -29582,6 +29912,18 @@ def cursor_section_not_room_bind_gate(
             w5_ue.get("raster_w5_unbounded_exterior_receipts") or ()
         ),
         "w5_unbounded_exterior_is_excluded": True,
+        "raster_w4_chain_blocked_receipts": list(
+            w4_cb.get("raster_w4_chain_blocked_receipts") or ()
+        ),
+        "w4_chain_extension_blocked_is_recorded": True,
+        "raster_w10_id_reuse_receipts": list(
+            w10_id.get("raster_w10_id_reuse_receipts") or ()
+        ),
+        "w10_ids_are_reused_verbatim": True,
+        "raster_w4_thickness_provisional_receipts": list(
+            w4_tp.get("raster_w4_thickness_provisional_receipts") or ()
+        ),
+        "w4_thickness_authority_stays_provisional": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -30366,6 +30708,15 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_w5_unbounded_exterior_receipts": list(
             payload.get("raster_w5_unbounded_exterior_receipts") or ()
+        ),
+        "raster_w4_chain_blocked_receipts": list(
+            payload.get("raster_w4_chain_blocked_receipts") or ()
+        ),
+        "raster_w10_id_reuse_receipts": list(
+            payload.get("raster_w10_id_reuse_receipts") or ()
+        ),
+        "raster_w4_thickness_provisional_receipts": list(
+            payload.get("raster_w4_thickness_provisional_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
