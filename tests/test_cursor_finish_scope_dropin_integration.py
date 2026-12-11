@@ -1050,6 +1050,7 @@ def test_parent_floor_section_gate_match_does_not_unique_bind() -> None:
 def test_parent_bounding_wall_recovery_is_wired_into_commercial_exporter() -> None:
     import inspect
 
+    import pb_live_section_ceiling_connection as ceiling_conn
     import pb_live_section_customer_output as exporter
     import pb_live_section_floor_connection as floor_conn
     from pb_cursor_raster_source_recognition_runtime import (
@@ -1058,8 +1059,10 @@ def test_parent_bounding_wall_recovery_is_wired_into_commercial_exporter() -> No
 
     export_src = inspect.getsource(exporter.project_live_section_customer_output)
     seal_src = inspect.getsource(floor_conn.seal_live_floor_sections)
+    ceiling_src = inspect.getsource(ceiling_conn.seal_live_ceiling_sections)
     assert "cursor_apply_authenticated_parent_bounding_walls_to_claim" in export_src
     assert "cursor_apply_authenticated_parent_bounding_walls_to_claim" in seal_src
+    assert "cursor_apply_authenticated_parent_bounding_walls_to_claim" in ceiling_src
     exclusive = cursor_section_not_room_bind_gate(
         proposed_room_label="TEST ROOM",
         candidate_count=1,
