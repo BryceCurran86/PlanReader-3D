@@ -18,3 +18,13 @@ def test_compacted_mask_cannot_erase_wrong_original_path():
     with pytest.raises(ValueError, match="source path identity mismatch"):
         blank_named_nonstructural_paths(rows, rows[1:])
     assert all(row["items"] for row in rows)
+
+def test_physical_wall_role_excludes_slab_services_but_protects_enclosure_context():
+    from pb_source_structural_cleanup import explicitly_nonwall_layer
+    layers=("Structure_Slab","Service_StormwaterGeneral","Service_Gas.Bottled","Enclosure_Roof","Finish_Ceiling.Bulkhead","Structural grid wall","Slab edge wall","Service access door","", "Structure_Column")
+    rows=tuple({"layer":layer,"items":(("l",(0,0),(1,1)),)} for layer in layers)
+    kept,count=blank_named_nonstructural_paths(rows,rows)
+    assert [i for i,layer in enumerate(layers) if explicitly_nonwall_layer(layer)]==[0,1,2,3,4]
+    assert count==0
+    assert len(kept)==len(rows)
+    assert all(r["items"] for r in rows)
