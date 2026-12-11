@@ -2573,6 +2573,18 @@ class CrossViewFloorFinishProducer:
                         "raster_frozen_provider_output_receipts"
                     )
                     or (),
+                    raster_eligibility_decision_receipts=pkt.get(
+                        "raster_eligibility_decision_receipts"
+                    )
+                    or (),
+                    raster_extract_after_seal_receipts=pkt.get(
+                        "raster_extract_after_seal_receipts"
+                    )
+                    or (),
+                    raster_legacy_envelope_receipts=pkt.get(
+                        "raster_legacy_envelope_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

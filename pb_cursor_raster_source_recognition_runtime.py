@@ -3632,6 +3632,53 @@ def compile_cursor_raster_recognition(
             "fingerprint_is_not_firm": True,
         }
     ]
+    section["raster_eligibility_decision_receipts"] = [
+        {
+            "kind": "raster_eligibility_decision",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "gold_join_authority": False,
+        }
+    ]
+    section["raster_extract_after_seal_receipts"] = [
+        {
+            "kind": "raster_extract_after_seal",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "reextract_possible": False,
+        }
+    ]
+    section["raster_legacy_envelope_receipts"] = [
+        {
+            "kind": "raster_legacy_envelope",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -4709,6 +4756,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_later_boundary_receipts", [])
         live.setdefault("raster_unreviewed_ai_row_receipts", [])
         live.setdefault("raster_frozen_provider_output_receipts", [])
+        live.setdefault("raster_eligibility_decision_receipts", [])
+        live.setdefault("raster_extract_after_seal_receipts", [])
+        live.setdefault("raster_legacy_envelope_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -7948,6 +7998,54 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(fz_prv_rows) >= 8:
             break
     fz_prv_packet = cursor_frozen_provider_output_is_not_firm(fz_prv_rows)
+    el_dec_rows: list[Any] = list(
+        live.get("raster_eligibility_decision_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_eligibility_decision_receipts") or ():
+            el_dec_rows.append(row)
+            if len(el_dec_rows) >= 8:
+                break
+        if len(el_dec_rows) >= 8:
+            break
+    el_dec_packet = cursor_eligibility_decision_is_not_gold(el_dec_rows)
+    ex_sl_rows: list[Any] = list(
+        live.get("raster_extract_after_seal_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_extract_after_seal_receipts") or ():
+            ex_sl_rows.append(row)
+            if len(ex_sl_rows) >= 8:
+                break
+        if len(ex_sl_rows) >= 8:
+            break
+    ex_sl_packet = cursor_extract_after_seal_is_rejected(ex_sl_rows)
+    lg_env_rows: list[Any] = list(
+        live.get("raster_legacy_envelope_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_legacy_envelope_receipts") or ():
+            lg_env_rows.append(row)
+            if len(lg_env_rows) >= 8:
+                break
+        if len(lg_env_rows) >= 8:
+            break
+    lg_env_packet = cursor_legacy_envelope_is_not_wall_identity(lg_env_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -8583,6 +8681,15 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_frozen_provider_output_receipts": list(
             fz_prv_packet.get("raster_frozen_provider_output_receipts") or ()
+        )[:8],
+        "raster_eligibility_decision_receipts": list(
+            el_dec_packet.get("raster_eligibility_decision_receipts") or ()
+        )[:8],
+        "raster_extract_after_seal_receipts": list(
+            ex_sl_packet.get("raster_extract_after_seal_receipts") or ()
+        )[:8],
+        "raster_legacy_envelope_receipts": list(
+            lg_env_packet.get("raster_legacy_envelope_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -18829,6 +18936,175 @@ def cursor_frozen_provider_output_is_not_firm(
     }
 
 
+def cursor_eligibility_decision_is_not_gold(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """Production eligibility is not gold.
+
+    Recovered eligibility-decision receipts stay unpublished. That is
+    not unique-bind skip and never FIRM. EligibilityDecision has no
+    gold join and is not measurement authority.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_eligibility_decision"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["gold_join_authority"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_eligibility_decision_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "gold_join_authority": False,
+        "reason": "eligibility_decision_is_not_gold",
+    }
+
+
+def cursor_extract_after_seal_is_rejected(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """Provider extract after seal is rejected.
+
+    Recovered extract-after-seal receipts stay unpublished. That is
+    not unique-bind skip and never FIRM. GoldJoinBoundaryError keeps
+    the sealed bundle from re-extracting.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_extract_after_seal"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["reextract_possible"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_extract_after_seal_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "reextract_possible": False,
+        "reason": "extract_after_seal_is_rejected",
+    }
+
+
+def cursor_legacy_envelope_is_not_wall_identity(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """Legacy envelope detectors are not wall identity.
+
+    Recovered legacy-envelope receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. W4 assemble_wall_candidates owns
+    wall identity; envelope detectors do not.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_legacy_envelope"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_legacy_envelope_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "reason": "legacy_envelope_is_not_wall_identity",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -21252,6 +21528,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_later_boundary_receipts: Sequence[Any] | None = None,
     raster_unreviewed_ai_row_receipts: Sequence[Any] | None = None,
     raster_frozen_provider_output_receipts: Sequence[Any] | None = None,
+    raster_eligibility_decision_receipts: Sequence[Any] | None = None,
+    raster_extract_after_seal_receipts: Sequence[Any] | None = None,
+    raster_legacy_envelope_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -22266,6 +22545,21 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_frozen_provider_output_receipts is not None
         else payload.get("raster_frozen_provider_output_receipts")
     )
+    el_dec_src = (
+        raster_eligibility_decision_receipts
+        if raster_eligibility_decision_receipts is not None
+        else payload.get("raster_eligibility_decision_receipts")
+    )
+    ex_sl_src = (
+        raster_extract_after_seal_receipts
+        if raster_extract_after_seal_receipts is not None
+        else payload.get("raster_extract_after_seal_receipts")
+    )
+    lg_env_src = (
+        raster_legacy_envelope_receipts
+        if raster_legacy_envelope_receipts is not None
+        else payload.get("raster_legacy_envelope_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -22497,6 +22791,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     lt_bnd = cursor_later_boundary_does_not_promote(lt_bnd_src)
     ur_ai = cursor_unreviewed_ai_row_is_not_estimator_review(ur_ai_src)
     fz_prv = cursor_frozen_provider_output_is_not_firm(fz_prv_src)
+    el_dec = cursor_eligibility_decision_is_not_gold(el_dec_src)
+    ex_sl = cursor_extract_after_seal_is_rejected(ex_sl_src)
+    lg_env = cursor_legacy_envelope_is_not_wall_identity(lg_env_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -23101,6 +23398,15 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_frozen_provider_output_receipts"] = list(
         fz_prv.get("raster_frozen_provider_output_receipts") or ()
     )
+    payload["raster_eligibility_decision_receipts"] = list(
+        el_dec.get("raster_eligibility_decision_receipts") or ()
+    )
+    payload["raster_extract_after_seal_receipts"] = list(
+        ex_sl.get("raster_extract_after_seal_receipts") or ()
+    )
+    payload["raster_legacy_envelope_receipts"] = list(
+        lg_env.get("raster_legacy_envelope_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -23368,6 +23674,9 @@ def cursor_section_not_room_bind_gate(
     raster_later_boundary_receipts: Sequence[Any] | None = None,
     raster_unreviewed_ai_row_receipts: Sequence[Any] | None = None,
     raster_frozen_provider_output_receipts: Sequence[Any] | None = None,
+    raster_eligibility_decision_receipts: Sequence[Any] | None = None,
+    raster_extract_after_seal_receipts: Sequence[Any] | None = None,
+    raster_legacy_envelope_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -23579,6 +23888,9 @@ def cursor_section_not_room_bind_gate(
     A later authority boundary does not promote an earlier one.
     An unreviewed AI takeoff row is not estimator review.
     FrozenProviderOutput fingerprint is not FIRM.
+    Production eligibility is not gold.
+    Provider extract after seal is rejected.
+    Legacy envelope detectors are not wall identity.
     """
     page_marks = tuple(
         row
@@ -24259,6 +24571,15 @@ def cursor_section_not_room_bind_gate(
     )
     fz_prv = cursor_frozen_provider_output_is_not_firm(
         raster_frozen_provider_output_receipts,
+    )
+    el_dec = cursor_eligibility_decision_is_not_gold(
+        raster_eligibility_decision_receipts,
+    )
+    ex_sl = cursor_extract_after_seal_is_rejected(
+        raster_extract_after_seal_receipts,
+    )
+    lg_env = cursor_legacy_envelope_is_not_wall_identity(
+        raster_legacy_envelope_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -25145,6 +25466,18 @@ def cursor_section_not_room_bind_gate(
             fz_prv.get("raster_frozen_provider_output_receipts") or ()
         ),
         "frozen_provider_output_is_not_firm": True,
+        "raster_eligibility_decision_receipts": list(
+            el_dec.get("raster_eligibility_decision_receipts") or ()
+        ),
+        "eligibility_decision_is_not_gold": True,
+        "raster_extract_after_seal_receipts": list(
+            ex_sl.get("raster_extract_after_seal_receipts") or ()
+        ),
+        "extract_after_seal_is_rejected": True,
+        "raster_legacy_envelope_receipts": list(
+            lg_env.get("raster_legacy_envelope_receipts") or ()
+        ),
+        "legacy_envelope_is_not_wall_identity": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -25812,6 +26145,15 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_frozen_provider_output_receipts": list(
             payload.get("raster_frozen_provider_output_receipts") or ()
+        ),
+        "raster_eligibility_decision_receipts": list(
+            payload.get("raster_eligibility_decision_receipts") or ()
+        ),
+        "raster_extract_after_seal_receipts": list(
+            payload.get("raster_extract_after_seal_receipts") or ()
+        ),
+        "raster_legacy_envelope_receipts": list(
+            payload.get("raster_legacy_envelope_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,

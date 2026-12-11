@@ -1031,6 +1031,15 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_frozen_provider_output_receipts=row.get(
                     "raster_frozen_provider_output_receipts"
                 ),
+                raster_eligibility_decision_receipts=row.get(
+                    "raster_eligibility_decision_receipts"
+                ),
+                raster_extract_after_seal_receipts=row.get(
+                    "raster_extract_after_seal_receipts"
+                ),
+                raster_legacy_envelope_receipts=row.get(
+                    "raster_legacy_envelope_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
