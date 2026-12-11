@@ -358,6 +358,29 @@ def test_the_outside_edge_is_the_outer_wall_face_and_drops_hanging_lines(transfo
     assert found["exterior_physical_wall_authenticated"] is False and found["metric_area_issued"] is False
 
 
+@pytest.mark.parametrize("tails", [(), (box(400, -60, 404, 900), box(-600, -51, -80, -47))])
+def test_a_boundary_line_round_the_house_is_never_a_candidate_outline(tails):
+    sheet = Sheet()
+    house, = _house(sheet)
+    assert house["status"] == "candidate" and house["edge_fraction_with_wall_depth"] == 1.0
+    boundary = box(-80, -50, 400, 206)
+    line = boundary.difference(boundary.buffer(-1.2, join_style=2))
+    walls = box(0, 0, 300, 206).difference(unary_union([box(6, 6, 147, 194), box(153, 6, 294, 194)]))   # the house stands on the line
+    yard = boundary.buffer(-1.2, join_style=2).difference(box(0, 0, 300, 206))
+    rooms = [("left", box(6, 6, 147, 194)), ("yard", yard)]
+    found, = outline.enclosed_wall_outlines(unary_union([walls, line, *tails]), [yard, box(6, 6, 147, 194), box(153, 6, 294, 194)], rooms,
+                                            [("door", box(147, 80, 153, 130))])
+    assert found["status"] == "unresolved" and found["reason_code"] == "edge_is_mostly_a_single_line"
+
+
+def test_the_hollow_of_a_wall_is_not_a_room_behind_its_edge():
+    hollow = box(1.2, 1.2, 298.8, 11.0)
+    inner = box(12.2, 12.2, 287.8, 187.8)
+    walls = box(0, 0, 300, 200).difference(unary_union([hollow, inner]))
+    found, = outline.enclosed_wall_outlines(walls, [hollow, inner], [("hollow", hollow), ("inner", inner)], [("door", box(0, 80, 12, 130))])
+    assert found["room_candidate_ids"] == ("inner",) and found["edge_fraction_with_wall_depth"] == 1.0
+
+
 def test_a_table_of_cells_without_a_doorway_is_not_a_building():
     assert _house(Sheet(), door=False) == ()
 

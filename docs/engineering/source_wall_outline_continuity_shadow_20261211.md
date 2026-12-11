@@ -35,6 +35,13 @@ New module `pb_source_wall_outline_continuity_shadow.py`, reached only through t
    shows an open passage. Opening ink in the gap still vetoes it, and so do the existing depth rules. No wall or chord is inserted.
 5. **Leak check (fail closed).** A region whose two sides of one closed door meet only through a crack beside its frame is not a room.
 
+6. **Outside edge.** With the switch on, the result also carries `enclosed_wall_outlines`: the outer edge of each connected wall body that
+   holds a room candidate and a closed doorway. Hanging lines are dropped. Where most of the edge is one line with space right behind it
+   (a site boundary) the outline is `unresolved`. An attached yard drawn connected is inside the outline. Not an exterior wall authority.
+
+The canonical preview gets one opt-in key, `layered_room_outlines` (runner flag `--with-layered-room-outlines`): when its own tracer forms
+no room, it records these rooms and outlines beside the unchanged preview. Rooms, trace model, exterior result and PNG stay as they were.
+
 `review_original_section_quantity` uses the switch as a last resort: only when it built the rings itself, no earlier reading owns the
 label, and the review is not directed. Exactly one owner is needed; two abstain. The labels become **sections of one parent room**; a label
 is never a measurement boundary, and area and publication fields stay empty or false.
@@ -53,6 +60,9 @@ Scale, the 2.5 pt snap, the 20,000 primitive cap, evidence vocabulary, quantity 
 | Other house plans (4 sets) | | no labelled room lost or merged |
 
 Benchmark observations did not set any threshold.
+
+Outside edge: candidate on the service station floor plan (the canonical exterior trace abstains there), the amenities sheet and the duplex;
+`unresolved` on two sheets where the house touches a drawn site boundary.
 
 ## Limits
 

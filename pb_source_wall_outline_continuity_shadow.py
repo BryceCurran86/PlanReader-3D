@@ -399,9 +399,12 @@ def enclosed_wall_outlines(barrier: Any, enclosed_parts: Sequence[Any], rooms: S
     A lone line hanging off a wall (a kerb, a grid line, a dimension) encloses nothing and is one stroke band wide, so it is dropped;
     nothing is extended or joined. Reported only when the body holds at least one room candidate and one closed doorway: a legend or a
     title block has cells but no door. An attached yard or screened enclosure belongs to the outline when its walls are drawn connected.
-    The edge is the outer side of the drawn stroke bands. It is not an authenticated exterior wall, a footprint or an area.
+    A wall has two faces. Where most of the edge is one line with enclosed space right behind it (a site boundary, a frame round the
+    plan) the outline stays ``unresolved``. The edge is the outer side of the drawn stroke bands. It is not an authenticated exterior wall, a footprint or an area.
     """
     filled = unary_union([barrier, *enclosed_parts])
+    # a region no deeper than the thickest wall is the hollow of a wall, not a room behind it
+    rooms = [(name, room) for name, room in rooms if not room.buffer(-_WALL_THICK_MAX_PT / 2.0, join_style=2).is_empty]
     reach = _HALF_PT + 2 * _EXACT_PT
     solid = filled.buffer(-reach, join_style=2).buffer(reach, join_style=2)
     out = []
@@ -412,7 +415,15 @@ def enclosed_wall_outlines(barrier: Any, enclosed_parts: Sequence[Any], rooms: S
         room_ids = tuple(sorted(name for name, room in rooms if shape.covers(room.representative_point())))
         doorway_ids = tuple(sorted(name for name, doorway in doorways if shape.covers(doorway.centroid)))
         if room_ids and doorway_ids:
+            behind_one_line = unary_union([room.buffer(2 * _PAIR_MIN_PT - _EXACT_PT, join_style=2) for _name, room in rooms])
+            # tails no wider than a wall (a boundary line running on past the corner) say nothing about the edge: leave them out
+            body_only = shape.buffer(-_WALL_THICK_MAX_PT / 2.0, join_style=2).buffer(_WALL_THICK_MAX_PT / 2.0, join_style=2)
+            edge = shape.exterior.intersection(body_only.boundary.buffer(_EXACT_PT))
+            depth = 1.0 - edge.intersection(behind_one_line).length / edge.length if edge.length else 0.0
             out.append({
+                "status": "candidate" if depth >= 0.5 else "unresolved",
+                "reason_code": "edge_has_wall_depth" if depth >= 0.5 else "edge_is_mostly_a_single_line",
+                "edge_fraction_with_wall_depth": round(depth, 3),
                 "polygon_pdf_pts": tuple((round(x, 4), round(y, 4)) for x, y in list(body.exterior.coords)[:-1]),
                 "room_candidate_ids": room_ids, "doorway_closure_ids": doorway_ids,
                 "exterior_physical_wall_authenticated": False, "metric_area_issued": False,
