@@ -1689,6 +1689,18 @@ def register_cross_sheet_floor_finish_correspondences(
                     "raster_w10_interior_exterior_receipts"
                 )
                 or (),
+                raster_w10_canonical_balustrade_receipts=pkt.get(
+                    "raster_w10_canonical_balustrade_receipts"
+                )
+                or (),
+                raster_w10_canonical_screen_receipts=pkt.get(
+                    "raster_w10_canonical_screen_receipts"
+                )
+                or (),
+                raster_w10_ambiguous_host_receipts=pkt.get(
+                    "raster_w10_ambiguous_host_receipts"
+                )
+                or (),
             )
             if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                 if cursor_corroborated_figured_area_section_handoff is not None:

@@ -4698,6 +4698,57 @@ def compile_cursor_raster_recognition(
             "exterior_from_w10": False,
         }
     ]
+    section["raster_w10_canonical_balustrade_receipts"] = [
+        {
+            "kind": "raster_w10_canonical_balustrade",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "canonical_balustrade_emitted": False,
+            "balustrade_from_w10": False,
+        }
+    ]
+    section["raster_w10_canonical_screen_receipts"] = [
+        {
+            "kind": "raster_w10_canonical_screen",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "canonical_screen_emitted": False,
+            "screen_from_w10": False,
+        }
+    ]
+    section["raster_w10_ambiguous_host_receipts"] = [
+        {
+            "kind": "raster_w10_ambiguous_host",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "host_wall_picked": False,
+            "ambiguous_host_resolved": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -5838,6 +5889,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_w10_canonical_balcony_receipts", [])
         live.setdefault("raster_w10_canonical_parapet_receipts", [])
         live.setdefault("raster_w10_interior_exterior_receipts", [])
+        live.setdefault("raster_w10_canonical_balustrade_receipts", [])
+        live.setdefault("raster_w10_canonical_screen_receipts", [])
+        live.setdefault("raster_w10_ambiguous_host_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -10085,6 +10139,54 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(w10_ix_rows) >= 8:
             break
     w10_ix_packet = cursor_w10_does_not_redecide_interior_exterior(w10_ix_rows)
+    w10_ba_rows: list[Any] = list(
+        live.get("raster_w10_canonical_balustrade_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w10_canonical_balustrade_receipts") or ():
+            w10_ba_rows.append(row)
+            if len(w10_ba_rows) >= 8:
+                break
+        if len(w10_ba_rows) >= 8:
+            break
+    w10_ba_packet = cursor_w10_never_emits_canonical_balustrade(w10_ba_rows)
+    w10_sc_rows: list[Any] = list(
+        live.get("raster_w10_canonical_screen_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w10_canonical_screen_receipts") or ():
+            w10_sc_rows.append(row)
+            if len(w10_sc_rows) >= 8:
+                break
+        if len(w10_sc_rows) >= 8:
+            break
+    w10_sc_packet = cursor_w10_never_emits_canonical_screen(w10_sc_rows)
+    w10_ah_rows: list[Any] = list(
+        live.get("raster_w10_ambiguous_host_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w10_ambiguous_host_receipts") or ():
+            w10_ah_rows.append(row)
+            if len(w10_ah_rows) >= 8:
+                break
+        if len(w10_ah_rows) >= 8:
+            break
+    w10_ah_packet = cursor_w10_does_not_resolve_ambiguous_host(w10_ah_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -10909,6 +11011,15 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_w10_interior_exterior_receipts": list(
             w10_ix_packet.get("raster_w10_interior_exterior_receipts") or ()
+        )[:8],
+        "raster_w10_canonical_balustrade_receipts": list(
+            w10_ba_packet.get("raster_w10_canonical_balustrade_receipts") or ()
+        )[:8],
+        "raster_w10_canonical_screen_receipts": list(
+            w10_sc_packet.get("raster_w10_canonical_screen_receipts") or ()
+        )[:8],
+        "raster_w10_ambiguous_host_receipts": list(
+            w10_ah_packet.get("raster_w10_ambiguous_host_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -24816,6 +24927,181 @@ def cursor_w10_does_not_redecide_interior_exterior(
     }
 
 
+def cursor_w10_never_emits_canonical_balustrade(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W10 CanonicalLevel.balustrades stays empty.
+
+    Recovered W10 CanonicalBalustrade receipts stay unpublished. That is
+    not unique-bind skip and never FIRM. Adaptation does not mint a
+    balustrade.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w10_canonical_balustrade"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["canonical_balustrade_emitted"] = False
+        rec["balustrade_from_w10"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w10_canonical_balustrade_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "canonical_balustrade_emitted": False,
+        "balustrade_from_w10": False,
+        "reason": "w10_never_emits_canonical_balustrade",
+    }
+
+
+def cursor_w10_never_emits_canonical_screen(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W10 CanonicalLevel.screens stays empty.
+
+    Recovered W10 CanonicalScreen receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Adaptation does not mint a screen.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w10_canonical_screen"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["canonical_screen_emitted"] = False
+        rec["screen_from_w10"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w10_canonical_screen_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "canonical_screen_emitted": False,
+        "screen_from_w10": False,
+        "reason": "w10_never_emits_canonical_screen",
+    }
+
+
+def cursor_w10_does_not_resolve_ambiguous_host(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W10 does not pick a host wall from W7 ambiguous_host.
+
+    Recovered W10 ambiguous-host receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Adaptation does not resolve W7.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w10_ambiguous_host"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["host_wall_picked"] = False
+        rec["ambiguous_host_resolved"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w10_ambiguous_host_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "host_wall_picked": False,
+        "ambiguous_host_resolved": False,
+        "reason": "w10_does_not_resolve_ambiguous_host",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -27302,6 +27588,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_w10_canonical_balcony_receipts: Sequence[Any] | None = None,
     raster_w10_canonical_parapet_receipts: Sequence[Any] | None = None,
     raster_w10_interior_exterior_receipts: Sequence[Any] | None = None,
+    raster_w10_canonical_balustrade_receipts: Sequence[Any] | None = None,
+    raster_w10_canonical_screen_receipts: Sequence[Any] | None = None,
+    raster_w10_ambiguous_host_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -28631,6 +28920,21 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_w10_interior_exterior_receipts is not None
         else payload.get("raster_w10_interior_exterior_receipts")
     )
+    w10_ba_src = (
+        raster_w10_canonical_balustrade_receipts
+        if raster_w10_canonical_balustrade_receipts is not None
+        else payload.get("raster_w10_canonical_balustrade_receipts")
+    )
+    w10_sc_src = (
+        raster_w10_canonical_screen_receipts
+        if raster_w10_canonical_screen_receipts is not None
+        else payload.get("raster_w10_canonical_screen_receipts")
+    )
+    w10_ah_src = (
+        raster_w10_ambiguous_host_receipts
+        if raster_w10_ambiguous_host_receipts is not None
+        else payload.get("raster_w10_ambiguous_host_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -28925,6 +29229,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     w10_bl = cursor_w10_never_emits_canonical_balcony(w10_bl_src)
     w10_pp = cursor_w10_never_emits_canonical_parapet(w10_pp_src)
     w10_ix = cursor_w10_does_not_redecide_interior_exterior(w10_ix_src)
+    w10_ba = cursor_w10_never_emits_canonical_balustrade(w10_ba_src)
+    w10_sc = cursor_w10_never_emits_canonical_screen(w10_sc_src)
+    w10_ah = cursor_w10_does_not_resolve_ambiguous_host(w10_ah_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -29718,6 +30025,15 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_w10_interior_exterior_receipts"] = list(
         w10_ix.get("raster_w10_interior_exterior_receipts") or ()
     )
+    payload["raster_w10_canonical_balustrade_receipts"] = list(
+        w10_ba.get("raster_w10_canonical_balustrade_receipts") or ()
+    )
+    payload["raster_w10_canonical_screen_receipts"] = list(
+        w10_sc.get("raster_w10_canonical_screen_receipts") or ()
+    )
+    payload["raster_w10_ambiguous_host_receipts"] = list(
+        w10_ah.get("raster_w10_ambiguous_host_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -30048,6 +30364,9 @@ def cursor_section_not_room_bind_gate(
     raster_w10_canonical_balcony_receipts: Sequence[Any] | None = None,
     raster_w10_canonical_parapet_receipts: Sequence[Any] | None = None,
     raster_w10_interior_exterior_receipts: Sequence[Any] | None = None,
+    raster_w10_canonical_balustrade_receipts: Sequence[Any] | None = None,
+    raster_w10_canonical_screen_receipts: Sequence[Any] | None = None,
+    raster_w10_ambiguous_host_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -31170,6 +31489,15 @@ def cursor_section_not_room_bind_gate(
     )
     w10_ix = cursor_w10_does_not_redecide_interior_exterior(
         raster_w10_interior_exterior_receipts,
+    )
+    w10_ba = cursor_w10_never_emits_canonical_balustrade(
+        raster_w10_canonical_balustrade_receipts,
+    )
+    w10_sc = cursor_w10_never_emits_canonical_screen(
+        raster_w10_canonical_screen_receipts,
+    )
+    w10_ah = cursor_w10_does_not_resolve_ambiguous_host(
+        raster_w10_ambiguous_host_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -32308,6 +32636,18 @@ def cursor_section_not_room_bind_gate(
             w10_ix.get("raster_w10_interior_exterior_receipts") or ()
         ),
         "w10_does_not_redecide_interior_exterior": True,
+        "raster_w10_canonical_balustrade_receipts": list(
+            w10_ba.get("raster_w10_canonical_balustrade_receipts") or ()
+        ),
+        "w10_never_emits_canonical_balustrade": True,
+        "raster_w10_canonical_screen_receipts": list(
+            w10_sc.get("raster_w10_canonical_screen_receipts") or ()
+        ),
+        "w10_never_emits_canonical_screen": True,
+        "raster_w10_ambiguous_host_receipts": list(
+            w10_ah.get("raster_w10_ambiguous_host_receipts") or ()
+        ),
+        "w10_does_not_resolve_ambiguous_host": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -33164,6 +33504,15 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_w10_interior_exterior_receipts": list(
             payload.get("raster_w10_interior_exterior_receipts") or ()
+        ),
+        "raster_w10_canonical_balustrade_receipts": list(
+            payload.get("raster_w10_canonical_balustrade_receipts") or ()
+        ),
+        "raster_w10_canonical_screen_receipts": list(
+            payload.get("raster_w10_canonical_screen_receipts") or ()
+        ),
+        "raster_w10_ambiguous_host_receipts": list(
+            payload.get("raster_w10_ambiguous_host_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,

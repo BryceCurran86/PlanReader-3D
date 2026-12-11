@@ -281,6 +281,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_w10_never_emits_canonical_balcony,
     cursor_w10_never_emits_canonical_parapet,
     cursor_w10_does_not_redecide_interior_exterior,
+    cursor_w10_never_emits_canonical_balustrade,
+    cursor_w10_never_emits_canonical_screen,
+    cursor_w10_does_not_resolve_ambiguous_host,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -19501,5 +19504,35 @@ def test_w10_does_not_redecide_interior_exterior_not_unique_bind():
         "raster_w10_interior_exterior_receipts",
         "w10_does_not_redecide_interior_exterior",
         ("interior_exterior_redecided", "exterior_from_w10"),
+    )
+
+
+def test_w10_never_emits_canonical_balustrade_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_never_emits_canonical_balustrade,
+        "raster_w10_canonical_balustrade",
+        "raster_w10_canonical_balustrade_receipts",
+        "w10_never_emits_canonical_balustrade",
+        ("canonical_balustrade_emitted", "balustrade_from_w10"),
+    )
+
+
+def test_w10_never_emits_canonical_screen_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_never_emits_canonical_screen,
+        "raster_w10_canonical_screen",
+        "raster_w10_canonical_screen_receipts",
+        "w10_never_emits_canonical_screen",
+        ("canonical_screen_emitted", "screen_from_w10"),
+    )
+
+
+def test_w10_does_not_resolve_ambiguous_host_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_does_not_resolve_ambiguous_host,
+        "raster_w10_ambiguous_host",
+        "raster_w10_ambiguous_host_receipts",
+        "w10_does_not_resolve_ambiguous_host",
+        ("host_wall_picked", "ambiguous_host_resolved"),
     )
 
