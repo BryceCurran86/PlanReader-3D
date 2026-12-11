@@ -796,6 +796,22 @@ export function createBuildOverlay(scene: THREE.Scene) {
   menu.renderOrder = 23;
   menu.visible = false;
   scene.add(menu);
+  // A single reusable outline provides immediate hover feedback without
+  // uploading the full text atlas. Its normalized local coordinates use
+  // exactly the same hit layout as the visible keys.
+  const hoverGeometry=new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(-.5,-.5,0),new THREE.Vector3(.5,-.5,0),
+    new THREE.Vector3(.5,.5,0),new THREE.Vector3(-.5,.5,0)]);
+  const hoverMaterial=new THREE.LineBasicMaterial({color:0x8df3dc,depthTest:false,depthWrite:false,toneMapped:false});
+  const menuHighlight=new THREE.LineLoop(hoverGeometry,hoverMaterial);menuHighlight.renderOrder=24;menuHighlight.visible=false;menu.add(menuHighlight);
+  function highlightMenu(layout:MenuLayout,hover:number){
+    const b=layout.buttons[hover];
+    menuHighlight.visible=!layout.radial&&!!b&&!b.disabled;
+    if(menuHighlight.visible){
+      menuHighlight.position.set((b.x+b.w/2)/layout.width-.5,.5-(b.y+b.h/2)/layout.height,.003);
+      menuHighlight.scale.set((b.w-4)/layout.width,(b.h-4)/layout.height,1);
+    }
+  }
   const mark = new THREE.Mesh(new THREE.RingGeometry(0.037, 0.057, 24),
     new THREE.MeshBasicMaterial({ color: 0x71f7dc, side: THREE.DoubleSide }));
   mark.rotation.x = -Math.PI / 2;
@@ -920,7 +936,8 @@ export function createBuildOverlay(scene: THREE.Scene) {
     return { action: layout.buttons[index]?.action ?? null, index };
   }
   function drawMenu(layout: MenuLayout, hover: number) {
-    const key = JSON.stringify([layout, hover]);
+    const key = JSON.stringify([layout, layout.radial?hover:-1]);
+    highlightMenu(layout,hover);
     const scale=menuAtlasScale(layout.width,layout.height);
     if(!context||!scale)return false;
     if(drawn===key)return true;
@@ -932,7 +949,7 @@ export function createBuildOverlay(scene: THREE.Scene) {
     context.fillStyle = "#171a20";
     if(layout.radial){context.beginPath();context.arc(layout.width/2,layout.height/2,layout.width/2-2,0,Math.PI*2);context.fill();}
     // Transparent gaps expose the building between individual physical keys.
-    else {context.fillStyle="#20242c";context.fillRect(0,0,layout.width,layout.height);}
+    else {context.fillStyle="#18232c";context.fillRect(0,0,layout.width,layout.height);}
     context.font = "bold 33px sans-serif";
     context.fillStyle = "#f5f7fa";
     if(layout.radial){/* title is rendered in the centre below */}
@@ -975,8 +992,8 @@ export function createBuildOverlay(scene: THREE.Scene) {
       texture.needsUpdate=true;drawn=key;return true;
     }
     for (const [index, button] of layout.buttons.entries()) {
-      const highlight = !button.disabled&&(index===hover||button.active);
-      context.fillStyle=button.disabled?"#30343c":highlight?"#355478":"#343b47";
+      const highlight = !button.disabled&&button.active;
+      context.fillStyle=button.disabled?"#30343c":highlight?"#246a64":"#30434d";
       context.fillRect(button.x,button.y,button.w,button.h);
       if(highlight){context.strokeStyle="#abc8ed";context.lineWidth=3;context.strokeRect(button.x+2,button.y+2,button.w-4,button.h-4);}
       if(button.swatch!==undefined){context.fillStyle="#"+button.swatch.toString(16).padStart(6,"0");context.fillRect(button.x+10,button.y+(button.h-30)/2,29,30);}
@@ -1040,6 +1057,6 @@ export function createBuildOverlay(scene: THREE.Scene) {
   }
   return { positionMenu, positionContextMenu, positionHandMenu, sizeMenu, menuHit, drawMenu, showAim, showWallGhost,
     showMenu: () => { menu.visible = true; },
-    hideMenu: () => { menu.visible = false; },
-    dispose: () => { texture.dispose(); dimensionTexture.dispose(); dimensionMaterial.dispose(); } };
+    hideMenu: () => { menu.visible = false;menuHighlight.visible=false; },
+    dispose: () => { texture.dispose(); dimensionTexture.dispose(); dimensionMaterial.dispose();hoverGeometry.dispose();hoverMaterial.dispose(); } };
 }

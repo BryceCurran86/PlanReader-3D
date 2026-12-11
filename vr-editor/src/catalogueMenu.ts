@@ -43,7 +43,10 @@ export type ItemAction =
 type BrowseAction = { kind: "toggle" } | { kind: "groups" } | { kind: "category" | "page" | "group-page"; step: number }
   | { kind: "choose-group"; index: number };
 export type CabinetPage="home"|"dimensions"|"movement"|"fronts"|"finishes";
+export type WorkspacePage="home"|"build"|"edit"|"finishes"|"furnish"|"view"|"review"|"settings"|"precision"|"comfort"|"advanced";
 export type MenuAction =
+  | {area:"workspace";page:WorkspacePage}
+  | {area:"workspace-recent";itemId:string}
   | {area:"floor-polygon";action:"start"|"finish"|"undo"|"cancel"|"material";itemId?:string}
   | {area:"object-grip";mode:ObjectGripMode}
   | {area:"ceiling-feature";action:"bulkhead"|"recess"|"led"|"finish"|"remove";finish?:"plaster"|"timber"|"dark"|"white"}
@@ -96,6 +99,7 @@ export type MenuLayout = { title: string; width: number; height: number;
 export type NumericDraftField = "angle" | "length" | "height" | "x" | "z" |
   "opening-offset" | "opening-width" | "opening-height" | "opening-sill";
 export type QuestMenuState = {
+  workspace?:WorkspacePage;recentItems?:readonly string[];
   floorPolygon?:{count:number;itemId:string;materials:readonly {id:string;label:string}[]};
   canResetStarter?: boolean;
   confirmStarterReset?: boolean;
@@ -383,6 +387,49 @@ export function buildMenuLayout(
     add("Reset preview",24,260,440,74,{area:"footprint",reset:true});add("Apply / done",484,260,440,74,{area:"footprint"});
     return {buttons,title:"RESIZE BUILDING FOOTPRINT",width:936,height:406,note:"Drag green corners / gold edges or use 500 mm steps. Apply before further wall edits."};
   }
+  // A compact category workspace is the default VR path. Legacy layouts remain
+  // reachable under Advanced, and active modal workflows retain priority.
+  if(quest?.workspace&&quest.workspace!=="advanced"&&!quest.flagCategory&&!quest.flagClassify&&!quest.finishContext&&!quest.layersOpen&&!quest.wallProfilesOpen&&!quest.budgetOpen&&!quest.help&&!quest.numeric&&!quest.angleTools&&!quest.openingTools&&!quest.multiSelect&&!viewsOpen&&!browser.open&&!footprint.enabled&&!(quest.workspace==="home"&&(quest.selectedWall||quest.selectedCeiling||quest.objectGripModes?.length))){
+    const page=quest.workspace, canDraw=!!levelId&&!footprint.changed;
+    const hasWall=build.walls.some(w=>w.levelId===levelId),canMove=hasWall||build.ceilings.some(c=>c.levelId===levelId);
+    type Entry={label:string;action:MenuAction;disabled?:boolean;active?:boolean;swatch?:number};
+    const q=(label:string,action:Extract<MenuAction,{area:"quest"}>["action"],disabled=false):Entry=>({label,action:questAction(action),disabled});
+    const nav=(label:string,page:WorkspacePage):Entry=>({label,action:{area:"workspace",page}});
+    const tool=(id:typeof BUILD_TOOLS[number]["id"],label:string,enabled=canDraw):Entry=>({label,action:{area:"build",action:{kind:"tool",tool:id}},disabled:!enabled});
+    const entry=(label:string,action:MenuAction,disabled=false):Entry=>({label,action,disabled});
+    const groups=entry("All materials & fixtures",browse({kind:"groups"}));
+    const finishKinds=new Set(["surface","trim","timber","roof-component"]);
+    const isFinish=(i:CatalogueItem)=>finishKinds.has(i.visual.kind);
+    const recent=(finish:boolean)=>(quest.recentItems??[]).flatMap(id=>{const found=ITEM_CATALOGUE.find(i=>i.id===id);return found&&isFinish(found)===finish?[{label:found.label,action:{area:"workspace-recent",itemId:id} as MenuAction,swatch:found.visual.color}]:[]}).slice(0,3);
+    const category=(key:CatalogueGroup,label:string):Entry=>entry(label,browse({kind:"choose-group",index:CATALOGUE_GROUPS.findIndex(g=>g[0]===key)}));
+    const pages:Record<Exclude<WorkspacePage,"advanced">,Entry[]>={
+      home:[nav("Build","build"),nav("Edit","edit"),nav("Finishes","finishes"),nav("Furnish","furnish"),nav("View","view"),nav("Review","review")],
+      build:[tool("wall","Wall"),tool("door","Door",canDraw&&hasWall),tool("window","Window",canDraw&&hasWall),tool("frame","Open frame",canDraw&&hasWall),tool("ceiling","Flat ceiling"),tool("ceiling-polygon","Ceiling polygon"),entry("Concrete slabs",{area:"slab"}),entry("Property fence",{area:"fence"}),entry("Add blank storey",{area:"storey",copy:false},!interaction?.canAddStorey||!canDraw),entry("Copy storey above",{area:"storey",copy:true},!interaction?.canAddStorey||!canDraw)],
+      edit:[tool("move","Move",canDraw&&canMove),tool("stretch","Stretch",canDraw&&canMove),tool("opening-move","Slide opening",canDraw&&build.walls.some(w=>w.levelId===levelId&&w.openings.length>0)),entry("Resize footprint",{area:"footprint"},!footprint.available),entry("Reset footprint",{area:"footprint",reset:true},!footprint.changed),q("Multi-select","multi-select",!canMove||footprint.changed),q("Wall construction","wall-profiles"),nav("Advanced edit","advanced")],
+      finishes:[category("paint","Paint"),category("floors","Floor coverings"),category("walls","Wall coverings"),category("roofing","Roof finishes"),entry("Floor finish polygon",{area:"floor-polygon",action:"start"},!canDraw),groups,...recent(true)],
+      furnish:[category("furniture","Furniture"),category("cabinets","Cabinetry"),category("bathroom","Bathroom"),category("lights","Lighting"),category("window-coverings","Curtains & blinds"),groups,...recent(false)],
+      view:[q(quest.elevatedView?"Walkthrough":"Bird's-eye","elevated-view"),q(quest.overview?"Hide plan":"Floor plan","overview"),q("Next storey","next-floor",!(interaction?.levels&&interaction.levels.length>1)),entry("Construction stages",{area:"view"}),q("Construction layers","layers"),q(quest.outdoor?"Hide landscape":"Show landscape","environment"),q(quest.night?"Daylight":"Night view","lighting-night"),q(quest.previewLights?"Lights off":"Lights on","lighting-on"),q(quest.dimensions?"Hide dimensions":"Show dimensions","dimensions"),q("All dimensions","all-dimensions")],
+      review:[q("Flag issue","flag-menu"),q("Classify issue","flag-existing"),q("Remove flags","flag-remove"),q("Live budget","budget"),q("Save design","save")],
+      settings:[q("Quality: "+(quest.quality??"balanced"),"quality"),nav("Precision & snapping","precision"),nav("Movement & comfort","comfort"),q("Recenter","recenter"),q("Help","help"),nav("Advanced tools","advanced"),...(quest.canResetStarter?[entry("Reset starter house",{area:"starter-reset",action:"ask"})]:[])],
+      precision:[q("Drag gain: "+(quest.dragGain??1),"drag-gain"),q("Snap: "+Math.round((quest.objectGrid??.01)*1000)+" mm","object-grid"),q(quest.magnetic===false?"Magnetic off":"Magnetic on","magnetic"),q("Attraction: "+Math.round((quest.magnetDistance??.22)*1000)+" mm","magnet-distance"),q("Grid "+Math.round(quest.gridM*1000)+" mm","grid"),q("Axis "+quest.axis,"axis"),q("Nudge "+Math.round(quest.nudgeM*1000)+" mm","nudge-size")],
+      comfort:[q("Walk speed: "+(quest.walkSpeed??1.2),"walk-speed"),q(quest.ghost?"Solid walls":"Ghost mode","ghost"),q("Teleport","teleport",!quest.canTeleport),q("Recenter","recenter")]
+
+    };
+    const entries=pages[page].filter(e=>!e.disabled),columns=page==="home"?3:2;
+    const width=936,gap=12,pad=24,bw=(width-2*pad-gap*(columns-1))/columns;
+    entries.forEach((e,i)=>add(e.label,pad+(i%columns)*(bw+gap),78+Math.floor(i/columns)*78,bw,66,e.action,{active:e.active,swatch:e.swatch}));
+    const y=88+Math.ceil(entries.length/columns)*78;
+    if(page==="home"){
+      const footer=[entry("Undo",{area:"history",action:"undo"},!interaction?.canUndo),entry("Redo",{area:"history",action:"redo"},!interaction?.canRedo),q("Cost","budget"),q("Save","save"),nav("Settings","settings"),q("Close","hide-tools")];
+      const fw=(width-2*pad-5*gap)/6;
+      footer.forEach((e,i)=>add(e.label,pad+i*(fw+gap),y,fw,60,e.action,{disabled:e.disabled}));
+    }else{
+      add("Home",pad,y,288,60,{area:"workspace",page:"home"});
+      add(page==="settings"?"Advanced":"Settings",324,y,288,60,{area:"workspace",page:page==="settings"?"advanced":"settings"});
+      add("Close",624,y,288,60,questAction("hide-tools"));
+    }
+    return {buttons,title:page==="home"?"PLANREADER":page.toUpperCase(),width,height:y+90,note:page==="home"?"Select a category. Right grip: object finishes.":"Choose an available tool."};
+  }
   if(quest?.simpleHome&&!quest.layersOpen&&!quest.wallProfilesOpen&&!quest.budgetOpen&&!quest.help&&!quest.numeric&&!quest.angleTools&&!quest.openingTools&&!quest.multiSelect&&!viewsOpen&&!browser.open&&!footprint.enabled){
     if(quest.objectGripModes?.length&&!build.tool&&!item){
       const labels:Record<ObjectGripMode,string>={all:"All grips",move:"Move",resize:"Stretch / resize",rotate:"Rotate",vertical:"Height / thickness"};
@@ -424,8 +471,9 @@ export function buildMenuLayout(
       {label:quest.slabMm?"Concrete slab · "+quest.slabMm+" mm":"Concrete slabs",action:{area:"slab"}},
       ...(quest.canResetStarter?[{label:"Reset starter house…",action:{area:"starter-reset",action:"ask"} as const}]:[]),
     ];
-    entries.forEach((e,i)=>add(e.label,24+(i%2)*460,88+Math.floor(i/2)*86,440,76,e.action,{disabled:e.disabled,active:e.action.area==="draft-grip"&&e.action.mode===quest.gripMode}));
-    const footer=98+Math.ceil(entries.length/2)*86;
+    const relevant=quest.workspace?entries.filter(e=>!e.disabled):entries;
+    relevant.forEach((e,i)=>add(e.label,24+(i%2)*460,88+Math.floor(i/2)*86,440,76,e.action,{disabled:e.disabled,active:e.action.area==="draft-grip"&&e.action.mode===quest.gripMode}));
+    const footer=98+Math.ceil(relevant.length/2)*86;
     add("Undo",24,footer,210,70,{area:"history",action:"undo"},{disabled:!interaction?.canUndo});
     add("Redo",250,footer,210,70,{area:"history",action:"redo"},{disabled:!interaction?.canRedo});
     add(selected?"Advanced":ceiling?"Home":quest.quality==="performance"?"Performance":quest.quality==="high"?"Ultra":"Realistic",476,footer,210,70,questAction(selected?"more-tools":ceiling?"home":"quality"));
