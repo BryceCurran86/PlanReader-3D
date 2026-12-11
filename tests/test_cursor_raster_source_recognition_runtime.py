@@ -275,6 +275,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_w10_never_emits_canonical_roof,
     cursor_w10_never_emits_finish_surfaces,
     cursor_w10_space_name_is_not_exclusive_room,
+    cursor_w10_never_emits_canonical_soffit,
+    cursor_w10_never_emits_canonical_column,
+    cursor_w10_does_not_wire_live_extraction,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -19435,5 +19438,35 @@ def test_w10_space_name_is_not_exclusive_room_not_unique_bind():
         "raster_w10_space_name_receipts",
         "w10_space_name_is_not_exclusive_room",
         ("space_name_is_exclusive_room", "room_from_w10_name"),
+    )
+
+
+def test_w10_never_emits_canonical_soffit_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_never_emits_canonical_soffit,
+        "raster_w10_canonical_soffit",
+        "raster_w10_canonical_soffit_receipts",
+        "w10_never_emits_canonical_soffit",
+        ("canonical_soffit_emitted", "soffit_from_w10"),
+    )
+
+
+def test_w10_never_emits_canonical_column_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_never_emits_canonical_column,
+        "raster_w10_canonical_column",
+        "raster_w10_canonical_column_receipts",
+        "w10_never_emits_canonical_column",
+        ("canonical_column_emitted", "column_from_w10"),
+    )
+
+
+def test_w10_does_not_wire_live_extraction_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_does_not_wire_live_extraction,
+        "raster_w10_live_extraction",
+        "raster_w10_live_extraction_receipts",
+        "w10_does_not_wire_live_extraction",
+        ("live_extraction_wired", "publishing_from_w10"),
     )
 
