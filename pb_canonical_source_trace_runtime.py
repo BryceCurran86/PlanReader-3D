@@ -106,6 +106,96 @@ def _require_candidate_only(rows: Sequence[Mapping[str, Any]], kind: str) -> Non
         )
 
 
+def _require_room_boundary_lineage(
+    room: Mapping[str, Any],
+    *,
+    closure_ids: set[str],
+    wall_fill_path_ids: set[int],
+) -> None:
+    """Require every serialized room edge to retain its producer-owned source owner."""
+
+    polygon = room.get("polygon_pdf_pts")
+    edge_owners = room.get("edge_owner_ids")
+    wall_path_ids = room.get("bounding_wall_path_indices")
+    room_closure_ids = room.get("bounding_closure_ids")
+    if (
+        not isinstance(room_closure_ids, list)
+        or any(
+            type(value) is not str or not value or value != value.strip()
+            for value in room_closure_ids
+        )
+        or len(room_closure_ids) != len(set(room_closure_ids))
+        or any(value not in closure_ids for value in room_closure_ids)
+    ):
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_room_closure_lineage_mismatch"
+        )
+    if (
+        not isinstance(polygon, list)
+        or len(polygon) < 3
+        or not isinstance(edge_owners, list)
+        or len(edge_owners) != len(polygon)
+    ):
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_room_boundary_shape_invalid"
+        )
+    if (
+        not isinstance(wall_path_ids, list)
+        or any(type(value) is not int or value < 0 for value in wall_path_ids)
+        or len(wall_path_ids) != len(set(wall_path_ids))
+    ):
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_room_wall_lineage_mismatch"
+        )
+    declared_wall_paths = set(wall_path_ids)
+    declared_closures = set(room_closure_ids)
+    for owners in edge_owners:
+        if (
+            not isinstance(owners, list)
+            or any(
+                type(owner) is not str or not owner or owner != owner.strip()
+                for owner in owners
+            )
+            or (room.get("status") == "candidate" and not owners)
+        ):
+            raise CanonicalSourceTraceRouteError(
+                "canonical_trace_room_edge_owner_invalid"
+            )
+        for owner in owners:
+            prefix, separator, identity = owner.rpartition(":")
+            if not separator or not identity:
+                raise CanonicalSourceTraceRouteError(
+                    "canonical_trace_room_edge_owner_invalid"
+                )
+            if prefix == "layered_wall_strip":
+                if not identity.isascii() or not identity.isdecimal():
+                    raise CanonicalSourceTraceRouteError(
+                        "canonical_trace_room_edge_owner_invalid"
+                    )
+                if int(identity) not in declared_wall_paths:
+                    raise CanonicalSourceTraceRouteError(
+                        "canonical_trace_room_wall_lineage_mismatch"
+                    )
+            elif prefix == "layered_wall_fill":
+                if not identity.isascii() or not identity.isdecimal():
+                    raise CanonicalSourceTraceRouteError(
+                        "canonical_trace_room_edge_owner_invalid"
+                    )
+                if int(identity) not in wall_fill_path_ids:
+                    raise CanonicalSourceTraceRouteError(
+                        "canonical_trace_room_wall_lineage_mismatch"
+                    )
+            elif prefix == "layered_doorway_closure":
+                if identity not in declared_closures:
+                    raise CanonicalSourceTraceRouteError(
+                        "canonical_trace_room_closure_lineage_mismatch"
+                    )
+            else:
+                raise CanonicalSourceTraceRouteError(
+                    "canonical_trace_room_edge_owner_invalid"
+                )
+
+
 def validate_canonical_source_trace_model(
     model: Mapping[str, Any],
     *,
@@ -200,12 +290,19 @@ def validate_canonical_source_trace_model(
             )
 
     closure_ids = {row["trace_opening_id"] for row in rows_by_kind["openings"]}
+    wall_fill_path_ids = {
+        path_id
+        for wall in rows_by_kind["walls"]
+        if wall.get("source_kind") == "wall_fill"
+        for path_id in (wall.get("native_path_indices") or ())
+        if type(path_id) is int and path_id >= 0
+    }
     for room in rows_by_kind["rooms"]:
-        references = room.get("bounding_closure_ids")
-        if not isinstance(references, list) or any(
-            not isinstance(ref, str) or ref not in closure_ids for ref in references
-        ):
-            raise CanonicalSourceTraceRouteError("canonical_trace_room_closure_lineage_mismatch")
+        _require_room_boundary_lineage(
+            room,
+            closure_ids=closure_ids,
+            wall_fill_path_ids=wall_fill_path_ids,
+        )
     if exterior.get("source_sha256") != source_sha256 or exterior.get("page_index") != page_index:
         raise CanonicalSourceTraceRouteError("canonical_trace_exterior_lineage_mismatch")
     exterior_identity = {
