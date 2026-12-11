@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import math
 
 import cv2
@@ -2442,6 +2443,22 @@ def test_white_fill_and_hatch_extractors_honor_max_rows_and_stamp_safety_bound()
     assert 1 <= len(ticks) <= 3
     empty = cursor_white_background_fill_receipts(page, page_index=0, max_rows=0)
     assert empty == ()
+    capped = cursor_extract_plan_sheet_hatch_tick_regions(
+        page, page_index=0, max_rows=4,
+    )
+    assert 1 <= len(capped) <= 4
+    assert cursor_extract_plan_sheet_hatch_tick_regions(
+        page, page_index=0, max_rows=0,
+    ) == ()
+    consume_params = inspect.signature(
+        cursor_open_plan_section_consume_from_claim
+    ).parameters
+    assert tuple(consume_params) == (
+        "claim",
+        "canonical_floor_id",
+        "proposed_room_label",
+        "corroborated_figured_area_m2",
+    )
     doc.close()
 
     bound = fitz.open()
@@ -2966,6 +2983,17 @@ def test_same_block_dimension_tokens_are_not_section_area():
     assert [row["text"] for row in dims] == ["4500"]
     assert dims[0]["unique_section_owner"] is False
     assert dims[0]["measurement_authorized"] is False
+    crowded = words + tuple(
+        {"text": str(4600 + i), "block_no": 1, "page_index": 2,
+         "bbox": (10.0, 40.0 + i, 20.0, 50.0 + i)}
+        for i in range(5)
+    )
+    assert len(cursor_same_native_block_dimension_tokens(
+        crowded, labels, max_rows=2,
+    )) == 2
+    assert cursor_same_native_block_dimension_tokens(
+        crowded, labels, max_rows=0,
+    ) == ()
     legend = ({
         "kind": "packed_legend_row",
         "page_index": 2,
@@ -3920,6 +3948,13 @@ def test_plan_sheet_mm_tokens_are_not_a_scale_or_section_box():
     texts = [row["text"] for row in rows]
     assert "4000" in texts
     assert "3600" not in texts
+    many = tuple(
+        {"text": str(1000 + i), "bbox": (10.0, float(i), 30.0, float(i) + 8.0),
+         "page_index": 0, "block_no": 1}
+        for i in range(8)
+    )
+    assert len(cursor_plan_sheet_mm_dimension_tokens(many, max_rows=3)) == 3
+    assert cursor_plan_sheet_mm_dimension_tokens(many, max_rows=0) == ()
     assert all(row["paired_section_box"] is False for row in rows)
     assert all(row["measurement_authorized"] is False for row in rows)
     doc = fitz.open()
