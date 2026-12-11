@@ -7,8 +7,8 @@ def test_live_preview_callers_enable_source_owned_doorway_closures():
     for name, expected in (("pb_planreader_3d_app.py", 2), ("pb_guided_review_recalculation.py", 1)):
         tree = ast.parse((root / name).read_text(encoding="utf-8"))
         calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-                 and (getattr(n.func, "id", None) == "source_native_trace_preview"
-                      or getattr(n.func, "attr", None) == "source_native_trace_preview")]
+                 and (getattr(n.func, "id", None) == "trace_canonical_source_page"
+                      or getattr(n.func, "attr", None) == "trace_canonical_source_page")]
         assert len(calls) == expected
         for call in calls:
             assert any(k.arg == "source_owned_doorway_chord_closures"

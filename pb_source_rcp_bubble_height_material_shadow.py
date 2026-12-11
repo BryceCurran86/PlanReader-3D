@@ -253,15 +253,30 @@ def parse_rcp_bubble_material_and_height(
     cleaned_for_mat = _RAKED_RANGE_M_RE.sub(" ", cleaned_for_mat)
     cleaned_for_mat = _SINGLE_HEIGHT_M_RE.sub(" ", cleaned_for_mat)
     cleaned_for_mat = re.sub(r"\b[1-7]\d{3}\s*(?:mm|affl|fcl)?\b", " ", cleaned_for_mat, flags=re.IGNORECASE)
-    mat_code: str | None = None
+    mat_tokens: set[str] = set()
     for m_mat in _MATERIAL_CODE_RE.finditer(cleaned_for_mat):
         token = m_mat.group("code").upper()
         if token in {"CH", "CLG", "HT", "H", "AFFL", "FCL", "MM"}:
             continue
-        mat_code = token
-        break
+        mat_tokens.add(token)
+    mat_code: str | None = next(iter(mat_tokens)) if len(mat_tokens) == 1 else None
 
     return (mat_code, flat_height, raked_range)
+
+
+def _bubble_material_tokens(lines: Sequence[str]) -> tuple[str, ...]:
+    joined = " ".join(_clean(line) for line in lines if _clean(line))
+    cleaned_for_mat = _RAKED_RANGE_RE.sub(" ", joined)
+    cleaned_for_mat = _RAKED_RANGE_M_RE.sub(" ", cleaned_for_mat)
+    cleaned_for_mat = _SINGLE_HEIGHT_M_RE.sub(" ", cleaned_for_mat)
+    cleaned_for_mat = re.sub(r"\b[1-7]\d{3}\s*(?:mm|affl|fcl)?\b", " ", cleaned_for_mat, flags=re.IGNORECASE)
+    tokens: set[str] = set()
+    for m_mat in _MATERIAL_CODE_RE.finditer(cleaned_for_mat):
+        token = m_mat.group("code").upper()
+        if token in {"CH", "CLG", "HT", "H", "AFFL", "FCL", "MM"}:
+            continue
+        tokens.add(token)
+    return tuple(sorted(tokens))
 
 
 def associate_rcp_bubbles_to_ceiling_zones_shadow(
@@ -349,6 +364,8 @@ def associate_rcp_bubbles_to_ceiling_zones_shadow(
             b_ids.append(bubble.bubble_id)
             modes.add(mode)
             mat, h_mm, r_range = parse_rcp_bubble_material_and_height(bubble.lines)
+            if len(_bubble_material_tokens(bubble.lines)) > 1:
+                z_reasons.append("conflicting_material_codes_in_single_bubble")
             if h_mm is None and r_range is None:
                 z_reasons.append("rcp_bubble_missing_or_conflicting_explicit_ceiling_height")
             if mat is not None:

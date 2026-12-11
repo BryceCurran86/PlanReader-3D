@@ -19,7 +19,7 @@ from typing import Any
 
 import fitz
 
-from pb_source_cross_view_floor_correspondence_shadow import (
+from pb_legacy_cross_sheet_geometry import (
     _authenticate_d15_door_schedule_row,
 )
 from pb_maryborough_customer_authority import MARYBOROUGH_SOURCE_SHA256

@@ -181,6 +181,19 @@ def test_localized_green_hatch_does_not_exclude_whole_room():
     assert collect_native_green_hatch_exclusions(data,(_floor(data),))==()
 
 
+def test_opposite_wall_fixture_hatch_does_not_exclude_whole_room():
+    doc = fitz.open()
+    page = doc.new_page(width=200, height=200)
+    # Two small hatched benches on opposite walls span >50% of the room's
+    # bounding box in both axes, while leaving the room interior unhatched.
+    for i in range(4):
+        page.draw_line((35, 130 + i * 6), (51, 146 + i * 6), color=(0, .5, 0), width=.5)
+        page.draw_line((145, 35 + i * 6), (161, 51 + i * 6), color=(0, .5, 0), width=.5)
+    data = doc.tobytes()
+    doc.close()
+    assert collect_native_green_hatch_exclusions(data, (_floor(data),)) == ()
+
+
 def test_original_room_wide_and_local_green_hatch_distinguished():
     path=os.environ.get("PLANREADER_ORIGINAL_MARYBOROUGH")
     if not path:
@@ -192,3 +205,34 @@ def test_original_room_wide_and_local_green_hatch_distinguished():
         physical_floor_surface_id="cold-floor",
         polygon_pdf_pts=((350.,855.),(525.,855.),(525.,1080.),(350.,1080.)))
     assert [w.canonical_floor_id for w in collect_native_green_hatch_exclusions(data,(office,cold))]==["cold"]
+
+def test_hatch_witness_requires_complete_distinct_physical_identity():
+    data = _pdf()
+    for field in ("canonical_floor_id", "source_room_face_record_id", "physical_floor_surface_id"):
+        for bad in (None, "", " "):
+            assert collect_native_green_hatch_exclusions(data, (_floor(data, **{field: bad}),)) == ()
+    a = _floor(data)
+    b = _floor(data, canonical_floor_id="another-floor", source_room_face_record_id="another-face")
+    assert collect_native_green_hatch_exclusions(data, (a, b)) == ()
+
+
+def test_hatch_ceiling_transfer_rejects_stale_face_page_and_ambiguous_floor():
+    from pb_source_green_hatch_room_exclusion import quarantine_ordinary_hatched_ceiling_quantities
+    from tests.test_live_ceiling_lining_source_closed_export import _quantity as ceiling_quantity
+    data = _pdf()
+    floor = _floor(data, room_entity_id="room", document_id="doc", revision_id="rev")
+    (witness,) = collect_native_green_hatch_exclusions(data, (floor,))
+    ceiling = SimpleNamespace(canonical_ceiling_id="ceiling", room_entity_id="room",
+        document_id="doc", revision_id="rev", source_sha256=witness.source_sha256,
+        geometry_complete=True)
+    q = replace(ceiling_quantity(), input_entity_ids=("ceiling",),
+                metadata={"source_sha256": witness.source_sha256})
+    apply = quarantine_ordinary_hatched_ceiling_quantities
+    assert apply((q,), (ceiling,), (floor,), (witness,))[0].abstained
+    for changed in ({"source_room_face_record_id": "foreign-face"}, {"page_id": "2"},
+                    {"revision_id": ""}, {"physical_floor_surface_identity_resolved": False}):
+        stale = SimpleNamespace(**{**vars(floor), **changed})
+        assert apply((q,), (ceiling,), (stale,), (witness,)) == (q,)
+    assert apply((q,), (ceiling,), (floor,), (witness, witness)) == (q,)
+    duplicate = SimpleNamespace(**{**vars(floor), "room_entity_id": "another-room"})
+    assert apply((q,), (ceiling,), (duplicate, floor), (witness,)) == (q,)

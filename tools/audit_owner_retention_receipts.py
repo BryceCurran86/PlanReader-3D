@@ -17,6 +17,31 @@ from tools.gpt3_owner_all_source_role_handoff import original_roster
 from tools.report_gpt3_four_project_evidence import _json_customer_rows, _json_object
 
 
+def _record_stable_digest(path, hashes):
+    """Never overwrite the first observed file identity on repeated reads."""
+    path = Path(path)
+    if any(p.is_symlink() for p in (path, *path.parents)):
+        raise ValueError("symbolic source or receipt path")
+    observed = _stable_original_digest(path)
+    if path in hashes and hashes[path] != observed:
+        raise ValueError("source or receipt changed during audit")
+    hashes[path] = observed
+    return observed
+
+
+def _authenticated_roster_hashes(roster):
+    if not roster:
+        raise ValueError("empty original source roster")
+    hashes = {}
+    for row in roster:
+        path = Path(row["path"])
+        if path in hashes:
+            raise ValueError("duplicate original source path")
+        if _record_stable_digest(path, hashes)[0] != row["sha256"]:
+            raise ValueError("original source digest mismatch")
+    return hashes
+
+
 def audit_receipts(baseline: dict, run_dir: Path, source_dir: Path) -> dict:
     if not isinstance(baseline, dict) or not baseline:
         raise ValueError('nonempty historical project receipt map required')
@@ -32,14 +57,16 @@ def audit_receipts(baseline: dict, run_dir: Path, source_dir: Path) -> dict:
                 'status': 'UNVERIFIED'}
         try:
             roster = original_roster(project, source_dir)
-            originals = {r['path']: _stable_original_digest(r['path']) for r in roster}
-            if any(originals[r['path']][0] != r['sha256'] for r in roster):
-                raise ValueError('original source changed after roster validation')
+            originals = _authenticated_roster_hashes(roster)
             seal = run_dir / 'sealed' / f'{project}.json'
             customer = run_dir / 'customer' / f'{project}.customer_rows.json'
             if any(p.is_symlink() for f in (seal, customer) for p in (f, *f.parents)):
                 raise ValueError('symbolic receipt path')
-            before = {p: _stable_original_digest(p) for p in (seal, customer)}
+            before = {}
+            for path in (seal, customer):
+                if path in originals:
+                    raise ValueError("receipt overlaps original source")
+                _record_stable_digest(path, before)
             signed = load_verified_sealed_run(seal)
             rows = _json_customer_rows(customer)
             if signed.project_id != project or set(signed.source_sha256s) != {r['sha256'] for r in roster}:
@@ -111,10 +138,43 @@ def compare_verified_customer_retention(baseline_run, baseline_rows,
     changed = {key for key in ids & set(new)
                if old[key] != new[key] or old_quantities[key] != new_quantities[key]}
     retained = ids - missing - changed
+    # Detect additive candidate rows claiming the same (family, canonical_entity_id)
+    # as any protected baseline row (double-counting / entity shadowing).
+    protected_entity_keys = {
+        (old_quantities[key].family, entity_id)
+        for key in ids
+        for entity_id in old_quantities[key].trace_canonical_entity_ids
+    }
+    new_only_ids = sorted(set(new) - set(old))
+    competing_entity_ids = sorted(
+        key
+        for key in new_only_ids
+        if any(
+            (new_quantities[key].family, entity_id) in protected_entity_keys
+            for entity_id in new_quantities[key].trace_canonical_entity_ids
+        )
+    )
+    protected_by_family: dict[str, dict[str, int]] = {}
+    for key in sorted(ids):
+        fam = old_quantities[key].family
+        bucket = protected_by_family.setdefault(
+            fam, {"expected": 0, "retained": 0, "missing": 0, "changed": 0}
+        )
+        bucket["expected"] += 1
+        if key in retained:
+            bucket["retained"] += 1
+        elif key in missing:
+            bucket["missing"] += 1
+        else:
+            bucket["changed"] += 1
     return {"expected_rows": len(ids), "retained_rows": len(retained),
             "retained_ids": sorted(retained), "missing_ids": sorted(missing),
-            "changed_ids": sorted(changed), "new_ids": sorted(set(new) - set(old)),
-            "exact_protected_rows_retained": not missing and not changed,
+            "changed_ids": sorted(changed), "new_ids": new_only_ids,
+            "competing_entity_ids": competing_entity_ids,
+            "protected_by_family": protected_by_family,
+            "exact_protected_rows_retained": (
+                not missing and not changed and not competing_entity_ids
+            ),
             "fresh_replay_verified": False, "live_app_verified": False,
             "benchmark_score_granted": False, "commercial_promotion_granted": False}
 
@@ -143,18 +203,17 @@ def compare_protected_roster(baseline_dir, candidate_dir, source_dir, manifest, 
                   "exact_protected_rows_retained": False}
         try:
             originals = original_roster(project, Path(source_dir))
-            hashes = {Path(r["path"]): _stable_original_digest(Path(r["path"])) for r in originals}
-            if not originals or any(hashes[Path(r["path"])][0] != r["sha256"] for r in originals):
-                raise ValueError("original source digest mismatch")
+            hashes = _authenticated_roster_hashes(originals)
+            source_paths = frozenset(hashes)
             expected_shas = {r["sha256"] for r in originals}
             inputs = []
             for root in (Path(baseline_dir), Path(candidate_dir)):
                 seal = root / "sealed" / f"{project}.json"
                 rows = root / "customer" / f"{project}.customer_rows.json"
                 for path in (seal, rows):
-                    if any(p.is_symlink() for p in (path, *path.parents)):
-                        raise ValueError("symbolic receipt path")
-                    hashes[path] = _stable_original_digest(path)
+                    if path in source_paths:
+                        raise ValueError("receipt overlaps original source")
+                    _record_stable_digest(path, hashes)
                 run = load_verified_sealed_run(seal)
                 if run.project_id != project or set(run.source_sha256s) != expected_shas:
                     raise ValueError("protected project source universe mismatch")

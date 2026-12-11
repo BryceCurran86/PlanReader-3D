@@ -17,9 +17,11 @@ from pb_gpt1_q5446_alfresco_original_customer import (
 )
 from pb_gptmax_q5446_original_tiled_floor_customer import (
     OriginalQ5446TiledFloorCustomerResult,
+    issue_original_q5446_first_bathroom_tiled_floor,
     issue_original_q5446_first_ensuite_tiled_floor,
     issue_original_q5446_ground_ensuite_tiled_floor,
     issue_original_q5446_ground_laundry_tiled_floor,
+    issue_original_q5446_ground_living_porcelain_floor,
 )
 from pb_gpt1_q5446_source_declared_area_firm_handoff import (
     Q5446_PROJECT_ID, Q5446_DOCUMENT_ID,
@@ -280,6 +282,202 @@ def issue_original_q5446_alfresco_plus_tiled_floors_customer(
         source_role_coverage_verified=False,
         original_alfresco=alf,
         tiled_rooms=tiled,
+        combined_sealed_run=combined,
+        customer_rows=rows,
+    )
+
+
+@dataclass(frozen=True)
+class Q5446AllAuthenticatedFloorsResult:
+    status: str
+    reason_codes: tuple[str, ...]
+    source_role_coverage_verified: bool = False
+    original_alfresco: OriginalQ5446AlfrescoCustomerResult | None = None
+    tiled_rooms: tuple[OriginalQ5446TiledFloorCustomerResult, ...] = ()
+    abstained_room_reasons: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    combined_sealed_run: SealedSourceClosedRun | None = None
+    customer_rows: tuple[dict[str, Any], ...] = ()
+
+
+def issue_original_q5446_all_authenticated_floors_customer(
+    original_plan: str | Path,
+    original_inclusions: str | Path,
+    original_sales_advice: str | Path,
+    *,
+    workspace_id: int = 1,
+    require_all_six: bool = True,
+) -> Q5446AllAuthenticatedFloorsResult:
+    """Combine all six independently source-closed Q5446 finished-floor issuers.
+
+    Issuers:
+    - ALFRESCO (`floor_area`)
+    - Ground Ensuite, Ground Laundry, First Ensuite, First Bathroom, Ground Living (`floor_finish_area`)
+
+    When ``require_all_six=True`` (default), any abstaining room fails closed
+    with explicit ``abstained_room_reasons``. When ``require_all_six=False``,
+    all verified rooms are combined and bijection-checked while every abstaining
+    room is still reported explicitly without fabrication.
+    """
+    if type(workspace_id) is not int or workspace_id <= 0:
+        return Q5446AllAuthenticatedFloorsResult("ABSTAIN", ("authenticated_workspace_unavailable",))
+    if type(require_all_six) is not bool:
+        return Q5446AllAuthenticatedFloorsResult("ABSTAIN", ("require_all_six_must_be_bool",))
+    if not isinstance(original_plan, (str, Path)):
+        return Q5446AllAuthenticatedFloorsResult("ABSTAIN", ("original_plan_path_unavailable",))
+
+    alf = issue_original_q5446_alfresco_customer_area(
+        str(original_plan), workspace_id=workspace_id,
+    )
+    if (
+        not isinstance(alf, OriginalQ5446AlfrescoCustomerResult)
+        or alf.status != "FIRM_SOURCE_CUSTOMER_TO_REVIEW"
+        or not isinstance(alf.quantity, QuantityEvidence)
+        or alf.quantity.abstained
+        or alf.quantity.family != "floor_area"
+        or alf.trace is None
+        or alf.trace.source_sha256 != SOURCE_SHA256
+        or alf.trace.project_id != Q5446_PROJECT_ID
+        or alf.trace.document_id != Q5446_DOCUMENT_ID
+        or alf.sealed_run is None
+        or len(alf.sealed_run.quantities) != 1
+        or len(alf.customer_rows) != 1
+    ):
+        return Q5446AllAuthenticatedFloorsResult("ABSTAIN", ("original_alfresco_signed_customer_retention_unavailable",))
+
+    named_issuers = (
+        ("ground_ensuite", issue_original_q5446_ground_ensuite_tiled_floor),
+        ("ground_laundry", issue_original_q5446_ground_laundry_tiled_floor),
+        ("first_ensuite", issue_original_q5446_first_ensuite_tiled_floor),
+        ("first_bathroom", issue_original_q5446_first_bathroom_tiled_floor),
+        ("ground_living_porcelain", issue_original_q5446_ground_living_porcelain_floor),
+    )
+
+    verified_tiled: list[OriginalQ5446TiledFloorCustomerResult] = []
+    abstained_rooms: list[tuple[str, tuple[str, ...]]] = []
+    seen_qids = {alf.quantity.quantity_id}
+    seen_entities = set(alf.quantity.input_entity_ids)
+
+    for room_key, issuer in named_issuers:
+        item = issuer(
+            original_plan, original_inclusions, original_sales_advice, workspace_id=workspace_id,
+        )
+        valid = (
+            isinstance(item, OriginalQ5446TiledFloorCustomerResult)
+            and item.status == "FIRM_SOURCE_CUSTOMER_TO_REVIEW"
+            and isinstance(item.quantity, QuantityEvidence)
+            and not item.quantity.abstained
+            and item.quantity.family == "floor_finish_area"
+            and item.trace is not None
+            and item.trace.source_sha256 == SOURCE_SHA256
+            and item.trace.project_id == Q5446_PROJECT_ID
+            and item.trace.document_id == Q5446_DOCUMENT_ID
+            and item.sealed_run is not None
+            and len(item.sealed_run.quantities) == 1
+            and len(item.customer_rows) == 1
+            and item.quantity.metadata.get("tiled_floor_finish_authorized") is True
+            and item.quantity.metadata.get("net_internal_finished_face_authorized") is True
+            and bool(item.quantity.input_entity_ids)
+        )
+        if not valid:
+            reasons = (
+                tuple(item.reason_codes)
+                if isinstance(item, OriginalQ5446TiledFloorCustomerResult) and item.reason_codes
+                else ("original_tiled_floor_signed_customer_retention_unavailable",)
+            )
+            abstained_rooms.append((room_key, reasons))
+            continue
+        if (
+            item.quantity.quantity_id in seen_qids
+            or seen_entities.intersection(item.quantity.input_entity_ids)
+        ):
+            return Q5446AllAuthenticatedFloorsResult(
+                "ABSTAIN",
+                ("original_tiled_floor_duplicate_owner_conflict",),
+                abstained_room_reasons=tuple(abstained_rooms),
+            )
+        seen_qids.add(item.quantity.quantity_id)
+        seen_entities.update(item.quantity.input_entity_ids)
+        verified_tiled.append(item)
+
+    if require_all_six and abstained_rooms:
+        return Q5446AllAuthenticatedFloorsResult(
+            "ABSTAIN",
+            ("original_q5446_all_six_floors_incomplete",),
+            abstained_room_reasons=tuple(abstained_rooms),
+        )
+    if not verified_tiled:
+        return Q5446AllAuthenticatedFloorsResult(
+            "ABSTAIN",
+            ("original_tiled_floor_signed_customer_retention_unavailable",),
+            abstained_room_reasons=tuple(abstained_rooms),
+        )
+
+    constituents = (alf, *verified_tiled)
+    expected_count = len(constituents)
+    try:
+        source_bodies = {
+            item.quantity.quantity_id: tuple(rec.to_dict() for rec in item.sealed_run.quantities)
+            for item in constituents
+        }
+        for item in constituents:
+            single_verified = verify_sealed_customer_output(item.sealed_run, item.customer_rows)
+            if (
+                single_verified.customer_row_count != 1
+                or set(single_verified.verified_quantity_ids) != {item.quantity.quantity_id}
+            ):
+                return Q5446AllAuthenticatedFloorsResult(
+                    "ABSTAIN",
+                    ("original_family_customer_source_bijection_unavailable",),
+                    abstained_room_reasons=tuple(abstained_rooms),
+                )
+        combined = combine_source_closed_runs(
+            tuple(item.sealed_run for item in constituents),
+            project_id=Q5446_PROJECT_ID,
+        )
+        rows = tuple(row for item in constituents for row in item.customer_rows)
+        verified = verify_sealed_customer_output(combined, rows)
+        combined_ids = {rec.quantity_id for rec in combined.quantities}
+        if (
+            len(combined.quantities) != expected_count
+            or verified.customer_row_count != expected_count
+            or set(verified.verified_quantity_ids) != seen_qids
+            or len(combined_ids) != expected_count
+            or any(
+                tuple(rec.to_dict() for rec in combined.quantities if rec.quantity_id == qid) != originals
+                for qid, originals in source_bodies.items()
+            )
+            or set(combined.source_sha256s) != {SOURCE_SHA256}
+            or len(combined.revision_ids) != 1
+            or not all(rec.lineage_ok and not rec.abstained for rec in combined.quantities)
+        ):
+            return Q5446AllAuthenticatedFloorsResult(
+                "ABSTAIN",
+                ("combined_original_family_retention_unavailable",),
+                abstained_room_reasons=tuple(abstained_rooms),
+            )
+    except (ValueError, RuntimeError, TypeError, KeyError, SourceClosedRunConflictError):
+        return Q5446AllAuthenticatedFloorsResult(
+            "ABSTAIN",
+            ("combined_original_family_seal_or_customer_conflict",),
+            abstained_room_reasons=tuple(abstained_rooms),
+        )
+
+    all_six_ok = len(abstained_rooms) == 0 and expected_count == 6
+    return Q5446AllAuthenticatedFloorsResult(
+        status=(
+            "ALL_SIX_Q5446_FLOORS_CUSTOMER_VERIFIED"
+            if all_six_ok
+            else "PARTIAL_AUTHENTICATED_FLOORS_CUSTOMER_VERIFIED"
+        ),
+        reason_codes=(
+            ("original_alfresco_and_five_authenticated_floor_finishes_verified",)
+            if all_six_ok
+            else ("original_alfresco_and_authenticated_floor_finishes_verified_with_explicit_abstentions",)
+        ),
+        source_role_coverage_verified=False,
+        original_alfresco=alf,
+        tiled_rooms=tuple(verified_tiled),
+        abstained_room_reasons=tuple(abstained_rooms),
         combined_sealed_run=combined,
         customer_rows=rows,
     )

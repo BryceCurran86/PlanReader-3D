@@ -70,7 +70,8 @@ def _recover_closed_material_regions(drawings, words, ownership, parent_ring, *,
         except (ValueError, TypeError):
             continue
         # White label masks and black structural ink cannot corroborate a finish.
-        fill_ok = (typ == "f" and 0 < opacity <= 1 and bool(paint)
+        # Support both separate fill ("f") and combined fill+stroke ("fs") paths.
+        fill_ok = ("f" in typ and 0 < opacity <= 1 and bool(paint)
                    and all(math.isfinite(v) and 0 <= v <= 1 for v in paint)
                    and max(paint) > .15 and min(paint) < .95)
         if not fill_ok and "s" not in typ:
@@ -80,7 +81,7 @@ def _recover_closed_material_regions(drawings, words, ownership, parent_ring, *,
             continue
         if fill_ok:
             fills.append((index,poly))
-        elif "s" in typ:
+        if "s" in typ:
             strokes.append((index,poly))
     if not strokes or not fills:
         return ()
@@ -96,8 +97,15 @@ def _recover_closed_material_regions(drawings, words, ownership, parent_ring, *,
         for section in sections:
             poly=Polygon(section.source_pdf_ring)
             marks=[o for o in occurrences if poly.intersects(box(*o.bbox_pdf_pts))]
-            if len(marks)!=1 or marks[0].code!=code or not poly.contains(box(*marks[0].bbox_pdf_pts)):
+            if not marks:
                 continue
+            if any(o.code!=code or not poly.contains(box(*o.bbox_pdf_pts)) for o in marks):
+                continue
+            def_ids={getattr(o,"definition_record_id",code) for o in marks}
+            sem_finishes={getattr(o,"semantic_finish",code) for o in marks}
+            if len(def_ids)!=1 or len(sem_finishes)!=1:
+                continue
+            primary=sorted(marks,key=lambda o:o.record_id)[0]
             outline=[i for i,p in strokes if p.equals(poly)]
             paint=[i for i,p in fills if p.equals(poly)]
             if len(outline)!=1 or len(paint)!=1:
@@ -106,7 +114,7 @@ def _recover_closed_material_regions(drawings, words, ownership, parent_ring, *,
                 continue
             receipt=stable_contract_id("native_material_outline_paint", {
                 "parent":ownership["physical_room_id"],"family":role,
-                "stroke":outline[0],"fill":paint[0],"occurrence":marks[0].record_id,
+                "stroke":outline[0],"fill":paint[0],"occurrence":primary.record_id,
                 "polygon":section.source_pdf_ring})
             output.append(OriginalInternalSourceSection(section.source_section_id,
                 (*section.source_section_boundary_ids,receipt),section.source_pdf_ring,
@@ -177,7 +185,7 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
             glyph = box(*row["label_bounds_pdf_pts"])
             if glyph.is_empty or glyph.area <= 0 or not shape.contains(glyph):
                 raise ValueError("section label outside canonical parent")
-            contained = [w for w in words if glyph.covers(box(*w[:4]))]
+            contained = [w for w in words if glyph.buffer(0.001).covers(box(*w[:4]))]
             text = " ".join(str(w[4]) for w in contained).upper().split()
             if not text or text != str(row["label"]).upper().split():
                 raise ValueError("section label is not original source text")
@@ -199,16 +207,10 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
         if scoped and (result.status is not Status.CORROBORATED or not result.scope_complete):
             raise ValueError("section material scope incomplete")
         candidates.extend(scoped)
-    if not sections:
-        sections = _recover_closed_material_regions(drawings, words, ownership, parent_ring,
-            role=role, occurrences=candidates, interior_holes=interior_holes)
-    out = []
-    for section in sections:
-        shape = Polygon(section.source_pdf_ring)
-        intersecting = [o for o in candidates if shape.intersects(box(*o.bbox_pdf_pts))]
-        if len(intersecting)!=1 or not shape.contains(box(*intersecting[0].bbox_pdf_pts)):
-            continue
-        occurrence = intersecting[0]
+    role_gate = _definition_is_ceiling_finish if role == "ceiling" else _definition_is_floor_finish
+    role_candidates = []
+    definitions_by_occ = {}
+    for occurrence in candidates:
         if (occurrence.revision_id,occurrence.source_sha256,occurrence.snapshot_id)!=(
                 revision,digest,snapshot):
             raise ValueError("section occurrence lineage mismatch")
@@ -220,9 +222,26 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
                 or definition.record_id != occurrence.definition_record_id
                 or definition.semantic_finish != occurrence.semantic_finish):
             continue
-        role_gate = _definition_is_ceiling_finish if role == "ceiling" else _definition_is_floor_finish
         if not role_gate(definition):
             continue
+        role_candidates.append(occurrence)
+        definitions_by_occ[occurrence.record_id] = definition
+    if not sections:
+        sections = _recover_closed_material_regions(drawings, words, ownership, parent_ring,
+            role=role, occurrences=role_candidates, interior_holes=interior_holes)
+    out = []
+    for section in sections:
+        shape = Polygon(section.source_pdf_ring)
+        intersecting = [o for o in role_candidates if shape.intersects(box(*o.bbox_pdf_pts))]
+        if not intersecting:
+            continue
+        if any(not shape.contains(box(*o.bbox_pdf_pts)) for o in intersecting):
+            continue
+        if (len({o.record_id for o in intersecting}) != len(intersecting)
+                or len({(o.code, o.definition_record_id, o.semantic_finish) for o in intersecting}) != 1):
+            continue
+        occurrence = sorted(intersecting, key=lambda o: o.record_id)[0]
+        definition = definitions_by_occ[occurrence.record_id]
         out.append(SectionFinishBinding(
             metric=SectionMetric(section.source_section_id,
                 section.source_section_boundary_ids,section.source_pdf_ring),

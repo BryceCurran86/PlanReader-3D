@@ -39,9 +39,11 @@ from pb_source_cross_view_floor_correspondence_shadow import (
     DIMENSION_WITNESS_UNAVAILABLE,
     EvidenceResolutionStatus,
     SourceCrossViewCeilingCorrespondenceRecord,
-    authenticate_maryborough_office_rcp_ceiling_correspondence,
     compose_authenticated_cross_sheet_physical_claim,
     _REGISTERED_CEILING_CORRESPONDENCES_BY_SNAPSHOT,
+)
+from pb_legacy_cross_sheet_geometry import (
+    authenticate_maryborough_office_rcp_ceiling_correspondence,
 )
 from pb_live_ceiling_customer_projection import project_live_ceiling_customer_rows
 from pb_live_ceiling_lining_source_closed_export import (
@@ -534,6 +536,8 @@ def test_rcp_segments_with_corner_gaps_abstain():
     from pb_source_cross_view_floor_correspondence_shadow import (
         BOX_NOT_WALL_BOUNDED,
         EvidenceResolutionStatus,
+    )
+    from pb_legacy_cross_sheet_geometry import (
         authenticate_maryborough_office_rcp_ceiling_correspondence,
     )
 
@@ -572,6 +576,8 @@ def test_compose_office_ceiling_with_mismatched_room_or_unissued_area_raises():
     from pb_source_cross_view_floor_correspondence_shadow import (
         EvidenceResolutionStatus,
         SourceCrossViewCeilingCorrespondenceRecord,
+    )
+    from pb_legacy_cross_sheet_geometry import (
         compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
     )
 
@@ -690,6 +696,8 @@ def test_adversarial_wrong_family_foreign_snapshot_blocked_area_evidence_raises(
     from pb_source_cross_view_floor_correspondence_shadow import (
         EvidenceResolutionStatus,
         SourceCrossViewCeilingCorrespondenceRecord,
+    )
+    from pb_legacy_cross_sheet_geometry import (
         compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
     )
 
@@ -812,6 +820,8 @@ def test_unissued_area_simplenamespace_does_not_create_firm_ceiling_raises():
     from pb_source_cross_view_floor_correspondence_shadow import (
         EvidenceResolutionStatus,
         SourceCrossViewCeilingCorrespondenceRecord,
+    )
+    from pb_legacy_cross_sheet_geometry import (
         compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
     )
 
@@ -896,6 +906,8 @@ def test_fabricated_typed_evidence_atom_does_not_create_firm_ceiling_raises():
     from pb_migration_contracts import EvidenceAtom, EvidenceResolutionStatus
     from pb_source_cross_view_floor_correspondence_shadow import (
         SourceCrossViewCeilingCorrespondenceRecord,
+    )
+    from pb_legacy_cross_sheet_geometry import (
         compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
     )
     from types import SimpleNamespace
@@ -987,6 +999,8 @@ def test_fabricated_quantity_evidence_does_not_create_firm_ceiling_raises():
     from pb_migration_contracts import QuantityEvidence, EvidenceResolutionStatus
     from pb_source_cross_view_floor_correspondence_shadow import (
         SourceCrossViewCeilingCorrespondenceRecord,
+    )
+    from pb_legacy_cross_sheet_geometry import (
         compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
     )
     from types import SimpleNamespace
@@ -1074,6 +1088,8 @@ def test_missing_dimension_lineage_does_not_create_firm_ceiling_raises():
     from pb_migration_contracts import EvidenceAtom, EvidenceResolutionStatus
     from pb_source_cross_view_floor_correspondence_shadow import (
         SourceCrossViewCeilingCorrespondenceRecord,
+    )
+    from pb_legacy_cross_sheet_geometry import (
         compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
     )
     from types import SimpleNamespace
@@ -1163,6 +1179,8 @@ def test_caller_created_ceiling_correspondence_raises():
     from pb_migration_contracts import EvidenceResolutionStatus, EvidenceAtom
     from pb_source_cross_view_floor_correspondence_shadow import (
         SourceCrossViewCeilingCorrespondenceRecord,
+    )
+    from pb_legacy_cross_sheet_geometry import (
         compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
     )
     from types import SimpleNamespace
@@ -1254,8 +1272,10 @@ def test_fabricated_quantity_id_with_registered_room_area_raises():
     from pb_migration_contracts import QuantityEvidence, EvidenceAtom, EvidenceResolutionStatus
     from pb_source_cross_view_floor_correspondence_shadow import (
         SourceCrossViewCeilingCorrespondenceRecord,
-        compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
         _REGISTERED_CEILING_CORRESPONDENCES_BY_SNAPSHOT,
+    )
+    from pb_legacy_cross_sheet_geometry import (
+        compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
     )
     from pb_cross_view_room_area_authority import (
         CrossViewRoomAreaRecord,
@@ -1388,8 +1408,10 @@ def test_untyped_room_area_evidence_raises():
     from pb_migration_contracts import EvidenceAtom, EvidenceResolutionStatus
     from pb_source_cross_view_floor_correspondence_shadow import (
         SourceCrossViewCeilingCorrespondenceRecord,
-        compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
         _REGISTERED_CEILING_CORRESPONDENCES_BY_SNAPSHOT,
+    )
+    from pb_legacy_cross_sheet_geometry import (
+        compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
     )
     from pb_cross_view_room_area_authority import (
         CrossViewRoomAreaRecord,
@@ -1520,6 +1542,8 @@ def test_compose_office_ceiling_figured_dimension_linkage_and_foreign_dimension_
         EvidenceResolutionStatus,
         SourceCrossViewCeilingCorrespondenceRecord,
         _REGISTERED_CEILING_CORRESPONDENCES_BY_SNAPSHOT,
+    )
+    from pb_legacy_cross_sheet_geometry import (
         compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
     )
     from pb_cross_view_room_area_authority import (
@@ -1722,6 +1746,8 @@ def test_forged_axis_metadata_in_quantity_evidence_raises():
         EvidenceResolutionStatus,
         SourceCrossViewCeilingCorrespondenceRecord,
         _REGISTERED_CEILING_CORRESPONDENCES_BY_SNAPSHOT,
+    )
+    from pb_legacy_cross_sheet_geometry import (
         compose_authenticated_maryborough_office_ceiling_surface_and_quantity,
     )
     from pb_cross_view_room_area_authority import (

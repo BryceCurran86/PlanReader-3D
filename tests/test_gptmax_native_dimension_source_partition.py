@@ -5,7 +5,7 @@ from hashlib import sha256
 import fitz
 import pytest
 
-from pb_live_physical_net_wall_integration import LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION
+from pb_live_physical_net_wall_integration import LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION
 from pb_source_visibility_authority import SourceVisibilityProducer
 from scripts.gptmax_native_dimension_source_partition import _paint_partitions, source_partition_report
 
@@ -130,7 +130,7 @@ def _source(*, intervening=False, shift=0., scale=1., unrelated=False):
     data = doc.tobytes(); doc.close()
     digest = sha256(data).hexdigest()
     source = SourceVisibilityProducer(producer_method='live-physical-net-wall',
-        producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION)
+        producer_version=LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION)
     published = source.ingest_native_pdf_bytes(document_id=f'live-source:{digest[:32]}',
         source_bytes=data, source_locator='memory://live-physical-net-wall-source.pdf', page_ids=('1',))
     geometry = (*point((103., 100.)), *point((103., 85.)))

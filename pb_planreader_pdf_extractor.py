@@ -1292,15 +1292,13 @@ class GenericPlanReaderExtractor:
                 physical_floor_plan_page_flags[page_index] = bool(cached)
             return bool(cached)
 
-        # Owner-required first geometry stage. The external footprint is
-        # attempted immediately after identifying actual FLOOR PLAN sheets:
-        # never wait for the later wall/opening/room/finish collector. A missing
-        # or ambiguous footprint is visible as ABSTAINED, not silently dropped.
-        # Original signed source quantities are independently authoritative;
-        # this source-ink overlay cannot modify their commercial status.
+        # The physical claim below owns the one canonical source-native trace
+        # for every admitted floor-plan page. Do not invoke the supplementary
+        # footprint/inside-face diagnostics here and then retrace during the
+        # production claim. Original signed quantities remain independent.
         self.external_footprint_trace_live = {
             "status": "abstained",
-            "reason_codes": ["external_footprint_no_floor_plan_sheet"],
+            "reason_codes": ["canonical_source_trace_not_run"],
             "traces": [],
         }
         first_plan_pages = tuple(
@@ -1319,86 +1317,49 @@ class GenericPlanReaderExtractor:
                     0.0, 0.0, frame.native_width, frame.native_height,
                 )
 
+            # Supplementary display-only inside-face receipt. This result is
+            # never accepted as the production trace or measurement parent;
+            # the physical claim below still must run the canonical tracer.
+            inside_face_stages: list[dict] = []
             try:
-                from pb_external_footprint_first_trace import (
-                    trace_external_footprint_first,
+                from pb_external_footprint_inside_face_runtime import (
+                    run_inside_face_footprint_runtime_stage,
                 )
 
-                footprint_source_bytes = p_path.read_bytes()
-                footprint_source_sha = hashlib.sha256(
-                    footprint_source_bytes
-                ).hexdigest()
-                first_traces = trace_external_footprint_first(
-                    footprint_source_bytes,
-                    source_sha256=footprint_source_sha,
-                    page_indices=first_plan_pages,
-                )
-                missing = tuple(
-                    t.reason for t in first_traces if t.status != "CANDIDATE"
-                )
-                inside_face_stages: list[dict] = []
-                try:
-                    from pb_external_footprint_inside_face_runtime import (
-                        run_inside_face_footprint_runtime_stage,
-                    )
-
-                    for plan_page in first_plan_pages:
-                        native_bounds = native_plan_bounds.get(plan_page)
-                        if native_bounds is None:
-                            inside_face_stages.append({
-                                "status": "ABSTAINED",
-                                "reason": NATIVE_PAGE_FRAME_UNRESOLVED,
-                                "page_index": plan_page,
-                                "measurement_authorized": False,
-                                "commercial_publishable": False,
-                            })
-                            continue
-                        page = doc[plan_page]
-                        inside_face_stages.append(
-                            run_inside_face_footprint_runtime_stage(
-                                tuple(page.get_drawings()),
-                                page_bounds_pdf_pts=native_bounds,
-                                source_words=tuple(page.get_text("words")),
-                                page_index=plan_page,
-                                source_sha256=footprint_source_sha,
-                            )
+                for plan_page in first_plan_pages:
+                    native_bounds = native_plan_bounds.get(plan_page)
+                    if native_bounds is None:
+                        inside_face_stages.append({
+                            "status": "ABSTAINED",
+                            "reason": NATIVE_PAGE_FRAME_UNRESOLVED,
+                            "page_index": plan_page,
+                            "measurement_authorized": False,
+                            "commercial_publishable": False,
+                        })
+                        continue
+                    page = doc[plan_page]
+                    inside_face_stages.append(
+                        run_inside_face_footprint_runtime_stage(
+                            tuple(page.get_drawings()),
+                            page_bounds_pdf_pts=native_bounds,
+                            source_words=tuple(page.get_text("words")),
+                            page_index=plan_page,
+                            source_sha256=_source_sha256(),
                         )
-                except Exception as inside_exc:
-                    inside_face_stages = [{
-                        "status": "ABSTAINED",
-                        "reason": (
-                            "inside_face_runtime_exception:"
-                            f"{type(inside_exc).__name__}"
-                        ),
-                        "measurement_authorized": False,
-                        "commercial_publishable": False,
-                    }]
-                self.external_footprint_trace_live = {
-                    "status": "candidate" if not missing else "abstained",
-                    "reason_codes": list(missing) if missing else [
-                        "external_footprint_source_ink_candidate_not_physical_authority"
-                    ],
-                    "traces": [t.to_dict() for t in first_traces],
-                    "inside_face_footprint_stages": inside_face_stages,
-                    "fabricated_wall_box_closure_4443": [
-                        stage.get("fabricated_wall_box_closure_4443")
-                        for stage in inside_face_stages
-                        if isinstance(stage, dict)
-                    ],
-                    "interior_face_open_plan_07_10": [
-                        stage.get("interior_face_open_plan_07_10")
-                        for stage in inside_face_stages
-                        if isinstance(stage, dict)
-                    ],
-                }
-            except Exception as exc:
-                self.external_footprint_trace_live = {
-                    "status": "abstained",
-                    "reason_codes": [
-                        f"external_footprint_first_trace_exception:{type(exc).__name__}"
-                    ],
-                    "traces": [],
-                }
+                    )
+            except Exception as inside_exc:
+                inside_face_stages = [{
+                    "status": "ABSTAINED",
+                    "reason": (
+                        "inside_face_runtime_exception:"
+                        f"{type(inside_exc).__name__}"
+                    ),
+                    "measurement_authorized": False,
+                    "commercial_publishable": False,
+                }]
+            self.external_footprint_trace_live[
+                "inside_face_footprint_stages"
+            ] = inside_face_stages
 
             # AG-01..AG-04: Door symbol legend reader (Antigravity lane).
             # Runs for every floor-plan page; results are TOPOLOGY_ONLY and
@@ -4254,21 +4215,60 @@ class GenericPlanReaderExtractor:
                     ),
                     "floors": canonical_floor_objects,
                 }
-                collector_footprint_traces = tuple(
-                    getattr(physical_wall_result, "footprint_first_traces", ())
+                canonical_source_traces = tuple(
+                    getattr(
+                        physical_wall_result,
+                        "canonical_source_traces",
+                        (),
+                    )
                 )
-                if collector_footprint_traces:
-                    early = self.external_footprint_trace_live.get("traces", ())
-                    if early and any(
-                        item.get("source_sha256") != collector_footprint_traces[0].source_sha256
-                        for item in early
+                if canonical_source_traces:
+                    supplementary_footprint_diagnostics = {
+                        key: value
+                        for key, value in self.external_footprint_trace_live.items()
+                        if key not in {"status", "reason_codes", "traces"}
+                    }
+                    expected_source_sha = _source_sha256()
+                    if any(
+                        trace.source_sha256 != expected_source_sha
+                        for trace in canonical_source_traces
                     ):
                         self.external_footprint_trace_live = {
                             "status": "abstained",
                             "reason_codes": [
-                                "external_footprint_original_source_changed_between_stages"
+                                "canonical_source_trace_original_changed_between_stages"
                             ],
                             "traces": [],
+                        }
+                    else:
+                        trace_receipts = [
+                            trace.receipt() for trace in canonical_source_traces
+                        ]
+                        trace_failures = [
+                            str(trace.summary.get("external_wall_trace_reason"))
+                            for trace in canonical_source_traces
+                            if trace.summary.get("external_wall_trace_status")
+                            not in {"CANDIDATE", "candidate"}
+                        ]
+                        self.external_footprint_trace_live = {
+                            "status": (
+                                "candidate"
+                                if not trace_failures
+                                else "abstained"
+                            ),
+                            "reason_codes": (
+                                trace_failures
+                                if trace_failures
+                                else [
+                                    "canonical_source_trace_candidate_not_physical_authority"
+                                ]
+                            ),
+                            "traces": trace_receipts,
+                            "trace_model_ids": [
+                                trace.trace_model_id
+                                for trace in canonical_source_traces
+                            ],
+                            **supplementary_footprint_diagnostics,
                         }
 
                 self.physical_net_wall_live = {

@@ -32,8 +32,10 @@ from pb_customer_output_verification import verify_sealed_customer_output
 from pb_source_cross_view_floor_correspondence_shadow import (
     COMPETING_FINISH_CODES_IN_BOX,
     EvidenceResolutionStatus,
-    authenticate_maryborough_pwd_cross_sheet_correspondence,
     get_authenticated_floor_correspondence,
+)
+from pb_legacy_cross_sheet_geometry import (
+    authenticate_maryborough_pwd_cross_sheet_correspondence,
 )
 from pb_source_floor_finish_occurrence_ownership_shadow import (
     SOURCE_LINEAGE_MISMATCH,

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import pb_source_cross_view_floor_correspondence_shadow as bridge
+import pb_legacy_cross_sheet_geometry as bridge
 from pb_migration_contracts import EvidenceResolutionStatus
 
 
@@ -102,6 +102,7 @@ def test_exact_owned_bytes_enter_existing_correspondence_resolver_only_once(
 ):
     original = b"%PDF-1.7 source-neutral matching revision"
     sha = sha256(original).hexdigest()
+    monkeypatch.setattr(bridge, "MARYBOROUGH_SOURCE_SHA256", sha)
     revisions = {
         "foreign-revision": b"wrong source cannot be first fallback",
         "requested-revision": original,
@@ -135,6 +136,7 @@ def test_exact_owned_bytes_enter_existing_correspondence_resolver_only_once(
 def test_source_resolver_withholds_candidate_or_conflicting_receipt(monkeypatch):
     original = b"%PDF-1.7 authentic source neutral"
     sha = sha256(original).hexdigest()
+    monkeypatch.setattr(bridge, "MARYBOROUGH_SOURCE_SHA256", sha)
     source, areas, floors = _claim(
         floor_source_sha=sha, revisions={"requested-revision": original},
     )
@@ -152,3 +154,37 @@ def test_source_resolver_withholds_candidate_or_conflicting_receipt(monkeypatch)
         assert bridge.resolve_cross_sheet_floor_correspondence_for_claim(
             source=source, cross_view_area=areas, canonical_floors=floors,
         ) == ()
+
+@pytest.mark.parametrize("label", ["OFFICE", "FOOD PREP", "PWD"])
+def test_foreign_original_cannot_select_legacy_room_producer(monkeypatch, label):
+    original = b"%PDF-1.7 unrelated original with same printed labels"
+    sha = sha256(original).hexdigest()
+    source, areas, floors = _claim(floor_source_sha=sha,
+                                  revisions={"requested-revision": original})
+    areas.records[0].room_label = label
+    def forbidden(**kwargs):
+        pytest.fail("Unregistered original entered a historical source producer")
+    for name in ("authenticate_maryborough_office_cross_sheet_correspondence",
+                 "authenticate_maryborough_food_prep_cross_sheet_correspondence",
+                 "authenticate_maryborough_pwd_cross_sheet_correspondence"):
+        monkeypatch.setattr(bridge, name, forbidden)
+    assert bridge.resolve_cross_sheet_floor_correspondence_for_claim(
+        source=source, cross_view_area=areas, canonical_floors=floors) == ()
+
+
+def test_admitted_source_requires_unique_physical_floor_face_and_room(monkeypatch):
+    original = b"%PDF-1.7 admitted test bytes"
+    sha = sha256(original).hexdigest()
+    monkeypatch.setattr(bridge, "MARYBOROUGH_SOURCE_SHA256", sha)
+    source, areas, floors = _claim(floor_source_sha=sha,
+                                  revisions={"requested-revision": original})
+    monkeypatch.setattr(bridge, "authenticate_maryborough_office_cross_sheet_correspondence",
+                        lambda **kw: pytest.fail("Ambiguous physical owner reached producer"))
+    duplicate = SimpleNamespace(**vars(floors.floors[0]))
+    duplicate.canonical_floor_id = "another-floor"
+    assert bridge.resolve_cross_sheet_floor_correspondence_for_claim(
+        source=source, cross_view_area=areas,
+        canonical_floors=SimpleNamespace(floors=(floors.floors[0], duplicate))) == ()
+    areas.records[0].physical_room_id = "unrelated-room"
+    assert bridge.resolve_cross_sheet_floor_correspondence_for_claim(
+        source=source, cross_view_area=areas, canonical_floors=floors) == ()

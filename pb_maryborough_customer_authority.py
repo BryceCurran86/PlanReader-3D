@@ -24,13 +24,15 @@ from pb_source_closed_run_export import (
 from pb_customer_output_verification import verify_sealed_customer_output
 from pb_source_cross_view_floor_correspondence_shadow import (
     EvidenceResolutionStatus,
-    authenticate_maryborough_office_cross_sheet_correspondence,
-    authenticate_maryborough_food_prep_cross_sheet_correspondence,
-    authenticate_maryborough_pwd_cross_sheet_correspondence,
     compose_authenticated_cross_sheet_physical_claim,
     compose_authenticated_cross_sheet_room_and_floor,
     enrich_cross_sheet_floor_with_documented_area,
     resolve_cross_sheet_floor_correspondence_for_claim,
+)
+from pb_legacy_cross_sheet_geometry import (
+    authenticate_maryborough_office_cross_sheet_correspondence,
+    authenticate_maryborough_food_prep_cross_sheet_correspondence,
+    authenticate_maryborough_pwd_cross_sheet_correspondence,
 )
 
 # Authenticated source document and revision constants
@@ -262,15 +264,18 @@ def issue_all_original_maryborough_customer_quantities(
                     review = review_original_section_quantity(
                         document, source_sha256=source_sha, page_id=cr.support_page_id,
                         room_label=room_label, family="floor", finish_code=cr.material_code)
-                    from pb_source_cross_view_floor_correspondence_shadow import (
-                        recover_label_owned_figured_extent, _extract_segments_from_drawings)
-                    support = document[int(cr.support_page_id)-1]
-                    extent = recover_label_owned_figured_extent(
-                        _extract_segments_from_drawings(support.get_drawings()),
-                        support.get_text("words"), tuple(room_label.upper().split()),
-                        cr.support_dimension_box_pdf_pts, None)
-                    if extent:
-                        review["label_owned_figured_extent"] = extent
+                    # Do not substitute one label's extent for an authenticated
+                    # shared enclosure's boundary.
+                    if review.get("quantity_scope") != "shared_physical_room":
+                        from pb_source_cross_view_floor_correspondence_shadow import (
+                            recover_label_owned_figured_extent, _extract_segments_from_drawings)
+                        support = document[int(cr.support_page_id)-1]
+                        extent = recover_label_owned_figured_extent(
+                            _extract_segments_from_drawings(support.get_drawings()),
+                            support.get_text("words"), tuple(room_label.upper().split()),
+                            cr.support_dimension_box_pdf_pts, None)
+                        if extent:
+                            review["label_owned_figured_extent"] = extent
                     return MaryboroughCustomerResult("ABSTAIN",
                         (MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE,), section_review=(review,))
                 return _blocked(MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE)

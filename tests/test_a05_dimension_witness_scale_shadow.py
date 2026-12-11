@@ -573,3 +573,16 @@ def test_unresolved_nearer_dimension_lane_vetoes_farther_span(monkeypatch):
                  page_id="1", viewport_id="page:1")
     assert module.extract_dimension_witnesses_from_native_components(
         segments=segments, words=words, **scope) == ()
+
+@pytest.mark.parametrize("second_id", ["w1", "", " w2", None])
+def test_independent_calibration_rejects_duplicate_or_invalid_witness_identity(second_id):
+    scope = dict(document_id="doc-1", revision_id="rev-1", source_sha256=_SHA,
+                 page_id="7", viewport_id="vp-1")
+    first = FiguredDimensionScaleWitness(witness_id="w1",
+        pdf_span_pts=3000.0 * _PTS_PER_MM_1_100, figured_mm=3000., **scope)
+    second = FiguredDimensionScaleWitness(witness_id=second_id,
+        pdf_span_pts=2400.0 * _PTS_PER_MM_1_100, figured_mm=2400., **scope)
+    result = corroborate_dimension_witness_scale_shadow(
+        dimension_witnesses=(first, second), **scope)
+    assert result.status is EvidenceResolutionStatus.CONFLICT
+    assert result.mm_per_point is None

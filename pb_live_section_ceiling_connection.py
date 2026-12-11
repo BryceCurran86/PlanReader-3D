@@ -41,7 +41,8 @@ def resolve_ceiling_metric_receipt(ceiling, room, quantity, runtime_results=()):
             or room.document_id != ceiling.document_id
             or room.revision_id != ceiling.revision_id
             or room.source_sha256 != ceiling.source_sha256
-            or room.polygon_pdf_pts != ceiling.polygon_pdf_pts):
+            or room.polygon_pdf_pts != ceiling.polygon_pdf_pts
+            or getattr(room, "interior_hole_rings_pdf_pts", ())):
         return None
     shape = Polygon(ceiling.polygon_pdf_pts)
     if not shape.is_valid or shape.area <= 0:
@@ -100,6 +101,8 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
     quantities=[q for q in claim.room_area_quantity_evidence if q.quantity_id==ceiling.room_area_quantity_id]
     if len(rooms)!=1 or len(quantities)!=1 or (ownership is not None and ownership.get("physical_room_id")!=rooms[0].physical_room_id):
         raise SourceClosedRunConflictError("ceiling parent ownership unavailable")
+    if getattr(rooms[0], "interior_hole_rings_pdf_pts", ()):
+        raise SourceClosedRunConflictError("section parent exclusions require metric proof")
     native_rcp=_rcp_viewports(source,revision_id=ceiling.revision_id).get(
         (str(ceiling.source_page),ceiling.viewport_id))
     if native_rcp is None or not box(*native_rcp).covers(Polygon(ceiling.polygon_pdf_pts)):
@@ -142,7 +145,7 @@ def seal_live_ceiling_sections(*,source,claim,ceiling_id,workspace_id,project_id
             source=source,revision_id=ceiling.revision_id,snapshot_id=ceiling.snapshot_id,
             page_id=str(ceiling.source_page),viewport_id=ceiling.viewport_id,
             physical_room_id=rooms[0].physical_room_id,parent_ring=ceiling.polygon_pdf_pts,
-            material_producer=producer)
+            material_producer=producer,family="ceiling")
     return seal_authenticated_section_finishes(source=source,parent=parent,parent_trace=trace,
         parent_ring=ceiling.polygon_pdf_pts,ownership=ownership,
         parent_metric_receipt_id=metric,existing_finish_quantities=claim.ceiling_lining_quantity_evidence,

@@ -37,8 +37,10 @@ from pb_source_cross_view_floor_correspondence_shadow import (
     DIMENSION_WITNESS_UNAVAILABLE,
     EvidenceResolutionStatus,
     SourceCrossViewFloorCorrespondenceRecord,
-    authenticate_maryborough_office_cross_sheet_correspondence,
     resolve_cross_sheet_floor_correspondence_for_claim,
+)
+from pb_legacy_cross_sheet_geometry import (
+    authenticate_maryborough_office_cross_sheet_correspondence,
 )
 
 VALID_SYNTHETIC_OBSERVATIONS = {

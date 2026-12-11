@@ -40,6 +40,7 @@ from pb_new_source_annotation_layer_scope import blank_explicit_annotation_layer
 from pb_new_source_dark_ink_scope import include_source_neutral_dark_strokes
 from pb_new_source_modality_router import classify_source_page_modality
 from pb_new_typed_vector_ink_scope import scope_outlined_vector_lettering
+from pb_migration_contracts import stable_contract_id
 from pb_next_wall_ring_preview import (
     KIND_SOURCE_OWNED_CHORD,
     LayeredPieceCache,
@@ -73,6 +74,230 @@ from pb_source_owned_doorway_chord_preview_shadow import (
 # The summary key of the opt-in shadow block of source-owned doorway chords (read-only evidence, never applied to the rings).
 _CHORD_SHADOW_KEY = "source_owned_doorway_chord_shadow"
 _CHORD_CLOSURES_KEY = "source_owned_doorway_chord_closures"
+CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION = "1.1.0"
+
+
+def canonical_trace_content_receipts(model: Mapping[str, object]) -> dict[str, str]:
+    """Bind serialized candidate geometry and lineage to the exact page/model.
+
+    These are content-integrity receipts, not signatures, source authentication,
+    or permission to issue any physical or metric object.
+    """
+    context = {
+        "schema_version": model["schema_version"],
+        "source_sha256": model["source_sha256"],
+        "page_index": model["page_index"],
+        "trace_model_id": model["trace_model_id"],
+    }
+    return {
+        kind: stable_contract_id(
+            "canonical_trace_content",
+            {**context, "kind": kind, "content": model[kind]},
+            digest_chars=64,
+        )
+        for kind in ("exterior", "walls", "openings", "rooms")
+    }
+
+
+def _polygon_points(polygon) -> list[list[float]]:
+    """Serialize one producer-owned barrier polygon in the native PDF frame."""
+    if polygon is None or polygon.is_empty:
+        return []
+    try:
+        coordinates = list(polygon.exterior.coords)
+    except (AttributeError, TypeError, ValueError):
+        return []
+    if len(coordinates) > 1 and coordinates[0] == coordinates[-1]:
+        coordinates.pop()
+    return [
+        [round(float(x), 6), round(float(y), 6)]
+        for x, y in coordinates
+    ]
+
+
+def _canonical_source_trace_model(
+    *,
+    source_sha256: str,
+    page_index: int,
+    outer_wall: SourceNativeOuterWallAttempt,
+    result,
+    recorder: BarrierRecorder,
+) -> dict:
+    """Return the exact automatic trace model shared by UI, production and VR.
+
+    This is a topology receipt, not physical or measurement authority. Stable
+    ids derive only from immutable source/page/path geometry, so every entry
+    point can correlate the same object without retracing the page.
+    """
+    wall_strips = []
+    for key, polygon in sorted(recorder.strips.items(), key=lambda item: item[0]):
+        path_index = int(key[0])
+        bounds = [round(float(value), 6) for value in polygon.bounds]
+        payload = {
+            "source_sha256": source_sha256,
+            "page_index": page_index,
+            "native_path_indices": [path_index],
+            "bounds_pdf_pts": bounds,
+        }
+        wall_strips.append({
+            "trace_wall_id": stable_contract_id(
+                "source_trace_wall", payload, digest_chars=32,
+            ),
+            **payload,
+            "source_kind": "wall_strip",
+            "polygon_pdf_pts": _polygon_points(polygon),
+            "physical_wall_authenticated": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        })
+
+    wall_fills = []
+    for key, polygon in sorted(recorder.fills.items(), key=lambda item: item[0]):
+        path_index = int(key[0])
+        bounds = [round(float(value), 6) for value in polygon.bounds]
+        payload = {
+            "source_sha256": source_sha256,
+            "page_index": page_index,
+            "native_path_indices": [path_index],
+            "bounds_pdf_pts": bounds,
+        }
+        wall_fills.append({
+            "trace_wall_id": stable_contract_id(
+                "source_trace_wall_fill", payload, digest_chars=32,
+            ),
+            **payload,
+            "source_kind": "wall_fill",
+            "polygon_pdf_pts": _polygon_points(polygon),
+            "physical_wall_authenticated": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        })
+
+    openings = []
+    for closure in sorted(result.closures, key=lambda row: row.closure_id):
+        low, high = (float(value) for value in closure.band)
+        start, end = (float(value) for value in closure.gap_interval)
+        bounds = (
+            [start, low, end, high]
+            if closure.horizontal
+            else [low, start, high, end]
+        )
+        openings.append({
+            "trace_opening_id": str(closure.closure_id),
+            "source_sha256": source_sha256,
+            "page_index": page_index,
+            "kind": str(closure.kind),
+            "horizontal": bool(closure.horizontal),
+            "bounds_pdf_pts": [round(value, 6) for value in bounds],
+            "native_path_indices": [
+                int(value) for value in closure.native_path_indices
+            ],
+            "wall_path_indices": [
+                int(value) for value in closure.wall_path_indices
+            ],
+            "physical_opening_authenticated": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        })
+
+    rooms = []
+    for ring in sorted(result.rings, key=lambda row: row.record_id):
+        rooms.append({
+            "trace_room_id": str(ring.record_id),
+            "source_sha256": source_sha256,
+            "page_index": page_index,
+            "polygon_pdf_pts": [
+                [round(float(x), 6), round(float(y), 6)]
+                for x, y in ring.polygon_pdf_pts
+            ],
+            "interior_hole_rings_pdf_pts": [
+                [
+                    [round(float(x), 6), round(float(y), 6)]
+                    for x, y in hole
+                ]
+                for hole in getattr(ring, "interior_hole_rings_pdf_pts", ())
+            ],
+            "area_pt2": round(float(ring.area_pt2), 6),
+            "bbox_pdf_pts": [
+                round(float(value), 6) for value in ring.bbox_pdf_pts
+            ],
+            "bounding_wall_path_indices": [
+                int(value) for value in ring.bounding_wall_path_indices
+            ],
+            "bounding_closure_ids": [
+                str(value) for value in ring.bounding_closure_ids
+            ],
+            "edge_owner_ids": [
+                [str(value) for value in owners]
+                for owners in ring.edge_owner_ids
+            ],
+            "status": ring.status.value,
+            "reason_codes": [str(value) for value in ring.reason_codes],
+            # This shared trace model is candidate topology only. Physical
+            # room and metric authorities must independently consume/reprove
+            # the source; they are never inherited from this diagnostic row.
+            "physical_room_authenticated": False,
+            "metric_area_issued": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        })
+
+    exterior_payload = {
+        "source_sha256": source_sha256,
+        "page_index": page_index,
+        "native_path_indices": [
+            int(value) for value in outer_wall.source_wall_path_ids
+        ],
+        "polygon_pdf_pts": [
+            [round(float(x), 6), round(float(y), 6)]
+            for x, y in outer_wall.polygon_pdf_pts
+        ],
+    }
+    producer = (
+        "pb_layered_wall_doorway_room_ring_shadow."
+        "build_layered_wall_doorway_room_rings"
+    )
+    model_payload = {
+        "source_sha256": source_sha256,
+        "page_index": page_index,
+        "producer": producer,
+        "exterior": exterior_payload,
+        "wall_ids": [row["trace_wall_id"] for row in (*wall_strips, *wall_fills)],
+        "opening_ids": [row["trace_opening_id"] for row in openings],
+        "room_ids": [row["trace_room_id"] for row in rooms],
+    }
+    model = {
+        "schema_version": CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION,
+        "trace_model_id": stable_contract_id(
+            "canonical_source_trace", model_payload, digest_chars=32,
+        ),
+        "source_sha256": source_sha256,
+        "page_index": page_index,
+        "producer": producer,
+        "stage_order": [
+            "authenticated_nonstructural_exclusion",
+            "external_footprint",
+            "internal_wall_candidates",
+            "source_opening_closures",
+            "physical_room_ring_candidates",
+        ],
+        "exterior": {
+            "status": str(outer_wall.status),
+            "reason": str(outer_wall.reason),
+            **exterior_payload,
+            "physical_wall_authenticated": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        },
+        "walls": [*wall_strips, *wall_fills],
+        "openings": openings,
+        "rooms": rooms,
+        "quantity_authorized": False,
+        "commercial_publishable": False,
+        "diagnostic_only": True,
+    }
+    model["content_receipts"] = canonical_trace_content_receipts(model)
+    return model
 
 
 def _full_page_source_tiles(width: float, height: float, drawing_count: int):
@@ -299,8 +524,11 @@ def source_native_trace_preview(
             review_packet, source_sha256=sha, page_index=page_index, coordinate_frame=asdict(frame),
         )
 
+        last_progress_png = None
+
         def _report(stage: str, fraction: float, *,
                     snapshot=None, wall_candidates: int = 0) -> None:
+            nonlocal last_progress_png
             if progress_callback is None:
                 return
             payload = {
@@ -322,6 +550,10 @@ def source_native_trace_preview(
                         matrix=fitz.Matrix(zoom_progress, zoom_progress),
                         alpha=False,
                     ).tobytes("png")
+                if payload["overlay_png"]:
+                    last_progress_png = payload["overlay_png"]
+                else:
+                    payload["overlay_png"] = last_progress_png
                 progress_callback(payload)
             except Exception:
                 # A UI renderer error must not change source evidence/scoring.
@@ -371,14 +603,19 @@ def source_native_trace_preview(
         wall_drawings, text_frame_paths_blanked = blank_text_frame_strokes(
             vector_scope.drawings, wall_drawings, frame_words,
         )
-        from pb_source_sheet_frame_roles_shadow import blank_source_sheet_rules
-        strict_wall_drawings, _ = blank_source_sheet_rules(drawings, strict_wall_drawings, frame_words)
-        wall_drawings, sheet_rule_paths_blanked = blank_source_sheet_rules(drawings, wall_drawings, frame_words)
+        from pb_source_fixture_wall_scope import blank_legend_fixture_paths
+        legend_lines = page.get_text("text").splitlines()
+        strict_wall_drawings, _ = blank_legend_fixture_paths(drawings, strict_wall_drawings, frame_words, legend_lines)
+        wall_drawings, fixture_paths_blanked = blank_legend_fixture_paths(drawings, wall_drawings, frame_words, legend_lines)
+        from pb_source_structural_cleanup import blank_named_nonstructural_paths
+        strict_wall_drawings, _ = blank_named_nonstructural_paths(drawings, strict_wall_drawings)
+        wall_drawings, named_nonstructural_count = blank_named_nonstructural_paths(drawings, wall_drawings)
         from pb_source_grouped_trace_filter import grouped_nonstructural_path_ids, apply_grouped_trace_filter
-        nonstructural_groups = grouped_nonstructural_path_ids(drawings, frame_words)
-        strict_wall_drawings, _ = apply_grouped_trace_filter(strict_wall_drawings, nonstructural_groups)
-        wall_drawings, grouped_paths_blanked = apply_grouped_trace_filter(wall_drawings, nonstructural_groups)
-        fixture_paths_blanked = {"legend_fixture": 0}
+        from pb_source_sheet_frame_roles_shadow import source_sheet_frame_nonwall_path_ids
+        groups = grouped_nonstructural_path_ids(drawings, frame_words)
+        groups['sheet_rules'] = source_sheet_frame_nonwall_path_ids(drawings, frame_words)
+        strict_wall_drawings, _ = apply_grouped_trace_filter(strict_wall_drawings, groups)
+        wall_drawings, grouped_paths_blanked = apply_grouped_trace_filter(wall_drawings, groups)
         if progress_callback is not None and source_modality.route != "tiled_raster_underlay":
             # Actual path-index difference, not an invented fixture animation.
             removed = tuple(row for row, kept in zip(drawings, wall_drawings)
@@ -445,10 +682,20 @@ def source_native_trace_preview(
                 admit_wall_joint_paint=admit_wall_joint_paint,
             )
         if progress_callback is not None:
-            live_doc = fitz.open()
-            try:
+            if source_modality.route == "tiled_raster_underlay":
+                live_doc = fitz.open()
                 live_page = live_doc.new_page(width=frame.native_width, height=frame.native_height)
                 live_page.set_rotation(frame.rotation)
+            else:
+                live_doc, live_page = _source_scope_progress_canvas(document, page_index, frame, wall_drawings)
+            try:
+                if source_modality.route == "tiled_raster_underlay":
+                    for x0,y0,x1,y1 in raster_trace.candidate_axis_segments_pdf_pts:
+                        live_page.draw_line(fitz.Point(x0,y0),fitz.Point(x1,y1),color=(.32,.32,.32),width=.75)
+                    _report("cleaned_source_ink_ready", .22, snapshot=live_page)
+                    if raster_inside_face:
+                        points=[fitz.Point(*p) for p in raster_inside_face]
+                        live_page.draw_polyline(points+[points[0]],color=(.92,.58,.08),width=2.2,dashes="[6 4] 0")
                 outline = outer_wall.polygon_pdf_pts
                 if outline:
                     points = [fitz.Point(*pt) for pt in outline]
@@ -461,7 +708,7 @@ def source_native_trace_preview(
                 else:
                     _draw_unsealed_preflight_ring(live_page, outer_wall)
                     _draw_unsealed_source_ring_preview(live_page, outer_wall.source_outside_face_walk)
-                _report("outer_boundary_evidence_ready", .38, snapshot=live_page)
+                _report("outer_boundary_evidence_ready", .38, snapshot=live_page if live_page.get_contents() else None)
             finally:
                 live_doc.close()
         else:
@@ -508,6 +755,15 @@ def source_native_trace_preview(
                 page_index, sha,
             )
         panes = _full_page_source_tiles(frame.native_width, frame.native_height, len(drawings))
+        if outer_wall.viewport_pdf_pts:
+            scoped_panes = []
+            for pane in panes:
+                for viewport in outer_wall.viewport_pdf_pts:
+                    clipped = fitz.Rect(*pane) & fitz.Rect(*viewport)
+                    if not clipped.is_empty:
+                        scoped_panes.append(tuple(clipped))
+            if scoped_panes:
+                panes = tuple(dict.fromkeys(scoped_panes))
         # The new tracing producer reads the original native PDF paths, within
         # the unchanged 20,000 primitive cap per source-scope viewport.
         _report("resolving_wall_and_room_topology", .44)
@@ -549,10 +805,14 @@ def source_native_trace_preview(
         )
         if piece_cache is not None:
             tracer_kwargs["piece_cache"] = piece_cache  # both room traces below; keyed by every tracer input
-        recorder = None if packet is None else BarrierRecorder()
+        # Always retain the exact automatic barrier pieces. Plan Mapper,
+        # production replay and VR consume this one model instead of each
+        # entry point reconstructing the page with different tracer options.
+        recorder = BarrierRecorder()
         result = build_layered_wall_doorway_room_rings(
-            wall_drawings, source_native_cs_jamb_closure=False, source_native_internal_swing_closure=False, **tracer_kwargs,
-            **({} if recorder is None else {"barrier_view": recorder}),
+            wall_drawings, source_native_cs_jamb_closure=False, source_native_internal_swing_closure=False,
+            **tracer_kwargs,
+            barrier_view=recorder,
         )
         if doorway_chords is not None:
             _mark_applied_doorway_chords(doorway_chords, result.closures)
@@ -598,8 +858,24 @@ def source_native_trace_preview(
         clean_doc = fitz.open() if progress_callback is not None else None
         clean_canvas = None
         if clean_doc is not None:
-            clean_canvas = clean_doc.new_page(width=frame.native_width, height=frame.native_height)
-            clean_canvas.set_rotation(frame.rotation)
+            if source_modality.route == "tiled_raster_underlay":
+                clean_canvas = clean_doc.new_page(width=frame.native_width, height=frame.native_height)
+                clean_canvas.set_rotation(frame.rotation)
+            else:
+                clean_doc.close()
+                clean_doc, clean_canvas = _source_scope_progress_canvas(document, page_index, frame, wall_drawings)
+            if source_modality.route == "tiled_raster_underlay":
+                for x0,y0,x1,y1 in raster_trace.candidate_axis_segments_pdf_pts:
+                    clean_canvas.draw_line(fitz.Point(x0,y0),fitz.Point(x1,y1),color=(.32,.32,.32),width=.75)
+                if raster_inside_face:
+                    points=[fitz.Point(*p) for p in raster_inside_face]
+                    clean_canvas.draw_polyline(points+[points[0]],color=(.92,.58,.08),width=2.2,dashes="[6 4] 0")
+            else:
+                if not _draw_unsealed_source_ring_preview(clean_canvas, outer_wall.source_outside_face_walk):
+                    _draw_unsealed_preflight_ring(clean_canvas, outer_wall)
+                if outer_wall.polygon_pdf_pts:
+                    points=[fitz.Point(*p) for p in outer_wall.polygon_pdf_pts]
+                    clean_canvas.draw_polyline(points+[points[0]],color=(.02,.42,.97),width=2.2)
         native_wall_counts = {}
         seen = set()
         for pane_number, pane in enumerate(panes, start=1):
@@ -647,7 +923,7 @@ def source_native_trace_preview(
                 _report(
                     "drawing_wall_candidates",
                     .58 + .22 * pane_number / max(1, len(panes)),
-                    snapshot=clean_canvas if clean_canvas is not None else canvas,
+                    snapshot=clean_canvas if clean_canvas is not None and clean_canvas.get_contents() else None,
                     wall_candidates=sum(native_wall_counts.values()),
                 )
         if clean_canvas is not None:
@@ -660,7 +936,7 @@ def source_native_trace_preview(
                 rect_gap=fitz.Rect(lo,a,hi,b) if closure.horizontal else fitz.Rect(a,lo,b,hi)
                 if not rect_gap.is_empty:
                     clean_canvas.draw_rect(rect_gap,color=(.85,.65,.02),width=1.4)
-            _report("clean_wall_opening_evidence", .81, snapshot=clean_canvas, wall_candidates=sum(native_wall_counts.values()))
+            _report("clean_wall_opening_evidence", .81, snapshot=clean_canvas if clean_canvas is not None and clean_canvas.get_contents() else None, wall_candidates=sum(native_wall_counts.values()))
             clean_doc.close()
         # Raster branch shows actual source image line-candidate geometry,
         # not any native-vector page furniture or old envelope contour.
@@ -1010,9 +1286,6 @@ def source_native_trace_preview(
             "source_neutral_dark_stroke_paths_added": neutral_dark_added,
             "source_annotation_layer_paths_blanked": annotation_layer_paths_blanked,
             "source_text_frame_paths_blanked": text_frame_paths_blanked,
-            "source_sheet_rule_paths_blanked": sheet_rule_paths_blanked,
-            "source_grouped_nonstructural_paths_blanked": grouped_paths_blanked,
-            "source_legend_fixture_paths_blanked": fixture_paths_blanked["legend_fixture"],
             "source_stroke_pair_strict_count": (
                 len(_collect_stroke_pair_strips(strict_wall_drawings))
                 if neutral_dark_added else None
@@ -1024,6 +1297,8 @@ def source_native_trace_preview(
             "external_wall_path_points": [
                 list(p) for p in outer_wall.polygon_pdf_pts
             ],
+            "named_nonstructural_paths_blanked": named_nonstructural_count,
+            "source_grouped_nonstructural_paths_blanked": grouped_paths_blanked,
             "vector_ink_filter_applied": vector_scope.applied,
             "vector_ink_filter_reason": vector_scope.reason,
             "vector_ink_original_path_count": vector_scope.original_paths,
@@ -1044,6 +1319,13 @@ def source_native_trace_preview(
             "source_path_candidate_counts": native_wall_counts,
             "candidate_enclosed_regions": len(result.rings),
             "temporary_opening_closures": len(result.closures),
+            "canonical_source_trace_model": _canonical_source_trace_model(
+                source_sha256=sha,
+                page_index=page_index,
+                outer_wall=outer_wall,
+                result=result,
+                recorder=recorder,
+            ),
             "exterior_physical_wall_authenticated": False,
             "quantity_authorized": False,
             "commercial_publishable": False,

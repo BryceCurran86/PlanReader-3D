@@ -35,6 +35,10 @@ class SourceGreenHatchRoomWitness:
     commercial_quantity_allowed: bool = False
 
 
+def _valid_identity(value: object) -> bool:
+    return type(value) is str and bool(value.strip()) and value == value.strip()
+
+
 def _inside(x: float, y: float, points: Sequence[tuple[float, float]]) -> bool:
     inside = False
     for (x0, y0), (x1, y1) in zip(points, (*points[1:], points[0])):
@@ -142,6 +146,7 @@ def collect_native_green_hatch_exclusions(
     digest = hashlib.sha256(source_pdf_bytes).hexdigest()
     floor_counts = Counter(getattr(f, "canonical_floor_id", None) for f in canonical_floors)
     face_counts = Counter(getattr(f, "source_room_face_record_id", None) for f in canonical_floors)
+    surface_counts = Counter(getattr(f, "physical_floor_surface_id", None) for f in canonical_floors)
     result = []
     with fitz.open(stream=source_pdf_bytes, filetype="pdf") as pdf:
         by_page = {}
@@ -153,6 +158,9 @@ def collect_native_green_hatch_exclusions(
                     or getattr(floor, "source_sha256", None) != digest
                     or getattr(floor, "geometry_complete", None) is not True
                     or getattr(floor, "physical_floor_surface_identity_resolved", None) is not True
+                    or not all(_valid_identity(getattr(floor, field, None)) for field in
+                               ("canonical_floor_id", "source_room_face_record_id", "physical_floor_surface_id"))
+                    or surface_counts[getattr(floor, "physical_floor_surface_id", None)] != 1
                     or floor_counts[getattr(floor, "canonical_floor_id", None)] != 1
                     or face_counts[getattr(floor, "source_room_face_record_id", None)] != 1
                     or type(polygon) not in (tuple, list) or len(polygon) < 3):
@@ -202,7 +210,7 @@ def collect_native_green_hatch_exclusions(
                 # the room in BOTH axes, in addition to the midpoint census.
                 # This is a necessary extent test, not a proof of full coverage.
                 # Do not use unbounded line ends outside a nonrectangular room.
-                from shapely.geometry import LineString, Polygon
+                from shapely.geometry import LineString, Polygon, box as _box
                 from shapely.ops import unary_union
                 room_polygon = Polygon(polygon)
                 if not room_polygon.is_valid:
@@ -215,6 +223,26 @@ def collect_native_green_hatch_exclusions(
                     continue
                 hx0, hy0, hx1, hy1 = clipped.bounds
                 if hx1 - hx0 < .5 * width or hy1 - hy0 < .5 * height:
+                    continue
+                # Separate benches or fixtures on opposite walls can span half
+                # the bounding box in both axes while leaving the room interior
+                # unhatched. Require at least half of the room's occupied 3x3
+                # grid sub-cells to carry clipped diagonal hatch.
+                occupied_cells = 0
+                hatched_cells = 0
+                for row_i in range(3):
+                    cy0 = top + row_i * height / 3.0
+                    cy1 = top + (row_i + 1) * height / 3.0
+                    for col_i in range(3):
+                        cx0 = left + col_i * width / 3.0
+                        cx1 = left + (col_i + 1) * width / 3.0
+                        cell = _box(cx0, cy0, cx1, cy1).intersection(room_polygon)
+                        if cell.is_empty or cell.area <= 1e-6:
+                            continue
+                        occupied_cells += 1
+                        if not clipped.intersection(cell).is_empty:
+                            hatched_cells += 1
+                if occupied_cells == 0 or hatched_cells * 2 < occupied_cells:
                     continue
                 evidence_id = stable_contract_id("source_native_green_hatch", {
                     "source_sha256": digest, "page_id": floor.page_id,
@@ -247,6 +275,10 @@ def quarantine_ordinary_hatched_floor_quantities(
     for w in witnesses:
         if type(w) is not SourceGreenHatchRoomWitness:
             raise TypeError("untyped green hatch physical source witness")
+        if not all(_valid_identity(getattr(w, field, None)) for field in (
+                "witness_id", "canonical_floor_id", "physical_floor_surface_id",
+                "source_room_face_record_id", "source_sha256", "page_id")):
+            continue
         if w.canonical_floor_id in by_owner:
             conflicts.add(w.canonical_floor_id)
         by_owner[w.canonical_floor_id] = w
@@ -263,8 +295,13 @@ def quarantine_ordinary_hatched_floor_quantities(
             output.append(quantity)
             continue
         meta = quantity.metadata if isinstance(quantity.metadata, Mapping) else {}
-        if (meta.get("source_sha256") not in (None, w.source_sha256)
-                or ("source_page_id" in meta and str(meta["source_page_id"]) != w.page_id)):
+        meta_sha = meta.get("source_sha256")
+        if meta_sha is not None and (
+                type(meta_sha) is not str or meta_sha.lower() != w.source_sha256.lower()):
+            output.append(quantity)
+            continue
+        if any(page_key in meta and meta[page_key] is not None and str(meta[page_key]) != w.page_id
+               for page_key in ("source_page_id", "page_no", "page_id")):
             output.append(quantity)
             continue
         output.append(replace(
@@ -294,6 +331,9 @@ def quarantine_ordinary_hatched_ceiling_quantities(
     Independently source-authorized specialty ceilings remain separate.
     """
     floor_by_id = {getattr(f, "canonical_floor_id", None): f for f in floors}
+    floor_counts = Counter(getattr(f, "canonical_floor_id", None) for f in floors)
+    witness_counts = Counter(w.canonical_floor_id for w in witnesses
+                             if type(w) is SourceGreenHatchRoomWitness)
     room_counts = Counter(getattr(f, "room_entity_id", None) for f in floors)
     ceiling_counts = Counter(getattr(c, "canonical_ceiling_id", None) for c in ceilings)
     ceilings_by_id = {getattr(c, "canonical_ceiling_id", None): c for c in ceilings}
@@ -303,6 +343,14 @@ def quarantine_ordinary_hatched_ceiling_quantities(
             raise TypeError("untyped_source_hatch_witness")
         floor = floor_by_id.get(witness.canonical_floor_id)
         if (floor is None
+                or floor_counts[witness.canonical_floor_id] != 1
+                or witness_counts[witness.canonical_floor_id] != 1
+                or not all(_valid_identity(getattr(floor, field, None)) for field in
+                           ("document_id", "revision_id", "canonical_floor_id",
+                            "physical_floor_surface_id", "source_room_face_record_id"))
+                or getattr(floor, "source_room_face_record_id", None) != witness.source_room_face_record_id
+                or getattr(floor, "page_id", None) != witness.page_id
+                or getattr(floor, "physical_floor_surface_identity_resolved", None) is not True
                 or getattr(floor, "source_sha256", None) != witness.source_sha256
                 or getattr(floor, "physical_floor_surface_id", None) != witness.physical_floor_surface_id
                 or getattr(floor, "geometry_complete", None) is not True):

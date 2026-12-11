@@ -314,6 +314,7 @@ def find_unique_native_tiled_room_face(
     page_number: int,
     room_label: str,
     allow_coincident_fixture_boundary: bool = True,
+    source_sha256: str | None = None,
 ) -> NativeTiledRoomFace | None:
     """One physical, uniquely named, cross-ink corroborated tile region.
 
@@ -325,6 +326,16 @@ def find_unique_native_tiled_room_face(
         raise ValueError("allow_coincident_fixture_boundary must be an explicit boolean")
     if type(page_number) is not int or page_number < 1:
         return None
+    if source_sha256 is not None:
+        if (
+            type(source_sha256) is not str
+            or len(source_sha256) != 64
+            or any(c not in "0123456789abcdefABCDEF" for c in source_sha256)
+        ):
+            return None
+        resolved_sha = source_sha256.lower()
+    else:
+        resolved_sha = "0" * 64
     label = _norm_room_label(room_label)
     if not label or len(label) > 32:
         return None
@@ -348,7 +359,7 @@ def find_unique_native_tiled_room_face(
             fixture_support = evaluate_coincident_fixture_boundary_support_shadow(
                 drawings=drawings,
                 bbox_pts=box,
-                source_sha256="0" * 64,
+                source_sha256=resolved_sha,
                 page_number=page_number,
                 hatch_support_count=len(hatch_ids),
                 exclude_ring_path_id=path_id,
@@ -449,8 +460,12 @@ def find_footprint_bounded_native_tiled_room_face(
     """
     if type(require_plan_tile_hatch) is not bool:
         raise TypeError("require_plan_tile_hatch must be boolean")
+    from pb_canonical_source_trace_runtime import (
+        canonical_external_footprint_trace,
+        trace_canonical_source_bytes,
+    )
     from pb_external_footprint_first_trace import (
-        trace_external_footprint_first, bound_native_drawings_to_footprint,
+        bound_native_drawings_to_footprint,
     )
     from pb_layered_wall_doorway_room_ring_shadow import build_layered_wall_doorway_room_rings
     from pb_migration_contracts import EvidenceResolutionStatus
@@ -469,9 +484,13 @@ def find_footprint_bounded_native_tiled_room_face(
                for w in words if _norm_room_label(w[4]) == label]
     if len(anchors) != 1:
         return None
-    trace, = trace_external_footprint_first(
-        pdf_bytes, source_sha256=source_sha256, page_indices=(page_number-1,),
-        require_native_edge_support=True)
+    canonical_trace = trace_canonical_source_bytes(
+        pdf_bytes,
+        page_number - 1,
+        expected_source_sha256=source_sha256,
+        include_preview_png=False,
+    )
+    trace = canonical_external_footprint_trace(canonical_trace)
     drawings = shared_native_drawings(page)
     scope = bound_native_drawings_to_footprint(
         drawings, trace=trace, expected_source_sha256=source_sha256)

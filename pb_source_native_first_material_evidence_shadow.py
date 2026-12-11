@@ -163,7 +163,13 @@ def resolve_material_block_native_first_shadow(
         attempted += 1
         reading = corroborate_word(word)
         clean_reading = str(reading).strip() if reading is not None else ""
-        if clean_reading and not _has_corrupted_glyphs(clean_reading):
+        native_clean = str(word.text or "").strip()
+        native_readable = bool(native_clean) and not _has_corrupted_glyphs(native_clean)
+        text_agrees = (
+            not native_readable
+            or " ".join(clean_reading.upper().split()) == " ".join(native_clean.upper().split())
+        )
+        if clean_reading and not _has_corrupted_glyphs(clean_reading) and text_agrees:
             corroborated += 1
             resolved[idx] = MaterialBlockWord(
                 observation_id=word.observation_id,

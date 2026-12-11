@@ -32,6 +32,58 @@ class LocalOpeningKindEvidence:
     source_path_ids: tuple[int, ...]
 
 
+def _native_jamb_flanks(support, geometry):
+    """Read exact native jambs and four adjacent faces, without a W4 owner.
+
+    Two independently proved faces on each side must end at the same
+    jamb station. Keep the common physical flank extent (short nib walls
+    may have different outer endpoints). Do not infer missing end ink.
+    """
+    tol = host._COORD_TOL
+    groups = {"left": [], "right": []}
+    ends = []
+    if len(support) != 6:
+        return None
+    for obs in support:
+        line = host._line(obs)
+        if line is None:
+            return None
+        points = host._endpoints(line)
+        along = sorted(host._project(p, geometry.origin, geometry.axis) for p in points)
+        cross = sorted(host._project(p, geometry.origin, geometry.normal) for p in points)
+        if not all(math.isfinite(v) for v in (*along, *cross)):
+            return None
+        if cross[1] - cross[0] <= tol and along[1] - along[0] > tol:
+            if along[0] < -tol and abs(along[1]) <= tol:
+                groups["left"].append((along[0], along[1], sum(cross)/2))
+            elif along[1] > geometry.length + tol and abs(along[0]-geometry.length) <= tol:
+                groups["right"].append((along[0], along[1], sum(cross)/2))
+            else:
+                return None
+        elif along[1] - along[0] <= tol and cross[1] - cross[0] > tol:
+            ends.append((sum(along)/2, *cross))
+        else:
+            return None
+    if len(ends) != 2:
+        return None
+    flanks = {}
+    for role, faces in groups.items():
+        if len(faces) != 2:
+            return None
+        lo = max(f[0] for f in faces)
+        hi = min(f[1] for f in faces)
+        cross_lo, cross_hi = sorted(f[2] for f in faces)
+        edge = hi if role == "left" else lo
+        if hi-lo <= tol or cross_hi-cross_lo <= tol:
+            return None
+        matching = [j for j in ends if abs(j[0]-edge)<=tol
+                    and abs(j[1]-cross_lo)<=tol and abs(j[2]-cross_hi)<=tol]
+        if len(matching) != 1:
+            return None
+        flanks[role] = (lo, hi, cross_lo, cross_hi, edge)
+    return flanks
+
+
 def prove_local_aperture_frame(authority, selector, peers):
     if type(authority) is not PhysicalOpeningAuthority or type(selector) is not ObservationSelector:
         return None
@@ -39,7 +91,9 @@ def prove_local_aperture_frame(authority, selector, peers):
     record = existence.existence_record
     if existence.status is not Status.CORROBORATED or record is None:
         return None
-    if record.structural_pattern not in host.RASTER_WALL_BAND_HOST_PATTERNS:
+    raster = record.structural_pattern in host.RASTER_WALL_BAND_HOST_PATTERNS
+    native = record.structural_pattern == host.JAMB_BOUNDED_TWO_FACE_INTERRUPTION
+    if not (raster or native):
         return None
     geometry = host._opening_geometry(authority, record)
     if geometry is None:
@@ -47,14 +101,21 @@ def prove_local_aperture_frame(authority, selector, peers):
     visibility = authority.source_visibility_authority()
     support = []
     for oid in record.source_observation_ids:
-        proof = visibility.resolve_raster_opening_primitive(ObservationSelector(
-            record.document_id, record.revision_id, record.source_sha256, record.snapshot_id, oid))
+        support_selector = ObservationSelector(
+            record.document_id, record.revision_id, record.source_sha256, record.snapshot_id, oid)
+        proof = (visibility.resolve_raster_opening_primitive(support_selector)
+                 if raster else visibility.resolve_visible(support_selector))
         obs = proof.observation
         if (proof.status is not Status.CORROBORATED or obs is None
                 or obs.page_id != record.page_id or obs.observation_id != oid):
             return None
+        if native:
+            from pb_source_visibility_authority import NATIVE_PDF_VISIBLE_SEGMENT
+            if obs.observation_kind != NATIVE_PDF_VISIBLE_SEGMENT:
+                return None
         support.append(obs)
-    flanks = host._raster_source_band_flanks(support, geometry)
+    flanks = (host._raster_source_band_flanks(support, geometry) if raster
+              else _native_jamb_flanks(support, geometry))
     if not flanks:
         return None
     # The jamb edges are the actual aperture limits. Different local face
@@ -219,7 +280,7 @@ def local_slider_label(frame, lines):
     a=frame.origin_pt; u=frame.axis
     hits=[]
     for line in lines:
-        if not re.fullmatch(r"(?:[1-9]\d*\s+)?(?:sld|slid|sliding)\s+(?:drs?|doors?)",line.text.strip(),re.I):
+        if not re.fullmatch(r"(?:[1-9]\d*\s+)?(?:(?:sld|slid|sliding)\s+(?:drs?|doors?)|vsd)",line.text.strip(),re.I):
             continue
         x0,y0,x1,y1=line.bbox
         dx,dy=(x0+x1)/2-a[0],(y0+y1)/2-a[1]

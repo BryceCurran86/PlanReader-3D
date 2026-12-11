@@ -1,7 +1,7 @@
 """Source-painted D13 door gate must be translation invariant and fail closed."""
 from __future__ import annotations
 
-import pb_source_cross_view_floor_correspondence_shadow as m
+import pb_legacy_cross_sheet_geometry as m
 
 
 def _segment(a, b, c, d):

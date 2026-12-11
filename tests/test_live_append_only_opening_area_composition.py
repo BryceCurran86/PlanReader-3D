@@ -129,7 +129,7 @@ def shared_wall_partition_claim(tmp_path_factory, request):
     """Real source/host/figured issuers, with shared faces between two gaps."""
     from hashlib import sha256
 
-    from pb_live_physical_net_wall_integration import LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION
+    from pb_live_physical_net_wall_integration import LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION
     from pb_live_wall_opening_authority_composition import compose_live_wall_opening_authority
     from pb_source_visibility_authority import SourceVisibilityProducer
 
@@ -154,7 +154,7 @@ def shared_wall_partition_claim(tmp_path_factory, request):
     assert len(full.opening_quantity_evidence) == 1 + measured_peer
     source = SourceVisibilityProducer(
         producer_method="live-physical-net-wall",
-        producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
+        producer_version=LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
     )
     published = source.ingest_native_pdf_bytes(
         document_id=f"live-source:{sha256(payload).hexdigest()[:32]}",

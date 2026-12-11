@@ -1691,7 +1691,10 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
         if required_labels and excluded_labels:
             directed = recover_directed_opening_boundary(ring_result, words,
                 required_labels=required_labels, excluded_labels=excluded_labels)
-            if directed:
+            # A finish sheet's topology alone cannot complete its metric review.
+            # When an architectural support view is supplied, independently
+            # register the finished faces even if the target has its own cut.
+            if directed and (architectural_page_id is None or str(architectural_page_id)==str(page_id) or not finish_code):
                 result.update(directed, status="CANDIDATE", reason="directed_native_opening_threshold",
                               quantity_scope="shared_physical_room")
                 return result
@@ -1827,7 +1830,11 @@ def review_original_section_quantity(document, *, source_sha256, page_id, room_l
             result["reason"] = "shared_physical_room_measure_once"
             result["quantity_scope"] = "shared_physical_room"
             result["independent_section_quantities_required"] = False
-            result["section_labels"] = tuple(sorted(row["label"] for row in matches[0]["sections"]))
+            result["section_labels"] = tuple(sorted({row["label"] for row in matches[0]["sections"]}))
+            # Labels within the same source enclosure are not measurement boundaries.
+            result["quantity_owner_count"] = 1
+            result["measurement_owner_ring_id"] = parent.record_id
+            result["section_label_is_measurement_boundary"] = False
         if any(row["section_id"] == section.source_section_id
                and row["label"] == label for row in matches[0]["sections"]
                for section in sections):

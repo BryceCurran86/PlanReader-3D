@@ -17,6 +17,10 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence
 
+from pb_canonical_source_trace_runtime import (
+    validate_canonical_source_trace_model,
+)
+from pb_universal_wall_host_integrity import audit_native_wall_path_coverage
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
 from pb_opening_host_binding_authority import (
     OpeningHostBindingAuthority,
@@ -55,7 +59,7 @@ from pb_source_observation_authority import ObservationSelector
 from pb_source_visibility_authority import SourceVisibilityProducer
 
 
-LIVE_WALL_OPENING_COMPOSITION_SCHEMA_VERSION = "1.0.0"
+LIVE_WALL_OPENING_COMPOSITION_SCHEMA_VERSION = "1.1.0"
 LIVE_WALL_OPENING_COMPOSITION_RESOLVED = "live_wall_opening_composition_resolved"
 LIVE_WALL_OPENING_COMPOSITION_PARTIAL = "live_wall_opening_composition_partial"
 LIVE_WALL_OPENING_COMPOSITION_UNAVAILABLE = "live_wall_opening_composition_unavailable"
@@ -95,6 +99,11 @@ class LiveWallScopeTrace:
     reason_codes: tuple[str, ...]
     scope_complete: bool
     wall_candidate_ids: tuple[str, ...]
+    canonical_trace_model_id: Optional[str] = None
+    canonical_trace_source_path_ids: tuple[int, ...] = ()
+    canonical_trace_wall_candidate_ids: tuple[str, ...] = ()
+    canonical_unmapped_native_path_ids: tuple[int, ...] = ()
+    physical_unmapped_native_path_ids: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -152,6 +161,51 @@ def _clean_optional_page_ids(page_ids: Sequence[str]) -> tuple[str, ...]:
     )
 
 
+def _canonical_trace_parent(
+    model: Mapping,
+    *,
+    source_sha256: str,
+    page_id: str,
+) -> tuple[str, tuple[int, ...]]:
+    """Validate one candidate-only trace parent and return its path universe."""
+    try:
+        expected_page_index = int(page_id) - 1
+    except (TypeError, ValueError) as exc:
+        raise ValueError("canonical trace parent page id invalid") from exc
+    model = validate_canonical_source_trace_model(
+        model,
+        source_sha256=source_sha256,
+        page_index=expected_page_index,
+    )
+    trace_model_id = str(model["trace_model_id"])
+    walls = model.get("walls")
+    exterior = model.get("exterior")
+    if not isinstance(walls, list) or not isinstance(exterior, Mapping):
+        raise ValueError("canonical trace parent geometry missing")
+    path_ids = {
+        int(path_id)
+        for row in walls
+        if isinstance(row, Mapping)
+        for path_id in (row.get("native_path_indices") or ())
+    }
+    path_ids.update(
+        int(path_id)
+        for path_id in (exterior.get("native_path_indices") or ())
+    )
+    return trace_model_id, tuple(sorted(path_ids))
+
+
+def _primitive_path_index(primitive_id: str) -> Optional[int]:
+    """Native segment ``d<path>i<item>[e<edge>]`` -> drawing path index."""
+    value = str(primitive_id)
+    if not value.startswith("d") or "i" not in value:
+        return None
+    try:
+        return int(value[1:value.index("i")])
+    except (TypeError, ValueError):
+        return None
+
+
 def compose_live_wall_opening_authority(
     *,
     source_visibility_producer: SourceVisibilityProducer,
@@ -167,6 +221,7 @@ def compose_live_wall_opening_authority(
     flank_snap_end_tolerance_shadow: bool = False,
     flank_source_straight_shadow: bool = False,
     micro_gap_opening_opposition_shadow: bool = False,
+    canonical_source_trace_models: Optional[Mapping[str, Mapping]] = None,
     stage_checkpoint=None,
 ) -> LiveWallOpeningAuthorityComposition:
     """Compose exact source-owned wall/opening host authority for source pages.
@@ -319,6 +374,16 @@ def compose_live_wall_opening_authority(
     # spending minutes reconciling openings against an unavailable wall universe.
     wall_traces: list[LiveWallScopeTrace] = []
     for page_id in selected_pages:
+        trace_model_id = None
+        trace_path_ids: tuple[int, ...] = ()
+        if canonical_source_trace_models is not None:
+            if page_id not in canonical_source_trace_models:
+                raise ValueError("canonical trace parent missing for topology page")
+            trace_model_id, trace_path_ids = _canonical_trace_parent(
+                canonical_source_trace_models[page_id],
+                source_sha256=published.revision.source_sha256,
+                page_id=page_id,
+            )
         wall_result = wall_authority.resolve_scope(
             PhysicalWallCandidateSelector(
                 document_id=published.revision.document_id,
@@ -329,6 +394,27 @@ def compose_live_wall_opening_authority(
                 decision_scope_id=f"wall-source:page-{page_id}",
             )
         )
+        trace_path_set = set(trace_path_ids)
+        trace_wall_candidate_ids = tuple(
+            record.wall_candidate_id
+            for record in wall_result.records
+            if any(
+                _primitive_path_index(primitive_id) in trace_path_set
+                for primitive_id in record.physical_identity.source_primitive_ids
+            )
+        )
+        missing_paths, extra_paths = (), ()
+        if trace_model_id is not None:
+            physical_paths = tuple(
+                index
+                for record in wall_result.records
+                for primitive_id in record.physical_identity.source_primitive_ids
+                if (index := _primitive_path_index(primitive_id)) is not None
+                and index >= 0
+            )
+            missing_paths, extra_paths = audit_native_wall_path_coverage(
+                trace_path_ids, physical_paths,
+            )
         wall_traces.append(
             LiveWallScopeTrace(
                 page_id=page_id,
@@ -338,6 +424,11 @@ def compose_live_wall_opening_authority(
                 wall_candidate_ids=tuple(
                     record.wall_candidate_id for record in wall_result.records
                 ),
+                canonical_trace_model_id=trace_model_id,
+                canonical_trace_source_path_ids=trace_path_ids,
+                canonical_trace_wall_candidate_ids=trace_wall_candidate_ids,
+                canonical_unmapped_native_path_ids=missing_paths,
+                physical_unmapped_native_path_ids=extra_paths,
             )
         )
     if any(

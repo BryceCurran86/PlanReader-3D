@@ -43,6 +43,9 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
     """
     if type(claim) is not LivePhysicalNetWallClaim:
         raise TypeError("live physical claim required")
+    if getattr(claim, "floor_finish_scope_recoveries", ()):
+        from pb_registered_floor_finish_scope import plain_floor_recovery_scope_view
+        claim = plain_floor_recovery_scope_view(claim)
     floors = [f for f in claim.canonical_floors if f.canonical_floor_id == floor_id]
     if len(floors) != 1:
         raise SourceClosedRunConflictError("nonunique canonical section parent")
@@ -91,7 +94,11 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
         evidence = receipt.physical_scale_evidence.record_id
         metric_viewport = receipt.viewport_id
     elif floor.metric_area_authority == MeasurementAuthorityType.DOCUMENTED_DIMENSION.value:
-        metric_viewport = floor.viewport_id
+        metric_viewport = (
+            floor.viewport_id
+            if floor.viewport_id is not None
+            else getattr(floor, "metric_viewport_id", None)
+        )
         evidence = resolve_figured_section_metric_receipt(
             floor=floor, room=rooms[0], quantity=upstream[0],
             runtime_results=claim.section_metric_runtime)
@@ -142,7 +149,7 @@ def seal_live_floor_sections(*, source, claim, floor_id, workspace_id,
             source=source, revision_id=floor.revision_id, snapshot_id=floor.snapshot_id,
             page_id=floor.page_id, viewport_id=trace.viewport_id,
             physical_room_id=rooms[0].physical_room_id, parent_ring=floor.polygon_pdf_pts,
-            material_producer=producer)
+            material_producer=producer, family="floor")
     return seal_authenticated_section_finishes(
         source=source,parent=parent,parent_trace=trace,
         parent_ring=floor.polygon_pdf_pts,ownership=ownership,

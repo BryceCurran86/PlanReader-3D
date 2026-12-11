@@ -159,6 +159,11 @@ def test_local_scale_receipt_rejects_foreign_scope_and_weak_corroboration():
     assert verified is not None and verified[0]==3.5 and verified[1].startswith('local_dimension_scale_')
     assert verified_local_dimension_scale(replace(result,revision_id='other'),selector) is None
     assert verified_local_dimension_scale(replace(result,corroborating_witness_ids=('w1',)),selector) is None
+    for bad_ids in (('w1','w1'), ('w1',''), ('w1',None), ('w1',' w2')):
+        assert verified_local_dimension_scale(replace(result,corroborating_witness_ids=bad_ids),selector) is None
+    for bad_ratio in (float('nan'), float('inf'), 0., -1., True, '100'):
+        assert verified_local_dimension_scale(replace(result,corroborating_witness_ids=('w1',),
+            corroborating_ratio_denominators=(bad_ratio,)),selector) is None
     assert verified_local_dimension_scale(replace(result,corroborating_witness_ids=('w1',),corroborating_ratio_denominators=(100.,)),selector) is not None
 
 
@@ -168,6 +173,14 @@ def test_local_recovery_never_revisits_existing_opening_axes():
         width_record_id=None,height_record_id=None,scale_record_id=None,
         opening_void_record_id=None,figured_area_record_id=None)
     assert _local_aperture_recovery_allowed(**empty)
-    for field in empty:
-        values=dict(empty); values[field]=1.0 if field in {'area_m2','width_m','height_m'} else 'retained-receipt'
+    for field in ('area_m2','width_m','width_record_id','opening_void_record_id','figured_area_record_id'):
+        values=dict(empty); values[field]=1.0 if field in {'area_m2','width_m'} else 'retained-receipt'
         assert not _local_aperture_recovery_allowed(**values), field
+    # A source-owned height or frame is not a width. The local review is
+    # supplementary and must never replace these independently issued axes.
+    assert _local_aperture_recovery_allowed(**dict(empty, host_frame_record_id='frame'))
+    assert _local_aperture_recovery_allowed(**dict(empty, scale_record_id='scale'))
+    assert _local_aperture_recovery_allowed(**dict(empty, height_m=2.1, height_record_id='height'))
+    assert not _local_aperture_recovery_allowed(**dict(empty, height_m=2.1))
+    assert not _local_aperture_recovery_allowed(**dict(empty, height_record_id='height'))
+    assert not _local_aperture_recovery_allowed(**dict(empty, height_m=float('nan'), height_record_id='height'))

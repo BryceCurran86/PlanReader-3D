@@ -31,11 +31,20 @@ _NON_PERSONNEL_DOOR_RE = re.compile(
     r"\b(?:garage|overhead|roller|joinery|panel\s*lift|sectional|shutter|tilt.a.door)\b",
     re.IGNORECASE,
 )
+# Recovered from one-app/3laurel-opening-host-from-unique-swing-20261115.
+# Sliding/stacker leaf hosts stay door-kinded; they are not standard hinged
+# external doors and must not receive the owner personnel-door height estimate
+# (currently 2040 mm). Document joinery "2100 AFL U.N.O." remains a separate
+# source head-height note in pb_document_joinery_head_height_authority.
+_SLIDING_JOINERY_HOST_EVIDENCE_PREFIXES = (
+    "source_sliding_leaf_opening_host",
+    "source_stacker_leaf_opening_host",
+)
 _HEIGHT_EXCEPTION_NOTE_RE = re.compile(
     r"\b(?:as per|refer to|to suit)\s+(?:the\s+)?(?:manufacturer|supplier)\b"
     r"|\bfull[\s-]+height\b"
     r"|\b(?:height|high|ht)\s*[:=]?\s*\d+(?:[.,]\d+)?(?:\s*(?:mm|m))?\b"
-    r"|\b(?:\d{3,5}|\d+[.,]\d+\s*m)\s*[x?]\s*\d{3,5}\b"
+    r"|\b(?:\d{3,5}(?:\s*mm)?|\d+[.,]\d+\s*m)\s*[x\u00d7*]\s*(?:\d{3,5}(?:\s*mm)?|\d+[.,]\d+\s*m)\b"
     r"|\b(?:custom|non[ -]?standard|variable)\s+(?:door\s+)?height\b"
     r"|\b\d+(?:[.,]\d+)?\s*(?:mm|m)?\s*(?:high|height)\b",
     re.IGNORECASE,
@@ -79,6 +88,14 @@ def _blocked_non_personnel_door(opening: LiveCanonicalOpeningObject) -> bool:
         if part
     )
     return bool(_NON_PERSONNEL_DOOR_RE.search(blob))
+
+
+def _blocked_sliding_or_stacker_leaf_host(opening: LiveCanonicalOpeningObject) -> bool:
+    """True when unique-swing sliding/stacker host evidence is already on the opening."""
+    return any(
+        str(item).startswith(_SLIDING_JOINERY_HOST_EVIDENCE_PREFIXES)
+        for item in opening.evidence_ids
+    )
 
 
 def _external_wall_role_record_ids(
@@ -170,6 +187,8 @@ def _apply_one(
             or opening.elevation_frame_width_mm is not None):
         return opening
     if _blocked_non_personnel_door(opening):
+        return opening
+    if _blocked_sliding_or_stacker_leaf_host(opening):
         return opening
     page_id = _clean(opening.page_id)
     host_wall_id = _clean(opening.host_wall_id)

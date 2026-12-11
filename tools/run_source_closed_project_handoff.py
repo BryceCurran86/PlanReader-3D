@@ -352,7 +352,7 @@ def _registered_source_family_handoff(
             family=issuer.quantity_family,
             expected_count=issuer.expected_count,
         )
-        if verified is None:
+        if verified is None or verified[1].project_id != project_id:
             return None
         issued.append(verified)
     if len(issued) == 1:

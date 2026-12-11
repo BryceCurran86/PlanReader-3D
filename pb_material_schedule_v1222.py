@@ -202,6 +202,7 @@ def _leading_composite_finish_semantic(value: Any) -> str:
 
     text = _normalise(value)
     candidates = (
+        ("carpet", ("carpet tile", "carpet tiles", "broadloom carpet")),
         ("tile", ("floor tile", "wall tile", "porcelain tile", "ceramic tile")),
         ("vinyl", ("vinyl flooring", "vinyl floor")),
         ("epoxy", ("epoxy flooring", "epoxy floor", "epoxy coating")),
@@ -279,6 +280,8 @@ def semantic_finish_from_schedule_entry(entry: Dict[str, Any]) -> str:
         return "epoxy"
     if "vinyl" in finish_text:
         return "vinyl"
+    if "carpet" in finish_text:
+        return "carpet"
     if "tile" in finish_text.split() or "tiles" in finish_text.split():
         return "tile"
     if "membrane" in finish_text.split():
@@ -309,6 +312,8 @@ def semantic_finish_from_schedule_entry(entry: Dict[str, Any]) -> str:
         return "epoxy"
     if "vinyl" in text:
         return "vinyl"
+    if "carpet" in text:
+        return "carpet"
     if "ceramic tile" in text or "porcelain tile" in text or "wall tile" in text or "floor tile" in text or "tiles" in text:
         return "tile"
     if "waterproof membrane" in text or "waterproofing membrane" in text or "sheet membrane" in text or "liquid membrane" in text:
@@ -328,6 +333,45 @@ def semantic_finish_from_schedule_entry(entry: Dict[str, Any]) -> str:
         or "satin" in text
     ):
         return "paint"
+    if (
+        "timber flooring" in text
+        or "engineered timber" in text
+        or "hardwood flooring" in text
+        or "laminate flooring" in text
+        or "hybrid flooring" in text
+    ):
+        return "timber"
+    if (
+        "polished concrete" in text
+        or "honed concrete" in text
+        or "burnished concrete" in text
+        or "exposed concrete" in text
+    ):
+        return "concrete"
+    if (
+        "cement render" in text
+        or "acrylic render" in text
+        or "textured render" in text
+        or "sand finish render" in text
+    ):
+        return "render"
+    if "face brick" in text or "brickwork" in text or "brick veneer" in text:
+        return "brick"
+    if (
+        "natural stone" in text
+        or "terrazzo" in text
+        or "travertine" in text
+        or "marble" in text
+        or "granite" in text
+    ):
+        return "stone"
+    if (
+        "acoustic panel" in text
+        or "acoustic baffle" in text
+        or "acoustic lining" in text
+        or "autex" in text
+    ):
+        return "acoustic_panel"
     return ""
 
 
@@ -403,12 +447,13 @@ def build_material_dictionary(app: Any, workspace_id: int) -> Dict[str, Any]:
     for code, items in sorted(definitions.items()):
         representative = items[0]
         conflicting = [item for item in items[1:] if not _compatible_descriptions(representative["description"], item["description"])]
-        status = "Conflict" if conflicting else "Confirmed"
         substrate_names = {item.get("substrate") for item in items if item.get("substrate")}
         finish_names = {item.get("finish") for item in items if item.get("finish")}
+        has_conflict = bool(conflicting or len(substrate_names) > 1 or len(finish_names) > 1)
+        status = "Conflict" if has_conflict else "Confirmed"
         dictionary[code] = {
             "code": code,
-            "description": "" if conflicting else representative["description"],
+            "description": "" if has_conflict else representative["description"],
             "substrate": next(iter(substrate_names)) if len(substrate_names) == 1 else "",
             "finish": next(iter(finish_names)) if len(finish_names) == 1 else "",
             "status": status,
@@ -417,7 +462,7 @@ def build_material_dictionary(app: Any, workspace_id: int) -> Dict[str, Any]:
         dictionary[code]["semantic_finish"] = semantic_finish_from_schedule_entry(
             dictionary[code]
         )
-        if conflicting or len(substrate_names) > 1 or len(finish_names) > 1:
+        if has_conflict:
             issues.append({
                 "category": "Schedule conflict", "severity": "High", "code": code,
                 "page_id": int(representative.get("page_id") or 0), "page_label": representative.get("page_label", ""),

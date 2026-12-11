@@ -142,6 +142,17 @@ def test_source_section_review_bridge_keeps_floor_and_ceiling_independent():
         page_id="2",room_label="FOOD PREP",family="ceiling",ring_result=rings)
     assert floor["status"] == "CANDIDATE"
     assert floor["source_section_ownership"]["physical_room_id"] == "shared"
+    assert floor["quantity_scope"] == "shared_physical_room"
+    assert floor["quantity_owner_count"] == 1
+    assert floor["measurement_owner_ring_id"] == "shared"
+    assert floor["section_label_is_measurement_boundary"] is False
+    assert not floor["independent_section_quantities_required"]
+    other = review_original_section_quantity([page],source_sha256="a"*64,
+        page_id="1",room_label="WASH UP",family="floor",ring_result=rings)
+    assert other["measurement_owner_ring_id"] == floor["measurement_owner_ring_id"]
+    assert other["quantity_owner_count"] == 1
+    assert other["candidate_area_m2"] is None
+    assert not other["commercial_publishable"]
     assert floor["candidate_area_m2"] is None
     assert not floor["commercial_publishable"]
     assert ceiling["status"] == "ABSTAINED"
@@ -568,3 +579,25 @@ def test_original_section_review_rejects_mismatched_immutable_payload_before_dec
     r=review_original_section_quantity(None,source_sha256="0"*64,page_id="1",room_label="ROOM",family="floor",source_bytes=b"foreign")
     assert r["reason"]=="immutable_source_bytes_mismatch"
     assert not r["measurement_authorized"]
+
+
+def test_directed_finish_target_does_not_short_circuit_independent_registration(monkeypatch):
+    from types import SimpleNamespace as N
+    import pb_source_room_trace_acceptance_runtime as runtime
+    import pb_source_open_plan_room_ring_shadow as audit
+    import pb_layered_wall_doorway_room_ring_shadow as rings
+    import pb_source_interior_face_open_plan_runtime as labels
+    page=N(get_text=lambda mode=None: (),get_drawings=lambda: ())
+    ring=N(rings=())
+    monkeypatch.setattr(labels,"_open_section_labels_present",lambda words:("PREP",))
+    monkeypatch.setattr(runtime,"selected_view_opening_words",lambda *a,**k:())
+    monkeypatch.setattr(rings,"build_layered_wall_doorway_room_rings",lambda *a,**k:ring)
+    monkeypatch.setattr(audit,"audit_open_plan_room_rings",lambda *a,**k:N(connected_physical_rooms=(),source_section_ownership=(),unresolved_connected_components=()))
+    monkeypatch.setattr(runtime,"recover_directed_opening_boundary",lambda *a,**k:{"parent_polygon_pdf_pts":((0,0),(10,0),(10,10),(0,10))})
+    calls=[]
+    monkeypatch.setattr(runtime,"register_directed_perimeter_to_finish",lambda *a,**k:calls.append(k) or None)
+    for family in ("floor","ceiling"):
+        result=runtime.review_original_section_quantity([page,page],source_sha256="a"*64,page_id="2",room_label="PREP",family=family,ring_result=ring,finish_code="F1",required_labels=("PREP",),excluded_labels=("SALES",),architectural_page_id="1")
+        assert result["reason"]=="directed_native_opening_threshold_unresolved"
+        assert not result["commercial_publishable"]
+    assert len(calls)==2

@@ -15,9 +15,11 @@ from pb_source_rcp_height_material_evidence import (
 )
 from pb_source_cross_view_floor_correspondence_shadow import (
     EvidenceResolutionStatus,
+    get_authenticated_ceiling_correspondence,
+)
+from pb_legacy_cross_sheet_geometry import (
     authenticate_maryborough_office_rcp_ceiling_correspondence,
     authenticate_maryborough_food_prep_rcp_ceiling_correspondence,
-    get_authenticated_ceiling_correspondence,
 )
 from pb_maryborough_ceiling_customer import (
     OFFICE_PHYSICAL_CEILING_ID,

@@ -5,7 +5,7 @@ on forged/ambiguous word, tick, and shaft source evidence.
 """
 from __future__ import annotations
 
-from pb_source_cross_view_floor_correspondence_shadow import (
+from pb_legacy_cross_sheet_geometry import (
     _authenticate_p11_pwd_dimension_witness_box,
 )
 

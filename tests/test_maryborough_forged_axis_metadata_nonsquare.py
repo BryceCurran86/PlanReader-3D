@@ -17,7 +17,7 @@ import fitz
 import pytest
 
 import pb_cross_view_room_area_authority as room_area
-import pb_source_cross_view_floor_correspondence_shadow as correspondence
+import pb_legacy_cross_sheet_geometry as correspondence
 from pb_migration_contracts import EvidenceResolutionStatus, QuantityEvidence
 from tests import test_cross_view_room_area_authority_v1 as source_fixture
 

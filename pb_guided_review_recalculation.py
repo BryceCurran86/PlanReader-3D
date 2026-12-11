@@ -17,6 +17,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 import pb_new_source_trace_preview as preview
+from pb_canonical_source_trace_runtime import (
+    CanonicalSourceTraceRouteError,
+    trace_canonical_source_page,
+)
 from pb_next_wall_ring_preview import LayeredPieceCache
 
 SESSION_KEY = "guided_review_recalculation"
@@ -96,10 +100,22 @@ def recalculate_review(
         if digest == applied["packet_sha256"]:
             results.move_to_end(key)
             return {"summary": copy.deepcopy(applied["summary"]), "png": applied["png"]}
-    summary, png = preview.source_native_trace_preview(
-        pdf_path, pdf_page - 1, review_packet=packet, piece_cache=state["cache"], progress_callback=progress_callback,
-        source_owned_doorway_chord_closures=True,
-    )
+    try:
+        trace_page = trace_canonical_source_page(
+            pdf_path,
+            pdf_page - 1,
+            expected_source_sha256=registered,
+            review_packet=packet,
+            piece_cache=state["cache"],
+            progress_callback=progress_callback,
+            source_owned_doorway_chord_closures=True,
+            preview_callable=preview.source_native_trace_preview,
+        )
+    except CanonicalSourceTraceRouteError as exc:
+        raise ReviewRecalculationError(
+            "recalculated_result_does_not_match_the_packet"
+        ) from exc
+    summary, png = trace_page.summary, trace_page.preview_png
     block = summary.get("user_assisted_review") or {}
     if (summary.get("source_sha256") != registered or summary.get("page_index") != pdf_page - 1
             or block.get("packet_sha256") != digest or block.get("review_revision") != revision):

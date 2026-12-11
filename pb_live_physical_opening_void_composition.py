@@ -7,7 +7,7 @@ from the exact source-owned opening/host/completeness lineage.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence
@@ -49,7 +49,7 @@ from pb_physical_opening_void_authority import (
     PhysicalOpeningVoidProducer,
     PhysicalOpeningVoidSelector,
 )
-from pb_physical_scale_authority import PhysicalScaleSelector
+from pb_physical_scale_authority import PhysicalScaleProducer, PhysicalScaleSelector
 from pb_schedule_opening_instance_binding_authority import (
     ScheduleOpeningInstanceBindingProducer,
 )
@@ -140,6 +140,8 @@ class LiveCanonicalOpeningObject:
     elevation_frame_height_mm: Optional[float] = None
     local_aperture_frame_record_id: Optional[str] = None
     local_aperture_width_m: Optional[float] = None
+    document_joinery_head_height_mm: Optional[float] = None
+    document_joinery_head_height_record_id: Optional[str] = None
     local_aperture_height_m: Optional[float] = None
     local_aperture_area_m2: Optional[float] = None
     local_aperture_scale_record_id: Optional[str] = None
@@ -210,6 +212,16 @@ class LiveCanonicalOpeningObject:
             })
         if self.figured_single_axis_mm is not None:
             result["figured_single_axis_mm"] = self.figured_single_axis_mm
+        if (
+            self.document_joinery_head_height_mm is not None
+            and self.document_joinery_head_height_record_id is not None
+        ):
+            result["document_joinery_head_height_mm"] = (
+                self.document_joinery_head_height_mm
+            )
+            result["document_joinery_head_height_record_id"] = (
+                self.document_joinery_head_height_record_id
+            )
         if self.external_wall_role_record_id is not None:
             result["external_wall_role_record_id"] = self.external_wall_role_record_id
         if self.elevation_frame_width_mm is not None and self.elevation_frame_height_mm is not None:
@@ -235,12 +247,24 @@ def _local_aperture_recovery_allowed(*, host_frame_record_id, area_m2,
                                      height_record_id, scale_record_id,
                                      opening_void_record_id,
                                      figured_area_record_id) -> bool:
-    """Local review may fill an empty slot, never revisit retained axes."""
-    return all(value is None for value in (
-        host_frame_record_id, area_m2, width_m, height_m, width_record_id,
-        height_record_id, scale_record_id, opening_void_record_id,
+    """Fill a missing width without rewriting any existing axis or area.
+
+    A host frame, independently measured height, or scale receipt is not a
+    width receipt. Their presence must not block a source-owned local width.
+    Complete/issued openings and partial width receipts remain immutable.
+    """
+    if any(value is not None for value in (
+        area_m2, width_m, width_record_id, opening_void_record_id,
         figured_area_record_id,
-    ))
+    )):
+        return False
+    if height_m is not None:
+        if (type(height_m) not in (int, float) or not math.isfinite(height_m)
+                or height_m <= 0 or not height_record_id):
+            return False
+    elif height_record_id is not None:
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -699,6 +723,11 @@ def compose_live_physical_opening_voids(
         if trace.opening_identity_id
     }
     local_scale_cache = {}
+    all_opening_selectors_tuple = tuple(opening_selectors.values())
+    local_frame_cache = {}
+    local_peers_cache = None
+    local_page_drawings_cache = {}
+    local_trusted_words_cache = {}
     for opening_id, opening_selector in opening_selectors.items():
         page_id = opening_pages[opening_id]
         binding_selector = wall_opening_composition.binding_selectors.get(opening_id)
@@ -990,7 +1019,9 @@ def compose_live_physical_opening_voids(
                                         if void_record is not None else None),
                 figured_area_record_id=figured_area_record_id):
             from pb_local_aperture_frame_authority import prove_local_aperture_frame, local_metric_axes, local_figured_width_mm
-            local_frame = prove_local_aperture_frame(physical, opening_selector, tuple(opening_selectors.values()))
+            if opening_id not in local_frame_cache:
+                local_frame_cache[opening_id] = prove_local_aperture_frame(physical, opening_selector, all_opening_selectors_tuple)
+            local_frame = local_frame_cache[opening_id]
             figured_width = local_figured_width_mm(figured_label, opening_id, opening_kind) if local_frame else None
             if local_frame is not None and (figured_width is None or opening_kind is None) and opening_kind in (None, "door") and (figured_label.status is not EvidenceResolutionStatus.CONFLICT or (existence_record.structural_pattern == "raster_door_swing_wall_band_interruption" and all("ambiguous" in str(reason).lower() for reason in figured_label.reason_codes))):
                 from pb_local_aperture_frame_authority import local_swing_width, raster_local_swing_width
@@ -1001,13 +1032,25 @@ def compose_live_physical_opening_voids(
                     existence_record.source_sha256, existence_record.snapshot_id, page_id, existence_record.viewport_id)
                 inputs = scale_producer._revision_inputs(scope)
                 if inputs is not None:
-                    with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
-                        drawings = pdf[int(page_id)-1].get_drawings()
+                    drawings_key = (existence_record.revision_id, str(page_id))
+                    if drawings_key not in local_page_drawings_cache:
+                        with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
+                            local_page_drawings_cache[drawings_key] = pdf[int(page_id)-1].get_drawings()
+                    drawings = local_page_drawings_cache[drawings_key]
                     callouts = []
                     for line in label_dimension_producer._trusted_text_lines_for_opening(existence_record):
                         if re.fullmatch(r"[0-9]{3,4}", line.text.strip()) and all(label_dimension_producer._authenticate_word_observation(existence_record, oid) for oid in line.observation_ids):
                             callouts.append(SwingFiguredWidthCallout(stable_contract_id("source_swing_width_text", {"ids":line.observation_ids},digest_chars=32),float(line.text),line.bbox))
-                    peers = [f for sel in opening_selectors.values() if (f:=prove_local_aperture_frame(physical,sel,tuple(opening_selectors.values()))) is not None]
+                    if local_peers_cache is None:
+                        peers_built = []
+                        for peer_id, sel in opening_selectors.items():
+                            if peer_id not in local_frame_cache:
+                                local_frame_cache[peer_id] = prove_local_aperture_frame(physical, sel, all_opening_selectors_tuple)
+                            f = local_frame_cache[peer_id]
+                            if f is not None:
+                                peers_built.append(f)
+                        local_peers_cache = peers_built
+                    peers = local_peers_cache
                     swing = local_swing_width(local_frame,peers,drawings,callouts)
                     if swing is None:
                         swing = raster_local_swing_width(local_frame, existence_record, source_visibility_producer, callouts)
@@ -1019,12 +1062,17 @@ def compose_live_physical_opening_voids(
                 selector = PhysicalScaleSelector(existence_record.document_id, existence_record.revision_id, existence_record.source_sha256, existence_record.snapshot_id, page_id, existence_record.viewport_id)
                 inputs = scale_producer._revision_inputs(selector)
                 if inputs is not None:
-                    words = scale_producer._trusted_words(selector, inputs[0])
+                    if selector.key not in local_trusted_words_cache:
+                        local_trusted_words_cache[selector.key] = scale_producer._trusted_words(selector, inputs[0])
+                    words = local_trusted_words_cache[selector.key]
                     slider = local_slider_words(local_frame, words)
                     import fitz
-                    with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
-                        drawings = pdf[int(page_id)-1].get_drawings()
-                        slider_paths = local_slider_geometry(local_frame, drawings)
+                    drawings_key = (existence_record.revision_id, str(page_id))
+                    if drawings_key not in local_page_drawings_cache:
+                        with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
+                            local_page_drawings_cache[drawings_key] = pdf[int(page_id)-1].get_drawings()
+                    drawings = local_page_drawings_cache[drawings_key]
+                    slider_paths = local_slider_geometry(local_frame, drawings)
                     local_kind = local_robe_slider_kind(local_frame, words, drawings)
                     if slider is not None or slider_paths is not None:
                         opening_kind = "door"
@@ -1092,6 +1140,20 @@ def compose_live_physical_opening_voids(
                     *schedule_row_observation_ids,
                     figured_area_record_id,
                     owner_approval_id,
+                    (
+                        stable_contract_id(
+                            "source_raster_door_swing",
+                            {
+                                "existence_record_id": existence_record.record_id,
+                                "structural_pattern": existence_record.structural_pattern,
+                                "source_observation_ids": existence_record.source_observation_ids,
+                            },
+                            digest_chars=24,
+                        )
+                        if getattr(existence_record, "structural_pattern", None)
+                        == "raster_door_swing_wall_band_interruption"
+                        else None
+                    ),
                     local_frame.record_id if local_frame is not None else None,
                     local_scale_id,
                     local_width_id,
@@ -1349,7 +1411,7 @@ def compose_live_physical_opening_voids(
             *(reason for trace in traces for reason in trace.void_reason_codes),
         )
 
-    return LivePhysicalOpeningVoidComposition(
+    composition = LivePhysicalOpeningVoidComposition(
         revision_id=wall_opening_composition.revision_id,
         status=status,
         reason_codes=_reason_tuple(reasons),
@@ -1358,6 +1420,198 @@ def compose_live_physical_opening_voids(
         physical_opening_void_authorities=MappingProxyType(dict(void_authorities)),
         void_selectors=MappingProxyType(dict(void_selectors)),
     )
+    return _apply_source_swing_and_document_joinery_door_heights(
+        composition,
+        source_visibility_producer=source_visibility_producer,
+        scale_producer=scale_producer,
+    )
+
+
+def _apply_source_swing_and_document_joinery_door_heights(
+    composition: LivePhysicalOpeningVoidComposition,
+    *,
+    source_visibility_producer: SourceVisibilityProducer,
+    scale_producer: PhysicalScaleProducer,
+) -> LivePhysicalOpeningVoidComposition:
+    """Apply source-drawn door swing hosts/kinds and document joinery head heights.
+
+    1. Unique cubic quarter-swing / radial leaf witnesses bind unhosted hinged
+       doors (never overwriting an existing host) and classify hosted hinged
+       doors with ``opening_kind = "door"`` and a ``source_drawn_door_leaf_*``
+       evidence receipt.
+    2. When ``DocumentJoineryHeadHeightProducer`` corroborates a single
+       document-wide AFL joinery head height (e.g. ``JOINERY HEIGHTS TO BE
+       2100 AFL U.N.O.``), any hosted personnel hinged door that carries both
+       a ``source_drawn_door_leaf_*`` floor-level swing witness and a
+       corroborated printed single-axis width (with no conflicting schedule or
+       height exception) receives an authenticated door area.
+    """
+    if not composition.canonical_openings:
+        return composition
+    first = composition.canonical_openings[0]
+    scope = PhysicalScaleSelector(
+        first.document_id,
+        first.revision_id,
+        first.source_sha256,
+        first.snapshot_id,
+        first.page_id,
+        first.viewport_id,
+    )
+    inputs = scale_producer._revision_inputs(scope)
+    if inputs is not None:
+        _published, pdf_bytes = inputs
+        if pdf_bytes:
+            import fitz
+            from pb_source_quarter_swing_opening_kind_shadow import (
+                apply_source_quarter_swing_opening_kinds,
+            )
+
+            page_ids = sorted(
+                {str(o.page_id) for o in composition.canonical_openings if str(o.page_id).isdigit()},
+                key=int,
+            )
+            drawings_by_page_id: dict[str, list[dict[str, object]]] = {}
+            try:
+                with fitz.open(stream=pdf_bytes, filetype="pdf") as pdf_doc:
+                    for page_id in page_ids:
+                        idx = int(page_id) - 1
+                        if 0 <= idx < len(pdf_doc):
+                            drawings_by_page_id[page_id] = pdf_doc[idx].get_drawings()
+            except Exception:
+                drawings_by_page_id = {}
+            if drawings_by_page_id:
+                composition = apply_source_quarter_swing_opening_kinds(
+                    composition,
+                    drawings_by_page_id=drawings_by_page_id,
+                )
+
+    from pb_document_joinery_head_height_authority import (
+        DocumentJoineryHeadHeightProducer,
+    )
+    from pb_live_opening_external_door_height_estimate_publication import (
+        _HEIGHT_EXCEPTION_NOTE_RE,
+        _blocked_non_personnel_door,
+    )
+
+    joinery_res = DocumentJoineryHeadHeightProducer.from_source_visibility_producer(
+        source_visibility_producer
+    ).publish_revision(composition.revision_id)
+    if (
+        joinery_res.status is not EvidenceResolutionStatus.CORROBORATED
+        or joinery_res.evidence is None
+        or joinery_res.evidence.datum != "AFL"
+        or not math.isfinite(float(joinery_res.evidence.head_height_mm))
+        or float(joinery_res.evidence.head_height_mm) <= 0.0
+    ):
+        return composition
+
+    head_mm = float(joinery_res.evidence.head_height_mm)
+    head_record_id = str(joinery_res.evidence.evidence_id).strip()
+    if not head_record_id:
+        return composition
+
+    updated_openings: list[LiveCanonicalOpeningObject] = []
+    changed = False
+    for opening in composition.canonical_openings:
+        width_mm = opening.figured_single_axis_mm
+        label_record_id = str(opening.figured_area_record_id or "").strip()
+        if (
+            width_mm is None
+            and not label_record_id
+            and type(opening.local_aperture_width_m) in (int, float)
+            and math.isfinite(float(opening.local_aperture_width_m))
+            and float(opening.local_aperture_width_m) > 0.0
+            and str(opening.local_aperture_width_record_id or "").strip().startswith(
+                "source_swing_width_text_"
+            )
+        ):
+            width_mm = round(float(opening.local_aperture_width_m) * 1000.0, 3)
+            label_record_id = str(opening.local_aperture_width_record_id).strip()
+        has_swing_leaf = any(
+            str(eid).startswith((
+                "source_drawn_door_leaf_",
+                "source_swing_",
+                "source_raster_door_swing_",
+                "local_opening_kind_",
+            ))
+            for eid in opening.evidence_ids
+        )
+        exception_blob = " ".join(
+            str(value or "").strip()
+            for value in (
+                opening.schedule_row_description,
+                opening.type_mark,
+                opening.profile_kind,
+            )
+            if value
+        )
+        if (
+            opening.area_m2 is None
+            and not opening.area_basis
+            and opening.height_m is None
+            and not opening.height_record_id
+            and opening.elevation_frame_height_mm is None
+            and opening.schedule_declared_height_mm is None
+            and str(opening.opening_kind or "").strip().lower() == "door"
+            and has_swing_leaf
+            and str(opening.host_wall_id or "").strip()
+            and (
+                str(opening.host_binding_record_id or "").strip()
+                or str(opening.host_frame_record_id or "").strip()
+            )
+            and type(width_mm) in (int, float)
+            and math.isfinite(float(width_mm))
+            and float(width_mm) > 0.0
+            and label_record_id
+            and label_record_id in opening.evidence_ids
+            and not _blocked_non_personnel_door(opening)
+            and not _HEIGHT_EXCEPTION_NOTE_RE.search(exception_blob)
+            and (
+                opening.schedule_declared_width_mm is None
+                or (
+                    type(opening.schedule_declared_width_mm) in (int, float)
+                    and math.isclose(
+                        float(opening.schedule_declared_width_mm),
+                        float(width_mm),
+                        rel_tol=0.0,
+                        abs_tol=1e-6,
+                    )
+                )
+            )
+            and (
+                opening.width_m is None
+                or (
+                    type(opening.width_m) in (int, float)
+                    and math.isclose(
+                        float(opening.width_m) * 1000.0,
+                        float(width_mm),
+                        rel_tol=0.0,
+                        abs_tol=1e-6,
+                    )
+                )
+            )
+        ):
+            area_m2 = round(float(width_mm) * head_mm / 1_000_000.0, 6)
+            if math.isfinite(area_m2) and area_m2 > 0.0:
+                updated_openings.append(
+                    replace(
+                        opening,
+                        area_m2=area_m2,
+                        area_basis="authenticated_document_joinery_door_height",
+                        document_joinery_head_height_mm=head_mm,
+                        document_joinery_head_height_record_id=head_record_id,
+                        evidence_ids=_canonical_provenance_ids(
+                            (*opening.evidence_ids, head_record_id)
+                        ),
+                    )
+                )
+                changed = True
+                continue
+        updated_openings.append(opening)
+
+    if not changed:
+        return composition
+    return replace(composition, canonical_openings=tuple(updated_openings))
 
 
 __all__ = [

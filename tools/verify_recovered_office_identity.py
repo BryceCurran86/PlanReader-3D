@@ -15,7 +15,7 @@ from pb_customer_output_verification import verify_sealed_customer_output
 from pb_source_closed_run_export import sealed_source_closed_run_from_dict
 from pb_live_canonical_room_composition import _physical_room_id
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
-from pb_source_cross_view_floor_correspondence_shadow import (
+from pb_legacy_cross_sheet_geometry import (
     authenticate_maryborough_office_cross_sheet_correspondence,
 )
 from tools.gpt3_frozen_120_score_delta_guard import compare_signed_customer_retention

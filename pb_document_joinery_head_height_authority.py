@@ -18,8 +18,16 @@ from types import MappingProxyType
 from typing import Mapping, Optional
 
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
+from pb_raster_text_corroboration_authority import (
+    RasterTextCorroborationProducer,
+    RasterTextCorroborationSelector,
+)
 from pb_source_observation_authority import ObservationSelector
 from pb_source_visibility_authority import SourceVisibilityProducer
+from pb_pdf_text_integrity_authority import (
+    TEXT_CLIP_STATE_UNRESOLVED,
+    TEXT_GLYPH_MAPPING_UNVERIFIED,
+)
 
 
 JOINERY_HEAD_HEIGHT_SCHEMA_VERSION = "1.0.0"
@@ -115,6 +123,110 @@ def _parse_joinery_head_height_mm(text: str) -> Optional[float]:
     return values[0]
 
 
+def _corroborated_elevation_datum_head_heights(
+    *,
+    published: object,
+    source: SourceVisibilityProducer,
+) -> list[tuple[float, str, tuple[str, ...], str]]:
+    """Corroborate a single document-wide AFL head height from paired elevation datums.
+
+    Requires at least two independent elevation views showing parallel vertical
+    dimension lines sharing the same FFL baseline with scale-consistent drawn
+    spans (shorter head height in [1950, 2400] mm paired with taller ceiling
+    height in [2300, 3800] mm). Any conflicting head height returns all pairs
+    so the caller fails closed with ``JOINERY_HEAD_HEIGHT_CONFLICT``.
+    """
+    store = getattr(source, "_store", None) or getattr(getattr(source, "_producer", None), "_store", None)
+    if store is None:
+        return []
+    pdf_bytes = store.source_bytes_by_revision.get(published.revision.revision_id)
+    if type(pdf_bytes) is not bytes or not pdf_bytes:
+        return []
+    import fitz
+
+    pairs: list[tuple[float, str, tuple[str, ...], str]] = []
+    try:
+        with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+            for page_index, page in enumerate(doc):
+                if "ELEVATION" not in str(page.get_text("text") or "").upper():
+                    continue
+                words: list[tuple[float, float, float, str]] = []
+                for w in page.get_text("words"):
+                    token = str(w[4] or "").replace(",", "").strip()
+                    if re.fullmatch(r"\d{4}", token):
+                        val = float(token)
+                        if 1900.0 <= val <= 3800.0:
+                            words.append(
+                                (val, (float(w[0]) + float(w[2])) / 2.0, (float(w[1]) + float(w[3])) / 2.0, token)
+                            )
+                if len(words) < 2:
+                    continue
+                vlines: list[tuple[float, float, float]] = []
+                for drawing in page.get_drawings():
+                    for item in drawing.get("items", ()):
+                        if item and item[0] == "l":
+                            p1, p2 = item[1], item[2]
+                            if abs(float(p1.x) - float(p2.x)) <= 0.5 and abs(float(p1.y) - float(p2.y)) >= 25.0:
+                                vlines.append(
+                                    (float(p1.x), min(float(p1.y), float(p2.y)), max(float(p1.y), float(p2.y)))
+                                )
+                if len(vlines) < 2:
+                    continue
+                matched: list[tuple[float, float, float, float, float]] = []
+                for val, wx, wy, _tok in words:
+                    cands = [
+                        vl for vl in vlines
+                        if abs(vl[0] - wx) <= 15.0 and vl[1] - 5.0 <= wy <= vl[2] + 5.0
+                    ]
+                    if cands:
+                        best = min(cands, key=lambda vl: abs(vl[0] - wx))
+                        matched.append((val, best[0], best[1], best[2], best[2] - best[1]))
+                page_id = str(page_index + 1)
+                seen_page_pairs: set[tuple[int, int, int, int]] = set()
+                for i, a in enumerate(matched):
+                    for b in matched[i + 1:]:
+                        h, c = (a, b) if a[0] < b[0] else (b, a)
+                        if not (1950.0 <= h[0] <= 2400.0 and h[0] + 200.0 <= c[0] <= 3800.0):
+                            continue
+                        if abs(h[3] - c[3]) > 0.6 or not (5.0 <= abs(h[1] - c[1]) <= 45.0):
+                            continue
+                        d_span = c[4] - h[4]
+                        d_mm = c[0] - h[0]
+                        if d_span <= 1.0:
+                            continue
+                        scale = d_span / d_mm
+                        overshoot = h[4] - h[0] * scale
+                        if not (0.005 <= scale <= 0.5 and -1.0 <= overshoot <= 15.0):
+                            continue
+                        sig = (int(round(h[0])), int(round(c[0])), int(round(h[1])), int(round(h[3])))
+                        if sig in seen_page_pairs:
+                            continue
+                        seen_page_pairs.add(sig)
+                        obs_id = stable_contract_id(
+                            "elevation_datum_head_pair",
+                            {
+                                "revision_id": published.revision.revision_id,
+                                "page_id": page_id,
+                                "head_mm": round(h[0], 3),
+                                "ceil_mm": round(c[0], 3),
+                                "x_head": round(h[1], 2),
+                                "y_base": round(h[3], 2),
+                            },
+                            digest_chars=24,
+                        )
+                        pairs.append(
+                            (
+                                float(h[0]),
+                                page_id,
+                                (obs_id,),
+                                f"ELEVATION DATUM {int(round(h[0]))} / {int(round(c[0]))} AFL",
+                            )
+                        )
+    except Exception:
+        return []
+    return pairs if len(pairs) >= 2 else []
+
+
 class DocumentJoineryHeadHeightProducer:
     def __init__(
         self,
@@ -164,6 +276,14 @@ class DocumentJoineryHeadHeightProducer:
             tuple[str, object, object],
             list[tuple[int, str, str]],
         ] = {}
+        candidate_grouped: dict[
+            tuple[str, object, object],
+            list[tuple[int, str, str, bool]],
+        ] = {}
+        _raster_recoverable_reasons = {
+            TEXT_GLYPH_MAPPING_UNVERIFIED,
+            TEXT_CLIP_STATE_UNRESOLVED,
+        }
         for observation_id in published.text_observation_ids:
             resolved = integrity.resolve_text(
                 ObservationSelector(
@@ -174,13 +294,9 @@ class DocumentJoineryHeadHeightProducer:
                     observation_id=observation_id,
                 )
             )
-            if (
-                resolved.status is not EvidenceResolutionStatus.CORROBORATED
-                or resolved.trusted_text is None
-                or resolved.receipt is None
-            ):
-                continue
             receipt = resolved.receipt
+            if receipt is None:
+                continue
             page_id = str(receipt.page_id)
             if receipt.block_no is None or receipt.line_no is None:
                 group_key = (page_id, "observation", observation_id)
@@ -188,12 +304,30 @@ class DocumentJoineryHeadHeightProducer:
             else:
                 group_key = (page_id, int(receipt.block_no), int(receipt.line_no))
                 order = int(receipt.word_no or 0)
-            grouped.setdefault(group_key, []).append(
-                (order, observation_id, resolved.trusted_text)
-            )
+            if (
+                resolved.status is EvidenceResolutionStatus.CORROBORATED
+                and resolved.trusted_text is not None
+            ):
+                grouped.setdefault(group_key, []).append(
+                    (order, observation_id, resolved.trusted_text)
+                )
+                candidate_grouped.setdefault(group_key, []).append(
+                    (order, observation_id, resolved.trusted_text, True)
+                )
+            elif (
+                resolved.status is EvidenceResolutionStatus.ABSTAINED
+                and receipt.raw_text is not None
+                and resolved.reason_codes
+                and set(resolved.reason_codes) <= _raster_recoverable_reasons
+            ):
+                candidate_grouped.setdefault(group_key, []).append(
+                    (order, observation_id, str(receipt.raw_text), False)
+                )
 
         matches: list[tuple[float, str, tuple[str, ...], str]] = []
-        for (page_id, _block, _line), rows in grouped.items():
+        matched_keys: set[tuple[str, object, object]] = set()
+        for group_key, rows in grouped.items():
+            page_id = group_key[0]
             rows.sort(key=lambda item: (item[0], item[1]))
             text_value = " ".join(row[2] for row in rows)
             heights = _joinery_head_height_values(text_value)
@@ -209,6 +343,7 @@ class DocumentJoineryHeadHeightProducer:
             if len(distinct_heights) != 1:
                 continue
             height_mm = heights[0]
+            matched_keys.add(group_key)
             matches.append(
                 (
                     height_mm,
@@ -218,6 +353,65 @@ class DocumentJoineryHeadHeightProducer:
                 )
             )
 
+        # Targeted fail-closed raster corroboration for candidate lines whose raw
+        # native text matches a joinery head-height note. Every unverified word on
+        # the line must independently pass RasterTextCorroborationProducer.
+        raster_producer: Optional[RasterTextCorroborationProducer] = None
+        for group_key, rows in candidate_grouped.items():
+            if group_key in matched_keys or all(row[3] for row in rows):
+                continue
+            rows.sort(key=lambda item: (item[0], item[1]))
+            text_value = " ".join(row[2] for row in rows)
+            heights = _joinery_head_height_values(text_value)
+            if not heights:
+                continue
+            if raster_producer is None:
+                raster_producer = (
+                    RasterTextCorroborationProducer.from_source_visibility_producer(
+                        self._source
+                    )
+                )
+            all_corroborated = True
+            for _order, obs_id, _raw, already_trusted in rows:
+                if already_trusted:
+                    continue
+                raster_res = raster_producer.publish(
+                    RasterTextCorroborationSelector(
+                        document_id=published.revision.document_id,
+                        revision_id=published.revision.revision_id,
+                        source_sha256=published.revision.source_sha256,
+                        snapshot_id=published.snapshot.snapshot_id,
+                        observation_id=obs_id,
+                    )
+                )
+                if raster_res.status is not EvidenceResolutionStatus.CORROBORATED:
+                    all_corroborated = False
+                    break
+            if not all_corroborated:
+                continue
+            distinct_heights = {round(value, 6) for value in heights}
+            if len(distinct_heights) > 1:
+                return self._store(
+                    key,
+                    _blocked(
+                        EvidenceResolutionStatus.CONFLICT,
+                        JOINERY_HEAD_HEIGHT_CONFLICT,
+                    ),
+                )
+            matches.append(
+                (
+                    heights[0],
+                    group_key[0],
+                    tuple(row[1] for row in rows),
+                    text_value,
+                )
+            )
+
+        if not matches:
+            matches = _corroborated_elevation_datum_head_heights(
+                published=published,
+                source=self._source,
+            )
         if not matches:
             return self._store(
                 key,

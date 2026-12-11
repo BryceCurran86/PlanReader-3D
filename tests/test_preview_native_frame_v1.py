@@ -31,7 +31,15 @@ ROOM = ((160, 780, 165, 960), (530, 780, 535, 960), (165, 780, 530, 785), (165, 
 ROOM_INNER = (165.0, 785.0, 530.0, 955.0)  # the air between the bars, in unscaled, uncropped native points
 
 # keys that legitimately differ between the same native content on different /Rotate values
-ROTATION_ONLY_KEYS = {"source_sha256", "native_page_frame", "preview_png_orientation"}
+ROTATION_ONLY_KEYS = {
+    "source_sha256",
+    "native_page_frame",
+    "preview_png_orientation",
+    # Stable canonical IDs deliberately include the immutable source digest.
+    # The two synthetic PDFs have different bytes because /Rotate differs;
+    # content parity therefore excludes their source-identity receipt.
+    "canonical_source_trace_model",
+}
 
 
 def _build_pdf(

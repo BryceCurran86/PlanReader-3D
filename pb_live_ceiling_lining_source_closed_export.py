@@ -266,10 +266,34 @@ def build_live_ceiling_lining_source_traces(
                 f"ceiling quantity is not firm documented authority: "
                 f"{quantity.quantity_id}"
             )
+        if _clean(quantity.unit) != "m2":
+            raise SourceClosedRunConflictError(
+                f"ceiling quantity unit must be m2: {quantity.quantity_id}"
+            )
+        if (
+            type(quantity.confidence) not in (int, float)
+            or not math.isfinite(quantity.confidence)
+            or not (0.0 <= float(quantity.confidence) <= 1.0)
+        ):
+            raise SourceClosedRunConflictError(
+                f"ceiling quantity confidence is invalid: {quantity.quantity_id}"
+            )
 
         metadata = (
             quantity.metadata if isinstance(quantity.metadata, Mapping) else {}
         )
+        if (
+            metadata.get("commercial_projection_allowed") is False
+            or metadata.get("shadow_only") is True
+            or metadata.get("quantity_handoff_only") is True
+            or (
+                "inclusion_status" in metadata
+                and metadata.get("inclusion_status") != "INCLUSION"
+            )
+        ):
+            raise SourceClosedRunConflictError(
+                f"non-commercial or excluded ceiling quantity cannot seal: {quantity.quantity_id}"
+            )
         # Native figured dimensions are source-owned IDs. Trimming/deduping
         # a forged imported pair can fabricate two admissible measuring axes.
         original_figured_ids = metadata.get("figured_dimension_ids")
@@ -661,13 +685,19 @@ def seal_live_ceiling_lining_run(
     workspace_id: int,
     project_id: str,
 ) -> SealedSourceClosedRun:
+    if type(claim) is not LivePhysicalNetWallClaim:
+        raise TypeError("claim must be LivePhysicalNetWallClaim")
+    scoped_claim = claim
+    if getattr(claim, "floor_finish_scope_recoveries", ()):
+        from pb_registered_floor_finish_scope import ceiling_recovery_scope_view
+        scoped_claim = ceiling_recovery_scope_view(claim)
     quantities = tuple(
         quantity
-        for quantity in claim.ceiling_lining_quantity_evidence
+        for quantity in scoped_claim.ceiling_lining_quantity_evidence
         if not quantity.abstained and quantity.value is not None
     )
     traces = build_live_ceiling_lining_source_traces(
-        claim,
+        scoped_claim,
         workspace_id=workspace_id,
         project_id=project_id,
     )

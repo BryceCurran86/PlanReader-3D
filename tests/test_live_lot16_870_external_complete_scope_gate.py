@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from pb_live_physical_net_wall_integration import (
-    LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
+    LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
 )
 from pb_live_physical_opening_void_composition import compose_live_physical_opening_voids
 from pb_live_wall_opening_authority_composition import compose_live_wall_opening_authority
@@ -100,7 +100,7 @@ def test_default_off_complete_scope_ba7f_host_stays_unmapped():
     digest = hashlib.sha256(raw).hexdigest()
     source = SourceVisibilityProducer(
         producer_method="live-physical-net-wall",
-        producer_version=LIVE_PHYSICAL_NET_WALL_INTEGRATION_SCHEMA_VERSION,
+        producer_version=LIVE_PHYSICAL_NET_WALL_SOURCE_PRODUCER_VERSION,
     )
     published = source.ingest_native_pdf_bytes(
         document_id=f"live-source:{digest[:32]}",

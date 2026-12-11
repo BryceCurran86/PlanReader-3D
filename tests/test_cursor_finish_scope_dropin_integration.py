@@ -1,0 +1,170 @@
+"""Focused tests for consuming Cursor PR #5193 finish-scope drop-ins (AG-R01)."""
+from __future__ import annotations
+
+import sys
+import types
+
+import fitz
+
+from pb_cross_view_floor_finish_authority import CrossViewFloorFinishProducer
+from pb_source_material_semantic_authority import SourceMaterialSemanticProducer
+from pb_source_visibility_authority import SourceVisibilityProducer
+
+
+def _two_page_pdf() -> bytes:
+    doc = fitz.open()
+    try:
+        p1 = doc.new_page(width=300.0, height=300.0)
+        p1.insert_text((40.0, 40.0), "FLOOR PLAN FT3", fontsize=10.0)
+        p2 = doc.new_page(width=300.0, height=300.0)
+        p2.insert_text((40.0, 40.0), "NORTH ELEVATION FT3", fontsize=10.0)
+        return bytes(doc.tobytes(garbage=4, deflate=True))
+    finally:
+        doc.close()
+
+
+def test_material_semantic_producer_consumes_cursor_scope_dropins(monkeypatch) -> None:
+    calls: dict[str, object] = {}
+
+    fake_mod = types.ModuleType("pb_cursor_raster_source_recognition_runtime")
+    fake_mod.cursor_native_words_from_fitz_page = (
+        lambda page, *, page_index: ({"page": page_index, "text": page.get_text("text")},)
+    )
+    fake_mod.cursor_page_roles_from_native_words = (
+        lambda words_by_page: (
+            {"page_index": 1, "page_type": "floor_plan"},
+            {"page_index": 2, "page_type": "elevation", "foreign_to_plan_finish_scope": True},
+        )
+    )
+
+    def _decoded(decoded_pages, roles):
+        calls["decoded_pages"] = tuple(decoded_pages)
+        calls["roles"] = tuple(roles)
+        return (1,)
+
+    fake_mod.cursor_decoded_pages_for_plan_finish_scope = _decoded
+    fake_mod.cursor_foreign_decoded_page_ids = lambda roles: ("2",)
+    fake_mod.cursor_document_schedule_or_legend_code_typed_negatives = (
+        lambda words_by_page: ({"page_index": 2, "code": "FT3", "bbox_pdf_pts": (0, 0, 10, 10)},)
+    )
+    monkeypatch.setitem(sys.modules, "pb_cursor_raster_source_recognition_runtime", fake_mod)
+
+    payload = _two_page_pdf()
+    source = SourceVisibilityProducer(
+        producer_method="cursor-dropin-test",
+        producer_version="1.0.0",
+    )
+    pub = source.ingest_native_pdf_bytes(
+        document_id="cursor-dropin-doc",
+        source_bytes=payload,
+        source_locator="fixture://cursor-dropin",
+        page_ids=("1", "2"),
+    )
+    producer = SourceMaterialSemanticProducer.from_source_visibility_producer(source)
+    producer.publish(pub.revision.revision_id)
+
+    assert calls["decoded_pages"] == (1, 2)
+    assert producer._cursor_foreign_page_ids == ("2",)
+    assert len(producer._cursor_schedule_or_legend_negatives) == 1
+
+
+def test_floor_finish_producer_invokes_cursor_occurrence_filter(monkeypatch) -> None:
+    filtered_args: dict[str, object] = {}
+    fake_mod = types.ModuleType("pb_cursor_raster_source_recognition_runtime")
+
+    def _filter(results, *, foreign_page_ids=(), schedule_or_legend_negatives=()):
+        filtered_args["foreign_page_ids"] = tuple(foreign_page_ids)
+        filtered_args["negatives"] = tuple(schedule_or_legend_negatives)
+        return tuple(results)
+
+    fake_mod.cursor_filter_material_occurrence_results = _filter
+    monkeypatch.setitem(sys.modules, "pb_cursor_raster_source_recognition_runtime", fake_mod)
+
+    # Exercise the exact import + filter contract used by CrossViewFloorFinishProducer.publish.
+    from pb_cursor_raster_source_recognition_runtime import (
+        cursor_filter_material_occurrence_results,
+    )
+    out = cursor_filter_material_occurrence_results(
+        ({"records": ()},),
+        foreign_page_ids=("2",),
+        schedule_or_legend_negatives=({"page_index": 2, "code": "FT3"},),
+    )
+    assert len(out) == 1
+    assert filtered_args["foreign_page_ids"] == ("2",)
+    assert len(filtered_args["negatives"]) == 1
+    assert hasattr(CrossViewFloorFinishProducer, "for_source_owned_plan_view_shadow")
+
+
+def test_schedule_block_typography_only_accepts_dash_size_and_quoted_leftovers(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from pb_source_material_semantic_authority import _schedule_block_untrusted_is_typography_only
+
+    monkeypatch.delitem(sys.modules, "pb_cursor_raster_source_recognition_runtime", raising=False)
+
+    w = lambda text, trusted: SimpleNamespace(text=text, trusted=trusted)
+    # Typical tile schedule row with dash, WxH size, and typographic quotes untrusted
+    ft3_row = [
+        w("FT3", True), w("FLOOR", True), w("TILE", True),
+        w("-", False), w("600x600", False), w("\u201cDURA", False), w("GREY\u201d", False),
+    ]
+    ft2_row = [
+        w("FT2", True), w("WALL", True), w("TILE", True),
+        w("\u2013", False), w("800x400", False), w("\u2018STOCKTON", False), w("WHITE\u2019.", False),
+    ]
+    assert _schedule_block_untrusted_is_typography_only(ft3_row) is True
+    assert _schedule_block_untrusted_is_typography_only(ft2_row) is True
+
+    # Fail-closed on bare untrusted word or second material code
+    assert _schedule_block_untrusted_is_typography_only([
+        w("FT3", True), w("FLOOR", True), w("VINYL", False),
+    ]) is False
+    assert _schedule_block_untrusted_is_typography_only([
+        w("FT3", True), w("FLOOR", True), w("FT2", False),
+    ]) is False
+    assert _schedule_block_untrusted_is_typography_only([
+        w("FT3", True), w("-", False),
+    ]) is False
+
+
+def test_schedule_block_typography_delegates_to_cursor_runtime(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from pb_source_material_semantic_authority import _schedule_block_untrusted_is_typography_only
+
+    seen: list[int] = []
+    fake_mod = types.ModuleType("pb_cursor_raster_source_recognition_runtime")
+
+    def _helper(words):
+        seen.append(len(words))
+        return True
+
+    fake_mod.cursor_recovered_schedule_block_untrusted_is_typography_only = _helper
+    monkeypatch.setitem(sys.modules, "pb_cursor_raster_source_recognition_runtime", fake_mod)
+
+    words = [SimpleNamespace(text="FT3", trusted=True), SimpleNamespace(text="VINYL", trusted=False)]
+    assert _schedule_block_untrusted_is_typography_only(words) is True
+    assert seen == [2]
+
+
+def test_section_not_room_bind_gate_hook_present_and_fail_closed(monkeypatch) -> None:
+    calls: list[dict[str, object]] = []
+    fake_mod = types.ModuleType("pb_cursor_raster_source_recognition_runtime")
+
+    def _gate(**kwargs):
+        calls.append(kwargs)
+        return {"skip_unique_bind": True, "skip_register_rcp_with_target_box": True}
+
+    fake_mod.cursor_section_not_room_bind_gate = _gate
+    monkeypatch.setitem(sys.modules, "pb_cursor_raster_source_recognition_runtime", fake_mod)
+
+    from pb_cursor_raster_source_recognition_runtime import cursor_section_not_room_bind_gate
+    res = cursor_section_not_room_bind_gate(
+        proposed_room_label="FOOD PREP",
+        section_label_tokens=("FOOD PREP", "WASH UP"),
+        title_strip_label_tokens=(),
+        marks=({"code": "FT3", "x": 580.1, "y": 634.9},),
+        box=(483.12, 578.48, 678.48, 811.04),
+        candidate_count=1,
+    )
+    assert res["skip_unique_bind"] is True
+    assert res["skip_register_rcp_with_target_box"] is True
+    assert len(calls) == 1

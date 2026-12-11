@@ -94,3 +94,40 @@ def test_original_3laurel_p3_source_owned_title_frame_without_viewport():
         )
         # This detector must not fabricate closure or emit quantities.
         assert len(page.get_drawings()) == len(drawings)
+
+def _interrupted_side_title_grid():
+    rows = [
+        line((13,10),(197,10)), line((13,210),(197,210)),
+        line((10,13),(10,207)), line((200,13),(200,207)),
+        line((170,15),(170,205)), line((196,15),(196,205)),
+        line((170,50),(196,50)), line((170,100),(196,100)),
+        line((170,150),(196,150)),
+        line((176,170),(185,170)),  # unrelated stroke inside title strip
+        line((35,45),(120,45), layer="A-WALL"),
+    ]
+    words = [(174,20,190,25,"DRAWING",0,0,0),
+             (174,60,190,65,"REVISION",0,0,0),
+             (174,110,190,115,"SCALE",0,0,0)]
+    return rows, words
+
+
+def test_interrupted_margin_grid_recovers_only_source_owned_rules():
+    rows, words = _interrupted_side_title_grid()
+    before = deepcopy(rows)
+    assert detect(rows, words) == frozenset(range(9))
+    assert rows == before
+    reversed_rows = list(reversed(rows))
+    assert detect(reversed_rows, words) == frozenset(range(2,11))
+
+
+def test_interrupted_margin_grid_refuses_ambiguous_or_incomplete_proof():
+    rows, words = _interrupted_side_title_grid()
+    assert not detect(rows, words[:-1])
+    assert not detect(rows + [deepcopy(rows[0])], words)
+    changed = deepcopy(rows)
+    changed[0] = line((14,10),(197,10))
+    assert not detect(changed, words)
+    assert not detect(rows[:8] + rows[9:], words)
+    changed = deepcopy(rows)
+    changed[4]["layer"] = "A-WALL"
+    assert not detect(changed, words)

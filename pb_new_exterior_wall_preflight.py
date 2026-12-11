@@ -1033,6 +1033,17 @@ def attempt_source_native_outer_wall_first(
                 diagnostic_closed_wall_loop_count=len(closed),
                 **counts,
             )
+    # A closed paint cavity is not a building. The same room-sized void
+    # test used to decide whether to recover hairline seams must also gate
+    # the final non-party candidate; otherwise a thin cavity can pass merely
+    # because four source paths surround it. The party walker has its own
+    # independent dwelling-domain proof and returns an exterior-only polygon.
+    if not party_dividers and not _has_room_sized_void(outer, bars):
+        return SourceNativeOuterWallAttempt(
+            "ABSTAINED", "source_exterior_no_room_sized_void",
+            diagnostic_closed_wall_loop_count=len(closed),
+            **counts,
+        )
     # A building-wall union may have a fully closed VOID on either side
     # of an internal party wall. Such an interior ring is not the shared
     # outside footprint. Track this proof separately; NEVER promote the

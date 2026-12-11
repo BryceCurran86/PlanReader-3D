@@ -19,6 +19,7 @@ def assess_pitched_ceiling_readiness_shadow(
     plan_area_authority: str | None,
     pitch_ratio_or_degrees: float | None,
     pitch_authority: str | None,
+    pitch_unit: str | None = None,
 ) -> dict[str, Any]:
     rid = str(room_or_plane_id or "").strip()
     if not rid:
@@ -29,22 +30,30 @@ def assess_pitched_ceiling_readiness_shadow(
     pitch_ok = _positive(pitch_ratio_or_degrees) and str(pitch_authority or "").strip().lower() in {
         "firm", "corroborated"
     }
+    unit_norm = None if pitch_unit is None else str(pitch_unit).strip().lower()
     if not plan_ok:
         gate = "ceiling_plan_area_authority_unproven"
         surface = None
     elif not pitch_ok:
         gate = "ceiling_pitch_authority_unproven"
         surface = None
+    elif unit_norm not in (None, "degrees", "ratio"):
+        gate = "ceiling_pitch_unit_unrecognized"
+        surface = None
     else:
-        gate = "pitched_ceiling_surface_review_only"
-        # Review-only geometric factor; not a published quantity.
         pitch = float(pitch_ratio_or_degrees)
-        # Interpret small values as rise/run ratio, larger as degrees.
-        if pitch <= 1.0:
-            factor = math.sqrt(1.0 + pitch * pitch)
+        use_ratio = unit_norm == "ratio" or (unit_norm is None and pitch <= 1.0)
+        if not use_ratio and pitch >= 90.0:
+            gate = "ceiling_pitch_outside_physical_domain"
+            surface = None
         else:
-            factor = 1.0 / math.cos(math.radians(pitch))
-        surface = float(plan_area_m2) * factor
+            gate = "pitched_ceiling_surface_review_only"
+            # Review-only geometric factor; not a published quantity.
+            if use_ratio:
+                factor = math.sqrt(1.0 + pitch * pitch)
+            else:
+                factor = 1.0 / math.cos(math.radians(pitch))
+            surface = float(plan_area_m2) * factor
     return {
         "room_or_plane_id": rid,
         "first_remaining_gate": gate,

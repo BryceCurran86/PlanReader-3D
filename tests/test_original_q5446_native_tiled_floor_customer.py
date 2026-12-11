@@ -16,6 +16,8 @@ from pb_gpt1_q5446_alfresco_original_customer import (
 )
 from pb_gptmax_q5446_original_tiled_floor_customer import (
     issue_original_q5446_first_ensuite_tiled_floor,
+    issue_original_q5446_first_bathroom_tiled_floor,
+    issue_original_q5446_ground_living_porcelain_floor,
     issue_original_q5446_ground_ensuite_tiled_floor,
     issue_original_q5446_ground_laundry_tiled_floor,
 )
@@ -178,4 +180,33 @@ def test_source_native_first_floor_ensuite_complete_tiled_customer_with_same_pag
     assert result.sealed_run.quantities[0].lineage_ok
     assert len(result.customer_rows) == 1
     assert result.customer_rows[0]["quantity"] == q.value
+    verify_sealed_customer_output(result.sealed_run, result.customer_rows)
+
+@pytest.mark.parametrize("issuer,label,page,role,location,retained_value", (
+    (issue_original_q5446_first_bathroom_tiled_floor, "BATH", "2",
+     "first_floor_plan", "First-floor bathroom", 4.127996),
+    (issue_original_q5446_ground_living_porcelain_floor, "LIVING", "1",
+     "ground_floor_plan", "Ground-floor Living", 13.279493),
+))
+def test_previously_recovered_original_floor_retains_independent_sealed_quantity(
+        originals, issuer, label, page, role, location, retained_value):
+    # Values are prior signed production receipts, not input to the producer.
+    result = issuer(*originals)
+    assert result.status == "FIRM_SOURCE_CUSTOMER_TO_REVIEW", result.reason_codes
+    q = result.quantity
+    assert q is not None and q.status == "firm" and not q.abstained
+    assert q.family == "floor_finish_area" and q.unit == "m2"
+    assert q.value == retained_value
+    assert q.metadata["room_label"] == label
+    assert q.metadata["source_page"] == page
+    assert q.metadata["original_source_page_role"] == role
+    assert q.metadata["net_internal_finished_face_authorized"] is True
+    assert q.metadata["source_face_boundary_path_ids"]
+    assert any(f"_p{page}_path_" in sid for sid in q.metadata["original_scale_source_path_ids"])
+    assert result.sealed_run is not None
+    assert len(result.sealed_run.quantities) == 1
+    assert result.sealed_run.quantities[0].lineage_ok
+    assert len(result.customer_rows) == 1
+    assert result.customer_rows[0]["location"] == location
+    assert result.customer_rows[0]["quantity"] == retained_value
     verify_sealed_customer_output(result.sealed_run, result.customer_rows)
