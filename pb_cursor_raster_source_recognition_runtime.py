@@ -37484,13 +37484,18 @@ def attach_cursor_raster_evidence_to_canonical_trace(
     primitives = _primitives_from_evidence_geometries(
         raster_receipt.get("evidence_geometries") if isinstance(raster_receipt, Mapping) else None
     )
-    if primitives:
-        openings = ()
-        if isinstance(model, Mapping):
-            openings = tuple(
-                row for row in (model.get("openings") or ())
-                if isinstance(row, Mapping)
-            )
+    native_segs = _native_vector_segments(
+        raster_receipt.get("native_vector_segments")
+        if isinstance(raster_receipt, Mapping)
+        else ()
+    )
+    openings = ()
+    if isinstance(model, Mapping):
+        openings = tuple(
+            row for row in (model.get("openings") or ())
+            if isinstance(row, Mapping)
+        )
+    if primitives or native_segs or openings:
         compiled = compile_cursor_raster_recognition(
             primitives,
             source_sha256=str(
@@ -37504,11 +37509,7 @@ def attach_cursor_raster_evidence_to_canonical_trace(
                 else raster_receipt.get("page_index") or 0
             ),
             native_vector_openings=openings,
-            native_vector_segments=_native_vector_segments(
-                raster_receipt.get("native_vector_segments")
-                if isinstance(raster_receipt, Mapping)
-                else ()
-            ),
+            native_vector_segments=native_segs,
             canonical_model=model if isinstance(model, Mapping) else None,
             registration=_registration_from_receipt(raster_receipt),
             max_inside_face_candidate=max_face,
