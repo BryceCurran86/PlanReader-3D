@@ -18,4 +18,3 @@ test("LOD selection is conservative with near, high and error-heavy meshes",()=>
  assert.equal(chooseFurnitureLOD(25,.5,1,"balanced",false),false);
  assert.equal(chooseFurnitureLOD(25,.005,1,"balanced",false),true);
 });
-

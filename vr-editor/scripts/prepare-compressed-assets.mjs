@@ -57,4 +57,3 @@ for(const id of Object.keys(manifest.models)){
 }
 await writeFile(join(root,"manifest.json"),JSON.stringify({version,files},null,2)+"\n");
 console.log("Verified KTX2 assets",Object.keys(files).length,Object.values(files).reduce((n,f)=>n+f.size,0),"bytes");
-
