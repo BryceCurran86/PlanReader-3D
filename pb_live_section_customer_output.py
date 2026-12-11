@@ -18,7 +18,7 @@ from pb_source_closed_run_export import SourceClosedRunConflictError, combine_so
 from pb_customer_output_verification import verify_sealed_customer_output
 
 
-def _cursor_section_review(claim):
+def _cursor_section_review(claim, *, accepted=None):
     """Consume Cursor's live handoff using only independently registered areas.
 
     Review receipts never authorize quantity publication or modify source seals.
@@ -66,6 +66,13 @@ def _cursor_section_review(claim):
             claim, canonical_floor_id=floor_id, proposed_room_label=label,
             corroborated_figured_area_m2=area)
         diagnostics.append((str(floor_id), "cursor_section_review:" + consumed["reason"]))
+        if (accepted is not None and area is not None
+                and consumed.get("issue_section_quantity_from_corroborated_figured_area") is True
+                and consumed.get("scope_kind") == "open_plan_section"
+                and consumed.get("measurement_authorized") is False
+                and consumed.get("commercial_publishable") is False
+                and consumed.get("unique_floor_mark_bind_allowed") is False):
+            accepted.setdefault(floor_id, []).append((label, area))
     return tuple(diagnostics)
 
 
@@ -88,8 +95,9 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
         allowed=set(families)
         if not allowed <= {"floor_finish_area", "ceiling_lining"}:
             raise ValueError("unsupported section customer family")
+        cursor_sections = {}
         if "floor_finish_area" in allowed:
-            diagnostics.extend(_cursor_section_review(claim))
+            diagnostics.extend(_cursor_section_review(claim, accepted=cursor_sections))
         floor_claim = claim
         if "floor_finish_area" in allowed and getattr(claim, "floor_finish_scope_recoveries", ()):
             from pb_registered_floor_finish_scope import plain_floor_recovery_scope_view
@@ -128,6 +136,14 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
                 continue
             if not quantities:
                 continue
+            if key == "floor_id" and entity_id in cursor_sections:
+                # A matching independently sealed quantity may corroborate the
+                # candidate. Never create a quantity from a sidecar or infer
+                # section identity from equal area alone.
+                from pb_live_section_floor_connection import corroborate_cursor_section_issuance
+                diagnostics.extend((entity_id, reason) for reason in
+                    corroborate_cursor_section_issuance(
+                        quantities, cursor_sections[entity_id]))
             pending=[]
             marks=set()
             batch_ids=set()
