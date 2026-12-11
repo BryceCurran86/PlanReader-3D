@@ -55,6 +55,8 @@ from pb_new_source_dark_ink_scope import is_source_neutral_dark
 # running an obsolete source-painted prototype. These original-producer
 # functions preserve native path indices; their results remain topology-only.
 from pb_layered_wall_doorway_room_ring_shadow import (
+    _PageRows,
+    _PageStrokes,
     _polygon_of_closed_line_path,
     _rect_of_closed_line_path,
     _ROLE_EVIDENCE as _ORIGINAL_ROLE_EVIDENCE,
@@ -1602,6 +1604,12 @@ def _place_swings(
     return unique, unplaced, ambiguous
 
 
+def _page_strokes(drawings: Sequence[Mapping[str, Any] | None], *, all_ink: bool) -> _PageStrokes:
+    def read() -> _PageStrokes:
+        return _PageStrokes(_source_rows(drawings, all_ink=all_ink))
+    return drawings.once(("page_strokes", all_ink), read) if type(drawings) is _PageRows else read()
+
+
 def _stroke_closed(
     drawings: Sequence[Mapping[str, Any] | None], gap: _Gap, *, all_ink: bool = False,
 ) -> Optional[tuple[int, ...]]:
@@ -1610,36 +1618,10 @@ def _stroke_closed(
     The stroke may sit on a face line or on the wall's own lining line just outside the band (never
     farther than one wall thickness): CAD exports draw glazing and lining on either.
     """
-    thickness = gap.band[1] - gap.band[0]
-    for index, row in _source_rows(drawings, all_ink=all_ink):
-        if row.get("fill") is not None:
-            continue
-        for item in row.get("items", ()):
-            if item[0] != "l":
-                continue
-            (ax, ay), (bx, by) = _xy(item[1]), _xy(item[2])
-            if gap.horizontal:
-                if not _close(ay, by, 1e-3):
-                    continue
-                perp = ay
-                lo, hi = sorted((ax, bx))
-            else:
-                if not _close(ax, bx, 1e-3):
-                    continue
-                perp = ax
-                lo, hi = sorted((ay, by))
-            near_band = gap.band[0] - thickness <= perp <= gap.band[1] + thickness
-            span = gap.hi - gap.lo
-            # Face identity (0.35) only on opening-sized interruptions. A hall-length
-            # band with a lining 0.28 pt short of the ends is not a window.
-            end_tol = (
-                _STROKE_PAIR_FACE_PT
-                if 10.0 <= span <= 140.0
-                else NOISE_PT
-            )
-            if near_band and _close(lo, gap.lo, end_tol) and _close(hi, gap.hi, end_tol):
-                return (index,)
-    return None
+    # Face identity (0.35) only on opening-sized interruptions. A hall-length
+    # band with a lining 0.28 pt short of the ends is not a window.
+    end_tol = _STROKE_PAIR_FACE_PT if 10.0 <= gap.hi - gap.lo <= 140.0 else NOISE_PT
+    return _page_strokes(drawings, all_ink=all_ink).spanning(gap, end_tol)
 
 
 def _jamb_cap_closed(
@@ -1654,32 +1636,16 @@ def _jamb_cap_closed(
     if thickness <= NOISE_PT or gap.hi - gap.lo <= NOISE_PT:
         return None
 
+    page_strokes = _page_strokes(drawings, all_ink=all_ink)
+
     def caps(station: float) -> list[int]:
         hits: list[int] = []
-        for index, row in _source_rows(drawings, all_ink=all_ink):
-            if row.get("fill") is not None:
+        for index, _item_index, lo, hi, _station in page_strokes.across(gap, station, _STROKE_PAIR_FACE_PT):
+            if lo - _STROKE_PAIR_FACE_PT > gap.band[0] or hi + _STROKE_PAIR_FACE_PT < gap.band[1]:
                 continue
-            for item in row.get("items", ()):
-                if item[0] != "l":
-                    continue
-                (ax, ay), (bx, by) = _xy(item[1]), _xy(item[2])
-                if gap.horizontal:
-                    if not _close(ax, bx, _STROKE_PAIR_FACE_PT):
-                        continue
-                    if abs(((ax + bx) / 2.0) - station) > _STROKE_PAIR_FACE_PT:
-                        continue
-                    lo, hi = sorted((ay, by))
-                else:
-                    if not _close(ay, by, _STROKE_PAIR_FACE_PT):
-                        continue
-                    if abs(((ay + by) / 2.0) - station) > _STROKE_PAIR_FACE_PT:
-                        continue
-                    lo, hi = sorted((ax, bx))
-                if lo - _STROKE_PAIR_FACE_PT > gap.band[0] or hi + _STROKE_PAIR_FACE_PT < gap.band[1]:
-                    continue
-                if (hi - lo) > thickness + 2.0 * _STROKE_PAIR_FACE_PT:
-                    continue
-                hits.append(index)
+            if (hi - lo) > thickness + 2.0 * _STROKE_PAIR_FACE_PT:
+                continue
+            hits.append(index)
         return list(dict.fromkeys(hits))
 
     low, high = caps(gap.lo), caps(gap.hi)
@@ -2795,6 +2761,7 @@ def _layered_passes(
             if all(cs_word_uses[ref] == 1 for ref in evidence[1])
             and all(cs_leaf_uses[index] == 1 for index in evidence[0])
         }
+    indexed = _PageRows(indexed)  # the gap checks below only read these rows
     for gap_index, gap in enumerate(gaps):
         if gap_index in native_swing_duplicate_gaps:
             continue

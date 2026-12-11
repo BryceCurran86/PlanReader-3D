@@ -41,7 +41,7 @@ from pb_physical_opening_authority import (
     PhysicalOpeningExistenceRecord,
 )
 from pb_source_observation_authority import ObservationSelector
-from pb_source_visibility_authority import SourceVisibilityProducer
+from pb_source_visibility_authority import SourceVisibilityAuthority, SourceVisibilityProducer
 
 
 SEMANTIC_OPENING_ENUMERATION_SCHEMA_VERSION = "2.0.0"
@@ -458,7 +458,15 @@ class SemanticOpeningEnumerationProducer:
         scoped_raster_ids: list[str] = []
         non_plan_opening_candidate_seen = False
 
-        for observation_id in tuple(sorted(set(published.visible_observation_ids))):
+        # Lines on other pages are only checked, so the pages asked for are read together and the rest authenticated
+        # with them. A line that does not resolve is found one at a time, as it always was.
+        read_together = (
+            visibility.visible_observations_on_pages(published, scoped_page_ids)
+            if decision_scope_kind == "pages" and type(visibility) is SourceVisibilityAuthority else None
+        )
+        for observation_id in tuple(sorted(
+            set(published.visible_observation_ids) if read_together is None else read_together
+        )):
             obs_selector = ObservationSelector(
                 document_id=selector.document_id,
                 revision_id=selector.revision_id,
@@ -466,8 +474,10 @@ class SemanticOpeningEnumerationProducer:
                 snapshot_id=selector.snapshot_id,
                 observation_id=observation_id,
             )
-            visible_result = visibility.resolve_visible(obs_selector)
-            if (
+            visible_result = (
+                visibility.resolve_visible(obs_selector) if read_together is None else None
+            )
+            if visible_result is not None and (
                 visible_result.status is not EvidenceResolutionStatus.CORROBORATED
                 or visible_result.observation is None
             ):
@@ -481,7 +491,9 @@ class SemanticOpeningEnumerationProducer:
                     unknown_scope_resolution = True
                 continue
 
-            observation = visible_result.observation
+            observation = (
+                read_together[observation_id] if visible_result is None else visible_result.observation
+            )
             if str(observation.page_id) not in allowed_pages:
                 continue
             scoped_visible_ids.append(observation_id)

@@ -198,19 +198,40 @@ def pair_detail_rooms(plan_sides, detail_sides) -> dict[int, int]:
     return {d: p for d, p in fits if sum(d == e for e, _q in fits) == 1 and sum(p == q for _e, q in fits) == 1}
 
 
+LAYERED_PAGES_APART = f"{__name__}:measure_pages_of_file"
+
+
+def measure_pages_of_file(pdf_path) -> tuple:
+    """``_measure_pages`` for a process of its own."""
+    from pathlib import Path
+
+    return _measure_pages(Path(pdf_path).read_bytes())
+
+
+def _measure_pages(pdf_bytes: bytes) -> tuple:
+    """The pages that measure by themselves, in page order."""
+    import fitz
+
+    from pb_layered_plan_measurement_shadow import measure_layered_plan
+
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        pages = range(1, doc.page_count + 1)
+    return tuple(m for m in (measure_layered_plan(pdf_bytes, n) for n in pages) if m.status == "measured")
+
+
 def publish_whole_project(pdf_bytes: bytes, *, project_id: str, workspace_id: int) -> LayeredPlanPublication:
     """The customer list of the one page that measures, when the drawing itself confirms the measurement.
 
     Anything less keeps the caller's own result: no page or several pages that measure, a printed opening size without
     its gap, or no outline that agrees with the sheet's printed area table."""
-    import fitz
+    import hashlib
 
     from pb_document_door_head import document_door_head_mm
-    from pb_layered_plan_measurement_shadow import measure_layered_plan
+    from pb_source_run_workers import MISSING, read_apart
 
-    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
-        pages = range(1, doc.page_count + 1)
-    measured = [m for m in (measure_layered_plan(pdf_bytes, n) for n in pages) if m.status == "measured"]
+    measured = read_apart(LAYERED_PAGES_APART, hashlib.sha256(pdf_bytes).hexdigest())
+    if measured is MISSING:
+        measured = _measure_pages(pdf_bytes)
     if len(measured) != 1:
         return LayeredPlanPublication("abstained", "several_pages_measure" if measured else "no_page_measures")
     plan = measured[0]

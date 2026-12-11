@@ -1033,6 +1033,45 @@ def _seeded_rival_layer_atoms(
     return tuple(atoms)
 
 
+class _PageInkIndex:
+    """One page's records with the lookups every existence proof on that page repeats.
+
+    It answers nothing itself: ``near`` only drops visible lines that are provably outside a frame's gap or wall band
+    (by a whole point, against tolerances of thousandths), and the exact scalar checks still decide on the rest."""
+
+    _SLACK_PT = 1.0
+
+    def __init__(self, records: Sequence[SourceObservationRecord], page_id: object):
+        self.records = [record for record in records if record.page_id == page_id]
+        self.by_id = {str(record.observation_id): record for record in self.records}
+        self.findings: dict[tuple[str, ...], tuple[float, float] | None] = {}
+        self._visible: list[SourceObservationRecord] = []
+        self._lines = None
+
+    def near(self, frame: _StructureFrame) -> Sequence[SourceObservationRecord]:
+        import numpy as np
+
+        if self._lines is None:
+            lines = []
+            for record in self.records:
+                if record.observation_kind not in {NATIVE_PDF_VISIBLE_SEGMENT, RASTER_PDF_VISIBLE_SEGMENT}:
+                    continue
+                line = _line_geometry(record)
+                if line is not None:
+                    self._visible.append(record)
+                    lines.append(line)
+            self._lines = np.asarray(lines, dtype=float).reshape(len(lines), 4)
+        x1, y1, x2, y2 = self._lines.T
+        kept = np.ones(len(self._visible), dtype=bool)
+        for axis, low, high in (
+                (frame.direction, frame.gap_start, frame.gap_end),
+                (frame.normal, min(frame.face_offsets), max(frame.face_offsets))):
+            first, second = x1 * axis[0] + y1 * axis[1], x2 * axis[0] + y2 * axis[1]
+            kept &= (np.maximum(first, second) >= low - self._SLACK_PT) & (
+                np.minimum(first, second) <= high + self._SLACK_PT)
+        return [self._visible[i] for i in np.flatnonzero(kept)]
+
+
 def _seeded_ink_checks(
     frame: _StructureFrame,
     member_ids: frozenset,
@@ -1101,6 +1140,7 @@ def _micro_gap_without_opening_ink(
     member_ids: frozenset,
     records: Sequence[SourceObservationRecord],
     *,
+    page_index: Optional[_PageInkIndex] = None,
     require_face_crossing: bool = False,
 ) -> tuple[float, float] | None:
     """(gap, wall thickness) when a jamb-bounded gap is shorter than the wall it interrupts and nothing is drawn only
@@ -1117,8 +1157,10 @@ def _micro_gap_without_opening_ink(
     thickness = max(frame.face_offsets) - min(frame.face_offsets)
     if not gap < thickness - _FRAME_TOL:
         return None
-    stubs, interior, continuing = _seeded_ink_checks(frame, member_ids, frozenset(), records)
-    by_id = {str(record.observation_id): record for record in records}
+    stubs, interior, continuing = _seeded_ink_checks(
+        frame, member_ids, frozenset(), records if page_index is None else page_index.near(frame))
+    by_id = ({str(record.observation_id): record for record in records} if page_index is None
+             else page_index.by_id)
     if require_face_crossing and not _face_ink_spans_gap(frame, (*stubs, *continuing), by_id):
         return None
     slack = _MICRO_GAP_INK_SLACK * thickness
@@ -2021,6 +2063,10 @@ class PhysicalOpeningAuthority:
         # Default off (MAX 7245213898): micro-gap discrimination of jamb-bounded candidates.
         self._micro_gap_opposition_shadow = False
         self._micro_gap_findings: dict[str, tuple[float, float]] = {}
+        # Lookups over one exact cached records tuple, each bound to that tuple object by identity.
+        self._page_ink_index_cache: dict[object, tuple[tuple[SourceObservationRecord, ...], _PageInkIndex]] = {}
+        self._pairwise_record_index: Optional[
+            tuple[tuple[SourceObservationRecord, ...], dict[str, SourceObservationRecord]]] = None
         self._visible_disposition_cache: dict[
             tuple[str, str, str, str, str],
             PhysicalOpeningDispositionResult,
@@ -2145,6 +2191,8 @@ class PhysicalOpeningAuthority:
         # source. It cannot create physical opening evidence.
         self._raster_candidate_gap_box_cache.clear()
         self._raster_corner_leg_sibling_aperture_cache.clear()
+        self._page_ink_index_cache.clear()
+        self._pairwise_record_index = None
 
     @classmethod
     def from_source_visibility_producer(cls, source_visibility_producer, *, raster_paired_outer_faces_shadow: Optional[bool] = None):
@@ -2434,6 +2482,25 @@ class PhysicalOpeningAuthority:
     def micro_gap_findings(self) -> Mapping[str, tuple[float, float]]:
         """(gap, wall thickness) in page points of each abstained candidate, by candidate id."""
         return MappingProxyType(dict(self._micro_gap_findings))
+
+    def _page_ink_index(self, records: tuple[SourceObservationRecord, ...], page_id: object) -> _PageInkIndex:
+        """The index of one page of exactly ``records``; bound to that tuple object, so a replaced snapshot cache
+        can never serve a stale one."""
+        cached = self._page_ink_index_cache.get(page_id)
+        if cached is None or cached[0] is not records:
+            cached = (records, _PageInkIndex(records, page_id))
+            self._page_ink_index_cache[page_id] = cached
+        return cached[1]
+
+    def _last_record_by_observation_id(
+        self, records: tuple[SourceObservationRecord, ...],
+    ) -> Mapping[str, SourceObservationRecord]:
+        """``{observation id: record}`` over exactly ``records`` (the last record wins), built once per tuple object."""
+        cached = self._pairwise_record_index
+        if cached is None or cached[0] is not records:
+            cached = (records, {str(record.observation_id): record for record in records})
+            self._pairwise_record_index = cached
+        return cached[1]
 
     def _visible_records_by_observation_id(
         self,
@@ -5747,12 +5814,15 @@ class PhysicalOpeningAuthority:
             # is a drafting break, not an opening. The broader shadow option (MAX 7245213898) also abstains clear
             # gaps with no face ink across them; production keeps those as candidates.
             broad = self._micro_gap_opposition_shadow
-            page_records = [record for record in records if record.page_id == observation.page_id]
-            frame = _structure_frame(candidate.source_observation_ids,
-                                     {str(record.observation_id): record for record in page_records})
-            finding = None if frame is None else _micro_gap_without_opening_ink(
-                frame, frozenset(candidate.source_observation_ids), page_records,
-                require_face_crossing=not broad)
+            page_index = self._page_ink_index(records, observation.page_id)
+            # Every line of one candidate asks the same question of the same page.
+            if candidate.source_observation_ids not in page_index.findings:
+                frame = _structure_frame(candidate.source_observation_ids, page_index.by_id)
+                page_index.findings[candidate.source_observation_ids] = (
+                    None if frame is None else _micro_gap_without_opening_ink(
+                        frame, frozenset(candidate.source_observation_ids), page_index.records,
+                        page_index=page_index, require_face_crossing=not broad))
+            finding = page_index.findings[candidate.source_observation_ids]
             if finding is not None:
                 self._micro_gap_findings[candidate.candidate_id] = finding
                 # The hypothesis is retained as a candidate; nothing is deleted and no closure is invented.
@@ -5976,7 +6046,7 @@ class PhysicalOpeningAuthority:
         if all(box is None for box in boxes):
             records, failures = self._visible_snapshot_records(left_source)
             if not failures:
-                by_id = {str(record.observation_id): record for record in records}
+                by_id = self._last_record_by_observation_id(records)
         partition, basis, left_extent, right_extent = _source_member_partition_detail(
             first.source_observation_ids, second.source_observation_ids, by_id,
             left_box=boxes[0], right_box=boxes[1])

@@ -30,6 +30,7 @@ from pb_migration_contracts import (
     stable_contract_id,
 )
 from pb_native_page_frame import NativePageFrameUnresolved, native_page_frame
+from pb_source_run_workers import MISSING, ready_value
 from pb_vector_geometry_v130 import extract_native_page, native_word_primitive_ref
 
 
@@ -987,6 +988,9 @@ class SourceObservationProducer:
             self._native_page_decode_cache.popitem(last=False)
 
     def _decode_producer_page(self, pdf: fitz.Document, page_number: int, digest: str) -> _NativePageDecodeCacheEntry:
+        ready = ready_value(("page", page_number), ("decoded", digest, page_number))
+        if ready is not MISSING:
+            return ready
         # Only the original live physical producer may consume the opt-in
         # local raw page cache. Independent source coverage still decodes PDFs.
         if self._producer_method == "live-physical-net-wall":
@@ -1112,8 +1116,11 @@ class SourceObservationProducer:
         ):
             return list(cached[2].get(str(page_id), ()))
         by_page: dict[str, list] = {}
+        flat_now = (
+            self._store.observations.ensure_flat(snapshot.snapshot_id) if snap is not None else {}
+        )
         for observation_id in snapshot.observation_ids:
-            record = self._store.observations.get((snapshot.snapshot_id, observation_id))
+            record = flat_now.get(observation_id)
             if (
                 record is not None
                 and record.observation_kind == "native_pdf_page"
@@ -1121,7 +1128,6 @@ class SourceObservationProducer:
                 and not record.derivation_parent_ids
             ):
                 by_page.setdefault(record.page_id, []).append(record)
-        flat_now = self._store.observations.ensure_flat(snapshot.snapshot_id)
         self._native_page_parent_index = (
             snapshot,
             flat_now,
@@ -1292,7 +1298,13 @@ class SourceObservationProducer:
                         graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED,
                         text=fitz.PDF_REDACT_TEXT_REMOVE,
                     )
-                if clip_rect is None:
+                ready_png = (
+                    MISSING if images_only or clip_rect is not None
+                    else ready_value(("page", page_number), ("render", source_sha256, page_number, dpi_value))
+                )
+                if ready_png is not MISSING:
+                    pix = None
+                elif clip_rect is None:
                     pix = render_page.get_pixmap(
                         matrix=fitz.Matrix(scale, scale),
                         alpha=False,
@@ -1426,7 +1438,7 @@ class SourceObservationProducer:
                             alpha=False,
                             annots=True,
                         )
-                png_bytes = pix.tobytes("png")
+                png_bytes = pix.tobytes("png") if ready_png is MISSING else ready_png
                 # Bound the separate crop cache to 64 x 64 KiB (4 MiB).
                 # Never reuse a different clip or DPI, including the two
                 # independent resolutions required by raster corroboration.

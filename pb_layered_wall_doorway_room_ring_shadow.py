@@ -43,8 +43,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
 import math
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 
+import numpy as np
+import shapely
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
@@ -497,6 +499,66 @@ def _source_rows(
     yield from _wall_rows(drawings)
 
 
+class _PageStrokes:
+    """The straight strokes of a page's unfilled rows, read once and kept in row order.
+
+    Every wall gap asks which strokes lie near it. The rows are the same for all of them, so they are read once and the
+    callers' own limits are then tested on all strokes together."""
+
+    def __init__(self, rows: Iterable[tuple[int, Mapping[str, Any]]]) -> None:
+        self.strokes: list[tuple[int, int, float, float, float, float]] = []
+        for index, row in rows:
+            if row.get("fill") is not None:
+                continue
+            for item_index, item in enumerate(row.get("items", ())):
+                if item[0] == "l":
+                    self.strokes.append((index, item_index, *_xy(item[1]), *_xy(item[2])))
+        table = np.array([stroke[2:] for stroke in self.strokes], dtype=float).reshape(-1, 4)
+        self._ax, self._ay, self._bx, self._by = table.T
+
+    def spanning(self, gap: "_Gap", end_tol: float) -> Optional[tuple[int, ...]]:
+        """Path index of the first stroke that runs along ``gap`` from end to end on, or just beside, its band."""
+        a, b, start, end = (
+            (self._ay, self._by, self._ax, self._bx) if gap.horizontal else (self._ax, self._bx, self._ay, self._by)
+        )
+        thickness = gap.band[1] - gap.band[0]
+        found = np.flatnonzero(
+            (np.abs(a - b) <= 1e-3)
+            & (gap.band[0] - thickness <= a) & (a <= gap.band[1] + thickness)
+            & (np.abs(np.minimum(start, end) - gap.lo) <= end_tol)
+            & (np.abs(np.maximum(start, end) - gap.hi) <= end_tol)
+        )
+        return (self.strokes[found[0]][0],) if len(found) else None
+
+    def across(
+        self, gap: "_Gap", station: float, station_tol: float,
+    ) -> Iterable[tuple[int, int, float, float, float]]:
+        """(path, primitive, lo, hi, station) of each stroke square to ``gap`` within ``station_tol`` of ``station``."""
+        a, b = (self._ax, self._bx) if gap.horizontal else (self._ay, self._by)
+        near = (np.abs(a - b) <= _STROKE_PAIR_FACE_PT) & (np.abs((a + b) / 2.0 - station) <= station_tol)
+        for position in np.flatnonzero(near):
+            index, item_index, ax, ay, bx, by = self.strokes[position]
+            lo, hi = sorted((ay, by) if gap.horizontal else (ax, bx))
+            yield index, item_index, lo, hi, ((ax + bx) if gap.horizontal else (ay + by)) / 2.0
+
+
+class _PageRows(tuple):
+    """A page's drawing rows, remembering what every wall gap reads from them. The rows are never changed."""
+
+    def once(self, key: Any, read: Callable[[], Any]) -> Any:
+        if key not in self.__dict__:
+            self.__dict__[key] = read()
+        return self.__dict__[key]
+
+
+def _visible_page_strokes(drawings: Sequence[Mapping[str, Any] | None], *, all_ink: bool) -> _PageStrokes:
+    def read() -> _PageStrokes:
+        return _PageStrokes(
+            (index, row) for index, row in _source_rows(drawings, all_ink=all_ink) if _visible_source_stroke_paint(row)
+        )
+    return drawings.once(("strokes", all_ink), read) if type(drawings) is _PageRows else read()
+
+
 def _polygon_of_closed_line_path(items: Sequence[Sequence[Any]]) -> Optional[Polygon]:
     """Exact outline of a closed straight-line path (any simple polygon), else None."""
     if len(items) < 3 or any(it[0] != "l" for it in items):
@@ -778,6 +840,12 @@ def _collect_wall_end_closing_strips(
     supports = _major_structural_strips(strips)
     if len(supports) < 2:
         return []
+    support_polygons = np.array([s.polygon for s in supports], dtype=object)
+
+    def touched(point: Point) -> list[_Strip]:
+        near = shapely.distance(support_polygons, point) <= _STROKE_PAIR_FACE_PT
+        return [supports[position] for position in np.flatnonzero(near)]
+
     half = _STROKE_PAIR_THICK_MIN / 2.0
     found: list[_Strip] = []
     seen: set[tuple[float, float, float, float]] = set()
@@ -804,13 +872,13 @@ def _collect_wall_end_closing_strips(
                 continue
             if _later_opaque_fill_covers(drawings, index, mid.x, mid.y):
                 continue
-            hits_a = [s for s in supports if s.polygon.distance(start) <= _STROKE_PAIR_FACE_PT]
-            hits_b = [s for s in supports if s.polygon.distance(end) <= _STROKE_PAIR_FACE_PT]
+            hits_a = touched(start)
+            hits_b = touched(end)
             if not hits_a or not hits_b:
                 continue
             if set(id(s) for s in hits_a) & set(id(s) for s in hits_b):
                 continue
-            if any(s.polygon.distance(mid) <= _STROKE_PAIR_FACE_PT for s in supports):
+            if touched(mid):
                 continue
             if horizontal:
                 if not any(s.vertical for s in hits_a) or not any(s.vertical for s in hits_b):
@@ -1316,6 +1384,7 @@ def _gaps(strips: Sequence[_Strip], union: Any, domain: Any) -> list[_Gap]:
     """
     minx, miny, maxx, maxy = domain.bounds
     found: dict[tuple[bool, int, int, int, int], _Gap] = {}
+    padded = np.array([s.polygon.buffer(NOISE_PT) for s in strips], dtype=object)
     for horizontal in (True, False):
         # Immutable run inventory for this orientation. Rebuilding it per
         # doorway was quadratic on original CAD sheets. Same grouped runs
@@ -1356,7 +1425,10 @@ def _gaps(strips: Sequence[_Strip], union: Any, domain: Any) -> list[_Gap]:
                 if key in found:
                     continue
                 rect = box(a, band[0], b, band[1]) if horizontal else box(band[0], a, band[1], b)
-                touching = tuple(sorted({index for s in strips if s.polygon.buffer(NOISE_PT).intersects(rect) for index in s.native_path_indices()}))
+                touching = tuple(sorted({
+                    index for position in np.flatnonzero(shapely.intersects(padded, rect))
+                    for index in strips[position].native_path_indices()
+                }))
                 same_band = [
                     run for source_band, runs in band_runs.items()
                     if _close(source_band[0], band[0], 0.02) and _close(source_band[1], band[1], 0.02)
@@ -1734,32 +1806,8 @@ def _stroke_closed(
     farther than one wall thickness): CAD exports draw glazing and lining on either.
     Face identity (0.35 pt) applies only to opening-sized interruptions.
     """
-    thickness = gap.band[1] - gap.band[0]
-    span = gap.hi - gap.lo
-    end_tol = _STROKE_PAIR_FACE_PT if 10.0 <= span <= 140.0 else NOISE_PT
-    for index, row in _source_rows(drawings, all_ink=all_ink):
-        if row.get("fill") is not None:
-            continue
-        if not _visible_source_stroke_paint(row):
-            continue
-        for item in row.get("items", ()):
-            if item[0] != "l":
-                continue
-            (ax, ay), (bx, by) = _xy(item[1]), _xy(item[2])
-            if gap.horizontal:
-                if not _close(ay, by, 1e-3):
-                    continue
-                perp = ay
-                lo, hi = sorted((ax, bx))
-            else:
-                if not _close(ax, bx, 1e-3):
-                    continue
-                perp = ax
-                lo, hi = sorted((ay, by))
-            near_band = gap.band[0] - thickness <= perp <= gap.band[1] + thickness
-            if near_band and _close(lo, gap.lo, end_tol) and _close(hi, gap.hi, end_tol):
-                return (index,)
-    return None
+    end_tol = _STROKE_PAIR_FACE_PT if 10.0 <= gap.hi - gap.lo <= 140.0 else NOISE_PT
+    return _visible_page_strokes(drawings, all_ink=all_ink).spanning(gap, end_tol)
 
 
 def _jamb_cap_closed(
@@ -1786,42 +1834,24 @@ def _jamb_cap_closed(
         return None
     station_tol = max(_STROKE_PAIR_FACE_PT, thickness)
     max_cap_extent = max(_WALL_END_SUPPORT_SPAN, thickness + 2.0 * _STROKE_PAIR_FACE_PT)
+    page_strokes = _visible_page_strokes(drawings, all_ink=all_ink)
 
     def caps(station: float) -> Optional[tuple[float, set[tuple[int, int]]]]:
         # ((native path, primitive), along_lo, along_hi, perp_station)
         pieces: list[tuple[tuple[int, int], float, float, float]] = []
-        for index, row in _source_rows(drawings, all_ink=all_ink):
-            if row.get("fill") is not None or not _visible_source_stroke_paint(row):
+        for index, item_index, lo, hi, perp in page_strokes.across(gap, station, station_tol):
+            if wall_depth is None:
+                if (hi - lo) > max_cap_extent:
+                    continue
+            elif (
+                _source_wall_ink_role(drawings[index]) != _ROLE_WALL_SUPPORT
+                or lo < wall_depth[0] - _STROKE_PAIR_CLUSTER_PT or hi > wall_depth[1] + _STROKE_PAIR_CLUSTER_PT
+            ):
                 continue
-            if wall_depth is not None and _source_wall_ink_role(row) != _ROLE_WALL_SUPPORT:
+            # Keep pieces that overlap the host band; union may finish coverage.
+            if hi < gap.band[0] - _STROKE_PAIR_FACE_PT or lo > gap.band[1] + _STROKE_PAIR_FACE_PT:
                 continue
-            for item_index, item in enumerate(row.get("items", ())):
-                if item[0] != "l":
-                    continue
-                (ax, ay), (bx, by) = _xy(item[1]), _xy(item[2])
-                if gap.horizontal:
-                    if not _close(ax, bx, _STROKE_PAIR_FACE_PT):
-                        continue
-                    perp = (ax + bx) / 2.0
-                    if abs(perp - station) > station_tol:
-                        continue
-                    lo, hi = sorted((ay, by))
-                else:
-                    if not _close(ay, by, _STROKE_PAIR_FACE_PT):
-                        continue
-                    perp = (ay + by) / 2.0
-                    if abs(perp - station) > station_tol:
-                        continue
-                    lo, hi = sorted((ax, bx))
-                if wall_depth is None:
-                    if (hi - lo) > max_cap_extent:
-                        continue
-                elif lo < wall_depth[0] - _STROKE_PAIR_CLUSTER_PT or hi > wall_depth[1] + _STROKE_PAIR_CLUSTER_PT:
-                    continue
-                # Keep pieces that overlap the host band; union may finish coverage.
-                if hi < gap.band[0] - _STROKE_PAIR_FACE_PT or lo > gap.band[1] + _STROKE_PAIR_FACE_PT:
-                    continue
-                pieces.append(((index, item_index), lo, hi, perp))
+            pieces.append(((index, item_index), lo, hi, perp))
         if not pieces:
             return None
         # Inset jambs and face-end returns can both sit inside station_tol.
@@ -2055,6 +2085,8 @@ def _opaque(row: Mapping[str, Any]) -> bool:
 
 def _white_frame_boxes(drawings: Sequence[Mapping[str, Any]]) -> list[tuple[float, float, float, float, int]]:
     """Opaque white rectangles on a wall layer: (x0, y0, x1, y1, native path index)."""
+    if type(drawings) is _PageRows:
+        return drawings.once("white_frame_boxes", lambda: _white_frame_boxes(tuple(drawings)))
     boxes: list[tuple[float, float, float, float, int]] = []
     for index, row in _wall_rows(drawings):
         fill = row.get("fill")
@@ -3046,6 +3078,7 @@ def build_layered_wall_doorway_room_rings(
     if wall_mounted_symbol_exclusion:
         from pb_wall_mounted_symbol_ink_shadow import without_wall_mounted_diagonal_boxes
         drawings = without_wall_mounted_diagonal_boxes(drawings)
+    drawings = _PageRows(drawings)
     strips, other_fills = _collect_strips(drawings)
     fill_union = (_closed_union([x.polygon for x in strips] + [poly for _, poly in other_fills])
                   if stacker_leaf_frame_closure and (strips or other_fills) else None)
@@ -3321,6 +3354,10 @@ def build_layered_wall_doorway_room_rings(
     free_space_enclosed_part_count = 0
     free_space_max_enclosed_area_pt2 = 0.0
     drafting_pocket_sliver_count = 0
+    strip_polygons = np.array([s.polygon for s in strips], dtype=object)
+    fill_polygons = np.array([polygon for _index, polygon in other_fills], dtype=object)
+    domain_edge = domain.boundary.buffer(NOISE_PT)
+    padded_closures = [(cid, rect.buffer(NOISE_PT)) for cid, rect in closure_rects]
     for part in _polygon_parts(free):
         if part.area <= NOISE_PT * NOISE_PT:
             continue
@@ -3342,7 +3379,7 @@ def build_layered_wall_doorway_room_rings(
             drafting_pocket_sliver_count += 1
             continue
         reasons: list[str] = []
-        touches_domain = part.boundary.intersects(domain.boundary.buffer(NOISE_PT))
+        touches_domain = part.boundary.intersects(domain_edge)
         if touches_domain:
             free_space_exterior_touching_count += 1
             continue  # the exterior region: not a room
@@ -3372,14 +3409,17 @@ def build_layered_wall_doorway_room_rings(
         for a, b in zip(coords, coords[1:] + coords[:1]):
             mid = Point((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
             owners = tuple(sorted(
-                [f"layered_wall_strip:{index}" for s in strips if s.polygon.distance(mid) <= NOISE_PT * 2 for index in s.native_path_indices()]
-                + [f"layered_wall_fill:{index}" for index, polygon in other_fills if polygon.distance(mid) <= NOISE_PT * 2]
+                [f"layered_wall_strip:{index}"
+                 for position in np.flatnonzero(shapely.distance(strip_polygons, mid) <= NOISE_PT * 2)
+                 for index in strips[position].native_path_indices()]
+                + [f"layered_wall_fill:{other_fills[position][0]}"
+                   for position in np.flatnonzero(shapely.distance(fill_polygons, mid) <= NOISE_PT * 2)]
             ))
             if owners:
                 wall_edges += 1
                 edge_owners.append(owners)
                 continue
-            owner = next((cid for cid, rect in closure_rects if rect.buffer(NOISE_PT).contains(mid)), None)
+            owner = next((cid for cid, padded in padded_closures if padded.contains(mid)), None)
             if owner is not None:
                 closure_edges += 1
                 bounding_closures.add(owner)
@@ -3389,7 +3429,10 @@ def build_layered_wall_doorway_room_rings(
             edge_owners.append(())
         if unowned_edges:
             reasons.append(REASON_UNOWNED_EDGE)
-        wall_paths = tuple(sorted({index for s in strips if part.buffer(NOISE_PT * 2).intersects(s.polygon) for index in s.native_path_indices()}))
+        wall_paths = tuple(sorted({
+            index for position in np.flatnonzero(shapely.intersects(strip_polygons, part.buffer(NOISE_PT * 2)))
+            for index in strips[position].native_path_indices()
+        }))
         status = EvidenceResolutionStatus.ABSTAINED if reasons else EvidenceResolutionStatus.CANDIDATE
         if not reasons:
             reasons.append(REASON_RING_CLOSED)

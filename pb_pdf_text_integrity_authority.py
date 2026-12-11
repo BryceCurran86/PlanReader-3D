@@ -12,7 +12,9 @@ Instances of :class:`PdfTextIntegrityAuthority` are minted by the trusted
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from contextlib import contextmanager
 from dataclasses import dataclass
+import hashlib
 import math
 import re
 import unicodedata
@@ -679,6 +681,32 @@ def _page_cache(page: object) -> dict:
         except Exception:
             return {}
     return cache
+
+
+def _page_content_key(page: object) -> tuple[str, tuple]:
+    """Digest of the page's decoded content stream, and the form objects it can draw."""
+    return hashlib.sha256(bytes(page.read_contents() or b"")).hexdigest(), tuple(page.get_xobjects() or ())
+
+
+@contextmanager
+def held_page_content(page: object):
+    """Read the page's content once for all the words classified inside the block.
+
+    Decoding the whole content stream again for every word is most of the cost of reading a large sheet. The content
+    is read before the first word that needs it and again at the end; if it changed in between, nothing classified
+    inside the block is returned."""
+    cache = _page_cache(page)
+    if "held_content_key" in cache:
+        yield
+        return
+    cache["held_content_key"] = None
+    try:
+        yield
+        held = cache["held_content_key"]
+        if held is not None and _page_content_key(page) != held:
+            raise RuntimeError("page content changed while its text was being classified")
+    finally:
+        del cache["held_content_key"]
 
 
 def _texttrace_spans(page: object) -> Optional[list]:
@@ -1518,10 +1546,11 @@ def _text_clip_reasons(
             from tools.diag_original_pdf_active_clip_operator_authority import (
                 source_page_all_native_text_unclipped,
             )
-            import hashlib
             try:
-                digest = hashlib.sha256(bytes(page.read_contents() or b"")).hexdigest()
-                xobjects = tuple(page.get_xobjects() or ())
+                content_key = cache.get("held_content_key") or _page_content_key(page)
+                if "held_content_key" in cache:
+                    cache["held_content_key"] = content_key
+                digest, xobjects = content_key
                 key = ("original_raw_unclipped_text_v2", digest, xobjects)
                 if key not in cache:
                     cache[key] = bool(source_page_all_native_text_unclipped(page))
@@ -2435,12 +2464,22 @@ class PdfTextIntegrityAuthority:
         snapshot_id = str(snapshot_id)
         page = str(page_id)
         receipts = self._receipts
+        # A table that counts its own writes is filtered once per page and id list until the next write.
+        changes = getattr(receipts, "changes", None)
+        filed = None if changes is None or type(observation_ids) is not tuple else receipts.page_filters
+        if filed is not None:
+            held = filed.get((snapshot_id, page))
+            if held is not None and held[0] == changes and held[1] == observation_ids:
+                return held[2]
         kept = []
         for observation_id in observation_ids:
             receipt = receipts.get((snapshot_id, observation_id))
             if receipt is not None and str(receipt.page_id) == page:
                 kept.append(observation_id)
-        return tuple(kept)
+        result = tuple(kept)
+        if filed is not None:
+            filed[(snapshot_id, page)] = (changes, observation_ids, result)
+        return result
 
     def receipt_objects(self, snapshot_id: str, observation_ids: Sequence[str]) -> tuple:
         """The receipt object (or None) filed for each id, in order.

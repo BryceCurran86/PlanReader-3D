@@ -35519,32 +35519,52 @@ def _cursor_wall_member_edges(
     return edges
 
 
+class _CursorParentWallInventory:
+    """One wall inventory, looked up once for every room that is compared with it."""
+
+    def __init__(
+        self,
+        walls: Sequence[Any] | None,
+        unresolved: Sequence[Any] | None,
+        supplied: Mapping[str, Any] | None,
+    ) -> None:
+        self.walls_by_id = _cursor_walls_by_canonical_id(walls)
+        self.candidate_map = (
+            {} if self.walls_by_id is None
+            else _cursor_candidate_to_canonical_wall_ids(walls, unresolved, supplied)
+        )
+        self._edge_owners: list[tuple[tuple[Any, ...], dict[Any, list[str]]]] | None = None
+
+    def edge_owners(self, room_lineage: tuple[Any, ...]) -> Mapping[Any, Sequence[str]]:
+        """Every finished internal wall face of this source page, by the exact edges it is drawn along."""
+        if self._edge_owners is None:
+            self._edge_owners = []
+            for wall_id, wall in (self.walls_by_id or {}).items():
+                if getattr(wall, "role", None) != "internal_finished_wall_face":
+                    continue
+                if getattr(wall, "physical_identity_resolved", None) is not True:
+                    continue
+                lineage = _cursor_parent_wall_lineage(wall)
+                owners = next((found for known, found in self._edge_owners if known == lineage), None)
+                if owners is None:
+                    owners = {}
+                    self._edge_owners.append((lineage, owners))
+                for edge in _cursor_wall_member_edges(wall):
+                    owners.setdefault(edge, []).append(wall_id)
+        return next((found for known, found in self._edge_owners if known == room_lineage), {})
+
+
 def _cursor_parent_walls_from_polygon_edges(
     room: Any,
-    walls_by_id: Mapping[str, Any],
+    inventory: _CursorParentWallInventory,
 ) -> tuple[str, ...] | None:
     edges = _cursor_polygon_edges(getattr(room, "polygon_pdf_pts", ()))
     if not edges:
         return None
-    room_lineage = _cursor_parent_wall_lineage(room)
-    eligible = []
-    for wall in walls_by_id.values():
-        if _cursor_parent_wall_lineage(wall) != room_lineage:
-            continue
-        if getattr(wall, "role", None) != "internal_finished_wall_face":
-            continue
-        if getattr(wall, "physical_identity_resolved", None) is not True:
-            continue
-        eligible.append(wall)
+    edge_owners = inventory.edge_owners(_cursor_parent_wall_lineage(room))
     owners: list[str] = []
     for edge in edges:
-        hits: list[str] = []
-        for wall in eligible:
-            wall_id = getattr(wall, "canonical_wall_id", None)
-            if wall_id in hits:
-                continue
-            if edge in _cursor_wall_member_edges(wall):
-                hits.append(wall_id)
+        hits = edge_owners.get(edge, ())
         if len(hits) != 1:
             return None
         owners.append(hits[0])
@@ -35595,6 +35615,7 @@ def cursor_recover_authenticated_parent_bounding_walls(
     *,
     candidate_to_canonical: Mapping[str, Any] | None = None,
     unresolved_wall_candidate_ids: Sequence[Any] | None = None,
+    _inventory: _CursorParentWallInventory | None = None,
 ) -> dict[str, Any]:
     """Recover authenticated bounding-wall identities for one room polygon.
 
@@ -35605,24 +35626,14 @@ def cursor_recover_authenticated_parent_bounding_walls(
     """
     if room is None:
         return _cursor_parent_bounding_wall_abstain("parent_room_unavailable")
-    walls_by_id = _cursor_walls_by_canonical_id(walls)
+    inventory = _inventory or _CursorParentWallInventory(
+        walls, unresolved_wall_candidate_ids, candidate_to_canonical
+    )
+    walls_by_id, candidate_map = inventory.walls_by_id, inventory.candidate_map
     if walls_by_id is None:
         return _cursor_parent_bounding_wall_abstain(
             "parent_bounding_wall_inventory_ambiguous"
         )
-    candidate_map = _cursor_candidate_to_canonical_wall_ids(
-        walls,
-        unresolved_wall_candidate_ids,
-        candidate_to_canonical,
-    )
-    return _cursor_recover_parent_walls_indexed(room, walls_by_id, candidate_map, unresolved_wall_candidate_ids)
-
-
-def _cursor_recover_parent_walls_indexed(room, walls_by_id, candidate_map, unresolved_wall_candidate_ids):
-    if room is None:
-        return _cursor_parent_bounding_wall_abstain("parent_room_unavailable")
-    if walls_by_id is None:
-        return _cursor_parent_bounding_wall_abstain("parent_bounding_wall_inventory_ambiguous")
     existing = tuple(getattr(room, "canonical_bounding_wall_ids", ()) or ())
     if (
         existing
@@ -35650,7 +35661,7 @@ def _cursor_recover_parent_walls_indexed(room, walls_by_id, candidate_map, unres
             unresolved_wall_candidate_ids,
         )
     if mapped is None:
-        mapped = _cursor_parent_walls_from_polygon_edges(room, walls_by_id)
+        mapped = _cursor_parent_walls_from_polygon_edges(room, inventory)
     if not mapped:
         return _cursor_parent_bounding_wall_abstain(
             "parent_bounding_wall_identities_unproven"
@@ -35702,6 +35713,12 @@ def _cursor_stamp_parent_bounding_walls(obj: Any, packet: Mapping[str, Any]) -> 
     return obj
 
 
+def _cursor_same_records(now: Any, then: Any) -> bool:
+    if type(now) is not tuple or type(then) is not tuple:
+        return now is then
+    return now is then or (len(now) == len(then) and all(a is b for a, b in zip(now, then)))
+
+
 def cursor_apply_authenticated_parent_bounding_walls_to_claim(
     claim: Any = None,
 ) -> Any:
@@ -35719,14 +35736,27 @@ def cursor_apply_authenticated_parent_bounding_walls_to_claim(
     supplied = getattr(claim, "candidate_to_canonical_wall_id", None)
     if not rooms or not walls:
         return claim
+    # Each floor and ceiling section asks for the same claim again. Its rooms were stamped from these very records,
+    # so there is nothing left to stamp until one of them is another record.
+    asked = (rooms, floors, walls, unresolved, supplied)
+    stamped_from = getattr(claim, "_parent_bounding_walls_stamped_from", None)
+    if type(stamped_from) is tuple and len(stamped_from) == len(asked) and all(
+        _cursor_same_records(now, then) for now, then in zip(asked, stamped_from)
+    ):
+        return claim
+    supplied = supplied if isinstance(supplied, Mapping) else None
+    inventory = _CursorParentWallInventory(walls, unresolved, supplied)
     recovered: dict[str, dict[str, Any]] = {}
     new_rooms = []
     changed = False
-    walls_by_id = _cursor_walls_by_canonical_id(walls)
-    candidate_map = _cursor_candidate_to_canonical_wall_ids(
-        walls, unresolved, supplied if isinstance(supplied, Mapping) else None)
     for room in rooms:
-        packet = _cursor_recover_parent_walls_indexed(room, walls_by_id, candidate_map, unresolved)
+        packet = cursor_recover_authenticated_parent_bounding_walls(
+            room,
+            walls,
+            candidate_to_canonical=supplied,
+            unresolved_wall_candidate_ids=unresolved,
+            _inventory=inventory,
+        )
         stamped = _cursor_stamp_parent_bounding_walls(room, packet)
         room_id = str(getattr(stamped, "canonical_room_id", "") or "").strip()
         if packet.get("recovered") and room_id:
@@ -35748,6 +35778,7 @@ def cursor_apply_authenticated_parent_bounding_walls_to_claim(
     if not changed:
         try:
             object.__setattr__(claim, "parent_bounding_wall_recoveries", tuple(recovered.values()))
+            object.__setattr__(claim, "_parent_bounding_walls_stamped_from", asked)
         except (AttributeError, TypeError):
             pass
         return claim
@@ -35766,6 +35797,9 @@ def cursor_apply_authenticated_parent_bounding_walls_to_claim(
         updated = claim
     try:
         object.__setattr__(updated, "parent_bounding_wall_recoveries", tuple(recovered.values()))
+        object.__setattr__(
+            updated, "_parent_bounding_walls_stamped_from", (tuple(new_rooms), tuple(new_floors), *asked[2:])
+        )
     except (AttributeError, TypeError):
         pass
     return updated

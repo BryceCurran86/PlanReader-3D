@@ -451,13 +451,14 @@ def detect_window_candidates(
     WALL_PROXIMITY_PT = _physical_pt(0.6, pt_per_m, 30.0)
     TAG_RADIUS_PT = _physical_pt(2.4, pt_per_m, 120.0)
     all_surviving: List[Tuple] = []
+    # The length test does not depend on the wall, so it is asked once per segment.
+    jamb_length_segments = [s for s in segments if MIN_WINDOW_PT <= s.length <= MAX_WINDOW_PT]
 
     for wl in wall_lines:
         wall = wl.segment
         near_wall = [
-            s for s in segments
+            s for s in jamb_length_segments
             if s is not wall
-            and MIN_WINDOW_PT <= s.length <= MAX_WINDOW_PT
             and _segments_perpendicular(wall, s)
             and _point_segment_distance(s.cx, s.cy, wall) <= WALL_PROXIMITY_PT
         ]
