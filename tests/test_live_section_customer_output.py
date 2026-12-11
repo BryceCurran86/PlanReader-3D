@@ -194,3 +194,23 @@ def test_parent_wall_inventory_index_built_once_for_multiple_rooms(monkeypatch):
                canonical_walls=(NS(canonical_wall_id="w"),), canonical_floors=())
     runtime.cursor_apply_authenticated_parent_bounding_walls_to_claim(claim)
     assert len(calls) == 1
+
+
+def test_floor_export_consumes_the_same_authenticated_scope_it_enumerates(monkeypatch):
+    import pb_registered_floor_finish_scope as scopes
+    claim = setup(monkeypatch)
+    claim.floor_finish_scope_recoveries = (object(),)
+    recovered = NS(**vars(claim))
+    recovered.floor_finish_scope_recoveries = ()
+    calls = []
+    def scope_view(value):
+        calls.append(value)
+        return recovered
+    monkeypatch.setattr(scopes, "plain_floor_recovery_scope_view", scope_view)
+    original = module.seal_live_floor_sections
+    def export(**kwargs):
+        assert kwargs["claim"] is recovered
+        return original(**kwargs)
+    monkeypatch.setattr(module, "seal_live_floor_sections", export)
+    _, rows, _ = module.project_live_section_customer_output(claim=claim, workspace_id=1, project_id="test")
+    assert rows and len(calls) == 1
