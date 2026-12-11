@@ -44,7 +44,7 @@ export const FLAG_REPAIRS:Record<FlagKind,readonly string[]>={
 export const validPoint=(p:unknown):p is FlagPoint=>Array.isArray(p)&&p.length===3&&p.every(v=>typeof v==="number"&&Number.isFinite(v)&&Math.abs(v)<=10000);
 export function readReviewFlags(raw:string|null,scope:string):ReviewFlag[]{
  try{const v=JSON.parse(raw??"[]");if(!Array.isArray(v))return [];
- return v.filter((f:any)=>f&&f.scope===scope&&typeof f.id==="string"&&FLAG_KINDS.includes(f.kind)&&validPoint(f.center)&&validPoint(f.normal)&&Math.abs(Math.hypot(...f.normal)-1)<.01&&Number.isFinite(f.radiusM)&&f.radiusM>=.1&&f.radiusM<=10&&typeof f.note==="string"&&typeof f.resolved==="boolean"&&(f.removed===undefined||typeof f.removed==="boolean")&&(f.mark===undefined||validMarkShape(f.mark))).slice(0,200).map((f:ReviewFlag)=>({...f,issueType:ISSUE_TYPES.includes(f.issueType as IssueType)?f.issueType:"unclassified",updatedAt:f.updatedAt??f.createdAt,targetId:f.targetId??null}));
+ return v.filter((f:any)=>f&&f.scope===scope&&typeof f.id==="string"&&FLAG_KINDS.includes(f.kind)&&validPoint(f.center)&&validPoint(f.normal)&&Math.abs(Math.hypot(...f.normal)-1)<.01&&Number.isFinite(f.radiusM)&&f.radiusM>=.1&&f.radiusM<=10&&typeof f.note==="string"&&typeof f.resolved==="boolean"&&(f.removed===undefined||typeof f.removed==="boolean")&&(f.mark===undefined||validMarkShape(f.mark))).map((f:ReviewFlag)=>({...f,issueType:ISSUE_TYPES.includes(f.issueType as IssueType)?f.issueType:"unclassified",updatedAt:f.updatedAt??f.createdAt,targetId:f.targetId??null}));
  }catch{return [];}
 }
 export function flagRadius(center:FlagPoint,rim:FlagPoint){return Math.max(.1,Math.min(10,Math.hypot(rim[0]-center[0],rim[1]-center[1],rim[2]-center[2])));}
@@ -58,12 +58,39 @@ export function mergeFlags(local:readonly ReviewFlag[],remote:readonly ReviewFla
  for(const f of remote){const old=map.get(f.id);if(!old||(!old.removed&&(f.removed||(f.updatedAt??f.createdAt)>=(old.updatedAt??old.createdAt))))map.set(f.id,f);}
  return [...map.values()];
 }
-export async function syncReviewFlags(scope:string,flags:readonly ReviewFlag[]):Promise<ReviewFlag[]>{
- const res=await fetch("/api/review-issues",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({scope,flags}),cache:"no-store",signal:AbortSignal.timeout(10000)});
- if(!res.ok)throw Error("Issue database HTTP "+res.status);
- const data=await res.json();if(data.scope!==scope||!Array.isArray(data.flags))throw Error("Unexpected issue database response");
- return readReviewFlags(JSON.stringify(data.flags),scope);
+async function issueRequest(scope:string,body:Record<string,unknown>){
+ const res=await fetch("/api/review-issues",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({scope,...body}),cache:"no-store",signal:AbortSignal.timeout(15000)});
+ if(!res.ok)throw Error("Issue database HTTP "+res.status);return res.json();
 }
+export async function syncReviewFlags(scope:string,flags:readonly ReviewFlag[]):Promise<ReviewFlag[]>{
+ // Keep each request bounded, not the total issue history. Tombstones survive.
+ for(let i=0;i<flags.length;i+=50)await issueRequest(scope,{flags:flags.slice(i,i+50),limit:1});
+ let after="",all:ReviewFlag[]=[];
+ do{
+  const data=await issueRequest(scope,{flags:[],after,limit:100});
+  if(data.scope!==scope||!Array.isArray(data.flags))throw Error("Unexpected issue database response");
+  all=mergeFlags(all,readReviewFlags(JSON.stringify(data.flags),scope));
+  if(data.nextCursor==null)break;
+  if(typeof data.nextCursor!=="string"||data.nextCursor<=after)throw Error("Invalid cursor");
+  after=data.nextCursor;
+ }while(true);
+ return all;
+}
+export type RepairDiagnostic={issueId:string;diagnosticId:number;status:string;ownerAccepted:boolean;diagnostic:{outcome:string;reason:string;sourceSha256:string;candidateSha256?:string;before?:number[][][];after?:number[][][];guided?:number[][][];evidence?:string[];traceOutcome?:string}};
+export async function readRepairDiagnostics(scope:string){
+ let after="",records:RepairDiagnostic[]=[],history:{scope:string;count:number;registered:boolean}[]=[];
+ do{const data=await issueRequest(scope,{action:"diagnostics",after,limit:25});
+  if(data.scope!==scope||!Array.isArray(data.records))throw Error("Unexpected diagnosis response");
+  records.push(...data.records);history=Array.isArray(data.history)?data.history:[];
+  if(data.nextCursor==null)break;if(typeof data.nextCursor!=="string"||data.nextCursor<=after)throw Error("Invalid cursor");after=data.nextCursor;
+ }while(true);
+ return {records,history};
+}
+export async function acceptRepairDiagnostic(scope:string,issueId:string,diagnosticId:number){
+ const data=await issueRequest(scope,{action:"accept",issueId,diagnosticId});
+ if(data.ownerAccepted!==true||data.commercialAuthority!==false)throw Error("Acceptance not recorded");
+}
+
 
 export const ISSUE_REPAIR:Record<IssueType,string>={
  unclassified:"Classify the issue before a repair is queued.",
@@ -92,3 +119,16 @@ export function existingMark(flags:readonly ReviewFlag[],candidate:ReviewFlag):R
 }
 
 export function removeFlag(flag:ReviewFlag):ReviewFlag{return updateFlag(flag,{removed:true,resolved:true});}
+
+export async function repairReplayStatus(scope:string,start=false):Promise<string>{
+ const data=await issueRequest(scope,{action:start?"run-replay":"replay-status"});
+ return typeof data.replayStatus==="string"?data.replayStatus:"unavailable";
+}
+export async function readHistoricalFlags(scope:string,parentScope:string){
+ const all:ReviewFlag[]=[];let after="";
+ do{const data=await issueRequest(scope,{action:"history",parentScope,after,limit:100});
+  if(data.historical!==true||!Array.isArray(data.flags))throw Error("Invalid history");
+  all.push(...readReviewFlags(JSON.stringify(data.flags),parentScope));
+  if(data.nextCursor==null)break;if(typeof data.nextCursor!=="string"||data.nextCursor<=after)throw Error("Invalid history cursor");after=data.nextCursor;
+ }while(true);return all;
+}

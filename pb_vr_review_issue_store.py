@@ -86,10 +86,14 @@ class ReviewIssueStore:
             CREATE TABLE IF NOT EXISTS review_circle_clear(scope TEXT PRIMARY KEY,recorded_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS review_repair_receipts(receipt_id INTEGER PRIMARY KEY,scope TEXT NOT NULL,issue_id TEXT NOT NULL,issue_updated_at TEXT NOT NULL,recorded_at TEXT NOT NULL,payload TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS review_repair_receipts_issue ON review_repair_receipts(scope,issue_id,receipt_id);
+            CREATE TABLE IF NOT EXISTS review_diagnostics(diagnostic_id INTEGER PRIMARY KEY,scope TEXT NOT NULL,issue_id TEXT NOT NULL,issue_updated_at TEXT NOT NULL,recorded_at TEXT NOT NULL,payload TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS review_diagnostics_issue ON review_diagnostics(scope,issue_id,diagnostic_id);
+            CREATE TABLE IF NOT EXISTS review_scope_lineage(parent_scope TEXT NOT NULL,child_scope TEXT NOT NULL,receipt TEXT NOT NULL,PRIMARY KEY(parent_scope,child_scope));
+            CREATE TABLE IF NOT EXISTS review_acceptances(scope TEXT NOT NULL,issue_id TEXT NOT NULL,issue_updated_at TEXT NOT NULL,diagnostic_id INTEGER NOT NULL,recorded_at TEXT NOT NULL,PRIMARY KEY(scope,issue_id,issue_updated_at,diagnostic_id));
             """)
     def connect(self):
         return sqlite3.connect(self.path,timeout=10)
-    def sync(self,scope,flags):
+    def sync(self,scope,flags,*,return_rows=True):
         s=json.loads(scope)
         if not isinstance(s,list) or len(s)!=7 or not isinstance(s[5],str) or not re.fullmatch(r"[a-fA-F0-9]{64}",s[5]) or not isinstance(flags,list) or len(flags)>200: raise ValueError("scope/batch")
         fs=[normalize(f,scope) for f in flags]
@@ -110,9 +114,71 @@ class ReviewIssueStore:
                 status="owner_removed" if f.get("removed") else "owner_marked_resolved" if f["resolved"] else ("needs_classification" if f["issueType"]=="unclassified" else "pending_source_review")
                 c.execute("INSERT INTO review_issues VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope,issue_id) DO UPDATE SET payload=excluded.payload,proposal=excluded.proposal,updated_at=excluded.updated_at,status=excluded.status",(scope,f["id"],s[5],payload,json.dumps(proposal(f)),f["updatedAt"],status))
                 c.execute("INSERT INTO review_issue_events(scope,issue_id,recorded_at,event,payload) VALUES(?,?,?,?,?)",(scope,f["id"],dt.datetime.now(dt.timezone.utc).isoformat(),"removed" if f.get("removed") else "updated" if old else "created",payload))
-            rows=c.execute("SELECT payload FROM review_issues WHERE scope=? ORDER BY issue_id",(scope,)).fetchall()
-            if len(rows)>200: raise ValueError("scope limit")
-            return [json.loads(r[0]) for r in rows]
+            if not return_rows:return []
+            return [json.loads(r[0]) for r in c.execute("SELECT payload FROM review_issues WHERE scope=? ORDER BY issue_id",(scope,))]
+
+    def page(self,scope,after="",limit=100):
+        if not isinstance(after,str) or len(after)>128 or type(limit) is not int or not 1<=limit<=100:raise ValueError("page")
+        with self.connect() as c:
+            rows=c.execute("SELECT payload FROM review_issues WHERE scope=? AND issue_id>? ORDER BY issue_id LIMIT ?",(scope,after,limit+1)).fetchall()
+            flags=[json.loads(r[0]) for r in rows[:limit]]
+            return flags,flags[-1]["id"] if len(rows)>limit else None
+
+    def save_diagnostic(self,scope,issue_id,updated_at,payload):
+        """Trusted local replay output, append-only and revision-bound."""
+        if not isinstance(payload,dict) or payload.get("commercialAuthority") is not False or payload.get("autoApplied") is not False:raise ValueError("diagnostic authority")
+        if payload.get("sourceSha256")!=json.loads(scope)[5]:raise ValueError("diagnostic source")
+        raw=json.dumps(payload,sort_keys=True,allow_nan=False)
+        if len(raw)>256000:raise ValueError("diagnostic size")
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("SELECT updated_at,status FROM review_issues WHERE scope=? AND issue_id=?",(scope,issue_id)).fetchone()
+            if not row or row[0]!=stamp(updated_at) or row[1] in ("owner_removed","owner_marked_resolved"):raise ValueError("stale diagnostic")
+            previous=c.execute("SELECT diagnostic_id,payload FROM review_diagnostics WHERE scope=? AND issue_id=? AND issue_updated_at=? ORDER BY diagnostic_id DESC LIMIT 1",(scope,issue_id,row[0])).fetchone()
+            if previous and previous[1]==raw:return previous[0]
+            now=dt.datetime.now(dt.timezone.utc).isoformat()
+            return c.execute("INSERT INTO review_diagnostics(scope,issue_id,issue_updated_at,recorded_at,payload) VALUES(?,?,?,?,?)",(scope,issue_id,row[0],now,raw)).lastrowid
+
+    def diagnostic_page(self,scope,after="",limit=25):
+        if not isinstance(after,str) or len(after)>128 or type(limit) is not int or not 1<=limit<=100:raise ValueError("page")
+        with self.connect() as c:
+            rows=c.execute("""SELECT i.issue_id,i.status,d.diagnostic_id,d.payload,
+             EXISTS(SELECT 1 FROM review_acceptances a WHERE a.scope=i.scope AND a.issue_id=i.issue_id AND a.issue_updated_at=i.updated_at AND a.diagnostic_id=d.diagnostic_id)
+             FROM review_issues i JOIN review_diagnostics d ON d.diagnostic_id=(SELECT max(q.diagnostic_id) FROM review_diagnostics q WHERE q.scope=i.scope AND q.issue_id=i.issue_id AND q.issue_updated_at=i.updated_at)
+             WHERE i.scope=? AND i.issue_id>? AND i.status!='owner_removed' ORDER BY i.issue_id LIMIT ?""",(scope,after,limit+1)).fetchall()
+            results=[dict(issueId=i,status=s,diagnosticId=d,diagnostic=json.loads(p),ownerAccepted=bool(a)) for i,s,d,p,a in rows[:limit]]
+            return results,results[-1]["issueId"] if len(rows)>limit else None
+
+    def accept_diagnostic(self,scope,issue_id,diagnostic_id):
+        """Acceptance concerns the tested preview, never commercial authority."""
+        if type(diagnostic_id) is not int or diagnostic_id<1:raise ValueError("diagnostic id")
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("""SELECT i.updated_at,i.status,d.payload FROM review_issues i JOIN review_diagnostics d ON d.scope=i.scope AND d.issue_id=i.issue_id AND d.issue_updated_at=i.updated_at
+             WHERE i.scope=? AND i.issue_id=? AND d.diagnostic_id=? AND d.diagnostic_id=(SELECT max(q.diagnostic_id) FROM review_diagnostics q WHERE q.scope=i.scope AND q.issue_id=i.issue_id AND q.issue_updated_at=i.updated_at)""",(scope,issue_id,diagnostic_id)).fetchone()
+            if not row or row[1] in ("owner_removed","owner_marked_resolved"):raise ValueError("stale acceptance")
+            report=json.loads(row[2])
+            if report.get("outcome")!="tested_preview" or report.get("registrationVerified") is not True or report.get("traceOutcome")!="applied" or not re.fullmatch(r"[a-f0-9]{64}",str(report.get("previewSha256",""))) or not re.fullmatch(r"[a-f0-9]{64}",str(report.get("candidateSha256",""))):raise ValueError("preview not tested")
+            c.execute("INSERT OR IGNORE INTO review_acceptances VALUES(?,?,?,?,?)",(scope,issue_id,row[0],diagnostic_id,dt.datetime.now(dt.timezone.utc).isoformat()))
+            return {"ownerAccepted":True,"commercialAuthority":False,"autoApplied":False}
+
+    def link_scope(self,parent,child,receipt):
+        a,b=json.loads(parent),json.loads(child)
+        if len(a)!=7 or len(b)!=7 or a[:4]!=b[:4] or a[5]!=b[5] or parent==child:raise ValueError("unrelated scope")
+        if receipt.get("sourceSha256")!=a[5] or receipt.get("registrationVerified") is not True or not receipt.get("candidateSha256"):raise ValueError("unregistered successor")
+        with self.connect() as c:
+            c.execute("INSERT OR IGNORE INTO review_scope_lineage VALUES(?,?,?)",(parent,child,json.dumps(receipt,sort_keys=True)))
+    def historical_page(self,scope,parent,after="",limit=100):
+        if not isinstance(parent,str) or not any(h["scope"]==parent for h in self.history(scope)):raise ValueError("unrelated history")
+        return self.page(parent,after,limit)
+    def history(self,scope):
+        # Expose historical counts, not coordinate migration, across same original source.
+        a=json.loads(scope)
+        with self.connect() as c:
+            rows=c.execute("SELECT scope,count(*) FROM review_issues GROUP BY scope").fetchall()
+            parents={p for p, in c.execute("SELECT parent_scope FROM review_scope_lineage WHERE child_scope=?",(scope,))}
+            return [dict(scope=s,count=n,registered=s in parents) for s,n in rows if s!=scope and json.loads(s)[:4]==a[:4] and json.loads(s)[5]==a[5]]
+
     def clear_legacy_circles(self,scope):
         """Archive old circle-only flags for this exact scope, including late offline sync."""
         with self.connect() as c:
