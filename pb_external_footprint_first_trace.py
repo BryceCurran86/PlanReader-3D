@@ -563,8 +563,6 @@ def bound_native_drawings_to_footprint(
     transform missing wall identity into proven exterior geometry. Cropping a
     dense page does not enlarge the 20,000-primitive owner limit.
     """
-    from collections.abc import Mapping
-
     if trace.source_sha256 != expected_source_sha256:
         raise ValueError("footprint_source_revision_mismatch")
     if trace.status != "CANDIDATE" or trace.bbox_pdf_pts is None:
@@ -584,7 +582,29 @@ def bound_native_drawings_to_footprint(
             "ABSTAINED", "footprint_frame_matrix_invalid",
             trace.page_index, (), (), 0, len(drawings),
         )
+    return bound_native_drawings_to_window(
+        drawings, native_bbox=native_bbox, page_index=trace.page_index,
+    )
+
+
+def bound_native_drawings_to_window(
+    drawings: Sequence[object],
+    *,
+    native_bbox: tuple[float, float, float, float],
+    page_index: int,
+) -> BoundedFootprintDrawingScope:
+    """Keep the rows meeting one native-space window, at their original path indices.
+
+    A window only limits which source ink is read. It is not an exterior, a
+    wall, or evidence that anything inside it is a building.
+    """
+    from collections.abc import Mapping
+
     x0, y0, x1, y1 = native_bbox
+    if not all(math.isfinite(n) for n in (x0, y0, x1, y1)) or not (
+        x0 < x1 and y0 < y1
+    ):
+        raise ValueError("native_window_nonfinite_or_invalid_bbox")
     # Source-PDF points, never a physical mm scale inference. Expand enough
     # to keep the wall's drawn stroke outside the visual envelope.
     padx = min(24.0, max(3.0, (x1 - x0) * .02))
@@ -645,7 +665,7 @@ def bound_native_drawings_to_footprint(
         status = "CANDIDATE"
         reason = "bounded_footprint_trace_only_needs_physical_wall_proof"
     return BoundedFootprintDrawingScope(
-        status, reason, trace.page_index, tuple(retained) if status == "CANDIDATE" else (),
+        status, reason, page_index, tuple(retained) if status == "CANDIDATE" else (),
         tuple(indices) if status == "CANDIDATE" else (),
         primitives, len(drawings),
     )
