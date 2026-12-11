@@ -18,6 +18,57 @@ from pb_source_closed_run_export import SourceClosedRunConflictError, combine_so
 from pb_customer_output_verification import verify_sealed_customer_output
 
 
+def _cursor_section_review(claim):
+    """Consume Cursor's live handoff using only independently registered areas.
+
+    Review receipts never authorize quantity publication or modify source seals.
+    The ordinary section exporter still independently proves material and bounds.
+    """
+    from pb_cursor_raster_source_recognition_runtime import (
+        cursor_open_plan_section_consume_from_claim,
+        cursor_open_plan_section_recoveries_from_floors,
+    )
+    from pb_cross_view_room_area_authority import get_authenticated_room_area_record
+    from pb_migration_contracts import EvidenceResolutionStatus
+    import math
+    recoveries = cursor_open_plan_section_recoveries_from_floors(claim)
+    diagnostics = []
+    for row in recoveries:
+        floor_id = row.get("canonical_floor_id")
+        label = row.get("proposed_room_label")
+        floors = [f for f in claim.canonical_floors if f.canonical_floor_id == floor_id]
+        area = None
+        if len(floors) == 1 and isinstance(label, str) and label.strip():
+            floor = floors[0]
+            rooms = [r for r in getattr(claim, "canonical_rooms", ())
+                     if r.canonical_room_id == floor.room_entity_id]
+            records = []
+            if len(rooms) == 1:
+                for result in getattr(claim, "section_metric_runtime", ()):
+                    for record in getattr(result, "records", ()):
+                        atom = record.area_evidence
+                        if (get_authenticated_room_area_record(floor.snapshot_id, atom.evidence_id) is record
+                                and atom.status is EvidenceResolutionStatus.CORROBORATED
+                                and record.physical_room_id == rooms[0].physical_room_id
+                                and record.source_room_face_record_id == floor.source_room_face_record_id
+                                and atom.document_id == floor.document_id
+                                and atom.metadata.get("source_sha256") == floor.source_sha256
+                                and atom.metadata.get("room_revision_id") == floor.revision_id
+                                and atom.metadata.get("room_snapshot_id") == floor.snapshot_id
+                                and sorted(record.room_label.upper().split()) == sorted(label.upper().split())
+                                and type(atom.normalized_value) in (int, float)
+                                and math.isfinite(atom.normalized_value) and atom.normalized_value > 0):
+                            if not any(record is prior for prior in records):
+                                records.append(record)
+            if len(records) == 1:
+                area = records[0].area_evidence.normalized_value
+        consumed = cursor_open_plan_section_consume_from_claim(
+            claim, canonical_floor_id=floor_id, proposed_room_label=label,
+            corroborated_figured_area_m2=area)
+        diagnostics.append((str(floor_id), "cursor_section_review:" + consumed["reason"]))
+    return tuple(diagnostics)
+
+
 def project_live_section_customer_output(*,claim,workspace_id,project_id,source=None,
                                          families=("floor_finish_area", "ceiling_lining")):
     explicit_source=source is not None
@@ -37,6 +88,8 @@ def project_live_section_customer_output(*,claim,workspace_id,project_id,source=
         allowed=set(families)
         if not allowed <= {"floor_finish_area", "ceiling_lining"}:
             raise ValueError("unsupported section customer family")
+        if "floor_finish_area" in allowed:
+            diagnostics.extend(_cursor_section_review(claim))
         floor_claim = claim
         if "floor_finish_area" in allowed and getattr(claim, "floor_finish_scope_recoveries", ()):
             from pb_registered_floor_finish_scope import plain_floor_recovery_scope_view
