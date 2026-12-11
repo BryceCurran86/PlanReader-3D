@@ -319,7 +319,9 @@ def compose_live_wall_opening_authority(
         # Owner-excluded green ink stays a candidate but cannot publish (C05).
         wall_producer = PhysicalWallCandidateProducer.from_source_visibility_typed_negative_ink_guard_shadow(
             source_visibility_producer, guard=typed_negative_ink_promotion_guard,
-            page_ids=_clean_page_ids((*selected_pages, *evidence_pages)))
+            page_ids=_clean_page_ids((*selected_pages, *evidence_pages)),
+            # As below: an evidence page's walls are built when one is addressed.
+            **({"deferred_page_ids": evidence_pages} if evidence_pages else {}))
     elif bounded_wall_equivalence_shadow:
         # Default off (MAX 7240613240).
         wall_producer = PhysicalWallCandidateProducer.from_source_visibility_bounded_equivalence_shadow(

@@ -4244,14 +4244,18 @@ class PhysicalWallCandidateProducer:
 
     @classmethod
     def from_source_visibility_typed_negative_ink_guard_shadow(cls, source_visibility_producer, *, guard,
-                                                               page_ids: Optional[Sequence[str]] = None):
-        """Opt-in (C05): walls drawn only with typed negative ink stay candidates but cannot publish."""
+                                                               page_ids: Optional[Sequence[str]] = None,
+                                                               deferred_page_ids: Sequence[str] = ()):
+        """Opt-in (C05): walls drawn only with typed negative ink stay candidates but cannot publish.
+
+        The scopes of ``deferred_page_ids`` are built when first read, with the same guard."""
         if guard is None:
             raise ValueError("typed negative ink guard mode required")
         return cls._from_source_visibility_producer(
             source_visibility_producer, page_ids=page_ids, include_authenticated_viewports=False,
             include_page_scopes=True, supplemental_only=False,
-            typed_negative_ink_promotion_guard=_typed_negative_ink_guard(guard))
+            typed_negative_ink_promotion_guard=_typed_negative_ink_guard(guard),
+            deferred_page_ids=deferred_page_ids)
 
     @classmethod
     def from_source_visibility_bounded_equivalence_shadow(

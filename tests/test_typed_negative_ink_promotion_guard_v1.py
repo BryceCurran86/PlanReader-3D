@@ -116,3 +116,20 @@ def test_only_a_wall_drawn_entirely_with_negative_ink_is_withheld():
     assert equivalence.representative_wall_ids == ("mixed", "negative")
     result = _withhold_typed_negative_ink(equivalence, identities, frozenset({"d1i0", "d2i0"}))
     assert result.representative_wall_ids == ("mixed",)
+
+
+def test_a_deferred_page_is_the_same_scope_under_the_same_guard():
+    data, results = _pdf(), []
+    for deferred in ((), ("1",)):
+        source = SourceVisibilityProducer(producer_method="negative-ink-test", producer_version="1")
+        published = source.ingest_native_pdf_bytes(document_id="negative-ink", source_bytes=data,
+                                                   source_locator="memory://ink.pdf", page_ids=("1",))
+        authority = PhysicalWallCandidateProducer.from_source_visibility_typed_negative_ink_guard_shadow(
+            source, guard="owner_green_ink", page_ids=("1",), deferred_page_ids=deferred).authority()
+        assert len(authority._built_scopes()) == (0 if deferred else 1)  # built only when it is asked for
+        results.append(authority.resolve_scope(PhysicalWallCandidateSelector(
+            document_id="negative-ink", revision_id=published.revision.revision_id,
+            source_sha256=published.revision.source_sha256, snapshot_id=published.snapshot.snapshot_id, page_id="1",
+            decision_scope_id=_decision_scope_id("1"))))
+    assert repr(results[0]) == repr(results[1])
+    assert 250 not in _published_x(results[1])
