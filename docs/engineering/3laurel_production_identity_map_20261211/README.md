@@ -59,8 +59,11 @@ which. In the new map every binding names a different object.
 - Object ids depend on the source digest, page and box. If a later change moves a measured box, rerun `collect`; the private test fails when an id is gone.
 - The run's box for the granny flat ensuite D shower return also covers the toilet wall beside it. The row uses the figure
   printed for the shower, and it is the only tiled zone in that view, so the binding stands.
-- Reviewer question: is the measured garage ceiling the same object as the benchmark's garage ceiling plane? It is one
-  ceiling in one room here, but the benchmark area is the printed floor-table figure.
+- Owner decision, 11 December 2026: keep the garage ceiling item bound to the measured garage ceiling. It is one ceiling
+  in one room; the 3.4 % gap is the printed floor-table area against a measurement to the frame. The count stays at 53.
+- Later on 11 December the customer list grew to 330 rows. The 296 rows here kept their ids and values, and the map gives
+  the same 53, 2 and 8 on the new run. Rows with no benchmark item rise to 275, so the last table line becomes 15.7 %.
+  The 34 new rows were not considered for binding.
 
 ## Run it
 
