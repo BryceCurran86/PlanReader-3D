@@ -225,14 +225,28 @@ def _add_wall(fig: go.Figure, wall: WallModel, selected: bool = False) -> None:
 def _add_opening(fig: go.Figure, wall: WallModel, opening: OpeningModel) -> None:
     x0, y0 = wall.start_pt
     (ux, uy), (nx, ny) = _wall_unit_and_normal(wall)
-    length = wall.length_m if wall.length_m > 0 else 1.0
-
-    known_position = opening.offset_x_m is not None and opening.offset_z_m is not None
-    along = opening.offset_x_m if opening.offset_x_m is not None else max(0.0, (length - opening.width_m) / 2.0)
-    vertical = opening.offset_z_m if opening.offset_z_m is not None else max(0.0, (wall.height_m - opening.height_m) / 2.0)
-    # Never let the overlay visually spill off the wall it belongs to.
-    along = min(max(along, 0.0), max(0.0, length - opening.width_m))
-    vertical = min(max(vertical, 0.0), max(0.0, wall.height_m - opening.height_m))
+    length = _safe_float(wall.length_m)
+    height = _safe_float(wall.height_m)
+    width = _safe_float(opening.width_m)
+    opening_height = _safe_float(opening.height_m)
+    along = _safe_float(opening.offset_x_m)
+    vertical = _safe_float(opening.offset_z_m)
+    reason = None
+    if along is None or vertical is None:
+        reason = "opening position not recorded"
+    elif (length is None or height is None or width is None or opening_height is None
+          or min(length, height, width, opening_height) <= 0
+          or min(along, vertical) < 0
+          or along + width > length + 1e-6
+          or vertical + opening_height > height + 1e-6):
+        reason = "opening dimensions or position outside host"
+    if reason:
+        meta = dict(fig.layout.meta or {})
+        unresolved = list(meta.get("unresolved_openings", []))
+        unresolved.append({"opening_id": opening.opening_id, "wall_id": wall.wall_id, "reason": reason})
+        meta["unresolved_openings"] = unresolved
+        fig.update_layout(meta=meta)
+        return
 
     p0 = (x0 + ux * along, y0 + uy * along)
     p1 = (x0 + ux * (along + opening.width_m), y0 + uy * (along + opening.width_m))
@@ -246,22 +260,20 @@ def _add_opening(fig: go.Figure, wall: WallModel, opening: OpeningModel) -> None
     fig.add_trace(go.Mesh3d(
         x=xs, y=ys, z=zs,
         i=[0, 0], j=[1, 2], k=[2, 3],
-        color=color, opacity=0.92 if known_position else 0.45,
+        color=color, opacity=0.92,
         name=opening.opening_id,
         hovertext=(
             f"{opening.opening_type} {opening.opening_id}<br>"
             f"{opening.width_m:.2f} × {opening.height_m:.2f} m"
-            + ("" if known_position else "<br>(position not recorded — shown centered)")
         ),
         hoverinfo="text", showscale=False, showlegend=False,
     ))
     # A thin border keeps a door/window legible against a same-toned wall
-    # panel rather than blending into it, and a dashed style visually flags
-    # an unrecorded position as distinct from a confirmed one.
+    # panel rather than blending into it.
     fig.add_trace(go.Scatter3d(
         x=xs + [xs[0]], y=ys + [ys[0]], z=zs + [zs[0]],
         mode="lines",
-        line=dict(color="#171717", width=2, dash="solid" if known_position else "dot"),
+        line=dict(color="#171717", width=2, dash="solid"),
         name=opening.opening_id, hoverinfo="skip", showlegend=False,
     ))
 
@@ -403,4 +415,8 @@ def build_workspace_3d_figure(
         ),
         showlegend=False,
     )
+    unresolved = (fig.layout.meta or {}).get("unresolved_openings", [])
+    if unresolved:
+        fig.add_annotation(text=f"{len(unresolved)} unresolved opening(s) - position not fabricated",
+                           xref="paper", yref="paper", x=0, y=1, showarrow=False)
     return fig

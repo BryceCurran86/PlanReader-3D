@@ -142,3 +142,64 @@ def test_final_boundary_guard_uses_recovered_inventory(monkeypatch):
     blocked = scope.quarantine_registered_floor_finish_boundaries((q,), **kwargs,
         ambiguous_wall_ids=frozenset({"new-wall"}))
     assert blocked[0].abstained and blocked[0].value is None
+
+
+def test_in_place_corroborated_finished_face_scope_view_and_ceiling_view(monkeypatch):
+    from dataclasses import dataclass
+    import pb_registered_floor_finish_scope as scope
+    from pb_migration_contracts import QuantityEvidence
+    from pb_source_closed_run_export import SourceClosedRunConflictError
+
+    lineage = dict(document_id="doc", revision_id="rev", source_sha256="a"*64,
+                   snapshot_id="snap", page_id="1")
+    old_room = N(canonical_room_id="room-1", canonical_bounding_wall_ids=(),
+                 wall_relationships_complete=False, **lineage)
+    old_floor = N(canonical_floor_id="floor-1", room_entity_id="room-1",
+                  physical_floor_surface_id="floor-1", physical_floor_surface_identity_resolved=True)
+    promoted_room = N(canonical_room_id="room-1", canonical_bounding_wall_ids=("ff-wall",),
+                      wall_relationships_complete=True, **lineage)
+    promoted_floor = N(canonical_floor_id="floor-1", room_entity_id="room-1",
+                       physical_floor_surface_id="floor-1", physical_floor_surface_identity_resolved=True,
+                       canonical_bounding_wall_ids=("ff-wall",))
+    ff_wall = N(canonical_wall_id="ff-wall", role="internal_finished_wall_face",
+                physical_identity_resolved=True, **lineage)
+    q = QuantityEvidence(quantity_id="q-1", family="floor_finish_area", semantic_key="floor-1",
+                         value=13.27, unit="m2", input_entity_ids=("floor-1",), authority="documented_dimension",
+                         status="firm", confidence=1.)
+    receipt = N(old_floor_id="floor-1", old_room_id="room-1", original_floor=old_floor,
+                original_room=old_room, original_quantity_id="q-1",
+                correspondence=N(canonical_floor_id="floor-1", physical_room_id="room-1"),
+                claim=N(canonical_floors=(promoted_floor,), canonical_rooms=(promoted_room,),
+                        canonical_walls=(ff_wall,), floor_finish_quantity_evidence=(q,)))
+    monkeypatch.setattr(scope, "_require_issued_recovery_scopes", lambda scopes: None)
+    kwargs = dict(floors=(old_floor,), rooms=(old_room,), walls=(), scopes=(receipt,))
+    assert scope.quarantine_registered_floor_finish_boundaries((q,), **kwargs) == (q,)
+
+    @dataclass(frozen=True)
+    class Claim:
+        canonical_rooms: tuple
+        canonical_floors: tuple
+        canonical_walls: tuple
+        canonical_ceilings: tuple
+        floor_finish_quantity_evidence: tuple
+        floor_finish_scope_recoveries: tuple
+        floor_finish_boundary_owner_conflicts: frozenset = frozenset()
+
+    claim = Claim(
+        canonical_rooms=(old_room,),
+        canonical_floors=(old_floor,),
+        canonical_walls=(),
+        canonical_ceilings=(N(room_entity_id="room-1"),),
+        floor_finish_quantity_evidence=(q,),
+        floor_finish_scope_recoveries=(receipt,),
+    )
+    cview = scope.ceiling_recovery_scope_view(claim)
+    assert cview.canonical_rooms == (promoted_room,)
+    assert cview.floor_finish_scope_recoveries == ()
+
+    # Foreign rival room with the same ID must still be rejected.
+    rival_room = N(canonical_room_id="room-1", canonical_bounding_wall_ids=(),
+                   wall_relationships_complete=False, document_id="foreign")
+    rival_claim = replace(claim, canonical_rooms=(rival_room,))
+    with pytest.raises(SourceClosedRunConflictError):
+        scope.ceiling_recovery_scope_view(rival_claim)

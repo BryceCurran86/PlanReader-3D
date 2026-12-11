@@ -673,3 +673,71 @@ def test_trusted_text_line_cache_reuses_page_snapshot_and_fails_closed_after_sna
     state["snapshot_id"] = "new-snapshot"
     assert producer._trusted_text_lines_for_opening(opening) == ()
     assert calls == 1
+
+
+def test_corroborate_word_in_line_context_is_strictly_two_dpi_fail_closed() -> None:
+    import fitz
+    from hashlib import sha256
+    from types import SimpleNamespace
+
+    doc = fitz.open()
+    page = doc.new_page(width=200, height=100)
+    page.insert_text((20, 40), "1,200 - 1,810 asw", fontsize=10)
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    digest = sha256(pdf_bytes).hexdigest()
+
+    source = SourceVisibilityProducer(producer_method="test", producer_version="1")
+    producer = OpeningLabelDimensionProducer.from_source_visibility_producer(source)
+    opening = SimpleNamespace(
+        revision_id="rev:1",
+        source_sha256=digest,
+        page_id="1",
+    )
+
+    class _FakeStore:
+        def __init__(self, match: bool) -> None:
+            self.source_bytes_by_revision = {"rev:1": pdf_bytes}
+            self._match = match
+
+        def source_bytes_match_revision(self, _rev: str, _data: bytes, _sha: str) -> bool:
+            return self._match
+
+    class _FakeBackend:
+        def __init__(self, by_dpi: dict[int, tuple[object, ...]]) -> None:
+            self._by_dpi = by_dpi
+
+        def extract_lines(self, _img: object, *, dpi: int) -> tuple[object, ...]:
+            return self._by_dpi.get(dpi, ())
+
+    def _rp(by_dpi: dict[int, tuple[object, ...]], *, sha_match: bool = True) -> SimpleNamespace:
+        return SimpleNamespace(
+            _source_producer=SimpleNamespace(_store=_FakeStore(sha_match)),
+            _backend=_FakeBackend(by_dpi),
+        )
+
+    tok_ok = SimpleNamespace(text="asw", confidence=0.99)
+    tok_low = SimpleNamespace(text="asw", confidence=0.70)
+    tok_bad = SimpleNamespace(text="as", confidence=0.99)
+    bbox = (18.0, 28.0, 120.0, 44.0)
+
+    # Both 300 and 450 DPI agree at >= 0.90 -> True
+    assert producer._corroborate_word_in_line_context(
+        opening, _rp({300: (tok_ok,), 450: (tok_ok,)}), "asw", bbox
+    ) is True
+    # Only one DPI matches -> False (fail-closed)
+    assert producer._corroborate_word_in_line_context(
+        opening, _rp({300: (tok_ok,), 450: (tok_bad,)}), "asw", bbox
+    ) is False
+    # Low confidence -> False (fail-closed)
+    assert producer._corroborate_word_in_line_context(
+        opening, _rp({300: (tok_ok,), 450: (tok_low,)}), "asw", bbox
+    ) is False
+    # SHA mismatch -> False (fail-closed)
+    assert producer._corroborate_word_in_line_context(
+        opening, _rp({300: (tok_ok,), 450: (tok_ok,)}, sha_match=False), "asw", bbox
+    ) is False
+    # Missing line bbox -> False
+    assert producer._corroborate_word_in_line_context(
+        opening, _rp({300: (tok_ok,), 450: (tok_ok,)}), "asw", None
+    ) is False

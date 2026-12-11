@@ -160,6 +160,34 @@ def test_garage_panel_description_cannot_receive_the_standard_door_height_assump
     assert composition.canonical_openings[0].area_m2 is None
 
 
+@pytest.mark.parametrize(
+    "host_evidence_id",
+    (
+        "source_sliding_leaf_opening_host_abc",
+        "source_stacker_leaf_opening_host_abc",
+    ),
+)
+def test_sliding_or_stacker_leaf_host_cannot_receive_the_standard_door_height_assumption(
+    host_evidence_id,
+):
+    """Personnel-door height estimate is not a sliding/stacker joinery height."""
+    composition = apply_live_external_door_height_estimates(
+        composition=_composition(
+            _bare_external_door(
+                evidence_ids=(
+                    *_bare_external_door().evidence_ids,
+                    host_evidence_id,
+                ),
+            )
+        ),
+        whole_wall_role_composition=_roles("wall-1"),
+    )
+    opening = composition.canonical_openings[0]
+    assert opening.area_m2 is None
+    assert opening.area_basis is None
+    assert opening.height_m is None
+
+
 def test_unauthenticated_host_cannot_receive_the_door_height_assumption():
     composition = apply_live_external_door_height_estimates(
         composition=_composition(_bare_external_door(host_wall_id="other-wall")),

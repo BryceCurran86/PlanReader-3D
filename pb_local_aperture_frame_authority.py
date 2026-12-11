@@ -280,7 +280,7 @@ def local_slider_label(frame, lines):
     a=frame.origin_pt; u=frame.axis
     hits=[]
     for line in lines:
-        if not re.fullmatch(r"(?:[1-9]\d*\s+)?(?:sld|slid|sliding)\s+(?:drs?|doors?)",line.text.strip(),re.I):
+        if not re.fullmatch(r"(?:[1-9]\d*\s+)?(?:(?:sld|slid|sliding)\s+(?:drs?|doors?)|vsd)",line.text.strip(),re.I):
             continue
         x0,y0,x1,y1=line.bbox
         dx,dy=(x0+x1)/2-a[0],(y0+y1)/2-a[1]

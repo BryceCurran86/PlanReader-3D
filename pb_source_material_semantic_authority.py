@@ -1464,6 +1464,67 @@ def _group_native_material_block_words(
     }
 
 
+_TYPOGRAPHY_DASH_RE = re.compile(r"^[\-\u2013\u2014/:,.;]+$")
+_TYPOGRAPHY_DIM_RE = re.compile(r"^\d+(?:\.\d+)?[xX\u00d7]\d+(?:\.\d+)?(?:mm)?[.,;:]?$")
+_TYPOGRAPHY_CODE_RE = re.compile(r"^[A-Z]{1,4}\d{1,3}[A-Z]?$")
+_TYPOGRAPHY_QUOTE_CHARS = "\"'\u2018\u2019\u201c\u201d"
+
+
+def _schedule_block_untrusted_is_typography_only(
+    recovered_words: Sequence[object],
+) -> bool:
+    """Return True iff untrusted leftovers in a recovered schedule row are typography-only.
+
+    Delegates to Cursor's runtime helper when available, and uses the identical
+    fail-closed typography rule (trusted code + trusted description word, and
+    every untrusted token is a dash, WxH dimension, or quote-wrapped word) when
+    running before PR #5193 is merged.
+    """
+    if not recovered_words:
+        return False
+    try:
+        from pb_cursor_raster_source_recognition_runtime import (
+            cursor_recovered_schedule_block_untrusted_is_typography_only,
+        )
+    except ImportError:
+        cursor_recovered_schedule_block_untrusted_is_typography_only = None
+    if cursor_recovered_schedule_block_untrusted_is_typography_only is not None:
+        return bool(cursor_recovered_schedule_block_untrusted_is_typography_only(recovered_words))
+
+    trusted_codes = 0
+    trusted_alpha = 0
+    untrusted_words = []
+    for word in recovered_words:
+        tok = str(getattr(word, "text", "") or "").strip()
+        if not tok:
+            continue
+        if getattr(word, "trusted", False):
+            if _TYPOGRAPHY_CODE_RE.fullmatch(tok.upper()):
+                trusted_codes += 1
+            elif any(ch.isalpha() for ch in tok):
+                trusted_alpha += 1
+        else:
+            untrusted_words.append(tok)
+    if trusted_codes < 1 or trusted_alpha < 1:
+        return False
+    for tok in untrusted_words:
+        if _TYPOGRAPHY_DASH_RE.fullmatch(tok) or _TYPOGRAPHY_DIM_RE.fullmatch(tok):
+            continue
+        stripped_punct = tok.rstrip(".,;:")
+        if (
+            stripped_punct
+            and (
+                stripped_punct[0] in _TYPOGRAPHY_QUOTE_CHARS
+                or stripped_punct[-1] in _TYPOGRAPHY_QUOTE_CHARS
+            )
+        ):
+            inner = stripped_punct.strip(_TYPOGRAPHY_QUOTE_CHARS)
+            if inner and inner.isalpha() and not _TYPOGRAPHY_CODE_RE.fullmatch(inner.upper()):
+                continue
+        return False
+    return True
+
+
 def _trusted_native_material_schedule_cluster_blocks(
     *,
     source: SourceVisibilityProducer,
@@ -1604,8 +1665,9 @@ def _trusted_native_material_schedule_cluster_blocks(
             block_words=block_words,
         )
         if not recovered or any(not word.trusted for word in recovered):
-            blocked_codes.add(raw_code)
-            continue
+            if not _schedule_block_untrusted_is_typography_only(recovered):
+                blocked_codes.add(raw_code)
+                continue
         candidate = _material_definition_candidate(recovered)
         if candidate is None or candidate[0] != raw_code:
             blocked_codes.add(raw_code)
@@ -2552,7 +2614,53 @@ class SourceMaterialSemanticProducer:
 
         pdf = fitz.open(stream=source_bytes, filetype="pdf")
         try:
-            for page_number in sorted(decoded_pages):
+            scoped_pages = tuple(sorted(decoded_pages))
+            self._cursor_foreign_page_ids = ()
+            self._cursor_schedule_or_legend_negatives = ()
+            if len(scoped_pages) > 1:
+                try:
+                    from pb_cursor_raster_source_recognition_runtime import (
+                        cursor_decoded_pages_for_plan_finish_scope,
+                        cursor_document_schedule_or_legend_code_typed_negatives,
+                        cursor_foreign_decoded_page_ids,
+                        cursor_native_words_from_fitz_page,
+                        cursor_page_roles_from_native_words,
+                    )
+                    native_words_by_page = {
+                        pno: cursor_native_words_from_fitz_page(
+                            pdf.load_page(pno - 1), page_index=pno
+                        )
+                        for pno in scoped_pages
+                        if 1 <= pno <= pdf.page_count
+                    }
+                    roles = cursor_page_roles_from_native_words(native_words_by_page)
+                    filtered_pages = cursor_decoded_pages_for_plan_finish_scope(
+                        scoped_pages, roles
+                    )
+                    explicit_pages = {
+                        int(p)
+                        for p in (
+                            *self._source_native_schedule_page_ids,
+                            *self._physical_plan_page_ids,
+                        )
+                        if str(p).isdigit()
+                    }
+                    scoped_pages = tuple(
+                        sorted(set(filtered_pages) | (explicit_pages & decoded_pages))
+                    )
+                    self._cursor_foreign_page_ids = tuple(
+                        pid
+                        for pid in cursor_foreign_decoded_page_ids(roles)
+                        if not (str(pid).isdigit() and int(pid) in explicit_pages)
+                    )
+                    self._cursor_schedule_or_legend_negatives = (
+                        cursor_document_schedule_or_legend_code_typed_negatives(
+                            native_words_by_page
+                        )
+                    )
+                except ImportError:
+                    pass
+            for page_number in scoped_pages:
                 if page_number < 1 or page_number > pdf.page_count:
                     if str(page_number) in self._source_native_schedule_page_ids:
                         raise ValueError("original_schedule_page_outside_actual_pdf")

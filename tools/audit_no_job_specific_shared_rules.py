@@ -51,6 +51,12 @@ SHARED_PRODUCTION_RULES = (
     "pb_planreader_3d_app.py",
     # General wall / floor-finish layer roles and the producers that read them (no template layer literals).
     "pb_source_layer_roles.py",
+    "pb_layered_plan_measurement_shadow.py",
+    "pb_document_door_head.py",
+    "pb_layered_plan_publication.py",
+    "pb_source_tiled_face.py",
+    "pb_native_balanced_area_table.py",
+    "pb_opening_label_aperture_reconciliation.py",
     "pb_source_room_tagged_dimension_area_shadow.py",
     "pb_source_wall_bounded_room_dimension_shadow.py",
     "pb_source_rcp_closed_ceiling_region_producer.py",
@@ -76,6 +82,17 @@ SHARED_PRODUCTION_RULES = (
     "pb_cross_view_floor_finish_authority.py",
     "pb_cross_view_ceiling_finish_authority.py",
     "pb_cross_view_room_area_authority.py",
+    "pb_live_section_floor_connection.py",
+    "pb_live_section_ceiling_connection.py",
+    "pb_live_section_discovery.py",
+    "pb_section_source_authentication.py",
+    "pb_section_figured_metric_connection.py",
+    "pb_live_section_customer_output.py",
+    "pb_live_floor_area_quantity_publication.py",
+    "pb_live_floor_finish_area_source_closed_export.py",
+    "pb_live_floor_family_customer_output.py",
+    "pb_registered_finish_material.py",
+    "pb_registered_finish_review_completeness.py",
 )
 # Named, unresolved owner/P1 blocker; NOT a valid production exemption.
 KNOWN_LEGACY_UNIVERSALISATION_BLOCKERS = (

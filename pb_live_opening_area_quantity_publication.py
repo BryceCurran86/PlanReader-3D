@@ -38,6 +38,9 @@ LIVE_OPENING_FRAME_SCHEDULE_AREA_QUANTITY_AUTHORITY = (
 LIVE_OPENING_ELEVATION_FRAME_AREA_QUANTITY_AUTHORITY = (
     "pb_opening_elevation_frame_area_authority.authenticated_elevation_frame_area"
 )
+LIVE_OPENING_DOCUMENT_JOINERY_DOOR_HEIGHT_AREA_QUANTITY_AUTHORITY = (
+    "pb_document_joinery_head_height_authority.authenticated_document_joinery_door_height_area"
+)
 # Owner-approved second axis: an ASSUMPTION supplied by the owner for a door that
 # prints one figure. Never FIRM or corroborated; it is a review-lineage shadow row.
 LIVE_OPENING_OWNER_APPROVED_SECOND_AXIS_AREA_QUANTITY_AUTHORITY = (
@@ -263,6 +266,60 @@ def _opening_quantity(
         ):
             return None
         quantity_authority = LIVE_OPENING_FRAME_SCHEDULE_AREA_QUANTITY_AUTHORITY
+    elif basis == "authenticated_document_joinery_door_height":
+        width_mm = opening.figured_single_axis_mm
+        height_mm = opening.document_joinery_head_height_mm
+        label_record_id = opening.figured_area_record_id
+        if (
+            width_mm is None
+            and not label_record_id
+            and type(opening.local_aperture_width_m) in (int, float)
+            and math.isfinite(float(opening.local_aperture_width_m))
+            and float(opening.local_aperture_width_m) > 0.0
+            and str(opening.local_aperture_width_record_id or "").strip().startswith(
+                "source_swing_width_text_"
+            )
+        ):
+            width_mm = round(float(opening.local_aperture_width_m) * 1000.0, 3)
+            label_record_id = str(opening.local_aperture_width_record_id).strip()
+        head_record_id = opening.document_joinery_head_height_record_id
+        has_swing_leaf = any(
+            str(eid).startswith((
+                "source_drawn_door_leaf_",
+                "source_swing_",
+                "source_raster_door_swing_",
+                "local_opening_kind_",
+            ))
+            for eid in evidence_ids
+        )
+        if (
+            opening_kind != "door"
+            or not has_swing_leaf
+            or any(
+                type(record_id) is not str
+                or not record_id
+                or record_id != record_id.strip()
+                or record_id not in evidence_ids
+                for record_id in (label_record_id, head_record_id)
+            )
+            or type(width_mm) not in (int, float)
+            or type(height_mm) not in (int, float)
+            or not math.isfinite(float(width_mm))
+            or not math.isfinite(float(height_mm))
+            or float(width_mm) <= 0.0
+            or float(height_mm) <= 0.0
+            or not math.isclose(
+                value,
+                float(width_mm) * float(height_mm) / 1_000_000.0,
+                rel_tol=0.0,
+                abs_tol=1e-6,
+            )
+        ):
+            return None
+        measurement_record_id = label_record_id
+        quantity_authority = (
+            LIVE_OPENING_DOCUMENT_JOINERY_DOOR_HEIGHT_AREA_QUANTITY_AUTHORITY
+        )
     elif basis == "owner_approved_second_axis":
         # The owner approved ONE axis; the other is a printed figure bound by the
         # label authority. Recompute the product from retained records and never
@@ -589,6 +646,7 @@ __all__ = [
     "LIVE_OPENING_GEOMETRY_AREA_QUANTITY_AUTHORITY",
     "LIVE_OPENING_FRAME_SCHEDULE_AREA_QUANTITY_AUTHORITY",
     "LIVE_OPENING_ELEVATION_FRAME_AREA_QUANTITY_AUTHORITY",
+    "LIVE_OPENING_DOCUMENT_JOINERY_DOOR_HEIGHT_AREA_QUANTITY_AUTHORITY",
     "LIVE_OPENING_OWNER_APPROVED_SECOND_AXIS_AREA_QUANTITY_AUTHORITY",
     "LIVE_OPENING_EXTERNAL_DOOR_HEIGHT_ESTIMATE_AREA_QUANTITY_AUTHORITY",
     "LIVE_OPENING_AREA_QUANTITY_RESOLVED",

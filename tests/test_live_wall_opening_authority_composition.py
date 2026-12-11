@@ -232,6 +232,8 @@ def test_composer_binds_exact_canonical_trace_paths_to_physical_walls(
     assert wall_scope.canonical_trace_model_id == trace.trace_model_id
     assert wall_scope.canonical_trace_source_path_ids == (0, 1, 2, 3)
     assert wall_scope.canonical_trace_wall_candidate_ids
+    assert set(wall_scope.canonical_unmapped_native_path_ids) <= {0, 1, 2, 3}
+    assert not set(wall_scope.physical_unmapped_native_path_ids) & {0, 1, 2, 3}
     assert set(wall_scope.canonical_trace_wall_candidate_ids) <= set(
         wall_scope.wall_candidate_ids
     )

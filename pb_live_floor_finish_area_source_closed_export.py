@@ -420,6 +420,23 @@ def build_live_floor_finish_area_source_traces(
         metadata = (
             quantity.metadata if isinstance(quantity.metadata, Mapping) else {}
         )
+        # Public seal boundary must reject explicit non-commercial, shadow,
+        # handoff-only, or excluded floor finishes without waiting for the
+        # downstream customer projection layer.
+        inclusion_status = metadata.get("inclusion_status")
+        if (
+            metadata.get("commercial_projection_allowed") is False
+            or metadata.get("quantity_handoff_only") is True
+            or metadata.get("shadow_only") is True
+            or (
+                inclusion_status is not None
+                and str(inclusion_status).strip().upper() != "INCLUSION"
+            )
+        ):
+            raise SourceClosedRunConflictError(
+                "floor-finish quantity is excluded or non-commercial at seal boundary: "
+                f"{quantity.quantity_id}"
+            )
         # A direct source-closed seal is an independent public boundary; it
         # must not rely on the later customer projection to discover that
         # the original measurement axes or physical scale are missing.

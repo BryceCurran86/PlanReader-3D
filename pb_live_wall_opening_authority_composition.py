@@ -20,6 +20,7 @@ from typing import Mapping, Optional, Sequence
 from pb_canonical_source_trace_runtime import (
     validate_canonical_source_trace_model,
 )
+from pb_universal_wall_host_integrity import audit_native_wall_path_coverage
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
 from pb_opening_host_binding_authority import (
     OpeningHostBindingAuthority,
@@ -101,6 +102,8 @@ class LiveWallScopeTrace:
     canonical_trace_model_id: Optional[str] = None
     canonical_trace_source_path_ids: tuple[int, ...] = ()
     canonical_trace_wall_candidate_ids: tuple[str, ...] = ()
+    canonical_unmapped_native_path_ids: tuple[int, ...] = ()
+    physical_unmapped_native_path_ids: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -400,6 +403,18 @@ def compose_live_wall_opening_authority(
                 for primitive_id in record.physical_identity.source_primitive_ids
             )
         )
+        missing_paths, extra_paths = (), ()
+        if trace_model_id is not None:
+            physical_paths = tuple(
+                index
+                for record in wall_result.records
+                for primitive_id in record.physical_identity.source_primitive_ids
+                if (index := _primitive_path_index(primitive_id)) is not None
+                and index >= 0
+            )
+            missing_paths, extra_paths = audit_native_wall_path_coverage(
+                trace_path_ids, physical_paths,
+            )
         wall_traces.append(
             LiveWallScopeTrace(
                 page_id=page_id,
@@ -412,6 +427,8 @@ def compose_live_wall_opening_authority(
                 canonical_trace_model_id=trace_model_id,
                 canonical_trace_source_path_ids=trace_path_ids,
                 canonical_trace_wall_candidate_ids=trace_wall_candidate_ids,
+                canonical_unmapped_native_path_ids=missing_paths,
+                physical_unmapped_native_path_ids=extra_paths,
             )
         )
     if any(

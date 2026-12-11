@@ -66,6 +66,15 @@ def project_live_floor_family_customer_output(
         )
     )
 
+    if any("quantity_family" in row and row.get("quantity_family") != "floor_area" for row in floor_rows):
+        raise SourceClosedRunConflictError(
+            "floor-area projection returned non-floor_area customer row"
+        )
+    if any("quantity_family" in row and row.get("quantity_family") != "floor_finish_area" for row in finish_rows):
+        raise SourceClosedRunConflictError(
+            "floor-finish projection returned non-floor_finish_area customer row"
+        )
+
     runs: list[SealedSourceClosedRun] = []
     if floor_rows:
         runs.append(

@@ -210,7 +210,7 @@ def collect_native_green_hatch_exclusions(
                 # the room in BOTH axes, in addition to the midpoint census.
                 # This is a necessary extent test, not a proof of full coverage.
                 # Do not use unbounded line ends outside a nonrectangular room.
-                from shapely.geometry import LineString, Polygon
+                from shapely.geometry import LineString, Polygon, box as _box
                 from shapely.ops import unary_union
                 room_polygon = Polygon(polygon)
                 if not room_polygon.is_valid:
@@ -223,6 +223,26 @@ def collect_native_green_hatch_exclusions(
                     continue
                 hx0, hy0, hx1, hy1 = clipped.bounds
                 if hx1 - hx0 < .5 * width or hy1 - hy0 < .5 * height:
+                    continue
+                # Separate benches or fixtures on opposite walls can span half
+                # the bounding box in both axes while leaving the room interior
+                # unhatched. Require at least half of the room's occupied 3x3
+                # grid sub-cells to carry clipped diagonal hatch.
+                occupied_cells = 0
+                hatched_cells = 0
+                for row_i in range(3):
+                    cy0 = top + row_i * height / 3.0
+                    cy1 = top + (row_i + 1) * height / 3.0
+                    for col_i in range(3):
+                        cx0 = left + col_i * width / 3.0
+                        cx1 = left + (col_i + 1) * width / 3.0
+                        cell = _box(cx0, cy0, cx1, cy1).intersection(room_polygon)
+                        if cell.is_empty or cell.area <= 1e-6:
+                            continue
+                        occupied_cells += 1
+                        if not clipped.intersection(cell).is_empty:
+                            hatched_cells += 1
+                if occupied_cells == 0 or hatched_cells * 2 < occupied_cells:
                     continue
                 evidence_id = stable_contract_id("source_native_green_hatch", {
                     "source_sha256": digest, "page_id": floor.page_id,

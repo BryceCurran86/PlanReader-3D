@@ -733,3 +733,39 @@ def test_openings_from_multiple_original_pages_keep_one_document_snapshot():
     quantities = publish_live_opening_area_quantities(_composition(first, second))
     assert len(quantities) == 2
     assert {q.metadata["page_no"] for q in quantities} == {"3", "11"}
+
+
+def test_document_joinery_door_height_accepts_source_swing_width_text_and_rejects_unverified_local_width():
+    seed = _opening(canonical_id="swing-width-entry-door", area_m2=2.52)
+    base = replace(
+        seed,
+        opening_kind="door",
+        area_basis="authenticated_document_joinery_door_height",
+        figured_single_axis_mm=None,
+        figured_area_record_id=None,
+        local_aperture_width_m=1.2,
+        local_aperture_width_record_id="source_swing_width_text_8933d32d",
+        document_joinery_head_height_mm=2100.0,
+        document_joinery_head_height_record_id="document_joinery_head_height_1",
+        evidence_ids=(
+            *seed.evidence_ids,
+            "source_swing_width_text_8933d32d",
+            "document_joinery_head_height_1",
+        ),
+    )
+    q = _opening_quantity(base)
+    assert q is not None
+    assert q.value == pytest.approx(2.52)
+
+    # Non-swing local aperture width record must remain fail-closed
+    non_swing = replace(
+        base,
+        local_aperture_width_record_id="local_aperture_width_non_text_1",
+        evidence_ids=(
+            *seed.evidence_ids,
+            "source_drawn_door_leaf_1",
+            "local_aperture_width_non_text_1",
+            "document_joinery_head_height_1",
+        ),
+    )
+    assert _opening_quantity(non_swing) is None
