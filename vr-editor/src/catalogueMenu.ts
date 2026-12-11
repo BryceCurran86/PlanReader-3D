@@ -1,3 +1,4 @@
+import {ISSUE_TYPES,ISSUE_LABELS,FLAG_KINDS,type IssueType} from "./reviewFlags.ts";
 import type {ObjectGripMode} from "./objectEditHandles.ts";
 import type {DraftGripMode} from "./draftEditHandles.ts";
 import {SLAB_FINISHES} from "./independentSlabs.ts";
@@ -73,7 +74,7 @@ export type MenuAction =
   | { area: "done" }
   | { area: "quest"; action: "grid" | "axis" | "nudge-size" | "pin" | "recenter" | "help" | "back" |
       "drag-gain" | "object-grid" | "magnet-distance" | "compact" | "next-stage" | "next-floor" | "openings" | "next-opening" |
-      "teleport" | "save" | "review" | "overview" | "elevated-view" | "walk-speed" | "multi-select" | "group-paint" | "magnetic" | "clear-group" | "budget" | "budget-baseline" | "budget-clear" | "budget-page" | "wall-profiles" | "dimensions" | "layers" | "reset-layers" | "more-tools" | "hide-tools" | "ghost" | "lighting-night" | "lighting-on" | "all-dimensions" | "environment" | "home" | "quality" }
+      "teleport" | "save" | "review" | "overview" | "elevated-view" | "walk-speed" | "multi-select" | "group-paint" | "magnetic" | "clear-group" | "budget" | "budget-baseline" | "budget-clear" | "budget-page" | "wall-profiles" | "dimensions" | "layers" | "reset-layers" | "more-tools" | "hide-tools" | "ghost" | "lighting-night" | "lighting-on" | "all-dimensions" | "environment" | "home" | "quality" | "flag-wall" | "flag-roof" | "flag-gutter" | "flag-opening" | "flag-finish" | "flag-lighting" | "flag-other" | "flag-ceiling" | "flag-floor" | "flag-fixture" | "flag-fascia" | "flag-downpipe" | "flag-end-batch" | "flag-change-batch" | "flag-finish-mark" | "flag-undo-point" | "flag-cancel-mark" | "flag-use-area" | "flag-use-line" | "flag-use-point" | "flag-continue-mark" | "flag-menu" | "flag-existing" | "flag-remove" | "flag-classify-unclassified" | "flag-classify-missing" | "flag-classify-extra" | "flag-classify-incorrect_position" | "flag-classify-incorrect_size" | "flag-classify-incorrect_type" | "flag-classify-incorrect_material" }
   | {area:"layer";layer:ConstructionLayer}
   | {area:"lining";action:"board"|"inspect"}
   | { area:"wall-profile"; profile:WallProfileId }
@@ -103,6 +104,7 @@ export type QuestMenuState = {
   cabinetPage?:CabinetPage;
   shellSettings?:ShellSettings;
   fenceTools?:boolean;fence?:FenceSettings;hasSite?:boolean;
+  flagRemoval?:boolean; flagDrawing?:{kind:string;shape:string;count:number;saved:number;issueLabel:string}; flagCategory?:boolean; flagClassify?:boolean; flagTargetLabel?:string;
   simpleHome?:boolean;outdoor?:boolean;quality?:"performance"|"balanced"|"high";finishContext?:FinishContext|null;finishGroup?:CatalogueGroup|null;finishPage?:number;activeFinishId?:string;hoverContext?:boolean;slabMm?:number;slabTools?:boolean;selectedSlab?:IndependentSlab;canAddSlab?:boolean;
   rotationPivot?:WallRotationPivot; connectedRotation?:boolean; angleTools?:boolean; feedback?:string;
   selectedWall: PlacedWall | null; selectedCeiling?:CeilingDraft|null; gripMode?:DraftGripMode; objectGripModes?:ObjectGripMode[];objectGripMode?:ObjectGripMode;objectTitle?:string;selectedFeature?:{led:boolean;finish?:string}; gridM: 0.05 | 0.1 | 0.25;
@@ -157,6 +159,33 @@ export function buildMenuLayout(
   const items = (action: ItemAction): MenuAction => ({ area: "items", action });
   const questAction = (action: Extract<MenuAction, {area:"quest"}>["action"]): MenuAction =>
     ({ area: "quest", action });
+  if(quest?.flagRemoval){
+    add("Continue removing",24,88,440,72,questAction("flag-continue-mark"));
+    add("Finish removing",484,88,440,72,questAction("flag-end-batch"));
+    return {buttons,title:"REMOVE ISSUE MARKERS",width:936,height:220,note:"Trigger an existing highlight to remove its issue, not the building object."};
+  }
+  if(quest?.flagDrawing){
+    const d=quest.flagDrawing;
+    add("Continue marking",24,88,440,72,questAction("flag-continue-mark"));
+    add("Finish area ("+d.count+" corners)",484,88,440,72,questAction("flag-finish-mark"),{disabled:d.shape!=="plan-area"||d.count<3});
+    add("Undo last point",24,170,440,72,questAction("flag-undo-point"),{disabled:d.count===0});
+    add("Finish batch ("+d.saved+" saved)",484,170,440,72,questAction("flag-end-batch"));
+    add("Outline an area",24,252,440,72,questAction("flag-use-area"));
+    add("Mark a line",484,252,440,72,questAction("flag-use-line"));
+    add("Mark a position",24,334,440,72,questAction("flag-use-point"));
+    add("Change component / issue",484,334,440,72,questAction("flag-change-batch"));
+    return {buttons,title:d.issueLabel+" "+d.kind.toUpperCase()+" ? "+d.saved+" saved",width:936,height:450,note:"Keep selecting. Each completed mark is saved separately. Finish batch when done."};
+  }
+  if(quest?.flagCategory){
+    FLAG_KINDS.forEach((kind,i)=>add("Flag "+kind,24+(i%2)*460,88+Math.floor(i/2)*72,440,64,questAction(("flag-"+kind) as Extract<MenuAction,{area:"quest"}>["action"])));
+    add("Cancel",484,530,440,64,questAction("hide-tools"));
+    return {buttons,title:"WHAT COMPONENT IS WRONG?",width:936,height:640,note:"Choose a component, then what is wrong with it."};
+  }
+  if(quest?.flagClassify){
+    ISSUE_TYPES.forEach((type,i)=>add(ISSUE_LABELS[type],24+(i%2)*460,88+Math.floor(i/2)*82,440,72,questAction(("flag-classify-"+type) as Extract<MenuAction,{area:"quest"}>["action"])));
+    add("Cancel",484,334,440,72,questAction("hide-tools"));
+    return {buttons,title:"CLASSIFY "+(quest.flagTargetLabel??"ISSUE"),width:936,height:450,note:"Choose what is wrong. The issue will be queued for source review."};
+  }
   if(quest?.floorPolygon){
     const p=quest.floorPolygon;
     add("Continue picking corners",24,88,440,70,questAction("hide-tools"));
@@ -692,6 +721,9 @@ export function buildMenuLayout(
   if (item && itemCanRotate(item)) actions.push({ label: "Rotate " + turn * 90 + "°", target: items({ kind: "rotate" }) });
   if (quest?.compact) {
     const compact: {label:string;action:MenuAction;disabled?:boolean}[]=[
+      {label:"Flag an issue",action:questAction("flag-menu")},
+      {label:"Classify existing flag",action:questAction("flag-existing")},
+      {label:"Remove issues",action:questAction("flag-remove")},
       {label:"Build tools",action:questAction("compact")},
       ...(interaction?.canAddStorey&&!footprint.enabled&&!footprint.changed?[{label:"Copy storey above",action:{area:"storey",copy:true} as const},{label:"Add blank storey",action:{area:"storey",copy:false} as const}]:[]),
       {label:"Property fence",action:{area:"fence"}},

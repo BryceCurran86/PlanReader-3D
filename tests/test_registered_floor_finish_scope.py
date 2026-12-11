@@ -203,3 +203,234 @@ def test_in_place_corroborated_finished_face_scope_view_and_ceiling_view(monkeyp
     rival_claim = replace(claim, canonical_rooms=(rival_room,))
     with pytest.raises(SourceClosedRunConflictError):
         scope.ceiling_recovery_scope_view(rival_claim)
+
+
+def test_recover_consumes_open_plan_section_without_unique_bind_or_firm(monkeypatch):
+    from pb_cross_view_floor_finish_authority import enrich_live_canonical_floor_finishes
+    from pb_cross_view_floor_finish_authority import CrossViewFloorFinishResult
+    from pb_live_canonical_floor_surface import LiveCanonicalFloorSurfaceComposition
+    from pb_migration_contracts import EvidenceResolutionStatus
+    from pb_registered_floor_finish_scope import recover_registered_floor_finish_scopes
+    from pb_source_floor_finish_correspondence_registrar import (
+        SourceFloorFinishCorrespondenceRecords,
+    )
+
+    monkeypatch.setattr(
+        "pb_source_cross_view_floor_correspondence_shadow.resolve_registered_cross_sheet_floor_correspondences",
+        lambda **kwargs: (),
+    )
+    handoff = {
+        "canonical_floor_id": "floor-parent",
+        "proposed_room_label": "WORK ZONE",
+        "issue_section_quantity_from_corroborated_figured_area": True,
+        "area_record_normalized_m2": 12.5,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "mint_unique_mark_correspondence": False,
+        "plan_sheet_mm_dimension_tokens": (
+            {"text": "4500", "bbox": (10.0, 26.0, 28.0, 34.0), "page_index": 0},
+        ),
+        "same_native_block_dimension_tokens": (
+            {
+                "text": "4500",
+                "bbox": (10.0, 26.0, 28.0, 34.0),
+                "page_index": 0,
+                "section_labels": ["WORK ZONE"],
+            },
+        ),
+    }
+    floors = LiveCanonicalFloorSurfaceComposition(
+        status=EvidenceResolutionStatus.CANDIDATE,
+        reason_codes=("test",),
+        floors=(),
+        source_pages=(1,),
+    )
+    finishes = CrossViewFloorFinishResult(
+        status=EvidenceResolutionStatus.ABSTAINED,
+        reason_codes=("test",),
+        records=(),
+        unresolved_canonical_floor_ids=("floor-parent",),
+        open_plan_section_handoffs=(handoff,),
+    )
+    floors = enrich_live_canonical_floor_finishes(floors, finishes)
+    diagnostics = []
+    scopes = recover_registered_floor_finish_scopes(
+        source=N(),
+        rooms=N(rooms=()),
+        floors=floors,
+        room_areas=N(records=()),
+        correspondences=(),
+        quantities=(),
+        diagnostics=diagnostics,
+    )
+    assert scopes == ()
+    assert "open_plan_section_consumed" in diagnostics
+    assert "open_plan_section_hatch_quantity_abstained" in diagnostics
+    recoveries = getattr(floors, "open_plan_section_recoveries", ())
+    assert len(recoveries) == 1
+    assert recoveries[0]["issue_section_quantity_from_corroborated_figured_area"] is True
+    assert recoveries[0]["scope_kind"] == "open_plan_section"
+    assert recoveries[0]["mint_unique_mark_correspondence"] is False
+    assert recoveries[0]["measurement_authorized"] is False
+    assert recoveries[0]["commercial_publishable"] is False
+    assert recoveries[0]["scale_authority"] is False
+    assert recoveries[0]["same_block_tokens_are_not_section_area"] is True
+    assert recoveries[0]["same_native_block_dimension_tokens"][0]["text"] == "4500"
+    assert recoveries[0]["plan_sheet_mm_dimension_tokens"][0]["text"] == "4500"
+    empty_records = SourceFloorFinishCorrespondenceRecords((), (handoff,))
+    assert len(empty_records) == 0
+    diagnostics2 = []
+    recover_registered_floor_finish_scopes(
+        source=N(),
+        rooms=N(rooms=()),
+        floors=LiveCanonicalFloorSurfaceComposition(
+            status=EvidenceResolutionStatus.CANDIDATE,
+            reason_codes=("test",),
+            floors=(),
+            source_pages=(1,),
+        ),
+        room_areas=N(records=()),
+        correspondences=empty_records,
+        quantities=(),
+        diagnostics=diagnostics2,
+    )
+    assert "open_plan_section_consumed" in diagnostics2
+
+
+def test_recoveries_survive_on_floor_objects_live_copies(monkeypatch):
+    from pb_cursor_raster_source_recognition_runtime import (
+        cursor_extra_codes_from_source,
+        cursor_open_plan_section_recoveries_from_floors,
+        cursor_stamp_source_extra_codes,
+    )
+    from pb_registered_floor_finish_scope import recover_registered_floor_finish_scopes
+    from pb_source_floor_finish_correspondence_registrar import (
+        SourceFloorFinishCorrespondenceRecords,
+    )
+
+    monkeypatch.setattr(
+        "pb_source_cross_view_floor_correspondence_shadow.resolve_registered_cross_sheet_floor_correspondences",
+        lambda **kwargs: (),
+    )
+    handoff = {
+        "canonical_floor_id": "floor-parent",
+        "proposed_room_label": "WORK ZONE",
+        "issue_section_quantity_from_corroborated_figured_area": True,
+        "area_record_normalized_m2": 12.5,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+        "mint_unique_mark_correspondence": False,
+    }
+    parent = N(canonical_floor_id="floor-parent")
+    other = N(canonical_floor_id="floor-other")
+    floors = N(floors=(parent, other))
+    recover_registered_floor_finish_scopes(
+        source=N(),
+        rooms=N(rooms=()),
+        floors=floors,
+        room_areas=N(records=()),
+        correspondences=SourceFloorFinishCorrespondenceRecords((), (handoff,)),
+        quantities=(),
+        diagnostics=[],
+    )
+    claim_floors = floors.floors
+    found = cursor_open_plan_section_recoveries_from_floors(claim_floors)
+    assert len(found) == 1
+    assert found[0]["proposed_room_label"] == "WORK ZONE"
+    assert found[0]["measurement_authorized"] is False
+    assert found[0]["mint_unique_mark_correspondence"] is False
+    assert getattr(parent, "open_plan_section_recoveries")
+    assert not getattr(other, "open_plan_section_recoveries", ())
+    src = N()
+    stamped = cursor_stamp_source_extra_codes(
+        src,
+        extra_codes=("ZZQ",),
+        definitions={"FT9": [{"code": "FT9", "status": "corroborated"}]},
+    )
+    assert stamped["stamped"] is True
+    assert stamped["measurement_authorized"] is False
+    assert "ZZQ" in src.cursor_extra_codes
+    assert "FT9" in src.cursor_extra_codes
+    assert "ZZQ" in cursor_extra_codes_from_source(src)["extra_codes"]
+
+
+def test_recover_open_plan_siblings_require_label_and_abstain_when_tied(monkeypatch):
+    from pb_live_canonical_floor_surface import LiveCanonicalFloorSurfaceComposition
+    from pb_migration_contracts import EvidenceResolutionStatus
+    from pb_registered_floor_finish_scope import recover_registered_floor_finish_scopes
+    from pb_source_floor_finish_correspondence_registrar import (
+        SourceFloorFinishCorrespondenceRecords,
+    )
+
+    monkeypatch.setattr(
+        "pb_source_cross_view_floor_correspondence_shadow.resolve_registered_cross_sheet_floor_correspondences",
+        lambda **kwargs: (),
+    )
+    rows = (
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WORK ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "area_record_normalized_m2": 12.5,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        },
+        {
+            "canonical_floor_id": "floor-parent",
+            "proposed_room_label": "WASH ZONE",
+            "issue_section_quantity_from_corroborated_figured_area": True,
+            "area_record_normalized_m2": 8.0,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
+        },
+    )
+    records = SourceFloorFinishCorrespondenceRecords((), rows)
+    diagnostics = []
+    floors = LiveCanonicalFloorSurfaceComposition(
+        status=EvidenceResolutionStatus.CANDIDATE,
+        reason_codes=("test",),
+        floors=(),
+        source_pages=(1,),
+    )
+    recover_registered_floor_finish_scopes(
+        source=N(),
+        rooms=N(rooms=()),
+        floors=floors,
+        room_areas=N(records=()),
+        correspondences=records,
+        quantities=(),
+        diagnostics=diagnostics,
+    )
+    assert diagnostics.count("open_plan_section_consumed") == 2
+    unlabeled = SourceFloorFinishCorrespondenceRecords(
+        (),
+        (
+            {
+                "canonical_floor_id": "floor-parent",
+                "issue_section_quantity_from_corroborated_figured_area": True,
+                "area_record_normalized_m2": 12.5,
+            },
+            {
+                "canonical_floor_id": "floor-parent",
+                "issue_section_quantity_from_corroborated_figured_area": True,
+                "area_record_normalized_m2": 8.0,
+            },
+        ),
+    )
+    diagnostics3 = []
+    recover_registered_floor_finish_scopes(
+        source=N(),
+        rooms=N(rooms=()),
+        floors=LiveCanonicalFloorSurfaceComposition(
+            status=EvidenceResolutionStatus.CANDIDATE,
+            reason_codes=("test",),
+            floors=(),
+            source_pages=(1,),
+        ),
+        room_areas=N(records=()),
+        correspondences=unlabeled,
+        quantities=(),
+        diagnostics=diagnostics3,
+    )
+    assert "open_plan_section_consumed" not in diagnostics3
+    assert "open_plan_section_label_or_floor_unproven" in diagnostics3

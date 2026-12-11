@@ -1,18 +1,19 @@
 import {KTX2Loader} from "three/addons/loaders/KTX2Loader.js";
 import * as THREE from "three";
+import {architecturalAnisotropy} from "./highResolutionGraphics.ts";
 import {plankAtlasPixels} from "./plankAtlas.ts";
 export type ArchitecturalMap="vinyl-colour.jpg"|"vinyl-normal.jpg"|"vinyl-rough.jpg"|"brick-normal.jpg"|"brick-rough.jpg"|"concrete-normal.jpg"|"concrete-rough.jpg"|"block-colour.jpg"|"block-normal.jpg"|"block-rough.jpg"|"cladding-colour.jpg"|"cladding-normal.jpg"|"cladding-rough.jpg"|"plywood-colour.jpg"|"plywood-normal.jpg"|"plywood-rough.jpg"|"plaster-colour.jpg"|"wood-colour.jpg"|"wood-normal.jpg"|"wood-rough.jpg"|"plaster-normal.jpg"|"plaster-rough.jpg"|"grass-colour.jpg"|"tile-colour.jpg"|"tile-normal.jpg"|"fabric-colour.jpg"|"fabric-normal.jpg"|"concrete-colour.jpg"|"brick-colour.jpg";
 export const architecturalAssetUrl=(name:ArchitecturalMap|"outdoor.hdr")=>new URL("architectural-assets/"+name,document.baseURI).href;
-let compression:{loader:KTX2Loader;cache:Map<string,Promise<THREE.CompressedTexture>>;disposed:boolean}|null=null;
+let compression:{loader:KTX2Loader;cache:Map<string,Promise<THREE.CompressedTexture>>;disposed:boolean;anisotropy:number}|null=null;
 export function startArchitecturalCompression(renderer:THREE.WebGLRenderer){
- const session={loader:new KTX2Loader().setTranscoderPath(new URL("basis/",document.baseURI).href).setWorkerLimit(2).detectSupport(renderer),cache:new Map<string,Promise<THREE.CompressedTexture>>(),disposed:false};
+ const session={loader:new KTX2Loader().setTranscoderPath(new URL("basis/",document.baseURI).href).setWorkerLimit(2).detectSupport(renderer),cache:new Map<string,Promise<THREE.CompressedTexture>>(),disposed:false,anisotropy:architecturalAnisotropy(renderer.capabilities.getMaxAnisotropy())};
  compression=session;
  return {loader:session.loader,dispose(){session.disposed=true;if(compression===session)compression=null;for(const task of session.cache.values())void task.then(t=>t.dispose()).catch(()=>{});session.cache.clear();session.loader.dispose();}};
 }
 function compressedPhoto(name:ArchitecturalMap,plank:boolean,session:NonNullable<typeof compression>){
  const normal=name.includes("normal"),colour=name.includes("colour"),pixel=normal?[128,128,255,255]:name==="grass-colour.jpg"?[99,125,69,255]:colour?[238,238,238,255]:[255,255,255,255];
  const texture=new THREE.CompressedTexture([{data:new Uint8Array(pixel),width:1,height:1}],1,1,THREE.RGBAFormat as unknown as THREE.CompressedPixelFormat,THREE.UnsignedByteType);
- texture.colorSpace=colour?THREE.SRGBColorSpace:THREE.NoColorSpace;texture.wrapS=texture.wrapT=THREE.RepeatWrapping;texture.anisotropy=8;texture.minFilter=THREE.LinearFilter;texture.needsUpdate=true;
+ texture.colorSpace=colour?THREE.SRGBColorSpace:THREE.NoColorSpace;texture.wrapS=texture.wrapT=THREE.RepeatWrapping;texture.anisotropy=session.anisotropy;texture.minFilter=THREE.LinearFilter;texture.needsUpdate=true;
  let disposed=false;const onDispose=()=>{disposed=true;};texture.addEventListener("dispose",onDispose);
  const key=name.replace(".jpg",plank?"-plank.ktx2":".ktx2");
  let task=session.cache.get(key);

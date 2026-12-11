@@ -1231,6 +1231,7 @@ class GenericPlanReaderExtractor:
             return bool(cached)
 
         physical_floor_plan_page_flags: Dict[int, bool] = {}
+        page_role_rows: Dict[int, dict] = {}
         resolved_page_titles: Optional[Dict[int, tuple[str, int]]] = None
 
         def _resolved_page_title_map() -> Dict[int, tuple[str, int]]:
@@ -1266,6 +1267,7 @@ class GenericPlanReaderExtractor:
             """
             cached = physical_floor_plan_page_flags.get(page_index)
             if cached is None:
+                page_type, confidence, evidence = "Other", 0, ""
                 try:
                     from pb_page_registration_v1225 import weighted_page_type
 
@@ -1274,14 +1276,14 @@ class GenericPlanReaderExtractor:
                         ("", 0),
                     )
                     if title and title_confidence > 0:
-                        page_type, confidence, _evidence = weighted_page_type(
+                        page_type, confidence, evidence = weighted_page_type(
                             "",
                             p_path.name,
                             title,
                         )
                         cached = page_type == "Floor Plan" and confidence >= 60
                     else:
-                        page_type, confidence, _evidence = weighted_page_type(
+                        page_type, confidence, evidence = weighted_page_type(
                             _native_text(page_index),
                             p_path.name,
                             "",
@@ -1289,7 +1291,21 @@ class GenericPlanReaderExtractor:
                         cached = page_type == "Floor Plan" and confidence >= 64
                 except Exception:
                     cached = False
+                    page_type, confidence, evidence = "Other", 0, ""
                 physical_floor_plan_page_flags[page_index] = bool(cached)
+                try:
+                    from pb_cursor_raster_source_recognition_runtime import (
+                        cursor_page_role_receipt,
+                    )
+
+                    page_role_rows[page_index] = cursor_page_role_receipt(
+                        page_index=page_index,
+                        page_type=str(page_type or "Other"),
+                        confidence=int(confidence or 0),
+                        evidence=str(evidence or ""),
+                    )
+                except Exception:
+                    pass
             return bool(cached)
 
         # The physical claim below owns the one canonical source-native trace
@@ -1300,6 +1316,18 @@ class GenericPlanReaderExtractor:
             "status": "abstained",
             "reason_codes": ["canonical_source_trace_not_run"],
             "traces": [],
+        }
+        from pb_cursor_raster_source_recognition_runtime import (
+            cursor_extractor_finish_scope_placeholder,
+        )
+
+        self.cursor_raster_recognition_live = cursor_extractor_finish_scope_placeholder()
+        self.cursor_raster_canonical_handoff_live = {
+            "status": "abstained",
+            "sidecars": [],
+            "mutates_canonical_walls_openings_rooms": False,
+            "measurement_authorized": False,
+            "commercial_publishable": False,
         }
         first_plan_pages = tuple(
             sorted({i for i in target_pages if 0 <= i < len(doc)
@@ -1410,6 +1438,103 @@ class GenericPlanReaderExtractor:
                 "measurement_authorized": False,
                 "classification_is_not_physical_opening_authority": True,
             }
+
+            # CU01–CU30: raster source recognition. Review/topology only.
+            raster_stages: list[dict] = []
+            try:
+                from pb_cursor_raster_source_recognition_runtime import (
+                    native_vector_segments_from_page_drawings,
+                    run_cursor_raster_recognition_stage,
+                )
+
+                for plan_page in first_plan_pages:
+                    native_bounds = native_plan_bounds.get(plan_page)
+                    if native_bounds is None:
+                        raster_stages.append({
+                            "status": "ABSTAINED",
+                            "reason": NATIVE_PAGE_FRAME_UNRESOLVED,
+                            "page_index": plan_page,
+                            "measurement_authorized": False,
+                            "commercial_publishable": False,
+                        })
+                        continue
+                    page = doc[plan_page]
+                    if not self._page_has_large_raster(page):
+                        raster_stages.append({
+                            "status": "ABSTAINED",
+                            "reason": "no_page_raster_images",
+                            "page_index": plan_page,
+                            "measurement_authorized": False,
+                            "commercial_publishable": False,
+                        })
+                        continue
+                    try:
+                        dpi = int(self._memory_bounded_ocr_dpi(page, preferred_dpi=144))
+                        scale = float(dpi) / 72.0
+                        pix = page.get_pixmap(
+                            matrix=fitz.Matrix(scale, scale), alpha=False,
+                        )
+                        png = pix.tobytes("png")
+                    except Exception:
+                        raster_stages.append({
+                            "status": "ABSTAINED",
+                            "reason": "raster_page_render_unavailable",
+                            "page_index": plan_page,
+                            "measurement_authorized": False,
+                            "commercial_publishable": False,
+                        })
+                        continue
+                    raster_stages.append(
+                        run_cursor_raster_recognition_stage(
+                            png_bytes=png,
+                            dpi=dpi,
+                            source_sha256=_source_sha256(),
+                            page_index=plan_page,
+                            source_image_sha256=hashlib.sha256(png).hexdigest(),
+                            matrix_abcd=(scale, 0.0, 0.0, scale),
+                            native_vector_segments=(
+                                native_vector_segments_from_page_drawings(
+                                    page.get_drawings(),
+                                )
+                            ),
+                            source_words=tuple(page.get_text("words")),
+                        )
+                    )
+            except Exception as raster_exc:
+                raster_stages = [{
+                    "status": "ABSTAINED",
+                    "reason": (
+                        "cursor_raster_recognition_exception:"
+                        f"{type(raster_exc).__name__}"
+                    ),
+                    "measurement_authorized": False,
+                    "commercial_publishable": False,
+                }]
+            self.cursor_raster_recognition_live = {
+                "status": (
+                    "candidate"
+                    if any(stage.get("status") == "CANDIDATE" for stage in raster_stages)
+                    else "abstained"
+                ),
+                "pages": raster_stages,
+                "page_roles": [],
+                "foreign_decoded_page_ids": [],
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+                "official_frozen120_score_change": 0,
+            }
+
+        try:
+            from pb_cursor_raster_source_recognition_runtime import (
+                stamp_cursor_extractor_finish_scope_live,
+            )
+
+            if 0 < len(doc) <= 64:
+                for page_index in range(len(doc)):
+                    _is_physical_floor_plan_page(page_index)
+            stamp_cursor_extractor_finish_scope_live(self, doc, page_role_rows)
+        except Exception:
+            pass
 
         # OCR evidence is source-document scoped. Never carry cached text or
         # page-budget state across separate PDFs when an extractor instance is reused.
@@ -4270,6 +4395,51 @@ class GenericPlanReaderExtractor:
                             ],
                             **supplementary_footprint_diagnostics,
                         }
+                        try:
+                            from pb_cursor_raster_source_recognition_runtime import (
+                                attach_cursor_raster_evidence_to_canonical_trace,
+                                cursor_raster_handoff_live_status,
+                            )
+
+                            raster_pages = list(
+                                (getattr(self, "cursor_raster_recognition_live", {}) or {})
+                                .get("pages") or ()
+                            )
+                            sidecars = []
+                            for trace in canonical_source_traces:
+                                receipt = next(
+                                    (
+                                        row for row in raster_pages
+                                        if isinstance(row, dict)
+                                        and row.get("page_index") == trace.page_index
+                                    ),
+                                    None,
+                                )
+                                if not isinstance(receipt, dict):
+                                    continue
+                                sidecars.append(
+                                    attach_cursor_raster_evidence_to_canonical_trace(
+                                        trace, receipt,
+                                    )
+                                )
+                            self.cursor_raster_canonical_handoff_live = {
+                                "status": cursor_raster_handoff_live_status(sidecars),
+                                "sidecars": sidecars,
+                                "mutates_canonical_walls_openings_rooms": False,
+                                "measurement_authorized": False,
+                                "commercial_publishable": False,
+                            }
+                        except Exception as handoff_exc:
+                            self.cursor_raster_canonical_handoff_live = {
+                                "status": "abstained",
+                                "reason": (
+                                    "cursor_raster_canonical_handoff_exception:"
+                                    f"{type(handoff_exc).__name__}"
+                                ),
+                                "mutates_canonical_walls_openings_rooms": False,
+                                "measurement_authorized": False,
+                                "commercial_publishable": False,
+                            }
 
                 self.physical_net_wall_live = {
                     "status": physical_wall_result.status.value,
