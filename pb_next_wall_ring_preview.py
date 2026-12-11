@@ -833,18 +833,47 @@ def _opposing_t_junction_span(
             merged[-1] = (prev_lo, max(prev_hi, hi))
         else:
             merged.append((lo, hi))
-    if merged[0][0] - lo_target > max_gap:
+    # A short interruption alone is not a T-junction: it can be an
+    # aperture or missing source ink. Require two transverse native faces
+    # terminating on the interrupted face, projecting away from the intact
+    # face, before using the intact run as topology continuity.
+    contact = _STROKE_PAIR_CLUSTER_PT
+    if merged[0][0] - lo_target > contact or hi_target - merged[-1][1] > contact:
         return None
+    direction = 1 if opp_perp > ext_face[2] else -1
+    witnesses = set()
+
+    def terminating_faces(along: float) -> set[int]:
+        return {
+            stroke[0]
+            for stroke in strokes
+            if stroke[1] is not horiz
+            and abs(stroke[2] - along) <= contact
+            and (
+                (direction > 0 and abs(stroke[3] - opp_perp) <= contact
+                 and stroke[4] - opp_perp >= _STROKE_PAIR_MIN_SPAN)
+                or
+                (direction < 0 and abs(stroke[4] - opp_perp) <= contact
+                 and opp_perp - stroke[3] >= _STROKE_PAIR_MIN_SPAN)
+            )
+        }
+
     for i in range(len(merged) - 1):
-        gap = merged[i + 1][0] - merged[i][1]
+        left, right = merged[i][1], merged[i + 1][0]
+        gap = right - left
         if gap > max_gap:
             return None
-    if hi_target - merged[-1][1] > max_gap:
-        return None
+        if gap <= contact:
+            continue
+        first = terminating_faces(left)
+        second = terminating_faces(right)
+        if not first or not second or not (first - second and second - first):
+            return None
+        witnesses.update(first | second)
     covered = sum(hi - lo for lo, hi in merged)
     if covered < 0.70 * (hi_target - lo_target):
         return None
-    opp_paths = tuple(sorted({s[0] for s in opp_strokes}))
+    opp_paths = tuple(sorted({s[0] for s in opp_strokes} | witnesses))
     return lo_target, hi_target, opp_paths
 
 

@@ -198,6 +198,7 @@ class SourceOpeningCandidate:
     physical_opening_authenticated: bool = False
     native_path_ids: tuple[int, ...] = ()
     door_mechanism: str | None = None  # "hinged", "sliding", or None
+    host_wall_path_ids: tuple[int, ...] = ()  # canonical threshold wall witnesses, not opening-symbol paths
 
 
 @dataclass(frozen=True)
@@ -285,6 +286,7 @@ class ExtractedSourcePlanGeometry:
     level_id: str = "level-1"
     storey_label: str = ""
     stair_voids: tuple[dict[str, Any], ...] = ()
+    native_swing_arcs: tuple = ()
 
     def inventory_summary(self) -> dict[str, Any]:
         by_role: dict[str, int] = {}
@@ -673,6 +675,20 @@ def consolidate_wall_segments(
     different structural roles (``exterior``, ``party_wall``, ``internal``).
     """
     cos_tol = math.cos(math.radians(angle_tol_deg))
+
+    def compatible_band(a, d, thickness, t0, t1, path_ids):
+        separation = abs(a["d"]-d)
+        if separation > max(lateral_tol_m, 0.6*max(a["thickness_m"],thickness)):
+            return False
+        # Never collapse distinct, side-by-side source-owned internal bands.
+        # Preserve established consolidation for overlapping bodies, mitered
+        # end fragments, exterior-ring offsets and provisional raster rows.
+        if (a["role"] == "internal" and a["path_ids"] and path_ids
+                and a["path_ids"].isdisjoint(path_ids)
+                and min(a["t1"],t1)-max(a["t0"],t0) > .15
+                and separation > (a["thickness_m"]+thickness)/2 + .002):
+            return False
+        return True
     # Represent each segment as canonical direction (ux, uy) with ux > 0 or (ux == 0 and uy > 0).
     groups: list[dict[str, Any]] = []
 
@@ -711,7 +727,7 @@ def consolidate_wall_segments(
             dot = abs(g["ux"] * ux + g["uy"] * uy)
             if dot < cos_tol:
                 continue
-            if abs(g["d"] - d) > max(lateral_tol_m, 0.6 * max(g["thickness_m"], seg.thickness_m)):
+            if not compatible_band(g,d,seg.thickness_m,t0,t1,set(seg.native_path_ids)):
                 continue
             # Check axial overlap or tight touch (never bridge doorways).
             if t0 <= g["t1"] + gap_tol_m and t1 >= g["t0"] - gap_tol_m:
@@ -763,7 +779,7 @@ def consolidate_wall_segments(
                 if (
                     a["role"] == b["role"]
                     and abs(a["ux"] * b["ux"] + a["uy"] * b["uy"]) >= cos_tol
-                    and abs(a["d"] - b["d"]) <= max(lateral_tol_m, 0.6 * max(a["thickness_m"], b["thickness_m"]))
+                    and compatible_band(a,b["d"],b["thickness_m"],b["t0"],b["t1"],b["path_ids"])
                     and b["t0"] <= a["t1"] + gap_tol_m
                     and b["t1"] >= a["t0"] - gap_tol_m
                 ):
@@ -2640,7 +2656,9 @@ def _internal_walls_from_recorded_wall_fills(
     from shapely.geometry import LineString as _LineString
     from shapely.ops import unary_union as _unary_union
 
-    from pb_layered_wall_doorway_room_ring_shadow import is_explicit_wall_layer_name
+    from pb_layered_wall_doorway_room_ring_shadow import (
+        is_explicit_wall_layer_name, _orthogonal_wall_fill_strips,
+    )
 
     covered = _unary_union([
         _LineString([w.start_m, w.end_m]).buffer(0.5 * w.thickness_m, cap_style=2)
@@ -2649,7 +2667,26 @@ def _internal_walls_from_recorded_wall_fills(
     ]) if existing else ShapelyPolygon()
     fx0, fy0, fx1, fy1 = footprint_bbox_pt
     out: list[SourceWallSegment] = []
+    # A polygon bounding box is not a wall body. Use the already established
+    # canonical orthogonal-fill decomposition for notches/pockets. Do not fill
+    # their missing quadrants or holes. Unresolved curved/mitered shapes stay
+    # in the canonical candidate model, rather than inventing a rectangle.
+    pieces = []
     for key, poly in sorted(fills.items(), key=lambda kv: (int(kv[0][0]), tuple(kv[1].bounds))):
+        if not poly.is_valid or poly.is_empty:
+            continue
+        bbox_area = (poly.bounds[2]-poly.bounds[0])*(poly.bounds[3]-poly.bounds[1])
+        if bbox_area <= 0:
+            continue
+        if not poly.interiors and poly.area >= .85*bbox_area:
+            pieces.append((key,poly,0))
+        elif not poly.interiors and len(poly.exterior.coords) <= 128:
+            for i,bar in enumerate(_orthogonal_wall_fill_strips(int(key[0]),poly)):
+                # The producer has a noise buffer. Require the actual cell to
+                # be inside the unbuffered source polygon for VR wall bodies.
+                if bar.polygon.difference(poly).area <= 1e-6*bar.polygon.area:
+                    pieces.append((key,bar.polygon,i+1))
+    for key, poly, part in pieces:
         path_idx = int(key[0])
         if path_idx in excluded_path_ids or not 0 <= path_idx < len(drawings):
             continue
@@ -2677,7 +2714,7 @@ def _internal_walls_from_recorded_wall_fills(
             continue
         out.append(
             SourceWallSegment(
-                wall_id=f"raw-int-fill-{path_idx:05d}",
+                wall_id=f"raw-int-fill-{path_idx:05d}" + (f"-part-{part}" if part else ""),
                 role="internal",
                 start_m=p0,
                 end_m=p1,
@@ -3760,6 +3797,7 @@ def _extract_source_plan_geometry_with_doc(
         topology_only: bool = True,
         door_mechanism: str | None = None,
         native_path_ids: Sequence[int] = (),
+        host_wall_path_ids: Sequence[int] = (),
     ) -> None:
         nonlocal op_counter
         x0, y0, x1, y1 = (float(v) for v in bbox_pts[:4])
@@ -3781,6 +3819,7 @@ def _extract_source_plan_geometry_with_doc(
                 physical_opening_authenticated=False,
                 native_path_ids=tuple(int(p) for p in native_path_ids),
                 door_mechanism=door_mechanism,
+                host_wall_path_ids=tuple(sorted(set(int(p) for p in host_wall_path_ids))),
             )
         )
 
@@ -3837,6 +3876,7 @@ def _extract_source_plan_geometry_with_doc(
                 family="internal_swing",
                 door_mechanism="swing",
                 native_path_ids=closure["native_path_indices"],
+                host_wall_path_ids=closure.get("wall_path_indices", ()),
             )
         elif closure["kind"] == "cavity_slider_cs_closure":
             closure_internal_count += 1
@@ -3847,6 +3887,7 @@ def _extract_source_plan_geometry_with_doc(
                 topology_only=True,
                 door_mechanism="cavity",
                 native_path_ids=closure["native_path_indices"],
+                host_wall_path_ids=closure.get("wall_path_indices", ()),
             )
         elif closure["kind"] == KIND_SLIDING_LEAF:
             _add_bbox_opening(
@@ -3856,6 +3897,7 @@ def _extract_source_plan_geometry_with_doc(
                 topology_only=True,
                 door_mechanism="sliding",
                 native_path_ids=closure["native_path_indices"],
+                host_wall_path_ids=closure.get("wall_path_indices", ()),
             )
 
     # Emit internal doorways recovered via strict door-mark-to-gap corroboration (deduplicated).
@@ -3913,6 +3955,13 @@ def _extract_source_plan_geometry_with_doc(
 
     # Bridge collinear wall stubs across traced doorway/window gaps so openings have continuous hosts.
     bridged_walls = bridge_opening_wall_gaps(consolidated_walls, openings)
+    from pb_vr_native_partition_returns import recover_native_partition_returns, recover_native_wall_end_contacts
+    bridged_walls = recover_native_partition_returns(
+        bridged_walls, drawings, _to_m, m_per_pt, openings,
+        bounds_pt=(min_x-pad_pt,min_y-pad_pt,max_x+pad_pt,max_y+pad_pt),
+        canonical_path_ids={pid for row in traced_walls for pid in row.get("native_path_indices", ())},
+    )
+    bridged_walls = recover_native_wall_end_contacts(bridged_walls, drawings, traced_walls, _to_m, openings)
 
     # Apply source-documented wall height when corroborated across elevation/section sheets.
     if vertical.wall_height_m is not None and vertical.wall_height_authority != "unknown_height":
@@ -4056,6 +4105,7 @@ def _extract_source_plan_geometry_with_doc(
     stair_voids = _detect_stair_void_zones(
         raw_words, classified_rooms, origin_pdf_pts=(min_x, min_y), m_per_pt=m_per_pt
     )
+    from pb_vr_native_door_swing import native_quarter_arcs
     return ExtractedSourcePlanGeometry(
         source_sha256=sha256,
         file_name=path.name,
@@ -4075,6 +4125,7 @@ def _extract_source_plan_geometry_with_doc(
         level_id=level_id,
         storey_label=storey_label,
         stair_voids=stair_voids,
+        native_swing_arcs=native_quarter_arcs(drawings, (min_x,min_y), m_per_pt),
     )
 
 
@@ -4156,14 +4207,24 @@ def _project_openings_onto_walls(
     wall_height_m: float,
     max_perp_dist_m: float = 0.45,
     unhosted_out: list[dict[str, Any]] | None = None,
+    host_diagnostics_out: list[dict[str, Any]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Attach traced openings cleanly onto their nearest host wall without overlap."""
     hosted: dict[str, list[dict[str, Any]]] = {w.wall_id: [] for w in walls}
     for op in openings:
+        if (not math.isfinite(op.width_m) or op.width_m <= 0
+                or not all(math.isfinite(v) for v in op.center_m)):
+            if unhosted_out is not None:
+                unhosted_out.append({"openingId": op.opening_id, "family": op.family,
+                                     "widthM": op.width_m if math.isfinite(op.width_m) else None,
+                                     "reasonCode": "invalid_source_opening_geometry"})
+            continue
+        candidates: list[tuple[float, SourceWallSegment, float]] = []
         best_wall: SourceWallSegment | None = None
-        best_dist = max_perp_dist_m
         best_offset = 0.0
         saw_short_aligned = False
+        lineage_hosts = []
+        witnesses = set(op.host_wall_path_ids)
         for w in walls:
             length = w.length_m
             dx = w.end_m[0] - w.start_m[0]
@@ -4179,16 +4240,49 @@ def _project_openings_onto_walls(
             ry = op.center_m[1] - w.start_m[1]
             along = rx * ux + ry * uy
             perp = abs(-uy * rx + ux * ry)
-            if perp > best_dist:
+            if perp > max_perp_dist_m:
                 continue
             if along < 0.05 or along > length - 0.05:
                 continue
             if length < max(0.50, op.width_m - 0.25):
                 saw_short_aligned = True
                 continue
-            best_dist = perp
-            best_wall = w
-            best_offset = along - 0.5 * op.width_m
+            offset = along - .5 * op.width_m
+            candidates.append((perp, w, offset))
+            # Source wall witnesses can disambiguate two nearby parallel walls,
+            # but only if the whole original aperture fits inside that host and
+            # its centre lies within the physical wall band. No forced shifts.
+            if (witnesses and witnesses.intersection(w.native_path_ids)
+                    and perp <= w.thickness_m/2 + .015
+                    and offset >= .05-1e-6 and offset+op.width_m <= length-.05+1e-6):
+                lineage_hosts.append((perp, w, offset))
+        tied_wall_ids: set[str] = set()
+        if candidates:
+            candidates.sort(key=lambda row: row[0])
+            best_dist, best_wall, best_offset = candidates[0]
+            tied_wall_ids = {
+                row[1].wall_id for row in candidates
+                if row[0] <= best_dist + 1e-6
+            }
+        # Multiple source-owned candidates are not resolved by an arbitrary
+        # nearest-path tie. A unique canonical wall witness may disambiguate
+        # the preview host; otherwise equal-distance walls remain unresolved.
+        lineage_status = "provisional_geometry_only"
+        lineage_by_wall = {row[1].wall_id: row for row in lineage_hosts}
+        if len(lineage_by_wall) == 1:
+            _lineage_dist, best_wall, best_offset = next(iter(lineage_by_wall.values()))
+            lineage_status = "unique_canonical_wall_witness"
+        elif witnesses:
+            lineage_status = (
+                "ambiguous_canonical_wall_witness"
+                if lineage_by_wall else "canonical_wall_witness_unresolved"
+            )
+        if len(tied_wall_ids) > 1 and lineage_status != "unique_canonical_wall_witness":
+            if unhosted_out is not None:
+                unhosted_out.append({"openingId": op.opening_id, "family": op.family,
+                                     "widthM": op.width_m,
+                                     "reasonCode": "ambiguous_host_wall"})
+            continue
         if best_wall is None:
             if unhosted_out is not None:
                 unhosted_out.append(
@@ -4202,7 +4296,16 @@ def _project_openings_onto_walls(
             continue
 
         length = best_wall.length_m
-        width_m = min(op.width_m, length - 0.10)
+        if op.physical_opening_authenticated and (
+            best_offset < 0.05 - 1e-6
+            or best_offset + op.width_m > length - 0.05 + 1e-6
+        ):
+            if unhosted_out is not None:
+                unhosted_out.append({"openingId": op.opening_id, "family": op.family,
+                                     "widthM": op.width_m,
+                                     "reasonCode": "authenticated_opening_outside_host"})
+            continue
+        width_m = op.width_m if op.physical_opening_authenticated else min(op.width_m, length - 0.10)
         if width_m < 0.40:
             if unhosted_out is not None:
                 unhosted_out.append(
@@ -4230,7 +4333,7 @@ def _project_openings_onto_walls(
             ov = min(hi_m, e_hi) - max(lo_m, e_lo)
             if ov <= -0.005:
                 continue
-            if ov > 0.06:
+            if op.physical_opening_authenticated or ov > 0.06:
                 hard_overlap = True
                 break
             if lo_m < e_lo and hi_m > e_lo - 0.005:
@@ -4306,6 +4409,12 @@ def _project_openings_onto_walls(
                 elif width_m >= 1.5:
                     row["doorMechanism"] = "stacker"
         existing.append(row)
+        if host_diagnostics_out is not None:
+            changed = abs(width_m-op.width_m) > .001 or abs(offset_m-best_offset) > .001
+            host_diagnostics_out.append({"openingId":op.opening_id,"wallId":best_wall.wall_id,
+                "status":lineage_status,"sourceWallPathIds":list(op.host_wall_path_ids),
+                "previewApertureAdjusted":changed,"sourceWidthM":op.width_m,
+                "previewWidthM":round(width_m,4),"measurementAuthorized":False})
 
     wall_len_by_id = {w.wall_id: w.length_m for w in walls}
     for wid, openings_list in hosted.items():
@@ -4330,7 +4439,8 @@ def _project_openings_onto_walls(
                 if wid_m >= 1.5:
                     row["doorMechanism"] = "stacker"
                 else:
-                    row["doorMechanism"] = "swing"
+                    row.pop("doorMechanism",None)
+                    row["doorSwingUnverified"] = True
     return hosted
 
 
@@ -4390,11 +4500,13 @@ def build_editable_vr_design_copy(
     )
 
     unhosted_openings: list[dict[str, Any]] = []
+    host_diagnostics: list[dict[str, Any]] = []
     hosted_openings = _project_openings_onto_walls(
         extracted.walls,
         extracted.openings,
         wall_height_m=wall_h,
         unhosted_out=unhosted_openings,
+        host_diagnostics_out=host_diagnostics,
     )
     # Apply documented door head height when present and valid inside wall height.
     if ve.door_head_height_m is not None and 1.8 <= ve.door_head_height_m <= wall_h - 0.05:
@@ -4420,6 +4532,9 @@ def build_editable_vr_design_copy(
             }
         )
 
+    from pb_vr_native_door_swing import apply_source_door_swings
+    apply_source_door_swings(draft_walls, extracted.native_swing_arcs)
+
     draft_ceilings: list[dict[str, Any]] = []
     exterior_covered_rooms: list[SourceRoomPolygon] = []
     exterior_uncovered_rooms: list[SourceRoomPolygon] = []
@@ -4442,6 +4557,7 @@ def build_editable_vr_design_copy(
                 "end": [round(x1, 4), round(y1, 4)],
                 "heightM": ceil_h,
                 "polygon": [[p[0], p[1]] for p in room.polygon_m],
+                **({"previewFloorFinish": {"VINYL":"vinyl","TIMBER":"timber","TILES":"tile","TILE":"tile","CONCRETE":"concrete","CARPET":"carpet"}[room.floor_finish_hint.strip().upper()]} if room.floor_finish_hint.strip().upper() in {"VINYL","TIMBER","TILES","TILE","CONCRETE","CARPET"} else {}),
             }
         )
 
@@ -4501,6 +4617,7 @@ def build_editable_vr_design_copy(
                 "unhostedCount": len(unhosted_openings),
                 "unhostedByReason": unhosted_by_reason,
                 "unhosted": unhosted_openings,
+                "hostDiagnostics": host_diagnostics,
             },
         },
         "source": scope,

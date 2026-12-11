@@ -340,6 +340,75 @@ def assign_ceiling_to_footprint(evidence: RcpSetEvidence, *, target_page_no: int
                                       None if footprint_area_m2 is None else float(footprint_area_m2))
 
 
+def _cursor_rcp_skip_unique_bind(
+    *,
+    source_bytes: bytes,
+    proposed_room_label: str | None,
+    target_page_id: str,
+    section_handoffs_out: list | None,
+    room_polygon_pdf_pts=None,
+) -> bool:
+    """Cursor bind gate before unique figured-extent / unique-mark mint.
+
+    Open-plan section labels skip exclusive-room correspondence when the
+    parent wall-bounded ring and label_rows share this head. Exclusive
+    rooms with no matching section label are unchanged. Never FIRM.
+    """
+    try:
+        from pb_cursor_raster_source_recognition_runtime import (
+            cursor_corroborated_figured_area_section_handoff,
+            cursor_finish_scope_packet_from_pdf_bytes,
+            cursor_section_not_room_bind_gate,
+            cursor_skip_rcp_unique_bind_for_open_plan_section,
+        )
+    except ImportError:
+        return False
+    pkt = cursor_finish_scope_packet_from_pdf_bytes(source_bytes) or {}
+    if not isinstance(pkt, dict):
+        pkt = {}
+    tokens = tuple(
+        str(tok or "").strip()
+        for tok in (
+            *(pkt.get("title_strip_room_names") or ()),
+            *(pkt.get("open_plan_section_names") or ()),
+        )
+        if str(tok or "").strip()
+    )
+    rcp_skip = cursor_skip_rcp_unique_bind_for_open_plan_section(
+        proposed_room_label=proposed_room_label,
+        section_label_tokens=tokens,
+    )
+    gate = cursor_section_not_room_bind_gate(
+        proposed_room_label=proposed_room_label,
+        section_label_tokens=tokens,
+        title_strip_label_tokens=pkt.get("title_strip_room_names") or (),
+        wall_bounded_polygon_pdf_pts=room_polygon_pdf_pts,
+        label_rows=pkt.get("label_rows") or (),
+        parent_page_id=str(target_page_id),
+        hatch_tick_regions=pkt.get("hatch_tick_regions") or (),
+        white_background_fill_receipts=pkt.get("white_background_fill_receipts") or (),
+    )
+    skip = bool(
+        rcp_skip.get("skip_unique_bind") or gate.get("skip_unique_bind")
+    )
+    if skip and section_handoffs_out is not None:
+        section = {}
+        if cursor_corroborated_figured_area_section_handoff is not None:
+            section = cursor_corroborated_figured_area_section_handoff(gate=gate) or {}
+        if isinstance(section, dict):
+            section_handoffs_out.append(
+                {
+                    "proposed_room_label": proposed_room_label,
+                    **dict(section),
+                    "skip_unique_bind": True,
+                    "unique_floor_mark_bind_allowed": False,
+                    "measurement_authorized": False,
+                    "commercial_publishable": False,
+                }
+            )
+    return skip
+
+
 def register_rcp_ceiling_correspondence(
     *,
     document_id: str,
@@ -355,6 +424,8 @@ def register_rcp_ceiling_correspondence(
     room_polygon_pdf_pts,
     source_bytes: bytes,
     footprint_area_m2: float | None = None,
+    proposed_room_label: str | None = None,
+    section_handoffs_out: list | None = None,
 ):
     """Mint and register the correspondence receipt for one room, or return None.
 
@@ -402,6 +473,14 @@ def register_rcp_ceiling_correspondence(
     ):
         return None
     evidence = rcp_set_evidence(source_bytes)
+    if _cursor_rcp_skip_unique_bind(
+        source_bytes=source_bytes,
+        proposed_room_label=proposed_room_label,
+        target_page_id=str(target_page_id),
+        section_handoffs_out=section_handoffs_out,
+        room_polygon_pdf_pts=room_polygon_pdf_pts,
+    ):
+        return None
     room_box = _rect(room_polygon_pdf_pts)
     hit = None if room_box is None else match_room(evidence, target_page_no=target_page_no,
                                                    room_polygon_pdf_pts=room_polygon_pdf_pts)

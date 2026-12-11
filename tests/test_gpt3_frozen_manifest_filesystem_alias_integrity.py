@@ -210,21 +210,28 @@ def test_json_same_byte_inode_replacement_during_read_is_rejected(
     path = tmp_path / "synthetic.json"
     raw = b'{"schema_version":"2.0"}'
     path.write_bytes(raw)
-    original_fstat = os.fstat
+    replacement = tmp_path / "replacement.json"
+    replacement.write_bytes(raw)
+    # Same bytes and same modified time, so only the file identity differs.
+    stamp = path.stat()
+    os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    original_lstat = Path.lstat
+    original_inode = original_lstat(path).st_ino
     calls = 0
 
-    def replacing_fstat(fd):
+    def replacing_lstat(self):
+        # Swap just before the closing check. Windows refuses to replace a file
+        # that is still open, so the swap cannot be staged while it is read.
         nonlocal calls
-        calls += 1
-        snapshot = original_fstat(fd)
-        if calls == 2:
-            replacement = tmp_path / "replacement.json"
-            replacement.write_bytes(raw)
-            os.replace(replacement, path)
-        return snapshot
+        if self == path:
+            calls += 1
+            if calls == 2:
+                os.replace(replacement, path)
+        return original_lstat(self)
 
-    monkeypatch.setattr(guard.os, "fstat", replacing_fstat)
+    monkeypatch.setattr(Path, "lstat", replacing_lstat)
     with pytest.raises(ValueError, match="changed during verification"):
         guard._json(path)
+    assert calls == 2
     assert path.read_bytes() == raw
-    assert calls >= 2
+    assert original_lstat(path).st_ino != original_inode

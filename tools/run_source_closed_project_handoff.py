@@ -479,6 +479,26 @@ _EXPECTED_FAMILIES_BY_GROUP: dict[str, tuple[str, ...]] = {
 }
 
 
+def _published_quantity_families(
+    family_runs: Sequence[tuple[str, SealedSourceClosedRun]],
+) -> set[str]:
+    """Families that really have sealed rows, by run name and by the family each quantity carries.
+
+    Run names and quantity families differ (the ``ceiling_area`` run seals ``ceiling_lining`` rows, the
+    ``opening_metric_axes`` run seals widths and heights), so comparing run names alone reported sealed rows as
+    unemitted. Emitted never means complete: it says a family has at least one sealed row.
+    """
+    published = {name for name, _run in family_runs}
+    for _name, run in family_runs:
+        published.update(
+            str(getattr(quantity, "family", "")) for quantity in (getattr(run, "quantities", ()) or ())
+        )
+    if {"opening_width", "opening_height"} <= published:
+        published.add("opening_linear")
+    published.discard("")
+    return published
+
+
 def _reject_symlink_ancestors(target: Path, *, trusted_root: Path) -> Path:
     """Resolve ``target`` and require it to stay strictly inside ``trusted_root`` with zero symlinks."""
     if trusted_root.is_symlink() or not trusted_root.is_dir():
@@ -922,7 +942,9 @@ def _publish_source_measurement_artifacts(
 
     emitted_families = sorted({family for family, _run in family_runs})
     expected_families = _EXPECTED_FAMILIES_BY_GROUP.get(clean_family_group, ())
-    unemitted_families = sorted(set(expected_families) - set(emitted_families))
+    unemitted_families = sorted(
+        set(expected_families) - _published_quantity_families(family_runs)
+    )
     all_expected_emitted = (
         len(unemitted_families) == 0 and not floor_finish_family_abstained
         and not summary.get("registered_source_family_failures")
@@ -935,6 +957,133 @@ def _publish_source_measurement_artifacts(
         if all_expected_emitted
         else "incomplete_unemitted_or_abstained_families"
     )
+
+
+def _run_opening_reconciliation(
+    summary: dict[str, Any], claim, pdf_path: Path, output_dir: Path, mode: str,
+    *, source_native_finish_text_shadow: bool,
+):
+    """Compare every opening's drawn gap with its printed size (see pb_opening_label_aperture_reconciliation).
+
+    ``report`` writes opening_reconciliation.json and changes nothing. ``apply`` also withdraws the areas that repeat
+    an opening already measured; ``apply-with-dimensions`` adds the proven widths and heights as well. A failed comparison leaves the claim as it was."""
+    from pb_opening_label_aperture_reconciliation import (
+        apply_opening_reconciliation, collect_opening_gaps, reconcile_opening_gaps,
+    )
+
+    before = len(claim.opening_quantity_evidence)
+    try:
+        gaps, printed = collect_opening_gaps(
+            claim, pdf_path.read_bytes(), source_native_finish_text_shadow=source_native_finish_text_shadow)
+        reconciliation = reconcile_opening_gaps(gaps, printed)
+        applied = claim if mode == "report" else apply_opening_reconciliation(
+            claim, reconciliation, publish_dimensions=mode == "apply-with-dimensions")
+    except (TypeError, ValueError, RuntimeError) as exc:
+        summary["opening_reconciliation"] = {
+            "mode": mode, "applied": False, "error_type": type(exc).__name__, "openings_changed": False}
+        return claim
+    report = reconciliation.to_dict()
+    _write_json(output_dir / "opening_reconciliation.json", report)
+    summary["opening_reconciliation"] = {
+        "mode": mode, "applied": applied is not claim,
+        # e.g. records read from a scanned page: no drawn jambs to compare, so nothing was said about them
+        "openings_not_compared": len(claim.canonical_openings) - len(reconciliation.dispositions),
+        "opening_area_rows_before": before, "opening_area_rows_after": len(applied.opening_quantity_evidence),
+        **{key: report[key] for key in ("disposition_counts", "published_areas", "printed_labels")},
+    }
+    return applied
+
+
+def _adopt_layered_plan_publication(
+    summary: dict[str, Any], *, pdf_path: Path, output_dir: Path, project_id: str, workspace_id: int,
+    source_sha256: str, family_runs, combined, customer_rows,
+):
+    """The normal customer list of a drawing whose named wall layers measure (owner decision, 11 December 2026).
+
+    Returns ``(family_runs, combined, rows, family rows)`` or None to keep the result the run already has. The result
+    it replaces is kept, whole and sealed, below superseded_by_layered_plan/. Nothing here selects a project: a drawing
+    that does not measure, or whose printed areas do not confirm the measurement, never gets here."""
+    from pb_layered_plan_publication import publish_whole_project
+
+    report: dict[str, Any] = {"adopted": False}
+    summary["layered_plan_publication"] = report
+    try:
+        payload = pdf_path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != source_sha256:
+            raise RuntimeError("source PDF SHA changed during production handoff")
+        result = publish_whole_project(payload, project_id=project_id, workspace_id=workspace_id)
+        if result.status != "published":
+            report["reason"] = result.reason
+            return None
+        runs = list(result.family_runs)
+        lost = sorted({name for name, _run in family_runs} - {name for name, _run in runs})
+        if lost:
+            report["reason"] = "families_only_in_the_existing_result:" + ",".join(lost)
+            return None
+        merged = combine_source_closed_runs(tuple(run for _name, run in runs), project_id=project_id)
+        rows = tuple(result.customer_rows)
+        verified = verify_sealed_customer_output(merged, rows)
+        if (set(merged.source_sha256s) != {source_sha256} or verified.customer_row_count != len(merged.quantities)
+                or set(verified.verified_quantity_ids) != {q.quantity_id for q in merged.quantities}):
+            raise RuntimeError("layered plan customer rows do not match their seal")
+    except Exception as exc:  # the run keeps the result it already has
+        report["reason"] = f"layered_plan_publication_failed:{type(exc).__name__}"
+        return None
+    if combined is not None:
+        previous = output_dir / "superseded_by_layered_plan"
+        _write_text_atomic(previous / f"{project_id}.json", combined.to_json())
+        _write_json(previous / "customer_rows.json", list(customer_rows or ()))
+        report["superseded_run_id"] = combined.run_id
+        report["superseded_customer_row_count"] = len(customer_rows or ())
+        report["superseded_folder"] = str(previous)
+    _write_json(output_dir / "layered_plan_not_published.json", list(result.not_published))
+    report.update(adopted=True, reason=result.reason, plan_page=result.measurement.page_no, totals=result.totals(),
+                  not_published=len(result.not_published))
+    summary["family_counts"] = {name: len(run.quantities) for name, run in runs}
+    summary["full_project_customer_first_gate"] = "PROJECT_VERIFIED"
+    summary["full_project_customer_error_type"] = None
+    by_family = {}
+    for name in ("floor_finish_area", "wall_finish_area", "ceiling_area"):
+        own = {q.quantity_id for run_name, run in runs if run_name == name for q in run.quantities}
+        by_family[name] = tuple(row for row in rows if row["quantity_id"] in own) or None
+        summary[f"{name.removesuffix('_area')}_customer_first_gate"] = (
+            "FAMILY_VERIFIED" if by_family[name] else "NO_SEALED_" + name.removesuffix("_area").upper())
+    return runs, merged, rows, by_family
+
+
+def _run_layered_plan_measurement(summary: dict[str, Any], claim, pdf_path: Path, output_dir: Path) -> None:
+    """Review only: walls, openings, rooms, ceilings and wall faces measured from named wall layers and printed sizes,
+    and an answer for every wall candidate (see pb_layered_plan_measurement_shadow). Publishes nothing."""
+    from pb_document_door_head import document_door_head_mm
+    from pb_layered_plan_measurement_shadow import dispose_wall_candidates, measure_layered_plan
+
+    try:
+        payload = pdf_path.read_bytes()
+        unresolved = set(claim.unresolved_wall_candidate_ids)
+        candidates: dict[int, dict[str, dict]] = {}
+        for wall in claim.canonical_walls:
+            for member in wall.plan_members:
+                candidates.setdefault(int(wall.page_id), {})[str(member.wall_candidate_id)] = {
+                    "id": str(member.wall_candidate_id), "line": member.centerline_pts,
+                    "primitives": member.source_primitive_ids}
+        door_head, pages = document_door_head_mm(payload), []
+        for page_no, rows in sorted(candidates.items()):
+            measured = measure_layered_plan(payload, page_no, door_head_mm=door_head)
+            pages.append({
+                "measurement": measured.to_dict(),
+                "unresolved_wall_candidates": dispose_wall_candidates(
+                    payload, page_no, [row for key, row in rows.items() if key in unresolved], measured.walls)})
+    except (TypeError, ValueError, RuntimeError, AttributeError) as exc:
+        summary["layered_plan_measurement"] = {"error_type": type(exc).__name__, "published": False}
+        return
+    located = {key for rows in candidates.values() for key in rows}
+    _write_json(output_dir / "layered_plan_measurement_REVIEW_ONLY.json", {
+        "document_joinery_head_mm": door_head, "pages": pages,
+        "unresolved_wall_candidates_without_geometry": sorted(unresolved - located)})
+    summary["layered_plan_measurement"] = {"published": False, "pages": [{
+        "page_no": page["measurement"]["page_no"], "status": page["measurement"]["status"],
+        "reason": page["measurement"]["reason"], "totals": page["measurement"]["totals"],
+        "unresolved_wall_candidates": page["unresolved_wall_candidates"].get("counts", {})} for page in pages]}
 
 
 def _generate_project_handoff_locked(
@@ -950,6 +1099,9 @@ def _generate_project_handoff_locked(
     viewport_wall_identity_links: bool = True,
     owner_door_height_approvals: Optional[Any] = None,
     owner_door_approvals_template: bool = False,
+    opening_reconciliation: str = "off",
+    layered_plan_measurement: bool = False,
+    layered_plan_publication: bool = True,
 ) -> dict[str, Any]:
     stage_started = perf_counter()
     clean_family_group = _validate_source_handoff_inputs(
@@ -1152,7 +1304,9 @@ def _generate_project_handoff_locked(
     from pb_owner_verified_quantity_checkpoint import (
         quantity_checkpoint_scope, load_verified_quantity_checkpoint, save_verified_quantity_checkpoint,
     )
-    quantity_checkpoint = quantity_checkpoint_scope(summary)
+    # A checkpoint does not record the review modes, so a run that uses one neither restores nor saves it.
+    quantity_checkpoint = (quantity_checkpoint_scope(summary)
+                           if opening_reconciliation == "off" and not layered_plan_measurement else None)
     restored = load_verified_quantity_checkpoint(quantity_checkpoint)
     if restored is not None:
         # The complete original source role was already produced in this exact
@@ -1160,6 +1314,15 @@ def _generate_project_handoff_locked(
         # The parent still independently verifies native coverage and the seal.
         if _sha256(pdf_path) != source_sha256:
             raise RuntimeError("original source changed during quantity checkpoint restore")
+        if layered_plan_publication:
+            adopted = _adopt_layered_plan_publication(
+                restored["summary"], pdf_path=pdf_path, output_dir=output_dir, project_id=project_id,
+                workspace_id=workspace_id, source_sha256=source_sha256, family_runs=restored["family_runs"],
+                combined=restored["combined"], customer_rows=restored["verified_partial_customer_rows"])
+            if adopted is not None:
+                restored.update(
+                    family_runs=adopted[0], combined=adopted[1], verified_partial_customer_rows=adopted[2],
+                    **{f"verified_{name.removesuffix('_area')}_customer_rows": rows for name, rows in adopted[3].items()})
         _publish_source_measurement_artifacts(
             **restored, output_dir=output_dir, project_id=project_id,
             clean_family_group=clean_family_group, floor_finish_family_abstained=False,
@@ -1246,6 +1409,18 @@ def _generate_project_handoff_locked(
             claim = release_live_section_runtime(claim)
             _gc_stage_boundary()
         stage_started = _runtime_checkpoint(stage_started, "section_recovery_and_gc")
+
+    if opening_reconciliation != "off":
+        claim = _run_opening_reconciliation(
+            summary, claim, pdf_path, output_dir, opening_reconciliation,
+            source_native_finish_text_shadow=source_native_finish_text_shadow)
+        _gc_stage_boundary()
+        stage_started = _runtime_checkpoint(stage_started, "opening_reconciliation_and_gc")
+
+    if layered_plan_measurement:
+        _run_layered_plan_measurement(summary, claim, pdf_path, output_dir)
+        _gc_stage_boundary()
+        stage_started = _runtime_checkpoint(stage_started, "layered_plan_measurement_and_gc")
 
     summary["claim_status"] = getattr(
         getattr(claim, "status", None),
@@ -2272,6 +2447,19 @@ def _generate_project_handoff_locked(
                          "verified_floor_finish_customer_rows": verified_floor_finish_customer_rows,
                          "verified_wall_finish_customer_rows": verified_wall_finish_customer_rows},
         )
+    if (layered_plan_publication and clean_family_group == "all" and not floor_finish_family_abstained
+            and not summary.get("registered_source_family_failures")
+            and owner_door_height_approvals is None and not owner_door_approvals_template):
+        # The owner door lanes replay and compare the live opening rows, so they keep them.
+        adopted = _adopt_layered_plan_publication(
+            summary, pdf_path=pdf_path, output_dir=output_dir, project_id=project_id, workspace_id=workspace_id,
+            source_sha256=source_sha256, family_runs=family_runs, combined=combined,
+            customer_rows=verified_partial_customer_rows)
+        if adopted is not None:
+            family_runs, combined, verified_partial_customer_rows, by_family = adopted
+            verified_floor_finish_customer_rows = by_family["floor_finish_area"]
+            verified_wall_finish_customer_rows = by_family["wall_finish_area"]
+            verified_ceiling_customer_rows = by_family["ceiling_area"]
     _publish_source_measurement_artifacts(
         summary=summary, output_dir=output_dir, family_runs=family_runs, combined=combined,
         project_id=project_id, clean_family_group=clean_family_group,
@@ -2537,6 +2725,9 @@ def generate_project_handoff(
     viewport_wall_identity_links: bool = True,
     owner_door_height_approvals_file: Optional[Path] = None,
     owner_door_approvals_template: bool = False,
+    opening_reconciliation: str = "off",
+    layered_plan_measurement: bool = False,
+    layered_plan_publication: bool = True,
 ) -> dict[str, Any]:
     """Serialize one source run per output directory without trusting stale seals.
 
@@ -2556,6 +2747,16 @@ def generate_project_handoff(
         raise ValueError("viewport_wall_identity_links must be an explicit boolean")
     if type(owner_door_approvals_template) is not bool:
         raise ValueError("owner_door_approvals_template must be an explicit boolean")
+    if opening_reconciliation not in {"off", "report", "apply", "apply-with-dimensions"}:
+        raise ValueError("opening_reconciliation must be off, report, apply or apply-with-dimensions")
+    if opening_reconciliation != "off" and clean_family_group not in {"all", "core"}:
+        raise ValueError("opening reconciliation requires family_group all or core")
+    if layered_plan_measurement and clean_family_group not in {"all", "core"}:
+        raise ValueError("layered plan measurement requires family_group all or core")
+    if opening_reconciliation.startswith("apply") and (
+            owner_door_height_approvals_file is not None or owner_door_approvals_template):
+        # The owner door lanes compare against the unreconciled claim they replay.
+        raise ValueError("applied opening reconciliation and the owner door lanes are mutually exclusive")
     if owner_door_approvals_template:
         # Optional, default off: a blank approvals file for the owner to fill in.
         if clean_family_group not in {"all", "core"}:
@@ -2599,6 +2800,10 @@ def generate_project_handoff(
                    if owner_door_height_approvals is not None else {}),
                 **({"owner_door_approvals_template": True}
                    if owner_door_approvals_template else {}),
+                **({"opening_reconciliation": opening_reconciliation}
+                   if opening_reconciliation != "off" else {}),
+                **({"layered_plan_measurement": True} if layered_plan_measurement else {}),
+                **({} if layered_plan_publication else {"layered_plan_publication": False}),
             )
     finally:
         os.close(descriptor)
@@ -2659,6 +2864,24 @@ def _parser() -> argparse.ArgumentParser:
             "or core; default off; excludes --owner-door-height-approvals; produces no value and grants no authority)"
         ),
     )
+    parser.add_argument(
+        "--layered-plan-measurement", action="store_true",
+        help="Review only: also measure walls, openings, rooms and wall faces from a plan's named wall layers and "
+             "printed sizes, and answer every unresolved wall candidate. Needs family group all or core.")
+    parser.add_argument(
+        "--layered-plan-publication", action=argparse.BooleanOptionalAction, default=True,
+        help="Default on, family group all: when exactly one plan page measures from its named wall layers and the sheet's "
+             "printed areas confirm it, that measurement is the customer list; the result it replaces is kept below "
+             "superseded_by_layered_plan/. Every other drawing keeps its existing result.")
+    parser.add_argument(
+        "--opening-reconciliation", choices=("off", "report", "apply", "apply-with-dimensions"), default="off",
+        help=(
+            "Compare each opening's drawn gap with its printed size (family group all or core). report writes "
+            "opening_reconciliation.json only; apply also withdraws areas that repeat an opening already measured; "
+            "apply-with-dimensions also seals the proven widths and heights, which have no customer projector yet, "
+            "so that run has no whole-project customer list (default off: published rows stay exactly as before)"
+        ),
+    )
     parser.add_argument("--output-dir", required=True, type=Path)
     return parser
 
@@ -2682,6 +2905,10 @@ def main() -> int:
            if args.owner_door_height_approvals is not None else {}),
         **({"owner_door_approvals_template": True}
            if args.write_owner_door_approvals_template else {}),
+        **({"opening_reconciliation": args.opening_reconciliation}
+           if args.opening_reconciliation != "off" else {}),
+        **({"layered_plan_measurement": True} if args.layered_plan_measurement else {}),
+        **({} if args.layered_plan_publication else {"layered_plan_publication": False}),
     )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0

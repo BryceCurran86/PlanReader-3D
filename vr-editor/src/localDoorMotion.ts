@@ -6,6 +6,10 @@ export const DOOR_MECHANISMS=["swing","sliding","garage","cavity","barn","stacke
 export function nextDoorMechanism(value:DoorMechanism|undefined):DoorMechanism{
  return DOOR_MECHANISMS[(DOOR_MECHANISMS.indexOf(value??"swing")+1)%DOOR_MECHANISMS.length];
 }
+export function swingLeafSpan(o:WallAdditionOpening){
+ const width=o.doorLeafWidthM??o.widthM;
+ return {offset:o.offsetM+(o.widthM-width)/2,width};
+}
 export type LocalDoorMotion={kind:DoorMechanism;axis:Vec;pivot:Vec;angle:number;translation:Vec};
 /** Draft visual kinematics only. Sliding needs a clear full-width adjacent
  * track on its host. Garage is a nominal one-piece overhead panel, not a
@@ -19,7 +23,13 @@ export function localDoorMotion(wall:Wall,opening:WallAdditionOpening,halfThickn
  if(!Number.isFinite(length)||length<.05||a<0||w<=0||h<=0||y<0||a+w>length+EPS||y+h>wall.heightM+EPS)return null;
  const ux=dx/length,uz=dz/length;
  const pivot:Vec=[wall.start[0]+ux*a,y,wall.start[1]+uz*a];
- if(kind==="swing")return {kind,axis:[0,1,0],pivot,angle:Math.PI/2,translation:[0,0,0]};
+ if(kind==="swing"){
+  if(opening.doorSwingUnverified)return null;
+  const end=opening.doorHingeEnd==="end",side=opening.doorSwingSide??"right";
+  const leaf=swingLeafSpan(opening),distance=leaf.offset-a+(end?leaf.width:0);
+  return {kind,axis:[0,1,0],pivot:[pivot[0]+ux*distance,y,pivot[2]+uz*distance],
+   angle:(side==="right"?1:-1)*(end?-1:1)*Math.PI/2,translation:[0,0,0]};
+ }
  if(kind==="garage"){
   if(y>.01||h<1.9)return null;
   return {kind,axis:[ux,0,uz],pivot:[pivot[0],y+h,pivot[2]],angle:Math.PI/2,translation:[0,0,0]};
@@ -39,5 +49,5 @@ export function stackerPanels(wall:Wall,opening:WallAdditionOpening){
 }
 export function validLocalDoorMechanisms(wall:Wall):boolean{
  return (wall.openings??[]).every(o=>o.doorMechanism===undefined||
-  (o.openingKind==="door"&&localDoorMotion(wall,o,0)!==null));
+  (o.openingKind==="door"&&(o.doorMechanism==="swing"&&o.doorSwingUnverified===true||localDoorMotion(wall,o,0)!==null)));
 }

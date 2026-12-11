@@ -51,6 +51,12 @@ SHARED_PRODUCTION_RULES = (
     "pb_planreader_3d_app.py",
     # General wall / floor-finish layer roles and the producers that read them (no template layer literals).
     "pb_source_layer_roles.py",
+    "pb_layered_plan_measurement_shadow.py",
+    "pb_document_door_head.py",
+    "pb_layered_plan_publication.py",
+    "pb_source_tiled_face.py",
+    "pb_native_balanced_area_table.py",
+    "pb_opening_label_aperture_reconciliation.py",
     "pb_source_room_tagged_dimension_area_shadow.py",
     "pb_source_wall_bounded_room_dimension_shadow.py",
     "pb_source_rcp_closed_ceiling_region_producer.py",

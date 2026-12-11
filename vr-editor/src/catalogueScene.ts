@@ -1,3 +1,8 @@
+import {updateFixtureMicroDetail} from "./fixtureMicroDetail.ts";
+import {createPhotoFurnitureInstances} from "./photoFurnitureInstances.ts";
+import {createRoomReflectionLighting} from "./roomReflectionLighting.ts";
+import {batchStaticFixtureParts} from "./fixtureDrawBatch.ts";
+import {createPhotographicFurniture,furnitureAssetId} from "./photographicFurniture.ts";
 import * as THREE from "three";
 import { nearestRoofEdge } from "./roofComponents.ts";
 import type { RoofEdge } from "./roofComponents.ts";
@@ -160,7 +165,7 @@ function dispose(root: THREE.Object3D) {
   const materials = new Set<THREE.Material>();
   const textures = new Set<THREE.Texture>();
   root.traverse(object => {
-    if (!(object instanceof THREE.Mesh)) return;
+    if (!(object instanceof THREE.Mesh)||object.userData.sharedFurnitureAsset) return;
     geometries.add(object.geometry);
     const faces = Array.isArray(object.material) ? object.material : [object.material];
     for (const material of faces) materials.add(material);
@@ -190,8 +195,11 @@ function surfaceKey(entry: PlacedItem) {
 
 import {MAX_PREVIEW_LIGHTS,nearestPreviewLights,previewLightingRole,previewBeam} from "./lightingPreview.ts";
 
-export function createCatalogueScene(scene: THREE.Scene) {
+export function createCatalogueScene(scene: THREE.Scene,ktx2?:import("three/addons/loaders/KTX2Loader.js").KTX2Loader) {
   const mounts: THREE.Object3D[] = [];
+  const photoFurniture=createPhotographicFurniture(ktx2);let furnitureDetail=true;
+  const photoInstances=createPhotoFurnitureInstances(scene),roomReflections=createRoomReflectionLighting();let fixtureRevision=0,motionRevision=0;let countsRevision=-1,cachedCounts={photos:0,saved:0};
+  function renderCounts(){if(countsRevision!==fixtureRevision){countsRevision=fixtureRevision;cachedCounts={photos:mounts.filter(m=>!!m.userData.photographicFurniture).length,saved:mounts.reduce((n,m)=>n+(m.userData.savedDraws??0),0)};}return cachedCounts;}
   const contactShadows = createFixtureContactShadows(scene);
   const mountedEntries=new Map<THREE.Object3D,PlacedItem>();
   const previewFixtures: {id:string;node:THREE.Object3D;shape:string}[]=[];
@@ -229,6 +237,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
   const front = new THREE.Vector3(0, 0, 1);
 
   function clear() {
+    roomReflections.reset();photoInstances.clear();fixtureRevision++;
     for (const [leaf, visible] of coveredLeaves) leaf.visible = visible;
     coveredLeaves.clear();
     for (const root of mounts) root.removeFromParent();
@@ -264,7 +273,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
       if(!host||host.target!==p.target||item?.visual.kind!=="surface"){for(const a of pending)dispose(a.node);return false;}
       const normal=new THREE.Vector3(...p.normal);
       const face=host.finishFaces&&host.run?((host.run.end[0]-host.run.start[0])*normal.z-(host.run.end[1]-host.run.start[1])*normal.x>0?host.finishFaces.left:host.finishFaces.right):null;
-      const node=finishMesh(face??host.mesh,item.visual,host.target,normal,face?1:p.side);
+      const node=finishMesh(face??host.mesh,item.visual,host.target,normal,face?1:p.side,item.id.startsWith("substrates-exterior-plywood-")?"plywood":item.id.startsWith("substrates-precast-concrete-")?"concrete":item.id.startsWith("facades-smooth-exterior-render-")?"plaster":undefined);
       if(face)node.position.set(0,0,0);
       if(host.target==="floor"&&host.id.startsWith("draft-"))node.position.set(0,localFloorFinishLift(host.id),0);
       if(host.target==="wall"&&host.halfThickness&&!face)node.position.addScaledVector(normal,host.halfThickness);
@@ -328,7 +337,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
         if (visual.slot === "lining" && visibleFinishes.has(surfaceKey(placement))) continue;
         const face=host.finishFaces&&host.run?((host.run.end[0]-host.run.start[0])*normal.z-(host.run.end[1]-host.run.start[1])*normal.x>0?host.finishFaces.left:host.finishFaces.right):null;
         actualFinishFace=!!face;
-        node = finishMesh(face??host.mesh, visual, host.target, normal, face?1:placement.side);
+        node = finishMesh(face??host.mesh, visual, host.target, normal, face?1:placement.side,item.id.startsWith("substrates-exterior-plywood-")?"plywood":item.id.startsWith("substrates-precast-concrete-")?"concrete":item.id.startsWith("facades-smooth-exterior-render-")?"plaster":undefined);
         if(face)node.position.set(0,0,0);
         if(host.target==="floor"&&host.id.startsWith("draft-"))node.position.set(0,localFloorFinishLift(host.id),0);
       } else if (visual.kind === "trim") {
@@ -387,6 +396,9 @@ export function createCatalogueScene(scene: THREE.Scene) {
         const useUp = host.target === "floor" || host.target === "worktop";
         group.quaternion.setFromUnitVectors(useUp ? up : front, normal);
         group.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(useUp ? up : front, (placement.rotationDeg??placement.turn*90)*Math.PI/180));
+        if(visual.kind==="fixture"&&!furnitureAssetId(placement.itemId)&&!["shower-screen","shower-recess","shower-corner"].includes(visual.shape)){
+          group.userData.savedDraws=batchStaticFixtureParts(group,worktop);
+        }
         if (worktop) addHost({ id: worktopId(placement.id), target: "worktop", mesh: worktop });
         node = group;
       }
@@ -398,7 +410,11 @@ export function createCatalogueScene(scene: THREE.Scene) {
       parent.add(node);
       node.updateWorldMatrix(true, true);
       mounts.push(node);mountedEntries.set(node,placement);
-      if (host.target === "floor" && visual.kind === "fixture" && normal.y >= 0.999) {
+      if(node instanceof THREE.Group&&host.target==="floor"&&visual.kind==="fixture"&&furnitureAssetId(placement.itemId)){
+        const group=node,size=placement.fixtureSize??visual;
+        void photoFurniture.attach(group,placement,size,()=>mountedEntries.get(group)===placement&&!!group.parent,dispose,()=>furnitureDetail).then(()=>{photoInstances.invalidate();fixtureRevision++;});
+      }
+      if (host.target === "floor" && visual.kind === "fixture" && normal.y >= 0.999&&!["shower-screen","shower-recess","shower-corner"].includes(visual.shape)) {
         const size = placement.cabinet ?? placement.fixtureSize ?? visual;
         contactShadows.add(node,size.widthM,size.depthM);
       }
@@ -533,7 +549,7 @@ export function createCatalogueScene(scene: THREE.Scene) {
     if(!hit)return false;
     const barrier=ray.intersectObjects(meshes,false).find(h=>visibleInScene(h.object)&&hosts.get(h.object)?.target==="wall");
     if(barrier&&barrier.distance<hit.distance-.025)return false;
-    return toggleCabinetFront(hit.object)||toggleOpeningPanel(hit.object);
+    const changed=toggleCabinetFront(hit.object)||toggleOpeningPanel(hit.object);if(changed)motionRevision++;return changed;
   }
   const groupOutlines=new Map<THREE.Object3D,THREE.BoxHelper>();
   function highlightGroup(itemIds:readonly string[],hostIds:readonly string[]){
@@ -543,9 +559,13 @@ export function createCatalogueScene(scene: THREE.Scene) {
     for(const [target,outline] of groupOutlines)if(!targets.has(target)){scene.remove(outline);outline.dispose();groupOutlines.delete(target);}
     for(const target of targets){let outline=groupOutlines.get(target);if(!outline){outline=new THREE.BoxHelper(target,0x39e6b0);outline.raycast=()=>{};groupOutlines.set(target,outline);scene.add(outline);}else outline.update();}
   }
-  function setDetailEnabled(enabled:boolean){for(const root of mounts)applyMaterialDetailBudget(root,enabled);}
-  return { sync, clear, candidate, aim, highlightGroup,contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled,
+  function setDetailEnabled(enabled:boolean){furnitureDetail=enabled;for(const root of mounts)applyMaterialDetailBudget(root,enabled);applyMaterialDetailBudget(photoInstances.layer,enabled);}
+  return { motionRevision:()=>motionRevision,updateMicroDetail:(eye:THREE.Vector3,quality:import("./visualRealism.ts").RenderQuality)=>{updateFixtureMicroDetail(mounts,eye,quality);photoInstances.updateLOD(mounts,eye,quality);},lodTriangleSavings:photoInstances.trianglesSaved,refreshPhotoInstances:()=>photoInstances.refresh(mounts,visibleInScene),
+    photoInstanceSavings:photoInstances.saved,
+    refreshRoomReflections:(rooms:readonly import("./buildPlacement.ts").CeilingDraft[],walls:readonly import("./buildPlacement.ts").WallVisual[],scope:string,level:string|null,enabled:boolean)=>roomReflections.update(rooms,walls,mounts,scope,level,enabled,fixtureRevision),
+    reflectionCounts:roomReflections.counts,
+    savedFixtureDraws:()=>renderCounts().saved, photoFurnitureCount:()=>renderCounts().photos, sync, clear, candidate, aim, highlightGroup,contextAt,operateCabinet, updatePreviewLights, previewSwitchDistance, setDetailEnabled,
     setContactShadows: contactShadows.setVisible,
-    dispose() { highlightGroup([],[]);clear(); contactShadows.dispose();scene.remove(marker,componentOutline);marker.geometry.dispose();marker.material.dispose();componentOutline.dispose();for(const light of previewPool){scene.remove(light,light.target);light.dispose();} },
+    dispose() { highlightGroup([],[]);clear();photoInstances.dispose();photoFurniture.dispose(); contactShadows.dispose();scene.remove(marker,componentOutline);marker.geometry.dispose();marker.material.dispose();componentOutline.dispose();for(const light of previewPool){scene.remove(light,light.target);light.dispose();} },
   };
 }

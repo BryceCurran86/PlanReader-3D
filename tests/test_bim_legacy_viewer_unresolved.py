@@ -16,12 +16,12 @@ def render(monkeypatch, masses=(), openings=(), zones=()):
 
 def mass(**kw):
     return dict(id=1, label="Mass", x=0, y=0, z=0, width=5, depth=4,
-                height=3, confidence="Measured") | kw
+                height=3, confidence="Measured", geometry_provenance="user_confirmed") | kw
 
 
 def opening(**kw):
     return dict(id=2, mass_id=1, label="Door", face="Front", offset_x=1,
-                offset_z=0, width=.9, height=2.1) | kw
+                offset_z=0, width=.9, height=2.1, geometry_provenance="user_confirmed") | kw
 
 
 def meshes(fig):

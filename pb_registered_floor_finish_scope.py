@@ -403,6 +403,7 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
     _consume_open_plan_section_handoffs(
         floors=floors,
         correspondences=correspondences,
+        rooms=getattr(rooms, "rooms", None),
         note=note,
     )
     counts=Counter(s.old_floor_id for s in recovered)
@@ -411,7 +412,7 @@ def recover_registered_floor_finish_scopes(*,source,rooms,floors,room_areas,
                  and new_counts[s.correspondence.canonical_floor_id]==1)
 
 
-def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
+def _consume_open_plan_section_handoffs(*, floors, correspondences, note, rooms=None, walls=None):
     """Consume skipped section handoffs without unique-mark accepted rows.
 
     Each sibling on one parent must carry its own proposed_room_label.
@@ -421,16 +422,20 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
     try:
         from collections.abc import Mapping
         from pb_cursor_raster_source_recognition_runtime import (
+            cursor_apply_authenticated_parent_bounding_walls_to_claim,
+            cursor_attach_open_plan_section_handoffs,
             cursor_attach_open_plan_section_recoveries,
             cursor_copy_review_dimension_tokens_onto_section_row,
             cursor_hatch_cannot_issue_section_quantity,
             cursor_merge_open_plan_section_handoffs,
-            cursor_open_plan_section_quantity_from_carriers,
+            cursor_open_plan_section_consume_from_claim,
+            cursor_recover_authenticated_parent_bounding_walls,
         )
     except ImportError:
         note("open_plan_section_helpers_unavailable")
         return
     merged = cursor_merge_open_plan_section_handoffs(floors, correspondences)
+    cursor_attach_open_plan_section_handoffs(floors, merged)
     issued = []
     for row in merged:
         if not isinstance(row, Mapping):
@@ -440,9 +445,8 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
         if not label or not floor_id:
             note("open_plan_section_label_or_floor_unproven")
             continue
-        result = cursor_open_plan_section_quantity_from_carriers(
+        result = cursor_open_plan_section_consume_from_claim(
             floors,
-            correspondences,
             canonical_floor_id=floor_id,
             proposed_room_label=label,
             corroborated_figured_area_m2=row.get("area_record_normalized_m2"),
@@ -995,6 +999,249 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_pt_band_pair_receipts=row.get(
                     "raster_pt_band_pair_receipts"
                 ),
+                raster_gold_free_shadow_receipts=row.get(
+                    "raster_gold_free_shadow_receipts"
+                ),
+                raster_canonical_wall_openings_receipts=row.get(
+                    "raster_canonical_wall_openings_receipts"
+                ),
+                raster_canonical_opening_takeoff_receipts=row.get(
+                    "raster_canonical_opening_takeoff_receipts"
+                ),
+                raster_gold_join_evaluator_receipts=row.get(
+                    "raster_gold_join_evaluator_receipts"
+                ),
+                raster_unsealed_shadow_bundle_receipts=row.get(
+                    "raster_unsealed_shadow_bundle_receipts"
+                ),
+                raster_abstained_takeoff_row_receipts=row.get(
+                    "raster_abstained_takeoff_row_receipts"
+                ),
+                raster_compare_shadow_quantities_receipts=row.get(
+                    "raster_compare_shadow_quantities_receipts"
+                ),
+                raster_migration_extract_pipeline_receipts=row.get(
+                    "raster_migration_extract_pipeline_receipts"
+                ),
+                raster_opening_count_migration_gate_receipts=row.get(
+                    "raster_opening_count_migration_gate_receipts"
+                ),
+                raster_later_boundary_receipts=row.get(
+                    "raster_later_boundary_receipts"
+                ),
+                raster_unreviewed_ai_row_receipts=row.get(
+                    "raster_unreviewed_ai_row_receipts"
+                ),
+                raster_frozen_provider_output_receipts=row.get(
+                    "raster_frozen_provider_output_receipts"
+                ),
+                raster_eligibility_decision_receipts=row.get(
+                    "raster_eligibility_decision_receipts"
+                ),
+                raster_extract_after_seal_receipts=row.get(
+                    "raster_extract_after_seal_receipts"
+                ),
+                raster_legacy_envelope_receipts=row.get(
+                    "raster_legacy_envelope_receipts"
+                ),
+                raster_room_face_takeoff_receipts=row.get(
+                    "raster_room_face_takeoff_receipts"
+                ),
+                raster_analyse_pdf_page_receipts=row.get(
+                    "raster_analyse_pdf_page_receipts"
+                ),
+                raster_ghost_retention_receipts=row.get(
+                    "raster_ghost_retention_receipts"
+                ),
+                raster_page_unit_receipts=row.get(
+                    "raster_page_unit_receipts"
+                ),
+                raster_provisional_authority_receipts=row.get(
+                    "raster_provisional_authority_receipts"
+                ),
+                raster_dropped_graphic_state_receipts=row.get(
+                    "raster_dropped_graphic_state_receipts"
+                ),
+                raster_ambiguous_room_label_receipts=row.get(
+                    "raster_ambiguous_room_label_receipts"
+                ),
+                raster_two_texts_in_room_receipts=row.get(
+                    "raster_two_texts_in_room_receipts"
+                ),
+                raster_w10_review_state_receipts=row.get(
+                    "raster_w10_review_state_receipts"
+                ),
+                raster_three_room_wall_receipts=row.get(
+                    "raster_three_room_wall_receipts"
+                ),
+                raster_diagnostic_harness_receipts=row.get(
+                    "raster_diagnostic_harness_receipts"
+                ),
+                raster_entity_evidence_receipts=row.get(
+                    "raster_entity_evidence_receipts"
+                ),
+                raster_w2_page_point_receipts=row.get(
+                    "raster_w2_page_point_receipts"
+                ),
+                raster_empty_id_receipts=row.get(
+                    "raster_empty_id_receipts"
+                ),
+                raster_stable_contract_receipts=row.get(
+                    "raster_stable_contract_receipts"
+                ),
+                raster_viewport_bbox_receipts=row.get(
+                    "raster_viewport_bbox_receipts"
+                ),
+                raster_allow_derived_receipts=row.get(
+                    "raster_allow_derived_receipts"
+                ),
+                raster_w9_reconciliation_receipts=row.get(
+                    "raster_w9_reconciliation_receipts"
+                ),
+                raster_w4_double_line_receipts=row.get(
+                    "raster_w4_double_line_receipts"
+                ),
+                raster_unused_room_label_receipts=row.get(
+                    "raster_unused_room_label_receipts"
+                ),
+                raster_fill_hatch_unavailable_receipts=row.get(
+                    "raster_fill_hatch_unavailable_receipts"
+                ),
+                raster_w5_empty_label_receipts=row.get(
+                    "raster_w5_empty_label_receipts"
+                ),
+                raster_diagnostic_payload_receipts=row.get(
+                    "raster_diagnostic_payload_receipts"
+                ),
+                raster_w4_metres_null_receipts=row.get(
+                    "raster_w4_metres_null_receipts"
+                ),
+                raster_w4_representation_receipts=row.get(
+                    "raster_w4_representation_receipts"
+                ),
+                raster_w4_interior_exterior_receipts=row.get(
+                    "raster_w4_interior_exterior_receipts"
+                ),
+                raster_w7_hosted_unreachable_receipts=row.get(
+                    "raster_w7_hosted_unreachable_receipts"
+                ),
+                raster_w5_duplicate_polygon_receipts=row.get(
+                    "raster_w5_duplicate_polygon_receipts"
+                ),
+                raster_w4_continues_as_receipts=row.get(
+                    "raster_w4_continues_as_receipts"
+                ),
+                raster_w6_interior_exterior_receipts=row.get(
+                    "raster_w6_interior_exterior_receipts"
+                ),
+                raster_w4_status_candidate_receipts=row.get(
+                    "raster_w4_status_candidate_receipts"
+                ),
+                raster_w5_page_pts2_receipts=row.get(
+                    "raster_w5_page_pts2_receipts"
+                ),
+                raster_diagnostic_canonical_json_receipts=row.get(
+                    "raster_diagnostic_canonical_json_receipts"
+                ),
+                raster_w8_attach_labels_receipts=row.get(
+                    "raster_w8_attach_labels_receipts"
+                ),
+                raster_w4_non_simple_chain_receipts=row.get(
+                    "raster_w4_non_simple_chain_receipts"
+                ),
+                raster_w5_unbounded_exterior_receipts=row.get(
+                    "raster_w5_unbounded_exterior_receipts"
+                ),
+                raster_w4_chain_blocked_receipts=row.get(
+                    "raster_w4_chain_blocked_receipts"
+                ),
+                raster_w10_id_reuse_receipts=row.get(
+                    "raster_w10_id_reuse_receipts"
+                ),
+                raster_w4_thickness_provisional_receipts=row.get(
+                    "raster_w4_thickness_provisional_receipts"
+                ),
+                raster_w10_floor_area_receipts=row.get(
+                    "raster_w10_floor_area_receipts"
+                ),
+                raster_w10_wall_height_receipts=row.get(
+                    "raster_w10_wall_height_receipts"
+                ),
+                raster_w10_room_height_receipts=row.get(
+                    "raster_w10_room_height_receipts"
+                ),
+                raster_w10_unresolved_endpoints_receipts=row.get(
+                    "raster_w10_unresolved_endpoints_receipts"
+                ),
+                raster_w10_canonical_opening_receipts=row.get(
+                    "raster_w10_canonical_opening_receipts"
+                ),
+                raster_w10_building_receipts=row.get(
+                    "raster_w10_building_receipts"
+                ),
+                raster_w10_level_elevation_receipts=row.get(
+                    "raster_w10_level_elevation_receipts"
+                ),
+                raster_w10_room_number_receipts=row.get(
+                    "raster_w10_room_number_receipts"
+                ),
+                raster_w10_quantity_evidence_receipts=row.get(
+                    "raster_w10_quantity_evidence_receipts"
+                ),
+                raster_w10_level_index_receipts=row.get(
+                    "raster_w10_level_index_receipts"
+                ),
+                raster_w10_canonical_floor_receipts=row.get(
+                    "raster_w10_canonical_floor_receipts"
+                ),
+                raster_w10_canonical_ceiling_receipts=row.get(
+                    "raster_w10_canonical_ceiling_receipts"
+                ),
+                raster_w10_canonical_roof_receipts=row.get(
+                    "raster_w10_canonical_roof_receipts"
+                ),
+                raster_w10_finish_surfaces_receipts=row.get(
+                    "raster_w10_finish_surfaces_receipts"
+                ),
+                raster_w10_space_name_receipts=row.get(
+                    "raster_w10_space_name_receipts"
+                ),
+                raster_w10_canonical_soffit_receipts=row.get(
+                    "raster_w10_canonical_soffit_receipts"
+                ),
+                raster_w10_canonical_column_receipts=row.get(
+                    "raster_w10_canonical_column_receipts"
+                ),
+                raster_w10_live_extraction_receipts=row.get(
+                    "raster_w10_live_extraction_receipts"
+                ),
+                raster_w10_canonical_balcony_receipts=row.get(
+                    "raster_w10_canonical_balcony_receipts"
+                ),
+                raster_w10_canonical_parapet_receipts=row.get(
+                    "raster_w10_canonical_parapet_receipts"
+                ),
+                raster_w10_interior_exterior_receipts=row.get(
+                    "raster_w10_interior_exterior_receipts"
+                ),
+                raster_w10_canonical_balustrade_receipts=row.get(
+                    "raster_w10_canonical_balustrade_receipts"
+                ),
+                raster_w10_canonical_screen_receipts=row.get(
+                    "raster_w10_canonical_screen_receipts"
+                ),
+                raster_w10_ambiguous_host_receipts=row.get(
+                    "raster_w10_ambiguous_host_receipts"
+                ),
+                raster_w10_level_review_receipts=row.get(
+                    "raster_w10_level_review_receipts"
+                ),
+                raster_w10_host_ids_receipts=row.get(
+                    "raster_w10_host_ids_receipts"
+                ),
+                raster_w10_w8_receipts=row.get(
+                    "raster_w10_w8_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
@@ -1013,6 +1260,33 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
         ]
         if owned:
             cursor_attach_open_plan_section_recoveries(floor, owned)
+    wall_inventory = tuple(
+        walls
+        or getattr(floors, "canonical_walls", None)
+        or getattr(floors, "walls", ())
+        or ()
+    )
+    try:
+        room_inventory = tuple(rooms or ())
+    except TypeError:
+        room_inventory = ()
+    if wall_inventory and room_inventory:
+        packets = [
+            cursor_recover_authenticated_parent_bounding_walls(room, wall_inventory)
+            for room in room_inventory
+        ]
+        applied = cursor_apply_authenticated_parent_bounding_walls_to_claim(
+            SimpleNamespace(
+                canonical_rooms=room_inventory,
+                canonical_floors=tuple(getattr(floors, "floors", ()) or ()),
+                canonical_walls=wall_inventory,
+            )
+        )
+        if any(packet.get("recovered") for packet in packets) or any(
+            row.get("recovered")
+            for row in getattr(applied, "parent_bounding_wall_recoveries", ()) or ()
+        ):
+            note("parent_bounding_walls_recovered")
 
 
 def _require_issued_recovery_scopes(scopes):
@@ -1250,7 +1524,8 @@ def recover_registered_scope_ceilings(*, scopes, source, existing_ceilings,
                     source_room_face_record_id=room.source_room_face_record_id,
                     target_page_id=str(room.page_id),target_viewport_id=room.viewport_id,
                     room_polygon_pdf_pts=room.polygon_pdf_pts,source_bytes=payload,
-                    footprint_area_m2=scope.area_record.area_evidence.normalized_value)
+                    footprint_area_m2=scope.area_record.area_evidence.normalized_value,
+                    proposed_room_label=getattr(room, "room_label", None))
                 if keep is not None:
                     receipt=resolve_registered_ceiling_for_room(
                         room=room,area_record=scope.area_record,source=source)
@@ -1380,7 +1655,8 @@ def recover_registered_room_ceilings(*, rooms, floors, room_areas, source,
                     source_room_face_record_id=room.source_room_face_record_id,
                     target_page_id=str(room.page_id), target_viewport_id=room.viewport_id,
                     room_polygon_pdf_pts=room.polygon_pdf_pts, source_bytes=payload,
-                    footprint_area_m2=ev.normalized_value)
+                    footprint_area_m2=ev.normalized_value,
+                    proposed_room_label=getattr(room, "room_label", None))
                 if keep is not None:
                     receipt = resolve_registered_ceiling_for_room(
                         room=room, area_record=area_record, source=source)

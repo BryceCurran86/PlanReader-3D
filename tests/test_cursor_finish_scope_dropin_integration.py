@@ -400,6 +400,87 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "raster_new_shadow_opening_count_receipts" in source
     assert "raster_candidate_multi_receipts" in source
     assert "raster_pt_band_pair_receipts" in source
+    assert "raster_gold_free_shadow_receipts" in source
+    assert "raster_canonical_wall_openings_receipts" in source
+    assert "raster_canonical_opening_takeoff_receipts" in source
+    assert "raster_gold_join_evaluator_receipts" in source
+    assert "raster_unsealed_shadow_bundle_receipts" in source
+    assert "raster_abstained_takeoff_row_receipts" in source
+    assert "raster_compare_shadow_quantities_receipts" in source
+    assert "raster_migration_extract_pipeline_receipts" in source
+    assert "raster_opening_count_migration_gate_receipts" in source
+    assert "raster_later_boundary_receipts" in source
+    assert "raster_unreviewed_ai_row_receipts" in source
+    assert "raster_frozen_provider_output_receipts" in source
+    assert "raster_eligibility_decision_receipts" in source
+    assert "raster_extract_after_seal_receipts" in source
+    assert "raster_legacy_envelope_receipts" in source
+    assert "raster_room_face_takeoff_receipts" in source
+    assert "raster_analyse_pdf_page_receipts" in source
+    assert "raster_ghost_retention_receipts" in source
+    assert "raster_page_unit_receipts" in source
+    assert "raster_provisional_authority_receipts" in source
+    assert "raster_dropped_graphic_state_receipts" in source
+    assert "raster_ambiguous_room_label_receipts" in source
+    assert "raster_two_texts_in_room_receipts" in source
+    assert "raster_w10_review_state_receipts" in source
+    assert "raster_three_room_wall_receipts" in source
+    assert "raster_diagnostic_harness_receipts" in source
+    assert "raster_entity_evidence_receipts" in source
+    assert "raster_w2_page_point_receipts" in source
+    assert "raster_empty_id_receipts" in source
+    assert "raster_stable_contract_receipts" in source
+    assert "raster_viewport_bbox_receipts" in source
+    assert "raster_allow_derived_receipts" in source
+    assert "raster_w9_reconciliation_receipts" in source
+    assert "raster_w4_double_line_receipts" in source
+    assert "raster_unused_room_label_receipts" in source
+    assert "raster_fill_hatch_unavailable_receipts" in source
+    assert "raster_w5_empty_label_receipts" in source
+    assert "raster_diagnostic_payload_receipts" in source
+    assert "raster_w4_metres_null_receipts" in source
+    assert "raster_w4_representation_receipts" in source
+    assert "raster_w4_interior_exterior_receipts" in source
+    assert "raster_w7_hosted_unreachable_receipts" in source
+    assert "raster_w5_duplicate_polygon_receipts" in source
+    assert "raster_w4_continues_as_receipts" in source
+    assert "raster_w6_interior_exterior_receipts" in source
+    assert "raster_w4_status_candidate_receipts" in source
+    assert "raster_w5_page_pts2_receipts" in source
+    assert "raster_diagnostic_canonical_json_receipts" in source
+    assert "raster_w8_attach_labels_receipts" in source
+    assert "raster_w4_non_simple_chain_receipts" in source
+    assert "raster_w5_unbounded_exterior_receipts" in source
+    assert "raster_w4_chain_blocked_receipts" in source
+    assert "raster_w10_id_reuse_receipts" in source
+    assert "raster_w4_thickness_provisional_receipts" in source
+    assert "raster_w10_floor_area_receipts" in source
+    assert "raster_w10_wall_height_receipts" in source
+    assert "raster_w10_room_height_receipts" in source
+    assert "raster_w10_unresolved_endpoints_receipts" in source
+    assert "raster_w10_canonical_opening_receipts" in source
+    assert "raster_w10_building_receipts" in source
+    assert "raster_w10_level_elevation_receipts" in source
+    assert "raster_w10_room_number_receipts" in source
+    assert "raster_w10_quantity_evidence_receipts" in source
+    assert "raster_w10_level_index_receipts" in source
+    assert "raster_w10_canonical_floor_receipts" in source
+    assert "raster_w10_canonical_ceiling_receipts" in source
+    assert "raster_w10_canonical_roof_receipts" in source
+    assert "raster_w10_finish_surfaces_receipts" in source
+    assert "raster_w10_space_name_receipts" in source
+    assert "raster_w10_canonical_soffit_receipts" in source
+    assert "raster_w10_canonical_column_receipts" in source
+    assert "raster_w10_live_extraction_receipts" in source
+    assert "raster_w10_canonical_balcony_receipts" in source
+    assert "raster_w10_canonical_parapet_receipts" in source
+    assert "raster_w10_interior_exterior_receipts" in source
+    assert "raster_w10_canonical_balustrade_receipts" in source
+    assert "raster_w10_canonical_screen_receipts" in source
+    assert "raster_w10_ambiguous_host_receipts" in source
+    assert "raster_w10_level_review_receipts" in source
+    assert "raster_w10_host_ids_receipts" in source
+    assert "raster_w10_w8_receipts" in source
     assert "cursor_finish_scope_packet_from_source" in source
     assert "_matching_parent_floor_for_section_gate" in source
     assert "allow_unique_bind" in source
@@ -607,6 +688,87 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "raster_new_shadow_opening_count_receipts" in registrar_src
     assert "raster_candidate_multi_receipts" in registrar_src
     assert "raster_pt_band_pair_receipts" in registrar_src
+    assert "raster_gold_free_shadow_receipts" in registrar_src
+    assert "raster_canonical_wall_openings_receipts" in registrar_src
+    assert "raster_canonical_opening_takeoff_receipts" in registrar_src
+    assert "raster_gold_join_evaluator_receipts" in registrar_src
+    assert "raster_unsealed_shadow_bundle_receipts" in registrar_src
+    assert "raster_abstained_takeoff_row_receipts" in registrar_src
+    assert "raster_compare_shadow_quantities_receipts" in registrar_src
+    assert "raster_migration_extract_pipeline_receipts" in registrar_src
+    assert "raster_opening_count_migration_gate_receipts" in registrar_src
+    assert "raster_later_boundary_receipts" in registrar_src
+    assert "raster_unreviewed_ai_row_receipts" in registrar_src
+    assert "raster_frozen_provider_output_receipts" in registrar_src
+    assert "raster_eligibility_decision_receipts" in registrar_src
+    assert "raster_extract_after_seal_receipts" in registrar_src
+    assert "raster_legacy_envelope_receipts" in registrar_src
+    assert "raster_room_face_takeoff_receipts" in registrar_src
+    assert "raster_analyse_pdf_page_receipts" in registrar_src
+    assert "raster_ghost_retention_receipts" in registrar_src
+    assert "raster_page_unit_receipts" in registrar_src
+    assert "raster_provisional_authority_receipts" in registrar_src
+    assert "raster_dropped_graphic_state_receipts" in registrar_src
+    assert "raster_ambiguous_room_label_receipts" in registrar_src
+    assert "raster_two_texts_in_room_receipts" in registrar_src
+    assert "raster_w10_review_state_receipts" in registrar_src
+    assert "raster_three_room_wall_receipts" in registrar_src
+    assert "raster_diagnostic_harness_receipts" in registrar_src
+    assert "raster_entity_evidence_receipts" in registrar_src
+    assert "raster_w2_page_point_receipts" in registrar_src
+    assert "raster_empty_id_receipts" in registrar_src
+    assert "raster_stable_contract_receipts" in registrar_src
+    assert "raster_viewport_bbox_receipts" in registrar_src
+    assert "raster_allow_derived_receipts" in registrar_src
+    assert "raster_w9_reconciliation_receipts" in registrar_src
+    assert "raster_w4_double_line_receipts" in registrar_src
+    assert "raster_unused_room_label_receipts" in registrar_src
+    assert "raster_fill_hatch_unavailable_receipts" in registrar_src
+    assert "raster_w5_empty_label_receipts" in registrar_src
+    assert "raster_diagnostic_payload_receipts" in registrar_src
+    assert "raster_w4_metres_null_receipts" in registrar_src
+    assert "raster_w4_representation_receipts" in registrar_src
+    assert "raster_w4_interior_exterior_receipts" in registrar_src
+    assert "raster_w7_hosted_unreachable_receipts" in registrar_src
+    assert "raster_w5_duplicate_polygon_receipts" in registrar_src
+    assert "raster_w4_continues_as_receipts" in registrar_src
+    assert "raster_w6_interior_exterior_receipts" in registrar_src
+    assert "raster_w4_status_candidate_receipts" in registrar_src
+    assert "raster_w5_page_pts2_receipts" in registrar_src
+    assert "raster_diagnostic_canonical_json_receipts" in registrar_src
+    assert "raster_w8_attach_labels_receipts" in registrar_src
+    assert "raster_w4_non_simple_chain_receipts" in registrar_src
+    assert "raster_w5_unbounded_exterior_receipts" in registrar_src
+    assert "raster_w4_chain_blocked_receipts" in registrar_src
+    assert "raster_w10_id_reuse_receipts" in registrar_src
+    assert "raster_w4_thickness_provisional_receipts" in registrar_src
+    assert "raster_w10_floor_area_receipts" in registrar_src
+    assert "raster_w10_wall_height_receipts" in registrar_src
+    assert "raster_w10_room_height_receipts" in registrar_src
+    assert "raster_w10_unresolved_endpoints_receipts" in registrar_src
+    assert "raster_w10_canonical_opening_receipts" in registrar_src
+    assert "raster_w10_building_receipts" in registrar_src
+    assert "raster_w10_level_elevation_receipts" in registrar_src
+    assert "raster_w10_room_number_receipts" in registrar_src
+    assert "raster_w10_quantity_evidence_receipts" in registrar_src
+    assert "raster_w10_level_index_receipts" in registrar_src
+    assert "raster_w10_canonical_floor_receipts" in registrar_src
+    assert "raster_w10_canonical_ceiling_receipts" in registrar_src
+    assert "raster_w10_canonical_roof_receipts" in registrar_src
+    assert "raster_w10_finish_surfaces_receipts" in registrar_src
+    assert "raster_w10_space_name_receipts" in registrar_src
+    assert "raster_w10_canonical_soffit_receipts" in registrar_src
+    assert "raster_w10_canonical_column_receipts" in registrar_src
+    assert "raster_w10_live_extraction_receipts" in registrar_src
+    assert "raster_w10_canonical_balcony_receipts" in registrar_src
+    assert "raster_w10_canonical_parapet_receipts" in registrar_src
+    assert "raster_w10_interior_exterior_receipts" in registrar_src
+    assert "raster_w10_canonical_balustrade_receipts" in registrar_src
+    assert "raster_w10_canonical_screen_receipts" in registrar_src
+    assert "raster_w10_ambiguous_host_receipts" in registrar_src
+    assert "raster_w10_level_review_receipts" in registrar_src
+    assert "raster_w10_host_ids_receipts" in registrar_src
+    assert "raster_w10_w8_receipts" in registrar_src
     assert "same_sheet" in registrar_src
     assert "support_page_id == target_page_id or not room_label" not in registrar_src
     assert registrar_src.find("cursor_section_not_room_bind_gate") < registrar_src.find(
@@ -630,6 +792,8 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
         scope_mod.recover_registered_room_ceilings
     )
     consume_src = inspect.getsource(scope_mod._consume_open_plan_section_handoffs)
+    assert "cursor_recover_authenticated_parent_bounding_walls" in consume_src
+    assert "cursor_apply_authenticated_parent_bounding_walls_to_claim" in consume_src
     assert "cursor_copy_review_dimension_tokens_onto_section_row" in consume_src
     assert "section_registration_handoffs" in consume_src
     assert "max_inside_face_candidates" in consume_src
@@ -791,8 +955,122 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     assert "raster_new_shadow_opening_count_receipts" in consume_src
     assert "raster_candidate_multi_receipts" in consume_src
     assert "raster_pt_band_pair_receipts" in consume_src
+    assert "raster_gold_free_shadow_receipts" in consume_src
+    assert "raster_canonical_wall_openings_receipts" in consume_src
+    assert "raster_canonical_opening_takeoff_receipts" in consume_src
+    assert "raster_gold_join_evaluator_receipts" in consume_src
+    assert "raster_unsealed_shadow_bundle_receipts" in consume_src
+    assert "raster_abstained_takeoff_row_receipts" in consume_src
+    assert "raster_compare_shadow_quantities_receipts" in consume_src
+    assert "raster_migration_extract_pipeline_receipts" in consume_src
+    assert "raster_opening_count_migration_gate_receipts" in consume_src
+    assert "raster_later_boundary_receipts" in consume_src
+    assert "raster_unreviewed_ai_row_receipts" in consume_src
+    assert "raster_frozen_provider_output_receipts" in consume_src
+    assert "raster_eligibility_decision_receipts" in consume_src
+    assert "raster_extract_after_seal_receipts" in consume_src
+    assert "raster_legacy_envelope_receipts" in consume_src
+    assert "raster_room_face_takeoff_receipts" in consume_src
+    assert "raster_analyse_pdf_page_receipts" in consume_src
+    assert "raster_ghost_retention_receipts" in consume_src
+    assert "raster_page_unit_receipts" in consume_src
+    assert "raster_provisional_authority_receipts" in consume_src
+    assert "raster_dropped_graphic_state_receipts" in consume_src
+    assert "raster_ambiguous_room_label_receipts" in consume_src
+    assert "raster_two_texts_in_room_receipts" in consume_src
+    assert "raster_w10_review_state_receipts" in consume_src
+    assert "raster_three_room_wall_receipts" in consume_src
+    assert "raster_diagnostic_harness_receipts" in consume_src
+    assert "raster_entity_evidence_receipts" in consume_src
+    assert "raster_w2_page_point_receipts" in consume_src
+    assert "raster_empty_id_receipts" in consume_src
+    assert "raster_stable_contract_receipts" in consume_src
+    assert "raster_viewport_bbox_receipts" in consume_src
+    assert "raster_allow_derived_receipts" in consume_src
+    assert "raster_w9_reconciliation_receipts" in consume_src
+    assert "raster_w4_double_line_receipts" in consume_src
+    assert "raster_unused_room_label_receipts" in consume_src
+    assert "raster_fill_hatch_unavailable_receipts" in consume_src
+    assert "raster_w5_empty_label_receipts" in consume_src
+    assert "raster_diagnostic_payload_receipts" in consume_src
+    assert "raster_w4_metres_null_receipts" in consume_src
+    assert "raster_w4_representation_receipts" in consume_src
+    assert "raster_w4_interior_exterior_receipts" in consume_src
+    assert "raster_w7_hosted_unreachable_receipts" in consume_src
+    assert "raster_w5_duplicate_polygon_receipts" in consume_src
+    assert "raster_w4_continues_as_receipts" in consume_src
+    assert "raster_w6_interior_exterior_receipts" in consume_src
+    assert "raster_w4_status_candidate_receipts" in consume_src
+    assert "raster_w5_page_pts2_receipts" in consume_src
+    assert "raster_diagnostic_canonical_json_receipts" in consume_src
+    assert "raster_w8_attach_labels_receipts" in consume_src
+    assert "raster_w4_non_simple_chain_receipts" in consume_src
+    assert "raster_w5_unbounded_exterior_receipts" in consume_src
+    assert "raster_w4_chain_blocked_receipts" in consume_src
+    assert "raster_w10_id_reuse_receipts" in consume_src
+    assert "raster_w4_thickness_provisional_receipts" in consume_src
+    assert "raster_w10_floor_area_receipts" in consume_src
+    assert "raster_w10_wall_height_receipts" in consume_src
+    assert "raster_w10_room_height_receipts" in consume_src
+    assert "raster_w10_unresolved_endpoints_receipts" in consume_src
+    assert "raster_w10_canonical_opening_receipts" in consume_src
+    assert "raster_w10_building_receipts" in consume_src
+    assert "raster_w10_level_elevation_receipts" in consume_src
+    assert "raster_w10_room_number_receipts" in consume_src
+    assert "raster_w10_quantity_evidence_receipts" in consume_src
+    assert "raster_w10_level_index_receipts" in consume_src
+    assert "raster_w10_canonical_floor_receipts" in consume_src
+    assert "raster_w10_canonical_ceiling_receipts" in consume_src
+    assert "raster_w10_canonical_roof_receipts" in consume_src
+    assert "raster_w10_finish_surfaces_receipts" in consume_src
+    assert "raster_w10_space_name_receipts" in consume_src
+    assert "raster_w10_canonical_soffit_receipts" in consume_src
+    assert "raster_w10_canonical_column_receipts" in consume_src
+    assert "raster_w10_live_extraction_receipts" in consume_src
+    assert "raster_w10_canonical_balcony_receipts" in consume_src
+    assert "raster_w10_canonical_parapet_receipts" in consume_src
+    assert "raster_w10_interior_exterior_receipts" in consume_src
+    assert "raster_w10_canonical_balustrade_receipts" in consume_src
+    assert "raster_w10_canonical_screen_receipts" in consume_src
+    assert "raster_w10_ambiguous_host_receipts" in consume_src
+    assert "raster_w10_level_review_receipts" in consume_src
+    assert "raster_w10_host_ids_receipts" in consume_src
+    assert "raster_w10_w8_receipts" in consume_src
     assert "cursor_hatch_cannot_issue_section_quantity" in consume_src
+    assert "cursor_open_plan_section_consume_from_claim" in consume_src
     assert "issue_section_quantity_from_hatch" in consume_src
+    from pb_source_rcp_ceiling_correspondence_registrar import (
+        register_rcp_ceiling_correspondence,
+    )
+    rcp_src = inspect.getsource(register_rcp_ceiling_correspondence)
+    assert "_cursor_rcp_skip_unique_bind" in rcp_src
+    assert "proposed_room_label" in rcp_src
+    assert "room_polygon_pdf_pts=room_polygon_pdf_pts" in rcp_src
+    from pb_source_rcp_ceiling_correspondence_registrar import (
+        _cursor_rcp_skip_unique_bind,
+    )
+
+    rcp_skip_src = inspect.getsource(_cursor_rcp_skip_unique_bind)
+    assert "wall_bounded_polygon_pdf_pts=room_polygon_pdf_pts" in rcp_skip_src
+    assert "label_rows=pkt.get(\"label_rows\")" in rcp_skip_src
+    assert "wall_bounded_polygon_pdf_pts=floor.polygon_pdf_pts" in registrar_src
+    assert "label_rows=pkt.get(\"label_rows\")" in registrar_src
+    from pb_source_cross_view_floor_correspondence_shadow import (
+        SourceCrossViewFloorCorrespondenceResult,
+        _extract_marks_from_page,
+    )
+    p1_marks = inspect.getsource(_extract_marks_from_page)
+    assert "FT1" not in p1_marks
+    assert "WA02" not in p1_marks
+    assert "cursor_plan_sheet_finish_marks_for_registrar" in p1_marks
+    assert "section_handoffs_out" in inspect.getsource(
+        SourceCrossViewFloorCorrespondenceResult
+    )
+    from pb_live_physical_net_wall_integration import (
+        _collect_live_physical_net_wall_claim,
+    )
+    live_src = inspect.getsource(_collect_live_physical_net_wall_claim)
+    assert "cursor_open_plan_section_consume_from_claim" in live_src
     assert "hatch_tick_regions" in registrar_src
     assert "white_background_fill_receipts" in registrar_src
     empty = CrossViewFloorFinishResult(
@@ -881,3 +1159,28 @@ def test_parent_floor_section_gate_match_does_not_unique_bind() -> None:
         ),
     )
     assert _matching_parent_floor_for_section_gate(competing, area) is None
+
+
+def test_parent_bounding_wall_recovery_is_wired_into_commercial_exporter() -> None:
+    import inspect
+
+    import pb_live_section_ceiling_connection as ceiling_conn
+    import pb_live_section_customer_output as exporter
+    import pb_live_section_floor_connection as floor_conn
+    from pb_cursor_raster_source_recognition_runtime import (
+        cursor_section_not_room_bind_gate,
+    )
+
+    export_src = inspect.getsource(exporter.project_live_section_customer_output)
+    seal_src = inspect.getsource(floor_conn.seal_live_floor_sections)
+    ceiling_src = inspect.getsource(ceiling_conn.seal_live_ceiling_sections)
+    assert "cursor_apply_authenticated_parent_bounding_walls_to_claim" in export_src
+    assert "cursor_apply_authenticated_parent_bounding_walls_to_claim" in seal_src
+    assert "cursor_apply_authenticated_parent_bounding_walls_to_claim" in ceiling_src
+    exclusive = cursor_section_not_room_bind_gate(
+        proposed_room_label="TEST ROOM",
+        candidate_count=1,
+    )
+    assert exclusive["skip_unique_bind"] is False
+    assert exclusive["measurement_authorized"] is False
+    assert exclusive["commercial_publishable"] is False
