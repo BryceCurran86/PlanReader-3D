@@ -74,6 +74,7 @@ class PlanRoom:
     opening_width_m: float
     sides_mm: Optional[tuple[float, float]]          # a plain rectangle only
     sides_printed: bool                              # both sides also appear as printed figures on the sheet
+    box: tuple[float, float, float, float] = ()      # page points
     floor_finishes: tuple[str, ...] = ()             # finish words printed inside the region
     wall_face_gross_m2: Optional[float] = None       # perimeter x printed ceiling height
     wall_face_openings_m2: Optional[float] = None
@@ -213,14 +214,18 @@ def _swings(drawings) -> list[tuple[tuple[float, float], tuple[float, float]]]:
 
 
 def _door_swings_across(gap_box, width_pt: float, thickness: float, swings) -> bool:
-    """A quarter arc of exactly the printed width, hinged at one end of the interruption and closing at the other."""
+    """An arc of exactly the printed width, hinged at one end of the interruption and closing at the other.
+
+    Doors are drawn open at 90 degrees or part way, so any sweep from 30 to 95 degrees counts; the arc's two ends must
+    both lie one door width from the same hinge."""
     k = 0 if gap_box[2] - gap_box[0] >= gap_box[3] - gap_box[1] else 1
     for a, b in swings:
-        radius = math.dist(a, b) / math.sqrt(2)
-        if abs(radius - width_pt) > 0.03 * width_pt:
+        chord = math.dist(a, b)
+        if not 0.5 * width_pt <= chord <= 1.5 * width_pt:     # 2 r sin(half sweep), 30 to 95 degrees
             continue
-        mid, half = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), ((b[0] - a[0]) / 2, (b[1] - a[1]) / 2)
-        for hinge in ((mid[0] - half[1], mid[1] + half[0]), (mid[0] + half[1], mid[1] - half[0])):
+        mid, rise = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), math.sqrt(max(width_pt ** 2 - (chord / 2) ** 2, 0.0))
+        across = (-(b[1] - a[1]) / chord * rise, (b[0] - a[0]) / chord * rise)
+        for hinge in ((mid[0] + across[0], mid[1] + across[1]), (mid[0] - across[0], mid[1] - across[1])):
             for closed in (a, b):
                 ends = sorted((hinge, closed), key=lambda p: p[k])
                 if (abs(ends[0][k] - gap_box[k]) <= 2 * thickness and abs(ends[1][k] - gap_box[k + 2]) <= 2 * thickness
@@ -669,7 +674,7 @@ def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Option
             names, round(region.area * m2, 3), round(length, 3), round(sum(o.width_mm for o in own) / 1000.0, 3),
             tuple(round(s, 1) for s in sides) if plain else None,
             plain and all(any(abs(s - f) <= 10 for f in figures_printed) for s in sides),
-            tuple(sorted({text.upper() for text, tb, _size, _d in lines if text.upper() in _FLOOR_FINISHES
+            tuple(round(v, 2) for v in b), tuple(sorted({text.upper() for text, tb, _size, _d in lines if text.upper() in _FLOOR_FINISHES
                           and region.contains(Point((tb[0] + tb[2]) / 2, (tb[1] + tb[3]) / 2))})), **face))
     # closed buildings only: a free-standing pier encloses no room
     outlines = sorted((Polygon(p.exterior) for p in getattr(outline, "geoms", [outline])

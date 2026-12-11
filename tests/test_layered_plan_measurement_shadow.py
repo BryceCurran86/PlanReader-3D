@@ -141,6 +141,21 @@ def test_floor_is_split_by_the_finish_printed_in_each_room():
         "two_finishes_in_one_region"]
 
 
+def test_a_door_drawn_part_open_is_a_door():
+    import math
+
+    doc = fitz.open(stream=plan(swing=None), filetype="pdf")
+    page = doc[0]
+    hinge, r = (100 + 4150 * MM, 100 + 1040 * MM), 870 * MM
+    points = [(hinge[0] + r * math.sin(math.radians(t)), hinge[1] + r * math.cos(math.radians(t))) for t in (0, 15, 30, 45)]
+    c = 4 / 3 * math.tan(math.radians(45) / 4) * r
+    page.draw_bezier(points[0], (points[0][0] + c, points[0][1]),
+                     (points[3][0] - c * math.cos(math.radians(45)), points[3][1] + c * math.sin(math.radians(45))), points[3],
+                     color=(0, 0, 0), width=0.1)
+    m = measure_layered_plan(doc.tobytes(), 1, door_head_mm=2100.0)
+    assert next(o for o in m.openings if o.label_text == "870").kind == "door"
+
+
 def test_door_height_is_never_assumed():
     m = measure_layered_plan(plan(), 1)
     assert next(o for o in m.openings if o.label_text == "870").height_mm is None
@@ -224,7 +239,7 @@ def test_no_live_module_imports_it():
     name = "pb_layered_plan_measurement_shadow"
     users = [p.name for p in Path(".").glob("*.py")
              if p.stem != name and name in p.read_text(encoding="utf8", errors="ignore")]
-    assert users == []
+    assert users == ["pb_layered_plan_publication.py"]      # the owner-approved publisher only
 
 
 def test_handoff_report_answers_every_unresolved_candidate_and_publishes_nothing(tmp_path):

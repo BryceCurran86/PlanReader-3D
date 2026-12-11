@@ -28,7 +28,7 @@ title-block scale is used. Anything the sheet does not settle is left open and c
 | Physical walls | 47 straight walls, plus 13 openings that fill the space between two crossing walls; each of the 46 sizes has one wall |
 | Candidates tied to walls | 351 of the 440 on wall ink run along a measured wall (329 along one, 22 along two); 58 of the 60 have a candidate |
 | Wall runs | external 67.6 m, internal 71.8 m (openings excluded) |
-| Openings | every one of the 46 printed sizes placed at one gap: 16 windows, 24 doors, 6 sizes without a stated kind |
+| Openings | every one of the 46 printed sizes placed at one gap: 16 windows, 25 doors, 5 openings without a door |
 | Regions | 25 closed regions, 247.4 m2; tiles 23.4, vinyl 177.6, concrete 35.2, 11.3 with no finish printed |
 | Printed checks | building outline 204.48 m2 against 204.50 printed; second outline 59.63 against 60.0 (outside the 0.5 % check) |
 | Ceiling height | 2,700, printed on pages 4, 5 and 7; every figure agrees |
@@ -48,7 +48,24 @@ title-block scale is used. Anything the sheet does not settle is left open and c
 
 **Room areas and wall faces here run to the wall bodies as drawn, which on this sheet is the stud frame, not the lining.**
 
-The general reader does not read finished faces or tile heights, so it cannot replace the issuers and the registry stays.
+## Owner-approved publication
+
+On 11 December 2026 the owner approved publishing 3Laurel's opening counts and widths and its floor, ceiling and net wall
+areas (as frame sizes), and removing the 16 duplicate windows. `python -m tools.publish_layered_plan ... --owner-approved`
+issues one standalone list through the existing sealer, commercial adapter and verifier. Rows are `corroborated` and
+"To review"; nothing is marked firm and the live handoff does not call it.
+
+`pb_layered_plan_publication` also uses two readers that were merged but unused: printed finished room sizes on detail
+sheets and tiled zones on interior elevations. So this list needs none of the file-specific issuers:
+
+- openings: all 24 reconciled live rows reproduced, 22 openings added;
+- floor finishes: all 7 issuer values reproduced, 10 rooms added;
+- wall tiles: 6 of 8 issuer values reproduced and 7 surfaces added. The other two are 3.570 and 4.083 instead of 4.296 and
+  4.809, because the window in each wall is deducted (owner ruling of 4 December 2026, see #4981);
+- ceiling: 25 measured flat ceilings replace the seven rows that were the printed floor-area table.
+
+A skirting is issued only when its top edge is drawn along the whole wall. Anything missing is in `not_published.json`.
+The issuers and their registry are unchanged, so the existing signed handoff and its benchmark rows are too.
 
 ## Limits
 
@@ -56,5 +73,5 @@ The general reader does not read finished faces or tile heights, so it cannot re
 - Axis-aligned walls only; a raked or bulkhead ceiling is not detected beyond disagreeing printed heights.
 - A region open to its neighbour through an unproven interruption is reported as one region naming both.
 - Net wall face uses the printed opening size, not the frame size.
-- No identity is granted to any wall candidate and no existing authority changed. Publishing any of these measurements, or
-  replacing the file-specific issuers with them, needs a separate authority-promotion review.
+- No identity is granted to any wall candidate and no existing authority changed. Making this the live
+  handoff's default, or retiring the file-specific issuers, is a separate change.
