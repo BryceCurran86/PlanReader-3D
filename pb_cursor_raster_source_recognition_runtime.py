@@ -4392,6 +4392,57 @@ def compile_cursor_raster_recognition(
             "room_height_from_w10": False,
         }
     ]
+    section["raster_w10_unresolved_endpoints_receipts"] = [
+        {
+            "kind": "raster_w10_unresolved_endpoints",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "endpoints_published": False,
+            "endpoints_from_w10": False,
+        }
+    ]
+    section["raster_w10_canonical_opening_receipts"] = [
+        {
+            "kind": "raster_w10_canonical_opening",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "canonical_opening_emitted": False,
+            "opening_from_w10": False,
+        }
+    ]
+    section["raster_w10_building_receipts"] = [
+        {
+            "kind": "raster_w10_building",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "canonical_building_emitted": False,
+            "canonical_project_emitted": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -5514,6 +5565,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_w10_floor_area_receipts", [])
         live.setdefault("raster_w10_wall_height_receipts", [])
         live.setdefault("raster_w10_room_height_receipts", [])
+        live.setdefault("raster_w10_unresolved_endpoints_receipts", [])
+        live.setdefault("raster_w10_canonical_opening_receipts", [])
+        live.setdefault("raster_w10_building_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -9473,6 +9527,54 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(w10_rh_rows) >= 8:
             break
     w10_rh_packet = cursor_w10_room_height_stays_unmeasured(w10_rh_rows)
+    w10_ep_rows: list[Any] = list(
+        live.get("raster_w10_unresolved_endpoints_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w10_unresolved_endpoints_receipts") or ():
+            w10_ep_rows.append(row)
+            if len(w10_ep_rows) >= 8:
+                break
+        if len(w10_ep_rows) >= 8:
+            break
+    w10_ep_packet = cursor_w10_unresolved_endpoints_stay_unmeasured(w10_ep_rows)
+    w10_co_rows: list[Any] = list(
+        live.get("raster_w10_canonical_opening_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w10_canonical_opening_receipts") or ():
+            w10_co_rows.append(row)
+            if len(w10_co_rows) >= 8:
+                break
+        if len(w10_co_rows) >= 8:
+            break
+    w10_co_packet = cursor_w10_never_emits_canonical_opening(w10_co_rows)
+    w10_bd_rows: list[Any] = list(
+        live.get("raster_w10_building_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w10_building_receipts") or ():
+            w10_bd_rows.append(row)
+            if len(w10_bd_rows) >= 8:
+                break
+        if len(w10_bd_rows) >= 8:
+            break
+    w10_bd_packet = cursor_w10_does_not_compose_a_building(w10_bd_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -10243,6 +10345,15 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_w10_room_height_receipts": list(
             w10_rh_packet.get("raster_w10_room_height_receipts") or ()
+        )[:8],
+        "raster_w10_unresolved_endpoints_receipts": list(
+            w10_ep_packet.get("raster_w10_unresolved_endpoints_receipts") or ()
+        )[:8],
+        "raster_w10_canonical_opening_receipts": list(
+            w10_co_packet.get("raster_w10_canonical_opening_receipts") or ()
+        )[:8],
+        "raster_w10_building_receipts": list(
+            w10_bd_packet.get("raster_w10_building_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -23095,6 +23206,183 @@ def cursor_w10_room_height_stays_unmeasured(
     }
 
 
+def cursor_w10_unresolved_endpoints_stay_unmeasured(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W10 start/end points stay Vector2D() when length_m is unresolved.
+
+    Recovered W10 endpoint receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Unresolved length_m does not mint
+    metre endpoints from page points.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w10_unresolved_endpoints"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["endpoints_published"] = False
+        rec["endpoints_from_w10"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w10_unresolved_endpoints_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "endpoints_published": False,
+        "endpoints_from_w10": False,
+        "reason": "w10_unresolved_endpoints_stay_unmeasured",
+    }
+
+
+def cursor_w10_never_emits_canonical_opening(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W10 never produces CanonicalOpening; W7 hosts stay ambiguous.
+
+    Recovered W10 CanonicalOpening receipts stay unpublished. That is
+    not unique-bind skip and never FIRM. Ambiguous hosts do not become
+    a committed wall_id.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w10_canonical_opening"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["canonical_opening_emitted"] = False
+        rec["opening_from_w10"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w10_canonical_opening_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "canonical_opening_emitted": False,
+        "opening_from_w10": False,
+        "reason": "w10_never_emits_canonical_opening",
+    }
+
+
+def cursor_w10_does_not_compose_a_building(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W10 emits one CanonicalLevel per viewport, never a building/project.
+
+    Recovered W10 building receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Cross-viewport composition is
+    out of scope for the adapter.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w10_building"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["canonical_building_emitted"] = False
+        rec["canonical_project_emitted"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w10_building_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "canonical_building_emitted": False,
+        "canonical_project_emitted": False,
+        "reason": "w10_does_not_compose_a_building",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -25563,6 +25851,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_w10_floor_area_receipts: Sequence[Any] | None = None,
     raster_w10_wall_height_receipts: Sequence[Any] | None = None,
     raster_w10_room_height_receipts: Sequence[Any] | None = None,
+    raster_w10_unresolved_endpoints_receipts: Sequence[Any] | None = None,
+    raster_w10_canonical_opening_receipts: Sequence[Any] | None = None,
+    raster_w10_building_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -26802,6 +27093,21 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_w10_room_height_receipts is not None
         else payload.get("raster_w10_room_height_receipts")
     )
+    w10_ep_src = (
+        raster_w10_unresolved_endpoints_receipts
+        if raster_w10_unresolved_endpoints_receipts is not None
+        else payload.get("raster_w10_unresolved_endpoints_receipts")
+    )
+    w10_co_src = (
+        raster_w10_canonical_opening_receipts
+        if raster_w10_canonical_opening_receipts is not None
+        else payload.get("raster_w10_canonical_opening_receipts")
+    )
+    w10_bd_src = (
+        raster_w10_building_receipts
+        if raster_w10_building_receipts is not None
+        else payload.get("raster_w10_building_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -27078,6 +27384,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     w10_fa = cursor_w10_does_not_publish_floor_area(w10_fa_src)
     w10_wh = cursor_w10_wall_height_stays_unmeasured(w10_wh_src)
     w10_rh = cursor_w10_room_height_stays_unmeasured(w10_rh_src)
+    w10_ep = cursor_w10_unresolved_endpoints_stay_unmeasured(w10_ep_src)
+    w10_co = cursor_w10_never_emits_canonical_opening(w10_co_src)
+    w10_bd = cursor_w10_does_not_compose_a_building(w10_bd_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -27817,6 +28126,15 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_w10_room_height_receipts"] = list(
         w10_rh.get("raster_w10_room_height_receipts") or ()
     )
+    payload["raster_w10_unresolved_endpoints_receipts"] = list(
+        w10_ep.get("raster_w10_unresolved_endpoints_receipts") or ()
+    )
+    payload["raster_w10_canonical_opening_receipts"] = list(
+        w10_co.get("raster_w10_canonical_opening_receipts") or ()
+    )
+    payload["raster_w10_building_receipts"] = list(
+        w10_bd.get("raster_w10_building_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -28129,6 +28447,9 @@ def cursor_section_not_room_bind_gate(
     raster_w10_floor_area_receipts: Sequence[Any] | None = None,
     raster_w10_wall_height_receipts: Sequence[Any] | None = None,
     raster_w10_room_height_receipts: Sequence[Any] | None = None,
+    raster_w10_unresolved_endpoints_receipts: Sequence[Any] | None = None,
+    raster_w10_canonical_opening_receipts: Sequence[Any] | None = None,
+    raster_w10_building_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -29198,6 +29519,15 @@ def cursor_section_not_room_bind_gate(
     w10_rh = cursor_w10_room_height_stays_unmeasured(
         raster_w10_room_height_receipts,
     )
+    w10_ep = cursor_w10_unresolved_endpoints_stay_unmeasured(
+        raster_w10_unresolved_endpoints_receipts,
+    )
+    w10_co = cursor_w10_never_emits_canonical_opening(
+        raster_w10_canonical_opening_receipts,
+    )
+    w10_bd = cursor_w10_does_not_compose_a_building(
+        raster_w10_building_receipts,
+    )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
         or cross_view.get("matched_open_plan_section")
@@ -30263,6 +30593,18 @@ def cursor_section_not_room_bind_gate(
             w10_rh.get("raster_w10_room_height_receipts") or ()
         ),
         "w10_room_height_stays_unmeasured": True,
+        "raster_w10_unresolved_endpoints_receipts": list(
+            w10_ep.get("raster_w10_unresolved_endpoints_receipts") or ()
+        ),
+        "w10_unresolved_endpoints_stay_unmeasured": True,
+        "raster_w10_canonical_opening_receipts": list(
+            w10_co.get("raster_w10_canonical_opening_receipts") or ()
+        ),
+        "w10_never_emits_canonical_opening": True,
+        "raster_w10_building_receipts": list(
+            w10_bd.get("raster_w10_building_receipts") or ()
+        ),
+        "w10_does_not_compose_a_building": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -31065,6 +31407,15 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_w10_room_height_receipts": list(
             payload.get("raster_w10_room_height_receipts") or ()
+        ),
+        "raster_w10_unresolved_endpoints_receipts": list(
+            payload.get("raster_w10_unresolved_endpoints_receipts") or ()
+        ),
+        "raster_w10_canonical_opening_receipts": list(
+            payload.get("raster_w10_canonical_opening_receipts") or ()
+        ),
+        "raster_w10_building_receipts": list(
+            payload.get("raster_w10_building_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,

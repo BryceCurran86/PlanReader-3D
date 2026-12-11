@@ -263,6 +263,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_w10_does_not_publish_floor_area,
     cursor_w10_wall_height_stays_unmeasured,
     cursor_w10_room_height_stays_unmeasured,
+    cursor_w10_unresolved_endpoints_stay_unmeasured,
+    cursor_w10_never_emits_canonical_opening,
+    cursor_w10_does_not_compose_a_building,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -19301,5 +19304,35 @@ def test_w10_room_height_stays_unmeasured_not_unique_bind():
         "raster_w10_room_height_receipts",
         "w10_room_height_stays_unmeasured",
         ("room_height_published", "room_height_from_w10"),
+    )
+
+
+def test_w10_unresolved_endpoints_stay_unmeasured_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_unresolved_endpoints_stay_unmeasured,
+        "raster_w10_unresolved_endpoints",
+        "raster_w10_unresolved_endpoints_receipts",
+        "w10_unresolved_endpoints_stay_unmeasured",
+        ("endpoints_published", "endpoints_from_w10"),
+    )
+
+
+def test_w10_never_emits_canonical_opening_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_never_emits_canonical_opening,
+        "raster_w10_canonical_opening",
+        "raster_w10_canonical_opening_receipts",
+        "w10_never_emits_canonical_opening",
+        ("canonical_opening_emitted", "opening_from_w10"),
+    )
+
+
+def test_w10_does_not_compose_a_building_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_does_not_compose_a_building,
+        "raster_w10_building",
+        "raster_w10_building_receipts",
+        "w10_does_not_compose_a_building",
+        ("canonical_building_emitted", "canonical_project_emitted"),
     )
 
