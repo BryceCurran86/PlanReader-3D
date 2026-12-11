@@ -2426,6 +2426,7 @@ def _producer_proven_opening_wall_face_source_ids(
     *, source_producer: SourceVisibilityProducer, published, page_id: str,
     physical_opening_authority: PhysicalOpeningAuthority,
     resolved_visible_observations: Optional[Sequence[tuple[str, object]]] = None,
+    proven_page_openings: Optional[Sequence[PhysicalOpeningExistenceRecord]] = None,
 ) -> frozenset[str]:
     """Reauthenticate complete opening representatives before motif pruning.
 
@@ -2439,7 +2440,7 @@ def _producer_proven_opening_wall_face_source_ids(
         # A damaged competitor outside an opening's six supports can invalidate
         # the old uniqueness proof. Reauthenticate the complete source snapshot
         # before consuming any cached positive opening representative.
-        openings = _producer_proven_page_opening_records(
+        openings = tuple(proven_page_openings) if proven_page_openings is not None else _producer_proven_page_opening_records(
             source_producer=source_producer, published=published, page_id=page_id,
             physical_opening_authority=physical_opening_authority,
             resolved_visible_observations=resolved_visible_observations,
@@ -2492,6 +2493,7 @@ def _producer_opening_relation_overrides(
     page_id: str,
     records: Sequence[PhysicalWallCandidateRecord],
     resolved_visible_observations: Optional[Sequence[tuple[str, object]]] = None,
+    proven_page_openings: Optional[Sequence[PhysicalOpeningExistenceRecord]] = None,
     physical_opening_authority: Optional[PhysicalOpeningAuthority] = None,
 ) -> dict[tuple[str, str], PhysicalEquivalenceClass]:
     """Re-prove G17 source openings and map their exact primitives to W4 candidates."""
@@ -2543,7 +2545,7 @@ def _producer_opening_relation_overrides(
     prefix = "visible:segment:"
 
     # Share complete, freshly authenticated page proofs between W4 scopes.
-    proven_records = _producer_proven_page_opening_records(
+    proven_records = tuple(proven_page_openings) if proven_page_openings is not None else _producer_proven_page_opening_records(
         source_producer=source_producer, published=published, page_id=page_id,
         physical_opening_authority=opening_authority,
         resolved_visible_observations=page_visible_rows,
@@ -3352,15 +3354,34 @@ def _assemble_scope_result(
     if type(filter_typed_negative_non_wall_ink_shadow) is not bool:
         raise TypeError("filter_typed_negative_non_wall_ink_shadow requires an explicit boolean")
     scope_id = selector.decision_scope_id
-    # Source-proven face protection is DIAGNOSTIC ONLY until the original
-    # Lot16/W4 candidate, host and frame identity preservation is proved.
-    # The pre-motif helper remains available for standalone producer-owned
-    # source analysis and positive fixture tests; calling it here would run a
-    # second whole-page source proof and rekey live physical wall topology.
+    # Keep promotion diagnostic by default until original-source host identity
+    # retention is established. The explicit opening-local shadow route may
+    # consume the same freshly authenticated page proof for both operations.
+    scope_page_openings = None
+    preserved_face_ids = frozenset()
+    if opening_local_exact_source_endpoints_shadow and physical_opening_authority is not None:
+        try:
+            scope_page_openings = _producer_proven_page_opening_records(
+                source_producer=source_producer, published=published, page_id=page_id,
+                physical_opening_authority=physical_opening_authority,
+                resolved_visible_observations=resolved_visible_observations,
+                proof_scope_fingerprint="w4-face-shadow:" + hashlib.sha256(repr((
+                    selector.document_id, selector.revision_id, selector.source_sha256,
+                    selector.snapshot_id, str(selector.page_id), selector.decision_scope_id,
+                )).encode("utf-8")).hexdigest())
+        except RuntimeError:
+            scope_page_openings = None
+        if scope_page_openings is not None:
+            preserved_face_ids = _producer_proven_opening_wall_face_source_ids(
+                source_producer=source_producer, published=published, page_id=page_id,
+                physical_opening_authority=physical_opening_authority,
+                resolved_visible_observations=resolved_visible_observations,
+                proven_page_openings=scope_page_openings)
     topology_segments = _filter_repeated_non_physical_drafting_primitives(
         segments,
         page_width=page_width,
         page_height=page_height,
+        preserved_source_primitive_ids=preserved_face_ids,
         filter_typed_negative_non_wall_ink_shadow=filter_typed_negative_non_wall_ink_shadow,
     )
     excluded_native_receipts = filtered_native_primitive_receipts(
@@ -3497,6 +3518,7 @@ def _assemble_scope_result(
         records=tuple(records),
         resolved_visible_observations=resolved_visible_observations,
         physical_opening_authority=physical_opening_authority,
+        proven_page_openings=scope_page_openings,
     )
     equivalence = _apply_trusted_relation_overrides(
         tuple(ordered_identities),
