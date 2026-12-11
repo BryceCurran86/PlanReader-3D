@@ -21,7 +21,7 @@ evidence for review (``commercial_projection_allowed`` is False) and no live pat
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import math
 import re
 from statistics import median
@@ -76,9 +76,19 @@ class PlanRoom:
     sides_printed: bool                              # both sides also appear as printed figures on the sheet
     box: tuple[float, float, float, float] = ()      # page points
     floor_finishes: tuple[str, ...] = ()             # finish words printed inside the region
+    floor_finish_drawn: Optional[str] = None         # no word inside, but the floor pattern of every room that says so
+    opens_to: tuple[str, ...] = ()                   # names of the rooms on the other side of its openings
     wall_face_gross_m2: Optional[float] = None       # perimeter x printed ceiling height
     wall_face_openings_m2: Optional[float] = None
     wall_face_net_m2: Optional[float] = None
+
+    @property
+    def floor_finish(self) -> Optional[str]:
+        return self.floor_finishes[0] if len(self.floor_finishes) == 1 else None if self.floor_finishes else self.floor_finish_drawn
+
+    @property
+    def where(self) -> str:
+        return " / ".join(self.names) or ("Unnamed space off " + ", ".join(self.opens_to) if self.opens_to else "Unnamed space")
 
 
 @dataclass(frozen=True)
@@ -115,7 +125,7 @@ class LayeredPlanMeasurement:
                 row["area_m2"] = round(row["area_m2"] + o.width_mm * o.height_mm / 1e6, 3)
         finishes = {}
         for room in self.rooms:
-            key = (room.floor_finishes[0] if len(room.floor_finishes) == 1
+            key = (room.floor_finish if room.floor_finish
                    else "two_finishes_in_one_region" if room.floor_finishes else "no_finish_printed")
             finishes[key] = round(finishes.get(key, 0.0) + room.area_m2, 3)
         net = [r.wall_face_net_m2 for r in self.rooms if r.wall_face_net_m2 is not None]
@@ -580,6 +590,57 @@ def dispose_wall_candidates(pdf_bytes: bytes, page_no: int, candidates: Sequence
                 " + ".join(row["layers"]) or "(unknown)" for row in rows if row["answer"] == "lies_on_no_named_wall").most_common())}
 
 
+def _floor_strokes(drawings):
+    """Level and upright strokes on a layer named for the floor finish, as (along x?, line)."""
+    from shapely.geometry import LineString
+
+    out = []
+    for row in drawings:
+        tokens = set(re.split(r"[^A-Z]+", str(row.get("layer") or "").upper()))
+        if not {"FLOOR", "FINISH"} <= tokens or row.get("color") is None:
+            continue
+        for item in row["items"]:
+            if item[0] == "l" and item[1] != item[2]:
+                (x0, y0), (x1, y1) = item[1], item[2]
+                if abs(y0 - y1) < 0.05 or abs(x0 - x1) < 0.05:
+                    out.append((abs(y0 - y1) < 0.05, LineString([(x0, y0), (x1, y1)])))
+    return out
+
+
+def floor_pattern(region, strokes, mm_per_point: float) -> Optional[tuple[str, float]]:
+    """("lines" | "grid", spacing in mm) of the floor drawn in one region; None when it is bare or irregular."""
+    inner = region.buffer(-1.0)                          # not the region's own edges
+    spacing, length = {}, {}
+    for level in (True, False):
+        parts = [line.intersection(inner) for along, line in strokes if along is level and line.intersects(inner)]
+        length[level] = sum(part.length for part in parts)
+        places: list[float] = []
+        for at in sorted(part.bounds[1 if level else 0] for part in parts if part.length > 3.0):
+            if not places or at - places[-1] > 0.5:
+                places.append(at)
+        steps = [(b - a) * mm_per_point for a, b in zip(places, places[1:])]
+        if steps and sum(abs(step - median(steps)) <= 0.1 * median(steps) for step in steps) >= 0.6 * len(steps):
+            spacing[level] = median(steps)
+    major = max(length, key=lambda level: length[level])
+    if not length[major] or major not in spacing:
+        return None
+    ratio = length[not major] / length[major]
+    if ratio <= 0.05:
+        return "lines", round(spacing[major], 1)
+    if ratio < 0.3 or (not major) not in spacing or abs(spacing[True] / spacing[False] - 1) > 0.1:
+        return None
+    return "grid", round(spacing[major], 1)
+
+
+def finish_by_pattern(pattern, known) -> Optional[str]:
+    """The one finish of every labelled room drawn with this pattern. Two finishes, or no labelled room, is no answer."""
+    if pattern is None:
+        return None
+    finishes = {finish for other, finish in known
+                if other is not None and other[0] == pattern[0] and abs(other[1] / pattern[1] - 1) <= 0.05}
+    return next(iter(finishes)) if len(finishes) == 1 else None
+
+
 def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Optional[float] = None) -> LayeredPlanMeasurement:
     """Measure one page. ``door_head_mm`` is a height the caller already owns from the document's joinery note."""
     import fitz
@@ -591,6 +652,7 @@ def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Option
         drawings = page.get_drawings()
         bodies = wall_bodies(drawings)
         swings = _swings(drawings)
+        floor_strokes = _floor_strokes(drawings)
         if not bodies:
             return LayeredPlanMeasurement("abstained", "no_solid_walls_on_a_named_wall_layer", page_no)
         labels = printed_sizes(page)
@@ -649,7 +711,7 @@ def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Option
     sizes = [size for text, b, size, _d in lines if re.search(r"[A-Z]{3}", text)
              and outline.contains(Point((b[0] + b[2]) / 2, (b[1] + b[3]) / 2))]
     title = max(set(sizes), key=lambda s: (round(s, 1), s), default=0.0)
-    rooms = []
+    rooms, patterns, owned = [], [], []
     for region in sorted(regions, key=lambda r: (-r.area, r.bounds)):
         if region.area < least:
             continue
@@ -660,6 +722,8 @@ def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Option
         plain = region.area >= 0.985 * (b[2] - b[0]) * (b[3] - b[1])
         # openings in this room's walls: the ones whose closure touches it
         own = [o for o, c in zip(openings, closures) if c.buffer(_JOIN_PT).intersects(region)]
+        patterns.append(floor_pattern(region, floor_strokes, mm))
+        owned.append({i for i, c in enumerate(closures) if c.buffer(_JOIN_PT).intersects(region)})
         length = region.length * mm / 1000.0
         face = {}
         if height is not None:
@@ -676,6 +740,11 @@ def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Option
             plain and all(any(abs(s - f) <= 10 for f in figures_printed) for s in sides),
             tuple(round(v, 2) for v in b), tuple(sorted({text.upper() for text, tb, _size, _d in lines if text.upper() in _FLOOR_FINISHES
                           and region.contains(Point((tb[0] + tb[2]) / 2, (tb[1] + tb[3]) / 2))})), **face))
+    known = [(pattern, room.floor_finishes[0]) for pattern, room in zip(patterns, rooms) if len(room.floor_finishes) == 1]
+    rooms = [replace(room, floor_finish_drawn=None if room.floor_finishes else finish_by_pattern(pattern, known),
+                     opens_to=tuple(sorted(" / ".join(other.names) for other, theirs in zip(rooms, owned)
+                                           if other is not room and other.names and mine & theirs)))
+             for room, pattern, mine in zip(rooms, patterns, owned)]
     # closed buildings only: a free-standing pier encloses no room
     outlines = sorted((Polygon(p.exterior) for p in getattr(outline, "geoms", [outline])
                        if any(p.intersects(region) for region in regions if region.area >= least)),

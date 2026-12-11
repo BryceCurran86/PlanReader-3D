@@ -41,7 +41,7 @@ def write_publication(result, output_dir: Path, project_id: str) -> dict:
 
 def main() -> int:
     from pb_layered_plan_publication import publish_layered_plan
-    from tools.measure_layered_plan import document_door_head_mm
+    from pb_document_door_head import document_door_head_mm
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--pdf", type=Path, required=True)

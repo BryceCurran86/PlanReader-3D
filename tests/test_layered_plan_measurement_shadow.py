@@ -4,7 +4,7 @@ from pathlib import Path
 import fitz
 import pytest
 
-from pb_layered_plan_measurement_shadow import dispose_wall_candidates, measure_layered_plan, pair_labels
+from pb_layered_plan_measurement_shadow import dispose_wall_candidates, finish_by_pattern, measure_layered_plan, pair_labels
 
 MM = 72 / 25.4 / 100          # points per real millimetre at 1:100
 T = 100.0                     # wall thickness, mm
@@ -21,7 +21,7 @@ LABELS = [("1,200 - 1,810 asw", 1905, 0, -4), ("600 - 1,210 asw", 5605, 0, -4), 
 
 
 def plan(*, scale=1.0, shift=(100, 100), flip=False, walls=EXTERNAL, partition=INTERNAL, labels=LABELS, door=True, swing=870,
-         layers=("A-WALL-EXTR", "A-WALL-INTR"), heights=((2700, 2700),), extra=(), reverse=False):
+         layers=("A-WALL-EXTR", "A-WALL-INTR"), heights=((2700, 2700),), extra=(), reverse=False, floors=None):
     k = MM * scale
 
     def at(x, y):
@@ -49,6 +49,15 @@ def plan(*, scale=1.0, shift=(100, 100), flip=False, walls=EXTERNAL, partition=I
             hinge, r, c = (4150, 1040), swing, swing * 0.5523
             x, y = hinge
             page.draw_bezier(at(x, y + r), at(x + c, y + r), at(x + r, y + c), at(x + r, y), color=(0, 0, 0), width=0.1)
+    if floors:
+        layer = doc.add_ocg("Finish_Floor")
+        for name, pattern in floors.items():
+            x0, y0, x1, y1 = (90, 90, 4100, 3110) if name == "LIVING" else (4200, 90, 7210, 3110)
+            style, pitch = pattern or ("none", 1)
+            for n in range(1, int(3000 / pitch)) if pattern else ():
+                page.draw_line(at(x0, y0 + n * pitch), at(x1, y0 + n * pitch), color=(.7, .7, .7), width=0.2, oc=layer)
+            for n in range(1, int((x1 - x0) / pitch)) if style == "grid" else ():
+                page.draw_line(at(x0 + n * pitch, y0), at(x0 + n * pitch, y1), color=(.7, .7, .7), width=0.2, oc=layer)
     for figures in heights:                                  # one section page per entry
         section = doc.new_page(width=600, height=400)
         for i, figure in enumerate(figures):
@@ -154,6 +163,12 @@ def test_a_door_drawn_part_open_is_a_door():
                      color=(0, 0, 0), width=0.1)
     m = measure_layered_plan(doc.tobytes(), 1, door_head_mm=2100.0)
     assert next(o for o in m.openings if o.label_text == "870").kind == "door"
+
+
+def test_a_floor_pattern_shared_by_two_finishes_proves_neither():
+    assert finish_by_pattern(("grid", 300.0), [(("grid", 301.0), "TILES"), (("lines", 150.0), "VINYL")]) == "TILES"
+    assert finish_by_pattern(("grid", 300.0), [(("grid", 301.0), "TILES"), (("grid", 300.0), "VINYL")]) is None
+    assert finish_by_pattern(None, [(None, "CONCRETE")]) is None
 
 
 def test_door_height_is_never_assumed():

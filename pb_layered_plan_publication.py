@@ -21,7 +21,9 @@ from pb_migration_contracts import QuantityEvidence, stable_contract_id
 
 SCHEMA_VERSION = "1.0.0"
 FRAME_BASIS = "measured to the wall bodies drawn on the plan; wall linings not deducted"
-_PLAN_FINISH = {"VINYL": ("VINYL", "VINYL", "Vinyl"), "TILES": ("TILES", "TILED", "Tiles"), "TILE": ("TILES", "TILED", "Tiles")}
+_PLAN_FINISH = {"VINYL": ("VINYL", "VINYL", "Vinyl"), "TILES": ("TILES", "TILED", "Tiles"), "TILE": ("TILES", "TILED", "Tiles"),
+                "CONCRETE": ("CONCRETE", "CONCRETE", "CONCRETE")}
+_LINING_MM = 100.0
 
 
 @dataclass(frozen=True)
@@ -86,12 +88,13 @@ def _detail_readings(doc, ceiling_height_mm):
     return rooms, zones
 
 
-def pair_tiled_floors(plan_areas, detail_areas) -> bool:
-    """The detail sheets draw exactly the tiled floors of the plan: equal in number and, by size order, within 25 %.
+def pair_detail_rooms(plan_sides, detail_sides) -> dict[int, int]:
+    """{detail: plan} rooms whose two sides agree: the finished side is the plan's framed side less 0 to 100 mm of lining.
 
-    Only then do their printed finished sizes replace the plan's measured ones."""
-    plan, detail = sorted(plan_areas), sorted(detail_areas)
-    return bool(plan) and len(plan) == len(detail) and all(0.8 <= d / p <= 1.25 for p, d in zip(plan, detail))
+    A detail room that fits two plan rooms, or a plan room that two detail rooms fit, is left out."""
+    fits = [(d, p) for d, finished in enumerate(detail_sides) for p, framed in enumerate(plan_sides)
+            if all(-1.0 <= f - s <= _LINING_MM for s, f in zip(finished, framed))]
+    return {d: p for d, p in fits if sum(d == e for e, _q in fits) == 1 and sum(p == q for _e, q in fits) == 1}
 
 
 def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, workspace_id: int,
@@ -111,6 +114,8 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
         return LayeredPlanPublication("abstained", plan.reason, measurement=plan)
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
         detail_rooms, zones = _detail_readings(doc, plan.ceiling_height_mm)
+        finish_words = [(str(w[4]).upper(), (w[0] + w[2]) / 2, (w[1] + w[3]) / 2) for w in doc[page_no - 1].get_text("words")
+                        if str(w[4]).upper() in _PLAN_FINISH]
 
     digest = sha256(pdf_bytes).hexdigest()
     document_id = f"live-source:{digest[:32]}"
@@ -166,13 +171,14 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
 
     # ---- regions: floor, flat ceiling, wall faces
     tiled_details = [(n, r) for n, r in detail_rooms if n != page_no and r.status == "RESOLVED" and r.floor_finish == "TILES"]
-    tiled_plan = [r for r in plan.rooms if r.floor_finishes in (("TILES",), ("TILE",))]
-    details_cover_tiles = pair_tiled_floors([r.area_m2 for r in tiled_plan], [float(d.area_m2) for _n, d in tiled_details])
+    tiled_plan = [r for r in plan.rooms if _PLAN_FINISH.get(r.floor_finish, "?")[0] == "TILES"]
+    mm = plan.scale.mm_per_point
+    detail_of = pair_detail_rooms([((r.box[2] - r.box[0]) * mm, (r.box[3] - r.box[1]) * mm) for r in tiled_plan],
+                                  [(d.width_mm, d.depth_mm) for _n, d in tiled_details])
     page_rooms = [r for n, r in detail_rooms if n == page_no and r.status == "RESOLVED"]
-    absorbed = set()
     for r in plan.rooms:
         entity = ident("room", page_no, r.box)
-        where = " / ".join(r.names) or "Unnamed space"
+        where = r.where
         base = dict(page=page_no, where=r.box, location=where, basis=FRAME_BASIS)
         issue("floor_area", entity, r.area_m2, "m2", element="Floor area (frame)", section="Floors",
               semantic=f"floor_area:{entity}", **base)
@@ -189,43 +195,57 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
 
     def finish(entity, value, code, *, page, where, location, figured=(), basis):
         issue("floor_finish_area", entity, value, "m2", page=page, where=where,
-              element="Floor finish area" if figured else f"Floor finish area ({code[0]})",
+              element="Floor finish area" if figured and code[0] in ("VINYL", "TILES") else f"Floor finish area ({code[0]})",
               location=location, section="Floor finishes", figured=figured, basis=basis,
               semantic=f"floor_finish_area:{entity}:{code[0]}:{code[1]}", canonical_floor_id=entity, finish_code=code[0],
               semantic_finish=code[1], finish_system=code[2] if figured else code[1])
 
+    # printed finished sizes first; each stands for its room and for the cupboards of the same finish inside its rectangle
+    covered: set = set()
+    for d, p in sorted(detail_of.items()):
+        n, detail = tiled_details[d]
+        room = tiled_plan[p]
+        inside = [q for q in tiled_plan if box(*room.box).buffer(0.5).contains(box(*q.box))]
+        covered.update(q.box for q in inside)
+        finish(ident("floor_finish", n, detail.room_rect_pdf_pts), float(detail.area_m2), _PLAN_FINISH["TILES"], page=n,
+               where=detail.room_rect_pdf_pts, location=room.where + (" (cupboard included)" if len(inside) > 1 else ""),
+               figured=(ident("figured_room", n, detail.room_rect_pdf_pts),), basis="printed finished room size")
+    for d, (n, detail) in enumerate(tiled_details):
+        if d not in detail_of:
+            note(f"tiled room {detail.width_mm:.0f} x {detail.depth_mm:.0f} (page {n}): printed size",
+                 "does not fit exactly one tiled room of the plan; the plan's own measurement is used")
+    for d in page_rooms:
+        rect = box(*d.room_rect_pdf_pts)
+        inside = [q for q in plan.rooms if rect.buffer(0.5).contains(box(*q.box))]
+        named = [q for q in inside if q.floor_finishes]
+        if (len(inside) > 1 and len(named) == 1 and not covered & {q.box for q in inside}
+                and {q.floor_finish for q in inside} <= {named[0].floor_finish, None} and named[0].floor_finish in _PLAN_FINISH
+                and abs(float(d.area_m2) / sum(q.area_m2 for q in inside) - 1) <= 0.03):
+            covered.update(q.box for q in inside)
+            finish(ident("floor_finish", page_no, named[0].box), float(d.area_m2), _PLAN_FINISH[named[0].floor_finish],
+                   page=page_no, where=d.room_rect_pdf_pts, location=f"{named[0].where} (robe or cupboard included)",
+                   figured=(ident("figured_room", page_no, d.room_rect_pdf_pts),), basis="printed room size, cupboards included")
     for r in plan.rooms:
-        code = _PLAN_FINISH.get(r.floor_finishes[0]) if len(r.floor_finishes) == 1 else None
-        where = " / ".join(r.names) or "Unnamed space"
+        if r.box in covered:
+            continue
+        code = _PLAN_FINISH.get(r.floor_finish)
         if code is None:
+            note(f"{r.where} {r.area_m2:.2f} m2: floor finish",
+                 "two finishes are printed in one open region" if len(r.floor_finishes) > 1
+                 else f"{r.floor_finish.lower()} has no customer finish row" if r.floor_finish
+                 else "no finish is printed in it and its floor pattern matches no labelled room")
             continue
-        if code[0] == "TILES" and details_cover_tiles:
-            continue
-        entity, value, figured, basis = ident("floor_finish", page_no, r.box), r.area_m2, (), FRAME_BASIS
-        # a printed room size that takes in this room and its own cupboards (one finish between them) is the floor's size
-        for d in page_rooms:
-            rect = box(*d.room_rect_pdf_pts)
-            inside = [q for q in plan.rooms if rect.buffer(0.5).contains(box(*q.box))]
-            if (len(inside) > 1 and r in inside and sum(bool(q.floor_finishes) for q in inside) == 1
-                    and abs(float(d.area_m2) / sum(q.area_m2 for q in inside) - 1) <= 0.03):
-                value, basis = float(d.area_m2), "printed room size, cupboards included"
-                figured = (ident("figured_room", page_no, d.room_rect_pdf_pts),)
-                absorbed.update(q.box for q in inside)
-        if not figured and r.sides_mm is not None and r.sides_printed:
-            figured, basis = (ident("figured_room", page_no, r.box),), "both sides are printed on the plan"
-        finish(entity, round(value, 4), code, page=page_no, where=r.box, location=where, figured=figured, basis=basis)
-    if details_cover_tiles:
-        for n, d in tiled_details:
-            finish(ident("floor_finish", n, d.room_rect_pdf_pts), float(d.area_m2), _PLAN_FINISH["TILES"], page=n,
-                   where=d.room_rect_pdf_pts, location=f"Tiled room, sheet page {n}",
-                   figured=(ident("figured_room", n, d.room_rect_pdf_pts),), basis="printed finished room size")
-    for r in plan.rooms:
-        if not r.floor_finishes and r.box not in absorbed:
-            note(f"{' / '.join(r.names) or 'Unnamed space'} {r.area_m2:.2f} m2: floor finish", "no finish is printed in it")
-        elif len(r.floor_finishes) > 1:
-            note(f"{' / '.join(r.names)}: floor finish", "two finishes are printed in one open region")
-        elif r.floor_finishes and r.floor_finishes[0] not in _PLAN_FINISH:
-            note(f"{' / '.join(r.names)}: floor finish", f"{r.floor_finishes[0].lower()} has no customer finish row")
+        printed = r.sides_mm is not None and r.sides_printed
+        finish(ident("floor_finish", page_no, r.box), r.area_m2, code, page=page_no, where=r.box, location=r.where,
+               figured=(ident("figured_room", page_no, r.box),) if printed else (),
+               basis=("both sides are printed on the plan" if printed else FRAME_BASIS)
+               + ("" if r.floor_finishes else f"; finish read from the floor pattern shared by every {code[0]} room"))
+
+    outside = sorted(word for word, x, y in finish_words
+                     if not any(q.box[0] <= x <= q.box[2] and q.box[1] <= y <= q.box[3] for q in plan.rooms))
+    if outside:
+        note(f"{len(outside)} floor finish words outside every enclosed room ({', '.join(sorted(set(outside))).lower()})",
+             "open areas such as porches have no enclosing walls to measure to")
 
     # ---- wall tiles
     for n, z in zones:

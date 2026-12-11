@@ -59,10 +59,16 @@ issues one standalone list through the existing sealer, commercial adapter and v
 sheets and tiled zones on interior elevations. So this list needs none of the file-specific issuers:
 
 - openings: all 24 reconciled live rows reproduced, 22 openings added;
-- floor finishes: all 7 issuer values reproduced, 10 rooms added;
+- floor finishes: all 7 issuer values reproduced, 15 rows added, so every enclosed floor has a finish;
 - wall tiles: 6 of 8 issuer values reproduced and 7 surfaces added. The other two are 3.570 and 4.083 instead of 4.296 and
   4.809, because the window in each wall is deducted (owner ruling of 4 December 2026, see #4981);
 - ceiling: 25 measured flat ceilings replace the seven rows that were the printed floor-area table.
+
+A region with no printed finish takes one from its drawn floor pattern (strokes on a layer named for the floor finish) only
+when every labelled room with the same pattern, lines or grid at the same spacing, has that one finish. On 3Laurel that is
+150 mm lines for vinyl and a 300 mm grid for tiles. It gives both hallways, the robes, the ensuite toilet and the linen
+cupboard their finish. Printed finished sizes replace a plan room only when both sides match that one room, 0 to 100 mm
+smaller. Porch and alfresco tiles are outside the enclosed rooms and are listed as not published.
 
 A skirting is issued only when its top edge is drawn along the whole wall. Anything missing is in `not_published.json`.
 The issuers and their registry are unchanged, so the existing signed handoff and its benchmark rows are too.

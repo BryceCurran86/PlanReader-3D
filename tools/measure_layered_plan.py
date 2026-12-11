@@ -10,28 +10,8 @@ import json
 from pathlib import Path
 
 
-def document_door_head_mm(payload: bytes) -> float | None:
-    """The document's own joinery head-height note, through the existing authority."""
-    import fitz
-
-    from pb_document_joinery_head_height_authority import DocumentJoineryHeadHeightProducer
-    from pb_source_visibility_authority import SourceVisibilityProducer
-
-    with fitz.open(stream=payload, filetype="pdf") as doc:
-        pages = [str(n) for n, page in enumerate(doc, 1) if "JOINERY HEIGHT" in " ".join(page.get_text().upper().split())]
-    if not pages:
-        return None
-    source = SourceVisibilityProducer(producer_method="layered-plan-measurement", producer_version="1.0.0")
-    digest = sha256(payload).hexdigest()
-    published = source.ingest_native_pdf_bytes(
-        document_id=f"live-source:{digest[:32]}", source_bytes=payload,
-        source_locator="memory://layered-plan-measurement.pdf", page_ids=tuple(pages))
-    result = DocumentJoineryHeadHeightProducer.from_source_visibility_producer(source).publish_revision(
-        published.revision.revision_id)
-    return None if result.evidence is None else float(result.evidence.head_height_mm)
-
-
 def main() -> int:
+    from pb_document_door_head import document_door_head_mm
     from pb_layered_plan_measurement_shadow import measure_layered_plan
 
     parser = argparse.ArgumentParser(description=__doc__)

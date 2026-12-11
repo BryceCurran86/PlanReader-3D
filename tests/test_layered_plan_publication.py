@@ -5,7 +5,7 @@ from pathlib import Path
 import fitz
 import pytest
 
-from pb_layered_plan_publication import band_is_drawn, pair_tiled_floors, publish_layered_plan
+from pb_layered_plan_publication import band_is_drawn, pair_detail_rooms, publish_layered_plan
 from test_layered_plan_measurement_shadow import LABELS, plan
 
 ROOMS = [("VINYL", 1500, 1900, 0), ("TILES", 5500, 1900, 0)]
@@ -66,11 +66,33 @@ def test_a_room_open_to_another_finish_gets_no_finish_row():
     assert any("two finishes" in m["reason"] for m in r.not_published)
 
 
-def test_detail_rooms_replace_plan_tiles_only_when_they_are_the_same_rooms():
-    assert pair_tiled_floors([1.78, 5.2, 6.6], [6.5, 1.73, 5.2])
-    assert not pair_tiled_floors([1.78, 5.2], [6.5, 1.73, 5.2])
-    assert not pair_tiled_floors([1.78, 5.2], [1.73, 9.0])
-    assert not pair_tiled_floors([], [])
+def test_detail_rooms_are_matched_by_both_sides_or_not_at_all():
+    plan_sides = [(1580, 1130), (1880, 980), (2820, 1900)]
+    assert pair_detail_rooms(plan_sides, [(2750, 1880), (1560, 1110)]) == {0: 2, 1: 0}
+    assert pair_detail_rooms(plan_sides, [(1110, 1560), (1600, 1110)]) == {}       # turned, or larger than its frame
+    assert pair_detail_rooms([(1580, 1130), (1600, 1150)], [(1560, 1110)]) == {}   # two rooms fit
+    assert pair_detail_rooms([(1580, 1130)], [(1560, 1110), (1550, 1100)]) == {}
+
+
+def test_an_unlabelled_floor_takes_the_finish_its_pattern_proves():
+    grid = {"LIVING": ("grid", 300), "BED": ("grid", 300)}
+    r = publish(labels=[*LABELS, ("TILES", 1500, 1900, 0)], floors=grid)
+    assert [n for n, _v in rows(r, "floor_finish_area")] == ["BED", "LIVING"]
+    assert any("finish read from the floor pattern" in q.metadata["measurement_basis"] for q in r.quantities)
+    for other in (("lines", 300), ("grid", 150), None):
+        r = publish(labels=[*LABELS, ("TILES", 1500, 1900, 0)], floors={**grid, "BED": other})
+        assert [n for n, _v in rows(r, "floor_finish_area")] == ["LIVING"]
+        assert any("matches no labelled room" in m["reason"] for m in r.not_published)
+
+
+def test_a_finish_printed_outside_the_rooms_is_listed():
+    r = publish(labels=[*LABELS, ("TILES", 1500, 4500, 0)])
+    assert rows(r, "floor_finish_area") == [] and any("outside every enclosed room (tiles)" in m["item"] for m in r.not_published)
+
+
+def test_a_concrete_floor_is_published():
+    r = publish(labels=[*LABELS, ("CONCRETE", 1500, 1900, 0)])
+    assert [q.metadata["finish_code"] for q in r.quantities if q.family == "floor_finish_area"] == ["CONCRETE"]
 
 
 def test_a_skirting_behind_a_door_is_not_a_full_skirting():

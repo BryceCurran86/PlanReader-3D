@@ -997,8 +997,8 @@ def _run_opening_reconciliation(
 def _run_layered_plan_measurement(summary: dict[str, Any], claim, pdf_path: Path, output_dir: Path) -> None:
     """Review only: walls, openings, rooms, ceilings and wall faces measured from named wall layers and printed sizes,
     and an answer for every wall candidate (see pb_layered_plan_measurement_shadow). Publishes nothing."""
+    from pb_document_door_head import document_door_head_mm
     from pb_layered_plan_measurement_shadow import dispose_wall_candidates, measure_layered_plan
-    from tools.measure_layered_plan import document_door_head_mm
 
     try:
         payload = pdf_path.read_bytes()
