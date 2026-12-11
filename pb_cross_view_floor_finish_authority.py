@@ -2633,6 +2633,18 @@ class CrossViewFloorFinishProducer:
                         "raster_entity_evidence_receipts"
                     )
                     or (),
+                    raster_w2_page_point_receipts=pkt.get(
+                        "raster_w2_page_point_receipts"
+                    )
+                    or (),
+                    raster_empty_id_receipts=pkt.get(
+                        "raster_empty_id_receipts"
+                    )
+                    or (),
+                    raster_stable_contract_receipts=pkt.get(
+                        "raster_stable_contract_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:

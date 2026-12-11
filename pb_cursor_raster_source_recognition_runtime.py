@@ -3881,6 +3881,57 @@ def compile_cursor_raster_recognition(
             "identity_authority": False,
         }
     ]
+    section["raster_w2_page_point_receipts"] = [
+        {
+            "kind": "raster_w2_page_point",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "metres_issued": False,
+            "thickness_issued": False,
+        }
+    ]
+    section["raster_empty_id_receipts"] = [
+        {
+            "kind": "raster_empty_id",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "empty_id_accepted": False,
+            "nonfinite_id_accepted": False,
+        }
+    ]
+    section["raster_stable_contract_receipts"] = [
+        {
+            "kind": "raster_stable_contract",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "guessed_contract_id": False,
+            "quantity_without_contract": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -4973,6 +5024,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_three_room_wall_receipts", [])
         live.setdefault("raster_diagnostic_harness_receipts", [])
         live.setdefault("raster_entity_evidence_receipts", [])
+        live.setdefault("raster_w2_page_point_receipts", [])
+        live.setdefault("raster_empty_id_receipts", [])
+        live.setdefault("raster_stable_contract_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -8452,6 +8506,54 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(en_ev_rows) >= 8:
             break
     en_ev_packet = cursor_entity_evidence_requires_matching_id(en_ev_rows)
+    w2_pt_rows: list[Any] = list(
+        live.get("raster_w2_page_point_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w2_page_point_receipts") or ():
+            w2_pt_rows.append(row)
+            if len(w2_pt_rows) >= 8:
+                break
+        if len(w2_pt_rows) >= 8:
+            break
+    w2_pt_packet = cursor_w2_has_no_metres_or_thickness(w2_pt_rows)
+    em_id_rows: list[Any] = list(
+        live.get("raster_empty_id_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_empty_id_receipts") or ():
+            em_id_rows.append(row)
+            if len(em_id_rows) >= 8:
+                break
+        if len(em_id_rows) >= 8:
+            break
+    em_id_packet = cursor_empty_or_nonfinite_id_is_rejected(em_id_rows)
+    st_ct_rows: list[Any] = list(
+        live.get("raster_stable_contract_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_stable_contract_receipts") or ():
+            st_ct_rows.append(row)
+            if len(st_ct_rows) >= 8:
+                break
+        if len(st_ct_rows) >= 8:
+            break
+    st_ct_packet = cursor_quantity_evidence_requires_stable_contract_id(st_ct_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -9132,6 +9234,15 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_entity_evidence_receipts": list(
             en_ev_packet.get("raster_entity_evidence_receipts") or ()
+        )[:8],
+        "raster_w2_page_point_receipts": list(
+            w2_pt_packet.get("raster_w2_page_point_receipts") or ()
+        )[:8],
+        "raster_empty_id_receipts": list(
+            em_id_packet.get("raster_empty_id_receipts") or ()
+        )[:8],
+        "raster_stable_contract_receipts": list(
+            st_ct_packet.get("raster_stable_contract_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -20242,6 +20353,180 @@ def cursor_entity_evidence_requires_matching_id(
     }
 
 
+def cursor_w2_has_no_metres_or_thickness(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W2 graph is native PDF-point linework only. No metres. No thickness.
+
+    Recovered W2 page-point receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Metres begin later with owned evidence.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w2_page_point"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["metres_issued"] = False
+        rec["thickness_issued"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w2_page_point_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "metres_issued": False,
+        "thickness_issued": False,
+        "reason": "w2_has_no_metres_or_thickness",
+    }
+
+
+def cursor_empty_or_nonfinite_id_is_rejected(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """Empty or non-finite ids are rejected at construction.
+
+    Recovered empty-id receipts stay unpublished. That is not unique-bind
+    skip and never FIRM. Constructors fail closed on empty or non-finite ids.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_empty_id"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["empty_id_accepted"] = False
+        rec["nonfinite_id_accepted"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_empty_id_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "empty_id_accepted": False,
+        "nonfinite_id_accepted": False,
+        "reason": "empty_or_nonfinite_id_is_rejected",
+    }
+
+
+def cursor_quantity_evidence_requires_stable_contract_id(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """QuantityEvidence requires stable_contract_id; guessed ids abstain.
+
+    Recovered stable-contract receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. A quantity without a contract id is refused.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_stable_contract"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["guessed_contract_id"] = False
+        rec["quantity_without_contract"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_stable_contract_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "guessed_contract_id": False,
+        "quantity_without_contract": False,
+        "reason": "quantity_evidence_requires_stable_contract_id",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -22680,6 +22965,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_three_room_wall_receipts: Sequence[Any] | None = None,
     raster_diagnostic_harness_receipts: Sequence[Any] | None = None,
     raster_entity_evidence_receipts: Sequence[Any] | None = None,
+    raster_w2_page_point_receipts: Sequence[Any] | None = None,
+    raster_empty_id_receipts: Sequence[Any] | None = None,
+    raster_stable_contract_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -23769,6 +24057,21 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_entity_evidence_receipts is not None
         else payload.get("raster_entity_evidence_receipts")
     )
+    w2_pt_src = (
+        raster_w2_page_point_receipts
+        if raster_w2_page_point_receipts is not None
+        else payload.get("raster_w2_page_point_receipts")
+    )
+    em_id_src = (
+        raster_empty_id_receipts
+        if raster_empty_id_receipts is not None
+        else payload.get("raster_empty_id_receipts")
+    )
+    st_ct_src = (
+        raster_stable_contract_receipts
+        if raster_stable_contract_receipts is not None
+        else payload.get("raster_stable_contract_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -24015,6 +24318,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     tr_wl = cursor_three_room_wall_is_not_adjacency(tr_wl_src)
     dg_hn = cursor_diagnostic_harness_is_not_wall_truth(dg_hn_src)
     en_ev = cursor_entity_evidence_requires_matching_id(en_ev_src)
+    w2_pt = cursor_w2_has_no_metres_or_thickness(w2_pt_src)
+    em_id = cursor_empty_or_nonfinite_id_is_rejected(em_id_src)
+    st_ct = cursor_quantity_evidence_requires_stable_contract_id(st_ct_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -24664,6 +24970,15 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_entity_evidence_receipts"] = list(
         en_ev.get("raster_entity_evidence_receipts") or ()
     )
+    payload["raster_w2_page_point_receipts"] = list(
+        w2_pt.get("raster_w2_page_point_receipts") or ()
+    )
+    payload["raster_empty_id_receipts"] = list(
+        em_id.get("raster_empty_id_receipts") or ()
+    )
+    payload["raster_stable_contract_receipts"] = list(
+        st_ct.get("raster_stable_contract_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -24946,6 +25261,9 @@ def cursor_section_not_room_bind_gate(
     raster_three_room_wall_receipts: Sequence[Any] | None = None,
     raster_diagnostic_harness_receipts: Sequence[Any] | None = None,
     raster_entity_evidence_receipts: Sequence[Any] | None = None,
+    raster_w2_page_point_receipts: Sequence[Any] | None = None,
+    raster_empty_id_receipts: Sequence[Any] | None = None,
+    raster_stable_contract_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -25172,6 +25490,9 @@ def cursor_section_not_room_bind_gate(
     A wall used by three or more rooms emits no adjacency.
     The diagnostic harness does not label true, false, or noise walls.
     EntityEvidence must match candidate_entity_id; mismatch is rejected.
+    W2 graph is native PDF-point linework only. No metres. No thickness.
+    Empty or non-finite ids are rejected at construction.
+    QuantityEvidence requires stable_contract_id; guessed ids abstain.
     """
     page_marks = tuple(
         row
@@ -25897,6 +26218,15 @@ def cursor_section_not_room_bind_gate(
     )
     en_ev = cursor_entity_evidence_requires_matching_id(
         raster_entity_evidence_receipts,
+    )
+    w2_pt = cursor_w2_has_no_metres_or_thickness(
+        raster_w2_page_point_receipts,
+    )
+    em_id = cursor_empty_or_nonfinite_id_is_rejected(
+        raster_empty_id_receipts,
+    )
+    st_ct = cursor_quantity_evidence_requires_stable_contract_id(
+        raster_stable_contract_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -26843,6 +27173,18 @@ def cursor_section_not_room_bind_gate(
             en_ev.get("raster_entity_evidence_receipts") or ()
         ),
         "entity_evidence_requires_matching_id": True,
+        "raster_w2_page_point_receipts": list(
+            w2_pt.get("raster_w2_page_point_receipts") or ()
+        ),
+        "w2_has_no_metres_or_thickness": True,
+        "raster_empty_id_receipts": list(
+            em_id.get("raster_empty_id_receipts") or ()
+        ),
+        "empty_or_nonfinite_id_is_rejected": True,
+        "raster_stable_contract_receipts": list(
+            st_ct.get("raster_stable_contract_receipts") or ()
+        ),
+        "quantity_evidence_requires_stable_contract_id": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -27555,6 +27897,15 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_entity_evidence_receipts": list(
             payload.get("raster_entity_evidence_receipts") or ()
+        ),
+        "raster_w2_page_point_receipts": list(
+            payload.get("raster_w2_page_point_receipts") or ()
+        ),
+        "raster_empty_id_receipts": list(
+            payload.get("raster_empty_id_receipts") or ()
+        ),
+        "raster_stable_contract_receipts": list(
+            payload.get("raster_stable_contract_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
