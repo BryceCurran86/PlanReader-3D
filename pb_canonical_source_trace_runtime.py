@@ -196,6 +196,39 @@ def _require_room_boundary_lineage(
                 )
 
 
+def _require_room_identity(room: Mapping[str, Any]) -> None:
+    """Recompute the producer-owned room identity from exact boundary lineage."""
+
+    reasons = room.get("reason_codes")
+    if (
+        not isinstance(reasons, list)
+        or any(
+            type(reason) is not str or not reason or reason != reason.strip()
+            for reason in reasons
+        )
+    ):
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_room_identity_mismatch"
+        )
+    identity_payload = {
+        "source_sha256": room.get("source_sha256"),
+        "page_index": room.get("page_index"),
+        "polygon": room.get("polygon_pdf_pts"),
+        "closures": sorted(room.get("bounding_closure_ids") or ()),
+        "reasons": reasons,
+        "owners": room.get("edge_owner_ids"),
+    }
+    expected_id = stable_contract_id(
+        "layered_wall_doorway_room_ring",
+        identity_payload,
+        digest_chars=32,
+    )
+    if room.get("trace_room_id") != expected_id:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_room_identity_mismatch"
+        )
+
+
 def validate_canonical_source_trace_model(
     model: Mapping[str, Any],
     *,
@@ -342,6 +375,8 @@ def validate_canonical_source_trace_model(
             raise CanonicalSourceTraceRouteError(
                 f"canonical_trace_{kind}_content_mismatch"
             )
+    for room in rows_by_kind["rooms"]:
+        _require_room_identity(room)
     return model
 
 
