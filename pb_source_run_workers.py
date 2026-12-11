@@ -181,6 +181,8 @@ class SourceRunWorkers:
         if target in self._apart:
             return
         if by_a_reader:
+            if not self.has_memory():
+                return
             job = ("apart", target)
             self._submit(job, _run_apart, target, kwargs)
             future = self._jobs.pop(job, None)

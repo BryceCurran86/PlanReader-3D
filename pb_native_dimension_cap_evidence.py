@@ -5,9 +5,12 @@ use this shadow geometry result. This does not measure or remove geometry.
 """
 from __future__ import annotations
 
+import marshal
 import math
 from bisect import bisect_left, bisect_right
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
+from hashlib import sha256
 
 from pb_figured_dimension_evidence import classify_dimension_token
 from pb_migration_contracts import EvidenceAtom, EvidenceResolutionStatus, stable_contract_id
@@ -127,7 +130,38 @@ def _dimension_end_reaches_geometry(point, direction, axis, segments, excluded, 
     return stations[-1]-stations[0]<=.03
 
 
+# What a page's exact lines and words compile to; the facts are tuples of text and numbers, so they are shared.
+_COMPILED: OrderedDict[bytes, tuple] = OrderedDict()
+_COMPILED_MAX = 16
+
+
 def compile_native_dimension_cap_components(
+    *, segments: Mapping[str, Sequence[float]], words: Sequence[Mapping], include_spans: bool = False, feature_ids=None,
+):
+    """Compile immutable source geometry facts; no authority or dimension value.
+
+    One sheet is compiled several times in a run. The facts depend on these arguments alone, so the same arguments,
+    to the last bit, are compiled once.
+    """
+    try:
+        key = sha256(marshal.dumps((
+            [(i, tuple(line)) for i, line in segments.items()], [dict(word) for word in words], bool(include_spans),
+            None if feature_ids is None else sorted(feature_ids),
+        ), 2)).digest()
+    except (TypeError, ValueError):  # an argument that is not plain text and numbers
+        key = None
+    known = _COMPILED.get(key)
+    if known is None:
+        known = _compile_native_dimension_cap_components(
+            segments=segments, words=words, include_spans=include_spans, feature_ids=feature_ids)
+        if key is not None:
+            _COMPILED[key] = known
+            while len(_COMPILED) > _COMPILED_MAX:
+                _COMPILED.popitem(last=False)
+    return known
+
+
+def _compile_native_dimension_cap_components(
     *, segments: Mapping[str, Sequence[float]], words: Sequence[Mapping], include_spans: bool = False, feature_ids=None,
 ):
     """Compile immutable source geometry facts; no authority or dimension value.

@@ -1109,7 +1109,10 @@ def _memory_for_another_reading() -> bool:
     from tools.four_job_windows_launcher import sample_memory_kb
 
     free = sample_memory_kb(os.getpid())[2]
-    return type(free) is int and free >= _ANOTHER_READING_FREE_KB
+    # A guarded run is stopped once less than this is left, so what it keeps free is not there to be used.
+    kept = os.environ.get("PB_RUN_MIN_FREE_COMMIT_MB", "")
+    reserve_kb = int(kept) * 1024 if kept.isdecimal() else 0
+    return type(free) is int and free >= _ANOTHER_READING_FREE_KB + reserve_kb
 
 
 def _generate_project_handoff_locked(
