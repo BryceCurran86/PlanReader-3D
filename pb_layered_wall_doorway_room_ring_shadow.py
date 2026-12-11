@@ -478,6 +478,8 @@ class LayeredRoomRingResult:
     ring_area_tier_100_to_1000_count: int = 0
     ring_area_tier_ge_1000_count: int = 0
     drafting_pocket_sliver_count: int = 0
+    # outside edge of each connected wall body; only with ``wall_outline_continuity`` (see that module), never an exterior wall authority
+    enclosed_wall_outlines: tuple[Mapping[str, Any], ...] = ()
 
 
 def _wall_rows(drawings: Sequence[Mapping[str, Any]]) -> Iterable[tuple[int, Mapping[str, Any]]]:
@@ -3303,7 +3305,7 @@ def build_layered_wall_doorway_room_rings(
     closed_door_spans: list[tuple[bool, tuple[float, float], float, float]] = []
     if wall_outline_continuity:
         from pb_source_wall_outline_continuity_shadow import (
-            doorway_frame_leaks, floor_pattern_runs_through, framed_leaf_doorways, same_framed_doorway,
+            doorway_frame_leaks, enclosed_wall_outlines, floor_pattern_runs_through, framed_leaf_doorways, same_framed_doorway,
             wall_outline_continuity_pieces,
         )
         door_symbols: set[int] = set()
@@ -3383,7 +3385,10 @@ def build_layered_wall_doorway_room_rings(
     free_space_enclosed_part_count = 0
     free_space_max_enclosed_area_pt2 = 0.0
     drafting_pocket_sliver_count = 0
+    enclosed_parts: list[Polygon] = []
     for part in _polygon_parts(free):
+        if wall_outline_continuity and not part.boundary.intersects(domain.boundary.buffer(NOISE_PT)):
+            enclosed_parts.append(part)
         if part.area <= NOISE_PT * NOISE_PT:
             continue
         free_space_part_count += 1
@@ -3478,6 +3483,12 @@ def build_layered_wall_doorway_room_rings(
     rings.sort(key=lambda r: r.record_id)
     closures.sort(key=lambda c: c.closure_id)
     candidate = any(r.status is EvidenceResolutionStatus.CANDIDATE for r in rings)
+    outlines: tuple[Mapping[str, Any], ...] = ()
+    if wall_outline_continuity:
+        outlines = enclosed_wall_outlines(
+            barrier, enclosed_parts,
+            [(r.record_id, Polygon(r.polygon_pdf_pts, r.interior_hole_rings_pdf_pts)) for r in rings
+             if r.status is EvidenceResolutionStatus.CANDIDATE], closure_rects)
     gap_witnesses, gap_witness_count = _source_unresolved_gap_witnesses(
         unresolved, limit=20000 if complete_gap_inventory else 64)
     tier_lt_100 = sum(1 for r in rings if r.area_pt2 < 100.0)
@@ -3503,6 +3514,7 @@ def build_layered_wall_doorway_room_rings(
         ring_area_tier_100_to_1000_count=tier_mid,
         ring_area_tier_ge_1000_count=tier_ge_1000,
         drafting_pocket_sliver_count=drafting_pocket_sliver_count,
+        enclosed_wall_outlines=outlines,
     )
 
 

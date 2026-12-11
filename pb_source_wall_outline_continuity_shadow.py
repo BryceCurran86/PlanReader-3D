@@ -28,7 +28,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from typing import Any, Iterable, Mapping, Sequence
 
-from shapely.geometry import LineString, Point, box
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
 _EXACT_PT = 0.05       # representation noise only
@@ -392,6 +392,34 @@ def floor_pattern_runs_through(drawings: Sequence[Any], gap: tuple[bool, tuple[f
     return False
 
 
+def enclosed_wall_outlines(barrier: Any, enclosed_parts: Sequence[Any], rooms: Sequence[tuple[str, Any]],
+                           doorways: Sequence[tuple[str, Any]]) -> tuple[dict[str, Any], ...]:
+    """The outside edge of every connected body of walls, with everything it encloses filled in.
+
+    A lone line hanging off a wall (a kerb, a grid line, a dimension) encloses nothing and is one stroke band wide, so it is dropped;
+    nothing is extended or joined. Reported only when the body holds at least one room candidate and one closed doorway: a legend or a
+    title block has cells but no door. An attached yard or screened enclosure belongs to the outline when its walls are drawn connected.
+    The edge is the outer side of the drawn stroke bands. It is not an authenticated exterior wall, a footprint or an area.
+    """
+    filled = unary_union([barrier, *enclosed_parts])
+    reach = _HALF_PT + 2 * _EXACT_PT
+    solid = filled.buffer(-reach, join_style=2).buffer(reach, join_style=2)
+    out = []
+    for body in getattr(solid, "geoms", (solid,)):
+        if body.is_empty:
+            continue
+        shape = Polygon(body.exterior)
+        room_ids = tuple(sorted(name for name, room in rooms if shape.covers(room.representative_point())))
+        doorway_ids = tuple(sorted(name for name, doorway in doorways if shape.covers(doorway.centroid)))
+        if room_ids and doorway_ids:
+            out.append({
+                "polygon_pdf_pts": tuple((round(x, 4), round(y, 4)) for x, y in list(body.exterior.coords)[:-1]),
+                "room_candidate_ids": room_ids, "doorway_closure_ids": doorway_ids,
+                "exterior_physical_wall_authenticated": False, "metric_area_issued": False,
+            })
+    return tuple(sorted(out, key=lambda row: (row["polygon_pdf_pts"], row["room_candidate_ids"])))
+
+
 def doorway_frame_leaks(part: Any, door: tuple[bool, tuple[float, float], float, float], min_room_inset: float) -> bool:
     """True when this region's two sides of one closed door meet only through a crack beside the door's frame.
 
@@ -419,4 +447,4 @@ def doorway_frame_leaks(part: Any, door: tuple[bool, tuple[float, float], float,
     return None not in sides and sides[0] != sides[1]
 
 
-__all__ = ["doorway_frame_leaks", "floor_pattern_runs_through", "framed_leaf_doorways", "same_framed_doorway", "wall_outline_continuity_pieces"]
+__all__ = ["doorway_frame_leaks", "enclosed_wall_outlines", "floor_pattern_runs_through", "framed_leaf_doorways", "same_framed_doorway", "wall_outline_continuity_pieces"]

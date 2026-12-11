@@ -20,7 +20,7 @@ def layered_room_outlines(
     """The block. ``builder_called`` is False, with a reason, when the preview already has rooms or the page is a raster underlay."""
     block: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION, "producer": PRODUCER, "source_sha256": source_sha256, "page_index": page_index,
-        "builder_called": False, "reason": "", "candidate_count": 0, "unresolved_count": 0, "outlines": [],
+        "builder_called": False, "reason": "", "candidate_count": 0, "unresolved_count": 0, "outlines": [], "enclosed_wall_outlines": [],
         "applied_to_preview_topology": False, "quantity_authorized": False, "commercial_publishable": False,
     }
     if preview_room_count:
@@ -40,7 +40,9 @@ def layered_room_outlines(
     } for ring in result.rings]
     candidates = sum(outline["status"] == "candidate" for outline in outlines)
     return {**block, "builder_called": True, "reason": result.reason_codes[0], "candidate_count": candidates,
-            "unresolved_count": len(outlines) - candidates, "outlines": outlines}
+            "unresolved_count": len(outlines) - candidates, "outlines": outlines,
+            "enclosed_wall_outlines": [{key: list(value) if isinstance(value, tuple) else value for key, value in row.items()}
+                                       for row in result.enclosed_wall_outlines]}
 
 
 __all__ = ["PRODUCER", "SCHEMA_VERSION", "layered_room_outlines"]

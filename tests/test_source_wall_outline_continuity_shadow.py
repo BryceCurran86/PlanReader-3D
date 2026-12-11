@@ -336,6 +336,38 @@ def test_rooms_joined_only_by_a_crack_beside_a_closed_door_are_reported_as_a_lea
     assert not outline.doorway_frame_leaks(rooms[0], door, 1.2)
 
 
+# --- the outside edge ------------------------------------------------------------------------------------------------------------
+
+def _house(sheet, *, hair=False, door=True):
+    """Solid wall bands 0..300 by 0..200 with a cross wall; the doorway's closure is passed in, as the builder does."""
+    bands = [sheet.box(*b) for b in ((0, 0, 300, 6), (0, 194, 300, 200), (0, 0, 6, 200), (294, 0, 300, 200), (147, 0, 153, 80), (147, 130, 153, 200))]
+    closure = ("door", sheet.box(147, 80, 153, 130))
+    lines = [sheet.box(300, 99.4, 420, 100.6), sheet.box(419.4, 20, 420.6, 180)] if hair else []
+    barrier = unary_union([*bands, closure[1], *lines])
+    rooms = [("left", sheet.box(6, 6, 147, 194)), ("right", sheet.box(153, 6, 294, 194))]
+    return outline.enclosed_wall_outlines(barrier, [room for _name, room in rooms], rooms, [closure] if door else [])
+
+
+@pytest.mark.parametrize("transform", TRANSFORMS)
+@pytest.mark.parametrize("hair", [False, True])
+def test_the_outside_edge_is_the_outer_wall_face_and_drops_hanging_lines(transform, hair):
+    sheet = Sheet(**transform)
+    found, = _house(sheet, hair=hair)
+    assert Polygon(found["polygon_pdf_pts"]).symmetric_difference(sheet.box(0, 0, 300, 200)).area < 1.0
+    assert found["room_candidate_ids"] == ("left", "right") and found["doorway_closure_ids"] == ("door",)
+    assert found["exterior_physical_wall_authenticated"] is False and found["metric_area_issued"] is False
+
+
+def test_a_table_of_cells_without_a_doorway_is_not_a_building():
+    assert _house(Sheet(), door=False) == ()
+
+
+def test_the_builder_reports_outlines_only_when_the_switch_is_on():
+    sheet = _two_spaces(Sheet())
+    assert _build(sheet, False).enclosed_wall_outlines == ()
+    assert _build(sheet, True).enclosed_wall_outlines == ()      # an enclosure, but no doorway closes it
+
+
 # --- the review path: last resort only -------------------------------------------------------------------------------------------
 
 def _review(monkeypatch, *, label_in_ordinary_build, outlined_rooms=1, **kw):
