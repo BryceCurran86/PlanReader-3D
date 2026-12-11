@@ -14,7 +14,151 @@ export function validRoofOptions(o:RoofOptions){return (o.skylights===undefined|
 export function roofPartOptions(id:string):RoofPart|null{const part=id.split(":").pop()?.split("@")[0];return ["roof","gable","skin","soffit","fascia","gutter","downpipe","ridge","bargeboard","flashing","verandah-post","verandah-beam","verandah-roof","verandah-base","verandah-cap"].includes(part??"")?part as RoofPart:null;}
 
 type Part={kind:Kind;id:string;vertices:V[]};
+type GutterEdge={side:string;a:V;b:V;nx:number;nz:number;drains:boolean};
+type GutterRun=GutterEdge&{width:number;depth:number};
+/** Return the trough around corners, but do not invent full-length gutters
+ * climbing non-draining gable rakes. Short connectors between eaves join.
+ * This is an editable visual preview, not a source drainage design. */
+export function connectedGutterPreview(edges:readonly GutterEdge[],options:RoofOptions):Part[]{
+ const parts=new Map<string,Part>(),n=edges.length;
+ if(n<3)return [];
+ const length=(e:GutterEdge)=>Math.hypot(e.b[0]-e.a[0],e.b[2]-e.a[2]);
+ const interp=(a:V,b:V,t:number)=>a.map((v,j)=>v+(b[j]-v)*t) as V;
+ const at=(i:number)=>edges[(i+n)%n];
+ const runs:GutterRun[]=[];
+ const add=(e:GutterEdge,a:V,b:V)=>{
+  if(Math.hypot(b[0]-a[0],b[2]-a[2])<1e-5)return;
+  runs.push({...e,a,b,width:roofDimension(options,"gutter@"+e.side,"gutterWidthM"),depth:roofDimension(options,"gutter@"+e.side,"gutterDepthM")});
+ };
+ for(let i=0;i<n;i++){
+  const e=edges[i],len=length(e);if(len<1e-5)continue;
+  if(e.drains){add(e,e.a,e.b);continue;}
+  const prev=at(i-1),next=at(i+1);
+  // Nominal 300mm return, extends no more than 450mm on wide profiles.
+  const r=Math.min(.45,Math.max(.30,2*roofDimension(options,"gutter@"+e.side,"gutterWidthM")));
+  const before=prev.drains,after=next.drains;
+  if(before&&after&&len<=2*r){add(e,e.a,e.b);continue;}
+  if(before)add(e,e.a,interp(e.a,e.b,Math.min(1,r/len)));
+  if(after)add(e,interp(e.a,e.b,Math.max(0,1-r/len)),e.b);
+ }
+ const same=(a:V,b:V)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])<1e-5;
+ const profile=(run:GutterRun)=>[[.015,1],[run.width,1],[run.width,.30],[run.width-.025,.30],[.015,.30]] as [number,number][];
+ const section=(run:GutterRun,p:V,other?:GutterRun):V[]=>{
+  const own=profile(run),adj=other?profile(other):null;
+  return own.map(([w,h],i)=>{
+   if(other&&adj){
+    const [v,k]=adj[i],dot=run.nx*other.nx+run.nz*other.nz,den=1-dot*dot;
+    if(den>1e-8){
+     const a=(w-dot*v)/den,b=(v-dot*w)/den;
+     if(Math.hypot(a*run.nx+b*other.nx,a*run.nz+b*other.nz)<4*Math.max(run.width,other.width)){
+      return [p[0]+a*run.nx+b*other.nx,p[1]-Math.max(h*run.depth,k*other.depth),p[2]+a*run.nz+b*other.nz] as V;
+     }
+    }
+    // Near-collinear runs: one shared cross section, not two independent caps.
+    if(dot>.999){
+     const nx=run.nx+other.nx,nz=run.nz+other.nz,l=Math.hypot(nx,nz),r=Math.max(w,v);
+     return [p[0]+nx/l*r,p[1]-Math.max(h*run.depth,k*other.depth),p[2]+nz/l*r] as V;
+    }
+   }
+   return [p[0]+run.nx*w,p[1]-run.depth*h,p[2]+run.nz*w] as V;
+  });
+ };
+ const quad=(id:string,a:V,b:V,c:V,d:V)=>{let part=parts.get(id);if(!part){part={id,kind:"gutter",vertices:[]};parts.set(id,part);}part.vertices.push(a,b,c,a,c,d);};
+ for(let i=0;i<runs.length;i++){
+  const run=runs[i],prev=runs[(i+runs.length-1)%runs.length],next=runs[(i+1)%runs.length];
+  const before=prev!==run&&same(prev.b,run.a)?prev:undefined,after=next!==run&&same(run.b,next.a)?next:undefined;
+  const a=section(run,run.a,before),b=section(run,run.b,after),id="gutter@"+run.side;
+  // Outer lip, open trough bottom and inner wall. No solid top.
+  for(const [j,k] of [[0,1],[1,2],[2,3],[4,0]])quad(id,a[j],b[j],b[k],a[k]);
+  if(!before)quad(id,a[0],a[1],a[2],a[4]);
+  if(!after)quad(id,b[4],b[2],b[1],b[0]);
+  else{
+   const c=section(after,after.a,run);
+   for(const [j,k] of [[0,1],[1,2],[2,3],[4,0]])if(!same(b[j],c[j])||!same(b[k],c[k]))quad(id,b[j],c[j],c[k],b[k]);
+  }
+ }
+ return [...parts.values()];
+}
+
 const EPS=1e-6;
+type RoofPlane={x:number;z:number;h:number};
+const planeY=(p:RoofPlane,x:number,z:number)=>p.x*x+p.z*z+p.h;
+/** Local gable/flat shell is the lower envelope of its actual roof planes.
+ * Verify that relationship on the original skin before extending it. */
+export function roofSkinPlanes(skin:readonly V[]):RoofPlane[]|null{
+ const planes:RoofPlane[]=[];
+ for(let i=0;i+2<skin.length;i+=3){
+  const [a,b,c]=skin.slice(i,i+3),dx=b[0]-a[0],dz=b[2]-a[2],ex=c[0]-a[0],ez=c[2]-a[2],det=dx*ez-dz*ex;
+  if(Math.abs(det)<1e-10)continue;
+  const x=((b[1]-a[1])*ez-(c[1]-a[1])*dz)/det,z=(dx*(c[1]-a[1])-ex*(b[1]-a[1]))/det,h=a[1]-x*a[0]-z*a[2];
+  if(![x,z,h].every(Number.isFinite))return null;
+  if(!planes.some(p=>Math.hypot(p.x-x,p.z-z,p.h-h)<1e-6))planes.push({x,z,h});
+ }
+ if(!planes.length||planes.length>2)return null;
+ return skin.every(v=>Math.abs(v[1]-Math.min(...planes.map(p=>planeY(p,v[0],v[2]))))<1e-5)?planes:null;
+}
+const onRoof=(planes:readonly RoofPlane[],x:number,z:number):V=>[x,Math.min(...planes.map(p=>planeY(p,x,z))),z];
+/** Clip every projected overhang polygon to each actual roof face. This
+ * avoids a twisted quad where its outer edge crosses the ridge at a
+ * different parameter from its inner edge. */
+function roofPlaneStrip(vertices:readonly V[],planes:readonly RoofPlane[]):V[]{
+ const output:V[]=[];
+ for(const plane of planes){
+  let poly=vertices.map(v=>[v[0],planeY(plane,v[0],v[2]),v[2]] as V);
+  for(const other of planes){
+   if(other===plane)continue;
+   const clipped:V[]=[];
+   const diff=(v:V)=>planeY(plane,v[0],v[2])-planeY(other,v[0],v[2]);
+   for(let i=0;i<poly.length;i++){
+    const a=poly[i],b=poly[(i+1)%poly.length],da=diff(a),db=diff(b),inside=da<=EPS,next=db<=EPS;
+    if(inside)clipped.push(a);
+    if(inside!==next&&Math.abs(da-db)>1e-12){const t=da/(da-db),x=a[0]+(b[0]-a[0])*t,z=a[2]+(b[2]-a[2])*t;clipped.push([x,planeY(plane,x,z),z]);}
+   }
+   poly=clipped;
+  }
+  for(let i=1;i+1<poly.length;i++){
+   const [a,b,c]=[poly[0],poly[i],poly[i+1]];
+   if(Math.abs((b[0]-a[0])*(c[2]-a[2])-(b[2]-a[2])*(c[0]-a[0]))>1e-10)output.push(a,b,c);
+  }
+ }
+ return output;
+}
+/** Cap the ridge using the actual covering triangles, including eaves.
+ * Trim the cap to their plan extent so it cannot float beyond the barge. */
+function ridgeCover(skin:readonly V[],planes:readonly RoofPlane[],half:number):V[]{
+ if(planes.length!==2)return [];
+ const [a,b]=planes,gradient=Math.hypot(a.x-b.x,a.z-b.z);
+ if(gradient<EPS)return [];
+ const distance=(v:V)=>(planeY(a,v[0],v[2])-planeY(b,v[0],v[2]))/gradient;
+ const clip=(poly:V[],sign:number)=>{
+  const out:V[]=[];
+  for(let i=0;i<poly.length;i++){
+   const p=poly[i],q=poly[(i+1)%poly.length],dp=sign*distance(p)-half,dq=sign*distance(q)-half;
+   if(dp<=EPS)out.push(p);
+   if((dp<=EPS)!==(dq<=EPS)&&Math.abs(dp-dq)>1e-12){const t=dp/(dp-dq);out.push(p.map((v,j)=>v+(q[j]-v)*t) as V);}
+  }
+  return out;
+ };
+ const out:V[]=[];
+ for(let i=0;i+2<skin.length;i+=3){
+  const poly=clip(clip(skin.slice(i,i+3),1),-1);
+  for(let j=1;j+1<poly.length;j++){
+   const [p,q,r]=[poly[0],poly[j],poly[j+1]];
+   if(Math.abs((q[0]-p[0])*(r[2]-p[2])-(q[2]-p[2])*(r[0]-p[0]))<1e-10)continue;
+   out.push(...[p,q,r].map(v=>[v[0],v[1]+.006,v[2]] as V));
+  }
+ }
+ return out;
+}
+/** Outer trim must split at an actual ridge crossing, too. */
+function roofEdgeChain(a:V,b:V,planes:readonly RoofPlane[]):V[]{
+ if(planes.length!==2)return [a,b];
+ const [p,q]=planes,diff=(v:V)=>planeY(p,v[0],v[2])-planeY(q,v[0],v[2]),da=diff(a),db=diff(b);
+ if(da*db>=-1e-12||Math.abs(da-db)<EPS)return [a,b];
+ const t=da/(da-db);
+ return [a,onRoof(planes,a[0]+(b[0]-a[0])*t,a[2]+(b[2]-a[2])*t),b];
+}
+
 /** The canonical roof includes vertical gable closure triangles. Treat these
  * as wall infill rather than applying metal roofing to the entire facade. */
 export function roofSkinAndGables(vertices:readonly V[]){
@@ -33,6 +177,7 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
  if(!validRoofOptions(options))return [];
  const roof=shell.surfaces.find(s=>s.kind==="roof");if(!roof)return [];
  const {skin}=roofSkinAndGables(roof.vertices);if(skin.length<6)return [];
+ const planes=roofSkinPlanes(skin);if(!planes)return [];
  const minX=Math.min(...skin.map(p=>p[0])),maxX=Math.max(...skin.map(p=>p[0])),minZ=Math.min(...skin.map(p=>p[2])),maxZ=Math.max(...skin.map(p=>p[2]));
  const w=maxX-minX,d=maxZ-minZ;if(w<1||d<1||w>200||d>200)return [];
  const near=(a:number,b:number)=>Math.abs(a-b)<EPS;
@@ -50,7 +195,7 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
  const flat=rise<EPS;
  const eaveX=boundary.filter(({a,b})=>near(a[0],b[0])&&near(a[1],low)&&near(b[1],low)).length;
  const eaveZ=boundary.filter(({a,b})=>near(a[2],b[2])&&near(a[1],low)&&near(b[1],low)).length;
- if(!flat&&((eaveX>0)===(eaveZ>0)))return [];
+ if(!flat&&((eaveX>0)===(eaveZ>0)))return irregularRoofTrim(shell,options,skin);
  const ridgeCoordinate=skin.find(p=>near(p[1],high))!;
  const lowerSpan=eaveX?ridgeCoordinate[0]-minX:ridgeCoordinate[2]-minZ,upperSpan=eaveX?maxX-ridgeCoordinate[0]:maxZ-ridgeCoordinate[2];
  const lowerSlope=flat?0:rise/Math.max(EPS,lowerSpan),upperSlope=flat?0:rise/Math.max(EPS,upperSpan);
@@ -58,7 +203,7 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
  const overhang=options.overhangM;
  const outer=(p:V):V=>{
   const dx=near(p[0],minX)?-overhang:near(p[0],maxX)?overhang:0,dz=near(p[2],minZ)?-overhang:near(p[2],maxZ)?overhang:0;
-  return [p[0]+dx,p[1]-slopeAt(p)*(eaveX?Math.abs(dx):Math.abs(dz)),p[2]+dz];
+  return onRoof(planes,p[0]+dx,p[2]+dz);
  };
  const result=new Map<string,Part>();
  let side="";
@@ -69,7 +214,7 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
   side=near(a[0],b[0])?(near(a[0],minX)?"west":"east"):(near(a[2],minZ)?"north":"south");
   const A=outer(a),B=outer(b);
   quad("skin",a,b,B,A);
-  quad("soffit",down(a,.08),down(A,.14),down(B,.14),down(b,.08));
+  quad("soffit",down(a,.14),down(A,.14),down(B,.14),down(b,.14));
   const trim=!flat&&(!near(a[1],low)||!near(b[1],low))?"bargeboard":"fascia";
   const trimHeight=roofDimension(options,trim+"@"+side,trim==="bargeboard"?"bargeHeightM":"fasciaM");
   const trimBottom=(p:V):V=>{
@@ -83,8 +228,8 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
   quad(trim,A,B,trimBottom(B),trimBottom(A));
   // Perimeter drip-edge flashing follows the actual sloping trim, with
   // a narrow return onto the roof skin and a folded vertical lip.
-  const inset=(p:V,q:V):V=>[p[0]+(q[0]-p[0])*.20,p[1]+(q[1]-p[1])*.20+.008,p[2]+(q[2]-p[2])*.20];
-  const raised=(p:V):V=>[p[0],p[1]+.008,p[2]];
+  const inset=(p:V,q:V):V=>[p[0]+(q[0]-p[0])*.20,p[1]+(q[1]-p[1])*.20+.003,p[2]+(q[2]-p[2])*.20];
+  const raised=(p:V):V=>[p[0],p[1]+.003,p[2]];
   quad("flashing",inset(A,a),inset(B,b),raised(B),raised(A));
   quad("flashing",raised(A),raised(B),down(B,.045),down(A,.045));
   if(!flat&&(!near(a[1],low)||!near(b[1],low)))continue;
@@ -143,41 +288,43 @@ export function roofPresentationParts(shell:DraftShell,options:RoofOptions=DEFAU
    }
   }
  }
- // Cap only shared high roof edges; no fictitious ridge on flat roofs.
+ // Cap actual ridge only, over the exact main and extended skin.
  if(!flat){
-  side=eaveX?"north":"west";
-  for(const {a,b,n} of edges.values()){
-   if(n!==2||!near(a[1],high)||!near(b[1],high))continue;
-   const span=Math.hypot(b[0]-a[0],b[2]-a[2]);if(span<EPS)continue;
-   const nx=(b[2]-a[2])/span,nz=-(b[0]-a[0])/span;
-   const cap=(p:V,t:number):V=>{const q:V=[p[0]+nx*t,p[1]+.018,p[2]+nz*t];q[1]-=Math.abs(t)*slopeAt(q);return q;};
-   const half=roofDimension(options,"ridge@"+side,"ridgeWidthM")/2;
-   quad("ridge",cap(a,-half),cap(b,-half),cap(b,0),cap(a,0));
-   quad("ridge",cap(a,0),cap(b,0),cap(b,half),cap(a,half));
-  }
+  const ridgeSide=eaveX?"north":"west",id="ridge@"+ridgeSide;
+  const cover=[...skin,...[...result.values()].filter(p=>p.kind==="skin").flatMap(p=>p.vertices)];
+  const vertices=ridgeCover(cover,planes,roofDimension(options,id,"ridgeWidthM")/2);
+  if(vertices.length)result.set(id,{id,kind:"ridge",vertices});
  }
  return [...result.values(),...verandahParts(shell,options)];
 }
 
 /** Bounded schematic trim following an actual closed bearing ring, never a
- * bounding rectangle. Use the roof skin's own elevations at every edge. */
+ * bounding rectangle. Extend only verified local roof planes at every edge. */
 function irregularRoofTrim(shell:DraftShell,options:RoofOptions,skin:V[]):Part[]{
  const ring=localOutline(shell.bearingWalls??[]);if(!ring)return [];
+ const planes=roofSkinPlanes(skin);if(!planes)return [];
  const points=ring.points,n=points.length;
  const signed=points.reduce((sum,p,i)=>{const q=points[(i+1)%n];return sum+p[0]*q[1]-q[0]*p[1];},0);
  const normals=points.map((p,i)=>{const q=points[(i+1)%n],dx=q[0]-p[0],dz=q[1]-p[1],l=Math.hypot(dx,dz),sign=Math.sign(signed);return [sign*dz/l,-sign*dx/l];});
  const result=new Map<string,Part>();
  const quad=(kind:Kind,side:string,a:V,b:V,c:V,d:V)=>{const id=kind+"@"+side;let part=result.get(id);if(!part){part={kind,id,vertices:[]};result.set(id,part);}part.vertices.push(a,b,c,a,c,d);};
  const down=(p:V,h:number):V=>[p[0],p[1]-h,p[2]];
- // Determine the roof elevation by interpolation on actual skin triangles.
- const yAt=(x:number,z:number):number|null=>{
-  for(let k=0;k+2<skin.length;k+=3){
-   const [a,b,c]=skin.slice(k,k+3),den=(b[2]-c[2])*(a[0]-c[0])+(c[0]-b[0])*(a[2]-c[2]);if(Math.abs(den)<1e-12)continue;
-   const u=((b[2]-c[2])*(x-c[0])+(c[0]-b[0])*(z-c[2]))/den,v=((c[2]-a[2])*(x-c[0])+(a[0]-c[0])*(z-c[2]))/den;
-   if(u>=-1e-6&&v>=-1e-6&&u+v<=1+1e-6)return u*a[1]+v*b[1]+(1-u-v)*c[1];
-  }return null;
- };
+ // Evaluate exact original roof face planes, including outside the ring.
+ const yAt=(x:number,z:number)=>Math.min(...planes.map(p=>planeY(p,x,z)));
  const corners=points.map((p,i)=>{const a=normals[(i+n-1)%n],b=normals[i],den=1+a[0]*b[0]+a[1]*b[1];return den>.25?[(a[0]+b[0])/den,(a[1]+b[1])/den]:b;});
+ const sideFor=(k:number)=>{const [x,z]=normals[(k+n)%n];return Math.abs(x)>Math.abs(z)?(x<0?"west":"east"):(z<0?"north":"south");};
+ const drainAt=(x:number,z:number,k:number)=>{
+  if(planes.length===1&&Math.hypot(planes[0].x,planes[0].z)<EPS)return true;
+  const [nx,nz]=normals[(k+n)%n],p=planes.reduce((a,b)=>planeY(a,x,z)<=planeY(b,x,z)?a:b);
+  return -(p.x*nx+p.z*nz)>Math.max(.001,.10*Math.hypot(p.x,p.z));
+ };
+ const adjacentDrain=(k:number,atEnd:boolean)=>{
+  const a=points[(k+n)%n],b=points[(k+1+n)%n],t=atEnd?.999:.001;
+  return drainAt(a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,k);
+ };
+ const pipeRuns:{side:string;a:V;b:V;nx:number;nz:number;wallA:V;wallB:V;width:number;depth:number}[]=[];
+ const gutterEdges:GutterEdge[]=[];
+
  for(let i=0;i<n;i++){
   const p=points[i],q=points[(i+1)%n],dx=q[0]-p[0],dz=q[1]-p[1],l=Math.hypot(dx,dz),[nx,nz]=normals[i];
   const side=Math.abs(nx)>Math.abs(nz)?(nx<0?"west":"east"):(nz<0?"north":"south");
@@ -187,36 +334,81 @@ function irregularRoofTrim(shell:DraftShell,options:RoofOptions,skin:V[]):Part[]
    const t=ts[j],u=ts[j+1],a=at(t),b=at(u);if(!a||!b)continue;
    const m=at((t+u)/2)!;if(!m)continue;
    const step=Math.min(.01,l*(u-t)/10),inY=yAt(m[0]-nx*step,m[2]-nz*step);
-   const slope=inY===null?0:(inY-m[1])/step;
-   const outer=(v:V,t:number):V=>{const normal=t<EPS?corners[i]:t>1-EPS?corners[(i+1)%n]:[nx,nz];return [v[0]+normal[0]*options.overhangM,v[1]-slope*options.overhangM,v[2]+normal[1]*options.overhangM];};
+   const slope=(inY-m[1])/step;
+   const outer=(v:V,t:number):V=>{const normal=t<EPS?corners[i]:t>1-EPS?corners[(i+1)%n]:[nx,nz];return onRoof(planes,v[0]+normal[0]*options.overhangM,v[2]+normal[1]*options.overhangM);};
    const A=outer(a,t),B=outer(b,u);
-   quad("skin",side,a,b,B,A);quad("soffit",side,down(a,.08),down(A,.14),down(B,.14),down(b,.08));
-   const drains=shell.roofKind==="flat"||slope>.001;
+   const id="skin@"+side;let covering=result.get(id);if(!covering){covering={kind:"skin",id,vertices:[]};result.set(id,covering);}
+   // Clip two plan triangles individually; even concave corner strips
+   // cannot acquire a raised diagonal when the displaced ridge changes.
+   covering.vertices.push(...roofPlaneStrip([a,b,B],planes),...roofPlaneStrip([a,B,A],planes));
+   const outerChain=roofEdgeChain(A,B,planes);
+   // Soffit follows the same broken edge below the skin, not above it.
+   for(let k=0;k+1<outerChain.length;k++){
+    const v=outerChain[k],w=outerChain[k+1],span=Math.hypot(B[0]-A[0],B[2]-A[2]);
+    if(span<EPS)continue;
+    const fraction=(p:V)=>Math.max(0,Math.min(1,((p[0]-A[0])*(B[0]-A[0])+(p[2]-A[2])*(B[2]-A[2]))/(span*span)));
+    const inner=(p:V)=>{const t=fraction(p);return onRoof(planes,a[0]+(b[0]-a[0])*t,a[2]+(b[2]-a[2])*t);};
+    quad("soffit",side,down(inner(v),.14),down(v,.14),down(w,.14),down(inner(w),.14));
+   }
+   const drains=drainAt(m[0],m[2],i);
    const trim=drains?"fascia":"bargeboard";
    const h=roofDimension(options,trim+"@"+side,drains?"fasciaM":"bargeHeightM");
-   const sideFor=(k:number)=>{const [x,z]=normals[(k+n)%n];return Math.abs(x)>Math.abs(z)?(x<0?"west":"east"):(z<0?"north":"south");};
-   const bottom=(v:V,parameter:number,adjacent:number):V=>down(v,shell.roofKind==="flat"&&(parameter<EPS||parameter>1-EPS)?Math.max(h,roofDimension(options,"fascia@"+sideFor(adjacent),"fasciaM")):h);
-   quad(trim,side,A,B,bottom(B,u,i+1),bottom(A,t,i-1));
+   const bottom=(v:V,parameter:number,adjacent:number):V=>{
+    if(parameter>EPS&&parameter<1-EPS)return down(v,h);
+    const otherDrains=adjacentDrain(adjacent,parameter<EPS),other=otherDrains?"fascia":"bargeboard";
+    return down(v,Math.max(h,roofDimension(options,other+"@"+sideFor(adjacent),otherDrains?"fasciaM":"bargeHeightM")));
+   };
+   for(let k=0;k+1<outerChain.length;k++){
+    const v=outerChain[k],w=outerChain[k+1];
+    quad(trim,side,v,w,bottom(w,k===outerChain.length-2?u:.5,i+1),bottom(v,k===0?t:.5,i-1));
+    // Narrow coplanar return and vertical drip lip. No raised roofing band.
+    const inset=(p:V)=>onRoof(planes,p[0]-nx*.06,p[2]-nz*.06);
+    const flash=roofPlaneStrip([inset(v),inset(w),w,v],planes);
+    const fid="flashing@"+side;let fp=result.get(fid);if(!fp){fp={id:fid,kind:"flashing",vertices:[]};result.set(fid,fp);}
+    fp.vertices.push(...flash.map(p=>[p[0],p[1]+.003,p[2]] as V));
+    quad("flashing",side,[v[0],v[1]+.003,v[2]],[w[0],w[1]+.003,w[2]],down(w,.045),down(v,.045));
+   }
+   for(let k=0;k+1<outerChain.length;k++){
+    const v=outerChain[k],w=outerChain[k+1],mid=v.map((x,j)=>(x+w[j])/2) as V;
+    gutterEdges.push({side,a:v,b:w,nx,nz,drains:drainAt(mid[0],mid[2],i)});
+   }
    if(!drains)continue;
    const width=roofDimension(options,"gutter@"+side,"gutterWidthM"),depth=roofDimension(options,"gutter@"+side,"gutterDepthM");
-   const offset=(v:V,w:number,h:number):V=>{
-    const adjacent=shell.roofKind==="flat"?(v===A&&t<EPS?(i+n-1)%n:v===B&&u>1-EPS?(i+1)%n:-1):-1;
-    if(adjacent>=0){
-     const [ax,az]=normals[adjacent],dot=nx*ax+nz*az,det=1-dot*dot;
-     const other=sideFor(adjacent),otherWidth=roofDimension(options,"gutter@"+other,"gutterWidthM");
-     const otherW=w===.015?w:otherWidth+(w-width);
-     const otherDepth=roofDimension(options,"gutter@"+other,"gutterDepthM");
-     if(det>EPS){
-      const a=(w-dot*otherW)/det,b=(otherW-dot*w)/det;
-      if(Math.hypot(a*nx+b*ax,a*nz+b*az)<=4*Math.max(w,otherW))
-       return [v[0]+a*nx+b*ax,v[1]-h/depth*Math.max(depth,otherDepth),v[2]+a*nz+b*az];
-     }
-    }
-    return [v[0]+nx*w,v[1]-h,v[2]+nz*w];
-   };
-   const C=offset(A,width,depth),D=offset(B,width,depth),E=offset(A,.015,depth),F=offset(B,.015,depth);
-   quad("gutter",side,E,F,D,C);quad("gutter",side,C,D,offset(B,width,depth*.3),offset(A,width,depth*.3));quad("gutter",side,offset(A,.015,depth*.3),offset(B,.015,depth*.3),F,E);quad("gutter",side,offset(A,width,depth*.3),offset(B,width,depth*.3),offset(B,width-.025,depth*.3),offset(A,width-.025,depth*.3));
+   for(let k=0;k+1<outerChain.length;k++){
+    const v=outerChain[k],w=outerChain[k+1];
+    if(Math.hypot(w[0]-v[0],w[2]-v[2])>.3)pipeRuns.push({side,a:v,b:w,nx,nz,wallA:a,wallB:b,width,depth});
+   }
   }
+ }
+ for(const part of connectedGutterPreview(gutterEdges,options))result.set(part.id,part);
+ // Schematic drainage preview for irregular roofs, attached to an actual
+ // rendered trough and outside its bearing wall. Source locations remain unverified.
+ for(const side of [...new Set(pipeRuns.map(r=>r.side))]){
+  const run=pipeRuns.filter(r=>r.side===side).sort((a,b)=>Math.hypot(b.b[0]-b.a[0],b.b[2]-b.a[2])-Math.hypot(a.b[0]-a.a[0],a.b[2]-a.a[2]))[0];
+  const {a,b,nx,nz,width,depth,wallA,wallB}=run;
+  const t=roofDimension(options,"downpipe@"+side,"pipePosition"),radius=Math.min(roofDimension(options,"downpipe@"+side,"pipeDiameterM")/2,(width-.015)/2);
+  const base=a.map((v,j)=>v+(b[j]-v)*t) as V,wall=wallA.map((v,j)=>v+(wallB[j]-v)*t) as V;
+  const thickness=Math.max(.1,...(shell.bearingWalls??[]).filter(w=>Math.abs((w.start[0]-wall[0])*nx+(w.start[1]-wall[2])*nz)<.03&&Math.abs((w.end[0]-wall[0])*nx+(w.end[1]-wall[2])*nz)<.03).map(w=>(w.assembly?.thicknessMm??100)/1000));
+  const standoff=thickness/2+radius+.015,head:V=[base[0]+nx*(width+.015)/2,base[1]-depth,base[2]+nz*(width+.015)/2];
+  const foot:V=[wall[0]+nx*standoff,.15,wall[2]+nz*standoff],upper:V=[foot[0],head[1]-.12-Math.max(.18,Math.hypot(head[0]-foot[0],head[2]-foot[2])),foot[2]];
+  if(upper[1]<=.3||radius<=0)continue;
+  const path:V[]=[head,[head[0],head[1]-.12,head[2]],upper,foot],tangent:V=[-nz,0,nx];
+  const direction=(a:V,b:V)=>{const v=b.map((x,j)=>x-a[j]) as V,n=Math.hypot(...v);return v.map(x=>x/n) as V;};
+  const rings=path.map((p,i)=>{
+   const incoming=direction(path[Math.max(0,i-1)],path[Math.max(1,i)]),outgoing=direction(path[Math.min(i,path.length-2)],path[Math.min(i+1,path.length-1)]);
+   const sum=incoming.map((v,j)=>v+outgoing[j]) as V,n=Math.hypot(...sum),axis=sum.map(v=>v/n) as V;
+   const normal:V=[tangent[1]*axis[2]-tangent[2]*axis[1],tangent[2]*axis[0]-tangent[0]*axis[2],tangent[0]*axis[1]-tangent[1]*axis[0]];
+   const miter=1/Math.max(.5,axis.reduce((v,x,j)=>v+x*incoming[j],0));
+   return Array.from({length:12},(_,k)=>p.map((x,j)=>x+radius*(tangent[j]*Math.cos(k*Math.PI/6)+normal[j]*Math.sin(k*Math.PI/6)*miter)) as V);
+  });
+  for(let i=0;i<rings.length-1;i++)for(let k=0;k<12;k++){const j=(k+1)%12;quad("downpipe",side,rings[i][k],rings[i][j],rings[i+1][j],rings[i+1][k]);}
+ }
+ if(planes.length===2){
+  const [p,q]=planes,dx=p.x-q.x,dz=p.z-q.z;
+  const id="ridge@"+(Math.abs(dx)>Math.abs(dz)?"north":"west");
+  const cover=[...skin,...[...result.values()].filter(p=>p.kind==="skin").flatMap(p=>p.vertices)];
+  const vertices=ridgeCover(cover,planes,roofDimension(options,id,"ridgeWidthM")/2);
+  if(vertices.length)result.set(id,{id,kind:"ridge",vertices});
  }
  return [...result.values()];
 }
@@ -228,6 +420,14 @@ export function roofComponentKey(id:string):string|null{
 export function roofComponentMaterial(options:RoofOptions,id:string){
  const key=roofComponentKey(id),part=roofPartOptions(id);
  return (key?options.componentMaterials?.[key]:undefined)??(part?options.materials[part]:undefined);
+}
+/** Match an overhang triangle to its adjoining roof face, not the compass
+ * bearing of the wall it overhangs. Explicitly selected skin finishes win. */
+export function roofCoveringFinish(options:RoofOptions,id:string,vertices:readonly V[]){
+ const own=roofComponentMaterial(options,id);
+ if(own)return own;
+ const face=roofFaceComponents(vertices)[0];
+ return (face?roofComponentMaterial(options,face.id):undefined)??options.materials.roof;
 }
 export function setRoofComponentMaterial(options:RoofOptions,id:string,material:RoofMaterial,color:number):RoofOptions{
  const key=roofComponentKey(id),part=roofPartOptions(id);
