@@ -1,7 +1,7 @@
 # 3Laurel identity map for the layered-plan customer list (2026-12-11)
 
-Proposal, benchmark side only. It lets the unchanged frozen V2 reconciler read the 296-row customer list that draft PR
-#5208 makes the normal 3Laurel result. Each item is bound by where it is on the drawing. Values are never read by the
+Proposal, benchmark side only. It lets the unchanged frozen V2 reconciler read the 296-row customer list that PR #5208
+(merged 11 December 2026) made the normal 3Laurel result. Each item is bound by where it is on the drawing. Values are never read by the
 binder. Rules and scope: `ARCHITECTURE_REPORT.md`. The maps of 6 and 20 November stay as they are, for the older runs.
 
 ## Result on the new sealed run (63 benchmark items)
@@ -54,8 +54,9 @@ which. In the new map every binding names a different object.
 
 ## Limits
 
-- Object ids depend on the source digest, page and box. If #5208 changes how a box is measured before it merges, rerun
-  `collect`; the private test fails when an id is gone.
+- Checked on main e08916474: the merged reader reissued the same 296 rows from the original PDF, and they reconcile the
+  same way. The full whole-project handoff was not rerun on that commit.
+- Object ids depend on the source digest, page and box. If a later change moves a measured box, rerun `collect`; the private test fails when an id is gone.
 - The run's box for the granny flat ensuite D shower return also covers the toilet wall beside it. The row uses the figure
   printed for the shower, and it is the only tiled zone in that view, so the binding stands.
 - Reviewer question: is the measured garage ceiling the same object as the benchmark's garage ceiling plane? It is one

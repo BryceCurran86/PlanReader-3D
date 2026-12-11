@@ -5,7 +5,7 @@
 - `sealed_reconciliation.py` matches a sealed row to a benchmark item only when the row's `object_identity_refs` equal
   the refs named in the identity map, and the family matches. It never reads labels, names or values.
 - The map of 20 November 2026 has 45 bindings. All name ids of the earlier readers (`physical_opening_existence_*`,
-  `3laurel:surface:*`). Draft PR #5208 replaces that customer list with 296 rows whose ids start `layered_plan_`, so the
+  `3laurel:surface:*`). PR #5208 replaces that customer list with 296 rows whose ids start `layered_plan_`, so the
   old map finds nothing in it.
 - A `layered_plan_` object id is a hash of the source digest, the page and the object's box on that page. The measured
   value is not part of it, so a changed value keeps its binding and a moved box loses it.
