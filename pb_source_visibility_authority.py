@@ -774,7 +774,7 @@ _NATIVE_ALIAS_PARENT_FIELDS = attrgetter(
     "observation_id", "geometry", "producer_method", "producer_version",
 )
 _NATIVE_ALIAS_HASHES: dict[str, list] = {}
-_NATIVE_ALIAS_HASHES_MAX = 131072
+_NATIVE_ALIAS_HASHES_MAX = 524288
 
 
 def _native_alias_hashes(
@@ -1339,11 +1339,11 @@ class SourceVisibilityProducer:
             producer_method=producer_method,
             producer_version=producer_version,
         )
-        self._visibility_receipts: dict[tuple[str, str], str] = {}
-        self._visible_origin_kinds: dict[tuple[str, str], str] = {}
+        self._visibility_receipts: dict[tuple[str, str], str] = _ChangeCountedReceipts()
+        self._visible_origin_kinds: dict[tuple[str, str], str] = _ChangeCountedReceipts()
         self._raster_visibility_receipts: dict[
             tuple[str, str], RasterSegmentVisibilityReceipt
-        ] = {}
+        ] = _ChangeCountedReceipts()
         self._raster_opening_primitive_receipts: dict[
             tuple[str, str], RasterOpeningPrimitiveVisibilityReceipt
         ] = _ChangeCountedReceipts()
@@ -3980,6 +3980,12 @@ def _bound_clone_matches(clone, record, snapshot) -> bool:
     read. Every other field must still equal the stored record, so an
     object.__setattr__ on the returned clone cannot be served again.
     """
+    if type(clone) is type(record) is SourceObservationRecord:
+        return (
+            clone.snapshot_id == snapshot.snapshot_id
+            and clone.producer_generation == snapshot.producer_generation
+            and _SHARED_RECORD_FIELDS(clone) == _SHARED_RECORD_FIELDS(record)
+        )
     for field in fields(type(clone)):
         value = getattr(clone, field.name)
         if field.name == "snapshot_id":
@@ -3991,6 +3997,12 @@ def _bound_clone_matches(clone, record, snapshot) -> bool:
         elif getattr(record, field.name) != value:
             return False
     return True
+
+
+_SHARED_RECORD_FIELDS = attrgetter(*(
+    field.name for field in fields(SourceObservationRecord)
+    if field.name not in ("snapshot_id", "producer_generation")
+))
 
 
 class SourceVisibilityAuthority:
@@ -4353,7 +4365,32 @@ class SourceVisibilityAuthority:
             tuple((observation_id, native, raster,
                    self._visible_origin_kinds.get((snapshot_id, observation_id)))
                   for observation_id, native, raster in receipts),
+            self._receipt_tables_now(),
         )
+
+    def _receipt_tables_now(self) -> tuple | None:
+        """Each receipt table with its write count, or None when a table does not count its writes."""
+        tables = (self._visibility_receipts, self._raster_visibility_receipts, self._visible_origin_kinds)
+        if any(type(table) is not _ChangeCountedReceipts for table in tables):
+            return None
+        return tuple((table, table.changes) for table in tables)
+
+    def visible_observations_on_pages(
+        self, published: "PublishedVisibleSourceSnapshot", page_ids: Sequence[str],
+    ) -> dict[str, SourceObservationRecord] | None:
+        """Every visible observation on these pages, or None when any visible line of the source does not resolve.
+
+        The whole visible source is authenticated together, so a caller that gets None resolves each line by itself
+        and sees which one failed and why."""
+        if type(published) is not PublishedVisibleSourceSnapshot:
+            return None
+        found: dict[str, SourceObservationRecord] = {}
+        try:
+            for page_id in page_ids:
+                found.update(self.authenticated_visible_observations(published, bind_page_id=str(page_id)))
+        except RuntimeError:
+            return None
+        return found
 
     def _reusable_page_rows(
         self, store, snapshot_id, snapshot, published, bind_page_id: str
@@ -4368,6 +4405,7 @@ class SourceVisibilityAuthority:
             fingerprints,
             ids_by_page,
             receipts,
+            tables,
         ) = cached
         if cached_published is not published or cached_snapshot is not snapshot:
             return None
@@ -4384,7 +4422,12 @@ class SourceVisibilityAuthority:
             or fingerprint_snap.flat is not fingerprints
         ):
             return None
-        for observation_id, parent, raster, origin in receipts:
+        now = self._receipt_tables_now()
+        unwritten = tables is not None and now is not None and all(
+            table is then and changes == count for (table, changes), (then, count) in zip(now, tables)
+        )
+        # No receipt was written since they were all compared: comparing them again finds the same objects.
+        for observation_id, parent, raster, origin in () if unwritten else receipts:
             if (
                 self._visibility_receipts.get((snapshot_id, observation_id))
                 is not parent

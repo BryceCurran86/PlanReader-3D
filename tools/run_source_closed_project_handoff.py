@@ -1091,29 +1091,25 @@ def _run_layered_plan_measurement(summary: dict[str, Any], claim, pdf_path: Path
 
 _CEILINGS_APART = "pb_live_ceiling_lining_integration:collect_live_ceiling_lining_claims"
 # A second reading of the whole PDF needs its own memory; below this it waits for the first to end.
-_CEILINGS_APART_FREE_KB = 2_000_000
+_ANOTHER_READING_FREE_KB = 2_000_000
 
 
-def _ceiling_arguments(claim, semantic_execution_pages, topology_pages) -> dict[str, Any]:
+def _ceiling_arguments(room_area_quantities, semantic_execution_pages, topology_pages) -> dict[str, Any]:
     return dict(
         # Ceiling semantics may live on schedules, legends and RCP support
         # sheets. Keep the full surface execution evidence universe visible;
         # the collector still owns topology independently.
         pages=semantic_execution_pages,
         topology_pages=(topology_pages if topology_pages else semantic_execution_pages),
-        authoritative_room_area_quantities=tuple(
-            getattr(claim, "room_area_quantity_evidence", ()) or ()
-        ),
+        authoritative_room_area_quantities=tuple(room_area_quantities or ()),
     )
 
 
-def _start_ceilings_apart(run_workers, **arguments) -> None:
-    """Measure the ceilings in a second process while this one goes back over the openings."""
+def _memory_for_another_reading() -> bool:
     from tools.four_job_windows_launcher import sample_memory_kb
 
-    _working, _private, free = sample_memory_kb(os.getpid())
-    if type(free) is int and free >= _CEILINGS_APART_FREE_KB:
-        run_workers.start_apart(_CEILINGS_APART, **arguments)
+    free = sample_memory_kb(os.getpid())[2]
+    return type(free) is int and free >= _ANOTHER_READING_FREE_KB
 
 
 def _generate_project_handoff_locked(
@@ -1377,13 +1373,21 @@ def _generate_project_handoff_locked(
 
     run_workers = active_workers()
     if run_workers is not None:
+        run_workers.has_memory = _memory_for_another_reading
         run_workers.read_pages(
             (index + 1 for index in sorted({*claim_execution_pages, *(execution_room_support_pages or ())})),
             finish_text=source_native_finish_text_shadow,
         )
         if clean_family_group == "all":
-            run_workers.when_measured = lambda measured: _start_ceilings_apart(
-                run_workers, **_ceiling_arguments(measured, semantic_execution_pages, topology_pages))
+            from pb_layered_plan_publication import LAYERED_PAGES_APART
+            from pb_source_rcp_ceiling_correspondence_registrar import RCP_SET_EVIDENCE_APART
+
+            run_workers.start_apart(RCP_SET_EVIDENCE_APART, by_a_reader=True)
+            if layered_plan_publication:
+                run_workers.start_apart(LAYERED_PAGES_APART, by_a_reader=True)
+            # The ceilings need only the room areas and the PDF: they are measured beside the surfaces and openings.
+            run_workers.when_rooms_measured = lambda areas: run_workers.start_apart(
+                _CEILINGS_APART, **_ceiling_arguments(areas, semantic_execution_pages, topology_pages))
     try:
         claim = collect_live_physical_net_wall_claim(
             pdf_path,
@@ -1848,7 +1852,8 @@ def _generate_project_handoff_locked(
         # Preserve the existing scale-aware/same-scope ceiling path for rooms
         # not already owned by the new RCP authority. One valid new ceiling
         # must never suppress unrelated valid existing output.
-        ceiling_arguments = _ceiling_arguments(claim, semantic_execution_pages, topology_pages)
+        ceiling_arguments = _ceiling_arguments(
+            getattr(claim, "room_area_quantity_evidence", ()), semantic_execution_pages, topology_pages)
         ceiling_result = MISSING if active_workers() is None else active_workers().take_apart(
             _CEILINGS_APART, **ceiling_arguments)
         if ceiling_result is MISSING:

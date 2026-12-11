@@ -5,8 +5,8 @@ the page number, and took about a minute and a half of a Maryborough run, one pa
 start a few worker processes that read the pages while it is busy with something else.
 
 The workers call the same functions on the same bytes: each checks the SHA-256 of the PDF it opened, and every value
-comes back as a private copy. Nothing here measures or decides anything, no observation, receipt or authority object
-crosses the process boundary, and a run that has no workers, or loses one, computes the value itself.
+comes back as a private copy. No source, receipt table or authority object crosses the process boundary, and a run that
+has no workers, or loses one, computes the value itself.
 """
 from __future__ import annotations
 
@@ -111,8 +111,20 @@ class SourceRunWorkers:
         self._jobs: dict[tuple, Future] = {}
         self._values: dict[tuple, bytes] = {}
         self._apart: dict[str, tuple[bytes, ProcessPoolExecutor, Future]] = {}
-        # Called once with the measured claim, before the openings are gone over again.
-        self.when_measured: Optional[Callable[[Any], None]] = None
+        self._reading_processes: list = []
+        # Called once with the room areas as soon as they are measured, while the surfaces are still being read.
+        self.when_rooms_measured: Optional[Callable[[tuple], None]] = None
+        # Whether the machine can hold another whole reading of the source.
+        self.has_memory: Callable[[], bool] = lambda: True
+
+    @property
+    def source_sha256(self) -> str:
+        return self._source[1]
+
+    def rooms_measured(self, room_area_quantities: tuple) -> None:
+        tell, self.when_rooms_measured = self.when_rooms_measured, None
+        if tell is not None:
+            tell(room_area_quantities)
 
     def _open_pool(self, workers: int) -> ProcessPoolExecutor:
         return ProcessPoolExecutor(
@@ -154,20 +166,29 @@ class SourceRunWorkers:
         return MISSING if packed is None else pickle.loads(packed)
 
     def finish_reading(self) -> None:
-        """Stop the readers and drop what nobody asked for."""
+        """Stop the readers once they end what they are on, and drop what nobody asked for."""
         if self._pool is not None:
+            self._reading_processes.extend((getattr(self._pool, "_processes", None) or {}).values())
             self._pool.shutdown(wait=False, cancel_futures=True)
             self._pool = None
         self._jobs.clear()
         self._values.clear()
 
+    def start_apart(self, target: str, *, by_a_reader: bool = False, **kwargs: Any) -> None:
+        """Run ``module:function(pdf_path, **kwargs)`` in a process of its own while this one carries on.
 
-    def start_apart(self, target: str, **kwargs: Any) -> None:
-        """Run ``module:function(pdf_path, **kwargs)`` in a process of its own while this one carries on."""
+        ``by_a_reader`` leaves it to a page reader that has no page left to read."""
         if target in self._apart:
             return
-        pool = self._open_pool(1)
-        self._apart[target] = (_packed(kwargs), pool, pool.submit(_run_apart, target, kwargs))
+        if by_a_reader:
+            job = ("apart", target)
+            self._submit(job, _run_apart, target, kwargs)
+            future = self._jobs.pop(job, None)
+            if future is not None:
+                self._apart[target] = (_packed(kwargs), None, future)
+        elif self.has_memory():
+            pool = self._open_pool(1)
+            self._apart[target] = (_packed(kwargs), pool, pool.submit(_run_apart, target, kwargs))
 
     def take_apart(self, target: str, **kwargs: Any) -> Any:
         """Its result, or MISSING unless it ran to its end with exactly these arguments."""
@@ -176,17 +197,24 @@ class SourceRunWorkers:
             return MISSING
         asked, pool, future = started
         try:
-            if pickle.loads(asked) != kwargs:
+            # One nobody has begun is quicker done here than waited for.
+            if pickle.loads(asked) != kwargs or (pool is None and future.cancel()):
                 return MISSING
             return pickle.loads(future.result())
         except Exception:  # noqa: BLE001 - the run then takes the step itself, and meets the same error there
             return MISSING
         finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+            if pool is not None:
+                pool.shutdown(wait=False, cancel_futures=True)
 
     def close(self) -> None:
         self.finish_reading()
+        for process in self._reading_processes:
+            process.terminate()
+        self._reading_processes.clear()
         for _asked, pool, _future in self._apart.values():
+            if pool is None:
+                continue
             for process in tuple((getattr(pool, "_processes", None) or {}).values()):
                 process.terminate()
             pool.shutdown(wait=False, cancel_futures=True)
@@ -252,11 +280,18 @@ def active_workers() -> Optional[SourceRunWorkers]:
     return _ACTIVE
 
 
+def read_apart(target: str, source_sha256: str, **kwargs: Any) -> Any:
+    """The result another process of this run has for ``target`` on exactly these bytes, or MISSING."""
+    if _ACTIVE is None or _ACTIVE.source_sha256 != source_sha256:
+        return MISSING
+    return _ACTIVE.take_apart(target, **kwargs)
+
+
 def ready_value(job: tuple, key: tuple) -> Any:
     """What a worker of this run already read, or MISSING."""
     return MISSING if _ACTIVE is None else _ACTIVE.take(job, key)
 
 
 __all__ = [
-    "MISSING", "SourceRunWorkers", "active_workers", "ready_value", "source_run_workers", "survivors_set_aside",
+    "MISSING", "SourceRunWorkers", "active_workers", "read_apart", "ready_value", "source_run_workers", "survivors_set_aside",
 ]

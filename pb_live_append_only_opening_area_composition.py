@@ -656,6 +656,124 @@ def _page_local_receipt_reproof_skip_reason(baseline) -> str | None:
     return None
 
 
+def _read_replay_page(pdf_bytes, digest, *, page_id, producer_version, exact):
+    """The one page's original source, as the opening replay reads it."""
+    source = SourceVisibilityProducer(
+        producer_method="live-physical-net-wall", producer_version=producer_version,
+        raster_paired_outer_faces_shadow=True,
+        # Exact original ink recovery belongs only in the isolated reproof.
+        # Never change baseline wall identities or signed quantity receipts.
+        **({"exact_g17_nomination_shadow": True} if exact else {}),
+    )
+    published = source.ingest_native_pdf_bytes(
+        document_id=f"live-source:{digest[:32]}", source_bytes=pdf_bytes,
+        source_locator="memory://live-physical-net-wall-source.pdf",
+        page_ids=(int(page_id),),
+    )
+    return source, published
+
+
+def _reprove_replay_page(source, published, digest, *, page_id, single_width_uniform_page_door_height_shadow):
+    """Walls, openings and opening areas of that page, each measured opening traced back to its source receipts."""
+    t_compose = perf_counter()
+    composition = compose_live_wall_opening_authority(
+        source_visibility_producer=source, revision_id=published.revision.revision_id,
+        page_ids=(page_id,), include_unmeasured_ink_closed_flanks_shadow=True,
+        source_fragment_roles_shadow=True,
+        # The alternate source scope must use the same endpoint tolerance
+        # and original straight-primitive ownership in host and frame proof.
+        # The baseline remains untouched; the append gate checks overlap and
+        # retains every existing signed customer body.
+        flank_snap_end_tolerance_shadow=True,
+        flank_source_straight_shadow=True,
+        micro_gap_opening_opposition_shadow=True,
+    )
+    t_voids = perf_counter()
+    voids = compose_live_physical_opening_voids(
+        source_visibility_producer=source, wall_opening_composition=composition,
+        single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
+    )
+    quantities = publish_live_opening_area_quantities(voids)
+    timings = {
+        "wall_opening_compose_s": round(t_voids - t_compose, 4),
+        "voids_and_publish_s": round(perf_counter() - t_voids, 4),
+        "published_opening_area_count": len(quantities),
+    }
+    published = source.published_snapshot_for_revision(published.revision.revision_id)
+    for opening in voids.canonical_openings:
+        if not any(q.input_entity_ids == (opening.canonical_opening_id,) for q in quantities):
+            continue
+        selector = ObservationSelector(
+            document_id=published.revision.document_id,
+            revision_id=published.revision.revision_id, source_sha256=digest,
+            snapshot_id=published.snapshot.snapshot_id,
+            observation_id=opening.representative_observation_id,
+        )
+        proof = composition.physical_opening_authority.prove_existence(selector)
+        record = proof.existence_record
+        binding_selector = composition.binding_selectors.get(opening.physical_opening_id)
+        host = (composition.opening_host_binding_authority.resolve(binding_selector)
+                if binding_selector is not None else None)
+        if (proof.status is not EvidenceResolutionStatus.CORROBORATED or record is None
+                or record.record_id != opening.physical_opening_id
+                or record.snapshot_id != opening.snapshot_id
+                or record.source_observation_ids != opening.source_observation_ids
+                or record.source_lineage_root_ids != opening.source_lineage_root_ids
+                or host is None or host.status is not EvidenceResolutionStatus.CORROBORATED
+                or host.record is None or host.record.record_id != opening.host_binding_record_id
+                or host.record.host_wall_id != opening.host_wall_id):
+            raise SourceClosedRunConflictError("recovered opening source or host receipt not authenticated")
+    return published, composition, voids, quantities, timings
+
+
+def _opening_replay_read_apart(digest, **arguments):
+    """The two replays if a process of this run read them from these bytes, else a ``None`` for each."""
+    from pb_source_run_workers import MISSING, read_apart
+
+    found = read_apart(OPENING_REPLAY_APART, digest, **arguments)
+    return (None, None) if found is MISSING else found
+
+
+OPENING_REPLAY_APART = f"{__name__}:read_opening_replay"
+
+
+def read_opening_replay(pdf_path, *, page_id, producer_version, single_width_uniform_page_door_height_shadow=False):
+    """What the two replays of one page find, read by a process of its own while the run measures everything else.
+
+    Only plain results come back: the page's openings and the areas they publish. No source, authority or proof object
+    does, so these results can only ever say that a replay adds nothing. A replay that has a new area to add is run
+    again inside the run, where its source receipts live. A replay that fails here is ``None`` and is run there too.
+    """
+    from pathlib import Path
+
+    pdf_bytes = Path(pdf_path).read_bytes()
+    digest = sha256(pdf_bytes).hexdigest()
+    found = []
+    for exact in (False, True):
+        t_ingest = perf_counter()
+        source, published = _read_replay_page(
+            pdf_bytes, digest, page_id=page_id, producer_version=producer_version, exact=exact)
+        timings = {"ingest_s": round(perf_counter() - t_ingest, 4)}
+        if not source.raster_opening_image_placements(published.revision.revision_id, page_id):
+            return ({"images": False, "timings": timings},) * 2
+        try:
+            published, composition, voids, quantities, spent = _reprove_replay_page(
+                source, published, digest, page_id=page_id,
+                single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow)
+            if source.published_snapshot_for_revision(published.revision.revision_id) != published:
+                raise SourceClosedRunConflictError("opening source snapshot changed during reproof")
+            found.append({
+                "images": True, "openings": tuple(voids.canonical_openings), "quantities": tuple(quantities),
+                "timings": {**timings, **spent},
+            })
+            del voids, composition
+        except SourceClosedRunConflictError:
+            found.append(None)
+        del source, published
+        gc.collect()
+    return tuple(found)
+
+
 def recover_source_opening_areas(
     baseline,
     pdf_bytes,
@@ -666,6 +784,7 @@ def recover_source_opening_areas(
     page_local_source_path=None,
     telemetry_sink=None,
     _exact_reproof=False,
+    _read_apart=None,
 ):
     """Re-prove a single original topology page, then append only new areas."""
     t_start = perf_counter()
@@ -688,21 +807,26 @@ def recover_source_opening_areas(
         return baseline
     if any(o.source_sha256 != digest for o in baseline.canonical_openings):
         raise SourceClosedRunConflictError("original PDF changed during opening source replay")
-    t_ingest = perf_counter()
-    source = SourceVisibilityProducer(
-        producer_method="live-physical-net-wall", producer_version=producer_version,
-        raster_paired_outer_faces_shadow=True,
-        # Exact original ink recovery belongs only in the isolated reproof.
-        # Never change baseline wall identities or signed quantity receipts.
-        **({"exact_g17_nomination_shadow": True} if _exact_reproof else {}),
-    )
-    published = source.ingest_native_pdf_bytes(
-        document_id=f"live-source:{digest[:32]}", source_bytes=pdf_bytes,
-        source_locator="memory://live-physical-net-wall-source.pdf",
-        page_ids=(int(page_id),),
-    )
-    telemetry["ingest_s"] = round(perf_counter() - t_ingest, 4)
-    if not source.raster_opening_image_placements(published.revision.revision_id, page_id):
+    if _read_apart is None:
+        _read_apart = _opening_replay_read_apart(
+            digest, page_id=page_id, producer_version=producer_version,
+            single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow)
+    read = _read_apart[1 if _exact_reproof else 0]
+    if read is not None and read["images"] and not (
+        {q.quantity_id for q in read["quantities"]} <= {q.quantity_id for q in baseline.opening_quantity_evidence}
+    ):
+        read = None  # a new area is only ever added from this run's own source receipts
+    source = published = None
+    if read is None:
+        t_ingest = perf_counter()
+        source, published = _read_replay_page(
+            pdf_bytes, digest, page_id=page_id, producer_version=producer_version, exact=_exact_reproof)
+        telemetry["ingest_s"] = round(perf_counter() - t_ingest, 4)
+        images = bool(source.raster_opening_image_placements(published.revision.revision_id, page_id))
+    else:
+        telemetry["ingest_s"] = read["timings"]["ingest_s"]
+        images = read["images"]
+    if not images:
         # This recovery policy consumes original raster image evidence only.
         # An image-free native drawing keeps its independently valid native
         # claim; an empty raster universe never grants a new measurement.
@@ -739,57 +863,22 @@ def recover_source_opening_areas(
             gc.collect()
             telemetry["page_local_reproof_executed"] = True
             telemetry["page_local_reproof_s"] = round(perf_counter() - t_local, 4)
-    t_compose = perf_counter()
-    composition = compose_live_wall_opening_authority(
-        source_visibility_producer=source, revision_id=published.revision.revision_id,
-        page_ids=(page_id,), include_unmeasured_ink_closed_flanks_shadow=True,
-        source_fragment_roles_shadow=True,
-        # The alternate source scope must use the same endpoint tolerance
-        # and original straight-primitive ownership in host and frame proof.
-        # The baseline remains untouched; the append gate checks overlap and
-        # retains every existing signed customer body.
-        flank_snap_end_tolerance_shadow=True,
-        flank_source_straight_shadow=True,
-        micro_gap_opening_opposition_shadow=True,
-    )
-    telemetry["wall_opening_compose_s"] = round(perf_counter() - t_compose, 4)
-    t_voids = perf_counter()
-    voids = compose_live_physical_opening_voids(
-        source_visibility_producer=source, wall_opening_composition=composition,
-        single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
-    )
-    quantities = publish_live_opening_area_quantities(voids)
-    telemetry["voids_and_publish_s"] = round(perf_counter() - t_voids, 4)
-    telemetry["published_opening_area_count"] = len(quantities)
-    published = source.published_snapshot_for_revision(published.revision.revision_id)
-    for opening in voids.canonical_openings:
-        if not any(q.input_entity_ids == (opening.canonical_opening_id,) for q in quantities):
-            continue
-        selector = ObservationSelector(
-            document_id=published.revision.document_id,
-            revision_id=published.revision.revision_id, source_sha256=digest,
-            snapshot_id=published.snapshot.snapshot_id,
-            observation_id=opening.representative_observation_id,
-        )
-        proof = composition.physical_opening_authority.prove_existence(selector)
-        record = proof.existence_record
-        binding_selector = composition.binding_selectors.get(opening.physical_opening_id)
-        host = (composition.opening_host_binding_authority.resolve(binding_selector)
-                if binding_selector is not None else None)
-        if (proof.status is not EvidenceResolutionStatus.CORROBORATED or record is None
-                or record.record_id != opening.physical_opening_id
-                or record.snapshot_id != opening.snapshot_id
-                or record.source_observation_ids != opening.source_observation_ids
-                or record.source_lineage_root_ids != opening.source_lineage_root_ids
-                or host is None or host.status is not EvidenceResolutionStatus.CORROBORATED
-                or host.record is None or host.record.record_id != opening.host_binding_record_id
-                or host.record.host_wall_id != opening.host_wall_id):
-            raise SourceClosedRunConflictError("recovered opening source or host receipt not authenticated")
+    composition = voids = None
+    if read is None:
+        published, composition, voids, quantities, timings = _reprove_replay_page(
+            source, published, digest, page_id=page_id,
+            single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow)
+        openings = voids.canonical_openings
+    else:
+        openings, quantities, timings = read["openings"], read["quantities"], dict(read["timings"])
+    telemetry.update(timings)
     result = _append_reproved_areas(
-        baseline, voids.canonical_openings, quantities,
-        physical_opening_authority=composition.physical_opening_authority,
+        baseline, openings, quantities,
+        physical_opening_authority=None if composition is None else composition.physical_opening_authority,
     )
-    if source.published_snapshot_for_revision(published.revision.revision_id) != published:
+    if source is None and result is not baseline:
+        raise SourceClosedRunConflictError("an opening replay read apart cannot add an area")
+    if source is not None and source.published_snapshot_for_revision(published.revision.revision_id) != published:
         raise SourceClosedRunConflictError("opening source snapshot changed during reproof")
     if result is not baseline:
         # Mint a non-serializable in-process capability only after the trusted
@@ -824,7 +913,7 @@ def recover_source_opening_areas(
             return recover_source_opening_areas(
                 result, pdf_bytes, page_id=page_id, producer_version=producer_version,
                 single_width_uniform_page_door_height_shadow=single_width_uniform_page_door_height_shadow,
-                _exact_reproof=True,
+                _exact_reproof=True, _read_apart=_read_apart,
             )
         except SourceClosedRunConflictError:
             return result

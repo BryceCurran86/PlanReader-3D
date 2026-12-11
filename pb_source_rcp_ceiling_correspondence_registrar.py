@@ -20,6 +20,7 @@ import hashlib
 import math
 import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
 from pb_source_rcp_closed_ceiling_region_producer import (
@@ -40,6 +41,7 @@ from pb_source_rcp_closed_ceiling_region_producer import (
     tick_dimension_segments,
     to_display_space,
 )
+from pb_source_run_workers import MISSING, read_apart
 
 RESOLVED_REASON = "source_rcp_ceiling_correspondence_resolved"
 
@@ -89,6 +91,14 @@ def _native_box(display_box, matrix) -> tuple[float, float, float, float]:
             round(max(p.x for p in pts), 3), round(max(p.y for p in pts), 3))
 
 
+RCP_SET_EVIDENCE_APART = f"{__name__}:rcp_set_evidence_of_file"
+
+
+def rcp_set_evidence_of_file(pdf_path) -> RcpSetEvidence:
+    """``rcp_set_evidence`` for a process of its own."""
+    return rcp_set_evidence(Path(pdf_path).read_bytes())
+
+
 def rcp_set_evidence(source_bytes: bytes) -> RcpSetEvidence:
     """Figured RCP ceiling extents of a whole source set, keyed by the plan page they map onto (cached by SHA)."""
     import fitz
@@ -99,6 +109,10 @@ def rcp_set_evidence(source_bytes: bytes) -> RcpSetEvidence:
     with _LOCK:
         if sha in _CACHE:
             return _CACHE[sha]
+    read = read_apart(RCP_SET_EVIDENCE_APART, sha)
+    if read is not MISSING:
+        with _LOCK:
+            return _CACHE.setdefault(sha, read)
     doc = fitz.open(stream=source_bytes, filetype="pdf")
     try:
         pages = []

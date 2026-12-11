@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import bisect
 import collections
+import copy
 from dataclasses import dataclass, field
 import hashlib
+import json
 import math
 import random
 import re
@@ -409,6 +411,39 @@ def rank_registrations(
     topn: int = 30,
     tol: float = COORD_TOL,
     identity_only: bool = False,
+) -> list[dict[str, Any]]:
+    """Every pose of ``src`` on ``dst``, best supported first.
+
+    Two producers of one run register the same two sheets, so the last few answers are kept under the exact inputs."""
+    try:
+        asked = hashlib.sha256(json.dumps((
+            src, dst, dict(orientations), list(identity_scales), topn, tol, identity_only)).encode("utf-8")).digest()
+    except (TypeError, ValueError):  # an input that cannot be written down is simply ranked again
+        asked = None
+    if asked is None or asked not in _RANKED_REGISTRATIONS:
+        rows = _rank_registrations(
+            src, dst, orientations=orientations, identity_scales=identity_scales, topn=topn, tol=tol,
+            identity_only=identity_only)
+        if asked is None:
+            return rows
+        while len(_RANKED_REGISTRATIONS) >= 8:
+            _RANKED_REGISTRATIONS.pop(next(iter(_RANKED_REGISTRATIONS)), None)
+        _RANKED_REGISTRATIONS[asked] = rows
+    return copy.deepcopy(_RANKED_REGISTRATIONS[asked])
+
+
+_RANKED_REGISTRATIONS: dict[bytes, list[dict[str, Any]]] = {}
+
+
+def _rank_registrations(
+    src: Lines,
+    dst: Lines,
+    *,
+    orientations: Mapping[str, Sequence[float]],
+    identity_scales: Sequence[float],
+    topn: int,
+    tol: float,
+    identity_only: bool,
 ) -> list[dict[str, Any]]:
     index = LineIndex(dst)
     rows: list[dict[str, Any]] = []
