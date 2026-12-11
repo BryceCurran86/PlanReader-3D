@@ -966,7 +966,7 @@ def _run_opening_reconciliation(
     """Compare every opening's drawn gap with its printed size (see pb_opening_label_aperture_reconciliation).
 
     ``report`` writes opening_reconciliation.json and changes nothing. ``apply`` also withdraws the areas that repeat
-    an opening already measured and adds the proven widths and heights. A failed comparison leaves the claim as it was."""
+    an opening already measured; ``apply-with-dimensions`` adds the proven widths and heights as well. A failed comparison leaves the claim as it was."""
     from pb_opening_label_aperture_reconciliation import (
         apply_opening_reconciliation, collect_opening_gaps, reconcile_opening_gaps,
     )
@@ -976,7 +976,8 @@ def _run_opening_reconciliation(
         gaps, printed = collect_opening_gaps(
             claim, pdf_path.read_bytes(), source_native_finish_text_shadow=source_native_finish_text_shadow)
         reconciliation = reconcile_opening_gaps(gaps, printed)
-        applied = apply_opening_reconciliation(claim, reconciliation) if mode == "apply" else claim
+        applied = claim if mode == "report" else apply_opening_reconciliation(
+            claim, reconciliation, publish_dimensions=mode == "apply-with-dimensions")
     except (TypeError, ValueError, RuntimeError) as exc:
         summary["opening_reconciliation"] = {
             "mode": mode, "applied": False, "error_type": type(exc).__name__, "openings_changed": False}
@@ -989,6 +990,40 @@ def _run_opening_reconciliation(
         **{key: report[key] for key in ("disposition_counts", "published_areas", "printed_labels")},
     }
     return applied
+
+
+def _run_layered_plan_measurement(summary: dict[str, Any], claim, pdf_path: Path, output_dir: Path) -> None:
+    """Review only: walls, openings, rooms, ceilings and wall faces measured from named wall layers and printed sizes,
+    and an answer for every wall candidate (see pb_layered_plan_measurement_shadow). Publishes nothing."""
+    from pb_layered_plan_measurement_shadow import dispose_wall_candidates, measure_layered_plan
+    from tools.measure_layered_plan import document_door_head_mm
+
+    try:
+        payload = pdf_path.read_bytes()
+        unresolved = set(claim.unresolved_wall_candidate_ids)
+        candidates: dict[int, dict[str, dict]] = {}
+        for wall in claim.canonical_walls:
+            for member in wall.plan_members:
+                candidates.setdefault(int(wall.page_id), {})[str(member.wall_candidate_id)] = {
+                    "id": str(member.wall_candidate_id), "line": member.centerline_pts,
+                    "primitives": member.source_primitive_ids}
+        door_head, pages = document_door_head_mm(payload), []
+        for page_no, rows in sorted(candidates.items()):
+            pages.append({
+                "measurement": measure_layered_plan(payload, page_no, door_head_mm=door_head).to_dict(),
+                "unresolved_wall_candidates": dispose_wall_candidates(
+                    payload, page_no, [row for key, row in rows.items() if key in unresolved])})
+    except (TypeError, ValueError, RuntimeError, AttributeError) as exc:
+        summary["layered_plan_measurement"] = {"error_type": type(exc).__name__, "published": False}
+        return
+    located = {key for rows in candidates.values() for key in rows}
+    _write_json(output_dir / "layered_plan_measurement_REVIEW_ONLY.json", {
+        "document_joinery_head_mm": door_head, "pages": pages,
+        "unresolved_wall_candidates_without_geometry": sorted(unresolved - located)})
+    summary["layered_plan_measurement"] = {"published": False, "pages": [{
+        "page_no": page["measurement"]["page_no"], "status": page["measurement"]["status"],
+        "reason": page["measurement"]["reason"], "totals": page["measurement"]["totals"],
+        "unresolved_wall_candidates": page["unresolved_wall_candidates"].get("counts", {})} for page in pages]}
 
 
 def _generate_project_handoff_locked(
@@ -1005,6 +1040,7 @@ def _generate_project_handoff_locked(
     owner_door_height_approvals: Optional[Any] = None,
     owner_door_approvals_template: bool = False,
     opening_reconciliation: str = "off",
+    layered_plan_measurement: bool = False,
 ) -> dict[str, Any]:
     stage_started = perf_counter()
     clean_family_group = _validate_source_handoff_inputs(
@@ -1207,7 +1243,9 @@ def _generate_project_handoff_locked(
     from pb_owner_verified_quantity_checkpoint import (
         quantity_checkpoint_scope, load_verified_quantity_checkpoint, save_verified_quantity_checkpoint,
     )
-    quantity_checkpoint = quantity_checkpoint_scope(summary)
+    # A checkpoint does not record the review modes, so a run that uses one neither restores nor saves it.
+    quantity_checkpoint = (quantity_checkpoint_scope(summary)
+                           if opening_reconciliation == "off" and not layered_plan_measurement else None)
     restored = load_verified_quantity_checkpoint(quantity_checkpoint)
     if restored is not None:
         # The complete original source role was already produced in this exact
@@ -1308,6 +1346,11 @@ def _generate_project_handoff_locked(
             source_native_finish_text_shadow=source_native_finish_text_shadow)
         _gc_stage_boundary()
         stage_started = _runtime_checkpoint(stage_started, "opening_reconciliation_and_gc")
+
+    if layered_plan_measurement:
+        _run_layered_plan_measurement(summary, claim, pdf_path, output_dir)
+        _gc_stage_boundary()
+        stage_started = _runtime_checkpoint(stage_started, "layered_plan_measurement_and_gc")
 
     summary["claim_status"] = getattr(
         getattr(claim, "status", None),
@@ -2600,6 +2643,7 @@ def generate_project_handoff(
     owner_door_height_approvals_file: Optional[Path] = None,
     owner_door_approvals_template: bool = False,
     opening_reconciliation: str = "off",
+    layered_plan_measurement: bool = False,
 ) -> dict[str, Any]:
     """Serialize one source run per output directory without trusting stale seals.
 
@@ -2619,11 +2663,13 @@ def generate_project_handoff(
         raise ValueError("viewport_wall_identity_links must be an explicit boolean")
     if type(owner_door_approvals_template) is not bool:
         raise ValueError("owner_door_approvals_template must be an explicit boolean")
-    if opening_reconciliation not in {"off", "report", "apply"}:
-        raise ValueError("opening_reconciliation must be off, report or apply")
+    if opening_reconciliation not in {"off", "report", "apply", "apply-with-dimensions"}:
+        raise ValueError("opening_reconciliation must be off, report, apply or apply-with-dimensions")
     if opening_reconciliation != "off" and clean_family_group not in {"all", "core"}:
         raise ValueError("opening reconciliation requires family_group all or core")
-    if opening_reconciliation == "apply" and (
+    if layered_plan_measurement and clean_family_group not in {"all", "core"}:
+        raise ValueError("layered plan measurement requires family_group all or core")
+    if opening_reconciliation.startswith("apply") and (
             owner_door_height_approvals_file is not None or owner_door_approvals_template):
         # The owner door lanes compare against the unreconciled claim they replay.
         raise ValueError("applied opening reconciliation and the owner door lanes are mutually exclusive")
@@ -2672,6 +2718,7 @@ def generate_project_handoff(
                    if owner_door_approvals_template else {}),
                 **({"opening_reconciliation": opening_reconciliation}
                    if opening_reconciliation != "off" else {}),
+                **({"layered_plan_measurement": True} if layered_plan_measurement else {}),
             )
     finally:
         os.close(descriptor)
@@ -2733,11 +2780,16 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
-        "--opening-reconciliation", choices=("off", "report", "apply"), default="off",
+        "--layered-plan-measurement", action="store_true",
+        help="Review only: also measure walls, openings, rooms and wall faces from a plan's named wall layers and "
+             "printed sizes, and answer every unresolved wall candidate. Needs family group all or core.")
+    parser.add_argument(
+        "--opening-reconciliation", choices=("off", "report", "apply", "apply-with-dimensions"), default="off",
         help=(
             "Compare each opening's drawn gap with its printed size (family group all or core). report writes "
-            "opening_reconciliation.json only; apply also withdraws areas that repeat an opening already measured and "
-            "adds the proven widths and heights (default off: the published rows stay exactly as before)"
+            "opening_reconciliation.json only; apply also withdraws areas that repeat an opening already measured; "
+            "apply-with-dimensions also seals the proven widths and heights, which have no customer projector yet, "
+            "so that run has no whole-project customer list (default off: published rows stay exactly as before)"
         ),
     )
     parser.add_argument("--output-dir", required=True, type=Path)
@@ -2765,6 +2817,7 @@ def main() -> int:
            if args.write_owner_door_approvals_template else {}),
         **({"opening_reconciliation": args.opening_reconciliation}
            if args.opening_reconciliation != "off" else {}),
+        **({"layered_plan_measurement": True} if args.layered_plan_measurement else {}),
     )
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0

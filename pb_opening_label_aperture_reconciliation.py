@@ -399,8 +399,9 @@ def collect_opening_gaps(claim, source_bytes: bytes, *, source_native_finish_tex
     return tuple(gaps), tuple(printed)
 
 
-def apply_opening_reconciliation(claim, reconciliation: OpeningReconciliation):
-    """Opt-in: withdraw repeated areas and give each kept figured opening its proven width and height.
+def apply_opening_reconciliation(claim, reconciliation: OpeningReconciliation, *, publish_dimensions: bool = True):
+    """Opt-in: withdraw repeated areas and, with ``publish_dimensions``, give each kept figured opening its proven
+    width and height. Without it every kept area and opening stays byte for byte what it was.
 
     Every canonical opening stays in the claim. Areas and axes are re-issued by the existing publishers, so the
     existing seals check them unchanged. A claim whose areas come from two source snapshots is returned unchanged."""
@@ -417,7 +418,7 @@ def apply_opening_reconciliation(claim, reconciliation: OpeningReconciliation):
     openings, changed = [], set()
     for opening in claim.canonical_openings:
         verdict = verdicts.get(opening.canonical_opening_id)
-        if (verdict is not None and not verdict.withdraw_area and verdict.published_area_m2 is not None
+        if (publish_dimensions and verdict is not None and not verdict.withdraw_area and verdict.published_area_m2 is not None
                 and opening.area_basis == "figured_opening_label" and opening.width_m is None and opening.height_m is None
                 and verdict.width_mm and verdict.height_mm
                 and math.isclose(verdict.width_mm * verdict.height_mm / 1e6, opening.area_m2, rel_tol=0, abs_tol=0.005)):
@@ -440,6 +441,8 @@ def apply_opening_reconciliation(claim, reconciliation: OpeningReconciliation):
         if verdict is not None and verdict.withdraw_area:
             continue
         kept.append(_opening_quantity(by_id[ids[0]]) if len(ids) == 1 and ids[0] in changed else quantity)
+    if not changed:
+        return replace(claim, opening_quantity_evidence=tuple(kept))
     if any(q is None for q in kept):
         raise ValueError("a kept opening lost its area")
     composition = LivePhysicalOpeningVoidComposition(
