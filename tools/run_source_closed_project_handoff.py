@@ -1011,10 +1011,11 @@ def _run_layered_plan_measurement(summary: dict[str, Any], claim, pdf_path: Path
                     "primitives": member.source_primitive_ids}
         door_head, pages = document_door_head_mm(payload), []
         for page_no, rows in sorted(candidates.items()):
+            measured = measure_layered_plan(payload, page_no, door_head_mm=door_head)
             pages.append({
-                "measurement": measure_layered_plan(payload, page_no, door_head_mm=door_head).to_dict(),
+                "measurement": measured.to_dict(),
                 "unresolved_wall_candidates": dispose_wall_candidates(
-                    payload, page_no, [row for key, row in rows.items() if key in unresolved])})
+                    payload, page_no, [row for key, row in rows.items() if key in unresolved], measured.walls)})
     except (TypeError, ValueError, RuntimeError, AttributeError) as exc:
         summary["layered_plan_measurement"] = {"error_type": type(exc).__name__, "published": False}
         return

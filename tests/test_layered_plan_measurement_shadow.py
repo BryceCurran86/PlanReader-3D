@@ -163,6 +163,32 @@ def test_pairing_settles_only_what_the_drawing_settles():
     assert pair_labels([(0, 0), (0, 1)], same) == {}                                               # one label, two gaps
 
 
+def walls_of(m):
+    return sorted((w.role, round(w.length_m, 1), w.openings, w.opening_only, round(w.net_face_m2, 1)) for w in m.walls)
+
+
+def test_each_straight_wall_is_one_wall_through_its_openings():
+    m = measure_layered_plan(plan(), 1, door_head_mm=2100.0)
+    assert walls_of(m) == sorted([
+        ("external", 7.3, ("1,200 - 1,810 asw", "600 - 1,210 asw"), False, round(7.3 * 2.7 - 2.172 - 0.726, 1)),
+        ("external", 7.3, ("1,200 - 1,510 asw",), False, round(7.3 * 2.7 - 1.812, 1)),
+        ("external", 3.2, (), False, 8.6), ("external", 3.2, (), False, 8.6),
+        ("internal", 3.0, ("870",), False, round(3 * 2.7 - 1.827, 1))])
+    # slivers at a junction, as CAD exports draw them, do not split a wall or add one
+    chopped = [(0, 0, 400, T), (400, 0, 430, T), (430, 0, 1000, T), *EXTERNAL[1:]]
+    assert walls_of(measure_layered_plan(plan(walls=chopped), 1, door_head_mm=2100.0)) == walls_of(m)
+
+
+def test_a_real_break_in_a_wall_makes_two_walls_and_a_doorway_between_walls_is_only_its_head():
+    broken = measure_layered_plan(plan(door=False), 1)
+    assert sum(w.role == "internal" for w in broken.walls) == 2
+    nibs = [(4100, T, 4200, 130), (4100, 3070, 4200, 3100)]
+    between = measure_layered_plan(plan(partition=nibs, door=False, labels=[*LABELS, ("2,100 x 2,940", 3600, 1600, 0)]), 1)
+    head = next(w for w in between.walls if w.role == "internal")
+    assert head.opening_only and head.net_face_m2 == pytest.approx(2.94 * (2.7 - 2.1), abs=0.02)
+    assert len(between.rooms) == 2
+
+
 def test_wall_candidates_are_each_given_an_answer_and_none_is_dropped():
     pdf = plan(extra=[("Finish_Floor", (1500, 1500, 3500, 1520))])
 
@@ -180,6 +206,10 @@ def test_wall_candidates_are_each_given_an_answer_and_none_is_dropped():
         "half": "partly_on_a_named_wall", "nowhere": "not_locatable"}
     assert out["layers_of_candidates_on_no_named_wall"] == {"Finish_Floor": 1}
     assert out == dispose_wall_candidates(pdf, 1, rows[::-1])
+    walls = measure_layered_plan(pdf, 1).walls
+    tied = {r["id"]: r["wall_ids"] for r in dispose_wall_candidates(pdf, 1, rows, walls)["rows"]}
+    top = next(w.wall_id for w in walls if "600 - 1,210 asw" in w.openings)
+    assert tied == {"wall": [top], "face": [top], "tile": [], "half": [top], "nowhere": []}
     assert dispose_wall_candidates(plan(layers=(None, None)), 1, rows)["status"] == "abstained"
 
 

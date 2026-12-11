@@ -14,6 +14,8 @@ that and treats every line pair (floor tiles, joinery, symbols) as a possible wa
 * ceiling height: the printed figure whose dimension line runs from the floor level mark to the ceiling level mark,
   and only when every such figure in the document agrees.
 
+Every length runs to the wall bodies as drawn (often the stud frame); linings are not deducted.
+
 Nothing is assumed: no default height, no nearest label, no title-block scale. Everything returned is CANDIDATE
 evidence for review (``commercial_projection_allowed`` is False) and no live path imports it.
 """
@@ -50,6 +52,21 @@ class PlanOpening:
 
 
 @dataclass(frozen=True)
+class PlanWall:
+    """One straight run of wall, through its own openings, as the named layers draw it."""
+
+    wall_id: str
+    role: str
+    thickness_mm: float
+    length_m: float                                  # end to end, openings included
+    openings: tuple[str, ...]                        # printed sizes of the openings in it
+    opening_only: bool                               # an opening between two crossing walls: only its head is wall
+    box: tuple[float, float, float, float]
+    gross_face_m2: Optional[float] = None            # one side; length x printed ceiling height
+    net_face_m2: Optional[float] = None              # less its openings, when every one of them has a height
+
+
+@dataclass(frozen=True)
 class PlanRoom:
     names: tuple[str, ...]
     area_m2: float
@@ -80,6 +97,7 @@ class LayeredPlanMeasurement:
     unmatched_labels: tuple[str, ...] = ()
     open_interruptions: int = 0
     rooms: tuple[PlanRoom, ...] = ()
+    walls: tuple[PlanWall, ...] = ()
     commercial_projection_allowed: bool = False
     schema_version: str = SCHEMA_VERSION
 
@@ -104,6 +122,13 @@ class LayeredPlanMeasurement:
             "openings": dict(sorted(kinds.items())),
             # each printed size of the sheet found at exactly one interruption: the count covers every PRINTED size
             "every_printed_size_placed": bool(self.openings) and not self.unmatched_labels,
+            "walls": sum(not w.opening_only for w in self.walls),
+            "openings_filling_the_space_between_two_walls": sum(w.opening_only for w in self.walls),
+            "walls_gross_one_side_m2": (round(sum(w.gross_face_m2 for w in self.walls), 3)
+                                        if self.ceiling_height_mm else None),
+            "walls_net_one_side_m2": (round(sum(w.net_face_m2 for w in self.walls if w.net_face_m2 is not None), 3)
+                                      if self.ceiling_height_mm else None),
+            "walls_without_net": sum(w.net_face_m2 is None for w in self.walls),
             "rooms": len(self.rooms),
             "room_floor_m2": round(sum(r.area_m2 for r in self.rooms), 3),
             "floor_by_printed_finish_m2": dict(sorted(finishes.items())),
@@ -285,6 +310,85 @@ def _lengthened(gap_box):
     return box(gap_box[0], gap_box[1] - more, gap_box[2], gap_box[3] + more)
 
 
+def straight_walls(bodies: dict, openings: Sequence[PlanOpening], mm: float, height_mm: Optional[float]) -> tuple[PlanWall, ...]:
+    """Straight runs of one role and one thickness. A run ends where wall ink and accepted openings both stop.
+
+    CAD exports cut a wall into slivers at every junction, so bodies are joined through any named-wall ink on their
+    line, but a run only reaches from its own first body or opening to its own last one. Slivers, corners and end caps
+    (hardly longer than thick, or under half the usual thickness) stay in the plan area and are not called walls."""
+    from pb_migration_contracts import stable_contract_id
+    from shapely.geometry import box as rectangle
+    from shapely.ops import unary_union
+
+    every = [shape for group in bodies.values() for shape in group]
+    usual = median(t for t in map(_thickness, every) if t > 0)
+    ink = unary_union([_merged(every), *(_lengthened(o.box) for o in openings)])
+    lines: dict[tuple, list] = {}
+    for role, shapes in sorted(bodies.items()):
+        for shape in sorted(shapes, key=lambda s: s.bounds):
+            b = shape.bounds
+            k = 0 if b[2] - b[0] >= b[3] - b[1] else 1
+            length, thick = b[k + 2] - b[k], b[3 - k] - b[1 - k]
+            if length <= 1.5 * max(thick, usual) or thick < 0.5 * usual or shape.area < 0.9 * length * thick:
+                continue
+            middle = (b[1 - k] + b[3 - k]) / 2
+            groups = lines.setdefault((role, k, round(thick * mm / 10) * 10), [])
+            group = next((g for g in groups if abs(g[0] - middle) <= 4 * _JOIN_PT), None)
+            if group is None:
+                groups.append(group := [middle, []])
+            group[1].append((b[k], b[k + 2]))
+    walls = []
+
+    def add(role, k, a, b, middle, thick_mm, held, only):
+        half = thick_mm / mm / 2
+        box = (a, middle - half, b, middle + half) if k == 0 else (middle - half, a, middle + half, b)
+        box = tuple(round(v, 2) for v in box)
+        gross = None if height_mm is None else (b - a) * mm * height_mm / 1e6
+        net = (None if gross is None or any(o.height_mm is None for o in held)
+               else gross - sum(o.width_mm * o.height_mm for o in held) / 1e6)
+        walls.append(PlanWall(
+            stable_contract_id("layered_plan_wall", {"role": role, "box": box}, digest_chars=20), role,
+            float(thick_mm), round((b - a) * mm / 1000.0, 3), tuple(o.label_text for o in held), only, box,
+            None if gross is None else round(gross, 3), None if net is None else round(net, 3)))
+
+    placed = set()
+    for (role, k, thick_mm), groups in sorted(lines.items()):
+        half = thick_mm / mm / 2
+        for middle, spans in sorted(groups):
+            own = [(o.box[k], o.box[k + 2], o) for o in openings
+                   if (0 if o.box[2] - o.box[0] >= o.box[3] - o.box[1] else 1) == k
+                   and o.wall_role in (role, "between_external_and_internal")
+                   and abs((o.box[1 - k] + o.box[3 - k]) / 2 - middle) <= half]
+            ends = [v for row in (*spans, *own) for v in row[:2]]
+            low, high = min(ends), max(ends)
+            inner = half - 2 * _JOIN_PT
+            strip = (rectangle(low, middle - inner, high, middle + inner) if k == 0
+                     else rectangle(middle - inner, low, middle + inner, high))
+            bare = strip.difference(ink)
+            breaks = sorted((p.bounds[k], p.bounds[k + 2]) for p in getattr(bare, "geoms", [bare])
+                            if not p.is_empty and p.bounds[k + 2] - p.bounds[k] > 2 * _JOIN_PT)
+            runs: dict[int, list] = {}
+            for a, b, *opening in sorted([*spans, *own], key=lambda row: row[:2]):
+                part = sum(end <= (a + b) / 2 for _start, end in breaks)
+                row = runs.setdefault(part, [a, b, [], False])
+                row[0], row[1] = min(row[0], a), max(row[1], b)
+                if opening:
+                    row[2].append(opening[0])
+                else:
+                    row[3] = True
+            for a, b, held, drawn in runs.values():
+                held = [o for o in held if id(o) not in placed]
+                if drawn:
+                    placed.update(map(id, held))
+                    add(role, k, a, b, middle, thick_mm, held, False)
+    for o in openings:
+        if id(o) not in placed:
+            k = 0 if o.box[2] - o.box[0] >= o.box[3] - o.box[1] else 1
+            add(o.wall_role, k, o.box[k], o.box[k + 2], (o.box[1 - k] + o.box[3 - k]) / 2,
+                round((o.box[3 - k] - o.box[1 - k]) * mm / 10) * 10, [o], True)
+    return tuple(sorted(walls, key=lambda w: (w.role, w.box)))
+
+
 def _mostly_same(a, b) -> bool:
     w = min(a[2], b[2]) - max(a[0], b[0])
     h = min(a[3], b[3]) - max(a[1], b[1])
@@ -419,17 +523,19 @@ def printed_ceiling_height(doc) -> tuple[Optional[float], tuple[int, ...]]:
     return value, tuple(sorted(pages))
 
 
-def dispose_wall_candidates(pdf_bytes: bytes, page_no: int, candidates: Sequence[dict]) -> dict:
+def dispose_wall_candidates(pdf_bytes: bytes, page_no: int, candidates: Sequence[dict],
+                            plan_walls: Sequence[PlanWall] = ()) -> dict:
     """Say, for every wall candidate of one page, whether it lies on a wall the drawing itself names.
 
     ``candidates`` are ``{"id", "line": ((x, y), (x, y), ...), "primitives": ("d12i3", ...)}`` in page points. The
     answer is evidence about the candidate, not a deletion: nothing is removed and no candidate gains an identity.
     ``lies_on_a_named_wall`` / ``partly_on_a_named_wall`` / ``lies_on_no_named_wall`` (with the layers it was drawn on)
-    / ``not_locatable``."""
+    / ``not_locatable``. With ``plan_walls`` each candidate also names every measured wall it runs along for at least
+    half of its own length; a short piece across a corner names none, and more than one claim is listed, not chosen."""
     from collections import Counter
 
     import fitz
-    from shapely.geometry import LineString
+    from shapely.geometry import LineString, box as rectangle
 
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
         drawings = doc[page_no - 1].get_drawings()
@@ -440,6 +546,7 @@ def dispose_wall_candidates(pdf_bytes: bytes, page_no: int, candidates: Sequence
     thickness = median(t for t in map(_thickness, shapes) if t > 0)
     # a candidate may be the wall's middle or one of its drawn faces
     walls = _merged(shapes).buffer(0.15 * thickness, join_style=2)
+    strips = [(w.wall_id, rectangle(*w.box).buffer(0.15 * thickness, join_style=2)) for w in plan_walls]
     rows = []
     for item in sorted(candidates, key=lambda c: str(c["id"])):
         line = [tuple(map(float, p)) for p in item.get("line") or ()]
@@ -448,15 +555,21 @@ def dispose_wall_candidates(pdf_bytes: bytes, page_no: int, candidates: Sequence
             match = re.fullmatch(r"d(\d+)i\d+", str(primitive))
             if match and int(match.group(1)) < len(drawings):
                 layers.add(str(drawings[int(match.group(1))].get("layer") or "(no layer)"))
-        share = None
+        share, along = None, []
         if len(line) >= 2 and math.dist(line[0], line[-1]) > 0:
             shape = LineString(line)
             share = shape.intersection(walls).length / shape.length
+            if share > 0.15:
+                along = sorted(wall_id for wall_id, strip in strips if shape.intersection(strip).length >= 0.5 * shape.length)
         answer = ("not_locatable" if share is None else "lies_on_a_named_wall" if share >= 0.85
                   else "partly_on_a_named_wall" if share > 0.15 else "lies_on_no_named_wall")
         rows.append({"id": str(item["id"]), "answer": answer,
-                     "share_on_wall": None if share is None else round(share, 3), "layers": sorted(layers)})
+                     "share_on_wall": None if share is None else round(share, 3), "layers": sorted(layers), "wall_ids": along})
     return {"status": "measured", "reason": "named_wall_layers", "page_no": page_no, "rows": rows,
+            "measured_walls": len(strips),
+            "measured_walls_with_a_candidate": len({w for row in rows for w in row["wall_ids"]}),
+            "candidates_by_number_of_walls": dict(sorted(Counter(
+                str(len(row["wall_ids"])) for row in rows if (row["share_on_wall"] or 0) > 0.15).items())),
             "counts": dict(sorted(Counter(row["answer"] for row in rows).items())),
             "layers_of_candidates_on_no_named_wall": dict(Counter(
                 " + ".join(row["layers"]) or "(unknown)" for row in rows if row["answer"] == "lies_on_no_named_wall").most_common())}
@@ -577,8 +690,9 @@ def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Option
         if table.status == BALANCED else (), openings=tuple(openings),
         unmatched_labels=tuple(sorted(label[0] for i, label in enumerate(labels)
                                       if i not in paired and (label[2] is not None or any(i == k for k, _j in fits)))),
-        open_interruptions=len(gaps) - len(used), rooms=tuple(rooms))
+        open_interruptions=len(gaps) - len(used), rooms=tuple(rooms),
+        walls=straight_walls(bodies, openings, mm, height))
 
 
-__all__ = ["LayeredPlanMeasurement", "PlanOpening", "PlanRoom", "dispose_wall_candidates", "measure_layered_plan", "pair_labels", "printed_ceiling_height",
-           "printed_sizes", "wall_bodies", "wall_interruptions"]
+__all__ = ["LayeredPlanMeasurement", "PlanOpening", "PlanRoom", "dispose_wall_candidates", "measure_layered_plan", "PlanWall", "pair_labels", "printed_ceiling_height",
+           "printed_sizes", "straight_walls", "wall_bodies", "wall_interruptions"]
