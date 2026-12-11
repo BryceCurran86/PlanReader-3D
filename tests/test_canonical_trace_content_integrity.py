@@ -35,14 +35,29 @@ def candidate(tmp_path):
             physical_opening_authenticated=False, measurement_authorized=False,
             commercial_publishable=False))
     if not model["rooms"]:
-        model["rooms"].append(dict(
-            trace_room_id="test-room", source_sha256=trace.source_sha256,
+        from pb_layered_wall_doorway_room_ring_shadow import REASON_RING_CLOSED
+        room = dict(
+            source_sha256=trace.source_sha256,
             page_index=0, polygon_pdf_pts=[[0.,0.],[10.,0.],[10.,10.],[0.,10.]],
             interior_hole_rings_pdf_pts=[], bounding_closure_ids=[],
             bounding_wall_path_indices=[1], status="candidate",
+            reason_codes=[REASON_RING_CLOSED],
             edge_owner_ids=[["layered_wall_strip:1"]] * 4,
             physical_room_authenticated=False, metric_area_issued=False,
-            measurement_authorized=False, commercial_publishable=False))
+            measurement_authorized=False, commercial_publishable=False)
+        room["trace_room_id"] = stable_contract_id(
+            "layered_wall_doorway_room_ring",
+            dict(
+                source_sha256=room["source_sha256"],
+                page_index=room["page_index"],
+                polygon=room["polygon_pdf_pts"],
+                closures=sorted(room["bounding_closure_ids"]),
+                reasons=room["reason_codes"],
+                owners=room["edge_owner_ids"],
+            ),
+            digest_chars=32,
+        )
+        model["rooms"].append(room)
     exterior = {k:model["exterior"][k] for k in (
         "source_sha256", "page_index", "native_path_indices", "polygon_pdf_pts")}
     model["trace_model_id"] = stable_contract_id("canonical_source_trace", dict(
@@ -94,3 +109,29 @@ def test_missing_receipt_is_not_a_valid_new_schema_candidate(candidate):
     candidate.pop("content_receipts")
     with pytest.raises(CanonicalSourceTraceRouteError, match="content_receipts_missing"):
         validate(candidate)
+
+
+def test_forged_room_id_fails_even_with_recomputed_model_and_content_receipts(candidate):
+    from pb_migration_contracts import stable_contract_id
+
+    model = deepcopy(candidate)
+    model["rooms"][0]["trace_room_id"] = "foreign-room"
+    exterior = {key: model["exterior"][key] for key in (
+        "source_sha256", "page_index", "native_path_indices", "polygon_pdf_pts"
+    )}
+    model["trace_model_id"] = stable_contract_id(
+        "canonical_source_trace",
+        dict(
+            source_sha256=model["source_sha256"],
+            page_index=model["page_index"],
+            producer=model["producer"],
+            exterior=exterior,
+            wall_ids=[row["trace_wall_id"] for row in model["walls"]],
+            opening_ids=[row["trace_opening_id"] for row in model["openings"]],
+            room_ids=[row["trace_room_id"] for row in model["rooms"]],
+        ),
+        digest_chars=32,
+    )
+    model["content_receipts"] = canonical_trace_content_receipts(model)
+    with pytest.raises(CanonicalSourceTraceRouteError, match="room_identity_mismatch"):
+        validate(model)
