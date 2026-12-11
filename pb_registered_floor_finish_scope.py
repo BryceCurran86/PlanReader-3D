@@ -1049,6 +1049,15 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_ghost_retention_receipts=row.get(
                     "raster_ghost_retention_receipts"
                 ),
+                raster_page_unit_receipts=row.get(
+                    "raster_page_unit_receipts"
+                ),
+                raster_provisional_authority_receipts=row.get(
+                    "raster_provisional_authority_receipts"
+                ),
+                raster_dropped_graphic_state_receipts=row.get(
+                    "raster_dropped_graphic_state_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
