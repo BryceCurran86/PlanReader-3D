@@ -272,6 +272,9 @@ from pb_cursor_raster_source_recognition_runtime import (
     cursor_w10_level_index_is_not_storey_identity,
     cursor_w10_never_emits_canonical_floor,
     cursor_w10_never_emits_canonical_ceiling,
+    cursor_w10_never_emits_canonical_roof,
+    cursor_w10_never_emits_finish_surfaces,
+    cursor_w10_space_name_is_not_exclusive_room,
     cursor_section_label_is_not_exclusive_room,
     cursor_parent_box_from_open_plan_section_labels,
     cursor_plan_sheet_finish_marks_for_registrar,
@@ -19402,5 +19405,35 @@ def test_w10_never_emits_canonical_ceiling_not_unique_bind():
         "raster_w10_canonical_ceiling_receipts",
         "w10_never_emits_canonical_ceiling",
         ("canonical_ceiling_emitted", "ceiling_from_w10"),
+    )
+
+
+def test_w10_never_emits_canonical_roof_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_never_emits_canonical_roof,
+        "raster_w10_canonical_roof",
+        "raster_w10_canonical_roof_receipts",
+        "w10_never_emits_canonical_roof",
+        ("canonical_roof_emitted", "roof_from_w10"),
+    )
+
+
+def test_w10_never_emits_finish_surfaces_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_never_emits_finish_surfaces,
+        "raster_w10_finish_surfaces",
+        "raster_w10_finish_surfaces_receipts",
+        "w10_never_emits_finish_surfaces",
+        ("canonical_surface_emitted", "surface_from_w10"),
+    )
+
+
+def test_w10_space_name_is_not_exclusive_room_not_unique_bind():
+    _assert_w10_unpublished_gate(
+        cursor_w10_space_name_is_not_exclusive_room,
+        "raster_w10_space_name",
+        "raster_w10_space_name_receipts",
+        "w10_space_name_is_not_exclusive_room",
+        ("space_name_is_exclusive_room", "room_from_w10_name"),
     )
 

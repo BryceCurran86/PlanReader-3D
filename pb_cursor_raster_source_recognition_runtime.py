@@ -4545,6 +4545,57 @@ def compile_cursor_raster_recognition(
             "ceiling_from_w10": False,
         }
     ]
+    section["raster_w10_canonical_roof_receipts"] = [
+        {
+            "kind": "raster_w10_canonical_roof",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "canonical_roof_emitted": False,
+            "roof_from_w10": False,
+        }
+    ]
+    section["raster_w10_finish_surfaces_receipts"] = [
+        {
+            "kind": "raster_w10_finish_surfaces",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "canonical_surface_emitted": False,
+            "surface_from_w10": False,
+        }
+    ]
+    section["raster_w10_space_name_receipts"] = [
+        {
+            "kind": "raster_w10_space_name",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "space_name_is_exclusive_room": False,
+            "room_from_w10_name": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -5676,6 +5727,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_w10_level_index_receipts", [])
         live.setdefault("raster_w10_canonical_floor_receipts", [])
         live.setdefault("raster_w10_canonical_ceiling_receipts", [])
+        live.setdefault("raster_w10_canonical_roof_receipts", [])
+        live.setdefault("raster_w10_finish_surfaces_receipts", [])
+        live.setdefault("raster_w10_space_name_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -9779,6 +9833,54 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(w10_cc_rows) >= 8:
             break
     w10_cc_packet = cursor_w10_never_emits_canonical_ceiling(w10_cc_rows)
+    w10_cr_rows: list[Any] = list(
+        live.get("raster_w10_canonical_roof_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w10_canonical_roof_receipts") or ():
+            w10_cr_rows.append(row)
+            if len(w10_cr_rows) >= 8:
+                break
+        if len(w10_cr_rows) >= 8:
+            break
+    w10_cr_packet = cursor_w10_never_emits_canonical_roof(w10_cr_rows)
+    w10_fs_rows: list[Any] = list(
+        live.get("raster_w10_finish_surfaces_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w10_finish_surfaces_receipts") or ():
+            w10_fs_rows.append(row)
+            if len(w10_fs_rows) >= 8:
+                break
+        if len(w10_fs_rows) >= 8:
+            break
+    w10_fs_packet = cursor_w10_never_emits_finish_surfaces(w10_fs_rows)
+    w10_sn_rows: list[Any] = list(
+        live.get("raster_w10_space_name_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w10_space_name_receipts") or ():
+            w10_sn_rows.append(row)
+            if len(w10_sn_rows) >= 8:
+                break
+        if len(w10_sn_rows) >= 8:
+            break
+    w10_sn_packet = cursor_w10_space_name_is_not_exclusive_room(w10_sn_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -10576,6 +10678,15 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_w10_canonical_ceiling_receipts": list(
             w10_cc_packet.get("raster_w10_canonical_ceiling_receipts") or ()
+        )[:8],
+        "raster_w10_canonical_roof_receipts": list(
+            w10_cr_packet.get("raster_w10_canonical_roof_receipts") or ()
+        )[:8],
+        "raster_w10_finish_surfaces_receipts": list(
+            w10_fs_packet.get("raster_w10_finish_surfaces_receipts") or ()
+        )[:8],
+        "raster_w10_space_name_receipts": list(
+            w10_sn_packet.get("raster_w10_space_name_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -23959,6 +24070,182 @@ def cursor_w10_never_emits_canonical_ceiling(
     }
 
 
+def cursor_w10_never_emits_canonical_roof(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W10 CanonicalLevel.roofs stays empty.
+
+    Recovered W10 CanonicalRoof receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Adaptation does not mint a roof.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w10_canonical_roof"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["canonical_roof_emitted"] = False
+        rec["roof_from_w10"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w10_canonical_roof_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "canonical_roof_emitted": False,
+        "roof_from_w10": False,
+        "reason": "w10_never_emits_canonical_roof",
+    }
+
+
+def cursor_w10_never_emits_finish_surfaces(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W10 CanonicalLevel.surfaces stays empty.
+
+    Recovered W10 CanonicalFinishSurface receipts stay unpublished. That
+    is not unique-bind skip and never FIRM. Adaptation does not mint a
+    finish surface.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w10_finish_surfaces"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["canonical_surface_emitted"] = False
+        rec["surface_from_w10"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w10_finish_surfaces_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "canonical_surface_emitted": False,
+        "surface_from_w10": False,
+        "reason": "w10_never_emits_finish_surfaces",
+    }
+
+
+def cursor_w10_space_name_is_not_exclusive_room(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W10 CanonicalSpace.name is not exclusive-room identity.
+
+    Recovered W10 space-name receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. A copied label or Unnamed Element
+    does not mint an enclosed room.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w10_space_name"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["space_name_is_exclusive_room"] = False
+        rec["room_from_w10_name"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w10_space_name_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "space_name_is_exclusive_room": False,
+        "room_from_w10_name": False,
+        "reason": "w10_space_name_is_not_exclusive_room",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -26436,6 +26723,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_w10_level_index_receipts: Sequence[Any] | None = None,
     raster_w10_canonical_floor_receipts: Sequence[Any] | None = None,
     raster_w10_canonical_ceiling_receipts: Sequence[Any] | None = None,
+    raster_w10_canonical_roof_receipts: Sequence[Any] | None = None,
+    raster_w10_finish_surfaces_receipts: Sequence[Any] | None = None,
+    raster_w10_space_name_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -27720,6 +28010,21 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_w10_canonical_ceiling_receipts is not None
         else payload.get("raster_w10_canonical_ceiling_receipts")
     )
+    w10_cr_src = (
+        raster_w10_canonical_roof_receipts
+        if raster_w10_canonical_roof_receipts is not None
+        else payload.get("raster_w10_canonical_roof_receipts")
+    )
+    w10_fs_src = (
+        raster_w10_finish_surfaces_receipts
+        if raster_w10_finish_surfaces_receipts is not None
+        else payload.get("raster_w10_finish_surfaces_receipts")
+    )
+    w10_sn_src = (
+        raster_w10_space_name_receipts
+        if raster_w10_space_name_receipts is not None
+        else payload.get("raster_w10_space_name_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -28005,6 +28310,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     w10_li = cursor_w10_level_index_is_not_storey_identity(w10_li_src)
     w10_cf = cursor_w10_never_emits_canonical_floor(w10_cf_src)
     w10_cc = cursor_w10_never_emits_canonical_ceiling(w10_cc_src)
+    w10_cr = cursor_w10_never_emits_canonical_roof(w10_cr_src)
+    w10_fs = cursor_w10_never_emits_finish_surfaces(w10_fs_src)
+    w10_sn = cursor_w10_space_name_is_not_exclusive_room(w10_sn_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -28771,6 +29079,15 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_w10_canonical_ceiling_receipts"] = list(
         w10_cc.get("raster_w10_canonical_ceiling_receipts") or ()
     )
+    payload["raster_w10_canonical_roof_receipts"] = list(
+        w10_cr.get("raster_w10_canonical_roof_receipts") or ()
+    )
+    payload["raster_w10_finish_surfaces_receipts"] = list(
+        w10_fs.get("raster_w10_finish_surfaces_receipts") or ()
+    )
+    payload["raster_w10_space_name_receipts"] = list(
+        w10_sn.get("raster_w10_space_name_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -29092,6 +29409,9 @@ def cursor_section_not_room_bind_gate(
     raster_w10_level_index_receipts: Sequence[Any] | None = None,
     raster_w10_canonical_floor_receipts: Sequence[Any] | None = None,
     raster_w10_canonical_ceiling_receipts: Sequence[Any] | None = None,
+    raster_w10_canonical_roof_receipts: Sequence[Any] | None = None,
+    raster_w10_finish_surfaces_receipts: Sequence[Any] | None = None,
+    raster_w10_space_name_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -30187,6 +30507,15 @@ def cursor_section_not_room_bind_gate(
     )
     w10_cc = cursor_w10_never_emits_canonical_ceiling(
         raster_w10_canonical_ceiling_receipts,
+    )
+    w10_cr = cursor_w10_never_emits_canonical_roof(
+        raster_w10_canonical_roof_receipts,
+    )
+    w10_fs = cursor_w10_never_emits_finish_surfaces(
+        raster_w10_finish_surfaces_receipts,
+    )
+    w10_sn = cursor_w10_space_name_is_not_exclusive_room(
+        raster_w10_space_name_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -31289,6 +31618,18 @@ def cursor_section_not_room_bind_gate(
             w10_cc.get("raster_w10_canonical_ceiling_receipts") or ()
         ),
         "w10_never_emits_canonical_ceiling": True,
+        "raster_w10_canonical_roof_receipts": list(
+            w10_cr.get("raster_w10_canonical_roof_receipts") or ()
+        ),
+        "w10_never_emits_canonical_roof": True,
+        "raster_w10_finish_surfaces_receipts": list(
+            w10_fs.get("raster_w10_finish_surfaces_receipts") or ()
+        ),
+        "w10_never_emits_finish_surfaces": True,
+        "raster_w10_space_name_receipts": list(
+            w10_sn.get("raster_w10_space_name_receipts") or ()
+        ),
+        "w10_space_name_is_not_exclusive_room": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -32118,6 +32459,15 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_w10_canonical_ceiling_receipts": list(
             payload.get("raster_w10_canonical_ceiling_receipts") or ()
+        ),
+        "raster_w10_canonical_roof_receipts": list(
+            payload.get("raster_w10_canonical_roof_receipts") or ()
+        ),
+        "raster_w10_finish_surfaces_receipts": list(
+            payload.get("raster_w10_finish_surfaces_receipts") or ()
+        ),
+        "raster_w10_space_name_receipts": list(
+            payload.get("raster_w10_space_name_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
