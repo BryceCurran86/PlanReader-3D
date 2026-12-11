@@ -4137,6 +4137,57 @@ def compile_cursor_raster_recognition(
             "host_picked": False,
         }
     ]
+    section["raster_w5_duplicate_polygon_receipts"] = [
+        {
+            "kind": "raster_w5_duplicate_polygon",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "polygon_deleted": False,
+            "candidate_dropped": False,
+        }
+    ]
+    section["raster_w4_continues_as_receipts"] = [
+        {
+            "kind": "raster_w4_continues_as",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "merged_across_l_corner": False,
+            "merged_across_endpoint": False,
+        }
+    ]
+    section["raster_w6_interior_exterior_receipts"] = [
+        {
+            "kind": "raster_w6_interior_exterior",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "guessed_interior_exterior": False,
+            "three_room_adjacency_emitted": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -5244,6 +5295,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_w4_representation_receipts", [])
         live.setdefault("raster_w4_interior_exterior_receipts", [])
         live.setdefault("raster_w7_hosted_unreachable_receipts", [])
+        live.setdefault("raster_w5_duplicate_polygon_receipts", [])
+        live.setdefault("raster_w4_continues_as_receipts", [])
+        live.setdefault("raster_w6_interior_exterior_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -8963,6 +9017,54 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(w7_hs_rows) >= 8:
             break
     w7_hs_packet = cursor_w7_hosted_status_is_not_reachable(w7_hs_rows)
+    w5_dp_rows: list[Any] = list(
+        live.get("raster_w5_duplicate_polygon_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w5_duplicate_polygon_receipts") or ():
+            w5_dp_rows.append(row)
+            if len(w5_dp_rows) >= 8:
+                break
+        if len(w5_dp_rows) >= 8:
+            break
+    w5_dp_packet = cursor_w5_duplicate_polygons_are_collapsed_not_deleted(w5_dp_rows)
+    w4_ca_rows: list[Any] = list(
+        live.get("raster_w4_continues_as_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w4_continues_as_receipts") or ():
+            w4_ca_rows.append(row)
+            if len(w4_ca_rows) >= 8:
+                break
+        if len(w4_ca_rows) >= 8:
+            break
+    w4_ca_packet = cursor_w4_merge_only_through_continues_as(w4_ca_rows)
+    w6_ie_rows: list[Any] = list(
+        live.get("raster_w6_interior_exterior_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w6_interior_exterior_receipts") or ():
+            w6_ie_rows.append(row)
+            if len(w6_ie_rows) >= 8:
+                break
+        if len(w6_ie_rows) >= 8:
+            break
+    w6_ie_packet = cursor_w6_interior_exterior_from_room_count(w6_ie_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -9688,6 +9790,15 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_w7_hosted_unreachable_receipts": list(
             w7_hs_packet.get("raster_w7_hosted_unreachable_receipts") or ()
+        )[:8],
+        "raster_w5_duplicate_polygon_receipts": list(
+            w5_dp_packet.get("raster_w5_duplicate_polygon_receipts") or ()
+        )[:8],
+        "raster_w4_continues_as_receipts": list(
+            w4_ca_packet.get("raster_w4_continues_as_receipts") or ()
+        )[:8],
+        "raster_w6_interior_exterior_receipts": list(
+            w6_ie_packet.get("raster_w6_interior_exterior_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -21670,6 +21781,180 @@ def cursor_w7_hosted_status_is_not_reachable(
     }
 
 
+def cursor_w5_duplicate_polygons_are_collapsed_not_deleted(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W5 duplicate polygons collapse by fingerprint; candidates stay kept.
+
+    Recovered W5 duplicate-polygon receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Collapse is identity, not deletion.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w5_duplicate_polygon"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["polygon_deleted"] = False
+        rec["candidate_dropped"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w5_duplicate_polygon_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "polygon_deleted": False,
+        "candidate_dropped": False,
+        "reason": "w5_duplicate_polygons_are_collapsed_not_deleted",
+    }
+
+
+def cursor_w4_merge_only_through_continues_as(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W4 merges only through CONTINUES_AS at permitted junctions.
+
+    Recovered W4 CONTINUES_AS receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. L_CORNER and ENDPOINT stay chain bounds.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w4_continues_as"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["merged_across_l_corner"] = False
+        rec["merged_across_endpoint"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w4_continues_as_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "merged_across_l_corner": False,
+        "merged_across_endpoint": False,
+        "reason": "w4_merge_only_through_continues_as",
+    }
+
+
+def cursor_w6_interior_exterior_from_room_count(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W6 classifies interior/exterior only from exact room-count usage.
+
+    Recovered W6 interior-exterior receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Three-or-more rooms emit no adjacency.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w6_interior_exterior"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["guessed_interior_exterior"] = False
+        rec["three_room_adjacency_emitted"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w6_interior_exterior_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "guessed_interior_exterior": False,
+        "three_room_adjacency_emitted": False,
+        "reason": "w6_interior_exterior_from_room_count",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -24123,6 +24408,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_w4_representation_receipts: Sequence[Any] | None = None,
     raster_w4_interior_exterior_receipts: Sequence[Any] | None = None,
     raster_w7_hosted_unreachable_receipts: Sequence[Any] | None = None,
+    raster_w5_duplicate_polygon_receipts: Sequence[Any] | None = None,
+    raster_w4_continues_as_receipts: Sequence[Any] | None = None,
+    raster_w6_interior_exterior_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -25287,6 +25575,21 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_w7_hosted_unreachable_receipts is not None
         else payload.get("raster_w7_hosted_unreachable_receipts")
     )
+    w5_dp_src = (
+        raster_w5_duplicate_polygon_receipts
+        if raster_w5_duplicate_polygon_receipts is not None
+        else payload.get("raster_w5_duplicate_polygon_receipts")
+    )
+    w4_ca_src = (
+        raster_w4_continues_as_receipts
+        if raster_w4_continues_as_receipts is not None
+        else payload.get("raster_w4_continues_as_receipts")
+    )
+    w6_ie_src = (
+        raster_w6_interior_exterior_receipts
+        if raster_w6_interior_exterior_receipts is not None
+        else payload.get("raster_w6_interior_exterior_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -25548,6 +25851,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     w4_rp = cursor_w4_representation_is_single_line(w4_rp_src)
     w4_ie = cursor_w4_interior_exterior_stays_unresolved(w4_ie_src)
     w7_hs = cursor_w7_hosted_status_is_not_reachable(w7_hs_src)
+    w5_dp = cursor_w5_duplicate_polygons_are_collapsed_not_deleted(w5_dp_src)
+    w4_ca = cursor_w4_merge_only_through_continues_as(w4_ca_src)
+    w6_ie = cursor_w6_interior_exterior_from_room_count(w6_ie_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -26242,6 +26548,15 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_w7_hosted_unreachable_receipts"] = list(
         w7_hs.get("raster_w7_hosted_unreachable_receipts") or ()
     )
+    payload["raster_w5_duplicate_polygon_receipts"] = list(
+        w5_dp.get("raster_w5_duplicate_polygon_receipts") or ()
+    )
+    payload["raster_w4_continues_as_receipts"] = list(
+        w4_ca.get("raster_w4_continues_as_receipts") or ()
+    )
+    payload["raster_w6_interior_exterior_receipts"] = list(
+        w6_ie.get("raster_w6_interior_exterior_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -26539,6 +26854,9 @@ def cursor_section_not_room_bind_gate(
     raster_w4_representation_receipts: Sequence[Any] | None = None,
     raster_w4_interior_exterior_receipts: Sequence[Any] | None = None,
     raster_w7_hosted_unreachable_receipts: Sequence[Any] | None = None,
+    raster_w5_duplicate_polygon_receipts: Sequence[Any] | None = None,
+    raster_w4_continues_as_receipts: Sequence[Any] | None = None,
+    raster_w6_interior_exterior_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -26780,6 +27098,9 @@ def cursor_section_not_room_bind_gate(
     W4 representation stays single_line; double-line pairing is not attempted.
     W4 interior_exterior stays unresolved at assembly.
     W7 host_status hosted is not reachable; every gap stays ambiguous_host.
+    W5 duplicate polygons collapse by fingerprint and are not deleted.
+    W4 merges only through CONTINUES_AS; L_CORNER and ENDPOINT stay bounds.
+    W6 classifies interior/exterior only from exact room-count usage.
     """
     page_marks = tuple(
         row
@@ -27550,6 +27871,15 @@ def cursor_section_not_room_bind_gate(
     )
     w7_hs = cursor_w7_hosted_status_is_not_reachable(
         raster_w7_hosted_unreachable_receipts,
+    )
+    w5_dp = cursor_w5_duplicate_polygons_are_collapsed_not_deleted(
+        raster_w5_duplicate_polygon_receipts,
+    )
+    w4_ca = cursor_w4_merge_only_through_continues_as(
+        raster_w4_continues_as_receipts,
+    )
+    w6_ie = cursor_w6_interior_exterior_from_room_count(
+        raster_w6_interior_exterior_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -28556,6 +28886,18 @@ def cursor_section_not_room_bind_gate(
             w7_hs.get("raster_w7_hosted_unreachable_receipts") or ()
         ),
         "w7_hosted_status_is_not_reachable": True,
+        "raster_w5_duplicate_polygon_receipts": list(
+            w5_dp.get("raster_w5_duplicate_polygon_receipts") or ()
+        ),
+        "w5_duplicate_polygons_are_collapsed_not_deleted": True,
+        "raster_w4_continues_as_receipts": list(
+            w4_ca.get("raster_w4_continues_as_receipts") or ()
+        ),
+        "w4_merge_only_through_continues_as": True,
+        "raster_w6_interior_exterior_receipts": list(
+            w6_ie.get("raster_w6_interior_exterior_receipts") or ()
+        ),
+        "w6_interior_exterior_from_room_count": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -29313,6 +29655,15 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_w7_hosted_unreachable_receipts": list(
             payload.get("raster_w7_hosted_unreachable_receipts") or ()
+        ),
+        "raster_w5_duplicate_polygon_receipts": list(
+            payload.get("raster_w5_duplicate_polygon_receipts") or ()
+        ),
+        "raster_w4_continues_as_receipts": list(
+            payload.get("raster_w4_continues_as_receipts") or ()
+        ),
+        "raster_w6_interior_exterior_receipts": list(
+            payload.get("raster_w6_interior_exterior_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,

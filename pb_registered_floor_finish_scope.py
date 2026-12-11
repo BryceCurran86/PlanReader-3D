@@ -1121,6 +1121,15 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_w7_hosted_unreachable_receipts=row.get(
                     "raster_w7_hosted_unreachable_receipts"
                 ),
+                raster_w5_duplicate_polygon_receipts=row.get(
+                    "raster_w5_duplicate_polygon_receipts"
+                ),
+                raster_w4_continues_as_receipts=row.get(
+                    "raster_w4_continues_as_receipts"
+                ),
+                raster_w6_interior_exterior_receipts=row.get(
+                    "raster_w6_interior_exterior_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")

@@ -2693,6 +2693,18 @@ class CrossViewFloorFinishProducer:
                         "raster_w7_hosted_unreachable_receipts"
                     )
                     or (),
+                    raster_w5_duplicate_polygon_receipts=pkt.get(
+                        "raster_w5_duplicate_polygon_receipts"
+                    )
+                    or (),
+                    raster_w4_continues_as_receipts=pkt.get(
+                        "raster_w4_continues_as_receipts"
+                    )
+                    or (),
+                    raster_w6_interior_exterior_receipts=pkt.get(
+                        "raster_w6_interior_exterior_receipts"
+                    )
+                    or (),
                 )
                 if isinstance(gate, Mapping) and gate.get("skip_unique_bind"):
                     if cursor_corroborated_figured_area_section_handoff is not None:
