@@ -1103,6 +1103,15 @@ def _consume_open_plan_section_handoffs(*, floors, correspondences, note):
                 raster_fill_hatch_unavailable_receipts=row.get(
                     "raster_fill_hatch_unavailable_receipts"
                 ),
+                raster_w5_empty_label_receipts=row.get(
+                    "raster_w5_empty_label_receipts"
+                ),
+                raster_diagnostic_payload_receipts=row.get(
+                    "raster_diagnostic_payload_receipts"
+                ),
+                raster_w4_metres_null_receipts=row.get(
+                    "raster_w4_metres_null_receipts"
+                ),
             )
         )
         note("open_plan_section_consumed")
