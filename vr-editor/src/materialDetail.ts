@@ -54,8 +54,10 @@ export function detailPixels(pattern:DetailPattern,size=SIZE){
    const edge=Math.min(u,1-u),lap=Math.min(v,1-v),profile=Math.pow(Math.max(0,Math.sin(Math.PI*u)),2);
    shade=219+profile*14+n*8-(lap<.025?32:0)-(edge<.016?20:0);height=115+profile*76+(v<.04?35:0);
   }else if(pattern==="roof"){
-   const rib=Math.pow(Math.max(0,Math.cos(u*Math.PI*2)),12);
-   shade=235-8*rib+n*3;height=132+rib*105;
+   // One continuous sinusoidal corrugation at the real 76mm UV pitch.
+   // Diffuse contrast remains legible at distance even on low render tiers.
+   const rib=.5-.5*Math.cos(u*Math.PI*2);
+   shade=210+35*rib+12*Math.sin(u*Math.PI*2)+n*3;height=65+170*rib;
   }
   const i=(y*size+x)*4;
   albedo[i]=albedo[i+1]=albedo[i+2]=clamp(shade);albedo[i+3]=255;
@@ -79,7 +81,9 @@ function microSurfaceFromRelief(pattern:DetailPattern,size:number,relief:Uint8Ar
  const strength=pattern==="plaster"?.35:pattern==="roof"||pattern==="roof-tile"?2.1:1.15;
  const at=(x:number,y:number)=>relief[((y+size)%size*size+(x+size)%size)*4]/255;
  for(let y=0;y<size;y++)for(let x=0;x<size;x++){
-  const dx=(at(x-1,y)-at(x+1,y))*strength,dy=(at(x,y-1)-at(x,y+1))*strength,len=Math.hypot(dx,dy,1),i=(y*size+x)*4;
+  // Analytic slope of 18mm peak-to-valley corrugation over 76mm.
+  // Unlike adjacent-pixel derivatives, physical normal strength is independent of texture resolution.
+  const dx=pattern==="roof"?-(.018*Math.PI/.076)*Math.sin(x/size*2*Math.PI):(at(x-1,y)-at(x+1,y))*strength,dy=pattern==="roof"?0:(at(x,y-1)-at(x,y+1))*strength,len=Math.hypot(dx,dy,1),i=(y*size+x)*4;
   normal[i]=clamp(127.5*(1+dx/len));normal[i+1]=clamp(127.5*(1+dy/len));normal[i+2]=clamp(127.5*(1+1/len));normal[i+3]=255;
   const r=clamp(255*Math.max(.12,Math.min(.98,base[pattern]+(at(x,y)-.5)*.14+Math.hypot(dx,dy)*.10+(pattern==="tile"&&at(x,y)<.44?.48:0))));
   roughness[i]=roughness[i+1]=roughness[i+2]=r;roughness[i+3]=255;
@@ -87,10 +91,10 @@ function microSurfaceFromRelief(pattern:DetailPattern,size:number,relief:Uint8Ar
  return {normal,roughness};
 }
 type DetailMaps=Record<"map"|"bumpMap"|"normalMap"|"roughnessMap",THREE.Texture>;
-export function materialDetailMaps(pattern:DetailPattern):DetailMaps{
- const p=detailPixels(pattern),m=microSurfaceFromRelief(pattern,SIZE,p.relief);
- return {map:texture(p.albedo,THREE.SRGBColorSpace),bumpMap:texture(p.relief,THREE.NoColorSpace),
-  normalMap:texture(m.normal,THREE.NoColorSpace),roughnessMap:texture(m.roughness,THREE.NoColorSpace)};
+export function materialDetailMaps(pattern:DetailPattern,size=SIZE):DetailMaps{
+ const p=detailPixels(pattern,size),m=microSurfaceFromRelief(pattern,size,p.relief);
+ return {map:texture(p.albedo,THREE.SRGBColorSpace,size),bumpMap:texture(p.relief,THREE.NoColorSpace,size),
+  normalMap:texture(m.normal,THREE.NoColorSpace,size),roughnessMap:texture(m.roughness,THREE.NoColorSpace,size)};
 }
 /** Fallback retains the very same board dimensions and stagger as photo atlases. */
 export function plankDetailMaps():DetailMaps{
@@ -101,12 +105,12 @@ export function plankDetailMaps():DetailMaps{
  normalMap:texture(plankAtlasPixels(m.normal,SIZE,SIZE,"normal",size),THREE.NoColorSpace,size),
  roughnessMap:texture(plankAtlasPixels(m.roughness,SIZE,SIZE,"roughness",size),THREE.NoColorSpace,size)};
 }
-export function createMaterialDetailLibrary(){
+export function createMaterialDetailLibrary(highDetail=false){
  const cache=new Map<DetailPattern,DetailMaps>();
  function get(pattern:DetailPattern){
   const cached=cache.get(pattern);
   if(cached)return cached;
-  const maps=pattern==="plank"?plankDetailMaps():materialDetailMaps(pattern);
+  const maps=pattern==="plank"?plankDetailMaps():materialDetailMaps(pattern,highDetail&&["tile","roof","roof-tile","stone"].includes(pattern)?512:SIZE);
   const replace=(key:keyof DetailMaps,name:Parameters<typeof photoTexture>[0])=>{
    const photo=photoTexture(name);
    if(photo){maps[key].dispose();maps[key]=photo;}

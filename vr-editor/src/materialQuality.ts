@@ -10,7 +10,7 @@ export function applyMaterialDetailBudget(root:THREE.Object3D,enabled:boolean){
    let original=detail.get(material);
    if(!original){original={bumpMap:material.bumpMap,normalMap:material.normalMap,roughnessMap:material.roughnessMap};detail.set(material,original);}
    for(const key of ["bumpMap","normalMap","roughnessMap"] as const){
-    const next=enabled?original[key]:null;
+    const next=enabled||(key==="normalMap"&&material.userData.essentialRoofProfile===true)?original[key]:null;
     if(material[key]!==next){material[key]=next;material.needsUpdate=true;}
    }
   }

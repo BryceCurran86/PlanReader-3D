@@ -1,6 +1,7 @@
+import {FLAG_KINDS,FLAG_REPAIRS,ISSUE_TYPES,ISSUE_LABELS,ISSUE_COLORS,ISSUE_REPAIR,validMarkShape,preferredMark,existingMark,removeFlag,type MarkShape,readReviewFlags,flagRadius,updateFlag,mergeFlags,syncReviewFlags,type IssueType,type FlagKind,type ReviewFlag,type FlagPoint} from "./reviewFlags";
 import {startArchitecturalCompression} from "./architecturalAssets.ts";
 import {createFinishedCorniceBatch} from "./finishedCorniceBatch";
-import {xrFoveationWindow,type XrFoveationState} from "./visualRealism";
+import {xrQualityWindow,xrQualityLimit,adaptiveRenderQuality,type XrQualityState} from "./visualRealism";
 import {bakeFloorDaylight} from "./floorDaylightBake";
 import {whiteCeilingPaint,updateCeilingPaintLight} from "./ceilingPaint";
 import {sourceRoomFinishBatches,previewSlabTop,renderSourceRoomFinishes} from "./sourceRoomAppearance";
@@ -14,7 +15,7 @@ import {serviceRouteStudy} from "./serviceRouteStudy";
 import type {ServiceConnection} from "./serviceRouteStudy";
 import {chooseVisibleObject} from "./objectPickPriority";
 import {roomFloorHostId,roomFloorVertices,subdivideFloorRegions} from "./roomFloorRegions";
-import {DesktopRenderGovernor,DesktopFrameDemand,adaptiveRenderQuality} from "./visualRealism";
+import {DesktopRenderGovernor,DesktopFrameDemand} from "./visualRealism";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -52,7 +53,7 @@ import { roofEdges } from "./roofComponents";
 import { CATALOGUE_DRAG_TYPE, OPENING_DRAG_TYPE, VISIBLE_CONSTRUCTION_STAGES as CONSTRUCTION_STAGES, isLiningStage } from "./constructionStages";
 import {setLiningAppearance,LINING_BOARDS,makeShellCeilingLining} from "./constructionLiningVisual";
 import {nominalShellFraming} from "./constructionFrameVisual";
-import {roofPresentationParts,roofSkinAndGables,roofFaceComponents,gableComponents,roofComponentMaterial,setRoofComponentMaterial,adjustRoofDimension,adjustRoofFacePitch,moveVerandahPost,roofComponentKey,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions} from "./roofPresentation";
+import {roofPresentationParts,roofSkinAndGables,roofFaceComponents,gableComponents,roofComponentMaterial,roofCoveringFinish,setRoofComponentMaterial,adjustRoofDimension,adjustRoofFacePitch,moveVerandahPost,roofComponentKey,DEFAULT_ROOF_OPTIONS,roofPartOptions,validRoofOptions} from "./roofPresentation";
 import {junctionBackingMesh} from "./constructionJunctionVisual";
 import {wallCornerJoins} from "./wallCornerJoin";
 import {corniceContactRuns,corniceMesh} from "./fineConstructionTrim";
@@ -65,7 +66,8 @@ import {contextGroups,contextChoices,initialFinishGroup,refreshFinishContext,act
 import {HoverToolDwell} from "./hoverToolDwell";
 import {applyMaterialDetailBudget} from "./materialQuality";
 import type {FinishContext} from "./contextFinishes";
-import {corrugatedRoofGeometry} from "./corrugatedRoofGeometry";
+import {roofSurfaceVisual} from "./roofSurfaceVisual";
+import {connectedRoofRelief} from "./corrugatedRoofGeometry";
 import {createOutdoorEnvironment} from "./outdoorEnvironment";
 import type { ControlMode, HistoryAction } from "./editorControls";
 import { createFootprintGizmo, footprintGeometry, projectSourceHost, renderFootprintGeometry } from "./footprintScene";
@@ -77,6 +79,7 @@ import { buildMenuLayout, EMPTY_ITEM_BROWSER, updateItemBrowser } from "./catalo
 import type { ItemAction, MenuAction, NumericDraftField } from "./catalogueMenu";
 import { verifiedSourceWallAnchors } from "./vrDraftSourceSnaps";
 import { createVrPlanOverview } from "./vrPlanOverview";
+import {planPresentationFrame} from "./planPresentationFrame";
 import { standardThumbstick, walkDelta, collisionLimitedStep, snapTurn, navigationOffset, identityNavOffset, composeNavigationOffset, navigationWallFace, flightInput, turnAxis, verticalFlightStep, hoverClearsWalls, flightSpeed, thumbstickPressed, descentFloorLift, groundReturnDelta, inspectionTop, inspectionBounds } from "./vrStationaryNavigation";
 import type { NavigationWall, NavOffset } from "./vrStationaryNavigation";
 import {doorKey,localNavigationWalls} from "./walkthroughDoors";
@@ -104,6 +107,7 @@ import { PcVrSqueezeTracker, inspectPcVrController, standardSqueezePressed, ques
 import type { PcVrControllerInfo, PcVrInputSource } from "./pcVr2Support";
 import type { PcVrSessionReport } from "./PcVr2SetupPanel";
 import { drawReviewStamp, reviewStamp, safeCaptureSize } from "./reviewCapture";
+import {desktopResolutionScale,highResolutionShadowSize,render8kReview} from "./highResolutionGraphics";
 import type { CameraView, FocusTarget, InspectionSettings } from "./reviewInspection";
 import { sourceWallDimensions } from "./sourceDimensions";
 import {reviewDimensions} from "./vrDesignReview";
@@ -209,6 +213,7 @@ type Props = {
   wallMoveState: WallMoveHistory | null;
   onMoveDelta: (objectId: string, dx: number, dz: number) => void;
   captureSerial: number;
+  capture8k?:boolean;
   onCapture: (message:string)=>void;
   onPcVrSessionReport: (status: PcVrSessionReport) => void;
   inspection: InspectionSettings;
@@ -318,7 +323,7 @@ function labelSprite(value: string): THREE.Sprite {
   return sprite;
 }
 
-export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
+export function SceneView({ serviceConnections, manifest, isSceneLoading, visibleIds, level, levels, onLevel, canAddStorey, onAddStorey, onStackedEdit, mode, canUndo, canRedo, onHistory, gestureSettings, onGestureSettings, canResetStarter, onResetStarter, canRestoreStarterObject, onRestoreStarterObject, onDone, onToolMessage, toolFeedback, selectedId, draftPickKind, draftSelection, deselectSerial=0, onDraftSelection, onSelect, draftState, onCycleStudy, outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture, onPcVrSessionReport, moveMode, wallMoveState, onMoveDelta, addedWallSketch, addedWallSketches, buildState, buildLevel, buildSizes, stage, onStage, liningBoard,onLiningBoard,layers, onLayers, allDimensions, onAllDimensions, shell,shellSettings,onShellSettings,slabMm,onSlab, footprint, onBuildAction, onBuildHint, onBuildSizes, catalogue, teleportMode, teleportAvailable, onTeleportToggle,
   onExportLocalDraft, onReviewLocalWall, onTeleportMessage, budget }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const sceneLoading=useRef(isSceneLoading);sceneLoading.current=isSceneLoading;
@@ -329,6 +334,40 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
   const gestures = useRef({ settings: gestureSettings, onChange: onGestureSettings });
   gestures.current = { settings: gestureSettings, onChange: onGestureSettings };
   const [renderError, setRenderError] = useState<string | null>(null);
+  const flagScope=scopeKey(manifest),flagStorage="planreader-review-flags:"+flagScope;
+  const [flagPanel,setFlagPanel]=useState(false);
+  const [flags,setFlags]=useState<ReviewFlag[]>(()=>{try{return readReviewFlags(localStorage.getItem(flagStorage),flagScope);}catch{return [];}});
+  const flagState=useRef<ReviewFlag[]>(flags);flagState.current=flags;
+  const flagMode=useRef<FlagKind|"existing"|"remove"|null>(null);
+  const issueType=useRef<IssueType>("unclassified");
+  const markMode=useRef<MarkShape["kind"]>("plan-point");
+  const markPoints=useRef<FlagPoint[]>([]);
+  const markLevel=useRef<string|null>(null);
+  const finishMarkRef=useRef<()=>void>(()=>{});
+  const beginMarkRef=useRef<(k:FlagKind,t:IssueType,shape?:MarkShape["kind"])=>void>(()=>{});
+  const [markCount,setMarkCount]=useState(0);
+  const batchCount=useRef(0);
+  const [batchSaved,setBatchSaved]=useState(0);
+  const endBatchRef=useRef<()=>void>(()=>{});
+  const [desktopIssueType,setDesktopIssueType]=useState<IssueType>("unclassified");
+  const [databaseStatus,setDatabaseStatus]=useState("Local flags; database not yet synced");
+  const [flagHint,setFlagHint]=useState("");
+  const flagRevision=useRef(0);
+  const syncGeneration=useRef(0);
+  const saveFlags=(next:ReviewFlag[])=>{setDatabaseStatus("Saved locally ? syncing");flagState.current=next;setFlags(next);flagRevision.current++;try{localStorage.setItem(flagStorage,JSON.stringify(next));}catch{setFlagHint("Storage unavailable; export flags before leaving.");}};
+  useEffect(()=>{try{const next=readReviewFlags(localStorage.getItem(flagStorage),flagScope);flagState.current=next;setFlags(next);}catch{flagState.current=[];setFlags([]);}flagMode.current=null;flagRevision.current++;},[flagStorage]);
+  useEffect(()=>{
+    const generation=++syncGeneration.current;
+    let cancelled=false;const run=async()=>{try{
+      const remote=await syncReviewFlags(flagScope,flagState.current);
+      if(cancelled||generation!==syncGeneration.current)return;
+      const merged=mergeFlags(flagState.current,remote);
+      if(JSON.stringify(merged)!==JSON.stringify(flagState.current)){flagState.current=merged;setFlags(merged);flagRevision.current++;try{localStorage.setItem(flagStorage,JSON.stringify(merged));}catch{}}
+      setDatabaseStatus("Database synced ? "+remote.filter(f=>!f.removed).length+" stored");
+    }catch{if(!cancelled)setDatabaseStatus("Database unavailable ? saved locally; retrying");}};
+    const timer=window.setTimeout(run,450),retry=window.setInterval(run,15000);
+    return()=>{cancelled=true;window.clearTimeout(timer);window.clearInterval(retry);};
+  },[flagStorage,flags]);
   const directSelection=useRef({kind:draftPickKind,id:draftSelection,reset:deselectSerial,onSelect:onDraftSelection});
   directSelection.current={kind:draftPickKind,id:draftSelection,reset:deselectSerial,onSelect:onDraftSelection};
   const callback = useRef(onSelect);
@@ -360,8 +399,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
   moveSettings.current = { moveMode, wallMoveState, onMoveDelta };
   const sessionReportCallback = useRef(onPcVrSessionReport);
   sessionReportCallback.current = onPcVrSessionReport;
-  const visualSettings = useRef({ outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture });
-  visualSettings.current = { outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, onCapture };
+  const visualSettings = useRef({ outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture });
+  visualSettings.current = { outdoor,onOutdoor,siteBounds,independentSlabs,onIndependentSlabEdit,onIndependentSlabAdd,onIndependentSlabRemove,fence,onFence,onFenceGateEdit,mood, onMood, previewLights, onPreviewLights, quality,onQuality, detail, inspection, cameraRequest, captureSerial, capture8k, onCapture };
   const picked = useRef(selectedId);
   picked.current = selectedId;
   const mappedDrafts=useMemo(()=>new Map<string,WallDraft>((draftState?safeDrafts(draftState,manifest):[])
@@ -381,9 +420,16 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       setRenderError("WebGL is unavailable. The source evidence inspector remains usable without 3D.");
       return;
     }
+    const gl=renderer.getContext(),debugRenderer=gl.getExtension("WEBGL_debug_renderer_info");
+    const rendererName=String(gl.getParameter(debugRenderer?.UNMASKED_RENDERER_WEBGL??gl.RENDERER));
+    const softwareDesktop=/swiftshader|llvmpipe|softpipe|software rasterizer/i.test(rendererName);
+    const viewportLimit=gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array;
+    const desktopLimit=Math.min(renderer.capabilities.maxTextureSize,gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),viewportLimit[0],viewportLimit[1]);
+    let desktopQuality:RenderQuality=visualSettings.current.quality;
+    const desktopPixelRatio=(quality:RenderQuality)=>desktopResolutionScale(Math.max(1,parent.clientWidth),Math.max(1,parent.clientHeight),window.devicePixelRatio||1,quality,desktopLimit,softwareDesktop);
     const compressedAssets=startArchitecturalCompression(renderer);
     const wallTextures=createWallTextureLibrary();
-    const details=createMaterialDetailLibrary();
+    const details=createMaterialDetailLibrary(!softwareDesktop);
     const initialPreset = VISUAL_PRESETS[visualSettings.current.mood];
     scene.background = new THREE.Color(initialPreset.background);
     const environment=createOutdoorEnvironment(scene);
@@ -420,8 +466,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       "aria-label", "Building scene. Use Escape to finish the current tool."
     );
     renderer.domElement.setAttribute("aria-describedby", "editor-instructions");
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1,
-      maxRenderPixelRatio(visualSettings.current.quality, false)));
+    renderer.setPixelRatio(desktopPixelRatio(visualSettings.current.quality));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.toneMappingExposure = initialPreset.exposure;
@@ -545,6 +590,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let panelPinned = true;
     let helpOpen = false;
     let toolsOpen=false,wallProfilesOpen=false,dimensions=false,radial=false,layersOpen=false;
+    let flagCategory=false,flagClassify=false,flagTargetKind:FlagKind|null=null,flagTargetId:string|null=null;
     let cabinetPage:import("./catalogueMenu").CabinetPage="home";
     let simpleHome=true,finishContext:FinishContext|null=null,finishGroup:CatalogueGroup|null=null,finishPage=0;
     const hoverDwell=new HoverToolDwell();let automaticContext=false,lastContextProbe=-Infinity,contextDragTarget:{kind:"wall"|"ceiling";id:string}|null=null;
@@ -552,10 +598,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     // Only a layout actually displayed can authorize a menu action.
     let displayedMenuLayout: ReturnType<typeof menuLayout> | null = null;
     let stickNeedsNeutral=false,menuFocus=-1,menuStickArmed=true,menuStickFocus=false;
-    const closeTools=()=>{if(automaticContext)hoverDwell.dismiss(contextTargetKey(finishContext));automaticContext=false;toolsOpen=false;displayedMenuLayout=null;menuPose=null;stickNeedsNeutral=true;menuFocus=-1;menuStickArmed=false;menuStickFocus=false;radial=false;simpleHome=true;finishContext=null;finishGroup=null;finishPage=0;cabinetPage="home";layersOpen=false;wallProfilesOpen=false;helpOpen=false;budgetOpen=false;slabTools=false;fenceTools=false;stageMenuOpen=false;angleTools=false;openingTools=false;numberPad=null;deleteArmed=false;confirmStarterReset=false;itemBrowser=EMPTY_ITEM_BROWSER;buildOverlay.hideMenu();};
+    const closeTools=()=>{flagCategory=false;flagClassify=false;flagTargetKind=null;flagTargetId=null;if(automaticContext)hoverDwell.dismiss(contextTargetKey(finishContext));automaticContext=false;toolsOpen=false;displayedMenuLayout=null;menuPose=null;stickNeedsNeutral=true;menuFocus=-1;menuStickArmed=false;menuStickFocus=false;radial=false;simpleHome=true;finishContext=null;finishGroup=null;finishPage=0;cabinetPage="home";layersOpen=false;wallProfilesOpen=false;helpOpen=false;budgetOpen=false;slabTools=false;fenceTools=false;stageMenuOpen=false;angleTools=false;openingTools=false;numberPad=null;deleteArmed=false;confirmStarterReset=false;itemBrowser=EMPTY_ITEM_BROWSER;buildOverlay.hideMenu();};
     function openSelectedContext(context:FinishContext){
       // Overhead model manipulation never opens an unsolicited panel.
       if(topEditing())return;
+      if(flagMode.current||flagClassify||flagCategory)return;
       if(modelDragActive())return;
       automaticContext=true;toolsOpen=true;finishContext=context;finishGroup=initialFinishGroup(context);finishPage=0;cabinetPage="home";simpleHome=true;radial=false;deleteArmed=false;
       displayedMenuLayout=null;cachedMenu=null;lastMenuLayoutTime=-Infinity;menuPose=null;lastMenuDraw=0;lastMenuHover=-2;menuFocus=-1;menuStickArmed=false;menuStickFocus=false;
@@ -568,7 +615,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         for(let i=0;i<xrPress.length;i++)if(xrPress[i]||xrGestures[i]||xrResize[i]){menuConsumed[i]=true;selectEnd(i);}
         activeGrip=null;automaticContext=false;radial=false;simpleHome=true;finishContext=null;finishGroup=null;finishPage=0;cabinetPage="home";
         const right=inputSources.findIndex(source=>source?.handedness==="right"&&source.targetRayMode==="tracked-pointer");
-        if(!floorPolygon&&contextual&&right>=0&&interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled){
+        if(!flagMode.current&&!floorPolygon&&contextual&&right>=0&&interaction.current.mode==="inspect"&&!resize.current.projection&&!resize.current.enabled){
           if(currentObject()?.kind==="slab"){slabTools=true;displayedMenuLayout=null;cachedMenu=null;menuPose=null;return;}
           syncItems();aimController(controllers[right]);finishContext=itemView.contextAt(raycaster,topEditing()?60:4);
           if(multiSelect)finishContext=roofGroupContext()??groupPaintContext();
@@ -685,6 +732,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         construction.current.stage, stageMenuOpen, {
           available: !!resize.current.box, enabled: resize.current.enabled, changed: !!resize.current.projection,
         }, interaction.current, {
+          flagRemoval:flagMode.current==="remove",flagDrawing:flagMode.current&&flagMode.current!=="existing"&&flagMode.current!=="remove"?{kind:flagMode.current,shape:markMode.current,count:markPoints.current.length,saved:batchCount.current,issueLabel:ISSUE_LABELS[issueType.current]}:undefined,flagCategory,flagClassify,flagTargetLabel:flagTargetKind??undefined,
           floorPolygon:floorPolygon?{count:floorPolygon.points.length,itemId:floorPolygon.itemId,materials:floorChoices}:undefined,
           canRestoreOriginalFixture:!!liveContext?.entry&&itemControls.current.canRestoreOriginal(liveContext.entry.id),
           simpleHome,outdoor:visualSettings.current.outdoor,quality:visualSettings.current.quality,finishContext:liveContext,shellSettings:construction.current.shellSettings,finishGroup,finishPage,cabinetPage,activeFinishId,hoverContext:automaticContext,slabMm:construction.current.slabMm,slabTools,selectedSlab:slabTools?visualSettings.current.independentSlabs.find(s=>objectSelection?.kind==="slab"&&objectSelection.slab.id===s.id):undefined,canAddSlab:!!buildLevel&&visualSettings.current.independentSlabs.length<100,fenceTools,fence:visualSettings.current.fence,hasSite:!!visualSettings.current.siteBounds,
@@ -1001,6 +1049,25 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         }
       } else if (choice.area === "quest") {
         if(choice.action==="hide-tools"){closeTools();return;}
+        if(choice.action.startsWith("flag-classify-")){
+          const type=choice.action.slice("flag-classify-".length) as IssueType;if(!ISSUE_TYPES.includes(type))return;
+          if(flagTargetId){const id=flagTargetId;saveFlags(flagState.current.map(f=>f.id===id?updateFlag(f,{issueType:type}):f));closeTools();reportTool("Issue classified: "+ISSUE_LABELS[type]);return;}
+          const kind=flagTargetKind;if(!kind)return;closeTools();beginMark(kind,type);return;
+        }
+        if(choice.action==="flag-continue-mark"){closeTools();return;}
+        if(choice.action==="flag-end-batch"){endBatch();closeTools();return;}
+        if(choice.action==="flag-change-batch"){endBatch();flagCategory=true;flagClassify=false;cachedMenu=null;lastMenuLayoutTime=-Infinity;return;}
+        if(choice.action==="flag-finish-mark"){finishPlanMark();closeTools();return;}
+        if(choice.action==="flag-undo-point"){markPoints.current.pop();setMarkCount(markPoints.current.length);flagRevision.current++;cachedMenu=null;lastMenuLayoutTime=-Infinity;return;}
+        if(choice.action==="flag-cancel-mark"){cancelMark();closeTools();return;}
+        if(choice.action==="flag-use-area"||choice.action==="flag-use-line"||choice.action==="flag-use-point"){
+          const kind=flagMode.current;if(!kind||kind==="existing"||kind==="remove")return;
+          closeTools();beginMark(kind,issueType.current,choice.action==="flag-use-area"?"plan-area":choice.action==="flag-use-line"?"plan-line":"plan-point");return;
+        }
+        if(choice.action==="flag-menu"){flagCategory=true;flagClassify=false;cachedMenu=null;lastMenuLayoutTime=-Infinity;return;}
+        if(choice.action==="flag-remove"){closeTools();flagMode.current="remove";reportTool("Aim at an issue highlight and trigger to remove it. Left trigger to finish.");return;}
+        if(choice.action==="flag-existing"){closeTools();flagMode.current="existing";reportTool("Aim at the circle of an existing flag and trigger.");return;}
+        if(choice.action.startsWith("flag-")){const kind=choice.action.slice(5) as FlagKind;if(FLAG_KINDS.includes(kind)){flagTargetKind=kind;flagTargetId=null;flagCategory=false;flagClassify=true;cachedMenu=null;lastMenuLayoutTime=-Infinity;}return;}
         if(choice.action==="more-tools"){radial=false;simpleHome=false;compactMenu=true;return;}
         if(choice.action==="home"){simpleHome=true;radial=false;finishContext=null;finishGroup=null;objectSelection=null;objectGripMode="all";updateDraftSelection(null);return;}
         if(choice.action==="quality"){const modes:RenderQuality[]=["performance","balanced","high"];visualSettings.current.onQuality(modes[(modes.indexOf(visualSettings.current.quality)+1)%modes.length]);return;}
@@ -1481,17 +1548,25 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if(pts.length)gardenBounds={minX:Math.min(...pts.map(p=>p[0])),maxX:Math.max(...pts.map(p=>p[0])),minZ:Math.min(...pts.map(p=>p[1])),maxZ:Math.max(...pts.map(p=>p[1]))};
         }
         for(const child of [...shellGroup.children]){shellGroup.remove(child);child.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>m.dispose());}});}
+        const roofParts=(next?roofPresentationParts(next,roofOptions):[]).flatMap(part=>{
+          if(part.kind!=="skin")return [part];
+          const groups=roofFaceComponents(part.vertices);
+          // Separate the two roof slopes when an eave crosses the ridge.
+          return groups.length>1?groups.map((face,i)=>({...part,id:i===0?part.id:part.id+"~"+i,vertices:face.vertices})): [part];
+        });
+        const coveringFinish=(p:typeof roofParts[number])=>roofComponentMaterial(roofOptions,p.id)??roofCoveringFinish(roofOptions,p.id.split("~")[0],p.vertices);
+        const roofSurface=next?.surfaces.find(s=>s.kind==="roof");
+        const roofFaces=roofSurface?roofFaceComponents(roofSkinAndGables(next?.skylights?.roofVertices??roofSurface.vertices).skin):[];
+        const metal=(finish:ReturnType<typeof roofComponentMaterial>)=>!finish||finish.material==="steel"||finish.material==="aluminium";
+        const connected=[...roofFaces.filter(f=>metal(roofComponentMaterial(roofOptions,f.id))),...roofParts.filter(p=>(p.kind==="skin"||p.kind==="verandah-roof")&&metal(coveringFinish(p)))];
+        const relief=connectedRoofRelief(connected.map(p=>p.vertices));
+        const roofRelief=new Map(connected.map((p,i)=>[p.id,relief?.[i]]));
         for(const surface of next?.surfaces??[]){
           const split=surface.kind==="roof"?roofSkinAndGables(next?.skylights?.roofVertices??surface.vertices):null;
           if(surface.kind==="roof"&&next&&split){
           if(split?.gables.length)for(const component of gableComponents(split.gables)){const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));m.userData.surfaceKind="roof";m.castShadow=true;m.receiveShadow=true;shellGroup.add(m);registerShellComponent(m,next!.levelId+":"+component.id,"Gable end "+(component.id.split("@")[1]??""));}
-            for(const face of roofFaceComponents(split.skin)){
-              const finish=roofComponentMaterial(roofOptions,face.id),tiled=finish?.material==="tile";
-              const profiled=!finish||finish.material==="steel"?corrugatedRoofGeometry(face.vertices):null;
-              const geometry=profiled??new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(face.vertices.flat(),3));if(!profiled)geometry.computeVertexNormals();
-              physicalUV(geometry,tiled?.30:.076,tiled?.33:1.4);
-              const maps=details.get(tiled?"roof-tile":"roof");
-              const material=new THREE.MeshStandardMaterial({color:finish?.color??0x687783,side:THREE.DoubleSide,map:maps.map,bumpMap:maps.bumpMap,bumpScale:tiled?.008:profiled?.0005:.004,roughness:tiled?.9:.48,metalness:tiled?0:.25});
+            for(const face of roofFaces){
+              const {geometry,material}=roofSurfaceVisual(face.vertices,details,roofComponentMaterial(roofOptions,face.id),false,roofRelief.get(face.id));
               const mesh=new THREE.Mesh(geometry,material);mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);
               registerShellComponent(mesh,next.levelId+":"+face.id,"Roof face "+(face.id.split("@")[1]??""));
             }
@@ -1520,19 +1595,19 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
               if(kind!=="frame")registerShellComponent(mesh,"skylight:"+f.id,"Skylight",kind==="shaft"?"ceiling":"roof");
             }
           }
-          for(const part of roofPresentationParts(next,roofOptions)){
-            const selectedMaterial=(roofComponentMaterial(roofOptions,part.id)??roofOptions.materials.roof)?.material;
-            const profiled=part.kind==="skin"&&(!selectedMaterial||selectedMaterial==="steel")?corrugatedRoofGeometry(part.vertices):null;
-            const g=profiled??new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(part.vertices.flat(),3));if(!profiled)g.computeVertexNormals();
-            physicalUV(g,.3,1.4);const material=new THREE.MeshStandardMaterial({color:roofComponentMaterial(roofOptions,part.id)?.color??(part.kind==="skin"?0x687783:part.kind==="soffit"?0xe5e1d7:0x4c575c),roughness:part.kind==="soffit"?.88:.62,metalness:part.kind==="gutter"?.35:.05,side:THREE.DoubleSide});
-            const choice=roofComponentMaterial(roofOptions,part.id);if(choice){material.roughness=choice.material==="timber"||choice.material==="tile"?.88:.45;material.metalness=choice.material==="steel"||choice.material==="aluminium"?.45:0;}
-            if(part.kind==="skin"){const tiled=(choice??roofOptions.materials.roof)?.material==="tile";physicalUV(g,tiled?.30:.076,tiled?.33:1.4);const maps=details.get(tiled?"roof-tile":"roof");material.map=maps.map;material.bumpMap=maps.bumpMap;material.bumpScale=tiled?.008:profiled?.0005:.004;material.normalMap=maps.normalMap;material.roughnessMap=maps.roughnessMap;material.normalScale.set(profiled?.15:.5,profiled?.15:.5);material.bumpMap=null;}
+          for(const part of roofParts){
+            const choice=roofComponentMaterial(roofOptions,part.id);
+            const isSkin=part.kind==="skin"||part.kind==="verandah-roof";
+            const visual=isSkin?roofSurfaceVisual(part.vertices,details,coveringFinish(part),false,roofRelief.get(part.id)):null;
+            const g=visual?.geometry??new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(part.vertices.flat(),3));
+            const material=visual?.material??new THREE.MeshStandardMaterial({color:choice?.color??(part.kind==="soffit"?0xe5e1d7:0x4c575c),roughness:part.kind==="soffit"?.88:.62,metalness:part.kind==="gutter"?.35:.05,side:THREE.DoubleSide});
+            if(!visual){g.computeVertexNormals();physicalUV(g,.3,1.4);if(choice){material.roughness=choice.material==="timber"||choice.material==="tile"?.88:.45;material.metalness=choice.material==="steel"||choice.material==="aluminium"?.45:0;}}
             if(part.kind==="soffit"){const maps=details.get("plaster");material.normalMap=maps.normalMap??null;material.roughnessMap=maps.roughnessMap??null;material.normalScale.set(.12,.12);}
-            const mesh=new THREE.Mesh(g,material);mesh.name="Architectural roof "+part.kind;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);registerShellComponent(mesh,next.levelId+":"+part.id,(part.kind==="skin"?"Roof overhang":part.kind==="soffit"?"Soffit":part.kind==="fascia"?"Fascia":part.kind==="downpipe"?"Downpipe":part.kind==="ridge"?"Ridge capping":part.kind==="bargeboard"?"Bargeboard":part.kind==="flashing"?"Flashing":part.kind==="verandah-post"?"Verandah post":part.kind==="verandah-beam"?"Verandah beam":part.kind==="verandah-roof"?"Verandah roof":part.kind==="verandah-base"?"Post base plate":part.kind==="verandah-cap"?"Post cap plate":"Gutter")+" · "+part.id.split("@")[1]);
+            const mesh=new THREE.Mesh(g,material);if(relief&&(part.kind==="ridge"||part.kind==="flashing"))mesh.position.y=.018;mesh.name="Architectural roof "+part.kind;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;shellGroup.add(mesh);registerShellComponent(mesh,next.levelId+":"+part.id,(part.kind==="skin"?"Roof overhang":part.kind==="soffit"?"Soffit":part.kind==="fascia"?"Fascia":part.kind==="downpipe"?"Downpipe":part.kind==="ridge"?"Ridge capping":part.kind==="bargeboard"?"Bargeboard":part.kind==="flashing"?"Flashing":part.kind==="verandah-post"?"Verandah post":part.kind==="verandah-beam"?"Verandah beam":part.kind==="verandah-roof"?"Verandah roof":part.kind==="verandah-base"?"Post base plate":part.kind==="verandah-cap"?"Post cap plate":"Gutter")+" · "+part.id.split("@")[1]);
           }
         }
       }
-      const visibilityInputs=[construction.current.stage,construction.current.layers,construction.current.liningBoard,!!elevatedReturn];
+      const visibilityInputs=[construction.current.stage,construction.current.layers,construction.current.liningBoard,!!elevatedReturn,topEditing(),directSelection.current.kind,gripMode,selectedDraftId];
       if(visibilityInputs.every((v,i)=>v===shellVisibilityInputs[i]))return;
       shellVisibilityInputs=visibilityInputs;
       for(const mesh of shellGroup.children){
@@ -1577,8 +1652,20 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         const local=localBuildingShell(state.walls.filter(w=>w.levelId===id&&w.scopeKey===sceneScope),state.ceilings.filter(w=>w.levelId===id&&w.scopeKey===sceneScope),{...settings,...(covered?{roof:"off" as const,roofOptions:undefined}:{}),...(upper?{slabEnabled:true,slabMm:upper.floorDepthM*1000}:{})});
         for(const s of local?.surfaces??[]){
           if(s.kind==="ceiling")continue;
+          if(s.kind==="roof"){
+            const split=roofSkinAndGables(s.vertices),options=settings.roofOptions??DEFAULT_ROOF_OPTIONS;
+            for(const face of roofFaceComponents(split.skin)){
+              const visual=roofSurfaceVisual(face.vertices,details,roofComponentMaterial(options,face.id),false);
+              const mesh=new THREE.Mesh(visual.geometry,visual.material);mesh.position.y=y;mesh.userData.surfaceKind="roof";mesh.castShadow=true;mesh.receiveShadow=true;stackedShells.add(mesh);
+            }
+            for(const component of gableComponents(split.gables)){
+              const g=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(component.vertices.flat(),3));g.computeVertexNormals();
+              const mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:roofComponentMaterial(options,component.id)?.color??0xbcb8ac,roughness:.85,side:THREE.DoubleSide}));mesh.position.y=y;mesh.userData.surfaceKind="roof";stackedShells.add(mesh);
+            }
+            stackedRoofTop=Math.max(stackedRoofTop,...s.vertices.map(v=>v[1]+y));continue;
+          }
           const g=new THREE.BufferGeometry();g.setAttribute("position",new THREE.Float32BufferAttribute(s.vertices.flat(),3));g.computeVertexNormals();
-          const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:s.kind==="roof"?0x55585b:0xb7b0a3,roughness:.85,side:THREE.DoubleSide}));
+          const m=new THREE.Mesh(g,new THREE.MeshStandardMaterial({color:0xb7b0a3,roughness:.85,side:THREE.DoubleSide}));
           m.position.y=y;m.userData.surfaceKind=s.kind;m.castShadow=true;m.receiveShadow=true;stackedShells.add(m);floorFinishMeshes(s,id,stackedShells,y);
           stackedRoofTop=Math.max(stackedRoofTop,...s.vertices.map(v=>v[1]+y));
         }
@@ -1730,9 +1817,123 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       camera.position.set(8, 6, 8);
       controls.target.set(0, 0, 0);
     }
+    let presentationKey:readonly unknown[]=[];
+    function syncPlanPresentation(){
+      const box=gardenBounds??resize.current.box,site=visualSettings.current.siteBounds;
+      const key=[box,site];
+      if(key.every((v,i)=>v===presentationKey[i]))return;
+      presentationKey=key;
+      const frame=planPresentationFrame(box,site);if(!frame)return;
+      grid.position.set(frame.x,.005,frame.z);
+      grid.scale.set(frame.gridScale,1,frame.gridScale);
+      presentationFloor.position.set(frame.x,-.01,frame.z);
+      presentationFloor.scale.set(frame.floorWidth,frame.floorDepth,1);
+      renderer.domElement.dataset.planCentre=frame.x.toFixed(3)+","+frame.z.toFixed(3);
+    }
+    syncPlanPresentation();
     controls.update();
 
     const raycaster = new THREE.Raycaster();
+    const issueLayer=new THREE.Group();issueLayer.name="Source review flags";scene.add(issueLayer);
+    let issueRevision=-1,issueLevel:string|null|undefined,flagCenter:THREE.Vector3|null=null,flagNormal:THREE.Vector3|null=null,flagKind:FlagKind|null=null,capturedTarget:string|null=null;
+    function drawFlag(center:THREE.Vector3,normal:THREE.Vector3,radius:number,color=0xffb600,id?:string){
+      const pts:THREE.Vector3[]=[];const u=new THREE.Vector3(1,0,0);if(Math.abs(u.dot(normal))>.9)u.set(0,1,0);u.cross(normal).normalize();const v=normal.clone().cross(u).normalize();
+      for(let i=0;i<=48;i++){const a=i*Math.PI*2/48;pts.push(center.clone().addScaledVector(u,Math.cos(a)*radius).addScaledVector(v,Math.sin(a)*radius));}
+      const ring=new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),new THREE.LineBasicMaterial({color,depthTest:false,transparent:true,opacity:.95}));ring.renderOrder=999;ring.userData.flagId=id;issueLayer.add(ring);
+    }
+    function drawMark(mark:MarkShape,color:number,id?:string,preview=false){
+      const points=mark.points.map(p=>new THREE.Vector3(...p));
+      if(mark.reference==="storey-plan")points.forEach(p=>p.y+=.055);
+      const mat=()=>new THREE.MeshBasicMaterial({color,transparent:true,opacity:.82,depthTest:false,depthWrite:false});
+      const add=(o:THREE.Object3D)=>{o.renderOrder=999;o.userData.flagId=id;issueLayer.add(o);};
+      const segment=(a:THREE.Vector3,b:THREE.Vector3)=>{const d=b.clone().sub(a);if(d.length()<.001)return;const m=new THREE.Mesh(new THREE.CylinderGeometry(.025,.025,d.length(),6),mat());m.position.copy(a).lerp(b,.5);m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize());add(m);};
+      if(mark.kind==="object-box"&&points.length===2){
+        const [a,b]=points,box=new THREE.Box3(a,b),size=box.getSize(new THREE.Vector3()).addScalar(.06),centre=box.getCenter(new THREE.Vector3());
+        const corners=Array.from({length:8},(_,i)=>new THREE.Vector3(i&1?b.x+.03:a.x-.03,i&2?b.y+.03:a.y-.03,i&4?b.z+.03:a.z-.03));
+        for(let i=0;i<8;i++)for(const bit of [1,2,4])if(!(i&bit))segment(corners[i],corners[i|bit]);
+        const fill=new THREE.Mesh(new THREE.BoxGeometry(size.x,size.y,size.z),new THREE.MeshBasicMaterial({color,transparent:true,opacity:.12,depthTest:false,depthWrite:false}));fill.position.copy(centre);add(fill);return;
+      }
+      for(const p of points){const m=new THREE.Mesh(new THREE.SphereGeometry(.065,8,6),mat());m.position.copy(p);add(m);}
+      for(let i=1;i<points.length;i++)segment(points[i-1],points[i]);
+      if(mark.kind==="plan-area"&&points.length>=3&&!preview){
+        segment(points[points.length-1],points[0]);
+        const tris=THREE.ShapeUtils.triangulateShape(points.map(p=>new THREE.Vector2(p.x,p.z)),[]);
+        const geom=new THREE.BufferGeometry().setFromPoints(tris.flatMap(t=>t.map(i=>points[i])));
+        add(new THREE.Mesh(geom,new THREE.MeshBasicMaterial({color,transparent:true,opacity:.28,side:THREE.DoubleSide,depthTest:false,depthWrite:false})));
+      }
+      if(mark.kind==="plan-point"&&points.length){const p=points[0];segment(p,p.clone().add(new THREE.Vector3(0,.5,0)));}
+    }
+    function cancelMark(){flagMode.current=null;markPoints.current=[];markLevel.current=null;setMarkCount(0);batchCount.current=0;setBatchSaved(0);flagRevision.current++;setFlagHint("Marking stopped. Saved issues retained.");}
+    function endBatch(){const count=batchCount.current;cancelMark();const msg=count+" issues marked. Saved issues retained.";setFlagHint(msg);reportTool(msg);}
+    endBatchRef.current=endBatch;
+    function beginMark(kind:FlagKind,type:IssueType,shape=preferredMark(kind,type)){
+      if(!build.current.buildLevel){reportTool("Select the affected storey first.");setFlagHint("Select the affected storey first.");return;}
+      flagMode.current=kind;issueType.current=type;markMode.current=shape;markPoints.current=[];markLevel.current=build.current.buildLevel;setMarkCount(0);batchCount.current=0;setBatchSaved(0);flagRevision.current++;
+      if(shape!=="object-box"&&renderer.xr.isPresenting&&!topEditing())toggleElevatedView();
+      const msg=shape==="object-box"?"Aim at each incorrect component and trigger. Left trigger opens Finish batch.":shape==="plan-area"?"Aim down in plan view and trigger each corner. Open tools to Finish area.":shape==="plan-line"?"Aim down and trigger both endpoints of the missing component.":"Aim down and trigger the intended position.";
+      setFlagHint(msg);reportTool(msg);
+    }
+    function saveMark(mark:MarkShape,targetId:string|null){
+      const kind=flagMode.current;if(!kind||(kind==="existing"||kind==="remove")||!validMarkShape(mark))return false;
+      if(flagState.current.length>=200){reportTool("Review list full.");return false;}
+      const pts=mark.points,center=pts.reduce((v,p)=>[v[0]+p[0]/pts.length,v[1]+p[1]/pts.length,v[2]+p[2]/pts.length] as FlagPoint,[0,0,0] as FlagPoint);
+      const stamp=new Date().toISOString();
+      const f:ReviewFlag={id:crypto.randomUUID(),kind,issueType:issueType.current,center,normal:[0,1,0],radiusM:Math.min(10,Math.max(.1,...pts.map(p=>Math.hypot(p[0]-center[0],p[1]-center[1],p[2]-center[2])))),levelId:markLevel.current,scope:flagScope,createdAt:stamp,updatedAt:stamp,targetId,note:"",resolved:false,mark};
+      const duplicate=existingMark(flagState.current,f);
+      markPoints.current=[];setMarkCount(0);flagRevision.current++;
+      if(duplicate){refreshFlags();reportTool("Already marked. Select another "+kind+" or finish batch.");return true;}
+      batchCount.current++;setBatchSaved(batchCount.current);
+      saveFlags([...flagState.current,f]);refreshFlags();
+      const msg=batchCount.current+" marked: "+ISSUE_LABELS[issueType.current]+" "+kind+". "+(markMode.current==="plan-area"?"Outline the next area.":"Select the next component.")+" Left trigger: finish batch.";
+      setFlagHint(msg);reportTool(msg);return true;
+    }
+    function finishPlanMark(){
+      const mark:MarkShape={kind:"plan-area",reference:"storey-plan",points:[...markPoints.current]};
+      if(!saveMark(mark,null))reportTool("Outline needs at least three distinct corners and no crossing edges.");
+    }
+    finishMarkRef.current=finishPlanMark;beginMarkRef.current=beginMark;
+    function refreshFlags(){
+      if(issueRevision===flagRevision.current&&issueLevel===build.current.buildLevel)return;issueRevision=flagRevision.current;issueLevel=build.current.buildLevel;
+      for(const obj of [...issueLayer.children]){issueLayer.remove(obj);if(obj instanceof THREE.Line||obj instanceof THREE.Mesh){obj.geometry.dispose();(obj.material as THREE.Material).dispose();}}
+      for(const f of flagState.current)if(!f.removed&&!f.resolved&&(f.levelId===null||!build.current.buildLevel||f.levelId===build.current.buildLevel)){
+        const color=ISSUE_COLORS[f.issueType??"unclassified"];
+        if(f.mark)drawMark(f.mark,color,f.id);else drawFlag(new THREE.Vector3(...f.center),new THREE.Vector3(...f.normal),f.radiusM,color,f.id);
+      }
+      if(flagMode.current&&markPoints.current.length)drawMark({kind:markMode.current,reference:"storey-plan",points:markPoints.current},ISSUE_COLORS[issueType.current],undefined,true);
+    }
+    function captureFlag(){
+      const kind=flagMode.current;if(!kind)return false;
+      if(kind==="existing"||kind==="remove"){
+        const hit=raycaster.intersectObjects(issueLayer.children,false).find(h=>h.object.userData.flagId);
+        const flag=flagState.current.find(f=>f.id===hit?.object.userData.flagId);
+        if(!flag||flag.removed){reportTool("Aim at a visible review marker.");return true;}
+        if(kind==="remove"){saveFlags(flagState.current.map(f=>f.id===flag.id?removeFlag(f):f));refreshFlags();reportTool("Issue removed. Select another marker or left trigger to finish.");return true;}
+        flagMode.current=null;flagTargetId=flag.id;flagTargetKind=flag.kind;flagClassify=true;toolsOpen=true;cachedMenu=null;lastMenuLayoutTime=-Infinity;menuPose=null;return true;
+      }
+      if(build.current.buildLevel!==markLevel.current){cancelMark();reportTool("Marking cancelled: storey changed.");return true;}
+      if(markMode.current==="object-box"){
+        const visible=(o:THREE.Object3D)=>{for(let p:THREE.Object3D|null=o;p;p=p.parent)if(!p.visible)return false;return true;};
+        const hits=raycaster.intersectObjects([wallAdditionLayer,shellGroup,...pickables],true).filter(h=>h.distance<=60&&visible(h.object)&&h.object instanceof THREE.Mesh&&(Array.isArray(h.object.material)?h.object.material.some((m:THREE.Material)=>m.visible):h.object.material.visible));
+        const hit=hits[0];if(!hit){reportTool("No existing mesh hit. Open tools to outline a plan area instead.");return true;}
+        let target=hit.object,targetId:string|null=null;
+        for(let o:THREE.Object3D|null=hit.object;o&&o!==scene;o=o.parent){const opening=o.userData.catalogueDoorLeaf??o.userData.catalogueWindowPane;const host=o.parent?.userData.proposalId;const id=kind==="opening"&&typeof opening==="string"&&typeof host==="string"?JSON.stringify([host,opening]):o.userData.proposalId??o.userData.objectId??o.userData.surfaceId;if(typeof id==="string"){target=o;targetId=id;break;}}
+        if(kind==="wall"){
+          const draft=build.current.buildState.walls.find(w=>w.proposalId===targetId&&w.levelId===markLevel.current);
+          const source=targetId?sourceById.get(targetId):undefined;
+          if(!draft&&source?.objectType!=="wall"){reportTool("Aim directly at a wall. Other components are not marked in this batch.");return true;}
+        }
+        const b=new THREE.Box3().setFromObject(target);if(b.isEmpty()){reportTool("No bounded object selected.");return true;}
+        saveMark({kind:"object-box",reference:"rendered-object",points:[b.min.toArray() as FlagPoint,b.max.toArray() as FlagPoint]},targetId);return true;
+      }
+      // Explicit storey-plan plane: X/Z annotation only. Never infer missing component height.
+      const p=raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),0),new THREE.Vector3());
+      if(!p||p.distanceTo(raycaster.ray.origin)>100||!Number.isFinite(p.x)||!Number.isFinite(p.z)){reportTool("Aim down at the storey plan. No geometry hit required.");return true;}
+      const point:[number,number,number]=[Math.round(p.x*100)/100,0,Math.round(p.z*100)/100];
+      if(markPoints.current.length>=64||markPoints.current.some(v=>Math.hypot(v[0]-point[0],v[2]-point[2])<.05)){reportTool("Choose a distinct point or finish the outline.");return true;}
+      markPoints.current.push(point);setMarkCount(markPoints.current.length);flagRevision.current++;refreshFlags();
+      if(markMode.current==="plan-point"||markMode.current==="plan-line"&&markPoints.current.length===2){saveMark({kind:markMode.current,reference:"storey-plan",points:[...markPoints.current]},null);return true;}
+      reportTool(markPoints.current.length+" points marked. "+(markMode.current==="plan-area"?"Open tools to Finish area.":"Choose the second endpoint."));return true;
+    }
     raycaster.params.Line = { threshold: 0.2 };
     const mouse = new THREE.Vector2();
     let hoveringCanvas = false;
@@ -2159,6 +2360,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       editHandles.update(objectSelection?null:selectedHandleShape(),topEditing(),gripMode);
       camera.updateMatrixWorld(true);
       raycaster.setFromCamera(mouse, camera);
+      if(captureFlag())return;
       const resizing = startResize();
       // An explicit draft pick takes precedence over stale object handles.
       const explicitDraft=!resizing&&!slabPlacement ? stackedGesture()??selectedDraftGrip()??(directSelection.current.kind!=="auto"?draftGesture():null) : null;
@@ -2183,7 +2385,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       return hoveringCanvas;
     }
     function leaveCanvas() { hoveringCanvas = false; }
-    function deselectScene(notifyParent=true){floorPolygon=null;updateFloorGuide();gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;
+    function deselectScene(notifyParent=true){cancelMark();flagCenter=null;flagNormal=null;setFlagHint("");floorPolygon=null;updateFloorGuide();gateMode=null;gateMoveIndex=undefined;gateMoveWitness=null;
       cancelPointer();for(let i=0;i<xrPress.length;i++){menuConsumed[i]=true;selectEnd(i);}
       selectedGroup.clear();roofGroup.clear();fixtureGroup.clear();doorGroup.clear();multiSelect=false;wallLock=null;hoveredDraftId=null;hoveredSourceId=null;activeGrip=null;
       objectSelection=null;objectHandles.update(null);objectOutline.update(null);clearObjectDimension();
@@ -2366,6 +2568,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(handedness==="left"){
         toggleTools();menuConsumed[index]=true;return;
       }
+      if(!toolsOpen&&flagMode.current&&handedness!=="left"){menuConsumed[index]=true;captureFlag();return;}
       // A visible selected grip owns the press before any connected wall hit.
       if(!toolsOpen&&handedness!=="left"){
         const selectedGrip=selectedDraftGrip();
@@ -2452,6 +2655,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(xrPress[index])menuConsumed[index]=true;
       lastController = index;
       aimController(controllers[index]);
+      if(!toolsOpen&&flagMode.current){menuConsumed[index]=true;captureFlag();return;}
       const layout = toolsOpen?menuLayout(""):null;
       const press = xrPress[index];
       if (press && (!samePointerContext(press.context) || press.menu !== (layout?menuKey(layout):null))) {
@@ -2544,12 +2748,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(!renderer.xr.isPresenting||!space||typeof XRRigidTransform==="undefined")return;
       try{
         if(elevatedReturn){setNavOffset(elevatedReturn);elevatedReturn=null;reportTool("Returned to walkthrough position.");return;}
-        const box=resize.current.box;
-        if(!box){reportTool("Open a bounded building scene to use 3D bird’s-eye.");return;}
-        const width=box.maxX-box.minX,depth=box.maxZ-box.minZ;
+        const frame=planPresentationFrame(gardenBounds??resize.current.box);
+        if(!frame){reportTool("Open a bounded building scene to use 3D bird's-eye.");return;}
         const head=renderer.xr.getCamera().getWorldPosition(new THREE.Vector3());
-        const height=Math.min(100,Math.max(5,Math.hypot(width,depth)*.65+3));
-        const target={x:(box.minX+box.maxX)/2,y:height,z:(box.minZ+box.maxZ)/2};
+        const target={x:frame.x,y:frame.overviewHeight,z:frame.z};
         const offset=navigationOffset(head,{x:target.x-head.x,y:target.y-head.y,z:target.z-head.z},0);
         const previous=navOffset;
         moveNavOffset(offset);
@@ -2836,6 +3038,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(renderer.xr.isPresenting)return;
       const width = Math.max(parent?.clientWidth || 1, 1);
       const height = Math.max(parent?.clientHeight || 1, 1);
+      const ratio=desktopPixelRatio(desktopQuality);if(renderer.getPixelRatio()!==ratio)renderer.setPixelRatio(ratio);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
       renderer.setSize(width, height, false);
@@ -2882,18 +3085,12 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
     let appliedMovementKey:readonly unknown[]=[];
     let planExtra:WallVisual[]=[];let planExtraBatch:WallVisual[]|undefined;let planExtraSingle:WallVisual|null|undefined;
     let frameStart=0,previousFrame=0,frameCount=0,worstFrame=0;
-    let qualityPreference:RenderQuality|null=null,wasPresenting=false;let foveationState:XrFoveationState={slow:0,fast:0};
+    let qualityPreference:RenderQuality|null=null,wasPresenting=false;let xrBudget:XrQualityState={cap:1,slow:0,fast:0};
     let sourceAppearanceKey: readonly unknown[] = [];
     let surfaceVisibilityKey: readonly unknown[] = [];
     const desktopGovernor=new DesktopRenderGovernor(),desktopDemand=new DesktopFrameDemand();
-    // Software WebGL cannot sustain a hardware-sized render budget. Detect the
-    // actual renderer, not the browser or test environment; XR is unaffected.
-    const gl=renderer.getContext(),debugRenderer=gl.getExtension("WEBGL_debug_renderer_info");
-    const rendererName=String(gl.getParameter(debugRenderer?.UNMASKED_RENDERER_WEBGL??gl.RENDERER));
-    const softwareDesktop=/swiftshader|llvmpipe|softpipe|software rasterizer/i.test(rendererName);
-    const desktopPixelRatio=(quality:RenderQuality)=>Math.min(window.devicePixelRatio||1,maxRenderPixelRatio(quality,false),softwareDesktop?.5:Infinity);
-    if(softwareDesktop){renderer.setPixelRatio(desktopPixelRatio("performance"));onResize();}
-
+    // Preserve XR adaptive budget; cap only software desktop renderers.
+    if(softwareDesktop){desktopQuality="performance";onResize();}
     renderer.domElement.dataset.softwareRenderer=String(softwareDesktop);
     let desktopInputUntil=-Infinity;
     const yieldDesktopInput=(event:Event)=>{
@@ -2901,7 +3098,6 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         desktopInputUntil=performance.now()+120;
     };
     for(const type of ["pointerdown","pointerup","keydown","input","change"])window.addEventListener(type,yieldDesktopInput,true);
-
     renderer.setAnimationLoop((now) => {
       const presenting=renderer.xr.isPresenting;
       if(!presenting){
@@ -2909,7 +3105,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
         if(paused){desktopDemand.reset();desktopGovernor.idle();return;}
         if(performance.now()<desktopInputUntil||!desktopGovernor.allow(now,visualSettings.current.quality,false))return;
         controls.update();
-        const state=[desktopGovernor.cap,itemView.motionRevision(),itemView.photoFurnitureCount(),interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
+        const state=[visualSettings.current.captureSerial,desktopGovernor.cap,flagRevision.current,itemView.motionRevision(),itemView.photoFurnitureCount(),interaction.current,visualSettings.current,construction.current,build.current,resize.current,itemControls.current,serviceLinks.current,moveSettings.current,directSelection.current,picked.current,draftMap.current,addedWallRef.current,addedWallsRef.current,openDoors,selectedDraftId,outdoorHdr,hoveringCanvas,mouse.x,mouse.y,camera.position.x,camera.position.y,camera.position.z,camera.quaternion.x,camera.quaternion.y,camera.quaternion.z,camera.quaternion.w,renderer.domElement.width,renderer.domElement.height];
         const pendingLining=sourceLiningCursor<sourceLiningPending.length&&sourceLiningCache.size<120&&sourceLiningVertices<1_000_000;
         if(!desktopDemand.shouldDraw(now,state,!!startPointer||pendingLining)){desktopGovernor.idle();return;}
       }else{desktopGovernor.reset();desktopDemand.reset();}
@@ -2917,13 +3113,11 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       stationaryNavigation(now);
       const { mood: activeMood, quality: requestedQuality, detail: activeDetail,
         inspection: activeInspection } = visualSettings.current;
-      if(!presenting||presenting!==wasPresenting||qualityPreference!==requestedQuality){qualityPreference=requestedQuality;frameStart=previousFrame=frameCount=worstFrame=0;foveationState={slow:0,fast:0};}
+      if(presenting!==wasPresenting||qualityPreference!==requestedQuality){qualityPreference=requestedQuality;frameStart=previousFrame=frameCount=worstFrame=0;xrBudget={cap:xrQualityLimit(requestedQuality),slow:0,fast:0};}
       wasPresenting=presenting;
       // During an active desktop grab, defer resolution/shadow changes until release.
-      // Apply the governor's existing runtime cap to desktop work; preserve XR quality.
-      const desktopQuality=adaptiveRenderQuality(requestedQuality,softwareDesktop?0:desktopGovernor.cap);
-      const activeQuality=presenting?requestedQuality:startPointer&&lastQuality?lastQuality:desktopQuality;
-      renderer.domElement.dataset.activeRenderQuality=activeQuality;
+      const activeQuality=!presenting&&startPointer&&lastQuality?lastQuality:adaptiveRenderQuality(requestedQuality,presenting?xrBudget.cap:softwareDesktop?0:desktopGovernor.cap);
+      renderer.domElement.dataset.effectiveQuality=activeQuality;renderer.domElement.dataset.activeRenderQuality=activeQuality;
       // Fallback xr-standard grips when SteamVR omits native squeeze events.
       // Native grip events always take precedence. Neither path changes source.
       const { buildState, buildLevel } = build.current;
@@ -2993,8 +3187,8 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       }
       const currentStage = construction.current.stage;
       syncInputSelection();
-      refreshDimensions();refreshShell();refreshImportedFinishes();refreshSurfaceDaylight(activeMood);roomFinishLayer.visible=construction.current.stage==="finished"&&!appliedProjection;for(const batch of roomFinishLayer.children)for(const mesh of batch.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial&&mesh.material.lightMap)mesh.material.lightMapIntensity=visualSettings.current.mood==="daylight"?.8:visualSettings.current.mood==="dusk"?.18:0;for(const m of stackedShells.children)m.visible=displaySurface(construction.current.stage,m.userData.surfaceKind);
-      if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);renderer.domElement.dataset.photoFurniture=String(itemView.photoFurnitureCount());renderer.domElement.dataset.savedFixtureDraws=String(itemView.savedFixtureDraws());
+      refreshDimensions();refreshImportedFinishes();refreshSurfaceDaylight(activeMood);roomFinishLayer.visible=construction.current.stage==="finished"&&!appliedProjection;for(const batch of roomFinishLayer.children)for(const mesh of batch.children)if(mesh instanceof THREE.Mesh&&mesh.material instanceof THREE.MeshStandardMaterial&&mesh.material.lightMap)mesh.material.lightMapIntensity=visualSettings.current.mood==="daylight"?.8:visualSettings.current.mood==="dusk"?.18:0;for(const m of stackedShells.children)m.visible=displaySurface(construction.current.stage,m.userData.surfaceKind);
+      if(now-lastPreviewLighting>=150){(renderer.xr.isPresenting?renderer.xr.getCamera():camera).getWorldPosition(lightEye);renderer.domElement.dataset.photoFurniture=String(itemView.photoFurnitureCount());renderer.domElement.dataset.mountedLights=String(itemView.mountedLightCount());renderer.domElement.dataset.roofParts=String(shellGroup.children.filter(o=>o.userData.surfaceKind==="roof"&&o.visible).length);renderer.domElement.dataset.savedFixtureDraws=String(itemView.savedFixtureDraws());
       itemView.updatePreviewLights(visualSettings.current.previewLights,lightEye);itemView.updateMicroDetail(lightEye,activeQuality);lastPreviewLighting=now;}
       const framing = currentStage === "framing" || currentStage === "rough-in" || currentStage==="insulation";
       const liningStage=isLiningStage(currentStage)?currentStage:null;
@@ -3163,7 +3357,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           itemView.aim({...grabbed.entry,point:[to[0],grabbed.entry.point[1],to[1]]});
         }else itemView.aim(finishContext?.hit??itemPick?.hit ?? null);
         buildOverlay.showAim(buildTarget, item || itemBrowser.open ? null : origin);
-        if (layout && !simpleHome && !finishContext && !itemBrowser.open && !stageMenuOpen && !budgetOpen && !layersOpen && !wallProfilesOpen && !helpOpen && !selectedDraftWall())
+        if (layout && !flagCategory && !flagClassify && !simpleHome && !finishContext && !itemBrowser.open && !stageMenuOpen && !budgetOpen && !layersOpen && !wallProfilesOpen && !helpOpen && !selectedDraftWall())
           layout.note = itemPick?.hit ? "Pull the trigger to place." :
           itemPick?.reason ?? buildTarget?.hint ?? prompt;
         if(layout&&(!displayedMenuLayout||now-lastMenuDraw>=100)){
@@ -3296,9 +3490,10 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       const nextMaterialKey=[activeQuality,lastAddedWall,currentShell,roomFinishInputs,itemControls.current.items,currentStage,construction.current.layers,renderer.xr.isPresenting];
       if(!nextMaterialKey.every((v,i)=>v===materialBudgetKey[i])){
         materialBudgetKey=nextMaterialKey;
-        for(const layer of [wallAdditionLayer,shellGroup,roomFinishLayer])applyMaterialDetailBudget(layer,budget.detail);
+        for(const layer of [wallAdditionLayer,shellGroup,roomFinishLayer,stackedShells])applyMaterialDetailBudget(layer,budget.detail);
         itemView.setDetailEnabled(budget.detail);
       }
+      syncPlanPresentation();
       grid.visible = activeInspection.showGrid&&!outdoor;
       const useShadows=activeInspection.showShadows&&budget.shadows;
       sunlight.castShadow=useShadows;renderer.shadowMap.enabled=useShadows;
@@ -3348,7 +3543,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       if(scene.environment!==desiredEnvironment)scene.environment=desiredEnvironment;
       scene.environmentIntensity=indirectEnvironmentIntensity(activeMood,activeQuality,outdoorHdr!==null&&desiredEnvironment===outdoorHdr);
       if (lastQuality !== activeQuality||lastPresenting!==renderer.xr.isPresenting) {
-        const size = shadowMapSize(activeQuality);
+        const size = highResolutionShadowSize(activeQuality,renderer.xr.isPresenting,softwareDesktop,renderer.capabilities.maxTextureSize);
         sunlight.shadow.mapSize.set(size, size);
         if (sunlight.shadow.map && sunlight.shadow.map.width!==size) {
           sunlight.shadow.map.dispose();
@@ -3356,7 +3551,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           renderer.shadowMap.needsUpdate=true;
         }
         if(!renderer.xr.isPresenting){
-          renderer.setPixelRatio(desktopPixelRatio(activeQuality));
+          desktopQuality=activeQuality;
           onResize();
         }
         lastQuality = activeQuality;
@@ -3445,6 +3640,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
       renderer.domElement.dataset.photoInstanceSavings=String(itemView.photoInstanceSavings());renderer.domElement.dataset.lodTriangleSavings=String(itemView.lodTriangleSavings());
       finishedCornices.refresh(wallAdditionLayer.children,[surfaceVisibilityKey,lastAddedWall],currentStage==="finished"&&!topEditing()&&!appliedProjection,activeMood);
       renderer.domElement.dataset.corniceDrawSavings=String(finishedCornices.saved());
+      refreshFlags();
       renderer.render(scene, camera);
       if(!presenting)desktopGovernor.complete(now,performance.now()-renderStarted);
       // Frame callback cadence is diagnostic, not a compositor/GPU time measurement.
@@ -3457,9 +3653,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
           if(elapsed>=2000&&frameCount>0){
             const fps=frameCount*1000/elapsed;
             const target=(renderer.xr.getSession() as (XRSession&{frameRate?:number})|null)?.frameRate??72;
-            const adaptation=xrFoveationWindow(requestedQuality,foveationState,fps,target,renderer.xr.getFoveation());
-            foveationState=adaptation;
-            if(adaptation.next!==undefined)renderer.xr.setFoveation(adaptation.next);
+            const adaptation=xrQualityWindow(requestedQuality,xrBudget,fps,target,renderer.xr.getFoveation());
+            xrBudget=adaptation;
+            if(adaptation.nextFoveation!==undefined)renderer.xr.setFoveation(adaptation.nextFoveation);
 
             report(true,{fps:Math.round(fps),frameMs:elapsed/frameCount,worstMs:worstFrame,
               drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,
@@ -3484,7 +3680,7 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
             if (!context) throw Error("Canvas image export is unsupported.");
             // Copy within the same rendered frame: WebGL draw buffer is not
             // required to be preserved after this callback.
-            context.drawImage(renderer.domElement, 0, 0, copy.width, copy.height);
+            if(request.capture8k)render8kReview(renderer,scene,camera,copy);else context.drawImage(renderer.domElement, 0, 0, copy.width, copy.height);
             const stamp = reviewStamp(manifest, interaction.current.visibleIds.size);
             drawReviewStamp(context, copy.width, copy.height, stamp);
             copy.toBlob(blob => {
@@ -3494,9 +3690,9 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
               }
               const url = URL.createObjectURL(blob);
               const link = document.createElement("a");
-              link.href = url; link.download = stamp.filename; link.click();
+              link.href = url; link.download = request.capture8k?stamp.filename.replace(".png","-8k.png"):stamp.filename; link.click();
               URL.revokeObjectURL(url);
-              request.onCapture("Exported a visual review image. This is not a measurement.");
+              request.onCapture(request.capture8k?"Exported 7680 x 4320 rendered review image. Not a measurement.":"Exported a visual review image. This is not a measurement.");
             }, "image/png");
           } catch {
             request.onCapture("Review image export failed in this browser.");
@@ -3579,5 +3775,14 @@ export function SceneView({ serviceConnections, manifest, isSceneLoading, visibl
   return <div className={"scene-canvas" + (mode === "draw" || mode === "place" || mode === "resize" ? " is-building" : "")} ref={host}
     aria-label="3D building scene">
     {renderError && <div className="scene-loading" role="alert">{renderError}</div>}
+    <div style={{position:"absolute",right:8,top:8,zIndex:15,maxWidth:320,background:"#182934",color:"white",padding:8,borderRadius:8}}>
+      <button type="button" onClick={()=>setFlagPanel(v=>!v)}>Flagged issues ({flags.filter(f=>!f.removed&&!f.resolved).length})</button>
+      {flagPanel&&<div style={{maxHeight:"48vh",overflowY:"auto"}}><p>Choose the issue and component. Existing objects get a 3D highlight; missing components use plan points, lines or an outlined area. Switch to plan view to mark absent ceilings.</p>
+      <label>Issue type <select value={desktopIssueType} onChange={e=>setDesktopIssueType(e.target.value as IssueType)}>{ISSUE_TYPES.map(t=><option key={t} value={t}>{ISSUE_LABELS[t]}</option>)}</select></label>{FLAG_KINDS.map(k=><button key={k} type="button" onClick={()=>{beginMarkRef.current(k,desktopIssueType);}}>{k}</button>)}
+      {flagMode.current&&flagMode.current!=="existing"&&flagMode.current!=="remove"&&<div>{(["plan-area","plan-line","plan-point"] as const).map(shape=><button type="button" key={shape} onClick={()=>{const k=flagMode.current;if(k&&k!=="existing"&&k!=="remove")beginMarkRef.current(k,issueType.current,shape);}}>{shape==="plan-area"?"Outline area":shape==="plan-line"?"Draw line":"Mark point"}</button>)}</div>}<button type="button" disabled={markCount<3} onClick={()=>finishMarkRef.current()}>Finish area ({markCount})</button><button type="button" onClick={()=>endBatchRef.current()}>Stop marking</button><button type="button" onClick={()=>endBatchRef.current()}>Finish batch ({batchSaved})</button>
+      <p role="status">{flagHint}</p><p role="status">{databaseStatus}</p>
+      {flags.filter(f=>!f.removed).map(f=><details key={f.id}><summary>{f.resolved?"Owner marked resolved: ":""}{ISSUE_LABELS[f.issueType??"unclassified"]} ? {f.kind} - {f.center.map(n=>n.toFixed(2)).join(", ")} m</summary><label>Component <select value={f.kind} onChange={e=>saveFlags(flagState.current.map(x=>x.id===f.id?updateFlag(x,{kind:e.target.value as FlagKind}):x))}>{FLAG_KINDS.map(k=><option key={k}>{k}</option>)}</select></label><label>Issue type <select value={f.issueType??"unclassified"} onChange={e=>saveFlags(flagState.current.map(x=>x.id===f.id?updateFlag(x,{issueType:e.target.value as IssueType}):x))}>{ISSUE_TYPES.map(t=><option key={t} value={t}>{ISSUE_LABELS[t]}</option>)}</select></label><textarea aria-label="Issue note" maxLength={2000} value={f.note} onChange={e=>saveFlags(flagState.current.map(x=>x.id===f.id?updateFlag(x,{note:e.target.value}):x))}/><p><strong>Repair proposal:</strong> {ISSUE_REPAIR[f.issueType??"unclassified"]}</p><ol>{FLAG_REPAIRS[f.kind].map(t=><li key={t}>{t}</li>)}</ol><button type="button" onClick={()=>saveFlags(flagState.current.map(x=>x.id===f.id?updateFlag(x,{resolved:!x.resolved}):x))}>{f.resolved?"Reopen":"Mark resolved"}</button><button type="button" onClick={()=>saveFlags(flagState.current.map(x=>x.id===f.id?removeFlag(x):x))}>Remove issue</button></details>)}
+      <button type="button" disabled={!flags.length} onClick={()=>{const blob=new Blob([JSON.stringify({scope:flagScope,flags:flags.filter(f=>!f.removed)},null,2)],{type:"application/json"}),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download="planreader-review-flags.json";a.click();URL.revokeObjectURL(url);}}>Export issue list</button></div>}
+    </div>
   </div>;
 }
