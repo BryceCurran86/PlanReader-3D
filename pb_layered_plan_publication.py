@@ -113,15 +113,23 @@ def faces_left_out(zones, faces):
 
     A measured zone carries the face of its own printed size, and whatever is drawn inside that face (a niche). When no one
     face has that size it carries everything in its outline. A face that holds a zone and runs past it keeps the rest of
-    its area. Pieces of one strip in one elevation come back as one entry: (title, boxes, area, height, what it is)."""
+    its area. Pieces of one strip in one elevation come back as one entry: (title, boxes, area, height, what it is).
+
+    A zone's row deducts its niche. When the niche's back is itself drawn with tile joints, at the size that was deducted,
+    it is tiled and comes back as an entry of its own."""
     done = [z for z in zones if z.status == "RESOLVED"]
-    carried, loose = [], []
+    carried, loose, niches = [], [], []
     for z in done:
         inside = [f for f in faces if _overlap(f.box, z.zone_pdf_pts) >= 0.9]
         own = [f for f in inside if abs(f.width_mm - z.width_mm) <= 0.02 * z.width_mm
                and abs(f.height_mm - z.height_mm) <= 0.02 * z.height_mm]
         carried += own if len(own) == 1 else inside
         loose += [] if len(own) == 1 else [z]
+        for size in sorted(set(z.deduction_mm)):
+            backs = [f for f in inside if f not in own and abs(f.width_mm - size[0]) <= 0.02 * size[0]
+                     and abs(f.height_mm - size[1]) <= 0.02 * size[1]]
+            if len(own) == 1 and len(backs) == 1 and z.deduction_mm.count(size) == 1:
+                niches += [f for f in backs if f not in niches]
     left, unsure = [], []
     for face in sorted(faces, key=lambda f: (-f.area_m2, f.box)):
         if any(_overlap(face.box, f.box) >= 0.9 for f in carried + [f for f, _a, _p in left]):
@@ -139,6 +147,7 @@ def faces_left_out(zones, faces):
         strips.setdefault((face.floor, round(face.box[1], 1), round(face.box[3], 1)), []).append((face, area, part))
     entries = [(own[0][0].title, tuple(f.box for f, _a, _p in own), round(sum(a for _f, a, _p in own), 4), own[0][0].height_mm,
                 "rest of the wall" if own[0][2] else "" if own[0][0].on_floor else "above bench") for _key, own in sorted(strips.items())]
+    entries += [(f.title, (f.box,), f.area_m2, f.height_mm, "niche back") for f in sorted(niches, key=lambda f: f.box)]
     used = [f for f, _a, _p in left] + carried
     answered = [z for z in zones if z.status != "RESOLVED" and any(
         max(_overlap(f.box, z.zone_pdf_pts), _overlap(z.zone_pdf_pts, f.box)) >= 0.5
@@ -381,7 +390,7 @@ def publish_layered_plan(pdf_bytes: bytes, page_no: int, *, project_id: str, wor
             where = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
             entity = ident("tiled_face", n, where)
             issue("wall_finish_area", entity, area, "m2", page=n, where=where, element="Wall tile area",
-                  location=f"{title or f'page {n}'} ({what})" if what == "rest of the wall" else
+                  location=f"{title or f'page {n}'} ({what})" if what in ("rest of the wall", "niche back") else
                   f"{title or f'page {n}'} ({what + ', ' if what else ''}{height_mm:.0f} high)",
                   section="Wall finishes", semantic=f"wall_finish_area:{entity}:TILES:TILED",
                   scale=ident("tile_sheet_scale", n, (next(f for m, f in faces if m == n).scale,)),
