@@ -25,6 +25,7 @@ RASTER_STAGE = "attempt_raster_source_walls_first"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 CHORD_SHADOW_KEY = "source_owned_doorway_chord_shadow"
 CHORD_CLOSURES_KEY = "source_owned_doorway_chord_closures"
+ROOM_OUTLINES_KEY = "layered_room_outlines"
 
 
 class WrongTraceRoute(RuntimeError):
@@ -174,6 +175,23 @@ def validate_doorway_chord_closures(
         raise WrongTraceRoute("doorway_chord_closures_misreport_what_was_applied")
 
 
+def validate_layered_room_outlines(
+    block: object, *, expected_source_sha256: str, expected_page_index: int,
+) -> None:
+    """Fail closed unless the opt-in room outline block belongs to this source and page and claims nothing."""
+    if not isinstance(block, Mapping):
+        raise WrongTraceRoute("layered_room_outlines_missing_from_preview_summary")
+    if block.get("source_sha256") != expected_source_sha256 or block.get("page_index") != expected_page_index:
+        raise WrongTraceRoute("layered_room_outlines_source_or_page_mismatch")
+    if any(block.get(flag) is not False for flag in ("applied_to_preview_topology", "quantity_authorized", "commercial_publishable")):
+        raise WrongTraceRoute("layered_room_outlines_claim_authority_or_topology_change")
+    outlines = block.get("outlines")
+    if not isinstance(outlines, (list, tuple)) or any(
+        not isinstance(outline, Mapping) or outline.get("metric_area_issued") is not False for outline in outlines
+    ):
+        raise WrongTraceRoute("layered_room_outlines_invalid")
+
+
 def run_preview(
     pdf: Path, *,
     page_index: int,
@@ -183,13 +201,17 @@ def run_preview(
     repo_root: Path = ROOT,
     doorway_chord_shadow: bool = False,
     doorway_chord_closures: bool = False,
+    layered_room_outlines: bool = False,
 ) -> Path:
     """Execute only the UI's real source-native preview at the exact supplied HEAD.
 
     ``doorway_chord_shadow`` (default False, an explicit boolean) additionally asks the preview for its read-only block of
     source-owned doorway chords and fails closed unless that block is present, belongs to this source and page and claims no
     authority. With it off the call, the validation and the receipt are exactly what they always were.
-    ``doorway_chord_closures`` (default False) instead has the preview use those chords as topology-only doorway closures."""
+    ``doorway_chord_closures`` (default False) instead has the preview use those chords as topology-only doorway closures.
+    ``layered_room_outlines`` (default False) also records the layered builder's rooms when the preview formed none (shadow evidence)."""
+    if type(layered_room_outlines) is not bool:
+        raise WrongTraceRoute("layered_room_outlines_must_be_bool")
     if type(doorway_chord_shadow) is not bool:
         raise WrongTraceRoute("doorway_chord_shadow_must_be_bool")
     if type(doorway_chord_closures) is not bool:
@@ -209,12 +231,13 @@ def run_preview(
 
     from pb_new_source_trace_preview import source_native_trace_preview
 
+    extra = {"layered_room_outlines": True} if layered_room_outlines else {}
     if doorway_chord_shadow:
-        summary, image_bytes = source_native_trace_preview(pdf, page_index, source_owned_doorway_chord_shadow=True)
+        summary, image_bytes = source_native_trace_preview(pdf, page_index, source_owned_doorway_chord_shadow=True, **extra)
     elif doorway_chord_closures:
-        summary, image_bytes = source_native_trace_preview(pdf, page_index, source_owned_doorway_chord_closures=True)
+        summary, image_bytes = source_native_trace_preview(pdf, page_index, source_owned_doorway_chord_closures=True, **extra)
     else:
-        summary, image_bytes = source_native_trace_preview(pdf, page_index)
+        summary, image_bytes = source_native_trace_preview(pdf, page_index, **extra)
     receipt = validate_canonical_preview(
         summary, expected_source_sha256=source_sha, expected_page_index=page_index,
     )
@@ -230,6 +253,12 @@ def run_preview(
             expected_source_sha256=source_sha, expected_page_index=page_index,
         )
         receipt["doorway_chord_closures_requested"] = True
+    if layered_room_outlines:
+        validate_layered_room_outlines(
+            summary.get(ROOM_OUTLINES_KEY) if isinstance(summary, Mapping) else None,
+            expected_source_sha256=source_sha, expected_page_index=page_index,
+        )
+        receipt["layered_room_outlines_requested"] = True
     if not isinstance(image_bytes, bytes) or not image_bytes.startswith(PNG_SIGNATURE):
         raise WrongTraceRoute("original_source_native_preview_png_missing")
     if _git_head(repo_root) != required_head:
@@ -262,6 +291,10 @@ def main(argv: list[str] | None = None) -> int:
         "--with-doorway-chord-closures", action="store_true",
         help="let the room tracer use proven doorway chords as topology-only closures (no quantity or authority)",
     )
+    parser.add_argument(
+        "--with-layered-room-outlines", action="store_true",
+        help="when the preview forms no room, also record the rooms the layered builder encloses (shadow evidence; the preview itself is unchanged)",
+    )
     args = parser.parse_args(argv)
     if args.purpose != "preview":
         parser.error(
@@ -275,6 +308,7 @@ def main(argv: list[str] | None = None) -> int:
             expected_head_sha=args.expected_head_sha, out_dir=args.out_dir,
             doorway_chord_shadow=args.with_doorway_chord_shadow,
             doorway_chord_closures=args.with_doorway_chord_closures,
+            **({"layered_room_outlines": True} if args.with_layered_room_outlines else {}),
         )
     except (WrongTraceRoute, OSError, ValueError) as exc:
         print(f"CANONICAL_ROUTE_BLOCKED: {exc}", file=sys.stderr)
