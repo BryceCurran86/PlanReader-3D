@@ -70,3 +70,8 @@ Outside edge: candidate on the service station floor plan (the canonical exterio
 - Pages over the primitive cap still abstain.
 - The last resort costs one more full-page build for a section that would otherwise abstain.
 - Raster pages are out of scope.
+- The parent room has interior cut-outs (columns, joinery boxes). The sealed section export refuses any parent with cut-outs until their
+  metric proof exists, so this does not yet publish a section quantity.
+- The block-style scale bar on the duplex sheet is already read by `pb_scale_block_bar_shadow` (two staggered rows of blocks).
+  `pb_source_block_style_scale_bar_shadow` needs one row and finds nothing there; it should not be wired. That sheet also prints a
+  do-not-scale note, so a scaled measurement needs a policy decision first.
