@@ -1045,6 +1045,16 @@ def test_cross_view_publish_stashes_section_handoff_after_skip() -> None:
     rcp_src = inspect.getsource(register_rcp_ceiling_correspondence)
     assert "_cursor_rcp_skip_unique_bind" in rcp_src
     assert "proposed_room_label" in rcp_src
+    assert "room_polygon_pdf_pts=room_polygon_pdf_pts" in rcp_src
+    from pb_source_rcp_ceiling_correspondence_registrar import (
+        _cursor_rcp_skip_unique_bind,
+    )
+
+    rcp_skip_src = inspect.getsource(_cursor_rcp_skip_unique_bind)
+    assert "wall_bounded_polygon_pdf_pts=room_polygon_pdf_pts" in rcp_skip_src
+    assert "label_rows=pkt.get(\"label_rows\")" in rcp_skip_src
+    assert "wall_bounded_polygon_pdf_pts=floor.polygon_pdf_pts" in registrar_src
+    assert "label_rows=pkt.get(\"label_rows\")" in registrar_src
     from pb_source_cross_view_floor_correspondence_shadow import (
         SourceCrossViewFloorCorrespondenceResult,
         _extract_marks_from_page,

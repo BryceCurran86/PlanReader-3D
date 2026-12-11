@@ -346,10 +346,12 @@ def _cursor_rcp_skip_unique_bind(
     proposed_room_label: str | None,
     target_page_id: str,
     section_handoffs_out: list | None,
+    room_polygon_pdf_pts=None,
 ) -> bool:
     """Cursor bind gate before unique figured-extent / unique-mark mint.
 
-    Open-plan section labels skip exclusive-room correspondence. Exclusive
+    Open-plan section labels skip exclusive-room correspondence when the
+    parent wall-bounded ring and label_rows share this head. Exclusive
     rooms with no matching section label are unchanged. Never FIRM.
     """
     try:
@@ -380,6 +382,7 @@ def _cursor_rcp_skip_unique_bind(
         proposed_room_label=proposed_room_label,
         section_label_tokens=tokens,
         title_strip_label_tokens=pkt.get("title_strip_room_names") or (),
+        wall_bounded_polygon_pdf_pts=room_polygon_pdf_pts,
         label_rows=pkt.get("label_rows") or (),
         parent_page_id=str(target_page_id),
         hatch_tick_regions=pkt.get("hatch_tick_regions") or (),
@@ -475,6 +478,7 @@ def register_rcp_ceiling_correspondence(
         proposed_room_label=proposed_room_label,
         target_page_id=str(target_page_id),
         section_handoffs_out=section_handoffs_out,
+        room_polygon_pdf_pts=room_polygon_pdf_pts,
     ):
         return None
     room_box = _rect(room_polygon_pdf_pts)

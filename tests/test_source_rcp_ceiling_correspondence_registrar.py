@@ -235,3 +235,47 @@ def test_open_plan_section_label_skips_unique_rcp_correspondence(source):
         assert handoffs
         assert all(row.get("measurement_authorized") is False for row in handoffs)
         assert all(row.get("commercial_publishable") is False for row in handoffs)
+
+
+def test_rcp_skip_uses_parent_ring_and_label_rows(monkeypatch):
+    from pb_source_rcp_ceiling_correspondence_registrar import (
+        _cursor_rcp_skip_unique_bind,
+    )
+    import pb_cursor_raster_source_recognition_runtime as runtime
+
+    parent = ((0.0, 0.0), (100.0, 0.0), (100.0, 80.0), (0.0, 80.0))
+    rows = (
+        {"text": "WORK ZONE", "bbox": (10.0, 10.0, 40.0, 18.0), "page_index": 1},
+        {"text": "WASH ZONE", "bbox": (50.0, 10.0, 80.0, 18.0), "page_index": 1},
+    )
+
+    def fake_packet(_bytes, extra_codes=None):
+        return {
+            "label_rows": rows,
+            "title_strip_room_names": (),
+            "open_plan_section_names": (),
+        }
+
+    monkeypatch.setattr(
+        runtime, "cursor_finish_scope_packet_from_pdf_bytes", fake_packet
+    )
+    handoffs = []
+    skip = _cursor_rcp_skip_unique_bind(
+        source_bytes=b"%PDF-1.4",
+        proposed_room_label="WORK ZONE",
+        target_page_id="2",
+        section_handoffs_out=handoffs,
+        room_polygon_pdf_pts=parent,
+    )
+    assert skip is True
+    assert handoffs
+    assert all(row.get("measurement_authorized") is False for row in handoffs)
+    assert all(row.get("commercial_publishable") is False for row in handoffs)
+    exclusive = _cursor_rcp_skip_unique_bind(
+        source_bytes=b"%PDF-1.4",
+        proposed_room_label="TEST ROOM",
+        target_page_id="2",
+        section_handoffs_out=[],
+        room_polygon_pdf_pts=parent,
+    )
+    assert exclusive is False
