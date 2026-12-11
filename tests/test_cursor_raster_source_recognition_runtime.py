@@ -776,6 +776,49 @@ def test_cu31_cu80_vector_only_stage_and_opening_kinds():
     assert "native_vector_openings=openings_by_page.get(plan_page, ())" in src
 
 
+def test_attach_recompiles_cu31_cu80_from_native_vectors_without_raster_primitives():
+    receipt = {
+        "source_sha256": "b" * 64,
+        "page_index": 0,
+        "evidence_geometries": [],
+        "native_vector_segments": [
+            [10.0, 10.0, 110.0, 10.0],
+            [110.0, 10.0, 110.0, 110.0],
+            [10.0, 110.0, 110.0, 110.0],
+            [10.0, 10.0, 10.0, 110.0],
+        ],
+        "tasks": {},
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+    model = {
+        "source_sha256": "b" * 64,
+        "page_index": 0,
+        "trace_model_id": "tm-vec",
+        "walls": [],
+        "openings": [
+            {"trace_opening_id": "h1", "kind": "hinged", "bounds_pdf_pts": (40.0, 8.0, 55.0, 12.0)},
+            {"trace_opening_id": "c1", "kind": "cavity_slider", "bounds_pdf_pts": (70.0, 8.0, 90.0, 12.0)},
+        ],
+        "rooms": [],
+    }
+    sidecar = attach_cursor_raster_evidence_to_canonical_trace(
+        type("T", (), {
+            "model": model,
+            "trace_model_id": "tm-vec",
+            "source_sha256": "b" * 64,
+            "page_index": 0,
+            "summary": {},
+        })(),
+        receipt,
+    )
+    assert sidecar["mutates_canonical_walls_openings_rooms"] is False
+    assert receipt["tasks"]["CU31"]["status"] == "CANDIDATE"
+    assert receipt["tasks"]["CU55"]["status"] == "CANDIDATE"
+    assert receipt["tasks"]["CU55"]["measurement_authorized"] is False
+    assert sidecar["handoff"].get("measurement_authorized") is not True
+
+
 def test_cu01_corroborates_max_inside_face_without_selecting():
     faces = _box_faces()
     receipt = compile_cursor_raster_recognition(
