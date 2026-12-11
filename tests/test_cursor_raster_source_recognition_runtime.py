@@ -539,8 +539,10 @@ def test_cu31_authenticates_entire_exterior_perimeter_from_original_structural_g
     assert cu31["measurement_authorized"] is False
     assert cu31["commercial_publishable"] is False
     assert receipt["tasks"]["CU32"]["status"] == "ABSTAINED"
-    assert receipt["tasks"]["CU80"]["status"] == "ABSTAINED"
+    assert receipt["tasks"]["CU80"]["measurement_authorized"] is False
+    assert receipt["tasks"]["CU80"]["commercial_publishable"] is False
     assert set(TASK_IDS) >= set(receipt["tasks"])
+    assert all(tid in receipt["tasks"] for tid in TASK_IDS if int(tid[2:]) >= 31)
     consume_params = inspect.signature(
         cursor_open_plan_section_consume_from_claim
     ).parameters
@@ -608,6 +610,133 @@ def test_cu31_authenticates_entire_exterior_perimeter_from_original_structural_g
     assert raster_only["tasks"]["CU31"]["status"] == "ABSTAINED"
     assert raster_only["tasks"]["CU31"]["reason"] == (
         "no_original_structural_geometry_for_entire_exterior_perimeter"
+    )
+
+
+def test_cu32_cu35_recover_internals_junctions_shorts_and_piers():
+    outer = (
+        (10.0, 10.0, 110.0, 10.0),
+        (110.0, 10.0, 110.0, 110.0),
+        (10.0, 110.0, 110.0, 110.0),
+        (10.0, 10.0, 10.0, 110.0),
+    )
+    closed = compile_cursor_raster_recognition(
+        (),
+        source_sha256="f" * 64,
+        page_index=0,
+        native_vector_segments=outer,
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert closed["tasks"]["CU32"]["status"] == "ABSTAINED"
+    assert closed["tasks"]["CU33"]["status"] == "CANDIDATE"
+    assert closed["tasks"]["CU33"]["invented_geometry"] is False
+    assert closed["tasks"]["CU33"]["measurement_authorized"] is False
+
+    internals = compile_cursor_raster_recognition(
+        (),
+        source_sha256="f" * 64,
+        page_index=0,
+        native_vector_segments=outer + (
+            (40.0, 50.0, 80.0, 50.0),
+            (40.0, 58.0, 80.0, 58.0),
+        ),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert internals["tasks"]["CU32"]["status"] == "CANDIDATE"
+    assert internals["tasks"]["CU32"]["reason"] == (
+        "recovered_internal_walls_from_authenticated_faces"
+    )
+    assert internals["tasks"]["CU32"]["measurement_authorized"] is False
+    assert internals["tasks"]["CU32"]["commercial_publishable"] is False
+
+    unpaired = compile_cursor_raster_recognition(
+        (),
+        source_sha256="f" * 64,
+        page_index=0,
+        native_vector_segments=outer + ((40.0, 50.0, 80.0, 50.0),),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert unpaired["tasks"]["CU32"]["status"] == "ABSTAINED"
+    assert "not_invented" in unpaired["tasks"]["CU32"]["reason"]
+
+    stub = compile_cursor_raster_recognition(
+        (),
+        source_sha256="f" * 64,
+        page_index=0,
+        native_vector_segments=outer + ((50.0, 10.0, 50.0, 22.0),),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert stub["tasks"]["CU34"]["status"] == "CANDIDATE"
+    assert stub["tasks"]["CU34"]["invented_geometry"] is False
+    assert stub["tasks"]["CU35"]["status"] == "CANDIDATE"
+    assert stub["tasks"]["CU35"]["measurement_authorized"] is False
+
+    isolated_short = compile_cursor_raster_recognition(
+        (),
+        source_sha256="f" * 64,
+        page_index=0,
+        native_vector_segments=((20.0, 20.0, 40.0, 20.0),),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert isolated_short["tasks"]["CU34"]["status"] == "ABSTAINED"
+    assert isolated_short["tasks"]["CU35"]["status"] == "ABSTAINED"
+
+    pier_and_fixture = compile_cursor_raster_recognition(
+        (),
+        source_sha256="f" * 64,
+        page_index=0,
+        native_vector_segments=outer + (
+            (50.0, 10.0, 50.0, 22.0),
+            (60.0, 60.0, 72.0, 60.0),
+        ),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert pier_and_fixture["tasks"]["CU35"]["status"] == "CANDIDATE"
+    assert "furniture" in pier_and_fixture["tasks"]["CU35"]["reason"]
+    assert pier_and_fixture["tasks"]["CU35"]["commercial_publishable"] is False
+    assert pier_and_fixture["tasks"]["CU36"]["invented_geometry"] is False
+    assert pier_and_fixture["tasks"]["CU36"]["measurement_authorized"] is False
+    assert pier_and_fixture["tasks"]["CU39"]["status"] == "ABSTAINED"
+    assert pier_and_fixture["tasks"]["CU64"]["status"] == "CANDIDATE"
+    assert pier_and_fixture["tasks"]["CU67"]["status"] == "ABSTAINED"
+    assert pier_and_fixture["tasks"]["CU79"]["status"] == "ABSTAINED"
+    assert pier_and_fixture["tasks"]["CU79"]["commercial_publishable"] is False
+    diagonal = compile_cursor_raster_recognition(
+        (),
+        source_sha256="f" * 64,
+        page_index=0,
+        native_vector_segments=outer + ((20.0, 20.0, 90.0, 80.0),),
+        native_vector_openings=(
+            {"trace_opening_id": "d1", "kind": "window", "bounds_pdf_pts": (40.0, 8.0, 70.0, 12.0)},
+        ),
+        registration=authenticate_raster_vector_registration(
+            dpi=144, source_image_sha256="f" * 64,
+        ),
+    )
+    assert diagonal["tasks"]["CU39"]["status"] == "CANDIDATE"
+    assert diagonal["tasks"]["CU39"]["measurement_authorized"] is False
+    assert diagonal["tasks"]["CU52"]["status"] == "CANDIDATE"
+    assert diagonal["tasks"]["CU60"]["status"] == "CANDIDATE"
+    consume_params = inspect.signature(
+        cursor_open_plan_section_consume_from_claim
+    ).parameters
+    assert tuple(consume_params) == (
+        "claim",
+        "canonical_floor_id",
+        "proposed_room_label",
+        "corroborated_figured_area_m2",
     )
 
 
