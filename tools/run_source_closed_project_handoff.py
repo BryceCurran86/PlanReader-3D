@@ -986,6 +986,8 @@ def _run_opening_reconciliation(
     _write_json(output_dir / "opening_reconciliation.json", report)
     summary["opening_reconciliation"] = {
         "mode": mode, "applied": applied is not claim,
+        # e.g. records read from a scanned page: no drawn jambs to compare, so nothing was said about them
+        "openings_not_compared": len(claim.canonical_openings) - len(reconciliation.dispositions),
         "opening_area_rows_before": before, "opening_area_rows_after": len(applied.opening_quantity_evidence),
         **{key: report[key] for key in ("disposition_counts", "published_areas", "printed_labels")},
     }
