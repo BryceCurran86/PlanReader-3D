@@ -3932,6 +3932,57 @@ def compile_cursor_raster_recognition(
             "quantity_without_contract": False,
         }
     ]
+    section["raster_viewport_bbox_receipts"] = [
+        {
+            "kind": "raster_viewport_bbox",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "bbox_inferred": False,
+            "spatial_authority": False,
+        }
+    ]
+    section["raster_allow_derived_receipts"] = [
+        {
+            "kind": "raster_allow_derived",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "derived_viewport_enabled": False,
+            "derived_is_firm": False,
+        }
+    ]
+    section["raster_w9_reconciliation_receipts"] = [
+        {
+            "kind": "raster_w9_reconciliation",
+            "wall_authority": False,
+            "existence_authority": False,
+            "implies_partition_wall": False,
+            "splits_parent_room": False,
+            "skip_unique_bind": False,
+            "unique_floor_mark_bind_allowed": False,
+            "measurement_authorized": False,
+            "opening_authority": False,
+            "prediction_input": False,
+            "takeoff_eligible": False,
+            "wall_truth_decided": False,
+            "inputs_mutated": False,
+        }
+    ]
     section["internal_raster_wall_segments_pdf_pts"] = [
         {
             "bbox": list(geom),
@@ -5027,6 +5078,9 @@ def stamp_cursor_extractor_finish_scope_live(
         live.setdefault("raster_w2_page_point_receipts", [])
         live.setdefault("raster_empty_id_receipts", [])
         live.setdefault("raster_stable_contract_receipts", [])
+        live.setdefault("raster_viewport_bbox_receipts", [])
+        live.setdefault("raster_allow_derived_receipts", [])
+        live.setdefault("raster_w9_reconciliation_receipts", [])
         live.setdefault("title_strip_room_name_receipts", [])
         live.setdefault("title_strip_room_names", [])
         live.setdefault("label_rows", [])
@@ -8554,6 +8608,54 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         if len(st_ct_rows) >= 8:
             break
     st_ct_packet = cursor_quantity_evidence_requires_stable_contract_id(st_ct_rows)
+    vp_bb_rows: list[Any] = list(
+        live.get("raster_viewport_bbox_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_viewport_bbox_receipts") or ():
+            vp_bb_rows.append(row)
+            if len(vp_bb_rows) >= 8:
+                break
+        if len(vp_bb_rows) >= 8:
+            break
+    vp_bb_packet = cursor_viewport_bbox_is_never_inferred(vp_bb_rows)
+    al_dv_rows: list[Any] = list(
+        live.get("raster_allow_derived_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_allow_derived_receipts") or ():
+            al_dv_rows.append(row)
+            if len(al_dv_rows) >= 8:
+                break
+        if len(al_dv_rows) >= 8:
+            break
+    al_dv_packet = cursor_allow_derived_is_off_by_default(al_dv_rows)
+    w9_rc_rows: list[Any] = list(
+        live.get("raster_w9_reconciliation_receipts") or ()
+    )
+    for sidecar in handoff.get("sidecars") or ():
+        if not isinstance(sidecar, Mapping):
+            continue
+        section = sidecar.get("open_plan_section_evidence") or {}
+        if not isinstance(section, Mapping):
+            continue
+        for row in section.get("raster_w9_reconciliation_receipts") or ():
+            w9_rc_rows.append(row)
+            if len(w9_rc_rows) >= 8:
+                break
+        if len(w9_rc_rows) >= 8:
+            break
+    w9_rc_packet = cursor_w9_does_not_decide_wall_truth(w9_rc_rows)
     return {
         "page_roles": [
             dict(row) for row in (live.get("page_roles") or ())
@@ -9243,6 +9345,15 @@ def cursor_finish_scope_packet_from_extractor(extractor: Any) -> dict[str, Any]:
         )[:8],
         "raster_stable_contract_receipts": list(
             st_ct_packet.get("raster_stable_contract_receipts") or ()
+        )[:8],
+        "raster_viewport_bbox_receipts": list(
+            vp_bb_packet.get("raster_viewport_bbox_receipts") or ()
+        )[:8],
+        "raster_allow_derived_receipts": list(
+            al_dv_packet.get("raster_allow_derived_receipts") or ()
+        )[:8],
+        "raster_w9_reconciliation_receipts": list(
+            w9_rc_packet.get("raster_w9_reconciliation_receipts") or ()
         )[:8],
         "hatch_tick_regions": [
             dict(row) for row in (live.get("hatch_tick_regions") or ())
@@ -20527,6 +20638,180 @@ def cursor_quantity_evidence_requires_stable_contract_id(
     }
 
 
+def cursor_viewport_bbox_is_never_inferred(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """A caller viewport bbox is never inferred from drawing content.
+
+    Recovered viewport-bbox receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Spatial authority is caller-supplied.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_viewport_bbox"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["bbox_inferred"] = False
+        rec["spatial_authority"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_viewport_bbox_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "bbox_inferred": False,
+        "spatial_authority": False,
+        "reason": "viewport_bbox_is_never_inferred",
+    }
+
+
+def cursor_allow_derived_is_off_by_default(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """--allow-derived stays off; a DERIVED viewport is not FIRM.
+
+    Recovered allow-derived receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Distinct from derived-viewport receipts.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_allow_derived"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["derived_viewport_enabled"] = False
+        rec["derived_is_firm"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_allow_derived_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "derived_viewport_enabled": False,
+        "derived_is_firm": False,
+        "reason": "allow_derived_is_off_by_default",
+    }
+
+
+def cursor_w9_does_not_decide_wall_truth(
+    receipts: Sequence[Any] | None,
+) -> dict[str, Any]:
+    """W9 reconciliation tallies only and does not decide wall truth.
+
+    Recovered W9 reconciliation receipts stay unpublished. That is not
+    unique-bind skip and never FIRM. Distinct from W9 not mutating topology.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for raw in receipts or ():
+        if not isinstance(raw, Mapping):
+            continue
+        rec = dict(raw)
+        identity = (
+            rec.get("kind"),
+            rec.get("page_id"),
+            rec.get("page_index"),
+            rec.get("entity_id"),
+            rec.get("bbox"),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rec["kind"] = "raster_w9_reconciliation"
+        rec["wall_authority"] = False
+        rec["existence_authority"] = False
+        rec["implies_partition_wall"] = False
+        rec["splits_parent_room"] = False
+        rec["skip_unique_bind"] = False
+        rec["unique_floor_mark_bind_allowed"] = False
+        rec["measurement_authorized"] = False
+        rec["opening_authority"] = False
+        rec["prediction_input"] = False
+        rec["takeoff_eligible"] = False
+        rec["wall_truth_decided"] = False
+        rec["inputs_mutated"] = False
+        rows.append(rec)
+        if len(rows) >= 8:
+            break
+    return {
+        "raster_w9_reconciliation_receipts": rows,
+        "wall_authority": False,
+        "existence_authority": False,
+        "implies_partition_wall": False,
+        "splits_parent_room": False,
+        "skip_unique_bind": False,
+        "unique_floor_mark_bind_allowed": False,
+        "measurement_authorized": False,
+        "opening_authority": False,
+        "prediction_input": False,
+        "takeoff_eligible": False,
+        "wall_truth_decided": False,
+        "inputs_mutated": False,
+        "reason": "w9_does_not_decide_wall_truth",
+    }
+
+
 def cursor_section_label_is_not_exclusive_room(
     proposed_room_label: str | None,
     section_labels: Sequence[Mapping[str, Any]] | None,
@@ -22968,6 +23253,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     raster_w2_page_point_receipts: Sequence[Any] | None = None,
     raster_empty_id_receipts: Sequence[Any] | None = None,
     raster_stable_contract_receipts: Sequence[Any] | None = None,
+    raster_viewport_bbox_receipts: Sequence[Any] | None = None,
+    raster_allow_derived_receipts: Sequence[Any] | None = None,
+    raster_w9_reconciliation_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Copy packet mm / same-block tokens onto a section row. Review only.
 
@@ -24072,6 +24360,21 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
         if raster_stable_contract_receipts is not None
         else payload.get("raster_stable_contract_receipts")
     )
+    vp_bb_src = (
+        raster_viewport_bbox_receipts
+        if raster_viewport_bbox_receipts is not None
+        else payload.get("raster_viewport_bbox_receipts")
+    )
+    al_dv_src = (
+        raster_allow_derived_receipts
+        if raster_allow_derived_receipts is not None
+        else payload.get("raster_allow_derived_receipts")
+    )
+    w9_rc_src = (
+        raster_w9_reconciliation_receipts
+        if raster_w9_reconciliation_receipts is not None
+        else payload.get("raster_w9_reconciliation_receipts")
+    )
     mm = cursor_mm_tokens_are_not_scale_or_section_box(mm_src)
     same = cursor_mm_tokens_are_not_scale_or_section_box(same_src)
     walls = cursor_false_internal_wall_faces_are_not_walls(wall_src)
@@ -24321,6 +24624,9 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     w2_pt = cursor_w2_has_no_metres_or_thickness(w2_pt_src)
     em_id = cursor_empty_or_nonfinite_id_is_rejected(em_id_src)
     st_ct = cursor_quantity_evidence_requires_stable_contract_id(st_ct_src)
+    vp_bb = cursor_viewport_bbox_is_never_inferred(vp_bb_src)
+    al_dv = cursor_allow_derived_is_off_by_default(al_dv_src)
+    w9_rc = cursor_w9_does_not_decide_wall_truth(w9_rc_src)
     payload["plan_sheet_mm_dimension_tokens"] = list(
         mm.get("plan_sheet_mm_dimension_tokens") or ()
     )
@@ -24979,6 +25285,15 @@ def cursor_copy_review_dimension_tokens_onto_section_row(
     payload["raster_stable_contract_receipts"] = list(
         st_ct.get("raster_stable_contract_receipts") or ()
     )
+    payload["raster_viewport_bbox_receipts"] = list(
+        vp_bb.get("raster_viewport_bbox_receipts") or ()
+    )
+    payload["raster_allow_derived_receipts"] = list(
+        al_dv.get("raster_allow_derived_receipts") or ()
+    )
+    payload["raster_w9_reconciliation_receipts"] = list(
+        w9_rc.get("raster_w9_reconciliation_receipts") or ()
+    )
     payload["orthogonalised"] = False
     payload["height_authority"] = False
     payload["full_height_wall"] = False
@@ -25264,6 +25579,9 @@ def cursor_section_not_room_bind_gate(
     raster_w2_page_point_receipts: Sequence[Any] | None = None,
     raster_empty_id_receipts: Sequence[Any] | None = None,
     raster_stable_contract_receipts: Sequence[Any] | None = None,
+    raster_viewport_bbox_receipts: Sequence[Any] | None = None,
+    raster_allow_derived_receipts: Sequence[Any] | None = None,
+    raster_w9_reconciliation_receipts: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """One-call AG/MAX gate: open-plan sections do not unique-bind a finish.
 
@@ -25493,6 +25811,9 @@ def cursor_section_not_room_bind_gate(
     W2 graph is native PDF-point linework only. No metres. No thickness.
     Empty or non-finite ids are rejected at construction.
     QuantityEvidence requires stable_contract_id; guessed ids abstain.
+    A caller viewport bbox is never inferred from drawing content.
+    --allow-derived stays off; a DERIVED viewport is not FIRM.
+    W9 reconciliation tallies only and does not decide wall truth.
     """
     page_marks = tuple(
         row
@@ -26227,6 +26548,15 @@ def cursor_section_not_room_bind_gate(
     )
     st_ct = cursor_quantity_evidence_requires_stable_contract_id(
         raster_stable_contract_receipts,
+    )
+    vp_bb = cursor_viewport_bbox_is_never_inferred(
+        raster_viewport_bbox_receipts,
+    )
+    al_dv = cursor_allow_derived_is_off_by_default(
+        raster_allow_derived_receipts,
+    )
+    w9_rc = cursor_w9_does_not_decide_wall_truth(
+        raster_w9_reconciliation_receipts,
     )
     skip = bool(
         registrar.get("skip_wall_bounded_unique_mark_registrar")
@@ -27185,6 +27515,18 @@ def cursor_section_not_room_bind_gate(
             st_ct.get("raster_stable_contract_receipts") or ()
         ),
         "quantity_evidence_requires_stable_contract_id": True,
+        "raster_viewport_bbox_receipts": list(
+            vp_bb.get("raster_viewport_bbox_receipts") or ()
+        ),
+        "viewport_bbox_is_never_inferred": True,
+        "raster_allow_derived_receipts": list(
+            al_dv.get("raster_allow_derived_receipts") or ()
+        ),
+        "allow_derived_is_off_by_default": True,
+        "raster_w9_reconciliation_receipts": list(
+            w9_rc.get("raster_w9_reconciliation_receipts") or ()
+        ),
+        "w9_does_not_decide_wall_truth": True,
         "page_scale_calibration": False,
         "scale_authority": False,
         "cu30_sidecar_is_not_unique_bind": True,
@@ -27906,6 +28248,15 @@ def cursor_corroborated_figured_area_section_handoff(
         ),
         "raster_stable_contract_receipts": list(
             payload.get("raster_stable_contract_receipts") or ()
+        ),
+        "raster_viewport_bbox_receipts": list(
+            payload.get("raster_viewport_bbox_receipts") or ()
+        ),
+        "raster_allow_derived_receipts": list(
+            payload.get("raster_allow_derived_receipts") or ()
+        ),
+        "raster_w9_reconciliation_receipts": list(
+            payload.get("raster_w9_reconciliation_receipts") or ()
         ),
         "height_authority": False,
         "measurement_authorized": False,
