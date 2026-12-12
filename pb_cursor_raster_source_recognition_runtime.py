@@ -1582,6 +1582,7 @@ def _cursor_apply_four_lane_cu_overlays(
         cursor_four_lane_source_evidence_packet,
         floor_section_and_ceiling_cu_overlays,
         max02a_fixture_removal_assist_receipt,
+        nonstructural_pattern_cu_overlays,
         opening_host_and_room_cu_overlays,
         opening_kind_detail_cu_overlays,
     )
@@ -1690,6 +1691,50 @@ def _cursor_apply_four_lane_cu_overlays(
                 tasks[task_id] = _task(task_id, status, reason, n=n)
 
     _apply_overlays(cu_task_overlays_from_four_lane_evidence(four_lane))
+
+    hatch_n = 0
+    decorative_glaz_n = 0
+    for word in source_words or ():
+        fields = _cursor_word_fields(word)
+        if fields is None:
+            continue
+        text = str(fields.get("text") or "").strip().upper()
+        if not text:
+            continue
+        if any(tok in text for tok in ("HATCH", "GREEN", "EXISTING", "DEMO", "LEGEND")):
+            hatch_n += 1
+        if any(tok in text for tok in ("CABINET", "SHOWER", "MIRROR", "SPLASH")):
+            decorative_glaz_n += 1
+    structural_glaz_n = sum(
+        1
+        for row in openings
+        if str(row.get("kind") or row.get("opening_kind") or "").lower()
+        in {"window", "glazing", "shopfront"}
+    )
+    removal = four_lane.get("fixture_nonstructural_removal") or {}
+    blanking = removal.get("blanking_counts") if isinstance(removal, Mapping) else {}
+    repeat_n = 0
+    if isinstance(blanking, Mapping):
+        named = blanking.get("named_nonstructural")
+        if isinstance(named, (list, tuple)):
+            repeat_n = len(named)
+        elif type(named) is int:
+            repeat_n = named
+    if repeat_n <= 0:
+        repeat_n = len(furniture)
+    retained_wall_n = len(
+        (removal.get("retained_protected_path_indices") or ())
+        if isinstance(removal, Mapping) else ()
+    ) or len(wall_ids)
+    _apply_overlays(
+        nonstructural_pattern_cu_overlays(
+            green_hatch_or_legend_count=hatch_n,
+            structural_glazing_count=structural_glaz_n,
+            decorative_glazing_count=decorative_glaz_n,
+            retained_wall_path_count=retained_wall_n,
+            repeated_pattern_count=repeat_n,
+        )
+    )
 
     wall_rows = ()
     if isinstance(canonical_model, Mapping):
@@ -1852,6 +1897,15 @@ def _cursor_apply_four_lane_cu_overlays(
         "window_count": window_count,
         "micro_gap_count": len(micro_gaps),
         "host_authenticated": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+    four_lane["nonstructural_pattern_evidence"] = {
+        "green_hatch_or_legend_count": hatch_n,
+        "structural_glazing_count": structural_glaz_n,
+        "decorative_glazing_count": decorative_glaz_n,
+        "repeated_pattern_count": repeat_n,
+        "wall_authority": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
     }
