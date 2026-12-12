@@ -187,6 +187,8 @@ class DimensionReferenceStageResult:
     shared_walls: list = field(default_factory=list)
     boundary_gaps: list = field(default_factory=list)
     page_role: dict = field(default_factory=dict)
+    doorway_links: list = field(default_factory=list)
+    open_plan_rooms: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -197,6 +199,7 @@ class DimensionReferenceStageResult:
             "wall_thickness_evidence": self.wall_thickness_evidence, "rings": self.rings,
             "named_dimensions": self.named_dimensions, "exterior_role_witness": self.exterior_role_witness,
             "shared_walls": self.shared_walls, "boundary_gaps": self.boundary_gaps, "page_role": self.page_role,
+            "doorway_links": self.doorway_links, "open_plan_rooms": self.open_plan_rooms,
             "diagnostic_only": True, "takeoff_eligible": False, "commercial_projection_allowed": False,
             "physical_room_identity_issued": False, "tracer_geometry_changed": False,
         }
@@ -666,12 +669,20 @@ def wall_width_pocket(ring: Any, strips: Mapping[Any, Any], *, noise_pt: float =
     return polygon.buffer(-local / 2.0, join_style=2).is_empty
 
 
-def shared_wall_identities(rings: Sequence[Any], names_by_ring: Mapping[str, Sequence[str]]) -> list[dict]:
+def shared_wall_identities(rings: Sequence[Any], names_by_ring: Mapping[str, Sequence[str]],
+                           thickness_rows: Sequence[Mapping[str, Any]] = ()) -> list[dict]:
     """CL15: for every wall owner the tracer recorded on ring edges, the rings (and their names) on its faces.
 
     Read only from the tracer's own ``edge_owner_ids``; doorway closures are listed separately so a door between two
     rooms is not read as a wall between them. A wall bounded by exactly two rings is a shared internal wall.
     """
+    thickness_by_path: dict[int, set] = {}
+    for row in thickness_rows:
+        if row.get("status") == "AUTHENTICATED_THICKNESS":
+            for key in row.get("strip_keys", ()):
+                index = _strip_path_index(key)
+                if index is not None:
+                    thickness_by_path.setdefault(index, set()).add(float(row["value_mm"]))
     owners: dict[str, set] = {}
     for ring in rings:
         rid = str(ring.record_id)
@@ -684,8 +695,12 @@ def shared_wall_identities(rings: Sequence[Any], names_by_ring: Mapping[str, Seq
         closure = "closure" in owner.lower() or owner.lower().startswith(("door", "aperture"))
         kind = ("doorway_closure" if closure else "shared_internal_wall" if len(ring_ids) == 2
                 else "single_room_face" if len(ring_ids) == 1 else "wall_on_three_or_more_rings")
+        path = _owner_path_index(owner)
         out.append({"owner_id": owner, "kind": kind, "ring_record_ids": ring_ids,
-                    "room_names": [list(names_by_ring.get(r, ())) for r in ring_ids]})
+                    "room_names": [list(names_by_ring.get(r, ())) for r in ring_ids],
+                    "both_room_identities_named": kind == "shared_internal_wall"
+                    and all(names_by_ring.get(r) for r in ring_ids),
+                    "authenticated_thickness_mm": sorted(thickness_by_path.get(path, ())) if path is not None else []})
     return out
 
 
@@ -757,6 +772,143 @@ def boundary_gap_candidates(lines: Sequence[ReferenceLine], strips: Mapping[Any,
     return out
 
 
+def _owner_kind(owner: str) -> str:
+    o = str(owner).lower()
+    if "closure" in o or o.startswith(("door", "aperture")):
+        return "closure"
+    if o.startswith(("layered_wall_strip:", "layered_wall_fill:")):
+        return "wall"
+    return "other"
+
+
+def _owner_path_index(owner: str) -> Optional[int]:
+    if _owner_kind(owner) != "wall":
+        return None
+    try:
+        return int(str(owner).rsplit(":", 1)[1])
+    except (ValueError, IndexError):
+        return None
+
+
+def _strip_path_index(key: Any) -> Optional[int]:
+    """Path index of a recorder strip key ``(path_index, x0, y0, x1, y1)``, also when the key arrives as its str."""
+    if isinstance(key, tuple) and key:
+        key = key[0]
+    try:
+        return int(str(key).strip("()").split(",")[0])
+    except ValueError:
+        return None
+
+
+def _edge_owners(ring: Any, edge_count: int) -> list[tuple]:
+    owners = list(getattr(ring, "edge_owner_ids", ()) or ())
+    return owners if len(owners) == edge_count else [()] * edge_count
+
+
+def wall_junctions(ring: Any, row: Mapping[str, Any], lines: Sequence[ReferenceLine],
+                   *, vertex_tolerance_pt: float = FACE_TOLERANCE_PT) -> list[dict]:
+    """CL13: every corner of a ring, classified from the tracer's own edge owners and the reference lines.
+
+    A wall junction is authenticated when both edges meeting at the vertex are traced wall faces, both lie on
+    face-bound dimension reference lines, and those two lines intersect at the vertex. Any angle is allowed. A corner
+    with a doorway closure on one side is a jamb, not a wall junction. Nothing is moved.
+    """
+    edges = row["edges"]
+    n = len(edges)
+    if n < 3:
+        return []
+    by_id = {l.line_id: l for l in lines}
+    owners = _edge_owners(ring, n)
+    out = []
+    for i in range(n):
+        a, b = edges[i - 1], edges[i]
+        oa, ob = owners[i - 1], owners[i]
+        kinds = {_owner_kind(o) for o in (*oa, *ob)}
+        vertex = b["start"]
+        da = _unit(_sub(a["end"], a["start"]))
+        db = _unit(_sub(b["end"], b["start"]))
+        turn = math.degrees(math.atan2(da[0] * db[1] - da[1] * db[0], _dot(da, db)))
+        la, lb = by_id.get(a["reference_line_id"]), by_id.get(b["reference_line_id"])
+        meets = None
+        if la is not None and lb is not None and not _parallel(la.direction, lb.direction):
+            hit = _intersect(la.point, la.direction, lb.point, lb.direction)
+            meets = hit is not None and _len(_sub(hit, vertex)) <= vertex_tolerance_pt
+        if "closure" in kinds:
+            status = "DOORWAY_JAMB"
+        elif kinds == {"wall"} and meets:
+            status = "JUNCTION_AUTHENTICATED"
+        elif kinds == {"wall"}:
+            status = "WALL_JUNCTION_UNREFERENCED"
+        else:
+            status = "JUNCTION_OWNER_UNKNOWN"
+        wall_a = {o for o in oa if _owner_kind(o) == "wall"}
+        wall_b = {o for o in ob if _owner_kind(o) == "wall"}
+        out.append({
+            "vertex": vertex, "turn_deg": _r(turn, 2), "status": status,
+            "junction_kind": ("same_wall_return" if wall_a and wall_a == wall_b
+                              else "two_wall_junction" if wall_a and wall_b else "mixed"),
+            "edge_owner_ids": [list(oa), list(ob)],
+            "reference_line_ids": [a["reference_line_id"], b["reference_line_id"]],
+        })
+    return out
+
+
+def doorway_room_links(rings: Sequence[Any], ring_rows: Sequence[Mapping[str, Any]],
+                       names_by_ring: Mapping[str, Sequence[str]], mm_per_pt: Optional[float]) -> list[dict]:
+    """CL17: each doorway closure the tracer used, tied to the exact edge it forms on each room polygon it bounds.
+
+    Read from the tracer's ``edge_owner_ids``: no closure is created, moved or widened here.
+    """
+    chords: dict[str, list] = {}
+    for ring, row in zip(rings, ring_rows):
+        edges = row["edges"]
+        for idx, owners in enumerate(_edge_owners(ring, len(edges))):
+            for owner in owners:
+                if _owner_kind(owner) == "closure":
+                    e = edges[idx]
+                    chords.setdefault(str(owner), []).append({
+                        "ring_record_id": row["ring_record_id"], "edge_index": idx, "start": e["start"],
+                        "end": e["end"],
+                        "length_mm": _r(e["length_pt"] * mm_per_pt, 1) if mm_per_pt is not None else None})
+    out = []
+    for owner in sorted(chords):
+        rows = chords[owner]
+        ring_ids = sorted({r["ring_record_id"] for r in rows})
+        widths = [r["length_mm"] for r in rows if r["length_mm"] is not None]
+        out.append({
+            "closure_id": owner, "polygon_edges": rows, "ring_record_ids": ring_ids,
+            "room_names": [list(names_by_ring.get(r, ())) for r in ring_ids],
+            "kind": ("door_between_two_rooms" if len(ring_ids) == 2
+                     else "door_to_untraced_side" if len(ring_ids) == 1 else "closure_on_many_rings"),
+            "chord_width_mm": max(widths) if widths else None,
+            "closure_created_here": False,
+        })
+    return out
+
+
+def open_plan_rooms(ring_rows: Sequence[Mapping[str, Any]], gaps: Sequence[Mapping[str, Any]],
+                    links: Sequence[Mapping[str, Any]]) -> list[dict]:
+    """CL16: rings that hold two or more distinct room names are one physical room with several finish sections.
+
+    The ring stays one physical parent room; its named sections, the open reference-line gaps inside it and the doors
+    on it are listed. No dividing wall or section line is created.
+    """
+    out = []
+    for row in ring_rows:
+        names = list(dict.fromkeys(row["room_names"]))
+        if len(names) < 2:
+            continue
+        rid = row["ring_record_id"]
+        out.append({
+            "physical_parent_ring_id": rid, "section_names": names,
+            "section_label_count": len(row["room_names"]),
+            "section_boundary_gap_candidates": [g for g in gaps if rid in g["ring_record_ids"]],
+            "doorway_closure_ids": [l["closure_id"] for l in links if rid in l["ring_record_ids"]],
+            "dividing_wall_created": False, "sections_split_here": False,
+        })
+    return out
+
+
 # ---------------------------------------------------------------- CL05 names ---------------------------------------------
 def _named_dimensions(words: Sequence[Sequence[Any]], figures: Sequence[AcceptedFigure]) -> list[dict]:
     from pb_labelled_chain_room_dimension_shadow import chain_labels
@@ -807,6 +959,7 @@ def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segm
                  for r in rings]
     for ring, row in zip(rings, ring_rows):
         row["wall_width_pocket"] = wall_width_pocket(ring, strips)
+        row["wall_junctions"] = wall_junctions(ring, row, lines)
     named = []
     if words:
         try:
@@ -823,6 +976,9 @@ def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segm
     reasons = []
     if not any(l.status == STATUS_FACE_BOUND for l in lines):
         reasons.append("no_reference_line_on_a_traced_face")
+    thickness = wall_thickness_evidence(figures, lines, strips, mm_per_pt)
+    gaps = boundary_gap_candidates(lines, strips, rings, mm_per_pt, names_by_ring)
+    links = doorway_room_links(rings, ring_rows, names_by_ring, mm_per_pt)
     return DimensionReferenceStageResult(
         "CANDIDATE" if not reasons else "ABSTAINED", reasons, scale,
         figures=[{"observation_id": f.observation_id, "text": f.raw_text, "value_mm": f.value_mm,
@@ -831,11 +987,11 @@ def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segm
                  for f in figures],
         reference_lines=lines,
         perimeter_registration=perimeter_registration(lines, figures, outer_polygon, mm_per_pt),
-        wall_thickness_evidence=wall_thickness_evidence(figures, lines, strips, mm_per_pt),
+        wall_thickness_evidence=thickness,
         rings=ring_rows, named_dimensions=named,
         exterior_role_witness=exterior_role_witness(lines, figures, outer_polygon, mm_per_pt),
-        shared_walls=shared_wall_identities(rings, names_by_ring),
-        boundary_gaps=boundary_gap_candidates(lines, strips, rings, mm_per_pt, names_by_ring))
+        shared_walls=shared_wall_identities(rings, names_by_ring, thickness),
+        boundary_gaps=gaps, doorway_links=links, open_plan_rooms=open_plan_rooms(ring_rows, gaps, links))
 
 
 REASON_NOT_FLOOR_PLAN = "not_a_floor_plan_page"
@@ -909,3 +1065,87 @@ def draw_stage(canvas: Any, result: DimensionReferenceStageResult, *, extent: fl
         canvas.draw_line(fitz.Point(px - dx * extent, py - dy * extent), fitz.Point(px + dx * extent,
                          py + dy * extent), color=colour, width=0.5 if colour_of_line.get(line.line_id) else 0.3,
                          dashes=dashes)
+
+
+# ---------------------------------------------------------------- CL19 animation frames ----------------------------------
+# Ordered progress frames for the tracer's progress callback, after ``wall_room_topology_ready`` (.56). Each frame
+# draws on top of the original page; the caller reports them in this order with these fractions.
+ANIMATION_FRAMES: tuple[tuple[str, float], ...] = (
+    ("dimension_figures", .560),               # accepted figures and the ones recovered from rail gaps
+    ("dimension_reference_lines", .565),       # every reference line, projected
+    ("dimension_reference_faces", .570),       # face-bound lines solid, unauthenticated ones dashed
+    ("dimension_room_references", .575),       # each room in its colour, its referenced edges thick
+    ("dimension_junctions_and_gaps", .580),    # authenticated junctions, doorway jambs, open gaps, pockets
+)
+_GREY, _LIGHT, _RED, _GREEN, _AMBER = (.55, .55, .55), (.8, .8, .8), (.85, .1, .1), (.05, .6, .2), (.95, .6, .05)
+
+
+def _draw_figures(canvas, result):
+    import fitz
+
+    for f in result.figures:
+        (ax, ay), (bx, by) = f["endpoints"]
+        canvas.draw_line(fitz.Point(ax, ay), fitz.Point(bx, by),
+                         color=_AMBER if f["recovered_from_rail_gap"] else (.1, .3, .9), width=0.9)
+
+
+def _draw_lines(canvas, result, *, by_status: bool, extent: float = 4000.0, colours: Mapping[str, tuple] = ()):
+    import fitz
+
+    colours = dict(colours or {})
+    for line in result.reference_lines:
+        (px, py), (dx, dy) = line.point, line.direction
+        bound = line.status == STATUS_FACE_BOUND
+        colour = colours.get(line.line_id) or (_GREY if (bound or not by_status) else _LIGHT)
+        canvas.draw_line(fitz.Point(px - dx * extent, py - dy * extent), fitz.Point(px + dx * extent, py + dy * extent),
+                         color=colour, width=0.5 if line.line_id in colours else 0.3,
+                         dashes=None if (bound or not by_status) else "[3 3] 0")
+
+
+def _draw_rooms(canvas, result, *, extent: float = 4000.0):
+    import fitz
+
+    colour_of_line = {}
+    for ring in result.rings:
+        colour = tuple(ring["colour_rgb"])
+        pts = [fitz.Point(*e["start"]) for e in ring["edges"]]
+        if len(pts) >= 3:
+            canvas.draw_polyline(pts + [pts[0]], color=colour, width=0.8)
+        for e in ring["edges"]:
+            if e["reference_line_id"]:
+                colour_of_line.setdefault(e["reference_line_id"], colour)
+                canvas.draw_line(fitz.Point(*e["start"]), fitz.Point(*e["end"]), color=colour, width=2.0)
+    _draw_lines(canvas, result, by_status=True, extent=extent, colours=colour_of_line)
+
+
+def _draw_junctions_and_gaps(canvas, result):
+    import fitz
+
+    for ring in result.rings:
+        for j in ring.get("wall_junctions", ()):
+            colour = {"JUNCTION_AUTHENTICATED": _GREEN, "DOORWAY_JAMB": _AMBER}.get(j["status"])
+            if colour is not None:
+                canvas.draw_circle(fitz.Point(*j["vertex"]), 1.6, color=colour, width=0.8)
+        if ring.get("wall_width_pocket"):
+            pts = [fitz.Point(*e["start"]) for e in ring["edges"]]
+            canvas.draw_polyline(pts + [pts[0]], color=_RED, width=1.2)
+    for g in result.boundary_gaps:
+        canvas.draw_line(fitz.Point(*g["start"]), fitz.Point(*g["end"]), color=_RED, width=2.0)
+
+
+def draw_stage_frame(canvas: Any, result: DimensionReferenceStageResult, frame: str, *,
+                     extent: float = 4000.0) -> None:
+    """Draw one named ``ANIMATION_FRAMES`` frame; each frame repeats what the earlier frames established."""
+    names = [name for name, _ in ANIMATION_FRAMES]
+    if frame not in names:
+        raise ValueError(f"unknown frame {frame!r}")
+    step = names.index(frame)
+    _draw_figures(canvas, result)
+    if step == 1:
+        _draw_lines(canvas, result, by_status=False, extent=extent)
+    elif step == 2:
+        _draw_lines(canvas, result, by_status=True, extent=extent)
+    elif step >= 3:
+        _draw_rooms(canvas, result, extent=extent)
+    if step >= 4:
+        _draw_junctions_and_gaps(canvas, result)

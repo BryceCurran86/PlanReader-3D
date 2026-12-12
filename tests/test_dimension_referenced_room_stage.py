@@ -508,3 +508,138 @@ def test_caller_page_role_overrides_and_is_typed():
                                     floor_plan_page=False).reason_codes == [stage.REASON_NOT_FLOOR_PLAN]
         with pytest.raises(TypeError):
             stage.stage_for_page(page, page_index=0, strips={}, rings=[], floor_plan_page="yes")
+
+
+# ------------------------------------------------------------------------------- CL13/CL15/CL16/CL17/CL18/CL19
+WALL_OWNERS = (("layered_wall_strip:1",), ("layered_wall_strip:2",), ("layered_wall_strip:3",),
+               ("layered_wall_strip:4",))
+
+
+def _owned(ring, owners, **extra):
+    return SimpleNamespace(record_id=ring.record_id, polygon_pdf_pts=ring.polygon_pdf_pts, area_pt2=ring.area_pt2,
+                           status=ring.status, edge_owner_ids=owners, **extra)
+
+
+def _tuple_keyed(plan):
+    """The recorder's real key shape: (path_index, x0, y0, x1, y1)."""
+    order = {"strip:top": 1, "strip:right": 2, "strip:bottom": 3, "strip:left": 4}
+    out = {}
+    for key, poly in plan.strips.items():
+        xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+        out[(order[key], min(xs), min(ys), max(xs), max(ys))] = poly
+    return out
+
+
+@pytest.mark.parametrize("angle", ANGLES, ids=["upright", "angled_30deg"])
+def test_cl13_every_room_corner_is_an_authenticated_wall_junction(angle):
+    plan = Plan(mm_per_pt=100 * 25.4 / 72, style="hash", angle=angle)
+    (row,) = plan.run(rings=[_owned(plan.rings[0], WALL_OWNERS)]).rings
+    junctions = row["wall_junctions"]
+    assert len(junctions) == 4
+    assert all(j["status"] == "JUNCTION_AUTHENTICATED" and j["junction_kind"] == "two_wall_junction"
+               for j in junctions)
+    assert all(abs(abs(j["turn_deg"]) - 90.0) < 0.01 for j in junctions)
+
+
+def test_cl13_doorway_corner_is_a_jamb_and_unreferenced_corner_is_not_authenticated():
+    plan = Plan(mm_per_pt=100 * 25.4 / 72, style="hash")
+    owners = (("layered_wall_strip:1",), ("layered_doorway_closure:d1",), ("layered_wall_strip:3",),
+              ("layered_wall_strip:4",))
+    (row,) = plan.run(rings=[_owned(plan.rings[0], owners)]).rings
+    statuses = [j["status"] for j in row["wall_junctions"]]
+    assert statuses.count("DOORWAY_JAMB") == 2 and statuses.count("JUNCTION_AUTHENTICATED") == 2
+    far = ((600.0, 600.0), (640.0, 600.0), (640.0, 650.0), (600.0, 650.0))
+    (far_row,) = plan.run(rings=[_owned(Ring("ring:far", far, _area(far)), WALL_OWNERS)]).rings
+    assert {j["status"] for j in far_row["wall_junctions"]} == {"WALL_JUNCTION_UNREFERENCED"}
+
+
+def test_cl15_shared_wall_carries_both_rooms_and_its_authenticated_thickness():
+    plan = Plan(mm_per_pt=100 * 25.4 / 72, style="hash")
+    strips = _tuple_keyed(plan)
+    result = plan.run(strips=strips, rings=[_owned(plan.rings[0], WALL_OWNERS)])
+    rows = {r["owner_id"]: r for r in result.shared_walls}
+    assert rows["layered_wall_strip:1"]["authenticated_thickness_mm"] == [90.0]
+    a = Ring("ring:a", ((0, 0), (10, 0), (10, 10), (0, 10)), 100.0)
+    b = Ring("ring:b", ((12, 0), (22, 0), (22, 10), (12, 10)), 100.0)
+    a = _owned(a, (("layered_wall_strip:1",), ("layered_wall_strip:9",), ("layered_wall_strip:2",),
+                   ("layered_wall_strip:3",)))
+    b = _owned(b, (("layered_wall_strip:4",), ("layered_wall_strip:5",), ("layered_wall_strip:6",),
+                   ("layered_wall_strip:9",)))
+    thick = [{"status": "AUTHENTICATED_THICKNESS", "value_mm": 90.0, "strip_keys": [str((9, 1.0, 2.0, 3.0, 4.0))]}]
+    (row,) = [r for r in stage.shared_wall_identities([a, b], {"ring:a": ["BED 1"], "ring:b": ["HALL"]}, thick)
+              if r["owner_id"] == "layered_wall_strip:9"]
+    assert row["kind"] == "shared_internal_wall" and row["both_room_identities_named"] is True
+    assert row["room_names"] == [["BED 1"], ["HALL"]] and row["authenticated_thickness_mm"] == [90.0]
+
+
+def test_cl16_open_plan_room_stays_one_parent_with_named_sections():
+    rows = [{"ring_record_id": "ring:open", "room_names": ["KITCHEN", "DINING", "KITCHEN"]},
+            {"ring_record_id": "ring:bed", "room_names": ["BED 1"]}]
+    gaps = [{"ring_record_ids": ["ring:open"], "gap_mm": 900.0}]
+    links = [{"closure_id": "layered_doorway_closure:d1", "ring_record_ids": ["ring:bed", "ring:open"]}]
+    (room,) = stage.open_plan_rooms(rows, gaps, links)
+    assert room["physical_parent_ring_id"] == "ring:open"
+    assert room["section_names"] == ["KITCHEN", "DINING"] and room["section_label_count"] == 3
+    assert room["section_boundary_gap_candidates"] == gaps
+    assert room["doorway_closure_ids"] == ["layered_doorway_closure:d1"]
+    assert room["dividing_wall_created"] is False and room["sections_split_here"] is False
+
+
+def test_cl17_door_is_tied_to_the_edge_it_forms_on_each_room_polygon():
+    k = 100 * 25.4 / 72
+    door = 820.0 / k
+    left = Ring("ring:left", ((0, 0), (50, 0), (50, 20), (50, 20 + door), (50, 60), (0, 60)), 3000.0)
+    right = Ring("ring:right", ((50, 0), (100, 0), (100, 60), (50, 60), (50, 20 + door), (50, 20)), 3000.0)
+    closure = "layered_doorway_closure:d7"
+    left = _owned(left, (("layered_wall_strip:1",), ("layered_wall_strip:2",), (closure,),
+                         ("layered_wall_strip:2",), ("layered_wall_strip:3",), ("layered_wall_strip:4",)))
+    right = _owned(right, (("layered_wall_strip:1",), ("layered_wall_strip:5",), ("layered_wall_strip:3",),
+                           ("layered_wall_strip:2",), (closure,), ("layered_wall_strip:2",)))
+    rows = [stage.ring_references(r, [], [], k) for r in (left, right)]
+    (link,) = stage.doorway_room_links([left, right], rows, {"ring:left": ["BED 1"], "ring:right": ["HALL"]}, k)
+    assert link["kind"] == "door_between_two_rooms"
+    assert link["chord_width_mm"] == pytest.approx(820.0, abs=0.5)
+    assert {(e["ring_record_id"], e["edge_index"]) for e in link["polygon_edges"]} == {("ring:left", 2),
+                                                                                       ("ring:right", 4)}
+    assert link["room_names"] == [["BED 1"], ["HALL"]] and link["closure_created_here"] is False
+
+
+def test_cl18_cabinetry_on_a_wall_face_line_is_never_a_wall_anywhere_in_the_output():
+    """A bench/cabinet outline collinear with a dimensioned wall face is not a traced strip, so no output uses it."""
+    k = 100 * 25.4 / 72
+    plan = Plan(mm_per_pt=k, style="hash")
+    x0, y0 = 150.0, 150.0
+    cabinet = [(x0, y0 + 40.0), (x0 + 600.0 / k, y0 + 40.0), (x0 + 600.0 / k, y0 + 60.0), (x0, y0 + 60.0)]
+    bench = Obs("bench", 600.0, ((x0, y0 + 30.0), (x0 + 600.0 / k, y0 + 30.0)), (0, 0, 1, 1))
+    result = plan.run(observations=plan.observations + [bench], rings=[_owned(plan.rings[0], WALL_OWNERS)])
+    keys = set(plan.strips)
+    assert all(set(l.bound_strip_keys) <= keys for l in result.reference_lines)
+    assert all(set(w["strip_keys"]) <= keys for w in result.wall_thickness_evidence)
+    assert all(set(sum(g["strip_keys_either_side"], [])) <= keys for g in result.boundary_gaps)
+    bench_lines = [l for l in result.reference_lines if "bench" in l.observation_ids]
+    assert any(l.status == STATUS_PROJECTED for l in bench_lines)   # the cabinet's far edge is not a wall
+    (row,) = result.rings
+    assert row["status"] == RING_REFERENCE_CLOSED and row["vertex_count"] == 4
+    assert {j["status"] for j in row["wall_junctions"]} == {"JUNCTION_AUTHENTICATED"}
+    assert cabinet   # drawn on the page, never passed to the stage as a wall
+
+
+def test_cl19_animation_frames_are_ordered_and_each_draws():
+    names = [n for n, _ in stage.ANIMATION_FRAMES]
+    fractions = [f for _, f in stage.ANIMATION_FRAMES]
+    assert fractions == sorted(fractions) and fractions[0] >= .56 and fractions[-1] < .6
+    assert len(set(names)) == len(names) == 5
+    plan = Plan(mm_per_pt=100 * 25.4 / 72, style="hash")
+    result = _partitioned(900.0)
+    result.rings[0]["wall_junctions"] = [{"vertex": [150.0, 150.0], "status": "JUNCTION_AUTHENTICATED"}]
+    counts = []
+    for name in names:
+        with fitz.open() as doc:
+            canvas = doc.new_page(width=700, height=700)
+            stage.draw_stage_frame(canvas, result, name)
+            counts.append(len(canvas.get_drawings()))
+    assert all(c > 0 for c in counts)
+    assert counts[-1] > counts[0]
+    with fitz.open() as doc, pytest.raises(ValueError):
+        stage.draw_stage_frame(doc.new_page(), result, "nope")
+    assert plan
