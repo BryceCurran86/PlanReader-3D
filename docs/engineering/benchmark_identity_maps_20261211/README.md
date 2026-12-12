@@ -22,6 +22,7 @@ choose a binding. An item with no row of its own stays unbound and counts as mis
 | Q5446 | Ground-floor ensuite floor renamed | page 1, Ground-floor ensuite floor tiles; the only such row |
 | Q5446 | First-floor bathroom and ground-floor living floors bound | page 2 First-floor bathroom, page 1 Ground-floor Living; one row each |
 | 3Laurel | Copy of `3laurel_production_identity_map_20261211` | see that folder |
+| 3Laurel | Main living and GF living ceilings bound (12 December 2026) | the whole-building ceiling rows of PR #5246: building 1 of 2 on page 3 (the main house, its GARAGE left out) and building 2 of 2 (the granny flat); bound by building outline and its rooms, not by value |
 
 ## Result on the runs of 11 December 2026
 
@@ -38,3 +39,9 @@ project manifest is still `INCOMPLETE`, so no official score is published.
 
 The Q5446 item outside tolerance is the first-floor bathroom floor: the run measures 4.13 m2, the figured 1910 x 3060 gives
 5.84 m2. It stays bound, because it is the right room with a wrong measurement.
+
+## Two ceiling bindings added on 12 December 2026
+
+The two whole-house ceiling items name the rows that `--layered-building-ceiling-totals` gives (PR #5246, off by default).
+Without that switch the rows do not exist, so the two items count as missed, as before: the 11 December runs still score
+77 / 3 / 40. With the switch on, the 3Laurel run of 12 December scores 79 matched, 3 outside tolerance, 38 missed.
