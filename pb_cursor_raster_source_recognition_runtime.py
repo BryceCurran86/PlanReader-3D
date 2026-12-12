@@ -12275,6 +12275,11 @@ def cursor_exclude_schedule_or_legend_code_occurrences(
 
 
 def _cursor_word_fields(word: Any) -> dict[str, Any] | None:
+    """Normalize Mapping, object, or native PyMuPDF word tuples.
+
+    Untagged fitz ``get_text('words')`` rows are ``(x0,y0,x1,y1,text,block,line,...)``.
+    Dropping those tuples zeroed plan-sheet finish marks on CAD pages.
+    """
     if isinstance(word, Mapping):
         text = str(word.get("text") or word.get("code") or "")
         bbox = word.get("bbox_pdf_pts") or word.get("bbox")
@@ -12283,6 +12288,14 @@ def _cursor_word_fields(word: Any) -> dict[str, Any] | None:
             page = _canonical_page_tag(word.get("page_id"))
         block = word.get("block_no")
         line = word.get("line_no")
+    elif isinstance(word, Sequence) and not isinstance(word, (str, bytes)):
+        parsed = _word_text_box_line(word)
+        if parsed is None:
+            return None
+        text, bbox, line_key = parsed
+        page = None
+        block = line_key[0] if line_key is not None else None
+        line = line_key[1] if line_key is not None else None
     else:
         text = str(getattr(word, "text", "") or "")
         bbox = getattr(word, "bbox_pdf_pts", None) or getattr(word, "bbox", None)

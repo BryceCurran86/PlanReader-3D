@@ -2019,6 +2019,36 @@ def test_native_fitz_words_carry_page_index_and_extractor_live_field(tmp_path):
     assert live["commercial_publishable"] is False
 
 
+def test_raw_fitz_word_tuples_recover_plan_finish_marks_not_legend_only():
+    """Untagged PyMuPDF word tuples must keep plan FT marks after legend drop."""
+    words = (
+        (100.0, 100.0, 120.0, 112.0, "FT2", 1, 0, 0),
+        (200.0, 180.0, 220.0, 192.0, "FT3", 2, 0, 0),
+        (500.0, 900.0, 520.0, 912.0, "FT1", 9, 0, 0),
+        (530.0, 900.0, 550.0, 912.0, "FT2", 9, 0, 1),
+        (560.0, 900.0, 580.0, 912.0, "FT3", 9, 0, 2),
+        (590.0, 900.0, 610.0, 912.0, "EPX", 9, 0, 3),
+    )
+    negatives = cursor_schedule_or_legend_code_typed_negatives(
+        words, page_index=0,
+    )
+    assert negatives
+    assert {str(row.get("kind") or "") for row in negatives} <= {
+        "packed_legend_row", "schedule_line", "schedule_column",
+    }
+    marks = cursor_plan_sheet_material_code_occurrences(words, negatives)
+    codes = {row["code"] for row in marks}
+    assert "FT2" in codes
+    assert "FT3" in codes
+    assert all(row.get("measurement_authorized") is not True for row in marks)
+    assert all(row.get("unique_plan_occurrence") is False for row in marks)
+    # Legend-row glyphs themselves must stay excluded by bbox hit.
+    legend_only = cursor_plan_sheet_material_code_occurrences(
+        words[2:], negatives,
+    )
+    assert legend_only == ()
+
+
 def test_extractor_vector_only_floor_plan_compiles_cu31_without_firm(tmp_path):
     from pb_planreader_pdf_extractor import GenericPlanReaderExtractor
 
