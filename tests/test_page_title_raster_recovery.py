@@ -691,3 +691,91 @@ def test_a_stray_mark_in_the_second_read_of_a_title_is_tolerated_but_not_in_a_co
         result = authority.resolve_page(page, 1, ocr_engine=Rereads(_block(), {"A-201": second}))
         assert result.sheet_number == "", f"{second!r} is another code"
 
+
+def test_sparse_outlined_cad_recovery_marks_dense_vector_for_title_band_ocr():
+    """Few native words + dense vector ink must prefer title-block edge bands."""
+    doc = fitz.open()
+    page = doc.new_page(width=A3[0], height=A3[1])
+    # Stamp-like native words only (DocuSign-class), not a title block.
+    _text(page, 20.0, 16.0, "DocuSign Envelope ID: ABC", size=8)
+    _linework(page, 1200)
+    analysis = authority.analyse_page(page, 1)
+    plan = analysis.recovery
+    assert plan is not None
+    assert plan.sparse is True
+    assert plan.vector is True
+    doc.close()
+
+
+def test_view_field_label_binds_drawing_title_from_ocr_cells():
+    """Bare VIEW: next to a floor-plan name is a title-block drawing title."""
+    width, height = A3
+    cells = [
+        authority.Cell(
+            text="View:", x0=595.0, y0=729.0, x1=618.0, y1=739.0, size=9.0,
+            bold=False, source="ocr",
+        ),
+        authority.Cell(
+            text="GROUND FLOOR PLAN", x0=645.0, y0=740.0, x1=789.0, y1=754.0,
+            size=12.0, bold=True, source="ocr",
+        ),
+        authority.Cell(
+            text="Drawn:", x0=595.0, y0=770.0, x1=630.0, y1=780.0, size=8.0,
+            bold=False, source="ocr",
+        ),
+        authority.Cell(
+            text="A. Smith", x0=640.0, y0=770.0, x1=700.0, y1=780.0, size=8.0,
+            bold=False, source="ocr",
+        ),
+        authority.Cell(
+            text="Scale:", x0=595.0, y0=800.0, x1=630.0, y1=810.0, size=8.0,
+            bold=False, source="ocr",
+        ),
+        authority.Cell(
+            text="1:100", x0=640.0, y0=800.0, x1=680.0, y1=810.0, size=8.0,
+            bold=False, source="ocr",
+        ),
+    ]
+    analysis = authority.analyse_cells(cells, width, height, 1, "ocr")
+    assert any(
+        "GROUND FLOOR PLAN" in str(getattr(c, "text", "")) and c.score > 0
+        for c in analysis.candidates
+    )
+
+
+def test_packed_trailing_view_label_is_peeled_for_title_binding():
+    """OCR lines that end with View: must expose VIEW as its own title label."""
+    width, height = A3
+    cells = [
+        authority.Cell(
+            text="SIMONDS HOMES RANGE (QLD) View:",
+            x0=45.0, y0=728.0, x1=900.0, y1=740.0, size=8.0,
+            bold=False, source="ocr",
+        ),
+        authority.Cell(
+            text="GROUND FLOOR PLAN", x0=645.0, y0=740.0, x1=789.0, y1=754.0,
+            size=12.0, bold=True, source="ocr",
+        ),
+        authority.Cell(
+            text="Drawn:", x0=900.0, y0=770.0, x1=940.0, y1=780.0, size=8.0,
+            bold=False, source="ocr",
+        ),
+        authority.Cell(
+            text="A. Smith", x0=950.0, y0=770.0, x1=1010.0, y1=780.0, size=8.0,
+            bold=False, source="ocr",
+        ),
+        authority.Cell(
+            text="Scale:", x0=900.0, y0=800.0, x1=940.0, y1=810.0, size=8.0,
+            bold=False, source="ocr",
+        ),
+        authority.Cell(
+            text="1:100", x0=950.0, y0=800.0, x1=990.0, y1=810.0, size=8.0,
+            bold=False, source="ocr",
+        ),
+    ]
+    analysis = authority.analyse_cells(cells, width, height, 1, "ocr")
+    assert any(
+        "GROUND FLOOR PLAN" in str(getattr(c, "text", "")) and c.score > 0
+        for c in analysis.candidates
+    )
+
