@@ -345,8 +345,10 @@ def test_tracer_reports_the_stage_snapshot_only_when_enabled(tmp_path, classifie
     source_native_trace_preview(path, 0, dimension_reference_stage=False, progress_callback=lambda p: stages_off.append(p["stage"]))
     source_native_trace_preview(path, 0,
                                 progress_callback=lambda p: stages_on.append(p["stage"]))
-    assert "dimension_reference_lines" not in stages_off
-    assert [s for s in stages_on if s != "dimension_reference_lines"] == stages_off
+    names = [name for name, _ in stage.ANIMATION_FRAMES]
+    assert not set(names).intersection(stages_off)
+    assert [s for s in stages_on if s in names] == names
+    assert [s for s in stages_on if s not in names] == stages_off
 
 
 def test_tracer_stage_failure_is_contained(tmp_path, monkeypatch, classified_floor_plan):
