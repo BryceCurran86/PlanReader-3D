@@ -30,6 +30,7 @@ class SectionFinishBinding:
     definition_id: str
     finish_code: str
     semantic_finish: str
+    authenticated_section_label: str | None = None
 
 
 def _valid_id(value):
@@ -114,6 +115,10 @@ def build_commercial_section_quantities(*, parent, parent_ring, bindings,
                         finish_occurrence_evidence_id=binding.observation_id,
                         finish_definition_record_id=binding.definition_id,
                         finish_code=binding.finish_code,semantic_finish=binding.semantic_finish)
+        if binding.authenticated_section_label is not None:
+            if not _valid_id(binding.authenticated_section_label):
+                raise ValueError("invalid authenticated section label")
+            metadata["authenticated_section_label"] = binding.authenticated_section_label
         metadata["canonical_floor_id" if family == "floor_finish_area" else "canonical_ceiling_id"] = identity
         evidence = tuple(dict.fromkeys((*parent.evidence_ids,
             *binding.metric.boundary_receipt_ids,binding.observation_id,binding.definition_id)))

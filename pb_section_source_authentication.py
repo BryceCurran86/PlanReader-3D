@@ -242,6 +242,13 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
             continue
         occurrence = sorted(intersecting, key=lambda o: o.record_id)[0]
         definition = definitions_by_occ[occurrence.record_id]
+        # Label identity must be independently read from the original native
+        # words inside this exact section, not supplied by Cursor or inferred
+        # from a finish code. Preserve only a unique explicit ownership label.
+        labels = [row["label"] for row in ownership["sections"]
+                  if row["section_id"] == section.source_section_id
+                  and shape.contains(box(*row["label_bounds_pdf_pts"]))]
+        section_label = labels[0].strip() if len(labels) == 1 else None
         out.append(SectionFinishBinding(
             metric=SectionMetric(section.source_section_id,
                 section.source_section_boundary_ids,section.source_pdf_ring),
@@ -250,5 +257,6 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
             viewport_id=viewport,family=family,occurrence_id=occurrence.record_id,
             observation_id=occurrence.source_evidence_id,
             definition_id=definition.record_id,finish_code=occurrence.code,
-            semantic_finish=occurrence.semantic_finish))
+            semantic_finish=occurrence.semantic_finish,
+            authenticated_section_label=section_label))
     return tuple(out)
