@@ -82,6 +82,7 @@ def test_genuine_maryborough_office_ft3_complete_chain(maryborough_pdf_path):
     assert q.unit == "m2"
     assert q.status.lower() == "firm"
     assert not q.abstained
+    assert q.metadata["commercial_projection_allowed"] is True
     assert authority.OFFICE_PHYSICAL_FLOOR_ID in q.input_entity_ids
 
     row = result.customer_rows[0]

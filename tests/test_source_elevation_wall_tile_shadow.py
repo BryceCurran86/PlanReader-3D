@@ -250,3 +250,18 @@ def test_window_that_matches_no_tag_or_crosses_the_zone_edge_abstains():
     rows = resolve_elevation_wall_tiles(words, drawings + other, ceiling_height_mm=2700.0, niche_width_mm=600.0,
                                         window_sizes_mm=sizes)
     assert next(r for r in rows if r.kind == KIND_WALL).area_m2 == Decimal("4.296")
+
+
+def test_registered_view_binding_requires_unique_source_zone():
+    from dataclasses import replace
+    from pb_source_elevation_wall_tile_shadow import select_unique_elevation_tile_zone
+    words, drawings = _elevation_sheet_1_to_50()
+    words += _title(95, 330, "Ensuite A") + _title(395, 330, "Ensuite B")
+    zones = resolve_elevation_wall_tiles(words, drawings, ceiling_height_mm=2700.0, niche_width_mm=600.0)
+    wall = next(r for r in zones if r.kind == KIND_WALL)
+    kw = dict(title=wall.title, width_mm=wall.width_mm, height_mm=wall.height_mm, kind=wall.kind)
+    assert select_unique_elevation_tile_zone(zones, **kw) == wall
+    assert select_unique_elevation_tile_zone((*zones, wall), **kw) is None
+    assert select_unique_elevation_tile_zone((replace(wall, status=STATUS_ABSTAINED),), **kw) is None
+    assert select_unique_elevation_tile_zone((replace(wall, area_m2=Decimal("100")),), **kw) is None
+    assert select_unique_elevation_tile_zone(zones, **{**kw, "title":"other"}) is None
