@@ -41,6 +41,6 @@ Even when closed, the neighbours print VINYL (Bed 1 and the WIR), while the benc
 
 - `%USERPROFILE%\w130`:
   - `local/combo2-20261213` = #5285 + #5282 + #5280, used for the runs.
-  - Run outputs are in `%USERPROFILE%\B121-125-{Lot16,3Laurel,Mary,Q5446}-L` (task bpzkx73zg: Lot16 finished; the others were still running).
+  - Run outputs are in `%USERPROFILE%\B121-125-{Lot16,3Laurel,Mary,Q5446}-L` (all four finished: the L rule changes only the Lot16 ensuite; other chain rooms are identical).
 - Scoring: `PYTHONPATH=. python -B <scratch>/score1.py <project> <run>.json <map>`, run from `w131`.
 - Source PDFs are read in place from `%USERPROFILE%\OneDrive\Desktop\documents\sources`.
