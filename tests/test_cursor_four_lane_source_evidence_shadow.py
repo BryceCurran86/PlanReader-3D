@@ -161,6 +161,36 @@ def test_cu_overlays_from_four_lane_never_grant_scale_or_room_auth():
     assert "bind_viewport_scale" in overlays["CU72"]["reason"]
 
 
+def test_opening_host_overlays_retain_unique_and_ambiguous_separately():
+    from pb_cursor_four_lane_source_evidence_shadow import (
+        opening_host_and_room_cu_overlays,
+        cu80_frozen120_readiness_receipt,
+    )
+
+    overlays = opening_host_and_room_cu_overlays(
+        unique_host_count=2,
+        ambiguous_host_count=1,
+        window_count=1,
+        opening_count=3,
+        duplicate_opening_ids=False,
+        doorway_closure_count=2,
+        ring_count=1,
+        narrow_cavity_ring_count=0,
+        kind_token_count=2,
+        mm_dimension_token_count=3,
+    )
+    assert overlays["CU51"]["status"] == "CANDIDATE"
+    assert "ambiguous" in overlays["CU51"]["reason"]
+    assert overlays["CU52"]["status"] == "CANDIDATE"
+    assert overlays["CU60"]["status"] == "CANDIDATE"
+    assert overlays["CU61"]["status"] == "CANDIDATE"
+    assert overlays["CU62"]["status"] == "CANDIDATE"
+    cu80 = cu80_frozen120_readiness_receipt(structural_count=4, opening_count=2)
+    assert cu80["official_frozen120_score"] is False
+    assert cu80["official_suite_result"] is None
+    assert cu80["measurement_authorized"] is False
+
+
 def test_compile_wires_four_lane_into_cu41_50_and_cu71_74():
     from pb_cursor_raster_source_recognition_runtime import compile_cursor_raster_recognition
 

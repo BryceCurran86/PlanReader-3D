@@ -446,6 +446,138 @@ def registrations_present(cross: Mapping[str, Any]) -> bool:
     return bool(rows)
 
 
+def opening_host_and_room_cu_overlays(
+    *,
+    unique_host_count: int = 0,
+    ambiguous_host_count: int = 0,
+    window_count: int = 0,
+    opening_count: int = 0,
+    duplicate_opening_ids: bool = False,
+    doorway_closure_count: int = 0,
+    ring_count: int = 0,
+    narrow_cavity_ring_count: int = 0,
+    kind_token_count: int = 0,
+    mm_dimension_token_count: int = 0,
+) -> dict[str, dict[str, Any]]:
+    """CU51–62 candidate overlays from opening/host/room evidence. Never FIRM."""
+    overlays: dict[str, dict[str, Any]] = {}
+    if unique_host_count > 0:
+        overlays["CU51"] = {
+            "status": "CANDIDATE",
+            "reason": (
+                "unique_door_hosts_retained_ambiguous_hosts_listed_separately"
+                if ambiguous_host_count
+                else "door_openings_bound_to_unique_structural_hosts_not_firm"
+            ),
+            "n": int(unique_host_count),
+        }
+    elif ambiguous_host_count > 0:
+        overlays["CU51"] = {
+            "status": "ABSTAINED",
+            "reason": "door_opening_hosts_ambiguous_retained_not_resolved_by_nearest",
+            "n": int(ambiguous_host_count),
+        }
+
+    if window_count > 0:
+        overlays["CU52"] = {
+            "status": "CANDIDATE",
+            "reason": "window_openings_recovered_hosts_not_firm",
+            "n": int(window_count),
+        }
+
+    if opening_count > 0 and mm_dimension_token_count > 0:
+        overlays["CU54"] = {
+            "status": "CANDIDATE",
+            "reason": "opening_dimension_tokens_retained_endpoints_not_firm_authority",
+            "n": int(mm_dimension_token_count),
+        }
+
+    if kind_token_count > 0:
+        overlays["CU55"] = {
+            "status": "CANDIDATE",
+            "reason": "opening_kind_tokens_retained_separately_not_kind_authority",
+            "n": int(kind_token_count),
+        }
+
+    if opening_count > 0 and not duplicate_opening_ids:
+        overlays["CU60"] = {
+            "status": "CANDIDATE",
+            "reason": "opening_identities_unique_connected_without_duplicates_not_firm",
+            "n": int(opening_count),
+        }
+    elif duplicate_opening_ids:
+        overlays["CU60"] = {
+            "status": "ABSTAINED",
+            "reason": "opening_identities_duplicate_not_published",
+            "n": int(opening_count),
+        }
+
+    if doorway_closure_count > 0:
+        overlays["CU61"] = {
+            "status": "CANDIDATE",
+            "reason": "doorway_gap_closures_topology_only_not_physical_room_authority",
+            "n": int(doorway_closure_count),
+        }
+
+    if ring_count > 1 and narrow_cavity_ring_count > 0:
+        overlays["CU62"] = {
+            "status": "ABSTAINED",
+            "reason": "narrow_room_vs_wall_cavity_ambiguous_candidates_retained",
+            "n": int(ring_count),
+        }
+    elif ring_count == 1:
+        overlays["CU62"] = {
+            "status": "CANDIDATE",
+            "reason": "single_ring_no_false_cavity_confusion",
+            "n": 1,
+        }
+    return overlays
+
+
+def cu80_frozen120_readiness_receipt(
+    *,
+    structural_count: int = 0,
+    face_count: int = 0,
+    opening_count: int = 0,
+) -> dict[str, Any]:
+    """CU80 readiness: local bundle probe only — never an official score."""
+    import os
+    from pathlib import Path
+
+    roots = []
+    env = os.environ.get("PLANREADER_BENCHMARK_INPUT_BUNDLE", "").strip()
+    if env:
+        roots.append(Path(env).expanduser())
+    roots.append(Path.home() / "PlanReader" / "benchmark-inputs")
+    bundle = next((p for p in roots if p.is_dir()), None)
+    source_n = 0
+    map_n = 0
+    if bundle is not None:
+        sources = bundle / "sources"
+        maps = bundle / "identity-maps"
+        if sources.is_dir():
+            source_n = sum(1 for p in sources.glob("*.pdf") if p.is_file())
+        if maps.is_dir():
+            map_n = sum(1 for p in maps.glob("*.identity_map.json") if p.is_file())
+    ready = bundle is not None and source_n > 0 and map_n > 0
+    return _deny(
+        lane="cu80_frozen120_readiness",
+        status="CANDIDATE",
+        reason=(
+            "local_benchmark_input_bundle_present_not_an_official_frozen120_score"
+            if ready
+            else "original_source_regression_runtime_memory_not_a_frozen120_score"
+        ),
+        n=int(structural_count) + int(face_count) + int(opening_count),
+        local_bundle_present=bool(bundle is not None),
+        local_source_pdf_count=int(source_n),
+        local_identity_map_count=int(map_n),
+        official_frozen120_score=False,
+        official_suite_result=None,
+        requires_offline_fresh_extraction=True,
+    )
+
+
 def cursor_four_lane_source_evidence_packet(
     *,
     rings: Sequence[Mapping[str, Any]] | None = None,
