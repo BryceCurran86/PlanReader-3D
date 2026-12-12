@@ -1,0 +1,803 @@
+"""Dimension-referenced room stage: an additional stage of the canonical source tracer.
+
+The stage runs inside ``pb_new_source_trace_preview.source_native_trace_preview``, after the tracer's walls and room
+rings exist (``wall_room_topology_ready``). It reads the page's own figured dimensions through the existing extractor
+(``pb_figured_dimension_evidence.extract_dimension_evidence_bundle``) and checks the tracer's geometry against them.
+It never replaces, reshapes or adds to the tracer's walls, closures or rings.
+
+What it records, each as diagnostic evidence only:
+
+* **Plan scale (CL01/CL02).** Every figure whose drawn length agrees with the page's consensus millimetres per point.
+  A figure that disagrees is not a legitimate reference and is dropped, together with its ticks.
+* **Reference lines (CL02/CL04).** A labelled figure's two endpoints, projected perpendicular to the dimension line.
+  A reference line binds only to a parallel face of a wall strip the tracer itself recorded; otherwise it stays
+  ``PROJECTED_UNAUTHENTICATED`` and is never a wall.
+* **Unlabelled reference points (CL03).** Ticks and hashes that cross an accepted dimension line between its
+  labelled endpoints, drawn in that dimension line's own stroke colour.
+* **Perimeter registration (CL01).** Reference lines bound to the tracer's authenticated outer polygon, and whether
+  the overall figures span that polygon on each axis.
+* **Wall thickness (CL07).** A small figure (92 mm and the like) whose two reference lines bind to two opposite faces
+  of one strip. A small figure is thickness evidence, never automatically a room dimension.
+* **Room names (CL05).** The page's room-name lines bound to rings by the existing binder, and names printed beside
+  dimension lines by the existing labelled-chain reader.
+* **Ring references (CL06/CL08/CL09/CL10).** For every tracer ring, at any angle and any number of sides: each edge
+  that lies on an authenticated reference line, corners where two such edges meet, figured spans between two of its
+  own opposite edges, and, only when every edge is referenced, the polygon re-intersected from those lines. The
+  tracer's own ring stays the geometry of record; a conflict is reported, never resolved by forcing a shape.
+
+Nothing here is takeoff-eligible, commercial or a physical room identity.
+"""
+from __future__ import annotations
+
+import colorsys
+import hashlib
+import math
+from dataclasses import asdict, dataclass, field
+from typing import Any, Iterable, Mapping, Optional, Sequence
+
+SCHEMA_VERSION = "dimension_referenced_room_stage.v1"
+
+SCALE_BIN = 0.01               # figures within 1 % of each other share a scale bin
+SCALE_TOLERANCE = 0.015        # a figure is accepted within 1.5 % of the consensus ratio ...
+SCALE_ABS_TOLERANCE_PT = 0.35  # ... or within 0.35 pt of drawn length, for figures only a few points long
+MIN_SCALE_SUPPORT = 3          # at least three figures agree on the consensus ratio
+FACE_TOLERANCE_PT = 1.0        # a reference line lies on a face within 1 pt
+PARALLEL_TOLERANCE_DEG = 1.0
+MIN_FACE_PT = 2.0              # faces shorter than this are corners, not faces
+SMALL_FIGURE_MM = 400.0        # figures this small are wall-thickness evidence, not room dimensions
+TICK_MAX_PT = 12.0             # a tick or hash crossing a dimension line is at most this long
+ENDPOINT_MERGE_PT = 1.0        # a tick this close to a labelled endpoint is that endpoint
+
+STATUS_FACE_BOUND = "FACE_BOUND"
+STATUS_PROJECTED = "PROJECTED_UNAUTHENTICATED"
+ROLE_LABELLED = "labelled_endpoint"
+ROLE_UNLABELLED = "unlabelled_tick"
+
+SCALE_CONSENSUS = "CONSENSUS"
+SCALE_ABSTAINED = "ABSTAINED"
+SCALE_CONFLICT = "CONFLICT"
+
+RING_REFERENCE_CLOSED = "REFERENCE_CLOSED"
+RING_REFERENCE_PARTIAL = "REFERENCE_PARTIAL"
+RING_NO_REFERENCE = "NO_REFERENCE"
+
+
+# ---------------------------------------------------------------- small geometry -------------------------------------
+def _sub(a, b):
+    return (a[0] - b[0], a[1] - b[1])
+
+
+def _len(v) -> float:
+    return math.hypot(v[0], v[1])
+
+
+def _unit(v):
+    n = _len(v)
+    return (v[0] / n, v[1] / n) if n > 0 else (0.0, 0.0)
+
+
+def _canonical_direction(d):
+    """One sign per undirected direction, so parallel lines compare equal."""
+    x, y = d
+    if x < -1e-12 or (abs(x) <= 1e-12 and y < 0):
+        return (-x, -y)
+    return (x, y)
+
+
+def _parallel(d1, d2, tol_deg: float = PARALLEL_TOLERANCE_DEG) -> bool:
+    return abs(d1[0] * d2[1] - d1[1] * d2[0]) <= math.sin(math.radians(tol_deg))
+
+
+def _distance_to_line(p, point, direction) -> float:
+    v = _sub(p, point)
+    return abs(v[0] * direction[1] - v[1] * direction[0])
+
+
+def _intersect(p1, d1, p2, d2):
+    den = d1[0] * d2[1] - d1[1] * d2[0]
+    if abs(den) < 1e-9:
+        return None
+    t = ((p2[0] - p1[0]) * d2[1] - (p2[1] - p1[1]) * d2[0]) / den
+    return (p1[0] + t * d1[0], p1[1] + t * d1[1])
+
+
+def _segment_crossing(a0, a1, b0, b1):
+    """Intersection point of two segments, strictly inside both, or None."""
+    da, db = _sub(a1, a0), _sub(b1, b0)
+    den = da[0] * db[1] - da[1] * db[0]
+    if abs(den) < 1e-9:
+        return None
+    t = ((b0[0] - a0[0]) * db[1] - (b0[1] - a0[1]) * db[0]) / den
+    u = ((b0[0] - a0[0]) * da[1] - (b0[1] - a0[1]) * da[0]) / den
+    if 0.0 <= t <= 1.0 and 0.0 <= u <= 1.0:
+        return (a0[0] + t * da[0], a0[1] + t * da[1])
+    return None
+
+
+def _shoelace(points) -> float:
+    s = 0.0
+    for i, (x0, y0) in enumerate(points):
+        x1, y1 = points[(i + 1) % len(points)]
+        s += x0 * y1 - x1 * y0
+    return abs(s) / 2.0
+
+
+def _ring_points(polygon) -> list:
+    pts = [(float(x), float(y)) for x, y in polygon]
+    if len(pts) > 1 and _len(_sub(pts[0], pts[-1])) < 1e-9:
+        pts = pts[:-1]
+    return pts
+
+
+def _edges(points) -> list:
+    return [(points[i], points[(i + 1) % len(points)]) for i in range(len(points))]
+
+
+def _r(v, n=3):
+    return round(float(v), n)
+
+
+def _pt(p):
+    return [_r(p[0]), _r(p[1])]
+
+
+# ---------------------------------------------------------------- records --------------------------------------------
+@dataclass(frozen=True)
+class AcceptedFigure:
+    observation_id: str
+    raw_text: str
+    value_mm: float
+    endpoints: tuple
+    drawn_pt: float
+    dimension_line_id: Optional[str]
+    small: bool
+    recovered: bool = False   # CL03: read off a rail gap between two ticks, not bound by the extractor
+
+
+@dataclass(frozen=True)
+class ReferenceLine:
+    line_id: str
+    point: tuple            # a point the line passes through
+    direction: tuple        # unit direction of the reference line (perpendicular to its dimension)
+    role: str
+    observation_ids: tuple
+    status: str = STATUS_PROJECTED
+    bound_strip_keys: tuple = ()
+    outer_bound: bool = False
+
+    def to_dict(self) -> dict:
+        return {"line_id": self.line_id, "point": _pt(self.point), "direction": [_r(self.direction[0], 6),
+                _r(self.direction[1], 6)], "role": self.role, "observation_ids": list(self.observation_ids),
+                "status": self.status, "bound_strip_keys": [str(k) for k in self.bound_strip_keys],
+                "outer_bound": self.outer_bound, "physical_wall_authenticated": False}
+
+
+@dataclass
+class DimensionReferenceStageResult:
+    status: str
+    reason_codes: list
+    scale: dict
+    figures: list = field(default_factory=list)
+    reference_lines: list = field(default_factory=list)
+    perimeter_registration: dict = field(default_factory=dict)
+    wall_thickness_evidence: list = field(default_factory=list)
+    rings: list = field(default_factory=list)
+    named_dimensions: list = field(default_factory=list)
+    exterior_role_witness: dict = field(default_factory=dict)
+    shared_walls: list = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "schema_version": SCHEMA_VERSION, "status": self.status, "reason_codes": list(self.reason_codes),
+            "scale": self.scale, "figures": self.figures,
+            "reference_lines": [line.to_dict() for line in self.reference_lines],
+            "perimeter_registration": self.perimeter_registration,
+            "wall_thickness_evidence": self.wall_thickness_evidence, "rings": self.rings,
+            "named_dimensions": self.named_dimensions, "exterior_role_witness": self.exterior_role_witness,
+            "shared_walls": self.shared_walls,
+            "diagnostic_only": True, "takeoff_eligible": False, "commercial_projection_allowed": False,
+            "physical_room_identity_issued": False, "tracer_geometry_changed": False,
+        }
+
+
+# ---------------------------------------------------------------- CL01/CL02 scale --------------------------------------
+def consensus_scale(observations: Sequence[Any]) -> tuple[dict, list[AcceptedFigure]]:
+    """The page's millimetres per point and the figures that agree with it.
+
+    Only figures with two drawn endpoints and a millimetre value take part. The ratio bin with the most figures wins;
+    a tie between two bins is a conflict, and fewer than ``MIN_SCALE_SUPPORT`` figures abstain.
+    """
+    rows = []
+    for o in observations:
+        ends = getattr(o, "endpoints", None)
+        value = getattr(o, "value", None)
+        if not ends or getattr(o, "unit", "mm") != "mm" or not isinstance(value, (int, float)) or value <= 0:
+            continue
+        a, b = (float(ends[0][0]), float(ends[0][1])), (float(ends[1][0]), float(ends[1][1]))
+        drawn = _len(_sub(b, a))
+        if drawn <= 0:
+            continue
+        rows.append((o, a, b, drawn, float(value) / drawn))
+    bins: dict[int, list] = {}
+    for row in rows:
+        if row[3] < 4 * SCALE_ABS_TOLERANCE_PT / SCALE_TOLERANCE:   # short figures carry too little length to vote
+            continue
+        bins.setdefault(round(math.log(row[4]) / math.log1p(SCALE_BIN)), []).append(row)
+    ranked = sorted(bins.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    # neighbouring bins are one scale split by rounding
+    merged = []
+    for key, members in ranked:
+        support = len(members) + len(bins.get(key - 1, ())) + len(bins.get(key + 1, ()))
+        merged.append((support, key))
+    merged.sort(key=lambda t: (-t[0], t[1]))
+    if not merged or merged[0][0] < MIN_SCALE_SUPPORT:
+        return {"status": SCALE_ABSTAINED, "mm_per_pt": None, "support": merged[0][0] if merged else 0,
+                "figures_considered": len(rows)}, []
+    best_support, best_key = merged[0]
+    rivals = [s for s, k in merged[1:] if abs(k - best_key) > 2]
+    if rivals and rivals[0] >= best_support:
+        return {"status": SCALE_CONFLICT, "mm_per_pt": None, "support": best_support,
+                "rival_support": rivals[0], "figures_considered": len(rows)}, []
+    voters = [r for k in (best_key - 1, best_key, best_key + 1) for r in bins.get(k, ())]
+    ratios = sorted(r[4] for r in voters)
+    scale = ratios[len(ratios) // 2]
+    accepted = []
+    for o, a, b, drawn, ratio in rows:
+        expected = float(o.value) / scale
+        if abs(ratio / scale - 1.0) <= SCALE_TOLERANCE or abs(drawn - expected) <= SCALE_ABS_TOLERANCE_PT:
+            accepted.append(AcceptedFigure(str(o.dimension_id), str(getattr(o, "raw_text", "")), float(o.value),
+                                           (a, b), drawn, None, float(o.value) <= SMALL_FIGURE_MM))
+    points_per_mm = 1.0 / scale
+    return {"status": SCALE_CONSENSUS, "mm_per_pt": _r(scale, 6), "support": best_support,
+            "figures_considered": len(rows), "figures_accepted": len(accepted),
+            "drawing_scale_denominator": round(72.0 / 25.4 / points_per_mm, 1),
+            "rival_support": rivals[0] if rivals else 0}, accepted
+
+
+# ---------------------------------------------------------------- CL02/CL03 reference lines ----------------------------
+def _attach_dimension_lines(accepted: list[AcceptedFigure], bindings: Sequence[Any]) -> list[AcceptedFigure]:
+    line_of = {str(b.observation_id): getattr(b, "dimension_line_id", None) for b in bindings}
+    return [AcceptedFigure(f.observation_id, f.raw_text, f.value_mm, f.endpoints, f.drawn_pt,
+                           line_of.get(f.observation_id), f.small) for f in accepted]
+
+
+def _rails(figures: Sequence[AcceptedFigure]) -> list[dict]:
+    """Accepted figures grouped by the dimension line (rail) they are drawn on."""
+    rails: list[dict] = []
+    for f in figures:
+        a, b = f.endpoints
+        u = _canonical_direction(_unit(_sub(b, a)))
+        for rail in rails:
+            if _parallel(rail["u"], u, 0.5) and _distance_to_line(a, rail["origin"], rail["u"]) <= 0.5:
+                rail["figures"].append(f)
+                break
+        else:
+            rails.append({"u": u, "origin": a, "figures": [f]})
+    for rail in rails:
+        ts = [_dot(_sub(p, rail["origin"]), rail["u"]) for f in rail["figures"] for p in f.endpoints]
+        rail["low"], rail["high"] = min(ts), max(ts)
+        rail["labelled"] = sorted(ts)
+    return rails
+
+
+def _dot(a, b) -> float:
+    return a[0] * b[0] + a[1] * b[1]
+
+
+def recover_rail_points(figures: Sequence[AcceptedFigure], observations: Sequence[Any], segments: Sequence[Any],
+                        mm_per_pt: float) -> tuple[list[tuple], list[AcceptedFigure]]:
+    """CL03: ticks and hashes on an accepted rail that no labelled endpoint explains, and the figures they recover.
+
+    A tick is a short stroke, not parallel to the rail, in the rail's own stroke colour, crossing the rail's line
+    within the rail's drawn extent (the union of its figures and the collinear segments that continue it). Between
+    two consecutive ticks, a printed figure of the extractor that was not bound to geometry is recovered only when
+    exactly one such figure sits over that gap, close to the rail, and its value equals the gap at the page scale.
+    """
+    by_id = {getattr(s, "segment_id", None): s for s in segments}
+    accepted_ids = {f.observation_id for f in figures}
+    unlabelled: list[tuple] = []
+    recovered: list[AcceptedFigure] = []
+    seg_rows = []
+    for s in segments:
+        s0 = (float(s.start[0]), float(s.start[1]))
+        s1 = (float(s.end[0]), float(s.end[1]))
+        seg_rows.append((s, s0, s1, _len(_sub(s1, s0))))
+    for rail in _rails(figures):
+        u, origin = rail["u"], rail["origin"]
+        n = _canonical_direction((-u[1], u[0]))
+        colours = {getattr(by_id.get(f.dimension_line_id), "stroke_color_rgb", None) for f in rail["figures"]}
+        colours.discard(None)
+        low, high = rail["low"], rail["high"]
+        for s, s0, s1, length in seg_rows:   # collinear continuation of the rail
+            if length > TICK_MAX_PT and _parallel(_unit(_sub(s1, s0)), u, 0.5) \
+                    and _distance_to_line(s0, origin, u) <= 0.5:
+                t0, t1 = sorted((_dot(_sub(s0, origin), u), _dot(_sub(s1, origin), u)))
+                if t1 >= low - 0.5 and t0 <= high + 0.5:
+                    low, high = min(low, t0), max(high, t1)
+        ticks = []
+        for s, s0, s1, length in seg_rows:
+            if length > TICK_MAX_PT or length <= 0 or _parallel(_unit(_sub(s1, s0)), u, 10.0):
+                continue
+            if colours and getattr(s, "stroke_color_rgb", None) not in colours:
+                continue
+            hit = _intersect(origin, u, s0, _unit(_sub(s1, s0)))
+            if hit is None:
+                continue
+            along_seg = _dot(_sub(hit, s0), _unit(_sub(s1, s0)))
+            if not (-0.25 <= along_seg <= length + 0.25):
+                continue
+            t = _dot(_sub(hit, origin), u)
+            if low - 0.5 <= t <= high + 0.5 and all(abs(t - x) > 0.5 for x in ticks):
+                ticks.append(t)
+        ticks.sort()
+        for t in ticks:
+            if all(abs(t - x) > ENDPOINT_MERGE_PT for x in rail["labelled"]):
+                point = (origin[0] + t * u[0], origin[1] + t * u[1])
+                unlabelled.append((point, n, rail["figures"][0].observation_id))
+        spans = {(round(min(_dot(_sub(p, origin), u) for p in f.endpoints), 1),
+                  round(max(_dot(_sub(p, origin), u) for p in f.endpoints), 1)) for f in rail["figures"]}
+        for t0, t1 in zip(ticks, ticks[1:]):
+            if (round(t0, 1), round(t1, 1)) in spans:
+                continue
+            gap_mm = (t1 - t0) * mm_per_pt
+            matches = []
+            for o in observations:
+                value, box = getattr(o, "value", None), getattr(o, "bbox", None)
+                if str(getattr(o, "dimension_id", "")) in accepted_ids or not box or getattr(o, "unit", "mm") != "mm" \
+                        or not isinstance(value, (int, float)) or value <= 0:
+                    continue
+                c = ((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
+                tc = _dot(_sub(c, origin), u)
+                size = max(box[2] - box[0], box[3] - box[1], 1.0)
+                if not (t0 < tc < t1) and abs(tc - (t0 + t1) / 2.0) > size:
+                    continue   # a figure wider than its gap may centre just outside the ticks
+                if _distance_to_line(c, origin, u) > size:
+                    continue
+                if abs(gap_mm - float(value)) <= max(SCALE_TOLERANCE * float(value), SCALE_ABS_TOLERANCE_PT * mm_per_pt):
+                    matches.append(o)
+            if len(matches) == 1:
+                o = matches[0]
+                a = (origin[0] + t0 * u[0], origin[1] + t0 * u[1])
+                b = (origin[0] + t1 * u[0], origin[1] + t1 * u[1])
+                recovered.append(AcceptedFigure(str(o.dimension_id), str(getattr(o, "raw_text", "")), float(o.value),
+                                                (a, b), t1 - t0, None, float(o.value) <= SMALL_FIGURE_MM, True))
+                accepted_ids.add(str(o.dimension_id))
+    return unlabelled, recovered
+
+
+def reference_lines_from_figures(figures: Sequence[AcceptedFigure], unlabelled_points: Sequence[tuple] = ()
+                                 ) -> list[ReferenceLine]:
+    """Labelled endpoints, then unlabelled ticks, merged where they coincide."""
+    raw: list[tuple] = []   # (point, direction, role, observation_id)
+    for f in figures:
+        a, b = f.endpoints
+        u = _unit(_sub(b, a))
+        n = _canonical_direction((-u[1], u[0]))
+        raw.append((a, n, ROLE_LABELLED, f.observation_id))
+        raw.append((b, n, ROLE_LABELLED, f.observation_id))
+    for point, direction, oid in unlabelled_points:
+        raw.append((point, direction, ROLE_UNLABELLED, oid))
+    lines: list[dict] = []
+    for point, direction, role, oid in raw:
+        for line in lines:
+            if _parallel(line["direction"], direction, 0.5) and \
+                    _distance_to_line(point, line["point"], line["direction"]) <= ENDPOINT_MERGE_PT / 2:
+                line["observation_ids"].add(oid)
+                if role == ROLE_LABELLED:
+                    line["role"] = ROLE_LABELLED
+                break
+        else:
+            lines.append({"point": point, "direction": direction, "role": role, "observation_ids": {oid}})
+    # an unlabelled tick that lies on any labelled reference line is that line
+    out = []
+    for i, line in enumerate(sorted(lines, key=lambda l: (l["direction"], l["point"]))):
+        key = (round(line["direction"][0], 4), round(line["direction"][1], 4), _r(line["point"][0], 2),
+               _r(line["point"][1], 2))
+        lid = "ref_" + hashlib.sha256(repr(key).encode()).hexdigest()[:12]
+        out.append(ReferenceLine(lid, line["point"], line["direction"], line["role"],
+                                 tuple(sorted(line["observation_ids"]))))
+    return out
+
+
+# ---------------------------------------------------------------- CL04 binding to wall faces ---------------------------
+def _outlines(polygon) -> list:
+    """Point rings of a point sequence or of a shapely (Multi)Polygon, holes included."""
+    if hasattr(polygon, "geoms"):
+        return [ring for part in polygon.geoms for ring in _outlines(part)]
+    if hasattr(polygon, "exterior"):
+        return [_ring_points(polygon.exterior.coords)] + [_ring_points(i.coords) for i in polygon.interiors]
+    return [_ring_points(polygon)]
+
+
+def _faces_of(polygons: Mapping[Any, Sequence]) -> list[tuple]:
+    faces = []
+    for key, polygon in polygons.items():
+        for pts in _outlines(polygon):
+            for p0, p1 in _edges(pts):
+                if _len(_sub(p1, p0)) >= MIN_FACE_PT:
+                    faces.append((key, p0, p1, _canonical_direction(_unit(_sub(p1, p0)))))
+    return faces
+
+
+def _line_on_face(line_point, line_dir, face) -> bool:
+    _key, p0, p1, d = face
+    if not _parallel(d, line_dir):
+        return False
+    mid = ((p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0)
+    return _distance_to_line(mid, line_point, line_dir) <= FACE_TOLERANCE_PT
+
+
+def bind_reference_lines(lines: Sequence[ReferenceLine], strips: Mapping[Any, Sequence],
+                         outer_polygon: Sequence = ()) -> list[ReferenceLine]:
+    """A reference line is face-bound only where a parallel face of a traced wall strip lies on it."""
+    faces = _faces_of(strips)
+    outer_faces = _faces_of({"outer": outer_polygon}) if outer_polygon else []
+    out = []
+    for line in lines:
+        keys = tuple(sorted({str(f[0]) for f in faces if _line_on_face(line.point, line.direction, f)}))
+        outer = any(_line_on_face(line.point, line.direction, f) for f in outer_faces)
+        status = STATUS_FACE_BOUND if keys or outer else STATUS_PROJECTED
+        out.append(ReferenceLine(line.line_id, line.point, line.direction, line.role, line.observation_ids,
+                                 status, keys, outer))
+    return out
+
+
+# ---------------------------------------------------------------- CL01 perimeter registration ---------------------------
+def perimeter_registration(lines: Sequence[ReferenceLine], figures: Sequence[AcceptedFigure],
+                           outer_polygon: Sequence, mm_per_pt: Optional[float]) -> dict:
+    if not outer_polygon or mm_per_pt is None:
+        return {"status": "ABSTAINED", "reason": "no_outer_polygon_or_scale"}
+    pts = _ring_points(outer_polygon)
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    bound = [l for l in lines if l.outer_bound]
+    axes = {}
+    for name, direction, extent in (("x", (0.0, 1.0), max(xs) - min(xs)), ("y", (1.0, 0.0), max(ys) - min(ys))):
+        # reference lines running along ``direction`` fix the coordinate on the other axis
+        on_axis = [l for l in bound if _parallel(l.direction, direction)]
+        spans = [f for f in figures
+                 if _parallel(_canonical_direction(_unit(_sub(f.endpoints[1], f.endpoints[0]))),
+                              _canonical_direction((direction[1], direction[0])))]
+        best = max(spans, key=lambda f: f.drawn_pt, default=None)
+        span_mm = best.value_mm if best else None
+        axes[name] = {
+            "outer_extent_mm": _r(extent * mm_per_pt, 1),
+            "outer_reference_lines": len(on_axis),
+            "overall_figure_mm": span_mm,
+            "overall_figure_matches_extent": (span_mm is not None
+                                              and abs(span_mm - extent * mm_per_pt) <= max(30.0, 0.003 * span_mm)),
+        }
+    registered = all(a["outer_reference_lines"] >= 2 for a in axes.values())
+    return {"status": "REGISTERED" if registered else "PARTIAL" if bound else "ABSTAINED",
+            "outer_bound_reference_lines": len(bound), "axes": axes,
+            "physical_exterior_authenticated_here": False}
+
+
+def _inside(point, polygon_pts) -> bool:
+    x, y = point
+    inside = False
+    for (x0, y0), (x1, y1) in _edges(polygon_pts):
+        if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / (y1 - y0):
+            inside = not inside
+    return inside
+
+
+def exterior_role_witness(lines: Sequence[ReferenceLine], figures: Sequence[AcceptedFigure], outer_polygon: Sequence,
+                          mm_per_pt: Optional[float], *, min_edge_mm: float = 600.0) -> dict:
+    """CL11/MAX01: are the outer ring's faces the faces the drafter dimensioned from outside the building?
+
+    An outer edge is witnessed when a reference line of a figure drawn wholly outside the ring lies on it. Only edges
+    at least ``min_edge_mm`` long are counted, so returns and nibs do not decide. Evidence only: the preflight's own
+    status is not changed here.
+    """
+    if not outer_polygon or mm_per_pt is None:
+        return {"status": "ABSTAINED", "reason": "no_outer_polygon_or_scale"}
+    pts = _outlines(outer_polygon)[0]
+    outside_ids = {f.observation_id for f in figures
+                   if not _inside(f.endpoints[0], pts) and not _inside(f.endpoints[1], pts)}
+    candidates = [l for l in lines if set(l.observation_ids) & outside_ids]
+    edges, witnessed_mm, counted_mm = [], 0.0, 0.0
+    for p0, p1 in _edges(pts):
+        length_mm = _len(_sub(p1, p0)) * mm_per_pt
+        if length_mm < min_edge_mm:
+            continue
+        d = _canonical_direction(_unit(_sub(p1, p0)))
+        hit = next((l for l in candidates if _line_on_face(l.point, l.direction, (None, p0, p1, d))), None)
+        counted_mm += length_mm
+        witnessed_mm += length_mm if hit else 0.0
+        edges.append({"start": _pt(p0), "end": _pt(p1), "length_mm": _r(length_mm, 1),
+                      "reference_line_id": hit.line_id if hit else None})
+    unwitnessed = [e for e in edges if e["reference_line_id"] is None]
+    fraction = witnessed_mm / counted_mm if counted_mm else 0.0
+    status = ("WITNESSED" if edges and not unwitnessed
+              else "PARTIAL" if witnessed_mm > 0 else "UNWITNESSED")
+    return {"status": status, "witnessed_length_fraction": _r(fraction, 4), "counted_edges": len(edges),
+            "unwitnessed_edges": unwitnessed, "outside_figures": len(outside_ids),
+            "min_edge_mm": min_edge_mm, "exterior_role_authenticated_here": False}
+
+
+# ---------------------------------------------------------------- CL07 wall thickness ------------------------------------
+def wall_thickness_evidence(figures: Sequence[AcceptedFigure], lines: Sequence[ReferenceLine],
+                            strips: Mapping[Any, Sequence], mm_per_pt: float) -> list[dict]:
+    """Small figures whose two reference lines meet two opposite faces of the same strip."""
+    by_point = []
+    for line in lines:
+        by_point.append(line)
+    faces = _faces_of(strips)
+    out = []
+    for f in figures:
+        if not f.small:
+            continue
+        a, b = f.endpoints
+        u = _unit(_sub(b, a))
+        n = _canonical_direction((-u[1], u[0]))
+        on_a = {str(face[0]) for face in faces if _line_on_face(a, n, face)}
+        on_b = {str(face[0]) for face in faces if _line_on_face(b, n, face)}
+        shared = sorted(on_a & on_b)
+        measured = f.drawn_pt * mm_per_pt
+        out.append({
+            "observation_id": f.observation_id, "value_mm": f.value_mm, "measured_mm": _r(measured, 1),
+            "strip_keys": shared,
+            "status": "AUTHENTICATED_THICKNESS" if shared else "UNBOUND_SMALL_FIGURE",
+            "room_dimension": False,
+        })
+    return out
+
+
+# ---------------------------------------------------------------- CL06 colour -------------------------------------------
+def ring_colour(ring_id: str) -> tuple[float, float, float]:
+    """A stable, saturated colour per ring identity: the same ring draws the same colour on every run."""
+    h = int(hashlib.sha256(str(ring_id).encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+    return tuple(round(c, 4) for c in colorsys.hsv_to_rgb(h, 0.85, 0.85))
+
+
+# ---------------------------------------------------------------- CL08/CL09/CL10 rings -----------------------------------
+def ring_references(ring: Any, lines: Sequence[ReferenceLine], figures: Sequence[AcceptedFigure],
+                    mm_per_pt: Optional[float], names: Sequence[str] = ()) -> dict:
+    pts = _outlines(ring.polygon_pdf_pts)[0]
+    bound = [l for l in lines if l.status == STATUS_FACE_BOUND]
+    edges = []
+    for p0, p1 in _edges(pts):
+        length = _len(_sub(p1, p0))
+        d = _canonical_direction(_unit(_sub(p1, p0)))
+        match = None
+        if length >= MIN_FACE_PT:
+            for line in bound:
+                if _line_on_face(line.point, line.direction, (None, p0, p1, d)):
+                    match = line
+                    break
+        edges.append({"start": _pt(p0), "end": _pt(p1), "length_pt": _r(length),
+                      "axis_aligned": abs(d[0]) < 1e-3 or abs(d[1]) < 1e-3,
+                      "reference_line_id": match.line_id if match else None, "_line": match})
+    perimeter = sum(e["length_pt"] for e in edges) or 1.0
+    referenced = sum(e["length_pt"] for e in edges if e["_line"] is not None)
+    corners = []
+    for i, e in enumerate(edges):
+        nxt = edges[(i + 1) % len(edges)]
+        if e["_line"] is not None and nxt["_line"] is not None:
+            corners.append({"vertex": e["end"], "lines": [e["reference_line_id"], nxt["reference_line_id"]]})
+    # spans between two of this ring's own opposite referenced edges
+    spans = []
+    edge_lines = {e["reference_line_id"] for e in edges if e["_line"] is not None}
+    for f in figures:
+        if f.small:
+            continue
+        a, b = f.endpoints
+        u = _unit(_sub(b, a))
+        n = _canonical_direction((-u[1], u[0]))
+        ids = []
+        for end in (a, b):
+            hit = next((e["reference_line_id"] for e in edges if e["_line"] is not None
+                        and _line_on_face(end, n, (None, e["_line"].point, (e["_line"].point[0] + n[0],
+                                                                         e["_line"].point[1] + n[1]), n))), None)
+            ids.append(hit)
+        if all(ids) and ids[0] != ids[1]:
+            spans.append({"observation_id": f.observation_id, "value_mm": f.value_mm, "edge_lines": ids})
+    status = (RING_REFERENCE_CLOSED if edges and all(e["_line"] is not None for e in edges if e["length_pt"]
+                                                     >= MIN_FACE_PT)
+              else RING_REFERENCE_PARTIAL if referenced > 0 else RING_NO_REFERENCE)
+    reference_polygon = None
+    reference_area_m2 = None
+    if status == RING_REFERENCE_CLOSED:
+        long_edges = [e for e in edges if e["_line"] is not None]
+        poly = []
+        for i, e in enumerate(long_edges):
+            nxt = long_edges[(i + 1) % len(long_edges)]
+            if _parallel(e["_line"].direction, nxt["_line"].direction):
+                continue   # collinear run along one line
+            hit = _intersect(e["_line"].point, e["_line"].direction, nxt["_line"].point, nxt["_line"].direction)
+            if hit is not None:
+                poly.append(hit)
+        if len(poly) >= 3:
+            reference_polygon = [_pt(p) for p in poly]
+            if mm_per_pt is not None:
+                reference_area_m2 = _r(_shoelace(poly) * (mm_per_pt / 1000.0) ** 2, 4)
+    tracer_area_m2 = _r(float(ring.area_pt2) * (mm_per_pt / 1000.0) ** 2, 4) if mm_per_pt is not None else None
+    for e in edges:
+        e.pop("_line")
+    rid = str(ring.record_id)
+    return {
+        "ring_record_id": rid, "tracer_status": getattr(getattr(ring, "status", None), "value", None),
+        "room_names": list(names), "colour_rgb": list(ring_colour(rid)), "status": status,
+        "referenced_perimeter_fraction": _r(referenced / perimeter, 4),
+        "vertex_count": len(pts),
+        "rectangular": len(pts) == 4 and all(e["axis_aligned"] for e in edges),
+        "edges": edges, "reference_corners": corners, "figured_spans": spans,
+        "tracer_area_m2_review": tracer_area_m2,
+        "reference_polygon_pdf_pts": reference_polygon, "reference_area_m2_review": reference_area_m2,
+        "geometry_of_record": "tracer_ring", "takeoff_eligible": False,
+    }
+
+
+def wall_width_pocket(ring: Any, strips: Mapping[Any, Any], *, noise_pt: float = 0.5) -> Optional[bool]:
+    """MAX05/CL25 (recovered from #5032): a ring that cannot hold half the local wall width on every side is a pocket
+    between wall faces (a post, a cavity, a jamb return), not a room.
+
+    The local width is the median width of the traced strips that touch the ring's boundary, each strip's width read
+    as its area over half its perimeter (exact for a rectangle, close for a long thin band). None when no strip
+    touches the ring. The ring itself is never removed or changed here.
+    """
+    from shapely.geometry import Polygon
+
+    try:
+        outline = _outlines(ring.polygon_pdf_pts)[0]
+        polygon = Polygon(outline, getattr(ring, "interior_hole_rings_pdf_pts", ()) or ())
+    except Exception:
+        return None
+    if not polygon.is_valid or polygon.is_empty:
+        return None
+    widths = []
+    for strip in strips.values():
+        shape = strip if hasattr(strip, "area") else Polygon(_outlines(strip)[0])
+        if shape.is_empty or shape.length <= 0 or shape.distance(polygon.boundary) > 2 * noise_pt:
+            continue
+        a, perimeter = float(shape.area), float(shape.length)
+        disc = (perimeter / 2.0) ** 2 - 4.0 * a     # sides of the rectangle with this area and perimeter
+        if disc < 0:
+            continue
+        width = (perimeter / 2.0 - math.sqrt(disc)) / 2.0
+        if width > noise_pt:
+            widths.append(width)
+    if not widths:
+        return None
+    widths.sort()
+    local = widths[len(widths) // 2]
+    return polygon.buffer(-local / 2.0, join_style=2).is_empty
+
+
+def shared_wall_identities(rings: Sequence[Any], names_by_ring: Mapping[str, Sequence[str]]) -> list[dict]:
+    """CL15: for every wall owner the tracer recorded on ring edges, the rings (and their names) on its faces.
+
+    Read only from the tracer's own ``edge_owner_ids``; doorway closures are listed separately so a door between two
+    rooms is not read as a wall between them. A wall bounded by exactly two rings is a shared internal wall.
+    """
+    owners: dict[str, set] = {}
+    for ring in rings:
+        rid = str(ring.record_id)
+        for edge_owners in getattr(ring, "edge_owner_ids", ()) or ():
+            for owner in edge_owners:
+                owners.setdefault(str(owner), set()).add(rid)
+    out = []
+    for owner in sorted(owners):
+        ring_ids = sorted(owners[owner])
+        closure = "closure" in owner.lower() or owner.lower().startswith(("door", "aperture"))
+        kind = ("doorway_closure" if closure else "shared_internal_wall" if len(ring_ids) == 2
+                else "single_room_face" if len(ring_ids) == 1 else "wall_on_three_or_more_rings")
+        out.append({"owner_id": owner, "kind": kind, "ring_record_ids": ring_ids,
+                    "room_names": [list(names_by_ring.get(r, ())) for r in ring_ids]})
+    return out
+
+
+# ---------------------------------------------------------------- CL05 names ---------------------------------------------
+def _named_dimensions(words: Sequence[Sequence[Any]], figures: Sequence[AcceptedFigure]) -> list[dict]:
+    from pb_labelled_chain_room_dimension_shadow import chain_labels
+    from pb_layered_ring_room_label_binding_shadow import source_room_names
+
+    @dataclass(frozen=True)
+    class _Dim:
+        endpoints_pt: tuple
+        orientation: str
+        value_mm: float
+
+    axis = [f for f in figures
+            if abs(f.endpoints[0][0] - f.endpoints[1][0]) < 1e-3 or abs(f.endpoints[0][1] - f.endpoints[1][1]) < 1e-3]
+    dims = [_Dim(f.endpoints, "horizontal" if abs(f.endpoints[0][1] - f.endpoints[1][1]) < 1e-3 else "vertical",
+                 f.value_mm) for f in axis]
+    names = source_room_names(words)
+    out = []
+    for n, d in sorted(chain_labels(names, dims).items()):
+        out.append({"room_name": names[n].text, "observation_id": axis[d].observation_id,
+                    "value_mm": axis[d].value_mm, "small_figure": axis[d].small})
+    return out
+
+
+# ---------------------------------------------------------------- stage entry -------------------------------------------
+def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segments: Sequence[Any] = (),
+              strips: Mapping[Any, Sequence], rings: Sequence[Any], outer_polygon: Sequence = (),
+              words: Sequence[Sequence[Any]] = (), source_sha256: str = "", page_index: int = 0
+              ) -> DimensionReferenceStageResult:
+    scale, accepted = consensus_scale(observations)
+    if scale["status"] != SCALE_CONSENSUS:
+        return DimensionReferenceStageResult("ABSTAINED", ["no_consensus_plan_scale"], scale)
+    mm_per_pt = float(scale["mm_per_pt"])
+    figures = _attach_dimension_lines(accepted, bindings)
+    unlabelled, recovered = recover_rail_points(figures, observations, segments, mm_per_pt)
+    figures = figures + recovered
+    lines = bind_reference_lines(reference_lines_from_figures(figures, unlabelled), strips, outer_polygon)
+    names_by_ring: dict[str, list] = {}
+    if words:
+        from pb_layered_ring_room_label_binding_shadow import bind_ring_room_names, source_room_names
+        try:
+            for b in bind_ring_room_names(rings, source_room_names(words), source_sha256=source_sha256,
+                                          page_index=page_index):
+                if b.room_names:
+                    names_by_ring[b.ring_record_id] = list(b.room_names)
+        except Exception:   # a name binder failure must not change tracer evidence
+            names_by_ring = {}
+    ring_rows = [ring_references(r, lines, figures, mm_per_pt, names_by_ring.get(str(r.record_id), ()))
+                 for r in rings]
+    for ring, row in zip(rings, ring_rows):
+        row["wall_width_pocket"] = wall_width_pocket(ring, strips)
+    named = []
+    if words:
+        try:
+            named = _named_dimensions(words, figures)
+        except Exception:
+            named = []
+    # CL05: a name printed beside a dimension agrees with a ring only when that ring carries the same name and the
+    # named figure spans two of that ring's own referenced edges
+    for row in named:
+        holders = [r for r in ring_rows if row["room_name"] in r["room_names"]]
+        row["ring_record_ids"] = [r["ring_record_id"] for r in holders]
+        row["spans_named_ring"] = any(any(sp["observation_id"] == row["observation_id"] for sp in r["figured_spans"])
+                                      for r in holders)
+    reasons = []
+    if not any(l.status == STATUS_FACE_BOUND for l in lines):
+        reasons.append("no_reference_line_on_a_traced_face")
+    return DimensionReferenceStageResult(
+        "CANDIDATE" if not reasons else "ABSTAINED", reasons, scale,
+        figures=[{"observation_id": f.observation_id, "text": f.raw_text, "value_mm": f.value_mm,
+                  "endpoints": [_pt(f.endpoints[0]), _pt(f.endpoints[1])], "small_figure": f.small,
+                  "recovered_from_rail_gap": f.recovered}
+                 for f in figures],
+        reference_lines=lines,
+        perimeter_registration=perimeter_registration(lines, figures, outer_polygon, mm_per_pt),
+        wall_thickness_evidence=wall_thickness_evidence(figures, lines, strips, mm_per_pt),
+        rings=ring_rows, named_dimensions=named,
+        exterior_role_witness=exterior_role_witness(lines, figures, outer_polygon, mm_per_pt),
+        shared_walls=shared_wall_identities(rings, names_by_ring))
+
+
+def stage_for_page(page: Any, *, page_index: int, strips: Mapping[Any, Sequence], rings: Sequence[Any],
+                   outer_polygon: Sequence = (), words: Sequence[Sequence[Any]] = (),
+                   source_sha256: str = "") -> DimensionReferenceStageResult:
+    """Read the page's figured dimensions with the existing extractor, then run the stage."""
+    from pb_figured_dimension_evidence import extract_dimension_evidence_bundle
+
+    bundle = extract_dimension_evidence_bundle(page, page_num=page_index + 1)
+    return run_stage(observations=bundle.observations, bindings=bundle.bindings, segments=bundle.observed_geometry,
+                     strips=strips, rings=rings, outer_polygon=outer_polygon, words=words,
+                     source_sha256=source_sha256, page_index=page_index)
+
+
+def draw_stage(canvas: Any, result: DimensionReferenceStageResult, *, extent: float = 4000.0) -> None:
+    """CL06/CL19: each ring outlined in its own colour; reference lines on its edges in that colour; others grey."""
+    import fitz
+
+    colour_of_line = {}
+    for ring in result.rings:
+        colour = tuple(ring["colour_rgb"])
+        pts = [fitz.Point(*e["start"]) for e in ring["edges"]]
+        if len(pts) >= 3:
+            canvas.draw_polyline(pts + [pts[0]], color=colour, width=0.8)
+        for e in ring["edges"]:
+            if e["reference_line_id"]:
+                colour_of_line.setdefault(e["reference_line_id"], colour)
+    for line in result.reference_lines:
+        (px, py), (dx, dy) = line.point, line.direction
+        colour = colour_of_line.get(line.line_id)
+        if colour is None:
+            colour = (0.55, 0.55, 0.55) if line.status == STATUS_FACE_BOUND else (0.8, 0.8, 0.8)
+        dashes = None if line.status == STATUS_FACE_BOUND else "[3 3] 0"
+        canvas.draw_line(fitz.Point(px - dx * extent, py - dy * extent), fitz.Point(px + dx * extent,
+                         py + dy * extent), color=colour, width=0.5 if colour_of_line.get(line.line_id) else 0.3,
+                         dashes=dashes)

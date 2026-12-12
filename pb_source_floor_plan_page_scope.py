@@ -610,6 +610,12 @@ def _apply_corroborated_ocr_title_fallback(
             updated.append(decision)
             continue
         types = tuple(sorted(_title_view_types(pt.title)))
+        # A recognised title field is not proof of a drawing role. An
+        # unknown OCR title must not remove a potentially valid floor plan.
+        # Likewise, an unreadable native page cannot prove safe exclusion.
+        if not types or decision.reason_code == UNREADABLE_FLOOR_PLAN_PAGE:
+            updated.append(decision)
+            continue
         if DrawingViewType.FLOOR_PLAN.value in types:
             is_mixed = len(set(types) | set(decision.viewport_types)) > 1
             updated.append(

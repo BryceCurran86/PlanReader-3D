@@ -29,6 +29,7 @@ from pb_page_scale_calibration_authority import POINTS_PER_METRE_AT_1_1
 from pb_pdf_text_integrity_authority import TRUSTED_PDF_TEXT
 from pb_source_observation_authority import ObservationSelector
 from pb_source_visibility_authority import (
+    SourceVisibilityAuthority,
     SourceVisibilityProducer,
     VISIBLE_SOURCE_OBSERVATION_EXISTS,
 )
@@ -805,6 +806,7 @@ class PhysicalScaleProducer:
         self._visible_segments_by_snapshot: dict[
             tuple[str, str, str, str], dict[str, tuple[_VisibleSegment, ...]]
         ] = {}
+        self._visible_segments_by_page: dict[tuple[str, ...], tuple[_VisibleSegment, ...]] = {}
 
     @classmethod
     def from_source_visibility_producer(
@@ -910,6 +912,9 @@ class PhysicalScaleProducer:
         cached = self._visible_segments_by_snapshot.get(snapshot_key)
         if cached is None:
             authority = self._source.authority()
+            on_page = self._visible_segments_on_page(selector, published, authority)
+            if on_page is not None:
+                return on_page
             by_page: dict[str, list[_VisibleSegment]] = {}
             for observation_id in published.visible_observation_ids:
                 result = authority.resolve_visible(
@@ -945,6 +950,40 @@ class PhysicalScaleProducer:
             }
             self._visible_segments_by_snapshot[snapshot_key] = cached
         return cached.get(str(selector.page_id), ())
+
+    def _visible_segments_on_page(
+        self, selector: PhysicalScaleSelector, published, authority,
+    ) -> tuple[_VisibleSegment, ...] | None:
+        """This page's visible segments, or None when the source's lines have to be resolved one at a time."""
+        page_key = (*self._snapshot_key(selector), str(selector.page_id))
+        known = self._visible_segments_by_page.get(page_key)
+        if known is not None:
+            return known
+        published_for = (
+            selector.document_id, selector.revision_id, selector.source_sha256, selector.snapshot_id,
+        ) == (
+            published.revision.document_id, published.revision.revision_id, published.revision.source_sha256,
+            published.snapshot.snapshot_id,
+        )
+        if type(authority) is not SourceVisibilityAuthority or not published_for:
+            return None
+        observations = authority.visible_observations_on_pages(published, (selector.page_id,))
+        if observations is None:
+            return None
+        segments = []
+        for observation_id, observation in observations.items():
+            if str(observation.page_id) != str(selector.page_id) or len(observation.geometry) != 4:
+                continue
+            x0, y0, x1, y1 = (float(value) for value in observation.geometry)
+            segments.append(_VisibleSegment(
+                observation_id=observation_id,
+                source_primitive_ref=observation.source_primitive_ref,
+                start=(x0, y0),
+                end=(x1, y1),
+            ))
+        known = _coalesce_retraced_segments(segments)
+        self._visible_segments_by_page[page_key] = known
+        return known
 
     def _scope_bbox(self, selector: PhysicalScaleSelector, source_bytes: bytes):
         page_index = int(selector.page_id) - 1

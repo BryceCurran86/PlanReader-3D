@@ -111,6 +111,9 @@ class LayeredPlanMeasurement:
     walls: tuple[PlanWall, ...] = ()
     commercial_projection_allowed: bool = False
     schema_version: str = SCHEMA_VERSION
+    # per room, the index in ``enclosed_m2`` of the one closed building outline it lies in, or -1. Not in to_dict(),
+    # so the review output stays as it was; only the opt-in building ceiling totals read it.
+    room_buildings: tuple[int, ...] = ()
 
     def totals(self) -> dict:
         """Sums of what was measured, each with how many members could not be."""
@@ -150,7 +153,9 @@ class LayeredPlanMeasurement:
         }
 
     def to_dict(self) -> dict:
-        return {**asdict(self), "totals": self.totals()}
+        own = asdict(self)
+        own.pop("room_buildings")
+        return {**own, "totals": self.totals()}
 
 
 def _dark(color) -> bool:
@@ -711,10 +716,11 @@ def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Option
     sizes = [size for text, b, size, _d in lines if re.search(r"[A-Z]{3}", text)
              and outline.contains(Point((b[0] + b[2]) / 2, (b[1] + b[3]) / 2))]
     title = max(set(sizes), key=lambda s: (round(s, 1), s), default=0.0)
-    rooms, patterns, owned = [], [], []
+    rooms, patterns, owned, room_regions = [], [], [], []
     for region in sorted(regions, key=lambda r: (-r.area, r.bounds)):
         if region.area < least:
             continue
+        room_regions.append(region)
         b = region.bounds
         names = tuple(sorted(text for text, tb, size, _d in lines if size >= title - 0.6 and re.search(r"[A-Z]{2}", text)
                              and region.contains(Point((tb[0] + tb[2]) / 2, (tb[1] + tb[3]) / 2))))
@@ -750,6 +756,9 @@ def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Option
                        if any(p.intersects(region) for region in regions if region.area >= least)),
                       key=lambda p: (-p.area, p.bounds))
 
+    inside = [region.representative_point() for region in room_regions]
+    buildings = [[i for i, p in enumerate(outlines) if p.contains(point)] for point in inside]
+
     def _own_face(shape, every):
         near_by = unary_union([q.buffer(2 * thickness) for q in every if q is not shape] or [Point(0, 0).buffer(0)])
         return shape.exterior.difference(near_by).length
@@ -765,7 +774,8 @@ def measure_layered_plan(pdf_bytes: bytes, page_no: int, *, door_head_mm: Option
         unmatched_labels=tuple(sorted(label[0] for i, label in enumerate(labels)
                                       if i not in paired and (label[2] is not None or any(i == k for k, _j in fits)))),
         open_interruptions=len(gaps) - len(used), rooms=tuple(rooms),
-        walls=straight_walls(bodies, openings, mm, height))
+        walls=straight_walls(bodies, openings, mm, height),
+        room_buildings=tuple(own[0] if len(own) == 1 else -1 for own in buildings))
 
 
 __all__ = ["LayeredPlanMeasurement", "PlanOpening", "PlanRoom", "dispose_wall_candidates", "measure_layered_plan", "PlanWall", "pair_labels", "printed_ceiling_height",

@@ -8,6 +8,7 @@ still authenticate every object they publish.
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,8 @@ from typing import Any
 
 import pb_new_source_trace_preview as canonical_preview
 from pb_migration_contracts import stable_contract_id
+from shapely.errors import GEOSException
+from shapely.geometry import Polygon
 
 
 CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION = (
@@ -39,6 +42,54 @@ CANONICAL_SOURCE_TRACE_STAGE_ORDER = (
 
 class CanonicalSourceTraceRouteError(ValueError):
     """The requested run did not use the approved source-native route."""
+
+
+def _require_native_page_frame(model: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Validate the exact native-PDF coordinate frame carried by the model."""
+    frame = model.get("native_page_frame")
+    expected_keys = {
+        "rotation",
+        "native_width",
+        "native_height",
+        "display_width",
+        "display_height",
+        "coordinate_space",
+        "schema_version",
+    }
+    if not isinstance(frame, Mapping) or set(frame) != expected_keys:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_native_page_frame_invalid"
+        )
+    rotation = frame.get("rotation")
+    numeric_keys = (
+        "native_width",
+        "native_height",
+        "display_width",
+        "display_height",
+    )
+    if (
+        type(rotation) is not int
+        or rotation not in (0, 90)
+        or frame.get("coordinate_space") != "native_page_user_space"
+        or frame.get("schema_version") != "1.0.0"
+        or any(
+            type(frame.get(key)) not in (int, float)
+            or not math.isfinite(float(frame[key]))
+            or float(frame[key]) <= 0.0
+            for key in numeric_keys
+        )
+    ):
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_native_page_frame_invalid"
+        )
+    native = (float(frame["native_width"]), float(frame["native_height"]))
+    display = (float(frame["display_width"]), float(frame["display_height"]))
+    expected_native = display if rotation == 0 else (display[1], display[0])
+    if native != expected_native:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_native_page_frame_inconsistent"
+        )
+    return frame
 
 
 @dataclass(frozen=True)
@@ -80,6 +131,15 @@ def _source_digest(path: Path) -> str:
 
 
 def _require_candidate_only(rows: Sequence[Mapping[str, Any]], kind: str) -> None:
+    authority_key_markers = (
+        "authoriz",
+        "authorit",
+        "authenticat",
+        "publishab",
+        "eligib",
+        "issued",
+        "issuance",
+    )
     ids = []
     id_key = {
         "walls": "trace_wall_id",
@@ -96,6 +156,11 @@ def _require_candidate_only(rows: Sequence[Mapping[str, Any]], kind: str) -> Non
         if (
             row.get("measurement_authorized") is not False
             or row.get("commercial_publishable") is not False
+            or any(
+                value is not False and value is not None
+                for key, value in row.items()
+                if any(marker in str(key).lower() for marker in authority_key_markers)
+            )
         ):
             raise CanonicalSourceTraceRouteError(
                 f"canonical_trace_{kind}_authority_leak"
@@ -104,6 +169,282 @@ def _require_candidate_only(rows: Sequence[Mapping[str, Any]], kind: str) -> Non
         raise CanonicalSourceTraceRouteError(
             f"canonical_trace_{kind}_identity_collision"
         )
+
+
+def _require_opening_identity(opening: Mapping[str, Any]) -> None:
+    """Reprove one producer closure id from its exact source witnesses."""
+    try:
+        native = opening["native_path_indices"]
+        word_refs = opening["native_word_refs"]
+        bounds = opening["bounds_pdf_pts"]
+        horizontal = opening["horizontal"]
+        if (
+            not isinstance(native, list)
+            or any(type(value) is not int or value < 0 for value in native)
+            or not isinstance(word_refs, list)
+            or any(not isinstance(value, str) or not value for value in word_refs)
+            or not isinstance(bounds, list)
+            or len(bounds) != 4
+            or any(
+                type(value) not in (int, float) or not math.isfinite(value)
+                for value in bounds
+            )
+            or type(horizontal) is not bool
+        ):
+            raise TypeError
+        if horizontal:
+            band = [round(float(bounds[1]), 3), round(float(bounds[3]), 3)]
+            gap = [round(float(bounds[0]), 3), round(float(bounds[2]), 3)]
+        else:
+            band = [round(float(bounds[0]), 3), round(float(bounds[2]), 3)]
+            gap = [round(float(bounds[1]), 3), round(float(bounds[3]), 3)]
+    except (KeyError, TypeError, ValueError):
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_opening_identity_inputs_invalid"
+        ) from None
+
+    kind = str(opening.get("kind") or "")
+    payload = {
+        "source_sha256": opening.get("source_sha256"),
+        "page_index": opening.get("page_index"),
+        "kind": kind,
+        "horizontal": horizontal,
+        "band": band,
+        "gap": gap,
+        "native": native,
+    }
+    word_owned_kinds = {
+        "cavity_slider_cs_closure",
+        "panel_lift_door_topology_closure",
+    }
+    if kind in word_owned_kinds:
+        if not word_refs:
+            raise CanonicalSourceTraceRouteError(
+                "canonical_trace_opening_word_witness_missing"
+            )
+        payload["native_word_refs"] = word_refs
+    elif word_refs:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_opening_word_witness_unexpected"
+        )
+    if opening.get("trace_opening_id") != stable_contract_id(
+        "layered_doorway_closure", payload, digest_chars=24,
+    ):
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_opening_identity_mismatch"
+        )
+
+
+def _require_room_boundary_lineage(
+    room: Mapping[str, Any],
+    *,
+    closure_ids: set[str],
+    wall_fill_path_ids: set[int],
+) -> None:
+    """Require every serialized room edge to retain its producer-owned source owner."""
+
+    polygon = room.get("polygon_pdf_pts")
+    edge_owners = room.get("edge_owner_ids")
+    wall_path_ids = room.get("bounding_wall_path_indices")
+    room_closure_ids = room.get("bounding_closure_ids")
+    if (
+        not isinstance(room_closure_ids, list)
+        or any(
+            type(value) is not str or not value or value != value.strip()
+            for value in room_closure_ids
+        )
+        or len(room_closure_ids) != len(set(room_closure_ids))
+        or any(value not in closure_ids for value in room_closure_ids)
+    ):
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_room_closure_lineage_mismatch"
+        )
+    if (
+        not isinstance(polygon, list)
+        or len(polygon) < 3
+        or not isinstance(edge_owners, list)
+        or len(edge_owners) != len(polygon)
+    ):
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_room_boundary_shape_invalid"
+        )
+    if (
+        not isinstance(wall_path_ids, list)
+        or any(type(value) is not int or value < 0 for value in wall_path_ids)
+        or len(wall_path_ids) != len(set(wall_path_ids))
+    ):
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_room_wall_lineage_mismatch"
+        )
+    declared_wall_paths = set(wall_path_ids)
+    declared_closures = set(room_closure_ids)
+    for owners in edge_owners:
+        if (
+            not isinstance(owners, list)
+            or any(
+                type(owner) is not str or not owner or owner != owner.strip()
+                for owner in owners
+            )
+            or (room.get("status") == "candidate" and not owners)
+        ):
+            raise CanonicalSourceTraceRouteError(
+                "canonical_trace_room_edge_owner_invalid"
+            )
+        for owner in owners:
+            prefix, separator, identity = owner.rpartition(":")
+            if not separator or not identity:
+                raise CanonicalSourceTraceRouteError(
+                    "canonical_trace_room_edge_owner_invalid"
+                )
+            if prefix == "layered_wall_strip":
+                if not identity.isascii() or not identity.isdecimal():
+                    raise CanonicalSourceTraceRouteError(
+                        "canonical_trace_room_edge_owner_invalid"
+                    )
+                if int(identity) not in declared_wall_paths:
+                    raise CanonicalSourceTraceRouteError(
+                        "canonical_trace_room_wall_lineage_mismatch"
+                    )
+            elif prefix == "layered_wall_fill":
+                if not identity.isascii() or not identity.isdecimal():
+                    raise CanonicalSourceTraceRouteError(
+                        "canonical_trace_room_edge_owner_invalid"
+                    )
+                if int(identity) not in wall_fill_path_ids:
+                    raise CanonicalSourceTraceRouteError(
+                        "canonical_trace_room_wall_lineage_mismatch"
+                    )
+            elif prefix == "layered_doorway_closure":
+                if identity not in declared_closures:
+                    raise CanonicalSourceTraceRouteError(
+                        "canonical_trace_room_closure_lineage_mismatch"
+                    )
+            else:
+                raise CanonicalSourceTraceRouteError(
+                    "canonical_trace_room_edge_owner_invalid"
+                )
+
+
+def _require_room_identity(room: Mapping[str, Any]) -> None:
+    """Recompute the producer-owned room identity from exact boundary lineage."""
+
+    reasons = room.get("reason_codes")
+    if (
+        not isinstance(reasons, list)
+        or any(
+            type(reason) is not str or not reason or reason != reason.strip()
+            for reason in reasons
+        )
+    ):
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_room_identity_mismatch"
+        )
+    identity_payload = {
+        "source_sha256": room.get("source_sha256"),
+        "page_index": room.get("page_index"),
+        "polygon": room.get("polygon_pdf_pts"),
+        "closures": sorted(room.get("bounding_closure_ids") or ()),
+        "reasons": reasons,
+        "owners": room.get("edge_owner_ids"),
+    }
+    expected_id = stable_contract_id(
+        "layered_wall_doorway_room_ring",
+        identity_payload,
+        digest_chars=32,
+    )
+    if room.get("trace_room_id") != expected_id:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_room_identity_mismatch"
+        )
+
+
+def _require_room_geometry_integrity(
+    rooms: Sequence[Mapping[str, Any]],
+) -> None:
+    """Reject invalid room rings and overlapping candidate interiors."""
+
+    def _ring_points(value: Any, reason: str) -> list[tuple[float, float]]:
+        if not isinstance(value, list) or len(value) < 3:
+            raise CanonicalSourceTraceRouteError(reason)
+        points: list[tuple[float, float]] = []
+        for point in value:
+            if (
+                not isinstance(point, (list, tuple))
+                or len(point) != 2
+                or any(type(coordinate) not in (int, float) for coordinate in point)
+            ):
+                raise CanonicalSourceTraceRouteError(reason)
+            x, y = (float(coordinate) for coordinate in point)
+            if not math.isfinite(x) or not math.isfinite(y):
+                raise CanonicalSourceTraceRouteError(reason)
+            points.append((x, y))
+        if len(set(points)) < 3:
+            raise CanonicalSourceTraceRouteError(reason)
+        return points
+
+    candidates: list[tuple[str, Polygon]] = []
+    for room in rooms:
+        shell = _ring_points(
+            room.get("polygon_pdf_pts"),
+            "canonical_trace_room_polygon_invalid",
+        )
+        raw_holes = room.get("interior_hole_rings_pdf_pts")
+        if not isinstance(raw_holes, list):
+            raise CanonicalSourceTraceRouteError(
+                "canonical_trace_room_hole_invalid"
+            )
+        holes = [
+            _ring_points(hole, "canonical_trace_room_hole_invalid")
+            for hole in raw_holes
+        ]
+        try:
+            shell_polygon = Polygon(shell)
+            if (
+                shell_polygon.is_empty
+                or not shell_polygon.is_valid
+                or shell_polygon.area <= 0.0
+            ):
+                raise CanonicalSourceTraceRouteError(
+                    "canonical_trace_room_polygon_invalid"
+                )
+            for hole in holes:
+                hole_polygon = Polygon(hole)
+                if (
+                    hole_polygon.is_empty
+                    or not hole_polygon.is_valid
+                    or hole_polygon.area <= 0.0
+                    or not shell_polygon.contains(hole_polygon)
+                ):
+                    raise CanonicalSourceTraceRouteError(
+                        "canonical_trace_room_hole_invalid"
+                    )
+            polygon = Polygon(shell, holes)
+            if polygon.is_empty or not polygon.is_valid or polygon.area <= 0.0:
+                raise CanonicalSourceTraceRouteError(
+                    "canonical_trace_room_hole_invalid"
+                    if holes
+                    else "canonical_trace_room_polygon_invalid"
+                )
+        except GEOSException as exc:
+            raise CanonicalSourceTraceRouteError(
+                "canonical_trace_room_hole_invalid"
+                if holes
+                else "canonical_trace_room_polygon_invalid"
+            ) from exc
+        if room.get("status") == "candidate":
+            candidates.append((str(room.get("trace_room_id") or ""), polygon))
+
+    for index, (_left_id, left) in enumerate(candidates):
+        for _right_id, right in candidates[index + 1 :]:
+            try:
+                if left.intersection(right).area > 0.0:
+                    raise CanonicalSourceTraceRouteError(
+                        "canonical_trace_room_candidate_overlap"
+                    )
+            except GEOSException as exc:
+                raise CanonicalSourceTraceRouteError(
+                    "canonical_trace_room_candidate_overlap"
+                ) from exc
 
 
 def validate_canonical_source_trace_model(
@@ -131,6 +472,8 @@ def validate_canonical_source_trace_model(
         or model.get("diagnostic_only") is not True
     ):
         raise CanonicalSourceTraceRouteError("canonical_trace_model_authority_leak")
+
+    native_frame = _require_native_page_frame(model)
 
     exterior = model.get("exterior")
     if not isinstance(exterior, Mapping):
@@ -199,13 +542,23 @@ def validate_canonical_source_trace_model(
                 "canonical_trace_wall_identity_mismatch"
             )
 
+    for opening in rows_by_kind["openings"]:
+        _require_opening_identity(opening)
+
     closure_ids = {row["trace_opening_id"] for row in rows_by_kind["openings"]}
+    wall_fill_path_ids = {
+        path_id
+        for wall in rows_by_kind["walls"]
+        if wall.get("source_kind") == "wall_fill"
+        for path_id in (wall.get("native_path_indices") or ())
+        if type(path_id) is int and path_id >= 0
+    }
     for room in rows_by_kind["rooms"]:
-        references = room.get("bounding_closure_ids")
-        if not isinstance(references, list) or any(
-            not isinstance(ref, str) or ref not in closure_ids for ref in references
-        ):
-            raise CanonicalSourceTraceRouteError("canonical_trace_room_closure_lineage_mismatch")
+        _require_room_boundary_lineage(
+            room,
+            closure_ids=closure_ids,
+            wall_fill_path_ids=wall_fill_path_ids,
+        )
     if exterior.get("source_sha256") != source_sha256 or exterior.get("page_index") != page_index:
         raise CanonicalSourceTraceRouteError("canonical_trace_exterior_lineage_mismatch")
     exterior_identity = {
@@ -220,6 +573,7 @@ def validate_canonical_source_trace_model(
             "source_sha256": source_sha256,
             "page_index": page_index,
             "producer": CANONICAL_SOURCE_TRACE_PRODUCER,
+            "native_page_frame": native_frame,
             "exterior": exterior_identity,
             **{
                 f"{kind[:-1]}_ids": [
@@ -245,6 +599,9 @@ def validate_canonical_source_trace_model(
             raise CanonicalSourceTraceRouteError(
                 f"canonical_trace_{kind}_content_mismatch"
             )
+    _require_room_geometry_integrity(rows_by_kind["rooms"])
+    for room in rows_by_kind["rooms"]:
+        _require_room_identity(room)
     return model
 
 

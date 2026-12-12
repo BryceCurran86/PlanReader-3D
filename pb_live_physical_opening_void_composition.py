@@ -13,6 +13,7 @@ from types import MappingProxyType
 from typing import Mapping, Optional, Sequence
 
 from pb_geometry_takeoff_model import MeasurementRecord
+from pb_layered_wall_doorway_room_ring_shadow import _PageRows
 from pb_live_wall_opening_authority_composition import (
     LiveWallOpeningAuthorityComposition,
 )
@@ -568,33 +569,35 @@ def compose_live_physical_opening_voids(
             source_visibility_producer
         )
     )
-    for result in schedule_results.values():
-        record = result.record
-        if (
-            result.status is not EvidenceResolutionStatus.CORROBORATED
-            or record is None
-        ):
-            continue
-        row_height_producer.publish_scope(
-            ScheduleRowHeightSelector(
-                document_id=record.document_id,
-                revision_id=record.revision_id,
-                source_sha256=record.source_sha256,
-                snapshot_id=record.snapshot_id,
-                schedule_page_id=record.schedule_page_id,
-                schedule_row_observation_ids=record.schedule_row_observation_ids,
+    from pb_schedule_row_page_reuse import reusing_schedule_page_rows
+    with reusing_schedule_page_rows():
+        for result in schedule_results.values():
+            record = result.record
+            if (
+                result.status is not EvidenceResolutionStatus.CORROBORATED
+                or record is None
+            ):
+                continue
+            row_height_producer.publish_scope(
+                ScheduleRowHeightSelector(
+                    document_id=record.document_id,
+                    revision_id=record.revision_id,
+                    source_sha256=record.source_sha256,
+                    snapshot_id=record.snapshot_id,
+                    schedule_page_id=record.schedule_page_id,
+                    schedule_row_observation_ids=record.schedule_row_observation_ids,
+                )
             )
-        )
-        row_vertical_producer.publish_scope(
-            ScheduleRowVerticalPlacementSelector(
-                document_id=record.document_id,
-                revision_id=record.revision_id,
-                source_sha256=record.source_sha256,
-                snapshot_id=record.snapshot_id,
-                schedule_page_id=record.schedule_page_id,
-                schedule_row_observation_ids=record.schedule_row_observation_ids,
+            row_vertical_producer.publish_scope(
+                ScheduleRowVerticalPlacementSelector(
+                    document_id=record.document_id,
+                    revision_id=record.revision_id,
+                    source_sha256=record.source_sha256,
+                    snapshot_id=record.snapshot_id,
+                    schedule_page_id=record.schedule_page_id,
+                    schedule_row_observation_ids=record.schedule_row_observation_ids,
+                )
             )
-        )
 
     height_producer = OpeningHeightProducer.from_authorities(
         source_visibility_producer,
@@ -1035,7 +1038,7 @@ def compose_live_physical_opening_voids(
                     drawings_key = (existence_record.revision_id, str(page_id))
                     if drawings_key not in local_page_drawings_cache:
                         with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
-                            local_page_drawings_cache[drawings_key] = pdf[int(page_id)-1].get_drawings()
+                            local_page_drawings_cache[drawings_key] = _PageRows(pdf[int(page_id)-1].get_drawings())
                     drawings = local_page_drawings_cache[drawings_key]
                     callouts = []
                     for line in label_dimension_producer._trusted_text_lines_for_opening(existence_record):
@@ -1070,7 +1073,7 @@ def compose_live_physical_opening_voids(
                     drawings_key = (existence_record.revision_id, str(page_id))
                     if drawings_key not in local_page_drawings_cache:
                         with fitz.open(stream=inputs[1], filetype="pdf") as pdf:
-                            local_page_drawings_cache[drawings_key] = pdf[int(page_id)-1].get_drawings()
+                            local_page_drawings_cache[drawings_key] = _PageRows(pdf[int(page_id)-1].get_drawings())
                     drawings = local_page_drawings_cache[drawings_key]
                     slider_paths = local_slider_geometry(local_frame, drawings)
                     local_kind = local_robe_slider_kind(local_frame, words, drawings)

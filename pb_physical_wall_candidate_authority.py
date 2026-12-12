@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
+from functools import partial
 import hashlib
 import math
 import re
@@ -906,6 +907,20 @@ def filtered_wall_topology_source_segment_count(
             page_height=page_height,
             filter_typed_negative_non_wall_ink_shadow=filter_typed_negative_non_wall_ink_shadow,
         )
+    )
+
+
+def live_wall_topology_preflight_segment_count(
+    segments: Sequence[dict], *, page_width: float, page_height: float,
+) -> int:
+    """Producer-owned live census; callers cannot select evidence policy.
+
+    Count only, never grant physical or commercial authority. The final
+    producer independently rechecks the scope and preserved opening faces.
+    """
+    return filtered_wall_topology_source_segment_count(
+        segments, page_width=page_width, page_height=page_height,
+        filter_typed_negative_non_wall_ink_shadow=True,
     )
 
 
@@ -4063,6 +4078,38 @@ def _build_authenticated_viewport_scope_results(
     return tuple(results)
 
 
+class _DeferredPageScopes(Mapping):
+    """Producer-built wall scopes of which some pages are built when they are first read.
+
+    Every address is known from the start. A deferred scope runs the same builder on the same published snapshot as
+    an immediate one, re-authenticating that snapshot at that moment, and is then kept."""
+
+    def __init__(self, order, ready, pending) -> None:
+        self._order, self._ready, self._pending = tuple(order), dict(ready), dict(pending)
+
+    def __getitem__(self, key):
+        if key not in self._ready:
+            self._ready[key] = self._pending[key]()
+            del self._pending[key]
+        return self._ready[key]
+
+    def __contains__(self, key) -> bool:
+        return key in self._ready or key in self._pending
+
+    def __iter__(self):
+        return iter(self._order)
+
+    def __len__(self) -> int:
+        return len(self._order)
+
+    def is_pending(self, key) -> bool:
+        return key in self._pending
+
+
+def _sealed_scopes(scopes: Mapping) -> Mapping:
+    return scopes if type(scopes) is _DeferredPageScopes else MappingProxyType(dict(scopes))
+
+
 class PhysicalWallCandidateProducer:
     """Trusted writer derived only from an already-ingested visibility producer."""
 
@@ -4072,7 +4119,7 @@ class PhysicalWallCandidateProducer:
                 "PhysicalWallCandidateProducer must be obtained from "
                 "from_source_visibility_producer()"
             )
-        self._scopes = MappingProxyType(dict(scopes))
+        self._scopes = _sealed_scopes(scopes)
 
     @classmethod
     def from_opening_local_supplemental_source_visibility_producer(
@@ -4189,15 +4236,48 @@ class PhysicalWallCandidateProducer:
         )
 
     @classmethod
+    def from_source_visibility_producer_deferring_pages(
+        cls,
+        source_visibility_producer,
+        *,
+        page_ids: Sequence[str],
+        deferred_page_ids: Sequence[str],
+        opening_local_supplemental: bool = False,
+    ):
+        """The same page scopes as the ordinary (or opening-local supplemental) factory for the same ``page_ids``,
+        with those of ``deferred_page_ids`` built when first read. It changes when a page is built, never what it
+        contains, and every selected page is still addressable."""
+        return cls._from_source_visibility_producer(
+            source_visibility_producer,
+            page_ids=page_ids,
+            include_authenticated_viewports=False,
+            include_page_scopes=True,
+            supplemental_only=bool(opening_local_supplemental),
+            deferred_page_ids=deferred_page_ids,
+        )
+
+    @classmethod
     def from_source_visibility_typed_negative_ink_guard_shadow(cls, source_visibility_producer, *, guard,
-                                                               page_ids: Optional[Sequence[str]] = None):
-        """Opt-in (C05): walls drawn only with typed negative ink stay candidates but cannot publish."""
+                                                               page_ids: Optional[Sequence[str]] = None,
+                                                               deferred_page_ids: Sequence[str] = ()):
+        """Opt-in (C05): walls drawn only with typed negative ink stay candidates but cannot publish.
+
+        Also applies the existing typed-negative non-wall ink filter before the
+        20k topology-safety census so outlined lettering / hatch motifs cannot
+        trip ``physical_wall_candidate_scope_complexity_exceeded`` while
+        legitimate short walls and preserved opening faces remain eligible.
+        The scopes of ``deferred_page_ids`` are built when first read, with the
+        same guard and filter.
+        """
         if guard is None:
             raise ValueError("typed negative ink guard mode required")
         return cls._from_source_visibility_producer(
             source_visibility_producer, page_ids=page_ids, include_authenticated_viewports=False,
             include_page_scopes=True, supplemental_only=False,
-            typed_negative_ink_promotion_guard=_typed_negative_ink_guard(guard))
+            typed_negative_ink_promotion_guard=_typed_negative_ink_guard(guard),
+            deferred_page_ids=deferred_page_ids,
+            filter_typed_negative_non_wall_ink_shadow=True,
+        )
 
     @classmethod
     def from_source_visibility_bounded_equivalence_shadow(
@@ -4281,6 +4361,7 @@ class PhysicalWallCandidateProducer:
         selected_revision_id: Optional[str] = None,
         typed_negative_ink_promotion_guard: Optional[str] = None,
         bounded_wall_equivalence_shadow: bool = False,
+        deferred_page_ids: Sequence[str] = (),
     ):
         """Build wall scopes, optionally narrowed by source page address.
 
@@ -4369,11 +4450,16 @@ class PhysicalWallCandidateProducer:
             # source snapshot may supply it; missing evidence abstains.
 
 
+        deferred = {str(page_id) for page_id in deferred_page_ids}
+        if deferred and (include_authenticated_viewports or not include_page_scopes):
+            raise ValueError("only page wall scopes can be deferred")
         published_by_revision = dict(source_visibility_producer._published_by_revision)
         if selected_revision_id is not None:
             published_by_revision={selected_revision_id:published_by_revision[selected_revision_id]}
         store = source_visibility_producer._producer._store
         scopes: dict[_ScopeKey, PhysicalWallCandidateScopeResult] = {}
+        pending: dict[_ScopeKey, object] = {}
+        order: list[_ScopeKey] = []
 
         for revision_id, published in sorted(published_by_revision.items()):
             if source_visibility_producer._producer.current_revision_id(
@@ -4412,7 +4498,53 @@ class PhysicalWallCandidateProducer:
                 source_visibility_producer.physical_scale_producer()
             )
 
+            def build_page_scope(
+                page_id, page_visible_observations=None, *, visibility=visibility, published=published,
+                source_bytes=source_bytes, text_receipts_by_page=text_receipts_by_page,
+                physical_opening_authority=physical_opening_authority,
+                physical_scale_producer=physical_scale_producer,
+            ):
+                if page_visible_observations is None:
+                    page_visible_observations = visibility.authenticated_visible_observations(
+                        published, bind_page_id=str(page_id))
+                builder = (
+                    _build_opening_local_supplemental_scope_result
+                    if supplemental_only
+                    else _build_scope_result
+                )
+                return builder(
+                    source_producer=source_visibility_producer,
+                    published=published,
+                    source_bytes=source_bytes,
+                    page_id=page_id,
+                    resolved_visible_observations=page_visible_observations,
+                    resolved_text_receipts=text_receipts_by_page.get(page_id, ()),
+                    physical_opening_authority=physical_opening_authority,
+                    physical_scale_producer=physical_scale_producer,
+                    **({"typed_negative_ink_promotion_guard": _typed_negative_ink_guard(typed_negative_ink_promotion_guard)}
+                       if typed_negative_ink_promotion_guard is not None and not supplemental_only else {}),
+                    **({"bounded_wall_equivalence_shadow": True}
+                       if bounded_wall_equivalence_shadow and not supplemental_only else {}),
+                    **(
+                        {"opening_local_exact_source_endpoints_shadow": True}
+                        if supplemental_only and opening_local_exact_source_endpoints_shadow
+                        else {"filter_typed_negative_non_wall_ink_shadow": filter_typed_negative_non_wall_ink_shadow}
+                    ),
+                )
+
             for page_id in materialized_page_ids:
+                if page_id in deferred:
+                    key = _ScopeKey(
+                        document_id=published.revision.document_id,
+                        revision_id=published.revision.revision_id,
+                        source_sha256=published.revision.source_sha256,
+                        snapshot_id=published.snapshot.snapshot_id,
+                        page_id=page_id,
+                        decision_scope_id=_decision_scope_id(page_id),
+                    )
+                    pending[key] = partial(build_page_scope, page_id)
+                    order.append(key)
+                    continue
                 # Check every visible observation, and keep a bound copy of
                 # this page only while its wall scope is built.
                 page_visible_observations = (
@@ -4421,30 +4553,7 @@ class PhysicalWallCandidateProducer:
                     )
                 )
                 if include_page_scopes:
-                    builder = (
-                        _build_opening_local_supplemental_scope_result
-                        if supplemental_only
-                        else _build_scope_result
-                    )
-                    result = builder(
-                        source_producer=source_visibility_producer,
-                        published=published,
-                        source_bytes=source_bytes,
-                        page_id=page_id,
-                        resolved_visible_observations=page_visible_observations,
-                        resolved_text_receipts=text_receipts_by_page.get(page_id, ()),
-                        physical_opening_authority=physical_opening_authority,
-                        physical_scale_producer=physical_scale_producer,
-                        **({"typed_negative_ink_promotion_guard": _typed_negative_ink_guard(typed_negative_ink_promotion_guard)}
-                           if typed_negative_ink_promotion_guard is not None and not supplemental_only else {}),
-                        **({"bounded_wall_equivalence_shadow": True}
-                           if bounded_wall_equivalence_shadow and not supplemental_only else {}),
-                        **(
-                            {"opening_local_exact_source_endpoints_shadow": True}
-                            if supplemental_only and opening_local_exact_source_endpoints_shadow
-                            else {"filter_typed_negative_non_wall_ink_shadow": filter_typed_negative_non_wall_ink_shadow}
-                        ),
-                    )
+                    result = build_page_scope(page_id, page_visible_observations)
                     key = _ScopeKey(
                         document_id=result.document_id,
                         revision_id=result.revision_id,
@@ -4454,6 +4563,7 @@ class PhysicalWallCandidateProducer:
                         decision_scope_id=result.decision_scope_id,
                     )
                     scopes[key] = result
+                    order.append(key)
 
                 if include_authenticated_viewports and not supplemental_only:
                     for viewport_result in _build_authenticated_viewport_scope_results(
@@ -4480,6 +4590,8 @@ class PhysicalWallCandidateProducer:
                         )
                         scopes[viewport_key] = viewport_result
 
+        if pending:
+            scopes = _DeferredPageScopes(order, scopes, pending)
         return cls(scopes, _seal=_PRODUCER_SEAL)
 
     def authority(self):
@@ -4495,7 +4607,15 @@ class PhysicalWallCandidateAuthority:
                 "PhysicalWallCandidateAuthority must be obtained from "
                 "PhysicalWallCandidateProducer.authority()"
             )
-        self._scopes = MappingProxyType(dict(scopes))
+        self._scopes = _sealed_scopes(scopes)
+
+    def is_deferred(self, key: _ScopeKey) -> bool:
+        """Whether this scope is an address only so far: reading it builds it."""
+        return type(self._scopes) is _DeferredPageScopes and self._scopes.is_pending(key)
+
+    def _built_scopes(self) -> tuple[PhysicalWallCandidateScopeResult, ...]:
+        """The scopes built so far. A deferred scope is always a page scope, never a viewport one."""
+        return tuple(self._scopes[key] for key in self._scopes if not self.is_deferred(key))
 
     def resolve_scope(self, selector):
         if not isinstance(selector, PhysicalWallCandidateSelector):
@@ -4588,7 +4708,7 @@ class PhysicalWallCandidateAuthority:
         """Return a sealed address only for a materialized authenticated viewport."""
         matches = [
             result
-            for result in self._scopes.values()
+            for result in self._built_scopes()
             if result.scope_kind == "viewport"
             and result.document_id == str(document_id)
             and result.revision_id == str(revision_id)
@@ -4622,7 +4742,7 @@ class PhysicalWallCandidateAuthority:
         expected_view_type = None if view_type is None else str(view_type)
         matches = [
             result
-            for result in self._scopes.values()
+            for result in self._built_scopes()
             if result.scope_kind == "viewport"
             and result.document_id == str(document_id)
             and result.revision_id == str(revision_id)

@@ -1,0 +1,408 @@
+{
+ "project_id": "au_qld_3laurel",
+ "schema_version": "1.0.0",
+ "source_sha256s": [
+  "014e9f68b377bef4fb556de61b83a94388792dfa4bfb8ea981644f9c323e9e2e"
+ ],
+ "bindings": [
+  {
+   "benchmark_item_id": "3laurel-0870-garage-personnel-hinged-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_2d2dfb84fa02853148aafa490928315d"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-0870-gf-entry-hinged-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_2a274234427c7b8e3fa9bbcc8282e92c"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-1200-main-entry-hinged-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_3bb0ee57fd4b06b25578316bab495676"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-1200x1810-asw-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_8fe50534e6e0c5f3dc993ec0298eb37c"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-1200x1810-asw-02-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_766d357a9ea512d7031eeb7b3ba6e66d"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-1200x1810-asw-03-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_1409154c75c22f4f1a688bcef1b901a2"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-1200x1810-asw-04-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_39c8eaa47f24be43b2c1d89aff5d6ae6"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x2410-asw-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_818f6043f11e397efdd5112bf932554d"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x2410-asw-02-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_63b80dfae65d77f4218d4d09d25ebb8c"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x2410-asw-03-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_2f743f47c897e6627daa19e7d46207d6"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x2410-asw-04-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_3186d5bca8c4c1be75f1c6fab01890e5"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x610-asw-obs-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_b568950f6d1e6654d238f9f1d6f1d792"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x900-adh-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_eea4c3f644ba7575fac619de160af21b"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x900-adh-02-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_29f3f49d74e674013d60b1f2d6b96c25"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-1800x910-asw-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_17cb6c1b00a3c9fec2553db610bf8f08"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-2100x1500-asd-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_75b9b4f664238bde0f5f249279817e44"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-2100x2100-asd-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_403625f73d81fbd265aadd962240c7a8"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-2100x2700-assd-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_91a1aeed6d7b06cf6bd4297534989e8c"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-2100x4800-panel-lift-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_abe23a1d99643b5092b4e3dbc70d365e"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-600x1510-asw-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_aedbc167c64cf59d6590c0cdb9b5a07d"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-600x1510-asw-02-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_aab5095076ef12db33b1840fc365acdc"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-ceiling-garage-area",
+   "production_family": "ceiling_lining",
+   "production_object_identity_refs": [
+    "layered_plan_room_190811cdae7d08c974533963df868d79"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-ceiling-gf-living-area",
+   "production_family": "ceiling_lining",
+   "production_object_identity_refs": [
+    "layered_plan_building_ceiling_fdd1edb336c6b0ec1e5fbefb2aa81979"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-ceiling-main-living-area",
+   "production_family": "ceiling_lining",
+   "production_object_identity_refs": [
+    "layered_plan_building_ceiling_d4a9d73fcc1f07178c710e7717188b34"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0720-cs-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_cb3595fcf124c62e5dcf66c1af10df82"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0720-cs-02-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_70f615e0cf075fe83fcd8f469ecdde03"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0720-cs-03-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_8e86e9d256a0598bc1e2e53d2dc1ef3e"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0720-swing-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_3dd65b3de6c64dde5e55a2956f6aeec9"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-cs-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_7e3d84d71e9aa5a71757967f22dfedd9"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-cs-02-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_2da1c4d91350b94773d21ca5c1f44479"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-swing-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_1a69e36c0f2e777a871949d0f051b678"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-swing-02-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_02c83ecac7472071885397a82bda522d"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-swing-03-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_f2c4d5ad00903fe14ff6c0859e57f533"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-swing-04-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_8909808ceed82194693f6b4dea21e739"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-swing-05-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_1b6e6c2a7c72ce922b2e98bb633ade57"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-swing-06-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_2a1aaeda3dfd96cf6b99ddc8c92add85"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-0870-swing-07-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_cb52215e2fb5a53f584480b7db6e7fc8"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-access-1200-cs-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_261532b6da74bcb734a33d442e69d335"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-joinery-1200-vsd-laundry-linen-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_8fac1650a9f12c608e2f16c346c19587"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-joinery-1800-vsd-bed2-robe-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_6c3ea3941d3d46be951dc20acc289547"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-joinery-1800-vsd-bed3-robe-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_7708b38937bbc009e0e447489bcda8e7"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-internal-joinery-1800-vsd-bed4-robe-01-area",
+   "production_family": "opening_area",
+   "production_object_identity_refs": [
+    "layered_plan_opening_d462121bc0e87ab65bd8b5f48d0cac34"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-vinyl-floor-bed2-area",
+   "production_family": "floor_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_floor_finish_cdfa416a4c4f5c3dd9d8c8a43667aded"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-vinyl-floor-bed3-area",
+   "production_family": "floor_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_floor_finish_b2cec842b77a983531883543760a9b51"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-vinyl-floor-media-area",
+   "production_family": "floor_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_floor_finish_e994633c86b9649c44f7b22ab658329d"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-bathroom-C-shower-net-area",
+   "production_family": "wall_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_wall_tile_b77009b02e14870d2103d1ba4d8e0922"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-ensuite-B-shower-return-net-area",
+   "production_family": "wall_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_wall_tile_fda461e657067e560c68795c88df831c"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-ensuite-D-shower-return-net-area",
+   "production_family": "wall_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_wall_tile_10d791ba0af999d9b01f9d5ffc859d6b"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-ensuite-rear-flat-after-niche-area",
+   "production_family": "wall_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_wall_tile_c74ceff8c1933a9bb1b27883766b63f2"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-gf-ensuite-B-shower-return-net-area",
+   "production_family": "wall_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_wall_tile_ec7a23d61bd29316a9cf6b243e7833c0"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-gf-ensuite-D-shower-return-net-area",
+   "production_family": "wall_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_wall_tile_784b86dcbce1d67bb82013857b5f3865"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-gf-ensuite-rear-flat-after-niche-area",
+   "production_family": "wall_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_wall_tile_545ac8a767165b0808a844dcea58e12b"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-wall-tile-laundry-D-skirting-area",
+   "production_family": "wall_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_wall_tile_c16d152dd6b68e66e84190f53a94c90c"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-wet-floor-bathroom-area",
+   "production_family": "floor_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_floor_finish_3d50c908ea70a6edf6beb579d85c986f"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-wet-floor-gf-ensuite-laundry-area",
+   "production_family": "floor_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_floor_finish_f2111359ba8e71f53e8bfc47fa981220"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-wet-floor-laundry-area",
+   "production_family": "floor_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_floor_finish_1e8ed36138f36fe03c27e9a48b7290aa"
+   ]
+  },
+  {
+   "benchmark_item_id": "3laurel-wet-floor-main-wc-area",
+   "production_family": "floor_finish_area",
+   "production_object_identity_refs": [
+    "layered_plan_floor_finish_14618e008ec27e88c50baa3fc8c17f8f"
+   ]
+  }
+ ]
+}

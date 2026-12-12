@@ -1,0 +1,47 @@
+# Benchmark identity maps for the current production rows (2026-12-11)
+
+Benchmark side only. One map per project, so that one folder can be given to
+`tools.run_frozen120_owner_benchmark --identity-map-dir`. No production code, frozen benchmark file, tolerance or
+denominator is changed. The earlier maps stay where they are for the older runs.
+
+The private input bundle still held old maps. Its Maryborough map named four surfaces that no longer exist, so that
+project was rejected, and its 3Laurel map matched none of the current rows.
+
+## How an item is bound
+
+By what and where it is on the drawing: source file, page, room or position, and finish code. Quantities were not used to
+choose a binding. An item with no row of its own stays unbound and counts as missed.
+
+| Project | Change | Evidence |
+| --- | --- | --- |
+| Maryborough | Office FT3 floor and Office GRID ceiling now name the current rows | page 7, room OFFICE, finish code FT3 / GRID |
+| Maryborough | Both Food Prep items unbound | the run has its floor area but no FT3 or FPB row for it |
+| Lot 16 | Walk-in robe door bound | opening box (425.3, 252.7)-(427.7, 276.5) on page 3; the benchmark places its label at y 253.8-261.2 beside it |
+| Lot 16 | Front entry door bound | opening box (379.2, 305.8)-(382.6, 338.6) on page 3, in the porch wall at the 1200 entry door |
+| Lot 16 | All 16 bindings of the 5 November map kept | the external laundry door has no row in this run, so it counts as missed |
+| Q5446 | Ground-floor ensuite floor renamed | page 1, Ground-floor ensuite floor tiles; the only such row |
+| Q5446 | First-floor bathroom and ground-floor living floors bound | page 2 First-floor bathroom, page 1 Ground-floor Living; one row each |
+| 3Laurel | Copy of `3laurel_production_identity_map_20261211` | see that folder |
+| 3Laurel | Main living and GF living ceilings bound (12 December 2026) | the whole-building ceiling rows of PR #5246: building 1 of 2 on page 3 (the main house, its GARAGE left out) and building 2 of 2 (the granny flat); bound by building outline and its rooms, not by value |
+
+## Result on the runs of 11 December 2026
+
+Development figures only. They come from online runs scored with `--saved-run-dir`, not from the official offline run, and every
+project manifest is still `INCOMPLETE`, so no official score is published.
+
+| Project | Items | Matched within tolerance | Outside tolerance | Missed |
+| --- | --- | --- | --- | --- |
+| Lot 16 | 27 | 17 | 0 | 10 |
+| 3Laurel | 63 | 53 | 2 | 8 |
+| Maryborough | 24 | 2 | 0 | 22 |
+| Q5446 | 6 | 5 | 1 | 0 |
+| All | 120 | 77 | 3 | 40 |
+
+The Q5446 item outside tolerance is the first-floor bathroom floor: the run measures 4.13 m2, the figured 1910 x 3060 gives
+5.84 m2. It stays bound, because it is the right room with a wrong measurement.
+
+## Two ceiling bindings added on 12 December 2026
+
+The two whole-house ceiling items name the rows that `--layered-building-ceiling-totals` gives (PR #5246, off by default).
+Without that switch the rows do not exist, so the two items count as missed, as before: the 11 December runs still score
+77 / 3 / 40. With the switch on, the 3Laurel run of 12 December scores 79 matched, 3 outside tolerance, 38 missed.

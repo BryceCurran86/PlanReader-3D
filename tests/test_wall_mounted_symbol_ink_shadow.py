@@ -80,6 +80,26 @@ def test_original_pdf_route_requires_explicit_source_policy_and_hash():
         build_from_pdf_bytes(payload,source_sha256=sha,page_index=0,dark_painted_wall_source=True,wall_mounted_symbol_exclusion=1)
 
 
+def test_canonical_preview_blanks_exact_wall_symbol_before_topology(tmp_path):
+    from pb_new_source_trace_preview import source_native_trace_preview
+
+    path = tmp_path / "wall-symbol.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page(width=200, height=200)
+        for row in fixture():
+            _, a, b = row["items"][0]
+            page.draw_line(a, b, color=(0, 0, 0), width=.48)
+        doc.save(path)
+
+    summary, _png = source_native_trace_preview(path, 0)
+    assert summary["source_wall_mounted_symbol_paths_blanked"] == 12
+    model = summary["canonical_source_trace_model"]
+    assert all(
+        not set(range(2, 14)).intersection(row["native_path_indices"])
+        for row in model["walls"]
+    )
+
+
 def test_room_scope_forwards_explicit_symbol_and_jamb_policies(monkeypatch):
     import pb_layered_wall_doorway_room_face_scope_shadow as scope
     from pb_source_visibility_authority import SourceVisibilityProducer

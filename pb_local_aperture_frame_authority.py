@@ -5,6 +5,10 @@ This authority cannot grant a wall deduction or invent a vertical axis.
 """
 from dataclasses import dataclass
 import math
+
+import numpy as np
+
+from pb_layered_wall_doorway_room_ring_shadow import _PageRows
 from pb_migration_contracts import EvidenceResolutionStatus as Status, stable_contract_id
 from pb_source_observation_authority import ObservationSelector
 from pb_physical_opening_authority import PhysicalOpeningAuthority
@@ -331,6 +335,27 @@ def local_slider_words(frame, words):
     return maximal[0] if len(maximal)==1 else None
 
 
+def _dark_lines_near(drawings, origin, reach):
+    """(path, start, end) of the page's dark painted lines with both ends within ``reach`` of a point, in page order.
+
+    The page's lines are read once and compared together; the caller still checks each one it is given.
+    """
+    def read():
+        lines = [
+            (i, item[1], item[2])
+            for i, row in enumerate(drawings)
+            if row.get('type') in ('s','fs') and row.get('color') and not max(row['color']) > .25
+            for item in row.get('items', ()) if item[0] == 'l'
+        ]
+        return lines, np.array(
+            [(start[0], start[1], end[0], end[1]) for _i, start, end in lines], dtype=float
+        ).reshape(-1, 4)
+    lines, ends = drawings.once('dark_lines', read) if type(drawings) is _PageRows else read()
+    far = np.hypot(ends[:, 0::2] - float(origin[0]), ends[:, 1::2] - float(origin[1])).max(axis=1, initial=0.)
+    # A line whose coordinates are not finite numbers stays in, as it always did.
+    return [lines[index] for index in np.flatnonzero(~(far > reach))]
+
+
 def local_slider_geometry(frame, drawings):
     """Require two overlapping, offset leaves with source-owned end returns.
 
@@ -348,18 +373,14 @@ def local_slider_geometry(frame, drawings):
     flanks = dict(frame.flanks)
     low = min(flanks[k][2] for k in ('left','right'))
     high = max(flanks[k][3] for k in ('left','right'))
-    for i, row in enumerate(drawings):
-        if row.get('type') not in ('s','fs') or not row.get('color') or max(row['color']) > .25:
+    for i, start, end in _dark_lines_near(drawings, a, math.hypot(w+.5, max(abs(low), abs(high))+.5)+1.):
+        (x,y),(xx,yy) = project(start),project(end)
+        if min(x,xx)<-.5 or max(x,xx)>w+.5 or min(y,yy)<low-.5 or max(y,yy)>high+.5:
             continue
-        for item in row.get('items', ()):
-            if item[0] != 'l': continue
-            (x,y),(xx,yy) = project(item[1]),project(item[2])
-            if min(x,xx)<-.5 or max(x,xx)>w+.5 or min(y,yy)<low-.5 or max(y,yy)>high+.5:
-                continue
-            if abs(y-yy)<=.15 and .35*w<=abs(x-xx)<=.75*w:
-                leaves.append((min(x,xx),max(x,xx),(y+yy)/2,i))
-            elif abs(x-xx)<=.15 and .25<=abs(y-yy)<=high-low+.5:
-                returns.append(((x+xx)/2,min(y,yy),max(y,yy),i))
+        if abs(y-yy)<=.15 and .35*w<=abs(x-xx)<=.75*w:
+            leaves.append((min(x,xx),max(x,xx),(y+yy)/2,i))
+        elif abs(x-xx)<=.15 and .25<=abs(y-yy)<=high-low+.5:
+            returns.append(((x+xx)/2,min(y,yy),max(y,yy),i))
     candidates=set()
     for l in leaves:
         for r in leaves:

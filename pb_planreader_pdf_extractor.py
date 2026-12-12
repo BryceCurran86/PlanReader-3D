@@ -1439,10 +1439,23 @@ class GenericPlanReaderExtractor:
                 "classification_is_not_physical_opening_authority": True,
             }
 
-            # CU01–CU30: raster source recognition. Review/topology only.
+            # CU01–CU80: raster/vector source recognition. Review/topology only.
+            # Door-legend classified marks stay CANDIDATE/ABSTAIN here; never FIRM.
+            openings_by_page: dict[int, tuple] = {}
+            for legend_stage in door_legend_stages:
+                if not isinstance(legend_stage, dict):
+                    continue
+                legend_page = legend_stage.get("page_index")
+                if type(legend_page) is not int:
+                    continue
+                openings_by_page[legend_page] = tuple(
+                    mark for mark in (legend_stage.get("classified_marks") or ())
+                    if isinstance(mark, dict) and str(mark.get("kind") or "").strip()
+                )
             raster_stages: list[dict] = []
             try:
                 from pb_cursor_raster_source_recognition_runtime import (
+                    cursor_native_words_from_fitz_page,
                     native_vector_segments_from_page_drawings,
                     run_cursor_raster_recognition_stage,
                 )
@@ -1459,14 +1472,23 @@ class GenericPlanReaderExtractor:
                         })
                         continue
                     page = doc[plan_page]
+                    native_segs = native_vector_segments_from_page_drawings(
+                        page.get_drawings(),
+                    )
+                    native_words = cursor_native_words_from_fitz_page(
+                        page, page_index=plan_page,
+                    )
                     if not self._page_has_large_raster(page):
-                        raster_stages.append({
-                            "status": "ABSTAINED",
-                            "reason": "no_page_raster_images",
-                            "page_index": plan_page,
-                            "measurement_authorized": False,
-                            "commercial_publishable": False,
-                        })
+                        raster_stages.append(
+                            run_cursor_raster_recognition_stage(
+                                png_bytes=None,
+                                source_sha256=_source_sha256(),
+                                page_index=plan_page,
+                                native_vector_segments=native_segs,
+                                native_vector_openings=openings_by_page.get(plan_page, ()),
+                                source_words=native_words,
+                            )
+                        )
                         continue
                     try:
                         dpi = int(self._memory_bounded_ocr_dpi(page, preferred_dpi=144))
@@ -1492,12 +1514,9 @@ class GenericPlanReaderExtractor:
                             page_index=plan_page,
                             source_image_sha256=hashlib.sha256(png).hexdigest(),
                             matrix_abcd=(scale, 0.0, 0.0, scale),
-                            native_vector_segments=(
-                                native_vector_segments_from_page_drawings(
-                                    page.get_drawings(),
-                                )
-                            ),
-                            source_words=tuple(page.get_text("words")),
+                            native_vector_segments=native_segs,
+                            native_vector_openings=openings_by_page.get(plan_page, ()),
+                            source_words=native_words,
                         )
                     )
             except Exception as raster_exc:
@@ -3948,7 +3967,7 @@ class GenericPlanReaderExtractor:
                 PHYSICAL_WALL_CANDIDATE_PAGE_FRAME_UNRESOLVED,
                 PHYSICAL_WALL_CANDIDATE_SCOPE_COMPLEXITY_EXCEEDED,
                 WallPageFrameUnresolved,
-                filtered_wall_topology_source_segment_count,
+                live_wall_topology_preflight_segment_count,
                 native_wall_scope_page_extent,
             )
             from pb_vector_geometry_v130 import extract_native_page
@@ -3966,7 +3985,10 @@ class GenericPlanReaderExtractor:
                     )
                     break
                 native_page = extract_native_page(source_page)
-                topology_segment_count = filtered_wall_topology_source_segment_count(
+                # Match the live wall-opening composition path: apply the
+                # existing typed-negative non-wall ink filter before the
+                # unchanged 20k safety census. Never raise the cap.
+                topology_segment_count = live_wall_topology_preflight_segment_count(
                     native_page.get("segments") or (),
                     page_width=page_width,
                     page_height=page_height,
@@ -4050,11 +4072,11 @@ class GenericPlanReaderExtractor:
                     # cross-view room-area evidence, but do not add these pages
                     # to wall topology or opening evidence authority.
                     "room_area_support_pages": tuple(target_pages),
+                    # Always restrict wall topology to positively classified
+                    # floor-plan pages. Elevation/support sheets stay evidence
+                    # only even when the support set is empty.
+                    "topology_pages": tuple(physical_net_pages),
                 }
-                if physical_opening_evidence_pages:
-                    physical_claim_kwargs["topology_pages"] = tuple(
-                        physical_net_pages
-                    )
                 physical_wall_result = collect_live_physical_net_wall_claim(
                     p_path,
                     **physical_claim_kwargs,
