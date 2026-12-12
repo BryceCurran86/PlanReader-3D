@@ -74,7 +74,7 @@ from pb_source_owned_doorway_chord_preview_shadow import (
 # The summary key of the opt-in shadow block of source-owned doorway chords (read-only evidence, never applied to the rings).
 _CHORD_SHADOW_KEY = "source_owned_doorway_chord_shadow"
 _CHORD_CLOSURES_KEY = "source_owned_doorway_chord_closures"
-CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION = "1.1.0"
+CANONICAL_SOURCE_TRACE_MODEL_SCHEMA_VERSION = "1.2.0"
 
 
 def canonical_trace_content_receipts(model: Mapping[str, object]) -> dict[str, str]:
@@ -191,6 +191,13 @@ def _canonical_source_trace_model(
             "bounds_pdf_pts": [round(value, 6) for value in bounds],
             "native_path_indices": [
                 int(value) for value in closure.native_path_indices
+            ],
+            # Some source-owned closure identities (CS and panel-lift) bind
+            # original text witnesses as well as native drawing paths. Keep
+            # those producer-owned refs so every consumer can independently
+            # reprove the closure id instead of trusting a transported id.
+            "native_word_refs": [
+                str(value) for value in closure.native_word_refs
             ],
             "wall_path_indices": [
                 int(value) for value in closure.wall_path_indices

@@ -123,6 +123,70 @@ def _require_candidate_only(rows: Sequence[Mapping[str, Any]], kind: str) -> Non
         )
 
 
+def _require_opening_identity(opening: Mapping[str, Any]) -> None:
+    """Reprove one producer closure id from its exact source witnesses."""
+    try:
+        native = opening["native_path_indices"]
+        word_refs = opening["native_word_refs"]
+        bounds = opening["bounds_pdf_pts"]
+        horizontal = opening["horizontal"]
+        if (
+            not isinstance(native, list)
+            or any(type(value) is not int or value < 0 for value in native)
+            or not isinstance(word_refs, list)
+            or any(not isinstance(value, str) or not value for value in word_refs)
+            or not isinstance(bounds, list)
+            or len(bounds) != 4
+            or any(
+                type(value) not in (int, float) or not math.isfinite(value)
+                for value in bounds
+            )
+            or type(horizontal) is not bool
+        ):
+            raise TypeError
+        if horizontal:
+            band = [round(float(bounds[1]), 3), round(float(bounds[3]), 3)]
+            gap = [round(float(bounds[0]), 3), round(float(bounds[2]), 3)]
+        else:
+            band = [round(float(bounds[0]), 3), round(float(bounds[2]), 3)]
+            gap = [round(float(bounds[1]), 3), round(float(bounds[3]), 3)]
+    except (KeyError, TypeError, ValueError):
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_opening_identity_inputs_invalid"
+        ) from None
+
+    kind = str(opening.get("kind") or "")
+    payload = {
+        "source_sha256": opening.get("source_sha256"),
+        "page_index": opening.get("page_index"),
+        "kind": kind,
+        "horizontal": horizontal,
+        "band": band,
+        "gap": gap,
+        "native": native,
+    }
+    word_owned_kinds = {
+        "cavity_slider_cs_closure",
+        "panel_lift_door_topology_closure",
+    }
+    if kind in word_owned_kinds:
+        if not word_refs:
+            raise CanonicalSourceTraceRouteError(
+                "canonical_trace_opening_word_witness_missing"
+            )
+        payload["native_word_refs"] = word_refs
+    elif word_refs:
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_opening_word_witness_unexpected"
+        )
+    if opening.get("trace_opening_id") != stable_contract_id(
+        "layered_doorway_closure", payload, digest_chars=24,
+    ):
+        raise CanonicalSourceTraceRouteError(
+            "canonical_trace_opening_identity_mismatch"
+        )
+
+
 def _require_room_boundary_lineage(
     room: Mapping[str, Any],
     *,
@@ -427,6 +491,9 @@ def validate_canonical_source_trace_model(
             raise CanonicalSourceTraceRouteError(
                 "canonical_trace_wall_identity_mismatch"
             )
+
+    for opening in rows_by_kind["openings"]:
+        _require_opening_identity(opening)
 
     closure_ids = {row["trace_opening_id"] for row in rows_by_kind["openings"]}
     wall_fill_path_ids = {
