@@ -131,9 +131,8 @@ def _floor_finish_codes(source_bytes: bytes, source_sha256: str, page_index: int
     return tuple(sorted(out, key=lambda item: (item[0], item[1], item[3].record_id)))
 
 
-def _issue_wall_faces(source_bytes, digest, general, general_page_no, every_room, walled, ceilings, issue, missing,
-                      *, entity_of) -> None:
-    """Net wall faces of every measured room the run has no wall row for (``pb_chain_room_wall_face_shadow``)."""
+def _wall_face_evidence(source_bytes, digest, general, general_page_no, every_room, ceilings):
+    """Doors and wall faces of every chain-measured room (``pb_chain_room_wall_face_shadow``), built once."""
     from pb_chain_room_wall_face_shadow import wall_faces_for_page
     from pb_source_rcp_ceiling_correspondence_registrar import STATUS_RESOLVED, assign_ceiling_to_footprint
 
@@ -153,6 +152,15 @@ def _issue_wall_faces(source_bytes, digest, general, general_page_no, every_room
                                      if ceiling.status == STATUS_RESOLVED and len(ceiling.parts) == 1 else None)
     doors, faces = wall_faces_for_page(source_bytes, source_sha256=digest, general_page_index=general,
                                        chain_records=records, ceiling_heights_mm=heights)
+    return records, sheet_of, doors, faces
+
+
+NOT_RECTANGLE = ("room_not_the_rectangle_of_its_chains", "room_ring_not_found_once")
+
+
+def _issue_wall_faces(evidence, general_page_no, walled, issue, missing, *, entity_of) -> None:
+    """Net wall faces of every measured room the run has no wall row for."""
+    records, sheet_of, doors, faces = evidence
     by_box = {tuple(r.general_ring_bbox): r for r in records}
     door_by_mark = {d.mark: d for d in doors if d.status is EvidenceResolutionStatus.CANDIDATE}
     for face in faces:
@@ -234,7 +242,13 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
             source_bbox=tuple(float(v) for v in where))
         authorities[qid] = CommercialMeasurementAuthority(method="figured_dimension", figured_dimension_ids=evidence)
 
+    wall_evidence = _wall_face_evidence(source_bytes, digest, general, general_page_no, every_room, ceilings)
+    # width x depth is the room's area only when the room is that rectangle (outer boundary, holes aside)
+    not_rectangle = {face.general_ring_bbox for face in wall_evidence[3] if face.reason_code in NOT_RECTANGLE}
     for (name, ring_box), readings in sorted(measured.items()):
+        if tuple(ring_box) in not_rectangle:
+            missing.append({"item": name, "reason": "room_not_the_rectangle_of_its_chains"})
+            continue
         good = [(sheet, r) for sheet, r in readings if r.status is EvidenceResolutionStatus.CANDIDATE]
         if not good:
             missing.append({"item": name, "reason": readings[0][1].reason_code})
@@ -284,7 +298,7 @@ def publish_chain_rooms(source_bytes: bytes, *, project_id: str, workspace_id: i
             missing.append({"item": f"{name}: floor finish",
                             "reason": "no_floor_finish_code_inside_the_room" if not inside
                             else "several_floor_finish_codes_inside_the_room"})
-    _issue_wall_faces(source_bytes, digest, general, general_page_no, every_room, walled, ceilings, issue, missing,
+    _issue_wall_faces(wall_evidence, general_page_no, walled, issue, missing,
                       entity_of=lambda box: stable_contract_id("chain_room", {
                           "source": digest, "page": general_page_no, "ring": [round(v, 2) for v in box]},
                           digest_chars=32))

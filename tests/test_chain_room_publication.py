@@ -98,3 +98,32 @@ def test_benchmark_checkpoint_context_only_names_the_switch_when_on(tmp_path):
     off = bench._checkpoint_context("app", tmp_path, (), False)
     assert "chain_room_areas" not in off
     assert bench._checkpoint_context("app", tmp_path, (), False, False, True)["chain_room_areas"] is True
+
+
+def test_a_room_that_is_not_its_chains_rectangle_gets_no_area_rows(monkeypatch):
+    from types import SimpleNamespace
+
+    class Record:
+        status = EvidenceResolutionStatus.CANDIDATE
+        reason_code = "registered_room_chain_run_width_and_depth"
+        width_mm, depth_mm = 1700.0, 3100.0
+        rectangle_area_m2 = 5.27
+        outline_area_m2 = 4.28
+        width_dimension_ids, depth_dimension_ids = ("w",), ("d",)
+        record_id = "r"
+        sheet_translation_pt = (0.0, 0.0)
+        room_name = "LAUNDRY"
+        general_ring_bbox = (0.0, 0.0, 10.0, 10.0)
+
+    import pb_labelled_chain_room_dimension_shadow as shadow
+    monkeypatch.setattr(publication, "_finish_sheet_pages", lambda *a: (10,))
+    monkeypatch.setattr(shadow, "measure_registered_sheet", lambda *a, **k: (Record(),))
+    monkeypatch.setattr(publication, "_floor_finish_codes", lambda *a: ())
+    import pb_source_rcp_ceiling_correspondence_registrar as rcp
+    monkeypatch.setattr(rcp, "rcp_set_evidence", lambda *a: None)
+    face = SimpleNamespace(general_ring_bbox=(0.0, 0.0, 10.0, 10.0), reason_code="room_not_the_rectangle_of_its_chains",
+                           room_name="LAUNDRY", status=EvidenceResolutionStatus.ABSTAINED, unresolved_closure_ids=())
+    monkeypatch.setattr(publication, "_wall_face_evidence", lambda *a: ([], {}, (), (face,)))
+    result = publication.publish_chain_rooms(b"x", project_id="p", workspace_id=1, existing_rows=[_row(7, "Office")])
+    assert result.status == "abstained"
+    assert {"item": "LAUNDRY", "reason": "room_not_the_rectangle_of_its_chains"} in result.not_published
