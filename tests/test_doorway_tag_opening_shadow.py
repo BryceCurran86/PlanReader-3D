@@ -21,7 +21,7 @@ class Closure:
 
 def ring(record_id, name, closures, status=S.CANDIDATE):
     return SimpleNamespace(record_id=record_id, room_names=(name,), bounding_closure_ids=tuple(closures),
-                           status=status)
+                           status=status, ring_bbox_pdf_pts=(1000.0, 1000.0, 1100.0, 1100.0))
 
 
 def entry(mark, width=920, height=2040):
@@ -141,3 +141,31 @@ def test_sheet_ratio_needs_agreeing_chain_figures():
     assert abs(sheet_ratio(ok) - 17.63) < 1e-9
     assert sheet_ratio(ok + [SimpleNamespace(status=S.CANDIDATE, chain_mm_per_point=18.5)]) is None
     assert sheet_ratio([]) is None
+
+
+def test_frame_trace_wider_than_the_leaf_is_the_same_doorway():
+    tags, closures, rings, schedule = scene()
+    frame = Closure("c1f", True, (200.2, 201.4), (98.0, 98.0 + 1040 / RATIO))
+    (record,) = bind(tags, closures + [frame], rings, schedule)
+    assert record.status is S.CANDIDATE
+    too_wide = Closure("c1w", True, (200.2, 201.4), (95.0, 95.0 + 1200 / RATIO))
+    (wide,) = bind(tags, closures + [too_wide], rings, schedule)
+    assert wide.status is not S.CANDIDATE
+
+
+def test_doorway_against_one_named_room_face_binds_to_that_room():
+    # the room's ring is closed by the leaf drawn shut; the doorway closure lies 1.3 pt outside its end face
+    room_box = (0.0, 150.0, 98.7, 260.0)
+    closure = Closure("c_end", False, (100.0, 101.2), (180.0, 180.0 + 920 / RATIO))
+    rings = [SimpleNamespace(record_id="r_air", room_names=("AIRLOCK",), bounding_closure_ids=("other",),
+                             status=S.CANDIDATE, ring_bbox_pdf_pts=room_box)]
+    (record,) = bind([tag("D03", 104.0, 200.0)], [closure], rings, [entry("D03")])
+    assert (record.status, record.reason_code, record.room_names) == (
+        S.CANDIDATE, "door_tag_in_doorway_against_named_room_face", ("AIRLOCK",))
+    far = Closure("c_far", False, (110.0, 111.2), (180.0, 180.0 + 920 / RATIO))
+    (away,) = bind([tag("D03", 113.0, 200.0)], [far], rings, [entry("D03")])
+    assert away.status is S.ABSTAINED
+    twin = SimpleNamespace(record_id="r_x", room_names=("STORE",), bounding_closure_ids=(), status=S.CANDIDATE,
+                           ring_bbox_pdf_pts=(102.5, 150.0, 200.0, 260.0))
+    (both,) = bind([tag("D03", 104.0, 200.0)], [closure], rings + [twin], [entry("D03")])
+    assert both.status is S.ABSTAINED

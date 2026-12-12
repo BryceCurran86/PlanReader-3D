@@ -16,9 +16,12 @@ from typing import Any, Optional, Sequence
 from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
 
 SCHEMA_VERSION = "doorway_tag_opening_shadow/1.0.0"
-WIDTH_AGREEMENT = 0.10          # closure gap vs scheduled leaf width: frames and jambs are drawn, not scheduled
+WIDTH_AGREEMENT = 0.10          # one closure gap within 10 % of the scheduled leaf width (the leaf's own opening)
+FRAME_ALLOWANCE = 0.20          # other closures of the doorway (frame to frame, jambs included) up to 20 % wider
+FACE_CONTACT_PT = 3.0           # a doorway lying against a room's face: the leaf drawn shut closes the room's ring
 TAG_REACH = 1.0                 # a tag sits on its closure when its centre is within one tag height of the band
 REASON_BOUND = "door_tag_in_doorway_of_named_room"
+REASON_FACE = "door_tag_in_doorway_against_named_room_face"
 REASON_NO_CLOSURE = "door_tag_not_in_one_doorway"
 REASON_ROOMS = "doorway_closes_no_named_room_or_more_than_two"
 REASON_SCHEDULE = "door_mark_not_scheduled_once_with_width_and_height"
@@ -78,6 +81,20 @@ def _one_doorway(hits: Sequence[Any]) -> bool:
     return True
 
 
+def _against_face(closure: Any, box: Sequence[float]) -> bool:
+    """The closure lies on one face of the room's box (within FACE_CONTACT_PT, outside or inside) and its gap lies
+    within that face's span."""
+    x0, y0, x1, y1 = box
+    b0, b1 = sorted(closure.band)
+    lo, hi = sorted(closure.gap_interval)
+    if closure.horizontal:   # band is a y, gap runs along x
+        faces, span = (y0, y1), (x0, x1)
+    else:
+        faces, span = (x0, x1), (y0, y1)
+    near = any(min(abs(b0 - f), abs(b1 - f), 0.0 if b0 <= f <= b1 else 1e9) <= FACE_CONTACT_PT for f in faces)
+    return near and span[0] - FACE_CONTACT_PT <= lo and hi <= span[1] + FACE_CONTACT_PT
+
+
 def bind_door_tags(tags: Sequence[tuple[str, tuple]], closures: Sequence[Any], rings: Sequence[Any],
                    schedule: Sequence[Any], *, mm_per_point: Optional[float],
                    source_sha256: str, page_index: int) -> tuple[DoorwayTagOpening, ...]:
@@ -96,6 +113,14 @@ def bind_door_tags(tags: Sequence[tuple[str, tuple]], closures: Sequence[Any], r
         else:
             ids = {c.closure_id for c in hits}
             joined = sorted((r for r in named if ids & set(r.bounding_closure_ids)), key=lambda r: r.record_id)
+            against = False
+            if not joined:
+                # one doorway (already proven): its nearest trace lies on the face, the others across the wall
+                joined = sorted((r for r in named if any(_against_face(c, r.ring_bbox_pdf_pts) for c in hits)),
+                                key=lambda r: r.record_id)
+                against = len(joined) == 1
+                if len(joined) != 1:
+                    joined = []
             fields.update(closure_id="+".join(sorted(ids)))
             entries = rows.get(mark, [])
             if len(joined) not in (1, 2):
@@ -112,9 +137,11 @@ def bind_door_tags(tags: Sequence[tuple[str, tuple]], closures: Sequence[Any], r
                               ring_record_ids=tuple(r.record_id for r in joined), gap_mm=gap_mm,
                               width_mm=float(entry.width_mm), height_mm=float(entry.height_mm),
                               dimension_basis=str(entry.dimension_basis or ""))
-                reason = (REASON_BOUND if all(abs(g - entry.width_mm) <= WIDTH_AGREEMENT * entry.width_mm
-                                              for g in gaps) else REASON_WIDTH)
-        status = (EvidenceResolutionStatus.CANDIDATE if reason == REASON_BOUND
+                leaf = float(entry.width_mm)
+                fits = (any(abs(g - leaf) <= WIDTH_AGREEMENT * leaf for g in gaps)
+                        and all(leaf * (1 - WIDTH_AGREEMENT) <= g <= leaf * (1 + FRAME_ALLOWANCE) for g in gaps))
+                reason = (REASON_FACE if against else REASON_BOUND) if fits else REASON_WIDTH
+        status = (EvidenceResolutionStatus.CANDIDATE if reason in (REASON_BOUND, REASON_FACE)
                   else EvidenceResolutionStatus.CONFLICT if reason == REASON_WIDTH
                   else EvidenceResolutionStatus.ABSTAINED)
         record_id = stable_contract_id("doorway_tag_opening", {
