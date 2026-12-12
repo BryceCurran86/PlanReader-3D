@@ -2,7 +2,7 @@
 
 Off by default. When on, the flat ceiling rows of the rooms inside one closed building outline become one row, the sum
 of the same room areas; a room named GARAGE keeps its own row; any room not inside exactly one outline keeps every room
-on its own row. Every ceiling row then carries the owner's allowance of 40 mm past each wall face (perimeter x 40 mm)."""
+on its own row. Every ceiling row then carries the owner's allowance of 10 mm past each wall face (perimeter x 10 mm)."""
 from dataclasses import fields, replace
 from math import fsum
 
@@ -52,15 +52,15 @@ def test_each_building_gets_one_row_the_sum_of_its_rooms_plus_the_allowance():
     assert ceilings(on) == [("Building 1 of 2, 2 rooms", with_allowance(room["LIVING"], room["BED"])),
                             ("Building 2 of 2, 1 room", with_allowance(room["STORE"]))]
     # 4000 x 3000 and 3000 x 3000 clear, perimeters 14 m and 12 m; 2800 x 3000, perimeter 11.6 m
-    assert ceilings(on, 1) == [("Building 1 of 2, 2 rooms", pytest.approx(21.0 + 26 * 0.04, abs=0.15)),
-                               ("Building 2 of 2, 1 room", pytest.approx(8.4 + 11.6 * 0.04, abs=0.1))]
+    assert ceilings(on, 1) == [("Building 1 of 2, 2 rooms", pytest.approx(21.0 + 26 * 0.01, abs=0.15)),
+                               ("Building 2 of 2, 1 room", pytest.approx(8.4 + 11.6 * 0.01, abs=0.1))]
     total = next(q for q in on.quantities if q.family == "ceiling_lining" and q.metadata["location"].startswith("Building 1"))
     assert total.metadata["member_rooms"] == ["BED", "LIVING"] and len(total.metadata["member_room_entity_ids"]) == 2
     assert total.metadata["measured_area_m2"] == round(fsum(dict(ceilings(off))[n] for n in ("BED", "LIVING")), 3)
-    assert total.metadata["owner_allowance_mm"] == 40.0
+    assert total.metadata["owner_allowance_mm"] == 10.0
     assert total.metadata["allowance_m2"] == pytest.approx(total.value - total.metadata["measured_area_m2"], abs=0.002)
     assert total.status == "corroborated" and "one closed building outline" in total.metadata["measurement_basis"]
-    assert "40 mm past every wall face" in total.metadata["measurement_basis"]
+    assert "10 mm past every wall face" in total.metadata["measurement_basis"]
     assert not any("owner_allowance_mm" in q.metadata for q in off.quantities)
     assert on.status == "published" and len(on.customer_rows) == len(on.quantities) == len(on.sealed_run.quantities)
     assert all(row["quantity_status"] == "To review" for row in on.customer_rows)
@@ -78,9 +78,9 @@ def test_a_garage_keeps_its_own_row_and_a_building_of_only_a_garage_adds_none():
     on = publish(pdf, building_ceiling_totals=True)
     assert [name for name, _v in ceilings(on)] == ["Building 1 of 2, 2 rooms", "GARAGE"]
     garage = rooms_of(pdf)["GARAGE"]
-    assert dict(ceilings(on))["GARAGE"] == with_allowance(garage) == pytest.approx(8.4 + 11.6 * 0.04, abs=0.1)
+    assert dict(ceilings(on))["GARAGE"] == with_allowance(garage) == pytest.approx(8.4 + 11.6 * 0.01, abs=0.1)
     row = next(q for q in on.quantities if q.family == "ceiling_lining" and q.metadata["location"] == "GARAGE")
-    assert row.metadata["measured_area_m2"] == garage.area_m2 and row.metadata["owner_allowance_mm"] == 40.0
+    assert row.metadata["measured_area_m2"] == garage.area_m2 and row.metadata["owner_allowance_mm"] == 10.0
 
 
 def test_a_room_not_inside_exactly_one_building_keeps_every_room_on_its_own_row(monkeypatch):
