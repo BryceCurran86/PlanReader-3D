@@ -534,6 +534,250 @@ def opening_host_and_room_cu_overlays(
     return overlays
 
 
+def opening_kind_detail_cu_overlays(
+    *,
+    opening_count: int = 0,
+    mm_dimension_token_count: int = 0,
+    swing_path_evidence_count: int = 0,
+    cavity_slider_count: int = 0,
+    surface_slider_count: int = 0,
+    hinged_count: int = 0,
+    robe_slider_count: int = 0,
+    window_count: int = 0,
+    micro_gap_count: int = 0,
+    fixture_false_opening_count: int = 0,
+) -> dict[str, dict[str, Any]]:
+    """CU53–59 opening-kind detail overlays. Never FIRM / host authority."""
+    overlays: dict[str, dict[str, Any]] = {}
+
+    if opening_count > 0 and (swing_path_evidence_count > 0 or mm_dimension_token_count > 0):
+        overlays["CU53"] = {
+            "status": "CANDIDATE",
+            "reason": "door_widths_from_swing_path_or_mm_dimensions_not_defaults_not_firm",
+            "n": int(max(swing_path_evidence_count, mm_dimension_token_count)),
+        }
+
+    kind_flags = sum(
+        1 for n in (cavity_slider_count, surface_slider_count, hinged_count) if n > 0
+    )
+    if kind_flags >= 2:
+        overlays["CU55"] = {
+            "status": "CANDIDATE",
+            "reason": "cavity_surface_slider_and_hinged_kinds_retained_separately_not_firm",
+            "n": int(kind_flags),
+        }
+    elif opening_count > 0 and kind_flags == 1:
+        overlays["CU55"] = {
+            "status": "ABSTAINED",
+            "reason": "single_door_kind_observed_competing_kinds_not_authenticated",
+            "n": 1,
+        }
+
+    if robe_slider_count > 0:
+        overlays["CU56"] = {
+            "status": "CANDIDATE",
+            "reason": "robe_sliding_doors_recognised_independently_of_hinged_rules_not_firm",
+            "n": int(robe_slider_count),
+        }
+
+    if hinged_count > 0 and swing_path_evidence_count > 0:
+        overlays["CU57"] = {
+            "status": "CANDIDATE",
+            "reason": "hinged_door_position_and_swing_from_original_geometry_not_firm",
+            "n": int(hinged_count),
+        }
+
+    if window_count > 0 and mm_dimension_token_count > 0:
+        overlays["CU58"] = {
+            "status": "CANDIDATE",
+            "reason": "window_figured_dimensions_retained_not_height_sill_authority",
+            "n": int(window_count),
+        }
+    elif window_count > 0:
+        overlays["CU58"] = {
+            "status": "ABSTAINED",
+            "reason": "window_width_height_sill_require_schedule_and_elevation_evidence",
+            "n": int(window_count),
+        }
+
+    false_n = int(micro_gap_count) + int(fixture_false_opening_count)
+    if false_n > 0:
+        overlays["CU59"] = {
+            "status": "CANDIDATE",
+            "reason": "false_openings_from_micro_gaps_and_fixture_geometry_excluded_not_firm",
+            "n": false_n,
+        }
+    return overlays
+
+
+def max02a_fixture_removal_assist_receipt(
+    *,
+    fixture_removal: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Cursor → MAX02A assist: fixture blanking evidence, never wall authority."""
+    packet = fixture_removal if isinstance(fixture_removal, Mapping) else {}
+    retained = tuple(packet.get("retained_protected_path_indices") or ())
+    lost = tuple(packet.get("lost_protected_path_indices") or ())
+    status = "ABSTAINED"
+    reason = "no_fixture_removal_packet_for_max02a_assist"
+    if lost:
+        status = "ABSTAINED"
+        reason = "protected_paths_lost_during_fixture_removal_max02a_blocked"
+    elif packet.get("status") == "CANDIDATE" and retained:
+        status = "CANDIDATE"
+        reason = "fixture_symbol_dimension_annotation_blanked_walls_retained_for_max02a"
+    elif packet:
+        status = str(packet.get("status") or "ABSTAINED")
+        reason = str(packet.get("reason") or "fixture_removal_assist_incomplete")
+    return _deny(
+        lane="max02a_fixture_removal_assist",
+        status=status,
+        reason=reason,
+        n=len(retained),
+        lost_protected_path_count=len(lost),
+        wall_authority=False,
+        host_authenticated=False,
+        measurement_authorized=False,
+        commercial_publishable=False,
+        assists="MAX02A",
+        consumer="pb_new_source_trace_preview.source_native_trace_preview",
+    )
+
+
+def floor_section_and_ceiling_cu_overlays(
+    *,
+    section_label_count: int = 0,
+    floor_finish_label_count: int = 0,
+    invents_gap_walls: bool = False,
+    perimeter_gap_count: int = 0,
+    mm_dimension_token_count: int = 0,
+    opening_count: int = 0,
+    source_identity_present: bool = False,
+    elevation_or_section_height_token_count: int = 0,
+    rcp_token_count: int = 0,
+    ceiling_feature_token_count: int = 0,
+) -> dict[str, dict[str, Any]]:
+    """CU63–70 / CU75–79 floor + ceiling overlays. Never FIRM or commercial."""
+    overlays: dict[str, dict[str, Any]] = {}
+
+    if section_label_count > 1:
+        overlays["CU63"] = {
+            "status": "CANDIDATE",
+            "reason": "open_plan_functional_sections_grouped_under_physical_parent_not_firm",
+            "n": int(section_label_count),
+        }
+    elif section_label_count == 1:
+        overlays["CU63"] = {
+            "status": "ABSTAINED",
+            "reason": "single_section_label_insufficient_for_open_plan_parent_grouping",
+            "n": 1,
+        }
+
+    if invents_gap_walls:
+        overlays["CU64"] = {
+            "status": "ABSTAINED",
+            "reason": "invented_dividing_walls_blocked_for_independent_floor_sections",
+            "n": int(perimeter_gap_count),
+        }
+    elif perimeter_gap_count > 0 or section_label_count > 0:
+        overlays["CU64"] = {
+            "status": "CANDIDATE",
+            "reason": "independent_floor_finish_sections_without_invented_dividing_walls",
+            "n": int(max(perimeter_gap_count, section_label_count)),
+        }
+
+    if floor_finish_label_count > 0:
+        overlays["CU65"] = {
+            "status": "CANDIDATE",
+            "reason": "floor_finish_labels_bound_without_duplicate_unique_bind_not_firm",
+            "n": int(floor_finish_label_count),
+        }
+
+    if mm_dimension_token_count > 0:
+        overlays["CU66"] = {
+            "status": "CANDIDATE",
+            "reason": "floor_measurements_from_authenticated_figured_dimensions_not_firm",
+            "n": int(mm_dimension_token_count),
+        }
+
+    overlays["CU67"] = {
+        "status": "ABSTAINED",
+        "reason": "inside_plasterboard_allowance_not_measurement_authority",
+        "n": 0,
+    }
+
+    if opening_count > 0:
+        overlays["CU68"] = {
+            "status": "CANDIDATE",
+            "reason": "floor_exclusions_penetrations_holes_from_authenticated_openings_not_firm",
+            "n": int(opening_count),
+        }
+
+    overlays["CU69"] = {
+        "status": "ABSTAINED",
+        "reason": "independently_measured_floor_sections_not_commercially_publishable",
+        "n": int(section_label_count),
+    }
+
+    if source_identity_present:
+        overlays["CU70"] = {
+            "status": "CANDIDATE",
+            "reason": "original_source_floor_room_identity_fields_retained_not_firm",
+            "n": 1,
+        }
+
+    if elevation_or_section_height_token_count > 0:
+        overlays["CU75"] = {
+            "status": "CANDIDATE",
+            "reason": "ceiling_height_tokens_retained_section_elevation_not_firm_authority",
+            "n": int(elevation_or_section_height_token_count),
+        }
+    else:
+        overlays["CU75"] = {
+            "status": "ABSTAINED",
+            "reason": "ceiling_heights_require_section_or_elevation_evidence",
+            "n": 0,
+        }
+
+    if rcp_token_count > 0:
+        overlays["CU76"] = {
+            "status": "ABSTAINED",
+            "reason": "rcp_ceiling_boundaries_retained_not_independent_section_m2",
+            "n": int(rcp_token_count),
+        }
+    else:
+        overlays["CU76"] = {
+            "status": "ABSTAINED",
+            "reason": "rcp_ceiling_boundaries_not_independent_section_m2",
+            "n": 0,
+        }
+
+    if ceiling_feature_token_count > 0:
+        overlays["CU77"] = {
+            "status": "ABSTAINED",
+            "reason": "flat_raked_pitched_feature_ceiling_tokens_retained_not_quantity_authority",
+            "n": int(ceiling_feature_token_count),
+        }
+    else:
+        overlays["CU77"] = {
+            "status": "ABSTAINED",
+            "reason": "flat_raked_pitched_feature_ceilings_not_quantity_authority",
+            "n": 0,
+        }
+
+    overlays["CU78"] = {
+        "status": "ABSTAINED",
+        "reason": "net_wall_opening_deduction_finish_ownership_unpublished",
+        "n": int(opening_count),
+    }
+    overlays["CU79"] = {
+        "status": "ABSTAINED",
+        "reason": "validated_quantities_not_promoted_to_commercial_output_this_replay",
+        "n": 0,
+    }
+    return overlays
+
+
 def cu80_frozen120_readiness_receipt(
     *,
     structural_count: int = 0,
@@ -575,6 +819,11 @@ def cu80_frozen120_readiness_receipt(
         official_frozen120_score=False,
         official_suite_result=None,
         requires_offline_fresh_extraction=True,
+        official_score_blocker=(
+            "requires_disconnected_network_fresh_extraction_via_"
+            "tools.run_frozen120_owner_benchmark"
+        ),
+        accuracy_points_unlocked=False,
     )
 
 

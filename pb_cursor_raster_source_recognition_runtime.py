@@ -1573,13 +1573,17 @@ def _cursor_apply_four_lane_cu_overlays(
     canonical_model: Mapping[str, Any] | None,
     source_words: Sequence[Any],
     page_index: int,
+    source_sha256: str = "",
 ) -> dict[str, Any]:
     """Apply #5269 four-lane evidence overlays. Never FIRM."""
     from pb_cursor_four_lane_source_evidence_shadow import (
         cu80_frozen120_readiness_receipt,
         cu_task_overlays_from_four_lane_evidence,
         cursor_four_lane_source_evidence_packet,
+        floor_section_and_ceiling_cu_overlays,
+        max02a_fixture_removal_assist_receipt,
         opening_host_and_room_cu_overlays,
+        opening_kind_detail_cu_overlays,
     )
 
     structural = _structural_axis_segments(vector_segs)
@@ -1729,6 +1733,83 @@ def _cursor_apply_four_lane_cu_overlays(
             mm_dimension_token_count=len(mm_tokens),
         )
     )
+
+    kind_lower = [
+        str(row.get("kind") or row.get("opening_kind") or row.get("door_kind") or "")
+        .strip().lower()
+        for row in openings
+    ]
+    cavity_n = sum(1 for t in kind_lower if "cavity" in t and "slider" in t)
+    surface_n = sum(1 for t in kind_lower if "surface" in t and "slider" in t)
+    hinged_n = sum(1 for t in kind_lower if "hinged" in t or t in {"door", "hinged_door"})
+    robe_n = sum(1 for t in kind_lower if "robe" in t)
+    micro_gaps = tuple(gap for gap in unsupported if _length(gap) < float(BAND_MIN_RUN_PT))
+    furniture_false = len(furniture)
+    swing_n = sum(
+        1 for t in kind_lower if "hinged" in t or "swing" in t
+    ) + (1 if mm_tokens and hinged_n else 0)
+    _apply_overlays(
+        opening_kind_detail_cu_overlays(
+            opening_count=len(openings),
+            mm_dimension_token_count=len(mm_tokens),
+            swing_path_evidence_count=swing_n,
+            cavity_slider_count=cavity_n,
+            surface_slider_count=surface_n,
+            hinged_count=hinged_n,
+            robe_slider_count=robe_n,
+            window_count=window_count,
+            micro_gap_count=len(micro_gaps),
+            fixture_false_opening_count=furniture_false,
+        )
+    )
+
+    room_labels = cursor_plan_sheet_room_label_receipts(source_words, negatives=())
+    finish_labels = [
+        row for row in room_labels
+        if any(
+            token in str(row.get("text") or "").upper()
+            for token in ("FLOOR", "TILE", "CARPET", "VINYL", "TIMBER", "FT")
+        )
+    ]
+    perimeter = four_lane.get("combined_physical_room_perimeter") or {}
+    invents = bool(
+        isinstance(perimeter, Mapping) and perimeter.get("invents_gap_walls")
+    )
+    gap_packet = (
+        perimeter.get("perimeter_gaps") if isinstance(perimeter, Mapping) else None
+    )
+    gap_n = len(
+        (gap_packet or {}).get("raster_room_perimeter_gaps_pdf_pts") or ()
+    ) if isinstance(gap_packet, Mapping) else len(unsupported[:12])
+    elev_n = rcp_n = feature_n = 0
+    for word in source_words or ():
+        fields = _cursor_word_fields(word)
+        if fields is None:
+            continue
+        text = str(fields.get("text") or "").strip().upper()
+        if not text:
+            continue
+        if any(tok in text for tok in ("ELEV", "SECTION", "RL", "FFL", "AHD")):
+            elev_n += 1
+        if "RCP" in text or "REFLECTED" in text:
+            rcp_n += 1
+        if any(tok in text for tok in ("RAKED", "PITCHED", "VAULT", "CATHEDRAL", "COFFER")):
+            feature_n += 1
+    _apply_overlays(
+        floor_section_and_ceiling_cu_overlays(
+            section_label_count=len(room_labels),
+            floor_finish_label_count=len(finish_labels) or len(room_labels),
+            invents_gap_walls=invents,
+            perimeter_gap_count=gap_n,
+            mm_dimension_token_count=len(mm_tokens),
+            opening_count=len(openings),
+            source_identity_present=bool(_hex_sha(source_sha256)) and page_index >= 0,
+            elevation_or_section_height_token_count=elev_n,
+            rcp_token_count=rcp_n,
+            ceiling_feature_token_count=feature_n,
+        )
+    )
+
     cu80 = cu80_frozen120_readiness_receipt(
         structural_count=len(structural),
         face_count=len(paired),
@@ -1747,6 +1828,30 @@ def _cursor_apply_four_lane_cu_overlays(
         "ambiguous_host_count": int(host_census["opening_census"]["ambiguous"]),
         "host_authenticated": False,
         "frame_authenticated": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+    four_lane["floor_section_ceiling_evidence"] = {
+        "section_label_count": len(room_labels),
+        "floor_finish_label_count": len(finish_labels) or len(room_labels),
+        "elevation_or_section_height_token_count": elev_n,
+        "rcp_token_count": rcp_n,
+        "ceiling_feature_token_count": feature_n,
+        "physical_room_authenticated": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+    four_lane["max02a_fixture_removal_assist"] = max02a_fixture_removal_assist_receipt(
+        fixture_removal=four_lane.get("fixture_nonstructural_removal"),
+    )
+    four_lane["opening_kind_detail"] = {
+        "cavity_slider_count": cavity_n,
+        "surface_slider_count": surface_n,
+        "hinged_count": hinged_n,
+        "robe_slider_count": robe_n,
+        "window_count": window_count,
+        "micro_gap_count": len(micro_gaps),
+        "host_authenticated": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
     }
@@ -2039,6 +2144,7 @@ def compile_cursor_raster_recognition(
         canonical_model=canonical_model,
         source_words=source_words,
         page_index=page_index,
+        source_sha256=source_sha256,
     )
 
     # CU02 / CU11 — wall-face recognition / missing internals.
