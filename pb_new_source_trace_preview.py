@@ -619,9 +619,20 @@ def source_native_trace_preview(
         legend_lines = page.get_text("text").splitlines()
         strict_wall_drawings, _ = blank_legend_fixture_paths(drawings, strict_wall_drawings, frame_words, legend_lines)
         wall_drawings, fixture_paths_blanked = blank_legend_fixture_paths(drawings, wall_drawings, frame_words, legend_lines)
-        from pb_source_structural_cleanup import blank_named_nonstructural_paths
+        from pb_source_structural_cleanup import (
+            anonymous_drafting_path_groups,
+            blank_anonymous_drafting_paths,
+            blank_named_nonstructural_paths,
+        )
         strict_wall_drawings, _ = blank_named_nonstructural_paths(drawings, strict_wall_drawings)
         wall_drawings, named_nonstructural_count = blank_named_nonstructural_paths(drawings, wall_drawings)
+        drafting_groups = anonymous_drafting_path_groups(drawings, frame_words)
+        strict_wall_drawings, _ = blank_anonymous_drafting_paths(
+            drawings, strict_wall_drawings, drafting_groups,
+        )
+        wall_drawings, drafting_paths_blanked = blank_anonymous_drafting_paths(
+            drawings, wall_drawings, drafting_groups,
+        )
         from pb_source_grouped_trace_filter import blank_grouped_nonstructural_paths
         strict_wall_drawings, wall_drawings, grouped_paths_blanked = blank_grouped_nonstructural_paths(
             drawings, strict_wall_drawings, wall_drawings, frame_words)
@@ -1340,6 +1351,7 @@ def source_native_trace_preview(
                 list(p) for p in outer_wall.polygon_pdf_pts
             ],
             "named_nonstructural_paths_blanked": named_nonstructural_count,
+            "anonymous_drafting_paths_blanked": drafting_paths_blanked,
             "source_grouped_nonstructural_paths_blanked": grouped_paths_blanked,
             "source_wall_mounted_symbol_paths_blanked": (
                 wall_mounted_symbol_paths_blanked
