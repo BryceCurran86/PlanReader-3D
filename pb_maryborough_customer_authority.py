@@ -8,7 +8,7 @@ Other unverified quantities remain in quarantine under fail-closed ABSTAIN.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -383,6 +383,20 @@ def issue_all_original_maryborough_customer_quantities(
 
         if upstream_cache_ok:
             _UPSTREAM_CACHE[upstream_key] = (claim, finish_res)
+    # The independently authenticated issuer owns this final publication
+    # boundary. Carry its positive permission into the same claim that is
+    # projected and sealed; never overwrite an explicit producer veto.
+    quantities = tuple(claim.floor_finish_quantity_evidence)
+    if any(q.metadata.get("commercial_projection_allowed", True) is not True
+           or q.metadata.get("shadow_only") is True
+           or q.metadata.get("quantity_handoff_only") is True
+           or q.metadata.get("inclusion_status") != "INCLUSION"
+           or q.abstained or q.blocking_reasons or q.status.lower() != "firm"
+           for q in quantities):
+        return _blocked(MARYBOROUGH_QUANTITY_AUTHORITY_UNAVAILABLE)
+    quantities = tuple(replace(q, metadata={**q.metadata, "commercial_projection_allowed": True})
+                       for q in quantities)
+    claim = replace(claim, floor_finish_quantity_evidence=quantities)
     rows = project_live_floor_finish_customer_rows(
         claim,
         workspace_id=workspace_id,
@@ -404,7 +418,7 @@ def issue_all_original_maryborough_customer_quantities(
     return MaryboroughCustomerResult(
         status="FIRM_SOURCE_CUSTOMER_TO_REVIEW",
         reason_codes=("source_owned_physical_quantity_resolved",),
-        quantities=finish_res.quantities,
+        quantities=quantities,
         traces=traces,
         sealed_run=sealed,
         customer_rows=rows,
