@@ -193,6 +193,43 @@ def test_opening_host_overlays_retain_unique_and_ambiguous_separately():
     assert "offline" in cu80["official_score_blocker"] or "disconnected" in cu80["official_score_blocker"]
 
 
+def test_opening_kind_detail_and_max02a_assist():
+    from pb_cursor_four_lane_source_evidence_shadow import (
+        max02a_fixture_removal_assist_receipt,
+        opening_kind_detail_cu_overlays,
+    )
+
+    overlays = opening_kind_detail_cu_overlays(
+        opening_count=4,
+        mm_dimension_token_count=2,
+        swing_path_evidence_count=1,
+        cavity_slider_count=1,
+        surface_slider_count=0,
+        hinged_count=2,
+        robe_slider_count=1,
+        window_count=1,
+        micro_gap_count=3,
+        fixture_false_opening_count=1,
+    )
+    assert overlays["CU53"]["status"] == "CANDIDATE"
+    assert overlays["CU55"]["status"] == "CANDIDATE"
+    assert overlays["CU56"]["status"] == "CANDIDATE"
+    assert overlays["CU57"]["status"] == "CANDIDATE"
+    assert overlays["CU58"]["status"] == "CANDIDATE"
+    assert overlays["CU59"]["status"] == "CANDIDATE"
+    assist = max02a_fixture_removal_assist_receipt(
+        fixture_removal={
+            "status": "CANDIDATE",
+            "retained_protected_path_indices": (0, 1),
+            "lost_protected_path_indices": (),
+        }
+    )
+    assert assist["status"] == "CANDIDATE"
+    assert assist["assists"] == "MAX02A"
+    assert assist["wall_authority"] is False
+    assert assist["measurement_authorized"] is False
+
+
 def test_floor_section_ceiling_overlays_never_commercial():
     from pb_cursor_four_lane_source_evidence_shadow import (
         floor_section_and_ceiling_cu_overlays,
@@ -256,8 +293,7 @@ def test_compile_wires_four_lane_into_cu41_50_and_cu71_74():
         (62.0, 10.0, 62.0, 110.0),
     )
     furniture = (
-        (30.0, 30.0, 40.0, 30.0),
-        (30.0, 32.0, 40.0, 32.0),
+        (30.0, 30.0, 34.0, 30.0),  # short unpaired fixture stroke
     )
     receipt = compile_cursor_raster_recognition(
         (),
@@ -269,6 +305,16 @@ def test_compile_wires_four_lane_into_cu41_50_and_cu71_74():
                 "trace_opening_id": "d1",
                 "kind": "hinged",
                 "bounds_pdf_pts": (55.0, 8.0, 70.0, 12.0),
+            },
+            {
+                "trace_opening_id": "d2",
+                "kind": "robe_slider",
+                "bounds_pdf_pts": (20.0, 55.0, 40.0, 62.0),
+            },
+            {
+                "trace_opening_id": "w1",
+                "kind": "window",
+                "bounds_pdf_pts": (100.0, 40.0, 112.0, 55.0),
             },
         ),
         source_words=(
@@ -291,6 +337,9 @@ def test_compile_wires_four_lane_into_cu41_50_and_cu71_74():
     assert tasks["CU71"]["status"] == "CANDIDATE"
     assert tasks["CU72"]["status"] == "CANDIDATE"
     assert "bind_viewport_scale" in tasks["CU72"]["reason"]
+    assert tasks["CU53"]["status"] == "CANDIDATE"
+    assert tasks["CU56"]["status"] == "CANDIDATE"
+    assert tasks["CU59"]["status"] == "CANDIDATE"  # fixture stroke retained as false-opening exclusion
     assert tasks["CU63"]["status"] == "CANDIDATE"
     assert tasks["CU66"]["status"] == "CANDIDATE"
     assert tasks["CU67"]["status"] == "ABSTAINED"
@@ -304,3 +353,6 @@ def test_compile_wires_four_lane_into_cu41_50_and_cu71_74():
     floor_ev = receipt["four_lane_source_evidence"]["floor_section_ceiling_evidence"]
     assert floor_ev["commercial_publishable"] is False
     assert floor_ev["measurement_authorized"] is False
+    assist = receipt["four_lane_source_evidence"]["max02a_fixture_removal_assist"]
+    assert assist["wall_authority"] is False
+    assert assist["assists"] == "MAX02A"

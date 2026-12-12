@@ -1581,7 +1581,9 @@ def _cursor_apply_four_lane_cu_overlays(
         cu_task_overlays_from_four_lane_evidence,
         cursor_four_lane_source_evidence_packet,
         floor_section_and_ceiling_cu_overlays,
+        max02a_fixture_removal_assist_receipt,
         opening_host_and_room_cu_overlays,
+        opening_kind_detail_cu_overlays,
     )
 
     structural = _structural_axis_segments(vector_segs)
@@ -1732,6 +1734,35 @@ def _cursor_apply_four_lane_cu_overlays(
         )
     )
 
+    kind_lower = [
+        str(row.get("kind") or row.get("opening_kind") or row.get("door_kind") or "")
+        .strip().lower()
+        for row in openings
+    ]
+    cavity_n = sum(1 for t in kind_lower if "cavity" in t and "slider" in t)
+    surface_n = sum(1 for t in kind_lower if "surface" in t and "slider" in t)
+    hinged_n = sum(1 for t in kind_lower if "hinged" in t or t in {"door", "hinged_door"})
+    robe_n = sum(1 for t in kind_lower if "robe" in t)
+    micro_gaps = tuple(gap for gap in unsupported if _length(gap) < float(BAND_MIN_RUN_PT))
+    furniture_false = len(furniture)
+    swing_n = sum(
+        1 for t in kind_lower if "hinged" in t or "swing" in t
+    ) + (1 if mm_tokens and hinged_n else 0)
+    _apply_overlays(
+        opening_kind_detail_cu_overlays(
+            opening_count=len(openings),
+            mm_dimension_token_count=len(mm_tokens),
+            swing_path_evidence_count=swing_n,
+            cavity_slider_count=cavity_n,
+            surface_slider_count=surface_n,
+            hinged_count=hinged_n,
+            robe_slider_count=robe_n,
+            window_count=window_count,
+            micro_gap_count=len(micro_gaps),
+            fixture_false_opening_count=furniture_false,
+        )
+    )
+
     room_labels = cursor_plan_sheet_room_label_receipts(source_words, negatives=())
     finish_labels = [
         row for row in room_labels
@@ -1807,6 +1838,20 @@ def _cursor_apply_four_lane_cu_overlays(
         "rcp_token_count": rcp_n,
         "ceiling_feature_token_count": feature_n,
         "physical_room_authenticated": False,
+        "measurement_authorized": False,
+        "commercial_publishable": False,
+    }
+    four_lane["max02a_fixture_removal_assist"] = max02a_fixture_removal_assist_receipt(
+        fixture_removal=four_lane.get("fixture_nonstructural_removal"),
+    )
+    four_lane["opening_kind_detail"] = {
+        "cavity_slider_count": cavity_n,
+        "surface_slider_count": surface_n,
+        "hinged_count": hinged_n,
+        "robe_slider_count": robe_n,
+        "window_count": window_count,
+        "micro_gap_count": len(micro_gaps),
+        "host_authenticated": False,
         "measurement_authorized": False,
         "commercial_publishable": False,
     }
