@@ -1,8 +1,8 @@
 """Shadow only: door instances from schedule tags printed in a doorway between two named rooms (12 December 2026).
 
 A door tag (a word equal to one mark of the opening schedule) printed inside the gap of one layered doorway closure is
-that doorway's door. The closure's host is the wall between the rooms it bounds: exactly two named door-closed rings
-must share it. The schedule row gives the door's width and height; the closure's own gap, at the sheet ratio the
+that doorway's door. The closure's host is the wall of the named door-closed ring(s) it closes: one (a door to the
+outside or to an unnamed space) or two (a door between rooms); three or more is not one doorway. The schedule row gives the door's width and height; the closure's own gap, at the sheet ratio the
 finish sheet's dimension chains prove, must agree with the scheduled width, or the door conflicts.
 
 A tag in no closure gap or in two, a closure bounding fewer or more than two named rooms, a mark scheduled twice or
@@ -18,9 +18,9 @@ from pb_migration_contracts import EvidenceResolutionStatus, stable_contract_id
 SCHEMA_VERSION = "doorway_tag_opening_shadow/1.0.0"
 WIDTH_AGREEMENT = 0.10          # closure gap vs scheduled leaf width: frames and jambs are drawn, not scheduled
 TAG_REACH = 1.0                 # a tag sits on its closure when its centre is within one tag height of the band
-REASON_BOUND = "door_tag_in_doorway_between_two_named_rooms"
+REASON_BOUND = "door_tag_in_doorway_of_named_room"
 REASON_NO_CLOSURE = "door_tag_not_in_one_doorway"
-REASON_ROOMS = "doorway_does_not_join_two_named_rooms"
+REASON_ROOMS = "doorway_closes_no_named_room_or_more_than_two"
 REASON_SCHEDULE = "door_mark_not_scheduled_once_with_width_and_height"
 REASON_WIDTH = "doorway_gap_disagrees_with_scheduled_width"
 REASON_RATIO = "sheet_ratio_unproven"
@@ -98,7 +98,7 @@ def bind_door_tags(tags: Sequence[tuple[str, tuple]], closures: Sequence[Any], r
             joined = sorted((r for r in named if ids & set(r.bounding_closure_ids)), key=lambda r: r.record_id)
             fields.update(closure_id="+".join(sorted(ids)))
             entries = rows.get(mark, [])
-            if len(joined) != 2:
+            if len(joined) not in (1, 2):
                 reason = REASON_ROOMS
             elif len(entries) != 1 or not entries[0].width_mm or not entries[0].height_mm:
                 reason = REASON_SCHEDULE

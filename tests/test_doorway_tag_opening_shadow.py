@@ -76,18 +76,20 @@ def test_tag_on_two_different_doorways_abstains():
     assert record.reason_code == "door_tag_not_in_one_doorway"
 
 
-def test_doorway_to_one_room_or_to_three_abstains():
+def test_doorway_of_one_room_binds_to_it_and_three_rooms_abstain():
     tags, closures, rings, schedule = scene()
     (one,) = bind(tags, closures, rings[:1], schedule)
+    assert (one.status, one.room_names) == (S.CANDIDATE, ("WC & SHOWER",))
+    (none,) = bind(tags, closures, [], schedule)
     (three,) = bind(tags, closures, rings + [ring("r_x", "LAUNDRY", ["c1"])], schedule)
-    assert one.reason_code == three.reason_code == "doorway_does_not_join_two_named_rooms"
+    assert none.reason_code == three.reason_code == "doorway_closes_no_named_room_or_more_than_two"
 
 
 def test_unnamed_or_unresolved_ring_does_not_count():
     tags, closures, rings, schedule = scene()
-    rings = [rings[0], ring("r_air", "AIRLOCK", ["c1"], status=S.ABSTAINED)]
+    rings = [ring("r_air", "AIRLOCK", ["c1"], status=S.ABSTAINED)]
     (record,) = bind(tags, closures, rings, schedule)
-    assert record.reason_code == "doorway_does_not_join_two_named_rooms"
+    assert record.reason_code == "doorway_closes_no_named_room_or_more_than_two"
 
 
 def test_mark_scheduled_twice_or_without_a_height_abstains():
