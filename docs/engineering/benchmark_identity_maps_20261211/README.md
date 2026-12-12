@@ -56,3 +56,14 @@ items stay missed, as before. With it (online handoff runs): 3Laurel 59 / 2 / 2,
 `ledger_unmapped_rows.py` puts every row of a run in one class. On the switch-on 3Laurel run: 61 bound; 236 others =
 117 + 21 opening width / height / count rows, 7 openings no item names, 10 room floor areas, 25 net-wall rows,
 19 floor finishes, 37 tile pieces; no row repeats another's measurement.
+
+## B125 truth correction: owner ruling of 12 December 2026
+
+The owner ruled that the two rear shower walls deduct the 600 x 1210 mm obscure window as well as the niche. Each
+elevation (A0.12 Ensuite A, A0.15 GF Ens/Ldry C) draws that window inside the tiled wall. `3laurel-wall-tile-ensuite-rear-flat-after-niche-area` becomes
+1.68 x 2.7 - 0.24 - 0.726 = 3.570 m2 (was 4.296) and `3laurel-wall-tile-gf-ensuite-rear-flat-after-niche-area`
+becomes 1.87 x 2.7 - 0.24 - 0.726 = 4.083 m2 (was 4.809). Item ids are kept. The same change is made in
+`reference_takeoff.json`, the manifest's verified items and reference digest, `object_universe.json`,
+`reference_truth_draft.json` and `verification_report.json`; the eight-face tile total becomes 19.8482 m2. Bindings are
+unchanged. On the switch-on run of 12 December 3Laurel scores 61 / 0 / 2. The two missed items are the 600 x 1210 obscure
+windows: the benchmark gives neither a position, so neither can be bound by location.

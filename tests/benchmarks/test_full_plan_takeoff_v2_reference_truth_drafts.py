@@ -1430,13 +1430,16 @@ def test_3laurel_dimensioned_flat_faces_close_after_known_niche_deductions():
     gf = by_ref["3laurel:surface:wall_tile:gf_ensuite_rear_flat_after_niche"]
     bath = by_ref["3laurel:surface:wall_tile:bath_D_flat_after_niche"]
 
-    assert main["expected_quantity"] == pytest.approx(4.296)
+    # Owner ruling 2026-12-12 (B125): the elevations draw the 600 x 1210 window inside both rear tiled walls.
+    assert main["expected_quantity"] == pytest.approx(3.57)
+    assert main["attributes"]["window_face_deduction_m2"] == pytest.approx(0.726)
     assert main["attributes"]["gross_area_m2"] == pytest.approx(4.536)
     assert main["attributes"]["niche_face_deduction_m2"] == pytest.approx(0.24)
     assert main["attributes"]["niche_returns_included"] is False
     assert main["attributes"]["net_flat_face_area_ready"] is True
 
-    assert gf["expected_quantity"] == pytest.approx(4.809)
+    assert gf["expected_quantity"] == pytest.approx(4.083)
+    assert gf["attributes"]["window_face_deduction_m2"] == pytest.approx(0.726)
     assert gf["attributes"]["gross_area_m2"] == pytest.approx(5.049)
     assert gf["attributes"]["niche_face_deduction_m2"] == pytest.approx(0.24)
     assert gf["attributes"]["niche_returns_included"] is False
