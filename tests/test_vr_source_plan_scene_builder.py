@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import math
 
 import fitz
@@ -24,6 +25,7 @@ from pb_vr_source_plan_scene_builder import (
     simplify_polygon_ring,
     triangulate_polygon_2d,
 )
+from pb_canonical_source_trace_runtime import trace_canonical_source_page
 
 
 def _poly_area(pts):
@@ -159,6 +161,66 @@ def test_review_scene_is_immutable_and_design_copy_is_explicitly_separated():
     assert len(design["slabs"]) == 1
     total_hosted_openings = sum(len(w["openings"]) for w in design["geometry"]["walls"])
     assert total_hosted_openings == 2
+
+
+def test_canonical_identity_and_native_frame_survive_review_to_design(tmp_path):
+    path = tmp_path / "canonical-plan.pdf"
+    with fitz.open() as document:
+        page = document.new_page(width=500, height=400)
+        page.insert_text((30, 30), "GROUND FLOOR PLAN")
+        for rect in (
+            fitz.Rect(70, 70, 430, 82),
+            fitz.Rect(70, 318, 430, 330),
+            fitz.Rect(70, 70, 82, 330),
+            fitz.Rect(418, 70, 430, 330),
+        ):
+            page.draw_rect(rect, color=(0, 0, 0), fill=(0, 0, 0))
+        document.save(path)
+    source_bytes = path.read_bytes()
+    source_sha256 = hashlib.sha256(source_bytes).hexdigest()
+    trace = trace_canonical_source_page(
+        path,
+        0,
+        expected_source_sha256=source_sha256,
+        include_preview_png=False,
+    )
+    extracted = ExtractedSourcePlanGeometry(
+        source_sha256=source_sha256,
+        file_name=path.name,
+        page_index=0,
+        scale_ratio=100.0,
+        m_per_pt=0.03527778,
+        origin_pdf_pts=(0.0, 0.0),
+        footprint_extent_m=(4.0, 5.0),
+        walls=(),
+        openings=(),
+        rooms=(),
+        trace_summary=trace.summary,
+    )
+
+    review = export_source_plan_review_scene(extracted)
+    contract = review["canonicalSourceTrace"]
+    assert contract["traceModelId"] == trace.trace_model_id
+    assert contract["nativePageFrame"] == trace.model["native_page_frame"]
+    assert contract["physicalGeometryAuthenticated"] is False
+    assert contract["measurementAuthorized"] is False
+    assert contract["commercialPublicationAllowed"] is False
+
+    design = build_editable_vr_design_copy(
+        review,
+        extracted,
+        user_confirmed_nominal_wall_height_m=2.7,
+    )
+    assert design["source"]["canonicalSourceTrace"] == contract
+
+    forged = copy.deepcopy(review)
+    forged["canonicalSourceTrace"]["traceModelId"] = "forged"
+    with pytest.raises(ValueError, match="canonical_scene_source_contract_mismatch"):
+        build_editable_vr_design_copy(
+            forged,
+            extracted,
+            user_confirmed_nominal_wall_height_m=2.7,
+        )
 
 
 def test_documented_vertical_evidence_extraction_and_fail_closed_conflict():
@@ -1046,8 +1108,16 @@ def test_multi_storey_discovery_deduplicates_electrical_overlays_and_exports_bui
     review = export_building_review_scene(building, project_id="TWO-STOREY")
     assert review["readOnly"] is True
     assert {obj["levelId"] for obj in review["objects"]} == {"level-1", "level-2"}
+    assert [row["levelId"] for row in review["canonicalSourceTraces"]] == ["level-1", "level-2"]
+
+    incomplete_review = copy.deepcopy(review)
+    incomplete_review["canonicalSourceTraces"].pop()
+    with pytest.raises(ValueError, match="canonical_building_source_contract_mismatch"):
+        build_building_editable_vr_design_copy(incomplete_review, building)
 
     design = build_building_editable_vr_design_copy(review, building)
+    design["source"]["canonicalSourceTraces"][0]["contract"]["traceModelId"] = "local-edit"
+    assert review["canonicalSourceTraces"][0]["contract"]["traceModelId"] != "local-edit"
     assert design["nominalAssumptions"]["storeyCount"] == 2
     assert design["nominalAssumptions"]["scaleAuthority"] == "printed_text"
     assert design["nominalAssumptions"]["sourceScaleAuthenticated"] is True
