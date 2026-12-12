@@ -477,3 +477,49 @@ def resolve_elevation_wall_tiles(
     out = _grid_zone_rows(lines, zones, scale, ceiling_height_mm, niche_width_mm, drawings, window_sizes_mm)
     out += _band_rows(lines, drawings, dimension_observations, zones)
     return tuple(sorted(out, key=lambda z: (z.zone_pdf_pts[1], z.zone_pdf_pts[0], z.kind)))
+
+
+def resolve_document_elevation_tile_zones(document, page_indices):
+    """Read selected elevation pages using original set-wide figured witnesses.
+
+    No supplied expected areas or fallback dimensions. Page indices select
+    the consumer's existing source scope, not a measurement rule.
+    """
+    from pb_figured_dimension_evidence import extract_dimension_evidence_bundle
+    indices = tuple(sorted(set(page_indices)))
+    if any(type(i) is not int or not 0 <= i < len(document) for i in indices):
+        raise ValueError("invalid elevation page scope")
+    words = [page.get_text("words") for page in document]
+    niche = niche_width_from_set(words)
+    windows = window_sizes_from_set([[b[4] for b in page.get_text("blocks")] for page in document])
+    observations = {}
+    def dimensions(i):
+        if i not in observations:
+            observations[i] = extract_dimension_evidence_bundle(document[i], page_num=i + 1).observations
+        return observations[i]
+    height = ceiling_height_from_sections((w, dimensions(i)) for i, w in enumerate(words)
+        if {"FCL", "FFL"} <= {str(row[4]).upper() for row in w})
+    return {i: resolve_elevation_wall_tiles(words[i], document[i].get_drawings(),
+        ceiling_height_mm=height, niche_width_mm=niche, window_sizes_mm=windows,
+        dimension_observations=dimensions(i)) for i in indices}
+
+
+def select_unique_elevation_tile_zone(zones, *, title, width_mm, height_mm, kind=None):
+    """Bind a registered view/figure identity to one resolved native zone.
+
+    Ambiguous matches, missing figures and nonpositive/invalid areas refuse;
+    an expected area never participates in selection.
+    """
+    normalize = lambda value: " ".join(str(value).casefold().split())
+    matches = [z for z in zones if normalize(z.title) == normalize(title)
+               and z.width_mm == width_mm and z.height_mm == height_mm
+               and (kind is None or z.kind == kind)]
+    if len(matches) != 1:
+        return None
+    z = matches[0]
+    if (z.status != STATUS_RESOLVED or not z.figure_bboxes or z.area_m2 is None
+            or not z.area_m2.is_finite() or z.area_m2 <= 0
+            or z.opening_policy != OPENING_POLICY
+            or z.area_m2 != _area(z.width_mm, z.height_mm, z.deduction_mm)):
+        return None
+    return z
