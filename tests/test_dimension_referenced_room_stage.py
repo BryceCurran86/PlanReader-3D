@@ -320,7 +320,15 @@ def _pdf(tmp_path):
     return path
 
 
-def test_tracer_default_enables_stage_without_changing_geometry(tmp_path):
+@pytest.fixture
+def classified_floor_plan(monkeypatch):
+    import pb_source_floor_plan_page_scope as scope
+    monkeypatch.setattr(scope, "classify_source_floor_plan_pages", lambda doc, indices, **kw:
+        SimpleNamespace(decisions=[SimpleNamespace(page_index=i, classification=scope.FLOOR_PLAN,
+                                                   is_mixed_sheet=False) for i in indices]))
+
+
+def test_tracer_default_enables_stage_without_changing_geometry(tmp_path, classified_floor_plan):
     path = _pdf(tmp_path)
     default_summary, default_png = source_native_trace_preview(path, 0, dimension_reference_stage=False)
     staged_summary, staged_png = source_native_trace_preview(path, 0)
@@ -331,7 +339,7 @@ def test_tracer_default_enables_stage_without_changing_geometry(tmp_path):
     assert staged_png == default_png
 
 
-def test_tracer_reports_the_stage_snapshot_only_when_enabled(tmp_path):
+def test_tracer_reports_the_stage_snapshot_only_when_enabled(tmp_path, classified_floor_plan):
     path = _pdf(tmp_path)
     stages_off, stages_on = [], []
     source_native_trace_preview(path, 0, dimension_reference_stage=False, progress_callback=lambda p: stages_off.append(p["stage"]))
@@ -341,7 +349,7 @@ def test_tracer_reports_the_stage_snapshot_only_when_enabled(tmp_path):
     assert [s for s in stages_on if s != "dimension_reference_lines"] == stages_off
 
 
-def test_tracer_stage_failure_is_contained(tmp_path, monkeypatch):
+def test_tracer_stage_failure_is_contained(tmp_path, monkeypatch, classified_floor_plan):
     path = _pdf(tmp_path)
 
     def boom(*args, **kwargs):

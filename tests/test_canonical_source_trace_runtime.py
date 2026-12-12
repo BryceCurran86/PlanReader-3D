@@ -42,10 +42,6 @@ def test_canonical_runtime_exposes_stable_candidate_only_model(tmp_path):
     second = trace_canonical_source_page(path, 0, include_preview_png=False)
 
     assert first.preview_png is None
-    block = first.summary["dimension_reference_stage"]
-    assert block["diagnostic_only"] is True
-    assert block["takeoff_eligible"] is False
-    assert block["status"] != "ERROR"
     assert first.trace_model_id == second.trace_model_id
     assert tuple(first.model["stage_order"]) == CANONICAL_SOURCE_TRACE_STAGE_ORDER
     assert first.model["quantity_authorized"] is False
@@ -271,3 +267,28 @@ def test_canonical_candidate_boundary_rejects_foreign_lineage_and_authority(tmp_
                        "bounding_closure_ids": ["foreign"]}]
     with pytest.raises(CanonicalSourceTraceRouteError, match="room_closure_lineage_mismatch"):
         validate(model)
+
+
+@pytest.mark.parametrize("title,expected", [
+    ("FLOOR PLAN", True), ("UPPER FLOOR PLAN", True), ("ELEVATIONS", False),
+    ("ROOF PLAN", False), ("DOOR SCHEDULE", False), ("SECTIONS", False),
+    ("REFLECTED CEILING PLAN", False), (None, False),
+    ("FLOOR PLAN & ELEVATIONS", False),
+])
+def test_dimension_reference_stage_runs_only_on_source_classified_floor_plans(tmp_path, monkeypatch, title, expected):
+    from tests.test_source_floor_plan_page_scope import _doc
+    import pb_dimension_referenced_room_stage as stage
+    path = tmp_path / "classified.pdf"
+    with _doc(title) as doc:
+        doc.save(path)
+    calls = []
+    def record(*args, **kwargs):
+        calls.append(kwargs["page_index"])
+        class Receipt:
+            def to_dict(self):
+                return {"status": "TEST", "diagnostic_only": True, "takeoff_eligible": False}
+        return Receipt()
+    monkeypatch.setattr(stage, "stage_for_page", record)
+    trace = trace_canonical_source_page(path, 0, include_preview_png=False)
+    assert bool(calls) is expected
+    assert ("dimension_reference_stage" in trace.summary) is expected
