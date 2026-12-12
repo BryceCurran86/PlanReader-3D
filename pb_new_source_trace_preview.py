@@ -1187,6 +1187,59 @@ def source_native_trace_preview(
         zoom = min(1.2, 1800 / max(float(rect.width), float(rect.height)))
         png = canvas.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False).tobytes("png")
         preview.close()
+        # Cursor MB05/MB06/MB07: exclusion classification + net-area candidate +
+        # open-plan section grouping. Additive summary only — never FIRM.
+        mb05_mb07_evidence = None
+        try:
+            from pb_cursor_mb_exclusion_net_openplan_shadow import (
+                cursor_mb05_mb06_mb07_packet,
+            )
+
+            section_label_rows = []
+            for word in frame_words or ():
+                if (
+                    isinstance(word, (list, tuple))
+                    and len(word) >= 5
+                    and str(word[4]).strip()
+                ):
+                    section_label_rows.append(
+                        {
+                            "text": str(word[4]).strip(),
+                            "bbox": (
+                                float(word[0]),
+                                float(word[1]),
+                                float(word[2]),
+                                float(word[3]),
+                            ),
+                        }
+                    )
+            wall_seg_boxes = []
+            for strip in getattr(recorder, "strips", ()) or ():
+                box = getattr(strip, "bbox_pdf_pts", None) or getattr(strip, "bbox", None)
+                if box is not None and len(box) >= 4:
+                    wall_seg_boxes.append(tuple(float(v) for v in box[:4]))
+            mb05_mb07_evidence = cursor_mb05_mb06_mb07_packet(
+                rings=result.rings,
+                fixture_restore_evidence=(
+                    fixture_restore_evidence
+                    if isinstance(fixture_restore_evidence, dict)
+                    else None
+                ),
+                section_labels=section_label_rows,
+                wall_segment_bboxes=wall_seg_boxes,
+                page_index=page_index,
+                source_sha256=sha,
+            )
+        except Exception:
+            mb05_mb07_evidence = {
+                "lane": "cursor_mb05_mb06_mb07",
+                "status": "ABSTAINED",
+                "reason": "mb05_mb06_mb07_evidence_unavailable",
+                "wall_authority": False,
+                "measurement_authorized": False,
+                "commercial_publishable": False,
+                "mutates_canonical_walls_openings_rooms": False,
+            }
         summary = {
             "source_sha256": sha,
             "page_index": page_index,
@@ -1437,10 +1490,14 @@ def source_native_trace_preview(
             "exterior_physical_wall_authenticated": False,
             "quantity_authorized": False,
             "commercial_publishable": False,
-            # Cursor FX01/FX02: before chord/review additives so those keys stay last.
+            # Cursor FX01/FX02 + MB05/MB06/MB07: before chord/review additives
+            # so those keys stay last.
             **({
                 "cursor_fixture_restore_evidence": fixture_restore_evidence,
             } if fixture_restore_evidence is not None else {}),
+            **({
+                "cursor_mb05_mb06_mb07_evidence": mb05_mb07_evidence,
+            } if mb05_mb07_evidence is not None else {}),
             "legend": {
                 "blue": "source-filled native wall candidates",
                 "cyan": "stroke-pair wall candidates; may include dimensions",
