@@ -1386,9 +1386,9 @@ def _generate_project_handoff_locked(
         quantity_checkpoint_scope, load_verified_quantity_checkpoint, save_verified_quantity_checkpoint,
     )
     # A checkpoint does not record the review modes, so a run that uses one neither restores nor saves it.
+    # Layered-plan and chain-room rows are added after the checkpoint is saved and re-added on restore.
     quantity_checkpoint = (quantity_checkpoint_scope(summary)
-                           if opening_reconciliation == "off" and not layered_plan_measurement
-                           and not chain_room_areas else None)
+                           if opening_reconciliation == "off" and not layered_plan_measurement else None)
     restored = load_verified_quantity_checkpoint(quantity_checkpoint)
     if restored is not None:
         # The complete original source role was already produced in this exact
@@ -1406,6 +1406,16 @@ def _generate_project_handoff_locked(
                 restored.update(
                     family_runs=adopted[0], combined=adopted[1], verified_partial_customer_rows=adopted[2],
                     **{f"verified_{name.removesuffix('_area')}_customer_rows": rows for name, rows in adopted[3].items()})
+        if (chain_room_areas and restored["combined"] is not None
+                and not restored["summary"].get("registered_source_family_failures")):
+            added = _adopt_chain_room_publication(
+                restored["summary"], pdf_path=pdf_path, output_dir=output_dir, project_id=project_id,
+                workspace_id=workspace_id, source_sha256=source_sha256, family_runs=restored["family_runs"],
+                combined=restored["combined"], customer_rows=restored["verified_partial_customer_rows"])
+            if added is not None:
+                restored.update(
+                    family_runs=added[0], combined=added[1], verified_partial_customer_rows=added[2],
+                    **{f"verified_{name.removesuffix('_area')}_customer_rows": rows for name, rows in added[3].items()})
         _publish_source_measurement_artifacts(
             **restored, output_dir=output_dir, project_id=project_id,
             clean_family_group=clean_family_group, floor_finish_family_abstained=False,
