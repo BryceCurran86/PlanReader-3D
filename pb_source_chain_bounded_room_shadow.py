@@ -81,6 +81,7 @@ class ChainRoom:
     names: tuple[str, ...] = ()
     figure_boxes: tuple[Rect, ...] = ()
     alternatives: tuple[tuple[float, float], ...] = field(default=())
+    wall_pt: Optional[float] = None
 
 
 def _centre(w) -> tuple[float, float]:
@@ -383,8 +384,112 @@ def resolve_chain_bounded_rooms(page, *, words=None, text_dict=None) -> tuple[Ch
                       and (x[3] - x[1]) >= line_height * 1.4)
         area = (Decimal(str(wv)) * Decimal(str(dv)) / Decimal(1_000_000)).quantize(Decimal("0.0001"))
         out.append(ChainRoom(STATUS_RESOLVED, "printed_chain_rectangle_bounded_by_walls", tag, box, rect, wv, dv, area,
-                             names, (w.word_box, d.word_box)))
+                             names, (w.word_box, d.word_box), wall_pt=wall_mm * pt_per_mm))
     return tuple(out)
+
+
+FLOOR_FINISH_WORDS = frozenset({"VINYL", "TILES", "TILE", "CONCRETE", "EPOXY", "CARPET", "TIMBER", "LAMINATE"})
+_NEIGHBOUR_MAX_M2 = 40.0                             # a fill larger than this has left the room it entered
+
+
+def _label_words(words) -> list:
+    """Floor finish words that stand on a text line of their own (a word inside a note is not a label)."""
+    size: dict = {}
+    for w in words:
+        size[(w[5], w[6])] = size.get((w[5], w[6]), 0) + 1
+    return [w for w in words if size[(w[5], w[6])] == 1 and str(w[4]).strip(".,:").upper() in FLOOR_FINISH_WORDS]
+
+
+def room_finish_words(words, room: ChainRoom) -> tuple[str, ...]:
+    """The floor finish labels printed inside the room's rectangle, sorted."""
+    x0, y0, x1, y1 = room.rect_pdf_pts
+    return tuple(sorted({str(w[4]).strip(".,:").upper() for w in _label_words(words)
+                         if x0 <= _centre(w)[0] <= x1 and y0 <= _centre(w)[1] <= y1}))
+
+
+def doorway_neighbour_finish_words(page, words, room: ChainRoom) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """For each labelled doorway of a resolved room: the floor finish labels of the space it opens into.
+
+    The space is the paper reachable from just outside the doorway without crossing the plan's own linework (walls,
+    door leaves and swings included; text blanked). A fill larger than ``_NEIGHBOUR_MAX_M2`` has leaked out of the room
+    and is reported as ``("leaked", ())``. A doorway is an opening label within ``_LABEL_REACH_MM`` of one face (the
+    face it is nearest; a label as near two faces is skipped); a figure of a dimension chain is never a doorway. Evidence only: no measurement and no authority."""
+    import numpy as np
+
+    import fitz
+
+    k = _DPI / 72.0
+    pix = page.get_pixmap(dpi=_DPI, colorspace=fitz.csGRAY)
+    gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width).copy()
+    for w in words:
+        a, b, c, d = (int(round(v * k)) for v in w[:4])
+        gray[max(0, b - 1):d + 2, max(0, a - 1):c + 2] = 255
+    ink = gray < 200
+    height, width = ink.shape
+    x0, y0, x1, y1 = room.rect_pdf_pts
+    pt_per_mm = (x1 - x0) / room.width_mm               # the room's own printed width at its drawn width
+    cap = int(_NEIGHBOUR_MAX_M2 * 1e6 * (pt_per_mm * k) ** 2)
+    reach = _LABEL_REACH_MM * pt_per_mm
+    labels = _label_words(words)
+    directions = word_directions(page.get_text("dict"), words)
+    figures = {tuple(round(v, 2) for v in seg.word_box) for chain in dimension_chains(words, directions, pt_per_mm)
+               for seg in chain.segments}
+    out = []
+    for w in words:
+        if not _OPENING_LABEL.match(str(w[4]).upper()) or tuple(round(v, 2) for v in w[:4]) in figures:
+            continue                                      # a figure of a dimension chain is not a door label
+        cx, cy = _centre(w)
+        near = sorted((abs((cx if side in "LR" else cy) - face), side, face, along)
+                      for side, face, along, lo, hi in (("L", x0, cy, y0, y1), ("R", x1, cy, y0, y1),
+                                                        ("T", y0, cx, x0, x1), ("B", y1, cx, x0, x1))
+                      if lo <= along <= hi)
+        if not near or near[0][0] > reach or (len(near) > 1 and near[1][0] == near[0][0]):
+            continue                                      # the label stands by one face of this room, or by none
+        for _distance, side, face, along in near[:1]:
+            lo, hi = (y0, y1) if side in "LR" else (x0, x1)
+            outward = -1.0 if side in "LT" else 1.0
+            found, closed, seeds = set(), 0, set()
+            for shift in (0.0, -0.25, 0.25, -0.5, 0.5):
+                at_along = along + shift * reach
+                if not lo <= at_along <= hi:
+                    continue
+                for steps in (3, 5, 8, 12):         # all within the label reach of the face
+                    at = face + outward * steps * room.wall_pt
+                    px, py = (at, at_along) if side in "LR" else (at_along, at)
+                    ix, iy = int(px * k), int(py * k)
+                    if 0 <= iy < height and 0 <= ix < width and not ink[iy, ix] and (iy, ix) not in seeds:
+                        seeds.add((iy, ix))
+                        region = _closed_region(ink, (iy, ix), cap)
+                        if region is None:
+                            continue                # this seed leaks out; another may not
+                        closed += 1
+                        seeds.update(zip(*np.nonzero(region)))
+                        found.update(str(f[4]).strip(".,:").upper() for f in labels
+                                     if region[min(int(_centre(f)[1] * k), height - 1), min(int(_centre(f)[0] * k), width - 1)])
+            out.append((side, tuple(sorted(found))) if closed else ("leaked", ()))
+    return tuple(out)
+
+
+def _closed_region(ink, seed, cap: int):
+    """The paper reachable from ``seed`` without crossing ink, or ``None`` past ``cap`` pixels."""
+    from collections import deque
+
+    import numpy as np
+
+    height, width = ink.shape
+    seen = np.zeros_like(ink)
+    seen[seed] = True
+    queue, count = deque([seed]), 0
+    while queue:
+        y, x = queue.popleft()
+        count += 1
+        if count > cap:
+            return None
+        for ny, nx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
+            if 0 <= ny < height and 0 <= nx < width and not seen[ny, nx] and not ink[ny, nx]:
+                seen[ny, nx] = True
+                queue.append((ny, nx))
+    return seen
 
 
 def raked_area_m2(plan_area_m2: Decimal, pitch_degrees: float) -> Decimal:

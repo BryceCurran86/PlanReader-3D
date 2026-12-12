@@ -14,7 +14,8 @@ W, D, T = 2890.0, 1900.0, 70.0
 
 
 def sheet(*, shift=(120.0, 120.0), open_side=None, label_on_open=None, divider=False, scale_text="SCALE 1 : 100",
-          tag="[FLAT CEILING]", second_width=None, reverse=False, bottom_gap=None):
+          tag="[FLAT CEILING]", second_width=None, reverse=False, bottom_gap=None, finishes=(),
+          neighbour=None, neighbour_door=True, neighbour_closed=True):
     doc = fitz.open()
     page = doc.new_page(width=600, height=500)
     ox, oy = shift
@@ -34,6 +35,11 @@ def sheet(*, shift=(120.0, 120.0), open_side=None, label_on_open=None, divider=F
             page.draw_rect(fitz.Rect(*at(x0, y0), *at(x1, y1)), color=None, fill=(0, 0, 0))
     if divider:
         page.draw_rect(fitz.Rect(*at(T + 1400, T), *at(T + 1470, T + D)), color=None, fill=(0, 0, 0))
+    if neighbour is not None:          # a 2500 mm room beside the right wall, closed by its own walls
+        nx0, nx1 = W + 2 * T, W + 2 * T + 2500
+        sides = [(nx0, 0, nx1, T), (nx0, D + T, nx1, D + 2 * T)] + ([(nx1, 0, nx1 + T, D + 2 * T)] if neighbour_closed else [])
+        for x0, y0, x1, y1 in sides:
+            page.draw_rect(fitz.Rect(*at(x0, y0), *at(x1, y1)), color=None, fill=(0, 0, 0))
     # horizontal chain above: 70 | 2890 | 70 (each figure centred on its segment)
     pos = 0.0
     figures = [(T, "70"), (W, f"{W:.0f}"), (T, "70")]
@@ -52,6 +58,12 @@ def sheet(*, shift=(120.0, 120.0), open_side=None, label_on_open=None, divider=F
         texts.append((text, at(-700, pos + value / 2), 90))
         pos += value
     texts.append((tag, at(T + W / 2, T + D / 2), 0))
+    for n, word in enumerate(finishes):
+        texts.append((word, at(T + W / 2 - 300, T + D / 2 + 300 + 200 * n), 0))
+    for n, word in enumerate(neighbour or ()):
+        texts.append((word, at(W + 2 * T + 1600, T + 400 + 250 * n), 0))
+    if neighbour is not None and neighbour_door:
+        texts.append(("870", at(W + 2 * T + 250, T + D / 2), 0))
     if label_on_open and bottom_gap:
         texts.append((label_on_open, at(sum(bottom_gap) / 2, D - 300), 0))
     elif label_on_open:
@@ -152,19 +164,21 @@ def test_the_raked_pitch_is_the_one_printed_over_the_raked_ceiling_note():
 def test_ceiling_rows_carry_the_printed_area_the_pitch_and_the_owner_allowance():
     pdf = sheet()
     got = publish_chain_room_ceilings(pdf, project_id="p", workspace_id=1)
-    assert got.status == "published" and len(got.quantities) == 1 and len(got.customer_rows) == 1
-    q = got.quantities[0]
+    ceilings = [x for x in got.quantities if x.family == "ceiling_lining"]
+    assert got.status == "published" and len(ceilings) == 1 and len(got.customer_rows) == len(got.quantities) == 2
+    q = ceilings[0]
     perimeter = 2 * (W + D) / 1000.0
     assert q.family == "ceiling_lining" and q.authority == "figured_dimension"
     assert q.value == pytest.approx(5.491 + perimeter * 0.04, abs=1e-3)
     assert q.metadata["measured_area_m2"] == pytest.approx(5.491) and q.metadata["ceiling_profile"] == "flat"
-    assert got.customer_rows[0]["quantity_status"] == "To review"
+    assert {row["quantity_status"] for row in got.customer_rows} == {"To review"}
     # a raked tag with no section pitch is listed, not filled in
     raked = publish_chain_room_ceilings(sheet(tag="[RAKED CEILING]"), project_id="p", workspace_id=1)
-    assert raked.status == "abstained" and raked.not_published[0]["reason"].startswith("no single roof pitch")
+    assert not [x for x in raked.quantities if x.family == "ceiling_lining"]
+    assert any(m["reason"].startswith("no single roof pitch") for m in raked.not_published)
     # replay gives the same ids
     again = publish_chain_room_ceilings(pdf, project_id="p", workspace_id=1)
-    assert [x.quantity_id for x in again.quantities] == [q.quantity_id]
+    assert [x.quantity_id for x in again.quantities] == [x.quantity_id for x in got.quantities]
 
 
 def test_raked_area_is_the_plan_area_over_the_cosine_of_the_pitch():
@@ -184,9 +198,10 @@ def test_the_handoff_adds_chain_ceilings_beside_the_run_and_never_over_its_own_c
     summary: dict = {}
     added = handoff._add_chain_room_ceilings(summary, pdf_path=source, output_dir=tmp_path, project_id="p",
                                              workspace_id=1, source_sha256=sha, family_runs=[], customer_rows=())
-    runs, merged, rows, ceiling_rows = added
-    assert [name for name, _run in runs] == ["ceiling_area"] and len(rows) == len(ceiling_rows) == 1
-    assert summary["chain_room_ceilings"]["added"] is True and len(merged.quantities) == 1
+    runs, merged, rows, ceiling_rows, floor_rows = added
+    assert [name for name, _run in runs] == ["ceiling_area", "floor_area"] and len(ceiling_rows) == 1 and floor_rows is None
+    assert len(rows) == len(merged.quantities) == 2
+    assert summary["chain_room_ceilings"]["added"] is True
     # a run that already has ceiling rows keeps them
     kept = handoff._add_chain_room_ceilings({}, pdf_path=source, output_dir=tmp_path, project_id="p", workspace_id=1,
                                             source_sha256=sha, family_runs=runs, customer_rows=rows)
@@ -221,3 +236,81 @@ def test_wall_mask_morphology_is_scipy_square_closing_and_opening():
             square = np.ones((n, n), dtype=bool)
             assert (_square(_square(m, n, "any"), n, "all") == ndimage.binary_closing(m, square)).all()
             assert (_square(_square(m, n, "all"), n, "any") == ndimage.binary_opening(m, square)).all()
+
+
+def _floor_rows(pdf):
+    from pb_chain_room_ceiling_publication import publish_chain_room_ceilings
+
+    result = publish_chain_room_ceilings(pdf, project_id="p", workspace_id=1)
+    return result, [q for q in result.quantities if q.family == "floor_finish_area"]
+
+
+def test_one_printed_finish_word_inside_the_room_gives_one_floor_row_of_the_printed_size():
+    result, floors = _floor_rows(sheet(finishes=("VINYL",)))
+    assert [(q.value, q.metadata["finish_code"]) for q in floors] == [(5.491, "VINYL")]  # 2890 x 1900, no allowance
+    assert [name for name, _run in result.family_runs] == ["ceiling_area", "floor_finish_area"]
+    assert len(result.customer_rows) == 2
+
+
+def test_no_finish_label_or_two_finishes_give_a_plain_floor_area_row_and_say_why():
+    for finishes, why in (((), "no finish printed in the room and no labelled doorway"),
+                          (("VINYL", "TILES"), "TILES and VINYL printed in the room"),
+                          (("VINYL 4.5mm",), "no finish printed in the room and no labelled doorway")):
+        result, floors = _floor_rows(sheet(finishes=finishes))
+        plain = [q for q in result.quantities if q.family == "floor_area"]
+        assert floors == [] and [q.value for q in plain] == [5.491]                 # one floor row, never two
+        assert any(m["reason"].startswith(why) for m in result.not_published)
+        assert [name for name, _run in result.family_runs] == ["ceiling_area", "floor_area"]
+
+
+def test_the_floor_row_moves_with_the_drawing_and_keeps_its_id():
+    pdf = sheet(finishes=("TILES",))
+    _r, a = _floor_rows(pdf)
+    _r, b = _floor_rows(pdf)
+    _r, moved = _floor_rows(sheet(finishes=("TILES",), shift=(160.0, 140.0)))
+    assert [q.quantity_id for q in a] == [q.quantity_id for q in b]
+    assert [q.value for q in moved] == [q.value for q in a] and moved[0].quantity_id != a[0].quantity_id
+
+
+def test_the_handoff_adds_the_floor_rows_beside_an_existing_floor_family(tmp_path):
+    import hashlib
+
+    from tools import run_source_closed_project_handoff as handoff
+
+    pdf = sheet(finishes=("VINYL",))
+    source = tmp_path / "plan.pdf"
+    source.write_bytes(pdf)
+    sha = hashlib.sha256(pdf).hexdigest()
+    runs, merged, rows, ceilings, floors = handoff._add_chain_room_ceilings(
+        {}, pdf_path=source, output_dir=tmp_path, project_id="p", workspace_id=1, source_sha256=sha,
+        family_runs=[], customer_rows=())
+    assert sorted(name for name, _run in runs) == ["ceiling_area", "floor_finish_area"]
+    assert len(ceilings) == len(floors) == 1 and len(rows) == len(merged.quantities) == 2
+
+
+def _floor(pdf):
+    result = publish_chain_room_ceilings(pdf, project_id="p", workspace_id=1)
+    rows = [q for q in result.quantities if q.family in ("floor_finish_area", "floor_area")]
+    assert len(rows) == 1                                   # one floor row per room, never two
+    return rows[0], result
+
+
+def test_a_room_with_no_finish_takes_the_finish_of_the_room_its_doorway_opens_into():
+    row, _r = _floor(sheet(neighbour=("VINYL",)))
+    assert (row.family, row.metadata["finish_code"], row.value) == ("floor_finish_area", "VINYL", 5.491)
+    assert "the room it opens off prints VINYL" in row.metadata["measurement_basis"]
+
+
+def test_the_room_s_own_printed_finish_wins_even_with_no_customer_row():
+    row, result = _floor(sheet(neighbour=("VINYL",), finishes=("EPOXY",)))
+    assert row.family == "floor_area"
+    assert any("EPOXY printed in the room (no customer finish row)" in m["reason"] for m in result.not_published)
+
+
+def test_no_doorway_two_finishes_next_door_or_an_open_space_next_door_give_a_plain_floor_area():
+    for kwargs, why in ((dict(neighbour=("VINYL",), neighbour_door=False), "no labelled doorway"),
+                        (dict(neighbour=("VINYL", "TILES")), "the rooms it opens off print TILES and VINYL"),
+                        (dict(neighbour=("VINYL",), neighbour_closed=False), "could not be closed off")):
+        row, result = _floor(sheet(**kwargs))
+        assert row.family == "floor_area", kwargs
+        assert any(why in m["reason"] for m in result.not_published), (kwargs, result.not_published)

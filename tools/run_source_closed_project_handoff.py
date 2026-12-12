@@ -1059,9 +1059,10 @@ def _add_chain_room_ceilings(
     summary: dict[str, Any], *, pdf_path: Path, output_dir: Path, project_id: str, workspace_id: int,
     source_sha256: str, family_runs, customer_rows,
 ):
-    """Opt-in (``--layered-building-ceiling-totals``): ceiling rows of rooms sized by the plan's own dimension chains,
-    for a drawing the layered plan does not measure and whose run has no ceiling row. Added to the run's own rows;
-    every existing family run and row is kept as it is. Returns ``(family_runs, combined, rows, ceiling rows)`` or None."""
+    """Opt-in (``--layered-building-ceiling-totals``): ceiling and floor finish rows of rooms sized by the plan's own
+    dimension chains, for a drawing the layered plan does not measure and whose run has no ceiling row. Added to the run's
+    own rows; every existing family run and row is kept as it is (a family the run already has is combined with the new
+    rows). Returns ``(family_runs, combined, rows, ceiling rows, floor finish rows)`` or None."""
     from pb_chain_room_ceiling_publication import publish_chain_room_ceilings
 
     report: dict[str, Any] = {"added": False}
@@ -1078,7 +1079,11 @@ def _add_chain_room_ceilings(
         if result.status != "published":
             report["reason"] = result.reason
             return None
-        runs = [(name, run) for name, run in family_runs if name != "ceiling_area"] + list(result.family_runs)
+        by_name = dict(family_runs or ())
+        for name, run in result.family_runs:
+            by_name[name] = (combine_source_closed_runs((by_name[name], run), project_id=project_id)
+                             if by_name.get(name) is not None and by_name[name].quantities else run)
+        runs = list(by_name.items())
         merged = combine_source_closed_runs(tuple(run for _name, run in runs), project_id=project_id)
         rows = (*tuple(customer_rows or ()), *result.customer_rows)
         verified = verify_sealed_customer_output(merged, rows)
@@ -1090,9 +1095,14 @@ def _add_chain_room_ceilings(
         return None
     report.update(added=True, reason=result.reason, rows=len(result.customer_rows),
                   not_published=len(result.not_published))
-    summary["family_counts"] = {**summary.get("family_counts", {}), "ceiling_area": len(result.quantities)}
+    summary["family_counts"] = {**summary.get("family_counts", {}), **{name: len(run.quantities) for name, run in runs}}
+    own = {name: {q.quantity_id for q in run.quantities} for name, run in runs}
+    ceilings = tuple(r for r in rows if r["quantity_id"] in own.get("ceiling_area", ()))
+    floors = tuple(r for r in rows if r["quantity_id"] in own.get("floor_finish_area", ()))
     summary["ceiling_customer_first_gate"] = "FAMILY_VERIFIED"
-    return runs, merged, rows, tuple(result.customer_rows)
+    if floors:
+        summary["floor_finish_customer_first_gate"] = "FAMILY_VERIFIED"
+    return runs, merged, rows, ceilings, floors or None
 
 
 def _adopt_chain_room_publication(
@@ -2619,7 +2629,9 @@ def _generate_project_handoff_locked(
                 summary, pdf_path=pdf_path, output_dir=output_dir, project_id=project_id, workspace_id=workspace_id,
                 source_sha256=source_sha256, family_runs=family_runs, customer_rows=verified_partial_customer_rows)
             if added is not None:
-                family_runs, combined, verified_partial_customer_rows, verified_ceiling_customer_rows = added
+                (family_runs, combined, verified_partial_customer_rows, verified_ceiling_customer_rows,
+                 chain_floor_rows) = added
+                verified_floor_finish_customer_rows = chain_floor_rows or verified_floor_finish_customer_rows
     if (chain_room_areas and clean_family_group == "all" and not floor_finish_family_abstained
             and not summary.get("registered_source_family_failures") and combined is not None):
         added = _adopt_chain_room_publication(
