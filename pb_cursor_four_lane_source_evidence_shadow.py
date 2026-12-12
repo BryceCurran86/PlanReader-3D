@@ -182,6 +182,16 @@ def verify_fixture_nonstructural_removal_chain(
 
     if type(original) not in (list, tuple):
         raise TypeError("original drawings require a sequence")
+    # Legend/fixture classifiers expect fitz word tuples (index 4 = text).
+    # Mapping-shaped native words must not reach w[4] KeyError paths.
+    safe_words: list[Any] = []
+    for word in (() if words is None else words):
+        if isinstance(word, Mapping):
+            continue
+        if isinstance(word, Sequence) and not isinstance(word, (str, bytes)) and len(word) >= 5:
+            safe_words.append(word)
+    words = tuple(safe_words)
+    legend_lines = () if legend_lines is None else tuple(legend_lines)
     baseline = tuple(dict(row) for row in original)
     protected = [
         i
@@ -301,6 +311,139 @@ def cross_sheet_registration_protects_walls_openings_evidence(
         registration_authority=False,
         overwrites_walls_or_openings=False,
     )
+
+
+def cu_task_overlays_from_four_lane_evidence(
+    packet: Mapping[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Map four-lane evidence to CU41–50 / CU71–74 overlay receipts.
+
+    Never grants scale, room, wall, host or commercial authority.
+    """
+    if not isinstance(packet, Mapping):
+        return {}
+    overlays: dict[str, dict[str, Any]] = {}
+    perimeter = packet.get("combined_physical_room_perimeter") or {}
+    if isinstance(perimeter, Mapping) and perimeter.get("candidate_rings"):
+        overlays["CU31"] = {
+            "status": "CANDIDATE",
+            "reason": "combined_physical_room_perimeter_candidates_not_authenticated",
+            "n": len(perimeter.get("candidate_rings") or ()),
+        }
+
+    removal = packet.get("fixture_nonstructural_removal") or {}
+    if isinstance(removal, Mapping):
+        counts = removal.get("blanking_counts") or {}
+        retained = tuple(removal.get("retained_protected_path_indices") or ())
+        lost = tuple(removal.get("lost_protected_path_indices") or ())
+        if lost:
+            overlays["CU49"] = {
+                "status": "ABSTAINED",
+                "reason": "protected_wall_or_opening_blanked_by_fixture_removal",
+                "n": len(lost),
+            }
+            overlays["CU50"] = {
+                "status": "ABSTAINED",
+                "reason": "structural_retention_failed_after_fixture_filtering",
+                "n": len(lost),
+            }
+        elif removal.get("status") == "CANDIDATE" and retained:
+            overlays["CU49"] = {
+                "status": "CANDIDATE",
+                "reason": "fixture_removal_verified_short_walls_and_frames_retained",
+                "n": len(retained),
+            }
+            overlays["CU50"] = {
+                "status": "CANDIDATE",
+                "reason": "structural_retention_verified_after_live_blanking_chain",
+                "n": len(retained),
+            }
+        blanked_any = any(
+            (isinstance(v, int) and v > 0)
+            or (isinstance(v, (tuple, list, dict)) and len(v) > 0)
+            for v in (counts.values() if isinstance(counts, Mapping) else ())
+        )
+        if blanked_any and not lost:
+            overlays.setdefault(
+                "CU41",
+                {
+                    "status": "CANDIDATE",
+                    "reason": "nonstructural_drawings_blanked_walls_retained_by_live_chain",
+                    "n": int(counts.get("named_nonstructural") or 0)
+                    if type(counts.get("named_nonstructural")) is int
+                    else len(counts.get("named_nonstructural") or ()),
+                },
+            )
+            overlays.setdefault(
+                "CU44",
+                {
+                    "status": "CANDIDATE",
+                    "reason": "anonymous_dimension_drafting_blanked_separately_from_walls",
+                    "n": len((counts.get("anonymous_drafting") or {}).get("dimension_ink") or ())
+                    if isinstance(counts.get("anonymous_drafting"), Mapping)
+                    else 0,
+                },
+            )
+            overlays.setdefault(
+                "CU45",
+                {
+                    "status": "CANDIDATE",
+                    "reason": "annotation_leader_or_sheet_frame_blanked_separately_from_walls",
+                    "n": 1,
+                },
+            )
+
+    viewports = packet.get("dimension_bearing_plan_viewports") or {}
+    if isinstance(viewports, Mapping):
+        bearing = list(viewports.get("dimension_bearing_viewports") or ())
+        # CU71–73 remain non-authoritative: recognition / deferral only.
+        overlays["CU71"] = {
+            "status": "CANDIDATE",
+            "reason": "graphic_scale_evidence_defers_to_existing_scale_authority",
+            "n": 0,
+        }
+        overlays["CU72"] = {
+            "status": "CANDIDATE" if bearing else "ABSTAINED",
+            "reason": (
+                "dimension_bearing_viewport_recognised_requires_bind_viewport_scale"
+                if bearing
+                else "no_dimension_bearing_plan_viewport"
+            ),
+            "n": len(bearing),
+        }
+        overlays["CU73"] = {
+            "status": "CANDIDATE" if bearing else "ABSTAINED",
+            "reason": (
+                "figured_dimension_witnesses_retained_not_a_second_scale_resolver"
+                if bearing
+                else "no_figured_dimension_witnesses_for_local_scale"
+            ),
+            "n": len(bearing),
+        }
+
+    cross = packet.get("cross_sheet_registration_protects_walls_openings") or {}
+    if isinstance(cross, Mapping) and (
+        cross.get("protected_native_path_indices")
+        or cross.get("competing_registration")
+        or registrations_present(cross)
+    ):
+        overlays["CU74"] = {
+            "status": str(cross.get("status") or "ABSTAINED"),
+            "reason": str(
+                cross.get("reason")
+                or "cross_sheet_registration_protects_walls_openings"
+            ),
+            "n": len(cross.get("protected_native_path_indices") or ()),
+        }
+    return overlays
+
+
+def registrations_present(cross: Mapping[str, Any]) -> bool:
+    competing = cross.get("competing_registration") or {}
+    if not isinstance(competing, Mapping):
+        return False
+    rows = competing.get("raster_competing_cross_sheet_registration_receipts") or ()
+    return bool(rows)
 
 
 def cursor_four_lane_source_evidence_packet(
