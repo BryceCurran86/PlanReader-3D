@@ -133,7 +133,7 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
     if type(source) is not SourceVisibilityProducer:
         raise TypeError("original source producer required")
     from pb_cross_view_ceiling_finish_authority import (
-        _source_bytes, _rcp_viewports, _definition_is_ceiling_finish,
+        _source_bytes, _definition_is_ceiling_finish,
     )
     from pb_cross_view_floor_finish_authority import (
         _definition_is_floor_finish, _floor_finish_viewports,
@@ -164,9 +164,13 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
             or not page_id.isdecimal() or page_id.startswith("0")
             or int(page_id) not in {int(p) for p in published.coverage.decoded_pages}):
         raise ValueError("invalid source page")
-    viewports = (_rcp_viewports if role == "ceiling" else _floor_finish_viewports)(
-        source, revision_id=revision)
-    viewport_bbox = viewports.get((page_id, viewport))
+    connected_rcp = False
+    if role == "ceiling":
+        from pb_section_material_session import resolve_section_rcp_viewport
+        viewport_bbox, connected_rcp = resolve_section_rcp_viewport(
+            source, revision_id=revision, page_id=page_id, viewport_id=viewport)
+    else:
+        viewport_bbox = _floor_finish_viewports(source, revision_id=revision).get((page_id, viewport))
     shape = Polygon(parent_ring, holes=interior_holes)
     if viewport_bbox is None or not shape.is_valid or not box(*viewport_bbox).covers(shape):
         raise ValueError("parent outside authenticated finish viewport")
@@ -195,9 +199,15 @@ def authenticate_section_finish_bindings(*, source, parent, parent_ring,
             family=role, interior_holes=interior_holes)
     producer = material_producer
     if producer is None:
-        producer = SourceMaterialSemanticProducer.from_source_visibility_producer(source)
+        if connected_rcp:
+            producer = SourceMaterialSemanticProducer.for_source_connected_original_rcp_plan_shadow(
+                source, page_ids=(page_id,))
+        else:
+            producer = SourceMaterialSemanticProducer.from_source_visibility_producer(source)
     elif type(producer) is not SourceMaterialSemanticProducer or producer._source is not source:
         raise ValueError("original material producer required")
+    if connected_rcp and page_id not in producer._source_connected_rcp_plan_page_ids:
+        raise ValueError("original connected RCP material scope required")
     authority = producer.publish(revision)
     results = producer.published_occurrence_results()
     candidates = []

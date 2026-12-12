@@ -109,3 +109,39 @@ def test_projection_clears_session_on_unexpected_export_failure(monkeypatch):
                                                     project_id="p", source=Source())
     assert len(sessions) == 1
     assert sessions[0]._source is sessions[0]._producer is None
+
+
+def test_rcp_material_producer_cache_is_page_and_mode_scoped(monkeypatch):
+    class ScopedSource(Source):
+        def published_snapshot_for_revision(self, rev):
+            return NS(snapshot=NS(snapshot_id="snapshot:"+rev),
+                      coverage=NS(decoded_pages=("1", "2")))
+
+    class Producer:
+        @classmethod
+        def from_source_visibility_producer(cls, source):
+            return cls()
+
+        @classmethod
+        def for_source_connected_original_rcp_plan_shadow(cls, source, *, page_ids):
+            result = cls()
+            result.page_ids = page_ids
+            return result
+
+        def publish(self, revision):
+            pass
+
+    monkeypatch.setattr(module, "SourceMaterialSemanticProducer", Producer)
+    source = ScopedSource()
+    with module.SectionMaterialSession() as session:
+        ordinary = session.producer_for(source, "r", "snapshot:r")
+        first = session.producer_for(source, "r", "snapshot:r", rcp_page_id="1")
+        assert first is not ordinary and first.page_ids == ("1",)
+        assert session.producer_for(source, "r", "snapshot:r", rcp_page_id="1") is first
+        second = session.producer_for(source, "r", "snapshot:r", rcp_page_id="2")
+        assert second is not first and second.page_ids == ("2",)
+        assert session.producer_for(source, "r", "snapshot:r") is not second
+        for invalid in ("0", "01", "3", 1):
+            with pytest.raises(ValueError, match="RCP section page scope mismatch"):
+                session.producer_for(source, "r", "snapshot:r", rcp_page_id=invalid)
+            assert session._producer is None
