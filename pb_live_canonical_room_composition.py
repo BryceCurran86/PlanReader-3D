@@ -1111,6 +1111,26 @@ def compose_live_canonical_rooms(
                 if merged is not None:
                     reconciled[key] = merged
             ring_overrides = reconciled
+            # Retry only missing pages where the ordinary recovery did not
+            # yield an admissible scope. Never replace a retained source face
+            # or a previously accepted ordinary override.
+            recovered_pages = {key[4] for key in reconciled}
+            retry_pages = tuple(page for page in missing if page not in recovered_pages)
+            if retry_pages:
+                outlined = layered_ring_scope_overrides(
+                    source_visibility_producer,
+                    revision_id=wall_opening_composition.revision_id,
+                    page_ids=retry_pages, finished_face_gate=True,
+                    dark_painted_wall_source=True, sliding_leaf_frame_closure=True,
+                    partition_witness=True, wall_end_stroke_closures=True,
+                    wall_mounted_symbol_exclusion=True, door_jamb_returns=True,
+                    aperture_complete_closures=True, wall_outline_continuity=True)
+                for key, issued in outlined.items():
+                    if key not in ring_overrides:
+                        selector = SourceRoomFaceSelector(*key)
+                        merged = reconcile_automatic_ring_scope(baseline, selector, issued)
+                        if merged is not None:
+                            ring_overrides[key] = merged
     if layered_doorway_room_rings:
         from pb_layered_wall_doorway_room_face_scope_shadow import (
             layered_ring_scope_overrides,
