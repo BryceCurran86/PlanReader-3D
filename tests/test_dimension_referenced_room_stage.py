@@ -427,3 +427,43 @@ def test_shared_wall_lists_both_rooms_and_a_door_is_not_a_wall():
     assert rows["wall:9"]["room_names"] == [["BED 1"], ["HALL"]]
     assert rows["closure:door7"]["kind"] == "doorway_closure"
     assert rows["wall:1"]["kind"] == "single_room_face"
+
+
+# ------------------------------------------------------------------------------- CL14: open boundary gaps
+def _partitioned(gap_mm, *, split_ring=False):
+    k = 100 * 25.4 / 72
+    plan = Plan(mm_per_pt=k, style="hash")
+    t = 90.0 / k
+    x0, y0, w, h = 150.0, 150.0, 4000.0 / k, 5000.0 / k
+    xp = x0 + 2000.0 / k
+    a = (h - gap_mm / k) / 2.0
+    strips = dict(plan.strips)
+    strips["strip:pa"] = [(xp, y0), (xp + t, y0), (xp + t, y0 + a), (xp, y0 + a)]
+    strips["strip:pb"] = [(xp, y0 + h - a), (xp + t, y0 + h - a), (xp + t, y0 + h), (xp, y0 + h)]
+    figure = Obs("to_partition", 2000.0, ((x0, y0 - t - 60.0), (xp, y0 - t - 60.0)), (0, 0, 1, 1))
+    rings = plan.rings
+    if split_ring:   # a doorway closure across the gap splits the space into two rings
+        left = ((x0, y0), (xp, y0), (xp, y0 + h), (x0, y0 + h))
+        right = ((xp + t, y0), (x0 + w, y0), (x0 + w, y0 + h), (xp + t, y0 + h))
+        rings = [Ring("ring:left", left, _area(left)), Ring("ring:right", right, _area(right))]
+    return plan.run(strips=strips, observations=plan.observations + [figure], rings=rings)
+
+
+def test_gap_between_collinear_wall_faces_inside_a_ring_is_reported_not_closed():
+    result = _partitioned(900.0)
+    gaps = [g for g in result.boundary_gaps if g["gap_mm"] == pytest.approx(900.0, abs=1.0)]
+    assert len(gaps) == 1
+    (gap,) = gaps
+    assert gap["ring_record_ids"] == ["ring:room"]
+    assert gap["status"] == "OPEN_GAP_ON_REFERENCE_LINE"
+    assert gap["physical_wall_authenticated"] is False and gap["closed_here"] is False
+    assert gap["strip_keys_either_side"] == [["strip:pa"], ["strip:pb"]]
+
+
+def test_wide_open_plan_connection_is_not_a_missing_segment():
+    assert not [g for g in _partitioned(3500.0).boundary_gaps if g["gap_mm"] > 3000.0]
+    assert not _partitioned(3500.0).boundary_gaps
+
+
+def test_gap_already_closed_by_a_doorway_is_not_reported():
+    assert _partitioned(900.0, split_ring=True).boundary_gaps == []

@@ -185,6 +185,7 @@ class DimensionReferenceStageResult:
     named_dimensions: list = field(default_factory=list)
     exterior_role_witness: dict = field(default_factory=dict)
     shared_walls: list = field(default_factory=list)
+    boundary_gaps: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -194,7 +195,7 @@ class DimensionReferenceStageResult:
             "perimeter_registration": self.perimeter_registration,
             "wall_thickness_evidence": self.wall_thickness_evidence, "rings": self.rings,
             "named_dimensions": self.named_dimensions, "exterior_role_witness": self.exterior_role_witness,
-            "shared_walls": self.shared_walls,
+            "shared_walls": self.shared_walls, "boundary_gaps": self.boundary_gaps,
             "diagnostic_only": True, "takeoff_eligible": False, "commercial_projection_allowed": False,
             "physical_room_identity_issued": False, "tracer_geometry_changed": False,
         }
@@ -687,6 +688,74 @@ def shared_wall_identities(rings: Sequence[Any], names_by_ring: Mapping[str, Seq
     return out
 
 
+MAX_BOUNDARY_GAP_MM = 3000.0   # wider openings between collinear wall ends are open-plan, not missing segments
+
+
+def boundary_gap_candidates(lines: Sequence[ReferenceLine], strips: Mapping[Any, Any], rings: Sequence[Any],
+                            mm_per_pt: float, names_by_ring: Mapping[str, Sequence[str]] = (),
+                            *, max_gap_mm: float = MAX_BOUNDARY_GAP_MM) -> list[dict]:
+    """CL14: open gaps between two traced wall faces on one dimension reference line that a room ring flows through.
+
+    The drafter dimensioned to this line, and traced wall faces lie on it on both sides of the gap, yet no wall or
+    doorway closure is there (the ring would not pass through a closure). Each gap is reported with the ring and its
+    names. It is never closed here and never becomes a wall: it may be a missing segment, an unmarked opening or a
+    genuine open-plan connection, and only source evidence elsewhere can say which.
+    """
+    from shapely.geometry import Point, Polygon
+
+    names_by_ring = dict(names_by_ring or {})
+    ring_polys = []
+    for ring in rings:
+        try:
+            poly = Polygon(_outlines(ring.polygon_pdf_pts)[0], getattr(ring, "interior_hole_rings_pdf_pts", ()) or ())
+        except Exception:
+            continue
+        if poly.is_valid and not poly.is_empty:
+            ring_polys.append((str(ring.record_id), poly))
+    faces = _faces_of(strips)
+    out = []
+    seen = set()
+    for line in lines:
+        if line.status != STATUS_FACE_BOUND:
+            continue
+        intervals = []
+        for face in faces:
+            if _line_on_face(line.point, line.direction, face):
+                t0 = _dot(_sub(face[1], line.point), line.direction)
+                t1 = _dot(_sub(face[2], line.point), line.direction)
+                intervals.append((min(t0, t1), max(t0, t1), str(face[0])))
+        intervals.sort()
+        merged = []
+        for lo, hi, key in intervals:
+            if merged and lo <= merged[-1][1] + 0.5:
+                merged[-1][1] = max(merged[-1][1], hi)
+                merged[-1][2].add(key)
+            else:
+                merged.append([lo, hi, {key}])
+        for (lo0, hi0, keys0), (lo1, hi1, keys1) in zip(merged, merged[1:]):
+            gap_mm = (lo1 - hi0) * mm_per_pt
+            if gap_mm <= 0 or gap_mm > max_gap_mm:
+                continue
+            a = (line.point[0] + hi0 * line.direction[0], line.point[1] + hi0 * line.direction[1])
+            b = (line.point[0] + lo1 * line.direction[0], line.point[1] + lo1 * line.direction[1])
+            mid = Point((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+            holders = [rid for rid, poly in ring_polys if poly.contains(mid)]
+            if not holders:
+                continue
+            key = (round(a[0], 1), round(a[1], 1), round(b[0], 1), round(b[1], 1))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({
+                "reference_line_id": line.line_id, "start": _pt(a), "end": _pt(b), "gap_mm": _r(gap_mm, 1),
+                "strip_keys_either_side": [sorted(keys0), sorted(keys1)], "ring_record_ids": holders,
+                "room_names": [list(names_by_ring.get(r, ())) for r in holders],
+                "status": "OPEN_GAP_ON_REFERENCE_LINE", "physical_wall_authenticated": False,
+                "closed_here": False,
+            })
+    return out
+
+
 # ---------------------------------------------------------------- CL05 names ---------------------------------------------
 def _named_dimensions(words: Sequence[Sequence[Any]], figures: Sequence[AcceptedFigure]) -> list[dict]:
     from pb_labelled_chain_room_dimension_shadow import chain_labels
@@ -764,7 +833,8 @@ def run_stage(*, observations: Sequence[Any], bindings: Sequence[Any] = (), segm
         wall_thickness_evidence=wall_thickness_evidence(figures, lines, strips, mm_per_pt),
         rings=ring_rows, named_dimensions=named,
         exterior_role_witness=exterior_role_witness(lines, figures, outer_polygon, mm_per_pt),
-        shared_walls=shared_wall_identities(rings, names_by_ring))
+        shared_walls=shared_wall_identities(rings, names_by_ring),
+        boundary_gaps=boundary_gap_candidates(lines, strips, rings, mm_per_pt, names_by_ring))
 
 
 def stage_for_page(page: Any, *, page_index: int, strips: Mapping[Any, Sequence], rings: Sequence[Any],
