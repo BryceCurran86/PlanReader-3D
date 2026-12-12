@@ -191,3 +191,28 @@ def test_native_local_jamb_frame_refuses_incomplete_source():
         ObservationSelector(published.revision.document_id,published.revision.revision_id,
         published.revision.source_sha256,published.snapshot.snapshot_id,oid),()) is None
         for oid in published.visible_observation_ids)
+
+
+@pytest.mark.parametrize("turns,scale,reverse", [(0, 1, False), (1, 2, True), (2, 1, False)])
+def test_live_wall_scope_keeps_a_proven_openings_short_faces_and_still_filters_the_look_alikes(turns, scale, reverse):
+    """A nib wall face beside a proven doorway reaches W4 even though its stroke style repeats on the sheet."""
+    from pb_physical_wall_candidate_authority import PhysicalWallCandidateProducer, PhysicalWallCandidateSelector
+
+    source, published, segments = _source(turns=turns, scale=scale, reverse=reverse)
+    protected = _protected(source, published)
+    assert len(protected) == 4
+    authority = PhysicalWallCandidateProducer.from_source_visibility_producer(source, page_ids=("1",)).authority()
+    result = authority.resolve_scope(PhysicalWallCandidateSelector(
+        document_id=published.revision.document_id, revision_id=published.revision.revision_id,
+        source_sha256=published.revision.source_sha256, snapshot_id=published.snapshot.snapshot_id,
+        page_id="1", decision_scope_id="wall-source:page-1"))
+    in_walls = {str(p) for r in result.records for p in r.physical_identity.source_primitive_ids}
+    assert protected <= in_walls
+    look_alikes = {row["id"] for row in segments} - protected
+    look_alikes -= {row["id"] for row in segments if abs(_length(row) - _length(next(
+        s for s in segments if s["id"] in protected))) > 1e-6}  # the two jambs are a different length
+    assert look_alikes and not (look_alikes & in_walls)
+
+
+def _length(row):
+    return ((row["x2"] - row["x1"]) ** 2 + (row["y2"] - row["y1"]) ** 2) ** 0.5
